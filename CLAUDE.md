@@ -10,17 +10,21 @@ measured.
 
 TypeScript (strict), Vite, Vitest, Playwright with axe-core, Node 22. A web app and installable PWA with no server:
 everything runs in the browser. Dependencies must be MIT, Apache 2.0, BSD or ISC licensed and actively maintained;
-add one only when it saves real work, and say why in the PR.
+add one only when it saves real work, and say why in the PR. Dev-only MPL-2.0 exceptions (`@axe-core/playwright`,
+`axe-core`, and `lightningcss` platform binaries) are explicitly allowlisted in `scripts/check-licenses.mjs` and
+rejected if used as runtime dependencies.
 
 ## Commands
 
 ```sh
 npm ci
-npm run check        # typecheck, unit tests, build: what CI's first job runs
-npm run e2e          # Playwright and axe on the built app
-npm run suites:fetch # outside suites into .suites/ (needs network)
-npm run scores       # writes scores/latest.json
-npm run scores:check # fails if any score is below scores/baseline.json
+npm run check         # typecheck, unit tests, license check, build: what CI's first job runs
+npm run deps:licenses # offline package-lock.json license check (run by check)
+npm run deps:audit    # npm audit --audit-level=moderate (needs network; run in CI)
+npm run e2e           # Playwright and axe on the built app
+npm run suites:fetch  # outside suites into .suites/ (needs network)
+npm run scores        # writes scores/latest.json
+npm run scores:check  # fails if any score is below scores/baseline.json
 ```
 
 ## Working rules
