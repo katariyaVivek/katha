@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.suites/
+.scores/
+scores/latest.json
+test-results/
+playwright-report/
+.env
+.env.*

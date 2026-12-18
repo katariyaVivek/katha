@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Typecheck, unit tests, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+
+  e2e:
+    name: Browser and accessibility tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
+
+  scores:
+    name: Outside suites and scores
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - run: npm run suites:fetch
+      # Suite runners added by the roadmap write .scores/*.json here before the merge below.
+      - run: npm run scores
+      - run: npm run scores:check
+      - run: cat scores/latest.json >> "$GITHUB_STEP_SUMMARY"
+
+  ci-ok:
+    name: CI passed
+    if: always()
+    needs: [check, e2e, scores]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job passed
+        run: |
+          [ "${{ needs.check.result }}" = success ] && [ "${{ needs.e2e.result }}" = success ] && [ "${{ needs.scores.result }}" = success ]

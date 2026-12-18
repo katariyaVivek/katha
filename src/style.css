@@ -1,0 +1,10 @@
+:root {
+  font-family: Georgia, 'Iowan Old Style', serif;
+  line-height: 1.6;
+  color: #1f1b16;
+  background: #fbf7f0;
+}
+@media (prefers-color-scheme: dark) {
+  :root { color: #ece6dc; background: #17140f; }
+}
+main { max-width: 40rem; margin: 4rem auto; padding: 0 1.5rem; }

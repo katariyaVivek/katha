@@ -1,0 +1,30 @@
+{
+  "name": "katha",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "description": "An e-book reader for everyone: reads any EPUB right, works for blind readers, and keeps track of who's who without spoilers.",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "check": "npm run typecheck && npm run test && vite build",
+    "e2e": "playwright test",
+    "suites:fetch": "node scripts/suites-fetch.mjs",
+    "scores": "node scripts/scores.mjs",
+    "scores:check": "node scripts/check-scores.mjs"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "4.14.1",
+    "@playwright/test": "1.66.1",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  }
+}

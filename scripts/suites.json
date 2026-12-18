@@ -1,0 +1,6 @@
+{
+  "w3c-epub-tests": { "repo": "https://github.com/w3c/epub-tests", "commit": "a5cbe27869c1dcf5c93f28852d89f735a38e14c7" },
+  "daisy-accessibility": { "repo": "https://github.com/daisy/epub-accessibility-tests", "commit": "72c4c4f1977eff0f5c360faa16f276dbce8d2525" },
+  "pdnc": { "repo": "https://github.com/Priya22/project-dialogism-novel-corpus", "commit": "e507a27b89a85c1e9710a897ad0b3f5a9ad73dc4" },
+  "litbank": { "repo": "https://github.com/dbamman/litbank", "commit": "3e50db0ffc033d7ccbb94f4d88f6b99210328ed8" }
+}
