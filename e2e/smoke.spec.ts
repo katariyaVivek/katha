@@ -1,5 +1,5 @@
 import AxeBuilder from '@axe-core/playwright';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 
 test('the start screen loads with a heading and no accessibility violations', async ({ page }) => {
   await page.goto('/');
