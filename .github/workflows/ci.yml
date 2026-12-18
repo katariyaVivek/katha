@@ -2,6 +2,7 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
   push:
     branches: [main]
   workflow_dispatch:
@@ -55,8 +56,27 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run suites:fetch
       # Suite runners added by the roadmap write .scores/*.json here before the merge below.
+      - name: Fetch PR base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: git fetch --no-tags --depth=1 origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
       - run: npm run scores
-      - run: npm run scores:check
+      - name: Check scores
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          ALLOW_BASELINE_DROP: ${{ contains(github.event.pull_request.labels.*.name, 'allow-baseline-drop') }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            args=(--base-ref "origin/$BASE_REF")
+            if [ "$ALLOW_BASELINE_DROP" = "true" ]; then
+              args+=(--allow-baseline-drop)
+            fi
+            npm run scores:check -- "${args[@]}"
+          else
+            npm run scores:check
+          fi
       - run: cat scores/latest.json >> "$GITHUB_STEP_SUMMARY"
 
   ci-ok:
