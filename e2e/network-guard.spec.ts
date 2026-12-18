@@ -1,7 +1,26 @@
+import { type Page } from '@playwright/test';
 import { expect, installOfflineGuard, test } from './fixtures';
 
+const HARNESS_URL = 'http://localhost:4173/__network-guard-harness__';
+
+/**
+ * Loads a minimal same-origin document without the app's CSP meta tag so
+ * `fetch()` calls reach Playwright's route-level offline guard instead of
+ * being short-circuited by Blink's `connect-src 'self'` enforcement.
+ */
+async function gotoGuardHarness(page: Page): Promise<void> {
+  await page.route(HARNESS_URL, (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'text/html',
+      body: '<!doctype html><html><body></body></html>',
+    }),
+  );
+  await page.goto(HARNESS_URL);
+}
+
 test('allows local preview assets, data:, blob:, and about: URLs', async ({ page }) => {
-  await page.goto('/');
+  await gotoGuardHarness(page);
 
   const results = await page.evaluate(async () => {
     const localRes = await fetch('/');
@@ -34,7 +53,7 @@ test('aborts external browser requests and reports the blocked URL', async ({ br
   try {
     const guard = await installOfflineGuard(isolatedContext);
     const page = await isolatedContext.newPage();
-    await page.goto('http://localhost:4173/');
+    await gotoGuardHarness(page);
 
     const fetchRejected = await page.evaluate(async () => {
       try {
@@ -60,7 +79,7 @@ test('fails automatically in fixture teardown when a page requests an external o
 }) => {
   test.fail(true, 'External browser requests must fail the test during fixture teardown');
 
-  await page.goto('/');
+  await gotoGuardHarness(page);
   const fetchRejected = await page.evaluate(async () => {
     try {
       await fetch('https://example.com/forbidden-asset');
