@@ -1,0 +1,115 @@
+/**
+ * Katha-owned EPUB renderer adapter contract.
+ *
+ * All third-party rendering engine calls (foliate-js in M1+) must stay behind
+ * these types so UI, accessibility, read-aloud, and no-spoiler story analysis
+ * never couple directly to engine internals.
+ */
+
+/** Local EPUB bytes supplied by the browser (file picker, drag-and-drop, or IndexedDB). */
+export type BookSource = Blob | ArrayBuffer | Uint8Array;
+
+/** Supported reading flow modes. */
+export type ReadingLayout = 'paginated' | 'scrolled';
+
+/**
+ * A reader's position within a book.
+ *
+ * `sectionIndex` and `characterOffset` provide a deterministic, engine-neutral
+ * bound for no-spoiler prefix extraction. `cfi` is optional and used by engines
+ * such as foliate-js for exact visual restoration.
+ */
+export interface BookPosition {
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly cfi?: string;
+}
+
+/** Metadata describing a single linear or non-linear section in the book spine. */
+export interface SectionInfo {
+  readonly index: number;
+  readonly id: string;
+  readonly href: string;
+  readonly title?: string;
+  readonly linear: boolean;
+}
+
+/** Core publication metadata exposed by the renderer adapter. */
+export interface BookMetadata {
+  readonly title: string;
+  readonly authors: readonly string[];
+  readonly language?: string;
+}
+
+/** Plain text strictly up to the reader's position, used for no-spoiler analysis. */
+export interface PrefixText {
+  readonly position: BookPosition;
+  readonly sections: readonly string[];
+  readonly text: string;
+}
+
+/** Options for opening a book through a renderer adapter. */
+export interface OpenBookOptions {
+  readonly layout?: ReadingLayout;
+  readonly initialPosition?: BookPosition;
+}
+
+/** Active reading session returned when a book is opened. */
+export interface BookSession {
+  readonly metadata: BookMetadata;
+  readonly sections: readonly SectionInfo[];
+  currentPosition(): BookPosition;
+  goToSection(sectionIndex: number): Promise<BookPosition>;
+  nextSection(): Promise<BookPosition | null>;
+  previousSection(): Promise<BookPosition | null>;
+  readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
+  close(): Promise<void>;
+}
+
+/** Thin adapter interface hiding the underlying EPUB engine (foliate-js). */
+export interface BookRenderer {
+  readonly engineName: string;
+  open(source: BookSource, options?: OpenBookOptions): Promise<BookSession>;
+}
+
+/**
+ * Extracts only the text up to `position` from ordered section texts.
+ *
+ * Enforces Katha's no-spoiler invariant: text after `position.characterOffset`
+ * in the active section and any text in subsequent sections is never included.
+ */
+export function extractPrefixText(
+  sectionTexts: readonly string[],
+  position: BookPosition,
+): PrefixText {
+  const { sectionIndex, characterOffset, cfi } = position;
+
+  if (!Number.isInteger(sectionIndex) || sectionIndex < 0 || sectionIndex >= sectionTexts.length) {
+    throw new RangeError(`sectionIndex ${sectionIndex} is out of bounds for ${sectionTexts.length} sections`);
+  }
+  if (!Number.isInteger(characterOffset) || characterOffset < 0) {
+    throw new RangeError(`characterOffset must be a non-negative integer, received ${characterOffset}`);
+  }
+
+  const currentSection = sectionTexts[sectionIndex];
+  if (currentSection === undefined) {
+    throw new RangeError(`sectionIndex ${sectionIndex} is out of bounds for ${sectionTexts.length} sections`);
+  }
+
+  const clampedOffset = Math.min(characterOffset, currentSection.length);
+  const priorSections = sectionTexts.slice(0, sectionIndex);
+  const currentPrefix = currentSection.slice(0, clampedOffset);
+  const sections = [...priorSections, currentPrefix];
+
+  const normalizedPosition: BookPosition = {
+    sectionIndex,
+    characterOffset: clampedOffset,
+    ...(cfi !== undefined ? { cfi } : {}),
+  };
+
+  return {
+    position: normalizedPosition,
+    sections,
+    text: sections.join('\n'),
+  };
+}
