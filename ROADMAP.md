@@ -7,7 +7,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 
 ## M0: Foundations
 
-- [ ] Choose the EPUB rendering approach (own renderer, or an MIT/Apache/BSD-licensed engine such as foliate-js) and
+- [x] Choose the EPUB rendering approach (own renderer, or an MIT/Apache/BSD-licensed engine such as foliate-js) and
       record why in `docs/DECISIONS.md`
 - [ ] The suite harness: `npm run suites:fetch` downloads every outside suite at a pinned commit into `.suites/`
       (never committed), and `npm run scores` writes `scores/latest.json`
