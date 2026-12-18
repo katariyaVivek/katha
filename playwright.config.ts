@@ -8,7 +8,9 @@ export default defineConfig({
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: 0,
-  reporter: process.env.CI ? [['github'], ['list']] : 'list',
+  reporter: process.env.CI
+    ? [['github'], ['list'], ['./e2e/axe-score-reporter.ts']]
+    : [['list'], ['./e2e/axe-score-reporter.ts']],
   use: {
     baseURL: 'http://localhost:4173',
     trace: 'off',

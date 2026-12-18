@@ -1,1 +1,6 @@
-{}
+{
+  "axe.violations": {
+    "value": 0,
+    "better": "lower"
+  }
+}

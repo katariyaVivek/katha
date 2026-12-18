@@ -68,6 +68,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run suites:fetch
       # Suite runners added by the roadmap write .scores/*.json here before the merge below.
+      - run: npm run e2e
       - name: Fetch PR base branch
         if: github.event_name == 'pull_request'
         env:
