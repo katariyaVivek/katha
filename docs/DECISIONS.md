@@ -27,9 +27,9 @@ Katha is a server-free, browser-only e-book reader and installable PWA ([`CLAUDE
 
 ### Decision
 
-Adopt **`johnfactotum/foliate-js`** as Katha's EPUB rendering engine, isolated behind a thin, Katha-owned TypeScript renderer adapter in `src/renderer/`.
+Adopt **`johnfactotum/foliate-js`** (pinned to a specific commit SHA, e.g. `78914aef4466eb960965702401634c2cb348e9b1`, or vendored as an audited snapshot) as Katha's EPUB rendering engine, isolated behind a thin, Katha-owned TypeScript renderer adapter in `src/renderer/`.
 
-`foliate-js` is **not** installed in this M0 decision PR (`package.json` keeps zero runtime dependencies); installation and concrete adapter integration are deferred to M1. This PR establishes the decision record and the minimal adapter contract in `src/renderer/contract.ts`.
+`foliate-js` is **not** installed or vendored in M0 (`package.json` keeps zero runtime dependencies); pinning/vendoring `foliate-js`, updating `index.html`, updating `test/security/contract.ts` assertions, and implementing the concrete M1 adapter are deferred to the M1 renderer integration PRs. M0 establishes the decision record, the minimal adapter contract in `src/renderer/contract.ts`, and the defense-in-depth security architecture reconciled with [`docs/SECURITY.md`](SECURITY.md).
 
 ### Candidates Evaluated
 
@@ -55,16 +55,51 @@ Adopt **`johnfactotum/foliate-js`** as Katha's EPUB rendering engine, isolated b
 - **Read-aloud sentence and word highlighting:** `foliate-js` exposes section DOM documents, CFI locators, and annotation/overlayer APIs, allowing Katha to map Web Speech API (or EPUB Media Overlays) utterance boundaries to DOM `Range` highlights across chapters.
 - **No-spoiler prefix extraction:** `foliate-js` exposes ordered spine sections and CFI/DOM positions so Katha's adapter can extract plain text strictly for sections prior to the active section plus the text up to the reader's current offset in the active section—never exposing later text to M3–M5 analysis.
 
+### Security Architecture and Defense-in-Depth Pipeline
+
+#### Upstream `foliate-js` Iframe Behavior
+
+At pinned commit `78914aef4466eb960965702401634c2cb348e9b1`, both of `foliate-js`'s built-in renderers—`paginator.js:L242-L251` (reflowable content) and `fixed-layout.js:L84-L93` (fixed-layout spreads)—render EPUB resources into same-origin `blob:` `<iframe>` elements configured with `sandbox="allow-same-origin allow-scripts"` and directly read and manipulate `iframe.contentDocument`.
+
+As upstream `foliate-js` explicitly warns in its `README.md` Security section, `blob:` URLs inherit the parent application's origin and combining `allow-same-origin` with `allow-scripts` renders the HTML `iframe` sandbox attribute ineffective as a standalone security boundary. Because Katha treats every EPUB archive as untrusted input ([`docs/SECURITY.md`](SECURITY.md)), Katha cannot rely on `iframe` sandboxing alone and instead enforces a four-layer defense-in-depth security pipeline in M1 before any EPUB content is rendered.
+
+#### Four-Layer M1 Security Pipeline
+
+1. **Layer 1 — Browser-side ZIP pre-validation (before `makeZipLoader`):**
+   - Before passing raw archive bytes to `foliate-js`'s `makeZipLoader` (`view.js`), Katha's ingestion layer in `src/renderer/` validates the entire ZIP container in the browser against **SEC-03** (`ARCHIVE_LIMITS`: max compressed size, max total/per-entry uncompressed size enforced on actual inflated bytes via bounded decompression, max compression ratio, max entry count, forged header defense, and supported compression methods) and **SEC-04** (rejecting empty names, `..` traversal segments, absolute paths, Windows drive prefixes, backslashes, control characters, and duplicate normalized entry paths).
+   - Archives failing any SEC-03 or SEC-04 check are rejected before `foliate-js` opens or extracts them.
+
+2. **Layer 2 — DOM-based XHTML, SVG, and CSS sanitization (via `book.transformTarget`):**
+   - Katha hooks into `foliate-js`'s `book.transformTarget` (`data` event) to sanitize every XHTML, HTML, SVG, and CSS resource **before** `foliate-js` creates `blob:` URLs.
+   - Using DOM-based parsing and serialization (never regex-only filtering), the sanitizer strips `<script>` elements (in HTML, XHTML, and SVG), inline `on*` event handler attributes, `<object>`, `<embed>`, `<applet>`, `<base>`, `<meta http-equiv="refresh">`, dangerous URI schemes (`javascript:`, `vbscript:`, and executable `data:` URIs such as `data:text/html`), and all remote subresource URLs (`http://`, `https://`, protocol-relative `//`, `ws://`, `wss://` across HTML/SVG resource attributes and CSS `@import` / `url(...)`). Standard XML namespace declarations (`xmlns`, `xmlns:*`) are preserved.
+
+3. **Layer 3 — Per-document CSP injection (via `book.transformTarget`):**
+   - Within the same `book.transformTarget` (`data` event) pipeline, Katha injects a `<meta http-equiv="Content-Security-Policy">` element into every rendered XHTML and SVG document (before `blob:` URL creation) enforcing the **SEC-02** policy:
+     ```text
+     default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; style-src 'unsafe-inline' blob:; font-src blob: data:; media-src blob:
+     ```
+   - This enforces `script-src 'none'` and `connect-src 'none'` directly inside the browser engine even though `foliate-js` sets `allow-scripts` on the `<iframe>` element.
+
+4. **Layer 4 — Root application CSP (`index.html`, planned M1 update):**
+   - Today (`index.html:L7-L10`), Katha's root CSP sets `default-src 'self'` with no `frame-src` or `media-src` directive, which blocks `blob:` iframes.
+   - In the M1 renderer integration PR, `index.html:L7-L10` will be updated to add `frame-src blob:` and `media-src blob:` so `foliate-js` can mount sanitized `blob:` chapter frames and embedded book media, while keeping `script-src 'self'`, `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `form-action 'self'` completely intact.
+
+#### Residual Risk and Mitigation
+
+- **Residual risk:** Because `foliate-js` renders `blob:` documents with `sandbox="allow-same-origin allow-scripts"`, a simultaneous bypass of **both** Layer 2 (DOM-based sanitization) and Layer 3 (per-document `script-src 'none'` CSP) would allow untrusted EPUB script execution in Katha's origin, exposing browser storage (`localStorage`, `sessionStorage`, `IndexedDB`, and M4 AI API keys).
+- **Mitigation and verification:** Both independent layers (DOM sanitization and browser-enforced `script-src 'none'` + `connect-src 'none'` CSP) must hold on every rendered document, backed by automated M1 Playwright E2E tests against hostile EPUB fixtures (defined in [`docs/SECURITY.md`](SECURITY.md)). Keeping `foliate-js` strictly isolated behind `src/renderer/contract.ts` ensures Katha can adopt a stronger browser isolation primitive or swap rendering engines later without rewriting the application.
+
 ### Consequences and Adapter Boundary Rules
 
 1. **Strict isolation inside `src/renderer/`:**
-   - Only the concrete adapter implementation inside `src/renderer/` (to be added in M1) may import `foliate-js`.
+   - Only the concrete adapter implementation inside `src/renderer/` (to be added in M1) may import `foliate-js` (pinned by commit SHA or vendored).
    - Application UI, IndexedDB storage, read-aloud, and story-analysis modules depend exclusively on the Katha-owned types in `src/renderer/contract.ts`.
 2. **Katha-owned responsibilities at the boundary:**
+   - **Security pipeline:** Katha owns browser-side ZIP pre-validation (SEC-03/SEC-04), `book.transformTarget` DOM sanitization (SEC-01/SEC-02), and per-document CSP injection (SEC-02) inside `src/renderer/`, verified by both unit tests and M1 Playwright isolation tests.
    - **Accessibility & keyboard navigation:** Katha owns outer landmarks, focus management, keyboard shortcuts, theme contrast tokens, and `axe-core` compliance; the adapter must forward and normalize keyboard/focus events across rendered frames.
    - **No-spoiler prefix extraction:** The adapter exposes `readPrefixText(upTo?)` backed by Katha's `extractPrefixText` invariant so that appending text after the reader's current position can never alter previously extracted prefix text.
    - **Position stability:** Reading positions are represented via Katha's `BookPosition` (section index, character offset, and optional CFI) so persistence and restoration remain decoupled from engine-specific formats.
 3. **Engine portability:**
-   - If `foliate-js` ever becomes unmaintained or fails a future requirement, Katha can replace it by implementing `BookRenderer` and `BookSession` with another engine (or a custom renderer) without rewriting UI, accessibility, read-aloud, or story-analysis code.
+   - If `foliate-js` ever becomes unmaintained, fails a future requirement, or a stronger browser isolation primitive becomes available (e.g., an opaque-origin rendering model that preserves full EPUB 3 and accessibility fidelity), Katha can replace it by implementing `BookRenderer` and `BookSession` with another engine (or a custom renderer) without rewriting UI, accessibility, read-aloud, or story-analysis code.
 4. **Deferred integration:**
-   - Installing `foliate-js` and implementing the M1 concrete adapter happen in M1, keeping M0 minimal and `package.json` free of runtime dependencies until needed.
+   - Pinning/vendoring `foliate-js`, editing `index.html:L7-L10`, updating `test/security/contract.ts` assertions for the defense-in-depth model, and implementing the M1 concrete adapter happen in the M1 renderer integration PRs, keeping M0 minimal and `package.json` free of runtime dependencies until needed.
