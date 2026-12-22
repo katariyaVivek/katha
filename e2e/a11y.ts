@@ -81,7 +81,62 @@ async function assertLandmarksInAccessibilityTree(page: Page, modeName: string):
   expect(snapshot, `expected accessibility tree in ${modeName} to include main landmark`).toMatch(/\bmain\b/);
 }
 
-async function assertKeyboardTabTraversal(page: Page, modeName: string): Promise<void> {
+export interface RunAxeScanOptions {
+  readonly allowedIncompleteRules?: readonly string[];
+}
+
+export interface CheckAccessibilityOptions extends RunAxeScanOptions {
+  readonly allowZeroTabbable?: boolean;
+}
+
+function countRuleNodes(rules: readonly { readonly nodes: readonly unknown[] }[]): number {
+  return rules.reduce((sum, rule) => sum + Math.max(rule.nodes.length, 1), 0);
+}
+
+export async function runAxeScan(
+  page: Page,
+  testInfo: TestInfo,
+  label: string,
+  options: RunAxeScanOptions = {},
+): Promise<Awaited<ReturnType<AxeBuilder['analyze']>>> {
+  const results = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
+  const violationNodes = countRuleNodes(results.violations);
+  const incompleteNodes = countRuleNodes(results.incomplete);
+  const incompleteRuleIds = results.incomplete.map((rule) => rule.id);
+
+  await testInfo.attach(AXE_VIOLATIONS_ATTACHMENT, {
+    contentType: 'application/json',
+    body: Buffer.from(
+      JSON.stringify({
+        mode: label,
+        violations: violationNodes,
+        violationRules: results.violations.length,
+        incomplete: {
+          nodes: incompleteNodes,
+          ruleIds: incompleteRuleIds,
+        },
+      }),
+    ),
+  });
+
+  const allowedIncomplete = new Set(options.allowedIncompleteRules ?? []);
+  const unexpectedIncomplete = results.incomplete.filter((rule) => !allowedIncomplete.has(rule.id));
+  if (unexpectedIncomplete.length > 0) {
+    const summary = unexpectedIncomplete
+      .map((rule) => `${rule.id} (${Math.max(rule.nodes.length, 1)} node(s))`)
+      .join(', ');
+    console.warn(`axe-core reported incomplete checks in ${label}: ${summary}`);
+  }
+
+  expect(results.violations, `expected zero WCAG 2.2 AA violations in ${label}`).toEqual([]);
+  return results;
+}
+
+export async function assertKeyboardTabTraversal(
+  page: Page,
+  modeName: string,
+  options: { readonly allowZeroTabbable?: boolean } = {},
+): Promise<void> {
   const tabbableCount = await page.evaluate(() => {
     const selector = [
       'a[href]',
@@ -100,9 +155,11 @@ async function assertKeyboardTabTraversal(page: Page, modeName: string): Promise
     }).length;
   });
 
-  if (tabbableCount === 0) {
+  if (tabbableCount === 0 && options.allowZeroTabbable) {
     return;
   }
+
+  expect(tabbableCount, `expected at least one visible tabbable control in ${modeName}`).toBeGreaterThan(0);
 
   const maxSteps = Math.min(tabbableCount, 20);
   let previousIndex = -1;
@@ -139,15 +196,14 @@ async function assertKeyboardTabTraversal(page: Page, modeName: string): Promise
   expect(reachedControls, `expected at least one focusable control in ${modeName}`).toBeGreaterThan(0);
 }
 
-export async function checkAccessibility(page: Page, testInfo: TestInfo, mode: A11yMode): Promise<void> {
+export async function checkAccessibility(
+  page: Page,
+  testInfo: TestInfo,
+  mode: A11yMode,
+  options: CheckAccessibilityOptions = {},
+): Promise<void> {
   await assertLandmarksInAccessibilityTree(page, mode.name);
   await assertNoHorizontalOverflow(page, mode.name);
-  await assertKeyboardTabTraversal(page, mode.name);
-
-  const results = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
-  await testInfo.attach(AXE_VIOLATIONS_ATTACHMENT, {
-    contentType: 'application/json',
-    body: Buffer.from(JSON.stringify({ mode: mode.name, violations: results.violations.length })),
-  });
-  expect(results.violations, `expected zero WCAG 2.2 AA violations in ${mode.name}`).toEqual([]);
+  await assertKeyboardTabTraversal(page, mode.name, options);
+  await runAxeScan(page, testInfo, mode.name, options);
 }
