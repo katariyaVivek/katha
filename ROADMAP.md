@@ -11,7 +11,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
       record why in `docs/DECISIONS.md`
 - [x] The suite harness: `npm run suites:fetch` downloads every outside suite at a pinned commit into `.suites/`
       (never committed), and `npm run scores` writes `scores/latest.json`
-- [ ] A Project Gutenberg sample library of five public-domain novels for tests and demos, fetched, not committed
+- [x] A Project Gutenberg sample library of five public-domain novels for tests and demos, fetched, not committed
 
 ## M1: Opens and reads any book
 

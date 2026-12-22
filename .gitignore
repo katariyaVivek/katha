@@ -2,6 +2,7 @@ node_modules/
 dist/
 .suites/
 .scores/
+.samples/
 scores/latest.json
 test-results/
 playwright-report/

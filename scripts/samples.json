@@ -1,0 +1,42 @@
+[
+  {
+    "id": "frankenstein",
+    "gutenbergId": 84,
+    "title": "Frankenstein; Or, The Modern Prometheus",
+    "author": "Mary Wollstonecraft Shelley",
+    "filename": "frankenstein.epub",
+    "url": "https://www.gutenberg.org/ebooks/84.epub3.images"
+  },
+  {
+    "id": "moby-dick",
+    "gutenbergId": 2701,
+    "title": "Moby-Dick; or, The Whale",
+    "author": "Herman Melville",
+    "filename": "moby-dick.epub",
+    "url": "https://www.gutenberg.org/ebooks/2701.epub3.images"
+  },
+  {
+    "id": "dracula",
+    "gutenbergId": 345,
+    "title": "Dracula",
+    "author": "Bram Stoker",
+    "filename": "dracula.epub",
+    "url": "https://www.gutenberg.org/ebooks/345.epub3.images"
+  },
+  {
+    "id": "jekyll-and-hyde",
+    "gutenbergId": 43,
+    "title": "The Strange Case of Dr. Jekyll and Mr. Hyde",
+    "author": "Robert Louis Stevenson",
+    "filename": "jekyll-and-hyde.epub",
+    "url": "https://www.gutenberg.org/ebooks/43.epub3.images"
+  },
+  {
+    "id": "the-time-machine",
+    "gutenbergId": 35,
+    "title": "The Time Machine",
+    "author": "H. G. Wells",
+    "filename": "the-time-machine.epub",
+    "url": "https://www.gutenberg.org/ebooks/35.epub3.images"
+  }
+]
