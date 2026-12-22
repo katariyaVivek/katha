@@ -12,7 +12,7 @@ import {
   validateZipArchive,
 } from './contract';
 import { createValidEpub } from './fixtures';
-import { buildZipBuffer, ZIP_METHOD_STORE } from './zip-builder';
+import { buildZipBuffer, parseZipEntries, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from './zip-builder';
 
 describe('security contract assertions (SEC-01..SEC-06)', () => {
   describe('SEC-01: iframe sandbox and active content scanning', () => {
@@ -41,6 +41,65 @@ describe('security contract assertions (SEC-01..SEC-06)', () => {
       const threats = scanEpubContentForThreats(unsafeXhtml);
       expect(threats.some((t) => t.kind === 'ACTIVE_EMBED')).toBe(true);
       expect(threats.some((t) => t.kind === 'REMOTE_RESOURCE')).toBe(true);
+    });
+
+    it('rejects executable data: URIs while allowing safe raster image data: URIs', () => {
+      const safeRasterXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml">
+          <body>
+            <img src="data:image/png;base64,iVBORw0KGgo=" alt="png" />
+            <img src="data:image/jpeg;base64,/9j/4AAQ=" alt="jpeg" />
+            <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="gif" />
+            <img src="data:image/webp;base64,UklGRh4=" alt="webp" />
+          </body>
+        </html>`;
+      expect(scanEpubContentForThreats(safeRasterXhtml)).toEqual([]);
+
+      const executableDataXhtml = `
+        <a href="data:text/html,<script>alert(1)</script>">html</a>
+        <img src="data:image/svg+xml;base64,PHN2Zz4=" alt="svg" />
+        <a href=data:text/html;base64,PHNjcmlwdD4=>unquoted</a>`;
+      const threats = scanEpubContentForThreats(executableDataXhtml);
+      expect(threats.filter((t) => t.kind === 'EXECUTABLE_DATA_URI')).toHaveLength(3);
+    });
+
+    it('flags unquoted script URI and remote resource attributes', () => {
+      const unquotedXhtml = `
+        <a href=javascript:alert(1)>js</a>
+        <form action=vbscript:msgbox(1)></form>
+        <img src=https://evil.example/x.png alt="x" />
+        <link rel="stylesheet" href=//evil.example/style.css />`;
+      const threats = scanEpubContentForThreats(unquotedXhtml);
+      expect(threats.filter((t) => t.kind === 'JAVASCRIPT_URI')).toHaveLength(2);
+      expect(threats.filter((t) => t.kind === 'REMOTE_RESOURCE')).toHaveLength(2);
+    });
+
+    it('flags <iframe>, srcdoc, remote srcset URLs, and active or remote SVG elements', () => {
+      const safeMediaAndSvg = `
+        <img src="cover.png" srcset="cover.png 1x, cover-2x.png 2x" alt="local" />
+        <svg xmlns="http://www.w3.org/2000/svg"><defs><circle id="dot" r="4"/></defs><use href="#dot"/></svg>`;
+      expect(scanEpubContentForThreats(safeMediaAndSvg)).toEqual([]);
+
+      const iframeThreats = scanEpubContentForThreats('<iframe src="ch1.xhtml"></iframe>');
+      expect(iframeThreats.some((t) => t.kind === 'ACTIVE_EMBED')).toBe(true);
+
+      const srcdocThreats = scanEpubContentForThreats('<iframe srcdoc="<p>x</p>"></iframe>');
+      expect(srcdocThreats.filter((t) => t.kind === 'ACTIVE_EMBED').length).toBeGreaterThanOrEqual(2);
+
+      const srcsetThreats = scanEpubContentForThreats(
+        '<img srcset="local.png 1x, https://evil.example/2x.png 2x" /><source srcset=//evil.example/a.webp />',
+      );
+      expect(srcsetThreats.filter((t) => t.kind === 'REMOTE_RESOURCE')).toHaveLength(2);
+
+      const svgUseRemote = scanEpubContentForThreats(
+        '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><use xlink:href="https://evil.example/a.svg#x"/><use href="https://evil.example/b.svg#y"/></svg>',
+      );
+      expect(svgUseRemote.filter((t) => t.kind === 'SVG_ACTIVE_ELEMENT')).toHaveLength(2);
+
+      const svgActive = scanEpubContentForThreats(
+        '<svg xmlns="http://www.w3.org/2000/svg"><animate attributeName="x" to="1"/><set attributeName="y" to="2"/><foreignObject><p>hi</p></foreignObject></svg>',
+      );
+      expect(svgActive.filter((t) => t.kind === 'SVG_ACTIVE_ELEMENT')).toHaveLength(3);
     });
   });
 
@@ -91,6 +150,96 @@ describe('security contract assertions (SEC-01..SEC-06)', () => {
       const result = validateZipArchive(badNameZip);
       expect(result.ok).toBe(false);
       expect(result.violations.some((v) => v.code === 'INVALID_ENTRY_NAME')).toBe(true);
+    });
+
+    it('rejects Local File Header vs Central Directory mismatches in parseZipEntries and validateZipArchive', () => {
+      const mismatchCases = [
+        buildZipBuffer([{ name: 'a.txt', localNameOverride: 'b.txt', data: 'hello', method: ZIP_METHOD_DEFLATE }]),
+        buildZipBuffer([
+          { name: 'a.txt', localMethodOverride: ZIP_METHOD_STORE, data: 'hello', method: ZIP_METHOD_DEFLATE },
+        ]),
+        buildZipBuffer([{ name: 'a.txt', localCrc32Override: 0x12345678, data: 'hello', method: ZIP_METHOD_DEFLATE }]),
+        buildZipBuffer([{ name: 'a.txt', localCompressedSizeOverride: 999, data: 'hello', method: ZIP_METHOD_DEFLATE }]),
+        buildZipBuffer([
+          { name: 'a.txt', localUncompressedSizeOverride: 999, data: 'hello', method: ZIP_METHOD_DEFLATE },
+        ]),
+      ];
+
+      for (const zip of mismatchCases) {
+        expect(parseZipEntries(zip).ok).toBe(false);
+        const validation = validateZipArchive(zip);
+        expect(validation.ok).toBe(false);
+        expect(validation.violations.some((v) => v.code === 'MALFORMED_ARCHIVE')).toBe(true);
+      }
+
+      // Data-descriptor style zeroed local CRC32/sizes remain accepted when name and method match
+      const dataDescriptorZip = buildZipBuffer([
+        {
+          name: 'a.txt',
+          data: 'hello',
+          method: ZIP_METHOD_DEFLATE,
+          localCrc32Override: 0,
+          localCompressedSizeOverride: 0,
+          localUncompressedSizeOverride: 0,
+        },
+      ]);
+      expect(parseZipEntries(dataDescriptorZip).ok).toBe(true);
+      expect(validateZipArchive(dataDescriptorZip).ok).toBe(true);
+    });
+
+    it('rejects inflated payloads whose CRC32 does not match the header checksum', () => {
+      const badCrcZip = buildZipBuffer([
+        { name: 'OEBPS/ch1.xhtml', data: '<html/>', method: ZIP_METHOD_DEFLATE, crc32Override: 0xbadc0ffe },
+      ]);
+      const result = validateZipArchive(badCrcZip);
+      expect(result.ok).toBe(false);
+      expect(result.violations.some((v) => v.code === 'CRC32_MISMATCH')).toBe(true);
+    });
+
+    it('rejects path traversal, absolute paths, backslashes, and control characters in container.xml and OPF manifest hrefs', () => {
+      const makeContainer = (fullPath: string) =>
+        `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="${fullPath}" media-type="application/oebps-package+xml"/></rootfiles></container>`;
+      const makeOpf = (href: string) =>
+        `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="x" href="${href}" media-type="application/xhtml+xml"/></manifest></package>`;
+
+      // Bad container.xml full-path vectors
+      for (const badFullPath of [
+        '../outside.opf',
+        '%2e%2e%2foutside.opf',
+        '/etc/passwd',
+        'OEBPS\\content.opf',
+        'OEBPS/content%00.opf',
+      ]) {
+        const zip = buildZipBuffer([
+          { name: 'META-INF/container.xml', data: makeContainer(badFullPath), method: ZIP_METHOD_DEFLATE },
+        ]);
+        const result = validateZipArchive(zip);
+        expect(result.ok, `container full-path "${badFullPath}" should fail`).toBe(false);
+      }
+
+      // Bad OPF manifest href vectors (OPF at OEBPS/content.opf)
+      for (const badHref of [
+        '../../etc/passwd',
+        '%2e%2e/%2e%2e/etc/passwd',
+        '/etc/passwd',
+        '..\\evil.xhtml',
+        'chapter1%0a.xhtml',
+      ]) {
+        const zip = buildZipBuffer([
+          { name: 'META-INF/container.xml', data: makeContainer('OEBPS/content.opf'), method: ZIP_METHOD_DEFLATE },
+          { name: 'OEBPS/content.opf', data: makeOpf(badHref), method: ZIP_METHOD_DEFLATE },
+        ]);
+        const result = validateZipArchive(zip);
+        expect(result.ok, `OPF manifest href "${badHref}" should fail`).toBe(false);
+      }
+
+      // Valid intra-archive relative OPF href (OEBPS/opf/content.opf -> ../text/ch1.xhtml) passes
+      const validRelativeZip = buildZipBuffer([
+        { name: 'META-INF/container.xml', data: makeContainer('OEBPS/opf/content.opf'), method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/opf/content.opf', data: makeOpf('../text/ch1.xhtml'), method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/text/ch1.xhtml', data: '<html/>', method: ZIP_METHOD_DEFLATE },
+      ]);
+      expect(validateZipArchive(validRelativeZip).ok).toBe(true);
     });
   });
 

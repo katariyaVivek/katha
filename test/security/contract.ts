@@ -1,4 +1,4 @@
-import { inflateZipEntryBounded, parseZipEntries } from './zip-builder';
+import { computeCrc32, inflateZipEntryBounded, parseZipEntries } from './zip-builder';
 
 /**
  * Canonical archive ingestion limits documented in docs/SECURITY.md (SEC-03).
@@ -56,6 +56,7 @@ export type ArchiveViolationCode =
   | 'MAX_UNCOMPRESSED_BYTES_EXCEEDED'
   | 'MAX_COMPRESSION_RATIO_EXCEEDED'
   | 'FORGED_UNCOMPRESSED_SIZE'
+  | 'CRC32_MISMATCH'
   | 'UNSUPPORTED_COMPRESSION_METHOD';
 
 export interface ArchiveViolation {
@@ -190,6 +191,7 @@ export function validateZipArchive(
   }
 
   const seenPaths = new Set<string>();
+  const xmlEntries = new Map<string, string>();
   let totalUncompressedBytes = 0;
 
   for (const entry of entries) {
@@ -274,6 +276,15 @@ export function validateZipArchive(
       });
     }
 
+    const actualCrc32 = computeCrc32(inflated.data);
+    if (actualCrc32 !== entry.crc32) {
+      violations.push({
+        code: 'CRC32_MISMATCH',
+        entry: entry.name,
+        message: `Entry "${entry.name}" inflated CRC32 (0x${actualCrc32.toString(16).padStart(8, '0')}) does not match header CRC32 (0x${entry.crc32.toString(16).padStart(8, '0')}).`,
+      });
+    }
+
     if (entry.compressedSize > 0 && actualSize / entry.compressedSize > limits.maxCompressionRatio) {
       violations.push({
         code: 'MAX_COMPRESSION_RATIO_EXCEEDED',
@@ -290,7 +301,19 @@ export function validateZipArchive(
         message: `Archive total uncompressed size (${totalUncompressedBytes} bytes) exceeds limit (${limits.maxUncompressedBytes} bytes).`,
       });
     }
+
+    if (
+      nameCheck.normalized !== null &&
+      (nameCheck.normalized === 'META-INF/container.xml' ||
+        nameCheck.normalized.toLowerCase().endsWith('.opf') ||
+        nameCheck.normalized.toLowerCase().endsWith('.xml'))
+    ) {
+      xmlEntries.set(nameCheck.normalized, inflated.data.toString('utf8'));
+    }
   }
+
+  // 4. Validate internal EPUB XML references (META-INF/container.xml & OPF manifest hrefs) per SEC-04
+  violations.push(...validateEpubXmlReferences(xmlEntries));
 
   return {
     ok: violations.length === 0,
@@ -303,24 +326,227 @@ export function validateZipArchive(
   };
 }
 
+function decodePercentEncodedPath(rawPath: string): { decoded: string; malformed: boolean } {
+  let current = rawPath;
+  let malformed = false;
+
+  for (let pass = 0; pass < 3; pass++) {
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      malformed = true;
+      next = current.replace(/%([0-9a-fA-F]{2})/g, (_match, hex: string) =>
+        String.fromCharCode(Number.parseInt(hex, 16)),
+      );
+    }
+    if (next === current) {
+      break;
+    }
+    current = next;
+  }
+
+  return { decoded: current, malformed };
+}
+
+function validateXmlReferencePath(
+  rawRef: string,
+  baseDirSegments: readonly string[],
+  sourceEntry: string,
+  attributeLabel: string,
+): { resolved: string | null; violations: ArchiveViolation[] } {
+  const violations: ArchiveViolation[] = [];
+
+  if (rawRef.length === 0) {
+    violations.push({
+      code: 'INVALID_ENTRY_NAME',
+      entry: sourceEntry,
+      message: `${sourceEntry} ${attributeLabel} reference must not be empty.`,
+    });
+    return { resolved: null, violations };
+  }
+
+  // Strip fragment identifier after checking raw control chars
+  const hashIndex = rawRef.indexOf('#');
+  const rawWithoutFragment = hashIndex === -1 ? rawRef : rawRef.slice(0, hashIndex);
+  const { decoded } = decodePercentEncodedPath(rawWithoutFragment);
+
+  // Check control characters on both raw and decoded forms
+  for (const candidate of [rawRef, decoded]) {
+    let hasControl = false;
+    for (let i = 0; i < candidate.length; i++) {
+      const code = candidate.charCodeAt(i);
+      if (code <= 0x1f || code === 0x7f) {
+        violations.push({
+          code: 'INVALID_ENTRY_NAME',
+          entry: sourceEntry,
+          message: `${sourceEntry} ${attributeLabel} "${rawRef}" contains control character 0x${code.toString(16).padStart(2, '0')}.`,
+        });
+        hasControl = true;
+        break;
+      }
+    }
+    if (hasControl) {
+      break;
+    }
+  }
+
+  // Reject backslashes (raw or percent-decoded)
+  if (rawWithoutFragment.includes('\\') || decoded.includes('\\')) {
+    violations.push({
+      code: decoded.includes('..') || rawWithoutFragment.includes('..') ? 'PATH_TRAVERSAL' : 'INVALID_ENTRY_NAME',
+      entry: sourceEntry,
+      message: `${sourceEntry} ${attributeLabel} "${rawRef}" contains a backslash separator.`,
+    });
+  }
+
+  // Reject absolute paths and Windows drive prefixes (raw or percent-decoded)
+  if (
+    decoded.startsWith('/') ||
+    decoded.startsWith('\\') ||
+    /^[A-Za-z]:[\\/]/.test(decoded) ||
+    rawWithoutFragment.startsWith('/') ||
+    rawWithoutFragment.startsWith('\\') ||
+    /^[A-Za-z]:[\\/]/.test(rawWithoutFragment)
+  ) {
+    violations.push({
+      code: 'ABSOLUTE_PATH',
+      entry: sourceEntry,
+      message: `${sourceEntry} ${attributeLabel} "${rawRef}" uses an absolute path.`,
+    });
+  }
+
+  // Resolve segments relative to baseDirSegments and reject any traversal escaping archive root
+  const stack = [...baseDirSegments];
+  const segments = decoded.split(/[\\/]/);
+  let escapedRoot = false;
+  for (const segment of segments) {
+    if (segment === '' || segment === '.') {
+      continue;
+    }
+    if (segment === '..') {
+      if (stack.length === 0) {
+        escapedRoot = true;
+        break;
+      }
+      stack.pop();
+    } else {
+      stack.push(segment);
+    }
+  }
+
+  if (escapedRoot) {
+    violations.push({
+      code: 'PATH_TRAVERSAL',
+      entry: sourceEntry,
+      message: `${sourceEntry} ${attributeLabel} "${rawRef}" escapes the archive root.`,
+    });
+  }
+
+  if (violations.length > 0) {
+    return { resolved: null, violations };
+  }
+
+  if (stack.length === 0) {
+    violations.push({
+      code: 'INVALID_ENTRY_NAME',
+      entry: sourceEntry,
+      message: `${sourceEntry} ${attributeLabel} "${rawRef}" resolves to an empty path.`,
+    });
+    return { resolved: null, violations };
+  }
+
+  return { resolved: stack.join('/'), violations };
+}
+
+function stripXmlComments(xml: string): string {
+  return xml.replace(/<!--[\s\S]*?-->/g, '');
+}
+
+function validateEpubXmlReferences(xmlEntries: ReadonlyMap<string, string>): ArchiveViolation[] {
+  const containerXml = xmlEntries.get('META-INF/container.xml');
+  if (containerXml === undefined) {
+    return [];
+  }
+
+  const violations: ArchiveViolation[] = [];
+  const cleanContainer = stripXmlComments(containerXml);
+  const rootfileRegex = /<\s*(?:[a-zA-Z_][\w.-]*:)?rootfile\b([^>]*)>/gi;
+  const fullPathAttrRegex = /(?:^|\s)full-path\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+
+  const opfPaths: string[] = [];
+  let rootfileMatch: RegExpExecArray | null;
+  while ((rootfileMatch = rootfileRegex.exec(cleanContainer)) !== null) {
+    const attrs = rootfileMatch[1] ?? '';
+    const attrMatch = fullPathAttrRegex.exec(attrs);
+    if (!attrMatch) {
+      continue;
+    }
+    const rawFullPath = attrMatch[1] ?? attrMatch[2] ?? '';
+    const check = validateXmlReferencePath(rawFullPath, [], 'META-INF/container.xml', 'full-path');
+    violations.push(...check.violations);
+    if (check.resolved !== null) {
+      opfPaths.push(check.resolved);
+    }
+  }
+
+  for (const opfPath of opfPaths) {
+    const opfXml = xmlEntries.get(opfPath);
+    if (opfXml === undefined) {
+      continue;
+    }
+
+    const opfSegments = opfPath.split('/');
+    const opfBaseDir = opfSegments.slice(0, -1);
+    const cleanOpf = stripXmlComments(opfXml);
+    const manifestRegex = /<\s*(?:[a-zA-Z_][\w.-]*:)?manifest\b[^>]*>([\s\S]*?)<\s*\/\s*(?:[a-zA-Z_][\w.-]*:)?manifest\s*>/gi;
+    const itemRegex = /<\s*(?:[a-zA-Z_][\w.-]*:)?item\b([^>]*)>/gi;
+    const hrefAttrRegex = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+
+    let manifestMatch: RegExpExecArray | null;
+    while ((manifestMatch = manifestRegex.exec(cleanOpf)) !== null) {
+      const manifestBody = manifestMatch[1] ?? '';
+      let itemMatch: RegExpExecArray | null;
+      itemRegex.lastIndex = 0;
+      while ((itemMatch = itemRegex.exec(manifestBody)) !== null) {
+        const attrs = itemMatch[1] ?? '';
+        const hrefMatch = hrefAttrRegex.exec(attrs);
+        if (!hrefMatch) {
+          continue;
+        }
+        const rawHref = hrefMatch[1] ?? hrefMatch[2] ?? '';
+        const check = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href');
+        violations.push(...check.violations);
+      }
+    }
+  }
+
+  return violations;
+}
+
 export type ContentThreatKind =
   | 'INLINE_SCRIPT'
   | 'EVENT_HANDLER'
   | 'JAVASCRIPT_URI'
+  | 'EXECUTABLE_DATA_URI'
   | 'REMOTE_RESOURCE'
-  | 'ACTIVE_EMBED';
+  | 'ACTIVE_EMBED'
+  | 'SVG_ACTIVE_ELEMENT';
 
 export interface ContentThreat {
   kind: ContentThreatKind;
   match: string;
 }
 
+const SAFE_RASTER_DATA_URI_REGEX = /^data:\s*image\/(?:png|jpeg|gif|webp)\s*[;,]/i;
+
 /**
- * Scans XHTML/HTML/SVG/CSS content for active scripts, javascript: URIs, and remote subresources
+ * Scans XHTML/HTML/SVG/CSS content for active scripts, executable data:/javascript: URIs,
+ * remote subresources, iframes, srcdoc, srcset remote URLs, and active SVG elements
  * forbidden by SEC-01 and SEC-02.
  *
- * Intentionally ignores XML namespace declarations (`xmlns`, `xmlns:*`), which are standard
- * identifiers in valid EPUB 3 XHTML documents.
+ * Intentionally ignores XML namespace declarations (`xmlns`, `xmlns:*`) and benign raster
+ * image `data:` URIs (`data:image/png`, `data:image/jpeg`, `data:image/gif`, `data:image/webp`).
  */
 export function scanEpubContentForThreats(content: string): ContentThreat[] {
   const threats: ContentThreat[] = [];
@@ -330,15 +556,15 @@ export function scanEpubContentForThreats(content: string): ContentThreat[] {
     { kind: 'INLINE_SCRIPT', regex: /<\s*script\b[^>]*>/gi },
     // Inline event handlers such as onload=, onerror=, onclick=
     { kind: 'EVENT_HANDLER', regex: /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi },
-    // javascript: or vbscript: URIs in attributes
+    // javascript: or vbscript: URIs in quoted or unquoted attributes
     {
       kind: 'JAVASCRIPT_URI',
-      regex: /\b(?:href|src|action|formaction|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*')/gi,
+      regex: /(?:^|\s)(?:href|src|action|formaction|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*'|(?:javascript|vbscript):[^\s>]+)/gi,
     },
-    // Remote URLs in resource-loading HTML/SVG attributes (excluding xmlns)
+    // Remote URLs in quoted or unquoted resource-loading HTML/SVG attributes (excluding xmlns)
     {
       kind: 'REMOTE_RESOURCE',
-      regex: /\b(?:src|href|poster|data|action|formaction|xlink:href|background)\s*=\s*(?:"\s*(?:https?:|wss?:|\/\/)[^"]*"|'\s*(?:https?:|wss?:|\/\/)[^']*')/gi,
+      regex: /(?:^|\s)(?:src|href|poster|data|action|formaction|xlink:href|background)\s*=\s*(?:"\s*(?:https?:|wss?:|\/\/)[^"]*"|'\s*(?:https?:|wss?:|\/\/)[^']*'|(?:https?:|wss?:|\/\/)[^\s>]+)/gi,
     },
     // Remote URLs in CSS @import or url(...)
     {
@@ -349,15 +575,58 @@ export function scanEpubContentForThreats(content: string): ContentThreat[] {
       kind: 'REMOTE_RESOURCE',
       regex: /url\(\s*['"]?\s*(?:https?:|\/\/)[^'")\s]+['"]?\s*\)/gi,
     },
-    // Active plugin / redirect elements
-    { kind: 'ACTIVE_EMBED', regex: /<\s*(?:object|embed|applet|base)\b[^>]*>/gi },
+    // Active plugin, iframe, srcdoc, and redirect elements
+    { kind: 'ACTIVE_EMBED', regex: /<\s*(?:iframe|object|embed|applet|base)\b[^>]*>/gi },
+    { kind: 'ACTIVE_EMBED', regex: /(?:^|\s)srcdoc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi },
     { kind: 'ACTIVE_EMBED', regex: /<\s*meta\b[^>]*http-equiv\s*=\s*['"]?refresh['"]?[^>]*>/gi },
+    // Active or remote SVG elements (<use> with remote href/xlink:href, <animate*>, <set>, <foreignObject>)
+    {
+      kind: 'SVG_ACTIVE_ELEMENT',
+      regex: /<\s*use\b[^>]*\s(?:xlink:)?href\s*=\s*(?:"\s*(?:https?:|wss?:|\/\/)[^"]*"|'\s*(?:https?:|wss?:|\/\/)[^']*'|(?:https?:|wss?:|\/\/)[^\s>]+)[^>]*>/gi,
+    },
+    {
+      kind: 'SVG_ACTIVE_ELEMENT',
+      regex: /<\s*(?:animate|animateTransform|animateMotion|set|foreignObject)\b[^>]*>/gi,
+    },
   ];
 
   for (const { kind, regex } of patterns) {
     let m: RegExpExecArray | null;
     while ((m = regex.exec(content)) !== null) {
       threats.push({ kind, match: m[0].trim() });
+    }
+  }
+
+  // Executable or non-raster-image data: URIs in navigation/resource attributes (quoted or unquoted)
+  const dataUriAttrRegex =
+    /(?:^|\s)(?:href|src|action|formaction|xlink:href|data|poster|background)\s*=\s*(?:"(\s*data:[^"]*)"|'(\s*data:[^']*)'|(data:[^\s>]+))/gi;
+  let dataMatch: RegExpExecArray | null;
+  while ((dataMatch = dataUriAttrRegex.exec(content)) !== null) {
+    const uri = (dataMatch[1] ?? dataMatch[2] ?? dataMatch[3] ?? '').trim();
+    if (!SAFE_RASTER_DATA_URI_REGEX.test(uri)) {
+      threats.push({ kind: 'EXECUTABLE_DATA_URI', match: dataMatch[0].trim() });
+    }
+  }
+
+  // Remote URLs or executable data: URIs inside srcset candidate lists (quoted or unquoted)
+  const srcsetAttrRegex = /(?:^|\s)srcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+  let srcsetMatch: RegExpExecArray | null;
+  while ((srcsetMatch = srcsetAttrRegex.exec(content)) !== null) {
+    const srcsetValue = srcsetMatch[1] ?? srcsetMatch[2] ?? srcsetMatch[3] ?? '';
+    const remoteCandidateRegex = /(?:^|[\s,])((?:https?:|wss?:|\/\/)[^\s,]+)/gi;
+    let remoteMatch: RegExpExecArray | null;
+    while ((remoteMatch = remoteCandidateRegex.exec(srcsetValue)) !== null) {
+      const candidate = remoteMatch[1] ?? remoteMatch[0];
+      threats.push({ kind: 'REMOTE_RESOURCE', match: `srcset=${candidate.trim()}` });
+    }
+
+    const dataCandidateRegex = /(?:^|[\s,])(data:[^\s]+)/gi;
+    let srcsetDataMatch: RegExpExecArray | null;
+    while ((srcsetDataMatch = dataCandidateRegex.exec(srcsetValue)) !== null) {
+      const candidate = (srcsetDataMatch[1] ?? '').trim();
+      if (!SAFE_RASTER_DATA_URI_REGEX.test(candidate)) {
+        threats.push({ kind: 'EXECUTABLE_DATA_URI', match: `srcset=${candidate}` });
+      }
     }
   }
 

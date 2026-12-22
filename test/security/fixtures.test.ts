@@ -3,14 +3,23 @@ import { scanEpubContentForThreats, validateZipArchive } from './contract';
 import {
   ADVERSARIAL_FIXTURES,
   createAbsolutePathEpub,
+  createActiveSvgEpub,
   createBackslashTraversalEpub,
+  createContainerPathTraversalEpub,
+  createCorruptedCrc32Epub,
   createDuplicateEntryEpub,
   createExcessiveEntriesEpub,
+  createExecutableDataUriEpub,
   createForgedSizeEpub,
+  createIframeSrcdocEpub,
   createInlineScriptEpub,
   createJavascriptLinkEpub,
+  createLocalHeaderMismatchEpub,
+  createOpfManifestTraversalEpub,
   createPathTraversalEpub,
   createRemoteResourceEpub,
+  createRemoteSrcsetEpub,
+  createUnquotedAttributeThreatEpub,
   createValidEpub,
   createZipBombEpub,
 } from './fixtures';
@@ -76,6 +85,32 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(validateZipArchive(remoteEpub).ok).toBe(true);
     const remoteThreats = scanEpubContentForThreats(readEntryText(remoteEpub, 'OEBPS/chapter1.xhtml'));
     expect(remoteThreats.filter((t) => t.kind === 'REMOTE_RESOURCE').length).toBeGreaterThanOrEqual(4);
+
+    const dataUriEpub = createExecutableDataUriEpub();
+    expect(validateZipArchive(dataUriEpub).ok).toBe(true);
+    const dataUriThreats = scanEpubContentForThreats(readEntryText(dataUriEpub, 'OEBPS/chapter1.xhtml'));
+    expect(dataUriThreats.filter((t) => t.kind === 'EXECUTABLE_DATA_URI').length).toBeGreaterThanOrEqual(2);
+
+    const unquotedEpub = createUnquotedAttributeThreatEpub();
+    expect(validateZipArchive(unquotedEpub).ok).toBe(true);
+    const unquotedThreats = scanEpubContentForThreats(readEntryText(unquotedEpub, 'OEBPS/chapter1.xhtml'));
+    expect(unquotedThreats.some((t) => t.kind === 'JAVASCRIPT_URI')).toBe(true);
+    expect(unquotedThreats.some((t) => t.kind === 'REMOTE_RESOURCE')).toBe(true);
+
+    const iframeEpub = createIframeSrcdocEpub();
+    expect(validateZipArchive(iframeEpub).ok).toBe(true);
+    const iframeThreats = scanEpubContentForThreats(readEntryText(iframeEpub, 'OEBPS/chapter1.xhtml'));
+    expect(iframeThreats.filter((t) => t.kind === 'ACTIVE_EMBED').length).toBeGreaterThanOrEqual(3);
+
+    const srcsetEpub = createRemoteSrcsetEpub();
+    expect(validateZipArchive(srcsetEpub).ok).toBe(true);
+    const srcsetThreats = scanEpubContentForThreats(readEntryText(srcsetEpub, 'OEBPS/chapter1.xhtml'));
+    expect(srcsetThreats.filter((t) => t.kind === 'REMOTE_RESOURCE').length).toBeGreaterThanOrEqual(2);
+
+    const svgEpub = createActiveSvgEpub();
+    expect(validateZipArchive(svgEpub).ok).toBe(true);
+    const svgThreats = scanEpubContentForThreats(readEntryText(svgEpub, 'OEBPS/chapter1.xhtml'));
+    expect(svgThreats.filter((t) => t.kind === 'SVG_ACTIVE_ELEMENT').length).toBeGreaterThanOrEqual(5);
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {
@@ -94,9 +129,17 @@ describe('offline adversarial EPUB fixture generator', () => {
     const duplicate = validateZipArchive(createDuplicateEntryEpub());
     expect(duplicate.ok).toBe(false);
     expect(duplicate.violations.some((v) => v.code === 'DUPLICATE_ENTRY')).toBe(true);
+
+    const containerTraversal = validateZipArchive(createContainerPathTraversalEpub());
+    expect(containerTraversal.ok).toBe(false);
+    expect(containerTraversal.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
+
+    const opfTraversal = validateZipArchive(createOpfManifestTraversalEpub());
+    expect(opfTraversal.ok).toBe(false);
+    expect(opfTraversal.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
   });
 
-  it('rejects zip-bomb, forged-size, and excessive-entry archives (SEC-03)', () => {
+  it('rejects zip-bomb, forged-size, excessive-entry, header-mismatch, and corrupted-CRC32 archives (SEC-03)', () => {
     const zipBomb = validateZipArchive(createZipBombEpub());
     expect(zipBomb.ok).toBe(false);
     expect(zipBomb.violations.some((v) => v.code === 'MAX_COMPRESSION_RATIO_EXCEEDED')).toBe(true);
@@ -108,6 +151,14 @@ describe('offline adversarial EPUB fixture generator', () => {
     const excessive = validateZipArchive(createExcessiveEntriesEpub());
     expect(excessive.ok).toBe(false);
     expect(excessive.violations.some((v) => v.code === 'MAX_ENTRY_COUNT_EXCEEDED')).toBe(true);
+
+    const headerMismatch = validateZipArchive(createLocalHeaderMismatchEpub());
+    expect(headerMismatch.ok).toBe(false);
+    expect(headerMismatch.violations.some((v) => v.code === 'MALFORMED_ARCHIVE')).toBe(true);
+
+    const corruptedCrc = validateZipArchive(createCorruptedCrc32Epub());
+    expect(corruptedCrc.ok).toBe(false);
+    expect(corruptedCrc.violations.some((v) => v.code === 'CRC32_MISMATCH')).toBe(true);
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {
