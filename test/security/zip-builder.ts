@@ -21,6 +21,21 @@ export interface ZipEntryInput {
    * Used only to construct adversarial forged-header fixtures.
    */
   declaredUncompressedSizeOverride?: number;
+  /**
+   * Optional override for the CRC32 written into both Local and Central Directory headers.
+   * Used only to construct adversarial CRC32 mismatch fixtures.
+   */
+  crc32Override?: number;
+  /** Optional Local File Header filename override for header-mismatch fixtures. */
+  localNameOverride?: string;
+  /** Optional Local File Header compression method override for header-mismatch fixtures. */
+  localMethodOverride?: number;
+  /** Optional Local File Header CRC32 override for header-mismatch fixtures. */
+  localCrc32Override?: number;
+  /** Optional Local File Header compressed size override for header-mismatch fixtures. */
+  localCompressedSizeOverride?: number;
+  /** Optional Local File Header uncompressed size override for header-mismatch fixtures. */
+  localUncompressedSizeOverride?: number;
 }
 
 export interface ParsedZipEntry {
@@ -66,29 +81,35 @@ export function buildZipBuffer(entries: readonly ZipEntryInput[]): Buffer {
 
   for (const entry of entries) {
     const nameBytes = Buffer.from(entry.name, 'utf8');
+    const localNameBytes =
+      entry.localNameOverride !== undefined ? Buffer.from(entry.localNameOverride, 'utf8') : nameBytes;
     const rawData = typeof entry.data === 'string' ? Buffer.from(entry.data, 'utf8') : Buffer.from(entry.data);
     const method = entry.method ?? (rawData.length === 0 ? ZIP_METHOD_STORE : ZIP_METHOD_DEFLATE);
+    const localMethod = entry.localMethodOverride ?? method;
     const compressedData = method === ZIP_METHOD_DEFLATE ? deflateRawSync(rawData, { level: 9 }) : rawData;
 
-    const crc = computeCrc32(rawData);
+    const crc = entry.crc32Override ?? computeCrc32(rawData);
+    const localCrc = entry.localCrc32Override ?? crc;
     const compressedSize = compressedData.length;
+    const localCompressedSize = entry.localCompressedSizeOverride ?? compressedSize;
     const declaredUncompressedSize = entry.declaredUncompressedSizeOverride ?? rawData.length;
+    const localUncompressedSize = entry.localUncompressedSizeOverride ?? declaredUncompressedSize;
 
     // Local file header (30 bytes + filename)
     const localHeader = Buffer.alloc(30);
     localHeader.writeUInt32LE(LOCAL_FILE_HEADER_SIG, 0);
     localHeader.writeUInt16LE(20, 4); // version needed to extract (2.0)
     localHeader.writeUInt16LE(UTF8_FLAG, 6);
-    localHeader.writeUInt16LE(method, 8);
+    localHeader.writeUInt16LE(localMethod, 8);
     localHeader.writeUInt16LE(0, 10); // deterministic DOS mod time
     localHeader.writeUInt16LE(0, 12); // deterministic DOS mod date
-    localHeader.writeUInt32LE(crc, 14);
-    localHeader.writeUInt32LE(compressedSize, 18);
-    localHeader.writeUInt32LE(declaredUncompressedSize, 22);
-    localHeader.writeUInt16LE(nameBytes.length, 26);
+    localHeader.writeUInt32LE(localCrc, 14);
+    localHeader.writeUInt32LE(localCompressedSize, 18);
+    localHeader.writeUInt32LE(localUncompressedSize, 22);
+    localHeader.writeUInt16LE(localNameBytes.length, 26);
     localHeader.writeUInt16LE(0, 28); // extra field length
 
-    localParts.push(localHeader, nameBytes, compressedData);
+    localParts.push(localHeader, localNameBytes, compressedData);
 
     // Central directory file header (46 bytes + filename)
     const centralHeader = Buffer.alloc(46);
@@ -111,7 +132,7 @@ export function buildZipBuffer(entries: readonly ZipEntryInput[]): Buffer {
     centralHeader.writeUInt32LE(offset, 42);
 
     centralParts.push(centralHeader, nameBytes);
-    offset += localHeader.length + nameBytes.length + compressedData.length;
+    offset += localHeader.length + localNameBytes.length + compressedData.length;
   }
 
   const centralDirOffset = offset;
@@ -212,10 +233,55 @@ export function parseZipEntries(input: Uint8Array): ZipParseResult | ZipParseErr
     if (buf.readUInt32LE(localHeaderOffset) !== LOCAL_FILE_HEADER_SIG) {
       return { ok: false, reason: `Invalid local file header signature for "${name}".` };
     }
+    const localMethod = buf.readUInt16LE(localHeaderOffset + 8);
+    const localCrc32 = buf.readUInt32LE(localHeaderOffset + 14);
+    const localCompressedSize = buf.readUInt32LE(localHeaderOffset + 18);
+    const localUncompressedSize = buf.readUInt32LE(localHeaderOffset + 22);
     const localNameLen = buf.readUInt16LE(localHeaderOffset + 26);
     const localExtraLen = buf.readUInt16LE(localHeaderOffset + 28);
-    const dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+    const localNameEnd = localHeaderOffset + 30 + localNameLen;
+    const dataStart = localNameEnd + localExtraLen;
     const dataEnd = dataStart + compressedSize;
+
+    if (dataStart > centralDirOffset) {
+      return { ok: false, reason: `Local file header metadata for "${name}" extends past Central Directory.` };
+    }
+
+    const localName = buf.subarray(localHeaderOffset + 30, localNameEnd).toString('utf8');
+    if (localName !== name) {
+      return {
+        ok: false,
+        reason: `Local file header filename "${localName}" does not match Central Directory filename "${name}".`,
+      };
+    }
+
+    if (localMethod !== method) {
+      return {
+        ok: false,
+        reason: `Local file header compression method (${localMethod}) does not match Central Directory method (${method}) for "${name}".`,
+      };
+    }
+
+    if (localCrc32 !== 0 && localCrc32 !== crc32) {
+      return {
+        ok: false,
+        reason: `Local file header CRC32 (0x${localCrc32.toString(16).padStart(8, '0')}) does not match Central Directory CRC32 (0x${crc32.toString(16).padStart(8, '0')}) for "${name}".`,
+      };
+    }
+
+    if (localCompressedSize !== 0 && localCompressedSize !== compressedSize) {
+      return {
+        ok: false,
+        reason: `Local file header compressed size (${localCompressedSize}) does not match Central Directory compressed size (${compressedSize}) for "${name}".`,
+      };
+    }
+
+    if (localUncompressedSize !== 0 && localUncompressedSize !== uncompressedSize) {
+      return {
+        ok: false,
+        reason: `Local file header uncompressed size (${localUncompressedSize}) does not match Central Directory uncompressed size (${uncompressedSize}) for "${name}".`,
+      };
+    }
 
     if (dataEnd > centralDirOffset) {
       return { ok: false, reason: `Compressed payload for "${name}" extends past Central Directory.` };
