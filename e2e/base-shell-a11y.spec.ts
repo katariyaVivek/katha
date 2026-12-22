@@ -54,25 +54,51 @@ test.describe('base shell accessibility and responsive layout', () => {
   });
 
   test('respects prefers-reduced-motion: reduce across the document', async ({ page }) => {
-    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
     await page.goto('/');
 
-    const motionStyles = await page.evaluate(() => {
-      const main = document.querySelector('main')!;
-      const htmlStyle = getComputedStyle(document.documentElement);
-      const mainStyle = getComputedStyle(main);
-      return {
-        htmlScrollBehavior: htmlStyle.scrollBehavior,
-        mainScrollBehavior: mainStyle.scrollBehavior,
-        animationDuration: parseFloat(mainStyle.animationDuration),
-        transitionDuration: parseFloat(mainStyle.transitionDuration),
-      };
+    await page.evaluate(() => {
+      document.documentElement.style.scrollBehavior = 'smooth';
+      const probe = document.createElement('div');
+      probe.setAttribute('data-testid', 'motion-probe');
+      probe.style.transitionProperty = 'opacity';
+      probe.style.transitionDuration = '0.5s';
+      probe.style.animationName = 'katha-motion-probe';
+      probe.style.animationDuration = '0.5s';
+      probe.style.animationIterationCount = 'infinite';
+      probe.style.scrollBehavior = 'smooth';
+      document.querySelector('main')!.appendChild(probe);
     });
 
-    expect(motionStyles.htmlScrollBehavior).toBe('auto');
-    expect(motionStyles.mainScrollBehavior).toBe('auto');
-    expect(motionStyles.animationDuration).toBeLessThanOrEqual(0.001);
-    expect(motionStyles.transitionDuration).toBeLessThanOrEqual(0.001);
+    const readMotionStyles = () =>
+      page.evaluate(() => {
+        const probe = document.querySelector<HTMLElement>('[data-testid="motion-probe"]')!;
+        const htmlStyle = getComputedStyle(document.documentElement);
+        const probeStyle = getComputedStyle(probe);
+        return {
+          htmlScrollBehavior: htmlStyle.scrollBehavior,
+          probeScrollBehavior: probeStyle.scrollBehavior,
+          animationDuration: parseFloat(probeStyle.animationDuration),
+          animationIterationCount: probeStyle.animationIterationCount,
+          transitionDuration: parseFloat(probeStyle.transitionDuration),
+        };
+      });
+
+    const defaultMotion = await readMotionStyles();
+    expect(defaultMotion.htmlScrollBehavior).toBe('smooth');
+    expect(defaultMotion.probeScrollBehavior).toBe('smooth');
+    expect(defaultMotion.animationDuration).toBeGreaterThan(0);
+    expect(defaultMotion.animationIterationCount).toBe('infinite');
+    expect(defaultMotion.transitionDuration).toBeGreaterThan(0);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+
+    const reducedMotion = await readMotionStyles();
+    expect(reducedMotion.htmlScrollBehavior).toBe('auto');
+    expect(reducedMotion.probeScrollBehavior).toBe('auto');
+    expect(reducedMotion.animationDuration).toBeLessThanOrEqual(0.001);
+    expect(reducedMotion.animationIterationCount).toBe('1');
+    expect(reducedMotion.transitionDuration).toBeLessThanOrEqual(0.001);
   });
 
   test('supports prefers-contrast: more in light and dark themes', async ({ page }) => {
