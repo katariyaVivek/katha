@@ -7,6 +7,7 @@ import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
 import net from 'node:net';
 import tls from 'node:tls';
+import workerThreads from 'node:worker_threads';
 
 function describeFetchTarget(input: string | URL | Request): string {
   if (typeof input === 'string') {
@@ -119,11 +120,47 @@ function describeTlsTarget(args: unknown[]): string {
   return 'unknown';
 }
 
-function describeDgramTarget(typeOrOptions: dgram.SocketType | dgram.SocketOptions): string {
+function describeDgramTarget(typeOrOptions?: dgram.SocketType | dgram.SocketOptions): string {
+  if (!typeOrOptions) {
+    return 'unknown';
+  }
   if (typeof typeOrOptions === 'string') {
     return typeOrOptions;
   }
   return typeOrOptions.type;
+}
+
+function describeDgramBindTarget(args: unknown[]): string {
+  const first = args[0];
+  if (typeof first === 'number') {
+    const address = typeof args[1] === 'string' ? args[1] : '0.0.0.0';
+    return `${address}:${String(first)}`;
+  }
+  if (typeof first === 'object' && first !== null) {
+    const opts = first as { port?: unknown; address?: unknown };
+    const address = typeof opts.address === 'string' ? opts.address : '0.0.0.0';
+    const port = opts.port !== undefined && opts.port !== null ? `:${String(opts.port)}` : '';
+    return `${address}${port}`;
+  }
+  return 'socket';
+}
+
+function describeDgramSendTarget(args: unknown[]): string {
+  if (typeof args[1] === 'number' && typeof args[2] === 'number' && typeof args[3] === 'number') {
+    const address = typeof args[4] === 'string' ? args[4] : 'localhost';
+    return `${address}:${String(args[3])}`;
+  }
+  if (typeof args[1] === 'number') {
+    const address = typeof args[2] === 'string' ? args[2] : 'localhost';
+    return `${address}:${String(args[1])}`;
+  }
+  return 'datagram';
+}
+
+function describeDgramConnectTarget(args: unknown[]): string {
+  const port = args[0];
+  const address = typeof args[1] === 'string' ? args[1] : 'localhost';
+  return `${address}:${String(port ?? 'unknown')}`;
 }
 
 function createOfflineError(api: string, target: string): Error {
@@ -222,8 +259,28 @@ const blockedDgramCreateSocket = ((typeOrOptions: dgram.SocketType | dgram.Socke
 
 dgram.createSocket = blockedDgramCreateSocket;
 
-const DNS_HOSTNAME_METHODS = [
-  'lookup',
+const OriginalDgramSocket = dgram.Socket;
+
+OriginalDgramSocket.prototype.bind = function blockedDgramSocketBind(...args: unknown[]) {
+  throw createOfflineError('node:dgram.Socket.prototype.bind', describeDgramBindTarget(args));
+} as typeof dgram.Socket.prototype.bind;
+
+OriginalDgramSocket.prototype.send = function blockedDgramSocketSend(...args: unknown[]) {
+  throw createOfflineError('node:dgram.Socket.prototype.send', describeDgramSendTarget(args));
+} as typeof dgram.Socket.prototype.send;
+
+OriginalDgramSocket.prototype.connect = function blockedDgramSocketConnect(...args: unknown[]) {
+  throw createOfflineError('node:dgram.Socket.prototype.connect', describeDgramConnectTarget(args));
+} as typeof dgram.Socket.prototype.connect;
+
+function BlockedDgramSocket(typeOrOptions?: dgram.SocketType | dgram.SocketOptions): dgram.Socket {
+  throw createOfflineError('node:dgram.Socket', describeDgramTarget(typeOrOptions));
+}
+BlockedDgramSocket.prototype = OriginalDgramSocket.prototype;
+
+dgram.Socket = BlockedDgramSocket as unknown as typeof dgram.Socket;
+
+const DNS_RESOLVER_METHODS = [
   'resolve',
   'resolve4',
   'resolve6',
@@ -241,6 +298,9 @@ const DNS_HOSTNAME_METHODS = [
   'reverse',
 ] as const;
 
+const DNS_HOSTNAME_METHODS = ['lookup', ...DNS_RESOLVER_METHODS] as const;
+
+type DnsResolverMethod = (typeof DNS_RESOLVER_METHODS)[number];
 type DnsHostnameMethod = (typeof DNS_HOSTNAME_METHODS)[number];
 
 const dnsRecord = dns as unknown as Record<DnsHostnameMethod, (...args: unknown[]) => unknown>;
@@ -258,6 +318,24 @@ for (const method of DNS_HOSTNAME_METHODS) {
   };
 }
 
+const dnsResolverProto = dns.Resolver.prototype as unknown as Record<
+  DnsResolverMethod,
+  (...args: unknown[]) => unknown
+>;
+const dnsPromisesResolverProto = dnsPromises.Resolver.prototype as unknown as Record<
+  DnsResolverMethod,
+  (...args: unknown[]) => Promise<unknown>
+>;
+
+for (const method of DNS_RESOLVER_METHODS) {
+  dnsResolverProto[method] = (hostname: unknown) => {
+    throw createOfflineError(`node:dns.Resolver.prototype.${method}`, String(hostname));
+  };
+  dnsPromisesResolverProto[method] = async (hostname: unknown) => {
+    throw createOfflineError(`node:dns/promises.Resolver.prototype.${method}`, String(hostname));
+  };
+}
+
 const blockedDnsPromisesLookupService = (async (address: string, port: number) => {
   throw createOfflineError('node:dns/promises.lookupService', `${address}:${String(port)}`);
 }) as typeof dnsPromises.lookupService;
@@ -271,5 +349,13 @@ const blockedDnsLookupService = Object.assign(
 
 dns.lookupService = blockedDnsLookupService;
 dnsPromises.lookupService = blockedDnsPromisesLookupService;
+
+class BlockedWorker {
+  constructor(filename: string | URL, _options?: workerThreads.WorkerOptions) {
+    throw createOfflineError('node:worker_threads.Worker', describeUrlOrStringTarget(filename));
+  }
+}
+
+workerThreads.Worker = BlockedWorker as unknown as typeof workerThreads.Worker;
 
 syncBuiltinESMExports();
