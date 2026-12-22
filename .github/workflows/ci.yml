@@ -68,6 +68,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run suites:fetch
       - run: npm run check:pdnc -- --require-corpus
+      - run: npm run scores:clean
       # Suite runners added by the roadmap write .scores/*.json here before the merge below.
       - run: npm run e2e
       - name: Fetch PR base branch
@@ -89,7 +90,7 @@ jobs:
             fi
             npm run scores:check -- "${args[@]}"
           else
-            npm run scores:check
+            npm run scores:check -- --strict-baseline
           fi
       - run: cat scores/latest.json >> "$GITHUB_STEP_SUMMARY"
 
