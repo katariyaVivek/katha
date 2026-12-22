@@ -67,6 +67,7 @@ jobs:
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: npm run suites:fetch
+      - run: npm run check:pdnc -- --require-corpus
       # Suite runners added by the roadmap write .scores/*.json here before the merge below.
       - run: npm run e2e
       - name: Fetch PR base branch
