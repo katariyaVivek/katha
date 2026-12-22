@@ -31,6 +31,7 @@ export interface PdncLeakageOptions {
   excludedPaths?: readonly string[];
   corpusDir?: string;
   requireCorpus?: boolean;
+  requireHeldOutNovels?: boolean;
 }
 
 export interface PdncLeakageResult {
@@ -39,6 +40,10 @@ export interface PdncLeakageResult {
   corpusScanned: boolean;
   rulesApplied: number;
   violations: PdncLeakageViolation[];
+}
+
+export interface DynamicCorpusLoadOptions {
+  requireHeldOutNovels?: boolean;
 }
 
 export interface DynamicCorpusLoadResult {
@@ -57,6 +62,9 @@ export declare function parseAliasesField(raw: unknown): string[];
 export declare function isDistinctiveMultiWordName(rawName: string): boolean;
 export declare function isDistinctiveSingleWordAlias(rawName: string): boolean;
 export declare function buildOfflineRules(): PdncLeakageRule[];
-export declare function loadDynamicCorpusRules(corpusDataDir: string): DynamicCorpusLoadResult;
+export declare function loadDynamicCorpusRules(
+  corpusDataDir: string,
+  options?: DynamicCorpusLoadOptions,
+): DynamicCorpusLoadResult;
 export declare function checkPdncLeakage(options?: PdncLeakageOptions): PdncLeakageResult;
 export declare function formatViolation(violation: PdncLeakageViolation): string;
