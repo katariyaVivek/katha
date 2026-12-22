@@ -22,6 +22,7 @@ npm run check         # typecheck, unit tests, license check, build: what CI's f
 npm run deps:licenses # offline package-lock.json license check (run by check)
 npm run deps:audit    # npm audit --audit-level=moderate (needs network; run in CI)
 npm run e2e           # Playwright and axe on the built app
+npm run samples:fetch # Project Gutenberg sample EPUBs into .samples/ (needs network; -- --force to re-fetch)
 npm run suites:fetch  # outside suites into .suites/ (needs network)
 npm run scores        # writes scores/latest.json
 npm run scores:clean  # removes stale .scores/*.json files from earlier local runs

@@ -18,6 +18,7 @@
     "deps:licenses": "node scripts/check-licenses.mjs",
     "deps:audit": "npm audit --audit-level=moderate",
     "e2e": "playwright test",
+    "samples:fetch": "node scripts/samples-fetch.mjs",
     "suites:fetch": "node scripts/suites-fetch.mjs",
     "scores": "node scripts/scores.mjs",
     "scores:clean": "node scripts/scores.mjs --clean",

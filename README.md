@@ -15,7 +15,20 @@ npm ci
 npm run dev
 npm run check
 npm run e2e
+npm run samples:fetch # downloads five public-domain Project Gutenberg EPUBs into .samples/
 ```
+
+## Sample library
+
+`npm run samples:fetch` downloads five public-domain Project Gutenberg EPUB 3 novels listed in `scripts/samples.json` into `.samples/` (git-ignored, never committed) for local testing and demos:
+
+- *Frankenstein; Or, The Modern Prometheus* by Mary Wollstonecraft Shelley (Project Gutenberg #84)
+- *Moby-Dick; or, The Whale* by Herman Melville (Project Gutenberg #2701)
+- *Dracula* by Bram Stoker (Project Gutenberg #345)
+- *The Strange Case of Dr. Jekyll and Mr. Hyde* by Robert Louis Stevenson (Project Gutenberg #43)
+- *The Time Machine* by H. G. Wells (Project Gutenberg #35)
+
+Pass `-- --force` to re-download existing files.
 
 ## Credits
 
