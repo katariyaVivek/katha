@@ -4,8 +4,8 @@
 // and dynamically loads all PDNC novel directories and character metadata when
 // .suites/pdnc/data/ is present or when --require-corpus is passed.
 // Uses Node 22 built-in modules only.
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
-import { extname, join, relative, resolve } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const HELD_OUT_NOVEL_SLUGS = Object.freeze([
@@ -14,15 +14,59 @@ export const HELD_OUT_NOVEL_SLUGS = Object.freeze([
   'TheSignOfTheFour',
 ]);
 
-export const DEFAULT_SCAN_DIRS = Object.freeze(['src', 'test', 'e2e']);
+export const DEFAULT_SCAN_DIRS = Object.freeze(['src', 'public', 'index.html', 'test', 'e2e']);
 
 export const DEFAULT_EXCLUDED_PATHS = Object.freeze([
-  'src/scores/',
   'test/scores/',
   'e2e/scores/',
 ]);
 
 export const DEFAULT_CORPUS_DIR = '.suites/pdnc/data';
+
+const TEXT_EXTENSIONS = new Set([
+  '.ts',
+  '.tsx',
+  '.mts',
+  '.cts',
+  '.js',
+  '.jsx',
+  '.mjs',
+  '.cjs',
+  '.html',
+  '.htm',
+  '.xhtml',
+  '.xml',
+  '.svg',
+  '.css',
+  '.scss',
+  '.sass',
+  '.less',
+  '.json',
+  '.jsonc',
+  '.json5',
+  '.yaml',
+  '.yml',
+  '.toml',
+  '.ini',
+  '.env',
+  '.csv',
+  '.tsv',
+  '.txt',
+  '.md',
+  '.markdown',
+  '.mdx',
+  '.webmanifest',
+  '.opf',
+  '.ncx',
+  '.smil',
+  '.vtt',
+  '.sh',
+  '.bash',
+  '.zsh',
+  '.sql',
+  '.graphql',
+  '.gql',
+]);
 
 const BINARY_EXTENSIONS = new Set([
   '.png',
@@ -441,6 +485,18 @@ function buildPhrasePattern(phrase) {
   return `(?<![A-Za-z0-9_])${parts.join('\\s+')}(?![A-Za-z0-9_])`;
 }
 
+function buildSlugVariantPattern(slug, title, exactSlugBoundary) {
+  const baseSlug = exactSlugBoundary
+    ? `(?<![A-Za-z0-9_])${escapeRegExp(slug)}(?![A-Za-z0-9_])`
+    : escapeRegExp(slug);
+  const words = title.trim().split(/\s+/).filter(Boolean).map(escapeRegExp);
+  if (words.length < 2) {
+    return baseSlug;
+  }
+  const separated = `(?<![A-Za-z0-9])${words.join('[-_]+')}(?![A-Za-z0-9])`;
+  return `${baseSlug}|${separated}`;
+}
+
 export function slugToTitle(slug) {
   return String(slug)
     .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
@@ -584,15 +640,16 @@ export function buildOfflineRules() {
   const rules = [];
 
   for (const slug of HELD_OUT_NOVEL_SLUGS) {
+    const title = slugToTitle(slug);
+    const slugPattern = buildSlugVariantPattern(slug, title, false);
     rules.push({
       rule: 'held-out-slug',
       identifier: slug,
-      patternSource: escapeRegExp(slug),
+      patternSource: slugPattern,
       flags: 'i',
-      regex: new RegExp(escapeRegExp(slug), 'i'),
+      regex: new RegExp(slugPattern, 'i'),
     });
 
-    const title = slugToTitle(slug);
     const titlePattern = buildPhrasePattern(title);
     rules.push({
       rule: 'held-out-title',
@@ -615,7 +672,9 @@ export function buildOfflineRules() {
   return rules;
 }
 
-export function loadDynamicCorpusRules(corpusDataDir) {
+export function loadDynamicCorpusRules(corpusDataDir, options = {}) {
+  const requireHeldOutNovels = options.requireHeldOutNovels === true;
+
   if (!existsSync(corpusDataDir) || !statSync(corpusDataDir).isDirectory()) {
     throw new Error(`PDNC corpus directory not found: ${corpusDataDir}`);
   }
@@ -629,14 +688,28 @@ export function loadDynamicCorpusRules(corpusDataDir) {
     throw new Error(`PDNC corpus directory contains no novel directories: ${corpusDataDir}`);
   }
 
+  if (requireHeldOutNovels) {
+    const entrySet = new Set(entries);
+    const missingHeldOut = HELD_OUT_NOVEL_SLUGS.filter((slug) => !entrySet.has(slug));
+    if (missingHeldOut.length > 0) {
+      throw new Error(
+        `PDNC corpus at ${corpusDataDir} is missing required held-out novel director${missingHeldOut.length === 1 ? 'y' : 'ies'}: ${missingHeldOut.join(', ')}`,
+      );
+    }
+  }
+
   const heldOutLower = new Set(HELD_OUT_NOVEL_SLUGS.map((s) => s.toLowerCase()));
   const seenKeys = new Set();
   const rules = [];
+  let characterRuleCount = 0;
 
   function addRule(rule, identifier, patternSource, flags, novel) {
     const key = `${rule}:${flags}:${identifier.toLowerCase()}`;
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
+    if (rule === 'pdnc-character-name' || rule === 'pdnc-character-alias') {
+      characterRuleCount += 1;
+    }
     rules.push({
       rule,
       identifier,
@@ -653,7 +726,7 @@ export function loadDynamicCorpusRules(corpusDataDir) {
 
     // Multi-word PascalCase slugs and titles (skip single-word titles to avoid false positives)
     if (titleWords.length >= 2 && !heldOutLower.has(slug.toLowerCase())) {
-      const slugPattern = `(?<![A-Za-z0-9_])${escapeRegExp(slug)}(?![A-Za-z0-9_])`;
+      const slugPattern = buildSlugVariantPattern(slug, derivedTitle, true);
       addRule('pdnc-novel-slug', slug, slugPattern, 'i', slug);
 
       const titlePattern = buildPhrasePattern(derivedTitle);
@@ -661,22 +734,33 @@ export function loadDynamicCorpusRules(corpusDataDir) {
     }
 
     const csvPath = join(corpusDataDir, slug, 'character_info.csv');
-    if (!existsSync(csvPath)) continue;
+    if (!existsSync(csvPath) || !statSync(csvPath).isFile()) {
+      throw new Error(`PDNC novel "${slug}" is missing required character_info.csv: ${csvPath}`);
+    }
 
     const rows = parseCsv(readFileSync(csvPath, 'utf8'));
-    if (rows.length < 2) continue;
+    if (rows.length < 2) {
+      throw new Error(
+        `PDNC novel "${slug}" character_info.csv must contain a header row and at least one data row: ${csvPath}`,
+      );
+    }
 
     const headers = rows[0].map((h) => h.trim().toLowerCase());
     const mainNameIdx = headers.indexOf('main name');
     const aliasesIdx = headers.indexOf('aliases');
+    if (mainNameIdx < 0 || aliasesIdx < 0) {
+      throw new Error(
+        `PDNC novel "${slug}" character_info.csv is missing required "Main Name" and/or "Aliases" headers (found: ${rows[0].join(', ')}): ${csvPath}`,
+      );
+    }
 
     for (let r = 1; r < rows.length; r += 1) {
       const row = rows[r];
       const candidates = [];
-      if (mainNameIdx >= 0 && row[mainNameIdx]) {
+      if (row[mainNameIdx]) {
         candidates.push(row[mainNameIdx]);
       }
-      if (aliasesIdx >= 0 && row[aliasesIdx]) {
+      if (row[aliasesIdx]) {
         candidates.push(...parseAliasesField(row[aliasesIdx]));
       }
 
@@ -693,6 +777,12 @@ export function loadDynamicCorpusRules(corpusDataDir) {
         }
       }
     }
+  }
+
+  if (characterRuleCount === 0) {
+    throw new Error(
+      `PDNC corpus at ${corpusDataDir} produced zero character rules across ${entries.length} novel(s).`,
+    );
   }
 
   return { novelsLoaded: entries.length, rules };
@@ -735,8 +825,86 @@ function isExcluded(relativePosixPath, excludedPrefixes) {
   return false;
 }
 
+function isPathWithinRoot(realRoot, realTarget) {
+  const rel = relative(realRoot, realTarget);
+  if (rel === '') return true;
+  if (isAbsolute(rel)) return false;
+  const posixRel = toPosixPath(rel);
+  return posixRel !== '..' && !posixRel.startsWith('../');
+}
+
+function isLikelyBinaryBuffer(buffer) {
+  if (buffer.length === 0) return false;
+  const sampleLen = Math.min(buffer.length, 8192);
+  let controlCount = 0;
+  for (let i = 0; i < sampleLen; i += 1) {
+    const byte = buffer[i];
+    if (
+      (byte >= 0x00 && byte <= 0x08) ||
+      (byte >= 0x0e && byte <= 0x1f) ||
+      byte === 0x7f
+    ) {
+      controlCount += 1;
+    }
+  }
+  return controlCount / sampleLen > 0.1;
+}
+
+function readScannableText(absPath) {
+  const buffer = readFileSync(absPath);
+  const ext = extname(absPath).toLowerCase();
+  if (!TEXT_EXTENSIONS.has(ext) && isLikelyBinaryBuffer(buffer)) {
+    return null;
+  }
+  return buffer.toString('utf8').replace(/\0/g, ' ');
+}
+
+function buildLineStarts(content) {
+  const starts = [0];
+  let idx = content.indexOf('\n');
+  while (idx !== -1) {
+    starts.push(idx + 1);
+    idx = content.indexOf('\n', idx + 1);
+  }
+  return starts;
+}
+
+function getLineNumber(lineStarts, offset) {
+  let low = 0;
+  let high = lineStarts.length - 1;
+  while (low < high) {
+    const mid = (low + high + 1) >> 1;
+    if (lineStarts[mid] <= offset) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return low + 1;
+}
+
 function collectFiles(rootDir, scanDirs, excludedPaths) {
   const files = [];
+  const realRootDir = realpathSync(rootDir);
+  const visitedDirs = new Set();
+
+  function resolveEntry(absPath, relPosix) {
+    let stats;
+    let realPath;
+    try {
+      stats = statSync(absPath);
+      realPath = realpathSync(absPath);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      throw new Error(`Broken or unreadable symlink at ${relPosix}: ${message}`);
+    }
+
+    if (!isPathWithinRoot(realRootDir, realPath)) {
+      throw new Error(`Symlink resolves outside root directory: ${relPosix} -> ${realPath}`);
+    }
+
+    return { stats, realPath };
+  }
 
   function walk(absDir) {
     const entries = readdirSync(absDir, { withFileTypes: true }).sort((a, b) =>
@@ -748,19 +916,41 @@ function collectFiles(rootDir, scanDirs, excludedPaths) {
       const relPosix = toPosixPath(relative(rootDir, absPath));
       if (isExcluded(relPosix, excludedPaths)) continue;
 
-      if (entry.isDirectory()) {
+      const { stats, realPath } = resolveEntry(absPath, relPosix);
+      if (stats.isDirectory()) {
+        if (visitedDirs.has(realPath)) continue;
+        visitedDirs.add(realPath);
         walk(absPath);
-      } else if (entry.isFile()) {
+      } else if (stats.isFile()) {
         if (BINARY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue;
         files.push({ absPath, relPosix });
       }
     }
   }
 
-  for (const dir of scanDirs) {
-    const absDir = resolve(rootDir, dir);
-    if (!existsSync(absDir) || !statSync(absDir).isDirectory()) continue;
-    walk(absDir);
+  for (const scanEntry of scanDirs) {
+    const absEntry = resolve(rootDir, scanEntry);
+    try {
+      lstatSync(absEntry);
+    } catch (err) {
+      if (err && typeof err === 'object' && 'code' in err && err.code === 'ENOENT') {
+        continue;
+      }
+      throw err;
+    }
+
+    const relPosix = toPosixPath(relative(rootDir, absEntry));
+    if (isExcluded(relPosix, excludedPaths)) continue;
+
+    const { stats, realPath } = resolveEntry(absEntry, relPosix);
+    if (stats.isDirectory()) {
+      if (visitedDirs.has(realPath)) continue;
+      visitedDirs.add(realPath);
+      walk(absEntry);
+    } else if (stats.isFile()) {
+      if (BINARY_EXTENSIONS.has(extname(absEntry).toLowerCase())) continue;
+      files.push({ absPath: absEntry, relPosix });
+    }
   }
 
   return files;
@@ -772,6 +962,7 @@ export function checkPdncLeakage(options = {}) {
   const excludedPaths = options.excludedPaths ?? DEFAULT_EXCLUDED_PATHS;
   const corpusDir = resolve(rootDir, options.corpusDir ?? DEFAULT_CORPUS_DIR);
   const requireCorpus = options.requireCorpus === true;
+  const requireHeldOutNovels = options.requireHeldOutNovels ?? requireCorpus;
 
   const rules = [...buildOfflineRules()];
   let novelsLoaded = 0;
@@ -785,7 +976,7 @@ export function checkPdncLeakage(options = {}) {
   }
 
   if (hasCorpus) {
-    const loaded = loadDynamicCorpusRules(corpusDir);
+    const loaded = loadDynamicCorpusRules(corpusDir, { requireHeldOutNovels });
     novelsLoaded = loaded.novelsLoaded;
     corpusScanned = true;
     rules.push(...loaded.rules);
@@ -796,9 +987,8 @@ export function checkPdncLeakage(options = {}) {
   const violations = [];
 
   for (const { absPath, relPosix } of files) {
-    const buffer = readFileSync(absPath);
-    if (buffer.includes(0)) continue; // skip binary files
-    const content = buffer.toString('utf8');
+    const content = readScannableText(absPath);
+    if (content === null) continue;
 
     const matchedRules = [];
     for (const chunk of prefilterChunks) {
@@ -808,21 +998,29 @@ export function checkPdncLeakage(options = {}) {
     }
     if (matchedRules.length === 0) continue;
 
-    const lines = content.split(/\r?\n/);
+    const lineStarts = buildLineStarts(content);
     const seenLineHits = new Set();
+    const fileHits = [];
 
-    for (let idx = 0; idx < lines.length; idx += 1) {
-      const lineText = lines[idx];
-      for (const rule of matchedRules) {
-        const match = rule.regex.exec(lineText);
-        if (!match) continue;
-        const hitKey = `${idx + 1}:${rule.rule}:${match[0].toLowerCase()}`;
+    for (let ruleIndex = 0; ruleIndex < matchedRules.length; ruleIndex += 1) {
+      const rule = matchedRules[ruleIndex];
+      const globalFlags = rule.flags.includes('g') ? rule.flags : `${rule.flags}g`;
+      const globalRegex = new RegExp(rule.patternSource, globalFlags);
+
+      let match;
+      while ((match = globalRegex.exec(content)) !== null) {
+        if (match[0].length === 0) {
+          globalRegex.lastIndex += 1;
+          continue;
+        }
+        const line = getLineNumber(lineStarts, match.index);
+        const hitKey = `${line}:${rule.rule}:${match[0].toLowerCase()}`;
         if (seenLineHits.has(hitKey)) continue;
         seenLineHits.add(hitKey);
 
         const violation = {
           file: relPosix,
-          line: idx + 1,
+          line,
           rule: rule.rule,
           identifier: rule.identifier,
           match: match[0],
@@ -830,8 +1028,13 @@ export function checkPdncLeakage(options = {}) {
         if (rule.novel !== undefined) {
           violation.novel = rule.novel;
         }
-        violations.push(violation);
+        fileHits.push({ line, ruleIndex, offset: match.index, violation });
       }
+    }
+
+    fileHits.sort((a, b) => a.line - b.line || a.ruleIndex - b.ruleIndex || a.offset - b.offset);
+    for (const hit of fileHits) {
+      violations.push(hit.violation);
     }
   }
 

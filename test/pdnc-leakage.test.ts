@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -28,10 +28,24 @@ function createTempDir(): string {
   return dir;
 }
 
-function writeFixtureFile(rootDir: string, relativePath: string, content: string): void {
+function writeFixtureFile(rootDir: string, relativePath: string, content: string | Buffer): void {
   const fullPath = join(rootDir, relativePath);
   mkdirSync(dirname(fullPath), { recursive: true });
-  writeFileSync(fullPath, content, 'utf8');
+  writeFileSync(fullPath, content);
+}
+
+function writeSyntheticHeldOutCorpus(rootDir: string): void {
+  for (let i = 0; i < HELD_OUT_NOVEL_SLUGS.length; i += 1) {
+    const slug = HELD_OUT_NOVEL_SLUGS[i]!;
+    writeFixtureFile(
+      rootDir,
+      `${PDNC_DATA_SUBPATH}/${slug}/character_info.csv`,
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Vesper${i},"{'Captain Vesper${i}', 'Vesperian${i}'}",M,major`,
+      ].join('\n'),
+    );
+  }
 }
 
 afterEach(() => {
@@ -125,22 +139,188 @@ describe('offline PDNC leakage detection', () => {
     expect(formatted).toContain('[held-out-slug]');
   });
 
-  it('skips designated score runner paths while scanning other paths in src, test, and e2e', () => {
+  it('skips designated test/e2e score runner paths while scanning src/scores/, public/, and index.html', () => {
     const rootDir = createTempDir();
     const heldOutSlug = HELD_OUT_NOVEL_SLUGS[2]!;
+    const heldOutTitle = slugToTitle(HELD_OUT_NOVEL_SLUGS[0]!);
 
     writeFixtureFile(
       rootDir,
       'test/scores/runner.ts',
       `export const suiteDir = "${PDNC_SUITES_SUBPATH}/data/${heldOutSlug}";\n`,
     );
-    writeFixtureFile(rootDir, 'src/scores/adapter.ts', `export const ref = "${heldOutSlug}";\n`);
     writeFixtureFile(rootDir, 'e2e/scores/check.ts', `export const ref = "${PDNC_SUITES_SUBPATH}";\n`);
     writeFixtureFile(rootDir, 'src/clean.ts', 'export const book = "The Lantern Harbor";\n');
+    writeFixtureFile(rootDir, 'src/scores/adapter.ts', `export const ref = "${heldOutSlug}";\n`);
+    writeFixtureFile(
+      rootDir,
+      'public/manifest.json',
+      `{"name": "Katha", "sample": "${heldOutTitle}"}\n`,
+    );
+    writeFixtureFile(
+      rootDir,
+      'index.html',
+      `<!doctype html>\n<html><head><title>${heldOutSlug}</title></head></html>\n`,
+    );
 
     const result = checkPdncLeakage({ rootDir });
-    expect(result.filesScanned).toBe(1);
-    expect(result.violations).toEqual([]);
+    expect(result.filesScanned).toBe(4);
+    expect(result.violations).toEqual([
+      expect.objectContaining({
+        file: 'src/scores/adapter.ts',
+        line: 1,
+        rule: 'held-out-slug',
+      }),
+      expect.objectContaining({
+        file: 'public/manifest.json',
+        line: 1,
+        rule: 'held-out-title',
+      }),
+      expect.objectContaining({
+        file: 'index.html',
+        line: 2,
+        rule: 'held-out-slug',
+      }),
+    ]);
+  });
+
+  it('detects kebab-case and snake-case slug variants for held-out novels', () => {
+    const rootDir = createTempDir();
+    const kebabSlug = slugToTitle(HELD_OUT_NOVEL_SLUGS[0]!).toLowerCase().replace(/\s+/g, '-');
+    const snakeSlug = slugToTitle(HELD_OUT_NOVEL_SLUGS[1]!).toLowerCase().replace(/\s+/g, '_');
+    const screamingSnake = slugToTitle(HELD_OUT_NOVEL_SLUGS[2]!).toUpperCase().replace(/\s+/g, '_');
+
+    writeFixtureFile(
+      rootDir,
+      'src/slugs.ts',
+      [
+        `export const a = "/books/${kebabSlug}.epub";`,
+        `export const b = "fixture_${snakeSlug}_v1";`,
+        `export const c = "${screamingSnake}";`,
+      ].join('\n'),
+    );
+
+    const result = checkPdncLeakage({ rootDir });
+    expect(result.violations).toEqual([
+      expect.objectContaining({
+        file: 'src/slugs.ts',
+        line: 1,
+        rule: 'held-out-slug',
+        match: kebabSlug,
+      }),
+      expect.objectContaining({
+        file: 'src/slugs.ts',
+        line: 2,
+        rule: 'held-out-slug',
+        match: snakeSlug,
+      }),
+      expect.objectContaining({
+        file: 'src/slugs.ts',
+        line: 3,
+        rule: 'held-out-slug',
+        match: screamingSnake,
+      }),
+    ]);
+  });
+
+  it('detects multiline phrases split across LF and CRLF line breaks and reports the starting line', () => {
+    const rootDir = createTempDir();
+    const titleWords = slugToTitle(HELD_OUT_NOVEL_SLUGS[0]!).split(' ');
+    const splitLf = `${titleWords.slice(0, 2).join(' ')}\n  ${titleWords.slice(2).join(' ')}`;
+    const secondWords = slugToTitle(HELD_OUT_NOVEL_SLUGS[1]!).split(' ');
+    const splitCrlf = `${secondWords[0]}\r\n${secondWords.slice(1).join(' ')}`;
+
+    writeFixtureFile(
+      rootDir,
+      'src/multiline.ts',
+      `const ok = "header";\nconst a = \`${splitLf}\`;\nconst spacer = true;\nconst b = \`${splitCrlf}\`;\n`,
+    );
+
+    const result = checkPdncLeakage({ rootDir });
+    expect(result.violations).toHaveLength(2);
+    expect(result.violations[0]).toMatchObject({
+      file: 'src/multiline.ts',
+      line: 2,
+      rule: 'held-out-title',
+    });
+    expect(result.violations[1]).toMatchObject({
+      file: 'src/multiline.ts',
+      line: 5,
+      rule: 'held-out-title',
+    });
+  });
+
+  it('scans text files with embedded NUL bytes while skipping high-control-byte binary files', () => {
+    const rootDir = createTempDir();
+    const heldOutSlug = HELD_OUT_NOVEL_SLUGS[0]!;
+
+    writeFixtureFile(
+      rootDir,
+      'src/nul-text.ts',
+      Buffer.from(`const pad = "\0\0\0\0\0";\nexport const leak = "${heldOutSlug}";\n`, 'utf8'),
+    );
+    writeFixtureFile(
+      rootDir,
+      'public/notes.dat',
+      Buffer.from(`line1\0ok\nline2 ${heldOutSlug}\n`, 'utf8'),
+    );
+    const binaryPayload = Buffer.concat([
+      Buffer.alloc(64, 0x00),
+      Buffer.from(heldOutSlug, 'utf8'),
+      Buffer.alloc(64, 0x01),
+    ]);
+    writeFixtureFile(rootDir, 'public/opaque.bin', binaryPayload);
+
+    const result = checkPdncLeakage({ rootDir });
+    expect(result.filesScanned).toBe(3);
+    expect(result.violations).toEqual([
+      expect.objectContaining({
+        file: 'src/nul-text.ts',
+        line: 2,
+        rule: 'held-out-slug',
+      }),
+      expect.objectContaining({
+        file: 'public/notes.dat',
+        line: 2,
+        rule: 'held-out-slug',
+      }),
+    ]);
+  });
+
+  it('follows symlinks inside rootDir, prevents directory cycles, and fails closed on broken or escaping symlinks', () => {
+    const rootDir = createTempDir();
+    const heldOutSlug = HELD_OUT_NOVEL_SLUGS[1]!;
+
+    // Symlink inside rootDir pointing to an excluded file must still be scanned under src/
+    writeFixtureFile(rootDir, 'test/scores/secret.ts', `export const s = "${heldOutSlug}";\n`);
+    mkdirSync(join(rootDir, 'src', 'nested'), { recursive: true });
+    symlinkSync(join(rootDir, 'test', 'scores', 'secret.ts'), join(rootDir, 'src', 'linked.ts'));
+    // Directory cycle inside rootDir must terminate cleanly
+    symlinkSync(join(rootDir, 'src'), join(rootDir, 'src', 'nested', 'loop'));
+
+    const insideResult = checkPdncLeakage({ rootDir });
+    expect(insideResult.violations).toEqual([
+      expect.objectContaining({
+        file: 'src/linked.ts',
+        line: 1,
+        rule: 'held-out-slug',
+      }),
+    ]);
+
+    // Broken symlink must fail closed
+    const brokenRoot = createTempDir();
+    mkdirSync(join(brokenRoot, 'src'), { recursive: true });
+    symlinkSync(join(brokenRoot, 'src', 'missing-target.ts'), join(brokenRoot, 'src', 'broken.ts'));
+    expect(() => checkPdncLeakage({ rootDir: brokenRoot })).toThrow(/Broken or unreadable symlink/);
+
+    // Symlink resolving outside rootDir must fail closed
+    const escapeRoot = createTempDir();
+    const outsideDir = createTempDir();
+    const outsideFile = join(outsideDir, 'outside.ts');
+    writeFileSync(outsideFile, 'export const outside = true;\n', 'utf8');
+    mkdirSync(join(escapeRoot, 'src'), { recursive: true });
+    symlinkSync(outsideFile, join(escapeRoot, 'src', 'escape.ts'));
+    expect(() => checkPdncLeakage({ rootDir: escapeRoot })).toThrow(/outside root directory/);
   });
 });
 
@@ -187,7 +367,11 @@ describe('dynamic PDNC corpus mode', () => {
         'export const bell = "The harbor bell rang while halvorsen was lowercase";',
       ].join('\n'),
     );
-    const cleanResult = checkPdncLeakage({ rootDir, requireCorpus: true });
+    const cleanResult = checkPdncLeakage({
+      rootDir,
+      requireCorpus: true,
+      requireHeldOutNovels: false,
+    });
     expect(cleanResult.corpusScanned).toBe(true);
     expect(cleanResult.novelsLoaded).toBe(2);
     expect(cleanResult.violations).toEqual([]);
@@ -203,7 +387,11 @@ describe('dynamic PDNC corpus mode', () => {
       ].join('\n'),
     );
 
-    const leakResult = checkPdncLeakage({ rootDir, requireCorpus: true });
+    const leakResult = checkPdncLeakage({
+      rootDir,
+      requireCorpus: true,
+      requireHeldOutNovels: false,
+    });
     expect(leakResult.violations.map((v) => v.rule)).toEqual([
       'pdnc-novel-title',
       'pdnc-character-name',
@@ -216,6 +404,48 @@ describe('dynamic PDNC corpus mode', () => {
       line: 1,
       novel: 'TheClockworkHarbor',
     });
+
+    // Kebab-case, snake-case, and multiline character name leaks from dynamic corpus must fail
+    writeFixtureFile(
+      rootDir,
+      'src/dynamic-bypasses.ts',
+      [
+        'export const kebab = "the-clockwork-harbor";',
+        'export const snake = "the_clockwork_harbor";',
+        'export const multi = `Dr.\nHalvorsen`;',
+      ].join('\n'),
+    );
+    const dynamicBypassResult = checkPdncLeakage({
+      rootDir,
+      scanDirs: ['src'],
+      requireCorpus: true,
+      requireHeldOutNovels: false,
+    });
+    expect(dynamicBypassResult.violations).toEqual([
+      expect.objectContaining({
+        file: 'src/dynamic-bypasses.ts',
+        line: 1,
+        rule: 'pdnc-novel-slug',
+        match: 'the-clockwork-harbor',
+      }),
+      expect.objectContaining({
+        file: 'src/dynamic-bypasses.ts',
+        line: 2,
+        rule: 'pdnc-novel-slug',
+        match: 'the_clockwork_harbor',
+      }),
+      expect.objectContaining({
+        file: 'src/dynamic-bypasses.ts',
+        line: 3,
+        rule: 'pdnc-character-name',
+      }),
+      expect.objectContaining({
+        file: 'src/dynamic-bypasses.ts',
+        line: 4,
+        rule: 'pdnc-character-alias',
+        match: 'Halvorsen',
+      }),
+    ]);
   });
 
   it('throws a clear error when requireCorpus is true and the corpus directory is missing', () => {
@@ -223,6 +453,74 @@ describe('dynamic PDNC corpus mode', () => {
     writeFixtureFile(rootDir, 'src/clean.ts', 'export const ok = true;\n');
 
     expect(() => checkPdncLeakage({ rootDir, requireCorpus: true })).toThrow(/--require-corpus/);
+  });
+
+  it('fails closed on missing character_info.csv, header-only CSV, mismatched headers, zero character rules, and missing held-out novels', () => {
+    // 1. Missing character_info.csv
+    const missingCsvRoot = createTempDir();
+    mkdirSync(join(missingCsvRoot, PDNC_DATA_SUBPATH, 'TheClockworkHarbor'), { recursive: true });
+    expect(() =>
+      loadDynamicCorpusRules(join(missingCsvRoot, PDNC_DATA_SUBPATH)),
+    ).toThrow(/missing required character_info\.csv/);
+
+    // 2. Header-only CSV (< 2 rows)
+    const headerOnlyRoot = createTempDir();
+    writeFixtureFile(
+      headerOnlyRoot,
+      `${PDNC_DATA_SUBPATH}/TheClockworkHarbor/character_info.csv`,
+      'Character ID,Main Name,Aliases,Gender,Category\n',
+    );
+    expect(() =>
+      loadDynamicCorpusRules(join(headerOnlyRoot, PDNC_DATA_SUBPATH)),
+    ).toThrow(/at least one data row/);
+
+    // 3. Mismatched CSV headers (missing Main Name or Aliases)
+    const badHeadersRoot = createTempDir();
+    writeFixtureFile(
+      badHeadersRoot,
+      `${PDNC_DATA_SUBPATH}/TheClockworkHarbor/character_info.csv`,
+      ['Character ID,Name,Nicknames,Gender,Category', '0,Dr. Halvorsen,"{\'Halvorsen\'}",M,major'].join(
+        '\n',
+      ),
+    );
+    expect(() =>
+      loadDynamicCorpusRules(join(badHeadersRoot, PDNC_DATA_SUBPATH)),
+    ).toThrow(/missing required "Main Name" and\/or "Aliases" headers/);
+
+    // 4. Zero distinctive character rules produced
+    const zeroRulesRoot = createTempDir();
+    writeFixtureFile(
+      zeroRulesRoot,
+      `${PDNC_DATA_SUBPATH}/TheClockworkHarbor/character_info.csv`,
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,A Little Old Woman,"{'A Little Old Woman', 'Woman'}",F,minor`,
+      ].join('\n'),
+    );
+    expect(() =>
+      loadDynamicCorpusRules(join(zeroRulesRoot, PDNC_DATA_SUBPATH)),
+    ).toThrow(/zero character rules/);
+
+    // 5. Missing held-out novel directories when requireCorpus is true
+    const missingHeldOutRoot = createTempDir();
+    writeFixtureFile(
+      missingHeldOutRoot,
+      `${PDNC_DATA_SUBPATH}/TheClockworkHarbor/character_info.csv`,
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Dr. Halvorsen,"{'Dr. Halvorsen', 'Halvorsen'}",M,major`,
+      ].join('\n'),
+    );
+    writeFixtureFile(missingHeldOutRoot, 'src/clean.ts', 'export const ok = true;\n');
+    expect(() =>
+      checkPdncLeakage({ rootDir: missingHeldOutRoot, requireCorpus: true }),
+    ).toThrow(/missing required held-out novel directories/);
+
+    // Succeeds once all held-out novel directories are present
+    writeSyntheticHeldOutCorpus(missingHeldOutRoot);
+    const strictOk = checkPdncLeakage({ rootDir: missingHeldOutRoot, requireCorpus: true });
+    expect(strictOk.novelsLoaded).toBe(1 + HELD_OUT_NOVEL_SLUGS.length);
+    expect(strictOk.violations).toEqual([]);
   });
 });
 
@@ -251,7 +549,7 @@ describe('scripts/check-pdnc-leakage.mjs CLI', () => {
     expect(res.stderr).toContain('--require-corpus');
   });
 
-  it('exits 1 on synthetic violations and exits 0 on a clean synthetic corpus', () => {
+  it('exits 1 when --require-corpus is passed and held-out novel directories are missing, and exits 0 when complete', () => {
     const rootDir = createTempDir();
     writeFixtureFile(
       rootDir,
@@ -263,13 +561,23 @@ describe('scripts/check-pdnc-leakage.mjs CLI', () => {
     );
     writeFixtureFile(rootDir, 'src/clean.ts', 'export const ok = "synthetic";\n');
 
+    const missingHeldOutRes = spawnSync(
+      process.execPath,
+      [CHECK_PDNC_SCRIPT, '--require-corpus', '--root', rootDir],
+      { cwd: rootDir, encoding: 'utf8' },
+    );
+    expect(missingHeldOutRes.status).toBe(1);
+    expect(missingHeldOutRes.stderr).toContain('missing required held-out novel');
+
+    writeSyntheticHeldOutCorpus(rootDir);
+
     const passRes = spawnSync(
       process.execPath,
       [CHECK_PDNC_SCRIPT, '--require-corpus', '--root', rootDir],
       { cwd: rootDir, encoding: 'utf8' },
     );
     expect(passRes.status).toBe(0);
-    expect(passRes.stdout).toContain('1 novels');
+    expect(passRes.stdout).toContain(`${1 + HELD_OUT_NOVEL_SLUGS.length} novels`);
 
     writeFixtureFile(rootDir, 'src/bad.ts', 'export const speaker = "Lady Rosamund";\n');
     const failRes = spawnSync(
