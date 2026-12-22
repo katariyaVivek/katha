@@ -59,3 +59,9 @@ export function isWorse(currentValue, referenceValue, better) {
     ? currentValue > referenceValue + EPSILON
     : currentValue < referenceValue - EPSILON;
 }
+
+export function isBetter(currentValue, referenceValue, better) {
+  return better === 'lower'
+    ? currentValue < referenceValue - EPSILON
+    : currentValue > referenceValue + EPSILON;
+}

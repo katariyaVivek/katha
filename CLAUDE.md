@@ -24,6 +24,7 @@ npm run deps:audit    # npm audit --audit-level=moderate (needs network; run in 
 npm run e2e           # Playwright and axe on the built app
 npm run suites:fetch  # outside suites into .suites/ (needs network)
 npm run scores        # writes scores/latest.json
+npm run scores:clean  # removes stale .scores/*.json files from earlier local runs
 npm run scores:check  # fails if any score is below scores/baseline.json
 ```
 

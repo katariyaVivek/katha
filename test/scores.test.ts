@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -85,6 +85,32 @@ describe('score-schema validation', () => {
     });
     expect(res.status).toBe(0);
   });
+
+  it('evaluates isBetter with EPSILON tolerance for higher and lower directions', () => {
+    const script = `
+      import assert from 'node:assert/strict';
+      import { isBetter, isWorse } from ${JSON.stringify(SCHEMA_MODULE)};
+
+      assert.equal(isBetter(0.85, 0.8, 'higher'), true);
+      assert.equal(isBetter(0.8, 0.8, 'higher'), false);
+      assert.equal(isBetter(0.8 + 5e-10, 0.8, 'higher'), false);
+      assert.equal(isBetter(0.8 + 1e-8, 0.8, 'higher'), true);
+      assert.equal(isBetter(0.75, 0.8, 'higher'), false);
+
+      assert.equal(isBetter(1, 2, 'lower'), true);
+      assert.equal(isBetter(2, 2, 'lower'), false);
+      assert.equal(isBetter(2 - 5e-10, 2, 'lower'), false);
+      assert.equal(isBetter(2 - 1e-8, 2, 'lower'), true);
+      assert.equal(isBetter(3, 2, 'lower'), false);
+
+      assert.equal(isWorse(0.8 - 5e-10, 0.8, 'higher'), false);
+      assert.equal(isWorse(2 + 5e-10, 2, 'lower'), false);
+    `;
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+      encoding: 'utf8',
+    });
+    expect(res.status).toBe(0);
+  });
 });
 
 describe('scripts/scores.mjs', () => {
@@ -137,6 +163,39 @@ describe('scripts/scores.mjs', () => {
     expect(res.status).not.toBe(0);
     expect(res.stderr).toContain('two score files');
   });
+
+  it('--clean deletes .scores/*.json without touching non-JSON files or scores/latest.json', () => {
+    const dir = createTempDir();
+    writeJson(dir, '.scores/a.json', { 'w3c.passRate': { value: 0.75, better: 'higher' } });
+    writeJson(dir, '.scores/b.json', { 'axe.violations': { value: 0, better: 'lower' } });
+    writeText(dir, '.scores/notes.txt', 'keep me\n');
+    writeText(dir, 'outside.json', '{"keep": true}\n');
+    writeJson(dir, 'scores/latest.json', { 'axe.violations': { value: 0, better: 'lower' } });
+
+    const res = runNode(SCORES_SCRIPT, dir, ['--clean']);
+    expect(res.status).toBe(0);
+    expect(existsSync(join(dir, '.scores/a.json'))).toBe(false);
+    expect(existsSync(join(dir, '.scores/b.json'))).toBe(false);
+    expect(readFileSync(join(dir, '.scores/notes.txt'), 'utf8')).toBe('keep me\n');
+    expect(readFileSync(join(dir, 'outside.json'), 'utf8')).toBe('{"keep": true}\n');
+    expect(JSON.parse(readFileSync(join(dir, 'scores/latest.json'), 'utf8'))).toEqual({
+      'axe.violations': { value: 0, better: 'lower' },
+    });
+  });
+
+  it('--clean exits zero when .scores directory does not exist and does not create scores/latest.json', () => {
+    const dir = createTempDir();
+    const res = runNode(SCORES_SCRIPT, dir, ['--clean']);
+    expect(res.status).toBe(0);
+    expect(existsSync(join(dir, 'scores/latest.json'))).toBe(false);
+  });
+
+  it('exits non-zero on unknown arguments', () => {
+    const dir = createTempDir();
+    const res = runNode(SCORES_SCRIPT, dir, ['--unknown']);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Unknown argument');
+  });
 });
 
 describe('scripts/check-scores.mjs', () => {
@@ -149,7 +208,7 @@ describe('scripts/check-scores.mjs', () => {
     expect(res.status).toBe(0);
   });
 
-  it('passes when scores stay equal or improve', () => {
+  it('warns and exits zero in default local mode when scores improve or metrics are untracked', () => {
     const dir = createTempDir();
     writeJson(dir, 'scores/baseline.json', {
       'w3c.passRate': { value: 0.8, better: 'higher' },
@@ -163,7 +222,89 @@ describe('scripts/check-scores.mjs', () => {
 
     const res = runNode(CHECK_SCORES_SCRIPT, dir);
     expect(res.status).toBe(0);
-    expect(res.stdout).toContain('new  daisy.passRate');
+    expect(res.stdout).toContain('WARN w3c.passRate: 0.85 improved over baseline 0.8');
+    expect(res.stdout).toContain('WARN axe.violations: 1 improved over baseline 2');
+    expect(res.stdout).toContain('WARN daisy.passRate: 0.5 missing from scores/baseline.json');
+  });
+
+  describe('--strict-baseline ratcheting and coverage', () => {
+    it('fails on unratcheted higher-is-better and lower-is-better improvements', () => {
+      const dir = createTempDir();
+      writeJson(dir, 'scores/baseline.json', {
+        'w3c.passRate': { value: 0.8, better: 'higher' },
+        'axe.violations': { value: 2, better: 'lower' },
+      });
+      writeJson(dir, 'scores/latest.json', {
+        'w3c.passRate': { value: 0.85, better: 'higher' },
+        'axe.violations': { value: 1, better: 'lower' },
+      });
+
+      const res = runNode(CHECK_SCORES_SCRIPT, dir, ['--strict-baseline']);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toContain('FAIL w3c.passRate: 0.85 improved over baseline 0.8');
+      expect(res.stdout).toContain('FAIL axe.violations: 1 improved over baseline 2');
+      expect(res.stderr).toContain('scores/baseline.json is out of date');
+    });
+
+    it('fails on untracked metrics missing from scores/baseline.json', () => {
+      const dir = createTempDir();
+      writeJson(dir, 'scores/baseline.json', {
+        'w3c.passRate': { value: 0.8, better: 'higher' },
+      });
+      writeJson(dir, 'scores/latest.json', {
+        'w3c.passRate': { value: 0.8, better: 'higher' },
+        'daisy.passRate': { value: 0.5, better: 'higher' },
+      });
+
+      const res = runNode(CHECK_SCORES_SCRIPT, dir, ['--strict-baseline']);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toContain('FAIL daisy.passRate: 0.5 missing from scores/baseline.json');
+      expect(res.stderr).toContain('scores/baseline.json is out of date');
+    });
+
+    it('passes when floating-point differences are within EPSILON and fails beyond EPSILON', () => {
+      const dir = createTempDir();
+      writeJson(dir, 'scores/baseline.json', {
+        'w3c.passRate': { value: 0.8, better: 'higher' },
+        'axe.violations': { value: 1, better: 'lower' },
+      });
+      writeJson(dir, 'scores/latest.json', {
+        'w3c.passRate': { value: 0.8 + 5e-10, better: 'higher' },
+        'axe.violations': { value: 1 - 5e-10, better: 'lower' },
+      });
+
+      const withinRes = runNode(CHECK_SCORES_SCRIPT, dir, ['--strict-baseline']);
+      expect(withinRes.status).toBe(0);
+      expect(withinRes.stdout).toContain('ok   w3c.passRate');
+      expect(withinRes.stdout).toContain('ok   axe.violations');
+
+      writeJson(dir, 'scores/latest.json', {
+        'w3c.passRate': { value: 0.8 + 1e-8, better: 'higher' },
+        'axe.violations': { value: 1 - 1e-8, better: 'lower' },
+      });
+
+      const beyondRes = runNode(CHECK_SCORES_SCRIPT, dir, ['--strict-baseline']);
+      expect(beyondRes.status).not.toBe(0);
+      expect(beyondRes.stdout).toContain('FAIL w3c.passRate');
+      expect(beyondRes.stdout).toContain('FAIL axe.violations');
+    });
+
+    it('reports both regressions and stale baseline updates when both occur', () => {
+      const dir = createTempDir();
+      writeJson(dir, 'scores/baseline.json', {
+        'w3c.passRate': { value: 0.8, better: 'higher' },
+        'axe.violations': { value: 2, better: 'lower' },
+      });
+      writeJson(dir, 'scores/latest.json', {
+        'w3c.passRate': { value: 0.75, better: 'higher' },
+        'axe.violations': { value: 1, better: 'lower' },
+      });
+
+      const res = runNode(CHECK_SCORES_SCRIPT, dir, ['--strict-baseline']);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain('fix regressions');
+      expect(res.stderr).toContain('update scores/baseline.json');
+    });
   });
 
   it('fails when a score regresses or is missing in latest.json', () => {
@@ -370,6 +511,56 @@ describe('scripts/check-scores.mjs', () => {
         runNode(CHECK_SCORES_SCRIPT, dir, ['--base-ref', 'origin/main', '--allow-baseline-drop'])
           .status,
       ).not.toBe(0);
+    });
+
+    it('fails with --base-ref on unratcheted improvements (higher and lower) and untracked metrics', () => {
+      const dir = createTempDir();
+      initGitRepoWithBaseline(dir, {
+        'w3c.passRate': { value: 0.8, better: 'higher' },
+        'axe.violations': { value: 2, better: 'lower' },
+      });
+      writeJson(dir, 'scores/latest.json', {
+        'w3c.passRate': { value: 0.85, better: 'higher' },
+        'axe.violations': { value: 1, better: 'lower' },
+        'daisy.passRate': { value: 0.5, better: 'higher' },
+      });
+
+      const res = runNode(CHECK_SCORES_SCRIPT, dir, ['--base-ref', 'origin/main']);
+      expect(res.status).not.toBe(0);
+      expect(res.stdout).toContain('FAIL w3c.passRate: 0.85 improved over baseline 0.8');
+      expect(res.stdout).toContain('FAIL axe.violations: 1 improved over baseline 2');
+      expect(res.stdout).toContain('FAIL daisy.passRate: 0.5 missing from scores/baseline.json');
+      expect(res.stderr).toContain('scores/baseline.json is out of date');
+    });
+
+    it('still fails with --base-ref and --allow-baseline-drop when baseline is lowered below latest or omits a metric', () => {
+      const dir = createTempDir();
+      initGitRepoWithBaseline(dir, { 'w3c.passRate': { value: 0.8, better: 'higher' } });
+
+      // baseline lowered below latest (unratcheted gain)
+      writeJson(dir, 'scores/baseline.json', { 'w3c.passRate': { value: 0.6, better: 'higher' } });
+      writeJson(dir, 'scores/latest.json', { 'w3c.passRate': { value: 0.7, better: 'higher' } });
+      const resLowered = runNode(CHECK_SCORES_SCRIPT, dir, [
+        '--base-ref',
+        'origin/main',
+        '--allow-baseline-drop',
+      ]);
+      expect(resLowered.status).not.toBe(0);
+      expect(resLowered.stdout).toContain('FAIL w3c.passRate: 0.7 improved over baseline 0.6');
+
+      // untracked metric in latest
+      writeJson(dir, 'scores/baseline.json', { 'w3c.passRate': { value: 0.65, better: 'higher' } });
+      writeJson(dir, 'scores/latest.json', {
+        'w3c.passRate': { value: 0.65, better: 'higher' },
+        'daisy.passRate': { value: 0.5, better: 'higher' },
+      });
+      const resUntracked = runNode(CHECK_SCORES_SCRIPT, dir, [
+        '--base-ref',
+        'origin/main',
+        '--allow-baseline-drop',
+      ]);
+      expect(resUntracked.status).not.toBe(0);
+      expect(resUntracked.stdout).toContain('FAIL daisy.passRate: 0.5 missing from scores/baseline.json');
     });
 
     it('fails when --base-ref points to a non-existent git ref or omits its argument', () => {
