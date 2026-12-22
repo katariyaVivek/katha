@@ -108,9 +108,9 @@ describe('security contract assertions (SEC-01..SEC-06)', () => {
   });
 
   describe('SEC-06: prefix-only AI prompts (no spoilers)', () => {
-    const prefix = 'Chapter 1. Emma Woodhouse, handsome, clever, and rich, had lived nearly twenty-one years in the world.';
-    const suffixA = ' Chapter 54. In the final chapter, Mr. Knightley proposes to Emma in the garden at Hartfield.';
-    const suffixB = ' Chapter 54. Suddenly a spaceship landed on the lawn of Hartfield and abducted Mr. Woodhouse.';
+    const prefix = 'Chapter 1. Clara Vane, curious, observant, and resolute, had lived nearly twenty-one years in the coastal town.';
+    const suffixA = ' Chapter 54. In the final chapter, Captain Orlov reveals the hidden compass to Clara in the courtyard at Westmere.';
+    const suffixB = ' Chapter 54. Suddenly a zeppelin landed on the lawn of Westmere and carried away Professor Vane.';
 
     it('accepts prompts built strictly from the prefix before readingPosition', () => {
       const fullText = prefix + suffixA;

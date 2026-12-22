@@ -88,12 +88,12 @@ class InMemoryBookRenderer implements BookRenderer {
 describe('extractPrefixText', () => {
   it('returns all prior sections plus the current section up to characterOffset', () => {
     const result = extractPrefixText(
-      ['Chapter one text.', 'Elizabeth met Darcy at the ball.', 'Spoiler chapter.'],
+      ['Chapter one text.', 'Aurelia met Kestrel at the pier.', 'Spoiler chapter.'],
       { sectionIndex: 1, characterOffset: 19, cfi: 'epubcfi(/6/4!/4/2/1:19)' },
     );
 
-    expect(result.sections).toEqual(['Chapter one text.', 'Elizabeth met Darcy']);
-    expect(result.text).toBe('Chapter one text.\nElizabeth met Darcy');
+    expect(result.sections).toEqual(['Chapter one text.', 'Aurelia met Kestrel']);
+    expect(result.text).toBe('Chapter one text.\nAurelia met Kestrel');
     expect(result.position).toEqual({
       sectionIndex: 1,
       characterOffset: 19,
@@ -103,11 +103,11 @@ describe('extractPrefixText', () => {
 
   it('satisfies the no-spoiler invariant when later text or later sections are appended', () => {
     const position: BookPosition = { sectionIndex: 1, characterOffset: 12 };
-    const before = extractPrefixText(['Opening scene.', 'Mr. Bennet spoke.'], position);
+    const before = extractPrefixText(['Opening scene.', 'Dr. Corvus spoke.'], position);
     const after = extractPrefixText(
       [
         'Opening scene.',
-        'Mr. Bennet spoke. Later revelation that must never leak.',
+        'Dr. Corvus spoke. Later revelation that must never leak.',
         'An entire future chapter with major plot twists.',
       ],
       position,
@@ -140,13 +140,13 @@ describe('extractPrefixText', () => {
 describe('BookRenderer adapter contract', () => {
   it('supports opening a book, navigating sections, reading prefix text, and closing', async () => {
     const renderer = new InMemoryBookRenderer(
-      { title: 'Pride and Prejudice', authors: ['Jane Austen'], language: 'en' },
-      ['It is a truth universally acknowledged.', 'Mr. Bennet was among the earliest.', 'Chapter three.'],
+      { title: 'The Lantern Harbor', authors: ['Mira Solis'], language: 'en' },
+      ['The harbor bells rang softly at dusk.', 'Dr. Corvus was among the earliest.', 'Chapter three.'],
     );
 
     const session = await renderer.open(new Uint8Array([0x50, 0x4b]), { layout: 'paginated' });
     expect(renderer.engineName).toBe('in-memory-stub');
-    expect(session.metadata.title).toBe('Pride and Prejudice');
+    expect(session.metadata.title).toBe('The Lantern Harbor');
     expect(session.sections).toHaveLength(3);
     expect(session.currentPosition()).toEqual({ sectionIndex: 0, characterOffset: 0 });
 
@@ -156,7 +156,7 @@ describe('BookRenderer adapter contract', () => {
     expect(await session.nextSection()).toBeNull();
 
     const prefix = await session.readPrefixText({ sectionIndex: 1, characterOffset: 10 });
-    expect(prefix.text).toBe('It is a truth universally acknowledged.\nMr. Bennet');
+    expect(prefix.text).toBe('The harbor bells rang softly at dusk.\nDr. Corvus');
 
     await session.close();
     expect(() => session.currentPosition()).toThrow('BookSession is closed');
