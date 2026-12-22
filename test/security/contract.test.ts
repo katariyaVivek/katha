@@ -123,6 +123,26 @@ describe('security contract assertions (SEC-01..SEC-06)', () => {
         assertStrictEpubCsp(compliantCsp.replace("connect-src 'none'", 'connect-src *')),
       ).toThrow(/connect-src/);
     });
+
+    it('rejects duplicate directives, mixed none tokens, empty required directives, and schemeless hosts', () => {
+      expect(() => assertStrictEpubCsp(`script-src 'unsafe-inline'; ${compliantCsp}`)).toThrow(/SEC-02.*duplicate directive/);
+      expect(() => assertStrictEpubCsp(`${compliantCsp} SCRIPT-SRC 'none';`)).toThrow(/SEC-02.*duplicate directive/);
+      expect(() =>
+        assertStrictEpubCsp(compliantCsp.replace("script-src 'none'", "script-src 'none' 'unsafe-inline'")),
+      ).toThrow(/SEC-02.*script-src/);
+      expect(() =>
+        assertStrictEpubCsp(compliantCsp.replace('img-src blob: data:', "img-src 'none' blob:")),
+      ).toThrow(/SEC-02.*'none'/);
+      expect(() =>
+        assertStrictEpubCsp(compliantCsp.replace("script-src 'none'", 'script-src')),
+      ).toThrow(/SEC-02.*script-src/);
+      expect(() =>
+        assertStrictEpubCsp(compliantCsp.replace('img-src blob: data:', 'img-src evil.example')),
+      ).toThrow(/remote or wildcard/);
+      expect(() =>
+        assertStrictEpubCsp(compliantCsp.replace('img-src blob: data:', 'img-src *.evil.example')),
+      ).toThrow(/remote or wildcard/);
+    });
   });
 
   describe('SEC-03 & SEC-04: archive ingestion limits and malformed ZIPs', () => {
@@ -291,6 +311,43 @@ describe('security contract assertions (SEC-01..SEC-06)', () => {
       ).toThrow(/SEC-06/);
 
       expect(() => assertPrefixInvariance(leakyBuilder, prefix, suffixA, suffixB)).toThrow(/SEC-06/);
+    });
+
+    it('rejects mid-sentence spoilers of length minProbeLength from later sentences', () => {
+      const fullText = prefix + suffixA;
+      const spoiler = 'reveals the hidden compa';
+      expect(spoiler).toHaveLength(24);
+      expect(suffixA).toContain(spoiler);
+      expect(prefix).not.toContain(spoiler);
+
+      expect(() =>
+        assertPrefixOnlyPrompt({
+          fullText,
+          readingPosition: prefix.length,
+          promptText: `Summary so far: ${prefix}\nHint: ${spoiler}`,
+          minProbeLength: 24,
+        }),
+      ).toThrow(/SEC-06/);
+    });
+
+    it('rejects non-positive minProbeLength values', () => {
+      const fullText = prefix + suffixA;
+      expect(() =>
+        assertPrefixOnlyPrompt({
+          fullText,
+          readingPosition: prefix.length,
+          promptText: prefix,
+          minProbeLength: 0,
+        }),
+      ).toThrow(/SEC-06/);
+      expect(() =>
+        assertPrefixOnlyPrompt({
+          fullText,
+          readingPosition: prefix.length,
+          promptText: prefix,
+          minProbeLength: -5,
+        }),
+      ).toThrow(/SEC-06/);
     });
   });
 

@@ -655,6 +655,8 @@ export function assertSafeIframeSandbox(sandboxAttr: string | null | undefined):
   }
 }
 
+const ALLOWED_CSP_SOURCES: ReadonlySet<string> = new Set(["'none'", "'self'", 'blob:', 'data:']);
+
 /**
  * Reusable M1 assertion (SEC-02):
  * Verifies that a rendered EPUB Content-Security-Policy string enforces all required directives
@@ -669,6 +671,9 @@ export function assertStrictEpubCsp(cspHeader: string): void {
     const parts = trimmed.split(/\s+/);
     const name = parts[0]?.toLowerCase();
     if (!name) continue;
+    if (directives.has(name)) {
+      throw new Error(`SEC-02 violation: EPUB CSP contains duplicate directive "${name}".`);
+    }
     directives.set(name, parts.slice(1).map((v) => v.toLowerCase()));
   }
 
@@ -677,19 +682,27 @@ export function assertStrictEpubCsp(cspHeader: string): void {
     if (!actual) {
       throw new Error(`SEC-02 violation: EPUB CSP is missing required directive "${directive}".`);
     }
-    for (const token of expectedTokens) {
-      if (!actual.includes(token)) {
-        throw new Error(
-          `SEC-02 violation: EPUB CSP directive "${directive}" must include "${token}" (got "${actual.join(' ')}").`,
-        );
-      }
+    if (
+      actual.length !== expectedTokens.length ||
+      expectedTokens.some((token, index) => actual[index] !== token)
+    ) {
+      throw new Error(
+        `SEC-02 violation: EPUB CSP directive "${directive}" must be exactly "${expectedTokens.join(' ')}" (got "${actual.join(' ')}").`,
+      );
     }
   }
 
-  // Ensure no directive allows remote network origins or wildcard sources
+  // Ensure no directive mixes 'none' with other tokens or allows non-allowlisted / remote / wildcard sources
   for (const [directive, values] of directives.entries()) {
+    if (values.includes("'none'") && values.length > 1) {
+      throw new Error(
+        `SEC-02 violation: EPUB CSP directive "${directive}" must not mix "'none'" with other sources (got "${values.join(' ')}").`,
+      );
+    }
     for (const val of values) {
-      if (val === '*' || val.startsWith('http:') || val.startsWith('https:') || val.startsWith('ws:') || val.startsWith('wss:')) {
+      const isAllowed =
+        ALLOWED_CSP_SOURCES.has(val) || (val === "'unsafe-inline'" && directive !== 'script-src');
+      if (!isAllowed) {
         throw new Error(
           `SEC-02 violation: EPUB CSP directive "${directive}" must not allow remote or wildcard source "${val}".`,
         );
@@ -713,6 +726,10 @@ export interface PrefixPromptCheck {
 export function assertPrefixOnlyPrompt(params: PrefixPromptCheck): void {
   const { fullText, readingPosition, promptText, minProbeLength = 24 } = params;
 
+  if (!Number.isInteger(minProbeLength) || minProbeLength < 1) {
+    throw new Error(`SEC-06 test error: minProbeLength must be an integer >= 1 (got ${minProbeLength}).`);
+  }
+
   if (readingPosition < 0 || readingPosition > fullText.length) {
     throw new Error(`SEC-06 violation: readingPosition (${readingPosition}) is out of bounds for text length ${fullText.length}.`);
   }
@@ -723,24 +740,27 @@ export function assertPrefixOnlyPrompt(params: PrefixPromptCheck): void {
     return;
   }
 
-  // Check sentence/line segments and sliding windows from the unread suffix that do not appear in the prefix
-  const candidates = new Set<string>();
-  for (const segment of unreadSuffix.split(/(?<=[.!?])\s+|\n+/)) {
-    const cleaned = segment.trim();
-    if (cleaned.length >= minProbeLength) {
-      candidates.add(cleaned);
-    }
-  }
-  if (unreadSuffix.length >= minProbeLength) {
-    candidates.add(unreadSuffix.slice(0, minProbeLength));
-  } else {
-    candidates.add(unreadSuffix);
-  }
-
-  for (const probe of candidates) {
+  const assertProbeNotLeaked = (probe: string): void => {
     if (!prefix.includes(probe) && promptText.includes(probe)) {
       throw new Error(`SEC-06 violation: AI prompt leaked unread text beyond readingPosition: "${probe.slice(0, 60)}".`);
     }
+  };
+
+  if (unreadSuffix.length < minProbeLength) {
+    assertProbeNotLeaked(unreadSuffix);
+    return;
+  }
+
+  // Check sentence/line segments and every sliding window of length minProbeLength across unreadSuffix
+  for (const segment of unreadSuffix.split(/(?<=[.!?])\s+|\n+/)) {
+    const cleaned = segment.trim();
+    if (cleaned.length >= minProbeLength) {
+      assertProbeNotLeaked(cleaned);
+    }
+  }
+
+  for (let i = 0; i <= unreadSuffix.length - minProbeLength; i++) {
+    assertProbeNotLeaked(unreadSuffix.slice(i, i + minProbeLength));
   }
 }
 
