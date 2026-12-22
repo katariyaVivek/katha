@@ -1,7 +1,5 @@
-import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
-
-const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'];
+import { runAxeScan } from './a11y';
 
 test.describe('base shell accessibility and responsive layout', () => {
   test('skip link appears on Tab with visible focus outline and activates main landmark', async ({ page }) => {
@@ -125,25 +123,38 @@ test.describe('base shell accessibility and responsive layout', () => {
     expect(styles.borderTopWidth).toBe('2px');
   });
 
-  test('passes axe-core WCAG 2.2 AA checks across themes and modes', async ({ page }) => {
-    const modes: Array<Parameters<typeof page.emulateMedia>[0]> = [
-      { colorScheme: 'light', contrast: 'no-preference', reducedMotion: 'no-preference', forcedColors: 'none' },
-      { colorScheme: 'dark', contrast: 'no-preference', reducedMotion: 'no-preference', forcedColors: 'none' },
-      { colorScheme: 'light', contrast: 'more', reducedMotion: 'reduce', forcedColors: 'none' },
-      { colorScheme: 'dark', contrast: 'more', reducedMotion: 'reduce', forcedColors: 'none' },
-      { colorScheme: 'light', contrast: 'no-preference', reducedMotion: 'no-preference', forcedColors: 'active' },
+  test('passes axe-core WCAG 2.2 AA checks across themes and modes', async ({ page }, testInfo) => {
+    const modes: Array<{ label: string; media: Parameters<typeof page.emulateMedia>[0] }> = [
+      {
+        label: 'base shell light',
+        media: { colorScheme: 'light', contrast: 'no-preference', reducedMotion: 'no-preference', forcedColors: 'none' },
+      },
+      {
+        label: 'base shell dark',
+        media: { colorScheme: 'dark', contrast: 'no-preference', reducedMotion: 'no-preference', forcedColors: 'none' },
+      },
+      {
+        label: 'base shell light prefers-contrast: more',
+        media: { colorScheme: 'light', contrast: 'more', reducedMotion: 'reduce', forcedColors: 'none' },
+      },
+      {
+        label: 'base shell dark prefers-contrast: more',
+        media: { colorScheme: 'dark', contrast: 'more', reducedMotion: 'reduce', forcedColors: 'none' },
+      },
+      {
+        label: 'base shell forced-colors',
+        media: { colorScheme: 'light', contrast: 'no-preference', reducedMotion: 'no-preference', forcedColors: 'active' },
+      },
     ];
 
     for (const mode of modes) {
-      await page.emulateMedia(mode);
+      await page.emulateMedia(mode.media);
       await page.goto('/');
 
-      const initialResults = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
-      expect(initialResults.violations).toEqual([]);
+      await runAxeScan(page, testInfo, `${mode.label} (initial)`);
 
       await page.keyboard.press('Tab');
-      const focusedResults = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
-      expect(focusedResults.violations).toEqual([]);
+      await runAxeScan(page, testInfo, `${mode.label} (after Tab)`);
     }
   });
 
