@@ -320,6 +320,123 @@ describe('AxeScoreReporter', () => {
     expect(errorSpy).toHaveBeenCalled();
   });
 
+  it('accepts valid incomplete and unexpectedIncomplete payloads', () => {
+    const dir = createTempDir();
+    const outputPath = join(dir, '.scores', 'axe.json');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reporter = new AxeScoreReporter({ outputPath, minScans: 2 });
+
+    reporter.onBegin();
+    reporter.onTestEnd(
+      makeTestCase({ title: 'clean scan with zero incomplete' }),
+      makeTestResult({
+        attachments: [
+          makeAttachment({
+            mode: 'desktop light',
+            violations: 0,
+            incomplete: { nodes: 0, ruleIds: [] },
+            unexpectedIncomplete: { nodes: 0, ruleIds: [] },
+          }),
+        ],
+      }),
+    );
+    reporter.onTestEnd(
+      makeTestCase({ title: 'scan with allowlisted incomplete rule' }),
+      makeTestResult({
+        attachments: [
+          makeAttachment({
+            mode: 'desktop dark',
+            violations: 0,
+            incomplete: { nodes: 2, ruleIds: ['color-contrast'] },
+            unexpectedIncomplete: { nodes: 0, ruleIds: [] },
+          }),
+        ],
+      }),
+    );
+    reporter.onEnd(makeFullResult('passed'));
+
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(existsSync(outputPath)).toBe(true);
+    expect(JSON.parse(readFileSync(outputPath, 'utf8'))).toEqual({
+      'axe.violations': {
+        value: 0,
+        better: 'lower',
+      },
+    });
+  });
+
+  it('withholds .scores/axe.json when unexpectedIncomplete has a positive node count', () => {
+    const dir = createTempDir();
+    const outputPath = join(dir, '.scores', 'axe.json');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reporter = new AxeScoreReporter({ outputPath, minScans: 1 });
+
+    reporter.onBegin();
+    reporter.onTestEnd(
+      makeTestCase({ title: 'inconclusive contrast scan' }),
+      makeTestResult({
+        attachments: [
+          makeAttachment({
+            mode: 'desktop light',
+            violations: 0,
+            incomplete: { nodes: 2, ruleIds: ['color-contrast'] },
+            unexpectedIncomplete: { nodes: 2, ruleIds: ['color-contrast'] },
+          }),
+        ],
+      }),
+    );
+    reporter.onEnd(makeFullResult('passed'));
+
+    expect(existsSync(outputPath)).toBe(false);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('2 unexpected incomplete node(s): color-contrast'));
+  });
+
+  it.each([
+    ['null incomplete', { violations: 0, incomplete: null }],
+    ['array incomplete', { violations: 0, incomplete: [] }],
+    ['primitive incomplete', { violations: 0, incomplete: 0 }],
+    ['missing incomplete.nodes', { violations: 0, incomplete: { ruleIds: [] } }],
+    ['negative incomplete.nodes', { violations: 0, incomplete: { nodes: -1, ruleIds: [] } }],
+    ['fractional incomplete.nodes', { violations: 0, incomplete: { nodes: 1.5, ruleIds: ['color-contrast'] } }],
+    ['non-array incomplete.ruleIds', { violations: 0, incomplete: { nodes: 0, ruleIds: 'color-contrast' } }],
+    ['empty string in incomplete.ruleIds', { violations: 0, incomplete: { nodes: 1, ruleIds: [''] } }],
+    ['non-string in incomplete.ruleIds', { violations: 0, incomplete: { nodes: 1, ruleIds: [42] } }],
+    ['zero nodes with non-empty ruleIds', { violations: 0, incomplete: { nodes: 0, ruleIds: ['color-contrast'] } }],
+    ['positive nodes with empty ruleIds', { violations: 0, incomplete: { nodes: 1, ruleIds: [] } }],
+    ['fewer nodes than ruleIds', { violations: 0, incomplete: { nodes: 1, ruleIds: ['a', 'b'] } }],
+    ['positive incomplete without unexpectedIncomplete', { violations: 0, incomplete: { nodes: 1, ruleIds: ['color-contrast'] } }],
+    ['null unexpectedIncomplete', { violations: 0, unexpectedIncomplete: null }],
+    ['invalid unexpectedIncomplete.nodes', { violations: 0, unexpectedIncomplete: { nodes: '0', ruleIds: [] } }],
+    ['invalid unexpectedIncomplete.ruleIds', { violations: 0, unexpectedIncomplete: { nodes: 0, ruleIds: null } }],
+    [
+      'unexpectedIncomplete.nodes exceeds incomplete.nodes',
+      {
+        violations: 0,
+        incomplete: { nodes: 1, ruleIds: ['color-contrast'] },
+        unexpectedIncomplete: { nodes: 2, ruleIds: ['color-contrast'] },
+      },
+    ],
+  ])('withholds .scores/axe.json on malformed incomplete metadata (%s)', (_label, payload) => {
+    const dir = createTempDir();
+    const outputPath = join(dir, '.scores', 'axe.json');
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reporter = new AxeScoreReporter({ outputPath, minScans: 1 });
+
+    reporter.onBegin();
+    reporter.onTestEnd(
+      makeTestCase({ title: 'passing scan' }),
+      makeTestResult({ attachments: [makeAttachment({ violations: 0 })] }),
+    );
+    reporter.onTestEnd(
+      makeTestCase({ title: 'malformed incomplete scan' }),
+      makeTestResult({ attachments: [makeAttachment(payload)] }),
+    );
+    reporter.onEnd(makeFullResult('passed'));
+
+    expect(existsSync(outputPath)).toBe(false);
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
   it('rejects invalid minScans configuration', () => {
     expect(() => new AxeScoreReporter({ minScans: 0 })).toThrow(/positive integer/);
     expect(() => new AxeScoreReporter({ minScans: -3 })).toThrow(/positive integer/);

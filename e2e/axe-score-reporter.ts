@@ -4,8 +4,15 @@ import type { FullResult, Reporter, TestCase, TestResult } from '@playwright/tes
 
 export const AXE_VIOLATIONS_ATTACHMENT = 'axe-violations';
 
+interface AxeIncompleteSummary {
+  nodes: number;
+  ruleIds: string[];
+}
+
 interface AxeAttachmentPayload {
   violations?: unknown;
+  incomplete?: unknown;
+  unexpectedIncomplete?: unknown;
 }
 
 export interface AxeScoreReporterOptions {
@@ -15,6 +22,39 @@ export interface AxeScoreReporterOptions {
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function parseIncompleteSummary(
+  value: unknown,
+  fieldName: 'incomplete' | 'unexpectedIncomplete',
+  testTitle: string,
+): { summary: AxeIncompleteSummary } | { error: string } {
+  if (!isPlainObject(value)) {
+    return {
+      error: `${AXE_VIOLATIONS_ATTACHMENT} attachment for "${testTitle}" has invalid ${fieldName} field: expected object`,
+    };
+  }
+
+  const { nodes, ruleIds } = value;
+  if (typeof nodes !== 'number' || !Number.isInteger(nodes) || nodes < 0) {
+    return {
+      error: `${AXE_VIOLATIONS_ATTACHMENT} attachment for "${testTitle}" has invalid ${fieldName}.nodes value: ${String(nodes)}`,
+    };
+  }
+
+  if (!Array.isArray(ruleIds) || !ruleIds.every((id): id is string => typeof id === 'string' && id.length > 0)) {
+    return {
+      error: `${AXE_VIOLATIONS_ATTACHMENT} attachment for "${testTitle}" has invalid ${fieldName}.ruleIds value`,
+    };
+  }
+
+  if ((nodes === 0 && ruleIds.length > 0) || (nodes > 0 && (ruleIds.length === 0 || nodes < ruleIds.length))) {
+    return {
+      error: `${AXE_VIOLATIONS_ATTACHMENT} attachment for "${testTitle}" has inconsistent ${fieldName} counts (nodes=${nodes}, ruleIds=${ruleIds.length})`,
+    };
+  }
+
+  return { summary: { nodes, ruleIds } };
 }
 
 export default class AxeScoreReporter implements Reporter {
@@ -88,6 +128,55 @@ export default class AxeScoreReporter implements Reporter {
       if (typeof payload.violations !== 'number' || !Number.isInteger(payload.violations) || payload.violations < 0) {
         this.invalidReasons.push(
           `${AXE_VIOLATIONS_ATTACHMENT} attachment for "${test.title}" has invalid violations value: ${String(payload.violations)}`,
+        );
+        continue;
+      }
+
+      let incompleteSummary: AxeIncompleteSummary | undefined;
+      if (payload.incomplete !== undefined) {
+        const incompleteResult = parseIncompleteSummary(payload.incomplete, 'incomplete', test.title);
+        if ('error' in incompleteResult) {
+          this.invalidReasons.push(incompleteResult.error);
+          continue;
+        }
+        incompleteSummary = incompleteResult.summary;
+      }
+
+      let unexpectedSummary: AxeIncompleteSummary | undefined;
+      if (payload.unexpectedIncomplete !== undefined) {
+        const unexpectedResult = parseIncompleteSummary(
+          payload.unexpectedIncomplete,
+          'unexpectedIncomplete',
+          test.title,
+        );
+        if ('error' in unexpectedResult) {
+          this.invalidReasons.push(unexpectedResult.error);
+          continue;
+        }
+        unexpectedSummary = unexpectedResult.summary;
+      }
+
+      if (incompleteSummary !== undefined && incompleteSummary.nodes > 0 && unexpectedSummary === undefined) {
+        this.invalidReasons.push(
+          `${AXE_VIOLATIONS_ATTACHMENT} attachment for "${test.title}" reported incomplete checks without unexpectedIncomplete metadata`,
+        );
+        continue;
+      }
+
+      if (
+        incompleteSummary !== undefined &&
+        unexpectedSummary !== undefined &&
+        unexpectedSummary.nodes > incompleteSummary.nodes
+      ) {
+        this.invalidReasons.push(
+          `${AXE_VIOLATIONS_ATTACHMENT} attachment for "${test.title}" has unexpectedIncomplete.nodes (${unexpectedSummary.nodes}) exceeding incomplete.nodes (${incompleteSummary.nodes})`,
+        );
+        continue;
+      }
+
+      if (unexpectedSummary !== undefined && unexpectedSummary.nodes > 0) {
+        this.invalidReasons.push(
+          `${AXE_VIOLATIONS_ATTACHMENT} attachment for "${test.title}" reported ${unexpectedSummary.nodes} unexpected incomplete node(s): ${unexpectedSummary.ruleIds.join(', ')}`,
         );
         continue;
       }
