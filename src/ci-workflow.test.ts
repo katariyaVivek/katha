@@ -141,3 +141,76 @@ describe('CI workflow security hardening (.github/workflows/ci.yml)', () => {
     }
   });
 });
+
+describe('CI workflow score enforcement and summary gate (.github/workflows/ci.yml)', () => {
+  const jobs = extractJobs(WORKFLOW_SOURCE);
+
+  it('cleans stale score files before running e2e and verifies the PDNC corpus in the scores job', () => {
+    const scoresJob = jobs.get('scores');
+    expect(scoresJob, 'expected job "scores" to exist').toBeDefined();
+    const steps = extractStepBlocks(scoresJob?.body ?? '');
+
+    const cleanIndex = steps.findIndex((step) => /^\s*-\s+run:\s*npm run scores:clean\s*$/m.test(step));
+    const e2eIndex = steps.findIndex((step) => /^\s*-\s+run:\s*npm run e2e\s*$/m.test(step));
+    const pdncIndex = steps.findIndex((step) =>
+      /^\s*-\s+run:\s*npm run check:pdnc -- --require-corpus\s*$/m.test(step),
+    );
+
+    expect(cleanIndex, 'scores job must run npm run scores:clean').toBeGreaterThanOrEqual(0);
+    expect(e2eIndex, 'scores job must run npm run e2e').toBeGreaterThanOrEqual(0);
+    expect(
+      cleanIndex,
+      'scores job must run npm run scores:clean before npm run e2e',
+    ).toBeLessThan(e2eIndex);
+    expect(
+      pdncIndex,
+      'scores job must run npm run check:pdnc -- --require-corpus',
+    ).toBeGreaterThanOrEqual(0);
+  });
+
+  it('enforces --base-ref on PRs and --strict-baseline on non-PR events in Check scores', () => {
+    const scoresJob = jobs.get('scores');
+    expect(scoresJob, 'expected job "scores" to exist').toBeDefined();
+    const steps = extractStepBlocks(scoresJob?.body ?? '');
+
+    const checkScoresStep = steps.find((step) => /^\s*-\s+name:\s*Check scores\s*$/m.test(step));
+    expect(checkScoresStep, 'scores job must define a "Check scores" step').toBeDefined();
+
+    const stepBody = checkScoresStep ?? '';
+    const branchMatch =
+      /if\s+\[\s*"\$EVENT_NAME"\s*=\s*"pull_request"\s*\];\s*then([\s\S]*?)^\s*else\s*$([\s\S]*?)^\s*fi\s*$/m.exec(
+        stepBody,
+      );
+    expect(
+      branchMatch,
+      'Check scores step must branch on EVENT_NAME = pull_request with an else branch',
+    ).not.toBeNull();
+
+    const prBranch = branchMatch?.[1] ?? '';
+    const nonPrBranch = branchMatch?.[2] ?? '';
+
+    expect(prBranch, 'PR branch must pass --base-ref to scores:check').toMatch(/--base-ref\b/);
+    expect(prBranch, 'PR branch must run npm run scores:check').toMatch(/npm run scores:check\b/);
+    expect(
+      nonPrBranch,
+      'non-PR branch must run npm run scores:check -- --strict-baseline',
+    ).toMatch(/^\s*npm run scores:check -- --strict-baseline\s*$/m);
+  });
+
+  it('gates ci-ok on check, e2e, and scores', () => {
+    const ciOk = jobs.get('ci-ok');
+    expect(ciOk, 'expected job "ci-ok" to exist').toBeDefined();
+    const body = ciOk?.body ?? '';
+
+    expect(body, 'ci-ok must run with if: always()').toMatch(/^    if:\s*always\(\)\s*$/m);
+    expect(body, 'ci-ok must declare needs: [check, e2e, scores]').toMatch(
+      /^    needs:\s*\[\s*check\s*,\s*e2e\s*,\s*scores\s*\]\s*$/m,
+    );
+    for (const requiredJob of ['check', 'e2e', 'scores']) {
+      expect(
+        body,
+        `ci-ok must verify needs.${requiredJob}.result is success`,
+      ).toContain(`needs.${requiredJob}.result`);
+    }
+  });
+});
