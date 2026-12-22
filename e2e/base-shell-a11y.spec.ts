@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './fixtures';
 import { runAxeScan } from './a11y';
 
 test.describe('base shell accessibility and responsive layout', () => {
