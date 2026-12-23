@@ -36,6 +36,17 @@ export interface AppControllerOptions {
   readonly positionStore?: ReadingPositionStore;
 }
 
+export function formatSectionAnnouncement(
+  session: Pick<BookSession, 'sections'>,
+  position: BookPosition,
+): string {
+  const total = session.sections.length;
+  const current = position.sectionIndex + 1;
+  const rawTitle = session.sections[position.sectionIndex]?.title;
+  const title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
+  return title.length > 0 ? `Section ${current} of ${total}: ${title}` : `Section ${current} of ${total}`;
+}
+
 export function initKathaApp(options?: AppControllerOptions): void {
   const store = options?.store ?? createIndexedDbLibraryStore();
   const positionStore = options?.positionStore ?? createReadingPositionStore(store);
@@ -44,6 +55,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   let activeSession: BookSession | null = null;
   let activeBookId: string | null = null;
+  let lastSectionIndex: number | null = null;
   let preferredLayout: ReadingLayout = loadReadingPreferences().layout;
   let currentBooks: StoredBookMetadata[] = [];
   let pendingUndo: {
@@ -103,7 +115,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       activeSession.setLayout(preferredLayout);
-      readerView.updateSectionControls(activeSession, activeSession.currentPosition());
+      const position = activeSession.currentPosition();
+      readerView.updateSectionControls(activeSession, position);
+      lastSectionIndex = position.sectionIndex;
       announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
     },
     onNavigatePrevious: () => {
@@ -130,11 +144,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const updateSectionControls = (session: BookSession, position: BookPosition): void => {
+    readerView.updateSectionControls(session, position);
+    if (lastSectionIndex !== null && lastSectionIndex !== position.sectionIndex) {
+      announceStatus(formatSectionAnnouncement(session, position));
+    }
+    lastSectionIndex = position.sectionIndex;
+  };
+
   const renderer = createBookRenderer({
     container: readerView.viewport.root,
     onPositionChange: (position) => {
       if (activeSession) {
-        readerView.updateSectionControls(activeSession, position);
+        updateSectionControls(activeSession, position);
         if (activeBookId) {
           void positionStore.savePosition(activeBookId, position);
         }
@@ -143,6 +165,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   });
 
   const closeActiveSession = async (): Promise<void> => {
+    lastSectionIndex = null;
     if (activeSession) {
       const session = activeSession;
       activeSession = null;
@@ -190,6 +213,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
     if (nextPosition) {
       readerView.updateSectionControls(session, nextPosition);
+      lastSectionIndex = nextPosition.sectionIndex;
       if (activeBookId) {
         void positionStore.savePosition(activeBookId, nextPosition);
       }
@@ -206,6 +230,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const showReaderView = (session: BookSession): void => {
+    lastSectionIndex = session.currentPosition().sectionIndex;
     libraryView.setHidden(true);
     const title = session.metadata.title;
     status.setHeading(title);
@@ -364,7 +389,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const action = isPaginatedNavigation(session) ? session.previousPage() : session.previousSection();
     void action.then((pos) => {
       if (pos && activeSession === session) {
-        readerView.updateSectionControls(session, pos);
+        updateSectionControls(session, pos);
       }
     });
   };
@@ -375,7 +400,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const action = isPaginatedNavigation(session) ? session.nextPage() : session.nextSection();
     void action.then((pos) => {
       if (pos && activeSession === session) {
-        readerView.updateSectionControls(session, pos);
+        updateSectionControls(session, pos);
       }
     });
   };
