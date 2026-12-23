@@ -11,6 +11,7 @@ import {
   type SectionInfo,
 } from './contract';
 import { attachSecurityTransforms } from './sanitizer';
+import { buildSentencePosition } from './sentence-anchor';
 import { UnsafeEpubArchiveError, validateEntryName, validateEpubArchive } from './zip-validator';
 import {
   EPUB,
@@ -433,20 +434,58 @@ export class FoliateBookRenderer implements BookRenderer {
 
       rendererEl.addEventListener('relocate', (event) => {
         if (closed) return;
-        const detail = (event as CustomEvent<{ index?: number }>).detail;
+        const detail = (event as CustomEvent<{ index?: number; range?: Range | null }>).detail;
         if (typeof detail?.index === 'number' && detail.index >= 0 && detail.index < sections.length) {
-          position = {
-            sectionIndex: detail.index,
-            characterOffset: 0,
-          };
+          position = buildSentencePosition(
+            detail.index,
+            book.sections[detail.index]?.cfi,
+            detail.range,
+            metadata.language,
+          );
           this.onPositionChange?.(position);
         }
       });
 
+      const resolveInitialTarget = (): { index: number; anchor?: (doc: Document) => Element | Range | number } => {
+        const rawCfi = options?.initialPosition?.cfi;
+        if (typeof rawCfi === 'string' && rawCfi.trim().length > 0 && typeof book.resolveCFI === 'function') {
+          try {
+            const resolved = book.resolveCFI(rawCfi.trim());
+            if (
+              resolved &&
+              Number.isInteger(resolved.index) &&
+              resolved.index >= 0 &&
+              resolved.index < sections.length
+            ) {
+              const safeAnchor = (doc: Document): Element | Range | number => {
+                try {
+                  return resolved.anchor(doc) ?? 0;
+                } catch {
+                  return 0;
+                }
+              };
+              return { index: resolved.index, anchor: safeAnchor };
+            }
+          } catch {
+            // Malformed or unresolvable CFI: fall back to initialIndex
+          }
+        }
+        return { index: initialIndex };
+      };
+
       this.container.replaceChildren(rendererEl);
       try {
         rendererEl.open(book);
-        await rendererEl.goTo({ index: initialIndex });
+        const initialTarget = resolveInitialTarget();
+        try {
+          await rendererEl.goTo(initialTarget);
+        } catch (goToErr) {
+          if (initialTarget.anchor !== undefined) {
+            await rendererEl.goTo({ index: initialIndex });
+          } else {
+            throw goToErr;
+          }
+        }
       } catch (err) {
         revokeReaderStylesBlobUrl();
         book.destroy();
@@ -463,9 +502,18 @@ export class FoliateBookRenderer implements BookRenderer {
         throw new RangeError(`Invalid section index: ${sectionIndex}`);
       }
       if (rendererEl) {
+        const prevPosition = position;
         await rendererEl.goTo({ index: sectionIndex });
+        if (position !== prevPosition && position.sectionIndex === sectionIndex) {
+          return position;
+        }
       }
-      position = { sectionIndex, characterOffset: 0 };
+      const sectionCfi = book.sections[sectionIndex]?.cfi;
+      position = {
+        sectionIndex,
+        characterOffset: 0,
+        ...(sectionCfi !== undefined ? { cfi: sectionCfi } : {}),
+      };
       onPositionChange?.(position);
       return position;
     };
