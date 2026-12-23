@@ -29,6 +29,12 @@ const getViewport = (doc, viewport) => {
     return { width: 1000, height: 2000 }
 }
 
+const DEFAULT_FRAME_TITLE = 'Book content'
+const normalizeFrameTitle = title =>
+    typeof title === 'string' && title.trim().length > 0
+        ? title.trim()
+        : DEFAULT_FRAME_TITLE
+
 export class FixedLayout extends HTMLElement {
     static observedAttributes = ['zoom']
     #root = this.attachShadow({ mode: 'closed' })
@@ -43,6 +49,7 @@ export class FixedLayout extends HTMLElement {
     #center
     #side
     #zoom
+    #frameTitle = DEFAULT_FRAME_TITLE
     constructor() {
         super()
 
@@ -86,6 +93,7 @@ export class FixedLayout extends HTMLElement {
         iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
+        iframe.setAttribute('title', this.#frameTitle)
         this.#root.append(element)
         if (!src) return { blank: true, element, iframe }
         return new Promise(resolve => {
@@ -304,6 +312,18 @@ export class FixedLayout extends HTMLElement {
     async prev() {
         const s = this.rtl ? this.#goRight() : this.#goLeft()
         if (!s) return this.goToSpread(this.#index - 1, this.rtl ? 'left' : 'right', 'page')
+    }
+    setFrameTitle(title) {
+        this.#frameTitle = normalizeFrameTitle(title)
+        const frames = new Set([
+            this.#left?.iframe,
+            this.#right?.iframe,
+            this.#center?.iframe,
+            ...this.#root.querySelectorAll('iframe'),
+        ])
+        for (const iframe of frames) {
+            iframe?.setAttribute('title', this.#frameTitle)
+        }
     }
     getContents() {
         return Array.from(this.#root.querySelectorAll('iframe'), frame => ({

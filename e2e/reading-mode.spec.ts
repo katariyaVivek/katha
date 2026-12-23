@@ -259,13 +259,66 @@ test.describe('reading mode select and adaptive page navigation', () => {
     await expect(page.getByRole('status')).toContainText('Fixed-layout book: layout switching is unavailable.');
     await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
 
-    await page.getByRole('button', { name: 'Next page' }).click();
-    await waitForChapterFrameWithText(page, 'Second fixed-layout plate.');
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const getIframeNames = async (): Promise<string[]> => {
+        const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as {
+          nodes: Array<{
+            ignored?: boolean;
+            role?: { value?: string };
+            name?: { value?: string };
+          }>;
+        };
+        return nodes
+          .filter((node) => !node.ignored && node.role?.value === 'Iframe')
+          .map((node) => (node.name?.value ?? '').trim());
+      };
 
-    await page.getByRole('button', { name: 'Previous page' }).click();
-    const plate1Frame = await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+      const spread1Names = await getIframeNames();
+      expect(spread1Names.length, 'Expected at least one fixed-layout Iframe node in the accessibility tree').toBeGreaterThan(0);
+      for (const name of spread1Names) {
+        expect(name.length, 'Expected every fixed-layout Iframe node to have a non-empty accessible name').toBeGreaterThan(0);
+      }
+      expect(spread1Names).toContain('Plate 1');
+
+      await page.getByRole('button', { name: 'Next page' }).click();
+      await waitForChapterFrameWithText(page, 'Second fixed-layout plate.');
+
+      await expect
+        .poll(async () => getIframeNames(), {
+          timeout: 5_000,
+          message: 'Expected fixed-layout iframe accessible name to update after turning to the next spread',
+        })
+        .toContain('Plate 3');
+
+      const spread2Names = await getIframeNames();
+      expect(spread2Names.length).toBeGreaterThan(0);
+      for (const name of spread2Names) {
+        expect(name.length, 'Expected every fixed-layout Iframe node to remain named after turning forward').toBeGreaterThan(0);
+      }
+      expect(spread2Names).not.toEqual(spread1Names);
+
+      await page.getByRole('button', { name: 'Previous page' }).click();
+      await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+
+      await expect
+        .poll(async () => getIframeNames(), {
+          timeout: 5_000,
+          message: 'Expected fixed-layout iframe accessible name to return to Plate 1 after turning back',
+        })
+        .toContain('Plate 1');
+
+      const returnedNames = await getIframeNames();
+      expect(returnedNames.length).toBeGreaterThan(0);
+      for (const name of returnedNames) {
+        expect(name.length, 'Expected every fixed-layout Iframe node to remain named after turning back').toBeGreaterThan(0);
+      }
+    } finally {
+      await cdp.detach();
+    }
 
     // Verify ArrowRight, ArrowLeft, and Escape work when focus is inside a fixed-layout chapter iframe
+    const plate1Frame = await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
     const plate1Link = plate1Frame.locator('#plate-1-link');
     await plate1Link.focus();
     await expect(plate1Link).toBeFocused();
