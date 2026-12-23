@@ -12,7 +12,7 @@ import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/se
 import { A11Y_MODES, checkAccessibility } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
 
-function createTwoChapterEpub(): Buffer {
+function createTwoChapterEpub(title = 'The Lantern Harbor'): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
@@ -24,7 +24,7 @@ function createTwoChapterEpub(): Buffer {
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="bookid">urn:uuid:11111111-2222-4333-8444-555555555555</dc:identifier>
-    <dc:title>The Lantern Harbor</dc:title>
+    <dc:title>${title}</dc:title>
     <dc:creator>Mira Solis</dc:creator>
     <dc:language>en</dc:language>
     <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
@@ -273,6 +273,91 @@ test.describe('EPUB reader and IndexedDB library', () => {
       expect(chapter2Names).not.toEqual(chapter1Names);
     } finally {
       await cdp.detach();
+    }
+  });
+
+  test('keeps reader viewport within main and reading chrome compact on small viewports with a long wrapping title', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const longTitle = 'The Extraordinary Chronicles of the Lantern Harbor Watchtower and Its Forgotten Keepers';
+    const epubBuffer = createTwoChapterEpub(longTitle);
+    const viewports = [
+      { name: '640x360', width: 640, height: 360 },
+      { name: '360x640', width: 360, height: 640 },
+    ] as const;
+
+    for (const vp of viewports) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: vp.width, height: vp.height },
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'long-title.epub',
+          mimeType: 'application/epub+zip',
+          buffer: epubBuffer,
+        });
+
+        await expect(page.getByRole('heading', { level: 1, name: longTitle })).toBeVisible();
+        await expect(page.getByRole('status')).toContainText(`Opened "${longTitle}"`);
+        await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+        const metrics = await page.evaluate(() => {
+          const mainEl = document.querySelector('main.is-reading');
+          const viewportEl = document.getElementById('reader-viewport');
+          if (!mainEl || !viewportEl) {
+            throw new Error('Expected main.is-reading and #reader-viewport to be present');
+          }
+          const mainRect = mainEl.getBoundingClientRect();
+          const viewportRect = viewportEl.getBoundingClientRect();
+          const toolbarControlHeights = Array.from(
+            document.querySelectorAll<HTMLElement>('.reader-toolbar .button, .reader-toolbar .select-control'),
+          ).map((el) => el.getBoundingClientRect().height);
+
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            innerHeight: window.innerHeight,
+            mainBottom: mainRect.bottom,
+            viewportTop: viewportRect.top,
+            viewportBottom: viewportRect.bottom,
+            chromeRatio: viewportRect.top / window.innerHeight,
+            minControlHeight: Math.min(...toolbarControlHeights),
+          };
+        });
+
+        expect(
+          metrics.scrollWidth,
+          `expected zero horizontal overflow at ${vp.name} (scrollWidth=${metrics.scrollWidth}, innerWidth=${metrics.innerWidth})`,
+        ).toBeLessThanOrEqual(metrics.innerWidth);
+        expect(
+          metrics.viewportBottom,
+          `expected .reader-viewport bottom (${metrics.viewportBottom}) within main.is-reading bottom (${metrics.mainBottom}) at ${vp.name}`,
+        ).toBeLessThanOrEqual(metrics.mainBottom + 1);
+        expect(
+          metrics.chromeRatio,
+          `expected reading chrome height (${metrics.viewportTop}px / ${metrics.innerHeight}px = ${(metrics.chromeRatio * 100).toFixed(1)}%) below 40% at ${vp.name}`,
+        ).toBeLessThan(0.4);
+        expect(
+          metrics.minControlHeight,
+          `expected toolbar controls to preserve >= 44px touch target at ${vp.name}`,
+        ).toBeGreaterThanOrEqual(44);
+
+        // Returning to library restores the visible status banner
+        await page.getByRole('button', { name: 'Back to library' }).click();
+        await expect(page.getByRole('status')).toBeVisible();
+        await expect(page.getByRole('status')).toContainText('Returned to library.');
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
     }
   });
 
