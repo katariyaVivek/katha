@@ -246,4 +246,129 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
 
     await session.close();
   });
+
+  it('injects reader content styles via a blob: <link> on chapter load instead of paginator.setStyles and revokes all blob URLs on close', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    const setStylesSpy = vi.fn();
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        el.setStyles = setStylesSpy;
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:reader-test-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    try {
+      const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+      const renderer = new FoliateBookRenderer({ container });
+      const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+
+      expect(setStylesSpy).not.toHaveBeenCalled();
+      expect(createdUrls).toEqual(['blob:reader-test-0']);
+
+      const paginator = createdElements[0]!;
+      const headChildren: Array<{
+        nodeType: number;
+        localName: string;
+        attrs: Map<string, string>;
+        nextSibling: unknown;
+        getAttribute(name: string): string | null;
+        setAttribute(name: string, value: string): void;
+      }> = [];
+
+      const cspMeta = {
+        nodeType: 1,
+        localName: 'meta',
+        attrs: new Map([['http-equiv', 'Content-Security-Policy']]),
+        nextSibling: null as unknown,
+        getAttribute(name: string) {
+          return this.attrs.get(name.toLowerCase()) ?? null;
+        },
+        setAttribute(name: string, value: string) {
+          this.attrs.set(name.toLowerCase(), value);
+        },
+      };
+      const authorLink = {
+        nodeType: 1,
+        localName: 'link',
+        attrs: new Map([['rel', 'stylesheet'], ['href', 'blob:author-css']]),
+        nextSibling: null as unknown,
+        getAttribute(name: string) {
+          return this.attrs.get(name.toLowerCase()) ?? null;
+        },
+        setAttribute(name: string, value: string) {
+          this.attrs.set(name.toLowerCase(), value);
+        },
+      };
+      cspMeta.nextSibling = authorLink;
+      headChildren.push(cspMeta, authorLink);
+
+      const fakeDoc = {
+        title: 'Chapter 1',
+        head: {
+          get firstChild() {
+            return headChildren[0] ?? null;
+          },
+          querySelector(sel: string) {
+            if (sel === 'link[data-katha-reader-styles]') {
+              return headChildren.find((c) => c.attrs.has('data-katha-reader-styles')) ?? null;
+            }
+            return null;
+          },
+          insertBefore(node: (typeof headChildren)[number], ref: (typeof headChildren)[number] | null) {
+            const idx = ref ? headChildren.indexOf(ref) : -1;
+            if (idx === -1) headChildren.push(node);
+            else headChildren.splice(idx, 0, node);
+            return node;
+          },
+        },
+        createElementNS(_ns: string, tagName: string) {
+          const attrs = new Map<string, string>();
+          return {
+            nodeType: 1,
+            localName: tagName,
+            attrs,
+            nextSibling: null,
+            getAttribute(name: string) {
+              return attrs.get(name.toLowerCase()) ?? null;
+            },
+            setAttribute(name: string, value: string) {
+              attrs.set(name.toLowerCase(), value);
+            },
+          };
+        },
+        addEventListener: () => {},
+      } as unknown as Document;
+
+      paginator.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+
+      // Reader stylesheet link inserted right after CSP meta and before author stylesheet
+      expect(headChildren).toHaveLength(3);
+      expect(headChildren[0]).toBe(cspMeta);
+      expect(headChildren[1]!.localName).toBe('link');
+      expect(headChildren[1]!.getAttribute('rel')).toBe('stylesheet');
+      expect(headChildren[1]!.getAttribute('href')).toBe('blob:reader-test-0');
+      expect(headChildren[1]!.getAttribute('data-katha-reader-styles')).toBe('true');
+      expect(headChildren[2]).toBe(authorLink);
+
+      // Closing the session revokes the reader stylesheet blob URL
+      await session.close();
+      expect(revokedUrls).toEqual(['blob:reader-test-0']);
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
 });

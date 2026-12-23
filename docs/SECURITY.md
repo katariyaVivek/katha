@@ -59,12 +59,12 @@ Opening or reading an EPUB must generate **zero** remote network requests.
   base-uri 'none';
   form-action 'none';
   img-src blob: data:;
-  style-src 'unsafe-inline' blob:;
+  style-src blob:;
   font-src blob: data:;
   media-src blob:;
   ```
 - **No remote subresources:** Both the `book.transformTarget` DOM/CSS sanitizer and the per-document CSP forbid `http://`, `https://`, protocol-relative (`//`), `ws://`, and `wss://` URLs in book subresources: `<img>`, `<link rel="stylesheet">`, `<script>`, `<source>`, `<audio>`, `<video>`, `<iframe>`, SVG `xlink:href`, and CSS `@import` / `url(...)`. Standard XML namespace URIs (`xmlns`, `xmlns:*`) are non-network identifiers and are permitted.
-- **Root application CSP (`index.html`, implemented in M1):** `index.html:L7-L10` sets `frame-src blob:` and `media-src blob:` to allow sanitized `foliate-js` chapter frames and embedded media while keeping `script-src 'self'`, `style-src 'self'`, `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `form-action 'self'` intact (verified by `e2e/privacy.spec.ts`).
+- **Root application CSP (`index.html`, implemented in M1):** `index.html:L7-L10` sets `style-src 'self' blob:`, `frame-src blob:`, and `media-src blob:` to allow sanitized `foliate-js` chapter frames, `blob:` stylesheets (including rewritten inline EPUB styles), and embedded media while keeping `script-src 'self'`, `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `form-action 'self'` intact and forbidding `'unsafe-inline'` across all directives (verified by `e2e/privacy.spec.ts`).
 
 ### SEC-03: Archive ingestion limits (ZIP safety)
 

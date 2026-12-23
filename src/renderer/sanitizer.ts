@@ -12,7 +12,9 @@ const XHTML_NS = 'http://www.w3.org/1999/xhtml';
  * XHTML, HTML, and SVG document before blob: URL creation (SEC-02).
  */
 export const STRICT_EPUB_CSP =
-  "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; style-src 'unsafe-inline' blob:; font-src blob: data:; media-src blob:";
+  "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; style-src blob:; font-src blob: data:; media-src blob:";
+
+const INLINE_STYLE_MARKER_ATTR = 'data-katha-style';
 
 const FORBIDDEN_ELEMENTS: ReadonlySet<string> = new Set([
   'script',
@@ -523,6 +525,75 @@ export function sanitizeCss(cssText: string): string {
   return sanitized;
 }
 
+function stripUnquotedBraces(cssDeclarations: string): string {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  for (let i = 0; i < cssDeclarations.length; i++) {
+    const ch = cssDeclarations[i]!;
+    if (quote !== null) {
+      out += ch;
+      if (ch === '\\' && i + 1 < cssDeclarations.length) {
+        out += cssDeclarations[++i]!;
+      } else if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === '{' || ch === '}') {
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function createCssBlobUrl(cssText: string, createdBlobUrls: string[]): string {
+  const url = URL.createObjectURL(new Blob([cssText], { type: 'text/css' }));
+  createdBlobUrls.push(url);
+  return url;
+}
+
+function createStylesheetLink(
+  doc: Document,
+  href: string,
+  media?: string | null,
+  title?: string | null,
+): Element {
+  const link = doc.createElementNS(XHTML_NS, 'link');
+  link.setAttribute('rel', 'stylesheet');
+  link.setAttribute('href', href);
+  const trimmedMedia = media?.trim();
+  if (trimmedMedia) {
+    link.setAttribute('media', trimmedMedia);
+  }
+  const trimmedTitle = title?.trim();
+  if (trimmedTitle) {
+    link.setAttribute('title', trimmedTitle);
+  }
+  return link;
+}
+
+function ensureHeadElement(doc: Document): Element | null {
+  const root = doc.documentElement;
+  if (!root) return null;
+
+  let head: Element | null =
+    doc.head ??
+    doc.getElementsByTagNameNS(XHTML_NS, 'head')[0] ??
+    doc.querySelector('head');
+
+  if (!head) {
+    head = doc.createElementNS(XHTML_NS, 'head');
+    root.insertBefore(head, root.firstChild);
+  }
+  return head;
+}
+
 function injectPerDocumentCsp(doc: Document, isSvg: boolean): void {
   const root = doc.documentElement;
   if (!root) return;
@@ -536,20 +607,19 @@ function injectPerDocumentCsp(doc: Document, isSvg: boolean): void {
     return;
   }
 
-  let head: Element | null =
-    doc.head ??
-    doc.getElementsByTagNameNS(XHTML_NS, 'head')[0] ??
-    doc.querySelector('head');
-
-  if (!head) {
-    head = doc.createElementNS(XHTML_NS, 'head');
-    root.insertBefore(head, root.firstChild);
-  }
+  const head = ensureHeadElement(doc);
+  if (!head) return;
 
   head.insertBefore(meta, head.firstChild);
 }
 
-function sanitizeDomTree(doc: Document): void {
+interface SanitizeDomOptions {
+  readonly isSvg: boolean;
+  readonly isHtml: boolean;
+  readonly createdBlobUrls: string[];
+}
+
+function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
   // Strip XML processing instructions that reference remote/unsafe URIs (e.g., <?xml-stylesheet href="https://..."?>)
   let topNode: ChildNode | null = doc.firstChild;
   while (topNode) {
@@ -568,8 +638,13 @@ function sanitizeDomTree(doc: Document): void {
   const root = doc.documentElement;
   if (!root) return;
 
-  const walk = (element: Element): void => {
+  const inlineStyleRules: string[] = [];
+  const svgStyleLinks: Element[] = [];
+  let inlineStyleCounter = 0;
+
+  const walk = (element: Element, insideSvg: boolean): void => {
     const localName = element.localName.toLowerCase();
+    const isNowInsideSvg = insideSvg || localName === 'svg';
 
     // Remove forbidden elements outright
     if (FORBIDDEN_ELEMENTS.has(localName)) {
@@ -611,16 +686,53 @@ function sanitizeDomTree(doc: Document): void {
       }
     }
 
+    // Rewrite <style> elements into blob: <link rel="stylesheet"> in document order
+    if (localName === 'style') {
+      const rawCss = element.textContent ?? '';
+      const cleanedCss = sanitizeCss(rawCss);
+      const media = element.getAttribute('media');
+      const title = element.getAttribute('title');
+      const parent = element.parentNode;
+
+      if (cleanedCss.trim().length === 0) {
+        parent?.removeChild(element);
+        return;
+      }
+
+      const blobUrl = createCssBlobUrl(cleanedCss, options.createdBlobUrls);
+      const link = createStylesheetLink(doc, blobUrl, media, title);
+
+      if (options.isSvg) {
+        parent?.removeChild(element);
+        svgStyleLinks.push(link);
+      } else if (options.isHtml && insideSvg) {
+        // In text/html, <link> inside <svg> breaks out of foreign content on re-parse
+        parent?.removeChild(element);
+        ensureHeadElement(doc)?.appendChild(link);
+      } else if (parent) {
+        parent.insertBefore(link, element);
+        parent.removeChild(element);
+      }
+      return;
+    }
+
     // Sanitize attributes (snapshot first so removals never skip subsequent attributes)
     const attrs = Array.from(element.attributes);
     let removedLinkHref = false;
     let hasSafeLinkHref = false;
+    let extractedInlineCss = '';
     for (const attr of attrs) {
       const attrNameLower = attr.name.toLowerCase();
       const attrLocalLower = attr.localName.toLowerCase();
 
       // Always preserve XML namespace declarations
       if (attrNameLower === 'xmlns' || attrNameLower.startsWith('xmlns:')) {
+        continue;
+      }
+
+      // Strip pre-existing synthetic style markers to avoid collisions with untrusted markup
+      if (attrLocalLower === INLINE_STYLE_MARKER_ATTR) {
+        element.removeAttributeNode(attr);
         continue;
       }
 
@@ -654,15 +766,22 @@ function sanitizeDomTree(doc: Document): void {
         continue;
       }
 
-      // Sanitize inline style attributes
+      // Extract sanitized inline style attributes into a generated blob: stylesheet
       if (attrLocalLower === 'style') {
-        const cleaned = sanitizeCss(attr.value);
-        if (cleaned.trim().length === 0) {
-          element.removeAttributeNode(attr);
-        } else {
-          attr.value = cleaned;
+        const cleaned = stripUnquotedBraces(sanitizeCss(attr.value)).trim();
+        element.removeAttributeNode(attr);
+        if (cleaned.length > 0) {
+          extractedInlineCss = cleaned;
         }
       }
+    }
+
+    if (extractedInlineCss.length > 0) {
+      const marker = `s${inlineStyleCounter++}`;
+      element.setAttribute(INLINE_STYLE_MARKER_ATTR, marker);
+      inlineStyleRules.push(
+        `[${INLINE_STYLE_MARKER_ATTR}="${marker}"]:not(#__katha_s0):not(#__katha_s1) { ${extractedInlineCss} }`,
+      );
     }
 
     // Remove <link> elements whose href is missing, empty, or was stripped
@@ -671,28 +790,47 @@ function sanitizeDomTree(doc: Document): void {
       return;
     }
 
-    // Sanitize inline <style> element text and prevent </style breakout during text/html outerHTML serialization
-    if (localName === 'style' && element.textContent) {
-      element.textContent = sanitizeCss(element.textContent).replace(/<\/(style)/gi, '<\\/$1');
-    }
-
     // Recurse over element children (snapshot first)
     const children = Array.from(element.children);
     for (const child of children) {
-      walk(child);
+      walk(child, isNowInsideSvg);
     }
   };
 
-  walk(root);
+  walk(root, options.isSvg);
+
+  if (options.isSvg) {
+    if (inlineStyleRules.length > 0) {
+      const inlineBlobUrl = createCssBlobUrl(inlineStyleRules.join('\n'), options.createdBlobUrls);
+      svgStyleLinks.push(createStylesheetLink(doc, inlineBlobUrl));
+    }
+    const anchor = root.firstChild;
+    for (const link of svgStyleLinks) {
+      root.insertBefore(link, anchor);
+    }
+    return;
+  }
+
+  if (inlineStyleRules.length > 0) {
+    const inlineBlobUrl = createCssBlobUrl(inlineStyleRules.join('\n'), options.createdBlobUrls);
+    ensureHeadElement(doc)?.appendChild(createStylesheetLink(doc, inlineBlobUrl));
+  }
+}
+
+export interface SanitizedMarkupResult {
+  content: string;
+  mediaType: string;
+  createdBlobUrls: string[];
 }
 
 /**
- * Parses, sanitizes via DOM APIs (Layer 2), injects strict per-document CSP (Layer 3),
- * and re-serializes an XHTML, HTML, or SVG document string.
+ * Parses, sanitizes via DOM APIs (Layer 2), rewrites inline styles into blob: stylesheets,
+ * injects strict per-document CSP (Layer 3), and re-serializes an XHTML, HTML, or SVG document string.
  */
-export function sanitizeMarkupDocument(markup: string, mediaType: string): { content: string; mediaType: string } {
+export function sanitizeMarkupDocument(markup: string, mediaType: string): SanitizedMarkupResult {
   const normalizedType = mediaType.split(';')[0]?.trim().toLowerCase() || 'application/xhtml+xml';
   const parser = new DOMParser();
+  const createdBlobUrls: string[] = [];
 
   if (normalizedType === 'image/svg+xml') {
     const doc = parser.parseFromString(markup, 'image/svg+xml');
@@ -700,23 +838,26 @@ export function sanitizeMarkupDocument(markup: string, mediaType: string): { con
       return {
         content: `<svg xmlns="http://www.w3.org/2000/svg"><meta xmlns="${XHTML_NS}" http-equiv="Content-Security-Policy" content="${STRICT_EPUB_CSP}"/></svg>`,
         mediaType: 'image/svg+xml',
+        createdBlobUrls,
       };
     }
-    sanitizeDomTree(doc);
+    sanitizeDomTree(doc, { isSvg: true, isHtml: false, createdBlobUrls });
     injectPerDocumentCsp(doc, true);
     return {
       content: new XMLSerializer().serializeToString(doc),
       mediaType: 'image/svg+xml',
+      createdBlobUrls,
     };
   }
 
   if (normalizedType === 'text/html') {
     const doc = parser.parseFromString(markup, 'text/html');
-    sanitizeDomTree(doc);
+    sanitizeDomTree(doc, { isSvg: false, isHtml: true, createdBlobUrls });
     injectPerDocumentCsp(doc, false);
     return {
       content: `<!doctype html>\n${doc.documentElement.outerHTML}`,
       mediaType: 'text/html',
+      createdBlobUrls,
     };
   }
 
@@ -724,19 +865,21 @@ export function sanitizeMarkupDocument(markup: string, mediaType: string): { con
   const xmlDoc = parser.parseFromString(markup, 'application/xhtml+xml');
   if (xmlDoc.querySelector('parsererror') || !xmlDoc.documentElement?.namespaceURI) {
     const htmlDoc = parser.parseFromString(markup, 'text/html');
-    sanitizeDomTree(htmlDoc);
+    sanitizeDomTree(htmlDoc, { isSvg: false, isHtml: true, createdBlobUrls });
     injectPerDocumentCsp(htmlDoc, false);
     return {
       content: `<!doctype html>\n${htmlDoc.documentElement.outerHTML}`,
       mediaType: 'text/html',
+      createdBlobUrls,
     };
   }
 
-  sanitizeDomTree(xmlDoc);
+  sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
   injectPerDocumentCsp(xmlDoc, false);
   return {
     content: new XMLSerializer().serializeToString(xmlDoc),
     mediaType: 'application/xhtml+xml',
+    createdBlobUrls,
   };
 }
 
@@ -752,11 +895,28 @@ interface TransformDataDetail {
   readonly name?: string;
 }
 
+export interface SecurityTransformHandle {
+  /** Revokes all synthetic blob: stylesheet URLs created during document sanitization. */
+  revokeBlobUrls(): void;
+}
+
 /**
  * Attaches Layer 2 (DOM/CSS sanitization) and Layer 3 (per-document CSP injection)
  * listeners to a foliate-js book's `transformTarget` before any chapters or resources load.
+ * Returns a handle whose `revokeBlobUrls()` revokes all synthetic stylesheet blob: URLs.
  */
-export function attachSecurityTransforms(transformTarget: EventTarget): void {
+export function attachSecurityTransforms(transformTarget: EventTarget): SecurityTransformHandle {
+  const trackedBlobUrls = new Set<string>();
+  let revoked = false;
+
+  const revokeUrlSafely = (url: string): void => {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore already-revoked or invalid blob URLs
+    }
+  };
+
   // Block script manifest items from ever being loaded as blob: URLs
   transformTarget.addEventListener('load', (event) => {
     const detail = (event as CustomEvent<TransformLoadDetail>).detail;
@@ -797,6 +957,13 @@ export function attachSecurityTransforms(transformTarget: EventTarget): void {
         }
 
         const sanitized = sanitizeMarkupDocument(text, mime);
+        for (const url of sanitized.createdBlobUrls) {
+          if (revoked) {
+            revokeUrlSafely(url);
+          } else {
+            trackedBlobUrls.add(url);
+          }
+        }
         return { data: sanitized.content, type: sanitized.mediaType };
       },
     );
@@ -804,4 +971,14 @@ export function attachSecurityTransforms(transformTarget: EventTarget): void {
     detail.data = transformedPromise.then((res) => res.data);
     detail.type = transformedPromise.then((res) => res.type);
   });
+
+  return {
+    revokeBlobUrls(): void {
+      revoked = true;
+      for (const url of trackedBlobUrls) {
+        revokeUrlSafely(url);
+      }
+      trackedBlobUrls.clear();
+    },
+  };
 }

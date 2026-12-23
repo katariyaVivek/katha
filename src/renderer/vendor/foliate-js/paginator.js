@@ -990,7 +990,7 @@ export class Paginator extends HTMLElement {
         if (src) {
             const view = this.#createView()
             const afterLoad = doc => {
-                if (doc.head) {
+                if (doc.head && this.#styles) {
                     const $styleBefore = doc.createElement('style')
                     doc.head.prepend($styleBefore)
                     const $style = doc.createElement('style')
@@ -1114,14 +1114,25 @@ export class Paginator extends HTMLElement {
     }
     setStyles(styles) {
         this.#styles = styles
-        const $$styles = this.#styleMap.get(this.#view?.document)
-        if (!$$styles) return
-        const [$beforeStyle, $style] = $$styles
-        if (Array.isArray(styles)) {
-            const [beforeStyle, style] = styles
-            $beforeStyle.textContent = beforeStyle
-            $style.textContent = style
-        } else $style.textContent = styles
+        const doc = this.#view?.document
+        if (!doc) return
+        if (styles && doc.head) {
+            let $$styles = this.#styleMap.get(doc)
+            if (!$$styles) {
+                const $styleBefore = doc.createElement('style')
+                doc.head.prepend($styleBefore)
+                const $style = doc.createElement('style')
+                doc.head.append($style)
+                $$styles = [$styleBefore, $style]
+                this.#styleMap.set(doc, $$styles)
+            }
+            const [$beforeStyle, $style] = $$styles
+            if (Array.isArray(styles)) {
+                const [beforeStyle, style] = styles
+                $beforeStyle.textContent = beforeStyle
+                $style.textContent = style
+            } else $style.textContent = styles
+        }
 
         // NOTE: needs `requestAnimationFrame` in Chromium
         requestAnimationFrame(() =>
