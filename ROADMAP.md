@@ -15,7 +15,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 
 ## M1: Opens and reads any book
 
-- [ ] Open an EPUB from the file picker or by drag and drop; books kept in the browser (IndexedDB) for next time
+- [x] Open an EPUB from the file picker or by drag and drop; books kept in the browser (IndexedDB) for next time
 - [ ] Paginated and scrolled modes; font, size, line spacing, margins, themes (light, sepia, dark, high contrast)
 - [ ] Table of contents, footnotes as pop-ups, search in the book, bookmarks and highlights
 - [ ] The reading position is never lost (reload, close, crash), down to the sentence

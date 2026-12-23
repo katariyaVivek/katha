@@ -80,6 +80,8 @@ test.describe('privacy and Content Security Policy', () => {
     expect(directives.get('object-src')).toBe("'none'");
     expect(directives.get('img-src')).toBe("'self' blob: data:");
     expect(directives.get('font-src')).toBe("'self' blob: data:");
+    expect(directives.get('frame-src')).toBe('blob:');
+    expect(directives.get('media-src')).toBe('blob:');
     expect(directives.has('frame-ancestors')).toBe(false);
     expect(directives.has('report-uri')).toBe(false);
     expect(directives.has('sandbox')).toBe(false);
