@@ -1,6 +1,7 @@
 import { appTitle } from '../app';
 import {
   createBookRenderer,
+  MalformedXhtmlError,
   UnsafeEpubArchiveError,
   type BookPosition,
   type BookSession,
@@ -215,7 +216,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession === session) {
         readerView.setSelectedTocHref(null);
         readerView.syncTocLocation(session, session.currentPosition());
-        status.announceError(describeError(err));
+        announceError(describeError(err));
       }
       return;
     }
@@ -408,7 +409,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       })
       .catch((err: unknown) => {
         if (activeSession === session) {
-          status.announceError(describeError(err));
+          announceError(describeError(err));
         }
       });
   };
@@ -425,7 +426,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       })
       .catch((err: unknown) => {
         if (activeSession === session) {
-          status.announceError(describeError(err));
+          announceError(describeError(err));
         }
       });
   };
@@ -500,6 +501,9 @@ export function describeError(err: unknown): string {
   }
   if (err instanceof LibraryStorageError) {
     return err.message;
+  }
+  if (err instanceof MalformedXhtmlError || (err instanceof Error && err.name === 'MalformedXhtmlError')) {
+    return 'Could not display this chapter because it contains malformed XHTML.';
   }
   return 'Could not open this book. Please choose a valid, DRM-free .epub file.';
 }

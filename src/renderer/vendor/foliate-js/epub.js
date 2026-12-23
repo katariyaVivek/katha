@@ -890,7 +890,9 @@ class Loader {
                 const parserError = doc.querySelector('parsererror')
                 if (parserError) {
                     const detail = (parserError.innerText ?? parserError.textContent ?? '').trim()
-                    throw new Error(detail ? `Malformed XHTML in ${href}: ${detail}` : `Malformed XHTML in ${href}`)
+                    const err = new Error(detail ? `Malformed XHTML in ${href}: ${detail}` : `Malformed XHTML in ${href}`)
+                    err.name = 'MalformedXhtmlError'
+                    throw err
                 }
                 if (!doc.documentElement?.namespaceURI) {
                     item.mediaType = MIME.HTML
