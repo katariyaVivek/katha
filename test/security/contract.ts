@@ -1,3 +1,4 @@
+import { validateEpubXmlReferences } from '../../src/renderer/zip-validator';
 import { computeCrc32, inflateZipEntryBounded, parseZipEntries } from './zip-builder';
 
 /**
@@ -191,15 +192,17 @@ export function validateZipArchive(
   }
 
   const seenPaths = new Set<string>();
-  const xmlEntries = new Map<string, string>();
+  const validatedEntries = new Map<string, Uint8Array>();
   let totalUncompressedBytes = 0;
 
   for (const entry of entries) {
     // 1. Validate entry path (SEC-04)
     const nameCheck = validateArchiveEntryName(entry.name);
     violations.push(...nameCheck.violations);
+    let isDuplicate = false;
     if (nameCheck.normalized !== null) {
       if (seenPaths.has(nameCheck.normalized)) {
+        isDuplicate = true;
         violations.push({
           code: 'DUPLICATE_ENTRY',
           entry: entry.name,
@@ -302,18 +305,13 @@ export function validateZipArchive(
       });
     }
 
-    if (
-      nameCheck.normalized !== null &&
-      (nameCheck.normalized === 'META-INF/container.xml' ||
-        nameCheck.normalized.toLowerCase().endsWith('.opf') ||
-        nameCheck.normalized.toLowerCase().endsWith('.xml'))
-    ) {
-      xmlEntries.set(nameCheck.normalized, inflated.data.toString('utf8'));
+    if (nameCheck.normalized !== null && !isDuplicate) {
+      validatedEntries.set(nameCheck.normalized, inflated.data);
     }
   }
 
   // 4. Validate internal EPUB XML references (META-INF/container.xml & OPF manifest hrefs) per SEC-04
-  violations.push(...validateEpubXmlReferences(xmlEntries));
+  violations.push(...validateEpubXmlReferences(validatedEntries));
 
   return {
     ok: violations.length === 0,
@@ -324,204 +322,6 @@ export function validateZipArchive(
       entryCount: entries.length,
     },
   };
-}
-
-function decodePercentEncodedPath(rawPath: string): { decoded: string; malformed: boolean } {
-  let current = rawPath;
-  let malformed = false;
-
-  for (let pass = 0; pass < 3; pass++) {
-    let next: string;
-    try {
-      next = decodeURIComponent(current);
-    } catch {
-      malformed = true;
-      next = current.replace(/%([0-9a-fA-F]{2})/g, (_match, hex: string) =>
-        String.fromCharCode(Number.parseInt(hex, 16)),
-      );
-    }
-    if (next === current) {
-      break;
-    }
-    current = next;
-  }
-
-  return { decoded: current, malformed };
-}
-
-function validateXmlReferencePath(
-  rawRef: string,
-  baseDirSegments: readonly string[],
-  sourceEntry: string,
-  attributeLabel: string,
-): { resolved: string | null; violations: ArchiveViolation[] } {
-  const violations: ArchiveViolation[] = [];
-
-  if (rawRef.length === 0) {
-    violations.push({
-      code: 'INVALID_ENTRY_NAME',
-      entry: sourceEntry,
-      message: `${sourceEntry} ${attributeLabel} reference must not be empty.`,
-    });
-    return { resolved: null, violations };
-  }
-
-  // Strip fragment identifier after checking raw control chars
-  const hashIndex = rawRef.indexOf('#');
-  const rawWithoutFragment = hashIndex === -1 ? rawRef : rawRef.slice(0, hashIndex);
-  const { decoded } = decodePercentEncodedPath(rawWithoutFragment);
-
-  // Check control characters on both raw and decoded forms
-  for (const candidate of [rawRef, decoded]) {
-    let hasControl = false;
-    for (let i = 0; i < candidate.length; i++) {
-      const code = candidate.charCodeAt(i);
-      if (code <= 0x1f || code === 0x7f) {
-        violations.push({
-          code: 'INVALID_ENTRY_NAME',
-          entry: sourceEntry,
-          message: `${sourceEntry} ${attributeLabel} "${rawRef}" contains control character 0x${code.toString(16).padStart(2, '0')}.`,
-        });
-        hasControl = true;
-        break;
-      }
-    }
-    if (hasControl) {
-      break;
-    }
-  }
-
-  // Reject backslashes (raw or percent-decoded)
-  if (rawWithoutFragment.includes('\\') || decoded.includes('\\')) {
-    violations.push({
-      code: decoded.includes('..') || rawWithoutFragment.includes('..') ? 'PATH_TRAVERSAL' : 'INVALID_ENTRY_NAME',
-      entry: sourceEntry,
-      message: `${sourceEntry} ${attributeLabel} "${rawRef}" contains a backslash separator.`,
-    });
-  }
-
-  // Reject absolute paths and Windows drive prefixes (raw or percent-decoded)
-  if (
-    decoded.startsWith('/') ||
-    decoded.startsWith('\\') ||
-    /^[A-Za-z]:[\\/]/.test(decoded) ||
-    rawWithoutFragment.startsWith('/') ||
-    rawWithoutFragment.startsWith('\\') ||
-    /^[A-Za-z]:[\\/]/.test(rawWithoutFragment)
-  ) {
-    violations.push({
-      code: 'ABSOLUTE_PATH',
-      entry: sourceEntry,
-      message: `${sourceEntry} ${attributeLabel} "${rawRef}" uses an absolute path.`,
-    });
-  }
-
-  // Resolve segments relative to baseDirSegments and reject any traversal escaping archive root
-  const stack = [...baseDirSegments];
-  const segments = decoded.split(/[\\/]/);
-  let escapedRoot = false;
-  for (const segment of segments) {
-    if (segment === '' || segment === '.') {
-      continue;
-    }
-    if (segment === '..') {
-      if (stack.length === 0) {
-        escapedRoot = true;
-        break;
-      }
-      stack.pop();
-    } else {
-      stack.push(segment);
-    }
-  }
-
-  if (escapedRoot) {
-    violations.push({
-      code: 'PATH_TRAVERSAL',
-      entry: sourceEntry,
-      message: `${sourceEntry} ${attributeLabel} "${rawRef}" escapes the archive root.`,
-    });
-  }
-
-  if (violations.length > 0) {
-    return { resolved: null, violations };
-  }
-
-  if (stack.length === 0) {
-    violations.push({
-      code: 'INVALID_ENTRY_NAME',
-      entry: sourceEntry,
-      message: `${sourceEntry} ${attributeLabel} "${rawRef}" resolves to an empty path.`,
-    });
-    return { resolved: null, violations };
-  }
-
-  return { resolved: stack.join('/'), violations };
-}
-
-function stripXmlComments(xml: string): string {
-  return xml.replace(/<!--[\s\S]*?-->/g, '');
-}
-
-function validateEpubXmlReferences(xmlEntries: ReadonlyMap<string, string>): ArchiveViolation[] {
-  const containerXml = xmlEntries.get('META-INF/container.xml');
-  if (containerXml === undefined) {
-    return [];
-  }
-
-  const violations: ArchiveViolation[] = [];
-  const cleanContainer = stripXmlComments(containerXml);
-  const rootfileRegex = /<\s*(?:[a-zA-Z_][\w.-]*:)?rootfile\b([^>]*)>/gi;
-  const fullPathAttrRegex = /(?:^|\s)full-path\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
-
-  const opfPaths: string[] = [];
-  let rootfileMatch: RegExpExecArray | null;
-  while ((rootfileMatch = rootfileRegex.exec(cleanContainer)) !== null) {
-    const attrs = rootfileMatch[1] ?? '';
-    const attrMatch = fullPathAttrRegex.exec(attrs);
-    if (!attrMatch) {
-      continue;
-    }
-    const rawFullPath = attrMatch[1] ?? attrMatch[2] ?? '';
-    const check = validateXmlReferencePath(rawFullPath, [], 'META-INF/container.xml', 'full-path');
-    violations.push(...check.violations);
-    if (check.resolved !== null) {
-      opfPaths.push(check.resolved);
-    }
-  }
-
-  for (const opfPath of opfPaths) {
-    const opfXml = xmlEntries.get(opfPath);
-    if (opfXml === undefined) {
-      continue;
-    }
-
-    const opfSegments = opfPath.split('/');
-    const opfBaseDir = opfSegments.slice(0, -1);
-    const cleanOpf = stripXmlComments(opfXml);
-    const manifestRegex = /<\s*(?:[a-zA-Z_][\w.-]*:)?manifest\b[^>]*>([\s\S]*?)<\s*\/\s*(?:[a-zA-Z_][\w.-]*:)?manifest\s*>/gi;
-    const itemRegex = /<\s*(?:[a-zA-Z_][\w.-]*:)?item\b([^>]*)>/gi;
-    const hrefAttrRegex = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
-
-    let manifestMatch: RegExpExecArray | null;
-    while ((manifestMatch = manifestRegex.exec(cleanOpf)) !== null) {
-      const manifestBody = manifestMatch[1] ?? '';
-      let itemMatch: RegExpExecArray | null;
-      itemRegex.lastIndex = 0;
-      while ((itemMatch = itemRegex.exec(manifestBody)) !== null) {
-        const attrs = itemMatch[1] ?? '';
-        const hrefMatch = hrefAttrRegex.exec(attrs);
-        if (!hrefMatch) {
-          continue;
-        }
-        const rawHref = hrefMatch[1] ?? hrefMatch[2] ?? '';
-        const check = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href');
-        violations.push(...check.violations);
-      }
-    }
-  }
-
-  return violations;
 }
 
 export type ContentThreatKind =

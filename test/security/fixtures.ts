@@ -1,5 +1,11 @@
 import { ARCHIVE_LIMITS } from './contract';
-import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE, type ZipEntryInput } from './zip-builder';
+import {
+  buildZipBuffer,
+  computeCrc32,
+  ZIP_METHOD_DEFLATE,
+  ZIP_METHOD_STORE,
+  type ZipEntryInput,
+} from './zip-builder';
 
 const EPUB_MIMETYPE = 'application/epub+zip';
 
@@ -537,6 +543,252 @@ export function createPingAndFramesEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-03 fixture: EPUB archive where EOCD `totalEntries` (offset + 10) is smaller than
+ * `diskEntries` (offset + 8), hiding a trailing traversal entry (`../evil.xhtml`) from
+ * parsers that trust `totalEntries` while `zip.js` reads `diskEntries`.
+ */
+export function createEocdCountMismatchEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>EOCD count mismatch parser differential.</p>');
+  const buf = Buffer.from(
+    buildZipBuffer(
+      buildMinimalEpubEntries(chapter, [
+        { name: '../evil.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_STORE },
+      ]),
+    ),
+  );
+  const eocdOffset = buf.length - 22;
+  const diskEntries = buf.readUInt16LE(eocdOffset + 8);
+  buf.writeUInt16LE(diskEntries - 1, eocdOffset + 10);
+  return buf;
+}
+
+/**
+ * SEC-03 fixture: EPUB archive containing multiple End of Central Directory signatures.
+ */
+export function createMultipleEocdEpub(): Buffer {
+  const valid = createValidEpub();
+  const duplicateEocd = valid.subarray(valid.length - 22);
+  return Buffer.concat([valid, duplicateEocd]);
+}
+
+/**
+ * SEC-03 fixture: EPUB archive containing a ZIP64 End of Central Directory locator (0x07064b50)
+ * and 0xffff EOCD sentinel entry counts.
+ */
+export function createZip64SentinelEpub(): Buffer {
+  const valid = createValidEpub();
+  const eocdOffset = valid.length - 22;
+  const prefix = valid.subarray(0, eocdOffset);
+  const locator = Buffer.alloc(20);
+  locator.writeUInt32LE(0x07064b50, 0); // ZIP64 EOCD locator signature
+  const eocd = Buffer.from(valid.subarray(eocdOffset));
+  eocd.writeUInt16LE(0xffff, 8);
+  eocd.writeUInt16LE(0xffff, 10);
+  return Buffer.concat([prefix, locator, eocd]);
+}
+
+/**
+ * SEC-04 / SEC-03 fixture: EPUB archive carrying a 0x7075 Info-ZIP Unicode Path extra field
+ * that overrides an innocuous entry filename with `../evil.xhtml` in parsers like `zip.js`.
+ */
+export function createUnicodePathExtraFieldEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>0x7075 Unicode Path extra field attack.</p>');
+  const decoyName = 'OEBPS/benign.xhtml';
+  const hiddenPathBytes = Buffer.from('../evil.xhtml', 'utf8');
+  const nameCrc = computeCrc32(Buffer.from(decoyName, 'utf8'));
+  const extraField = Buffer.alloc(4 + 1 + 4 + hiddenPathBytes.length);
+  extraField.writeUInt16LE(0x7075, 0); // Info-ZIP Unicode Path header ID
+  extraField.writeUInt16LE(1 + 4 + hiddenPathBytes.length, 2);
+  extraField.writeUInt8(1, 4); // version
+  extraField.writeUInt32LE(nameCrc, 5);
+  hiddenPathBytes.copy(extraField, 9);
+
+  return buildZipBuffer(
+    buildMinimalEpubEntries(chapter, [
+      {
+        name: decoyName,
+        data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>',
+        method: ZIP_METHOD_STORE,
+        extraField,
+        localExtraField: extraField,
+      },
+    ]),
+  );
+}
+
+/**
+ * SEC-03 fixture: EPUB archive with overlapping local header/payload byte ranges where
+ * a second Central Directory entry points to a valid local file header embedded inside
+ * the stored payload of an earlier entry.
+ */
+export function createOverlappingRangeEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Overlapping byte range archive.</p>');
+  const nestedName = Buffer.from('OEBPS/nested.txt', 'utf8');
+  const nestedData = Buffer.from('overlapping payload', 'utf8');
+  const nestedCrc = computeCrc32(nestedData);
+
+  const nestedLocalHeader = Buffer.alloc(30);
+  nestedLocalHeader.writeUInt32LE(0x04034b50, 0);
+  nestedLocalHeader.writeUInt16LE(20, 4);
+  nestedLocalHeader.writeUInt16LE(0x0800, 6);
+  nestedLocalHeader.writeUInt16LE(ZIP_METHOD_STORE, 8);
+  nestedLocalHeader.writeUInt32LE(nestedCrc, 14);
+  nestedLocalHeader.writeUInt32LE(nestedData.length, 18);
+  nestedLocalHeader.writeUInt32LE(nestedData.length, 22);
+  nestedLocalHeader.writeUInt16LE(nestedName.length, 26);
+  nestedLocalHeader.writeUInt16LE(0, 28);
+  const outerPayload = Buffer.concat([nestedLocalHeader, nestedName, nestedData]);
+
+  const baseZip = buildZipBuffer(
+    buildMinimalEpubEntries(chapter, [
+      { name: 'OEBPS/outer.bin', data: outerPayload, method: ZIP_METHOD_STORE },
+    ]),
+  );
+
+  // Locate outer.bin's local header and payload start, then append a Central Directory entry
+  // pointing directly at outer.bin's payload bytes (nestedLocalHeader).
+  const eocdOffset = baseZip.length - 22;
+  const entryCount = baseZip.readUInt16LE(eocdOffset + 10);
+  const cdSize = baseZip.readUInt32LE(eocdOffset + 12);
+  const cdOffset = baseZip.readUInt32LE(eocdOffset + 16);
+
+  // Find outer.bin's local header offset from the last CD entry
+  let cursor = cdOffset;
+  let outerLocalOffset = 0;
+  for (let i = 0; i < entryCount; i++) {
+    const nameLen = baseZip.readUInt16LE(cursor + 28);
+    const extraLen = baseZip.readUInt16LE(cursor + 30);
+    const commentLen = baseZip.readUInt16LE(cursor + 32);
+    if (i === entryCount - 1) {
+      outerLocalOffset = baseZip.readUInt32LE(cursor + 42);
+    }
+    cursor += 46 + nameLen + extraLen + commentLen;
+  }
+  const outerNameLen = baseZip.readUInt16LE(outerLocalOffset + 26);
+  const outerExtraLen = baseZip.readUInt16LE(outerLocalOffset + 28);
+  const nestedLocalOffset = outerLocalOffset + 30 + outerNameLen + outerExtraLen;
+
+  const nestedCd = Buffer.alloc(46);
+  nestedCd.writeUInt32LE(0x02014b50, 0);
+  nestedCd.writeUInt16LE(20, 4);
+  nestedCd.writeUInt16LE(20, 6);
+  nestedCd.writeUInt16LE(0x0800, 8);
+  nestedCd.writeUInt16LE(ZIP_METHOD_STORE, 10);
+  nestedCd.writeUInt32LE(nestedCrc, 16);
+  nestedCd.writeUInt32LE(nestedData.length, 20);
+  nestedCd.writeUInt32LE(nestedData.length, 24);
+  nestedCd.writeUInt16LE(nestedName.length, 28);
+  nestedCd.writeUInt32LE(nestedLocalOffset, 42);
+
+  const newCd = Buffer.concat([baseZip.subarray(cdOffset, cdOffset + cdSize), nestedCd, nestedName]);
+  const newEocd = Buffer.from(baseZip.subarray(eocdOffset));
+  newEocd.writeUInt16LE(entryCount + 1, 8);
+  newEocd.writeUInt16LE(entryCount + 1, 10);
+  newEocd.writeUInt32LE(newCd.length, 12);
+
+  return Buffer.concat([baseZip.subarray(0, cdOffset), newCd, newEocd]);
+}
+
+/**
+ * SEC-03 fixture: EPUB archive containing a ZIP-level encrypted entry (general purpose bit 0).
+ */
+export function createEncryptedEntryEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Encrypted ZIP entry.</p>');
+  return buildZipBuffer(
+    buildMinimalEpubEntries(chapter, [
+      {
+        name: 'OEBPS/secret.xhtml',
+        data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>',
+        method: ZIP_METHOD_STORE,
+        flagsOverride: 0x0801,
+        localFlagsOverride: 0x0801,
+      },
+    ]),
+  );
+}
+
+/**
+ * SEC-04 fixture: EPUB archive whose OPF manifest item hides a path traversal `href`
+ * behind an earlier attribute containing a quoted `>` character (defeating `[^>]*` regexes).
+ */
+export function createQuotedGtXmlAttributeEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Quoted greater-than XML attribute bypass.</p>');
+  const opfWithQuotedGt = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="evil" properties="a>b" href="../../evil.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter, { contentOpf: opfWithQuotedGt }));
+}
+
+/**
+ * SEC-04 fixture: EPUB archive whose OPF manifest item encodes parent-directory traversal
+ * using numeric XML character references (`&#x2e;&#x2e;/`).
+ */
+export function createNumericXmlEntityTraversalEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Numeric XML entity path traversal.</p>');
+  const opfWithEntityTraversal = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="evil" href="&#x2e;&#x2e;/&#x2e;&#x2e;/evil.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter, { contentOpf: opfWithEntityTraversal }));
+}
+
+/**
+ * SEC-04 / SEC-02 fixture: EPUB archive whose OPF manifest item references an external
+ * `https://` URI instead of an in-archive path.
+ */
+export function createExternalOpfUriEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>External OPF manifest URI.</p>');
+  const opfWithExternalUri = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="remote" href="https://evil.example/chapter.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter, { contentOpf: opfWithExternalUri }));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -716,5 +968,68 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Hyperlink ping tracking attribute and legacy <frameset>/<frame> elements',
     expectArchiveValid: true,
     build: createPingAndFramesEpub,
+  },
+  {
+    id: 'eocd-count-mismatch',
+    invariantId: 'SEC-03',
+    threatCategory: 'ZIP EOCD totalEntries vs diskEntries count mismatch hiding trailing entry',
+    expectArchiveValid: false,
+    build: createEocdCountMismatchEpub,
+  },
+  {
+    id: 'multiple-eocd',
+    invariantId: 'SEC-03',
+    threatCategory: 'Multiple ZIP End of Central Directory signatures',
+    expectArchiveValid: false,
+    build: createMultipleEocdEpub,
+  },
+  {
+    id: 'zip64-sentinel',
+    invariantId: 'SEC-03',
+    threatCategory: 'ZIP64 locator signature (0x07064b50) and 0xffff EOCD sentinel values',
+    expectArchiveValid: false,
+    build: createZip64SentinelEpub,
+  },
+  {
+    id: 'unicode-path-extra-field',
+    invariantId: 'SEC-04',
+    threatCategory: 'ZIP 0x7075 Info-ZIP Unicode Path extra field filename override',
+    expectArchiveValid: false,
+    build: createUnicodePathExtraFieldEpub,
+  },
+  {
+    id: 'overlapping-range',
+    invariantId: 'SEC-03',
+    threatCategory: 'Overlapping ZIP local header and payload byte ranges',
+    expectArchiveValid: false,
+    build: createOverlappingRangeEpub,
+  },
+  {
+    id: 'encrypted-entry',
+    invariantId: 'SEC-03',
+    threatCategory: 'ZIP-level encrypted entry flag (bit 0)',
+    expectArchiveValid: false,
+    build: createEncryptedEntryEpub,
+  },
+  {
+    id: 'quoted-gt-xml-attribute',
+    invariantId: 'SEC-04',
+    threatCategory: 'OPF manifest traversal hidden after quoted > XML attribute value',
+    expectArchiveValid: false,
+    build: createQuotedGtXmlAttributeEpub,
+  },
+  {
+    id: 'numeric-xml-entity-traversal',
+    invariantId: 'SEC-04',
+    threatCategory: 'OPF manifest traversal obfuscated with numeric XML entities',
+    expectArchiveValid: false,
+    build: createNumericXmlEntityTraversalEpub,
+  },
+  {
+    id: 'external-opf-uri',
+    invariantId: 'SEC-04',
+    threatCategory: 'External https:// URI scheme in OPF manifest href',
+    expectArchiveValid: false,
+    build: createExternalOpfUriEpub,
   },
 ];

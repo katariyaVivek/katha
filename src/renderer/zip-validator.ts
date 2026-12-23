@@ -45,15 +45,27 @@ export interface ZipViolation {
   readonly message: string;
 }
 
-export interface ZipValidationResult {
-  readonly ok: boolean;
-  readonly violations: readonly ZipViolation[];
-  readonly summary: {
-    readonly compressedBytes: number;
-    readonly uncompressedBytes: number;
-    readonly entryCount: number;
-  };
-}
+export type ZipValidationResult =
+  | {
+      readonly ok: true;
+      readonly violations: readonly ZipViolation[];
+      readonly summary: {
+        readonly compressedBytes: number;
+        readonly uncompressedBytes: number;
+        readonly entryCount: number;
+      };
+      readonly entries: ReadonlyMap<string, Uint8Array>;
+    }
+  | {
+      readonly ok: false;
+      readonly violations: readonly ZipViolation[];
+      readonly summary: {
+        readonly compressedBytes: number;
+        readonly uncompressedBytes: number;
+        readonly entryCount: number;
+      };
+      readonly entries?: undefined;
+    };
 
 export class UnsafeEpubArchiveError extends Error {
   readonly violations: readonly ZipViolation[];
@@ -72,6 +84,15 @@ const ZIP_METHOD_DEFLATE = 8;
 const LOCAL_FILE_HEADER_SIG = 0x04034b50;
 const CENTRAL_DIR_HEADER_SIG = 0x02014b50;
 const END_OF_CENTRAL_DIR_SIG = 0x06054b50;
+const ZIP64_EOCD_SIG = 0x06064b50;
+const ZIP64_EOCD_LOCATOR_SIG = 0x07064b50;
+
+const ZIP_FLAG_ENCRYPTED = 0x0001;
+const ZIP_FLAG_STRONG_ENCRYPTED = 0x0040;
+const ZIP_EXTRA_UNICODE_PATH_ID = 0x7075;
+
+const UINT16_MAX = 0xffff;
+const UINT32_MAX = 0xffffffff;
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
 
@@ -108,6 +129,23 @@ interface ParsedEntry {
 
 type ParseResult = { readonly ok: true; readonly entries: ParsedEntry[] } | { readonly ok: false; readonly reason: string };
 
+function hasUnicodePathExtraField(view: DataView, offset: number, length: number): boolean {
+  const end = offset + length;
+  let pos = offset;
+  while (pos + 4 <= end) {
+    const headerId = view.getUint16(pos, true);
+    const dataSize = view.getUint16(pos + 2, true);
+    if (headerId === ZIP_EXTRA_UNICODE_PATH_ID) {
+      return true;
+    }
+    if (pos + 4 + dataSize > end) {
+      break;
+    }
+    pos += 4 + dataSize;
+  }
+  return false;
+}
+
 function parseZipEntriesBrowser(bytes: Uint8Array): ParseResult {
   if (bytes.byteLength < 22) {
     return { ok: false, reason: 'Archive is too small to contain a ZIP End of Central Directory record.' };
@@ -117,40 +155,98 @@ function parseZipEntriesBrowser(bytes: Uint8Array): ParseResult {
 
   // Locate End of Central Directory record scanning backwards up to max comment length (65535)
   const minEocdOffset = Math.max(0, bytes.byteLength - 22 - 65535);
-  let eocdOffset = -1;
+  const validEocdOffsets: number[] = [];
+  let sawTrailingBytesEocd = false;
+
   for (let pos = bytes.byteLength - 22; pos >= minEocdOffset; pos--) {
     if (view.getUint32(pos, true) === END_OF_CENTRAL_DIR_SIG) {
       const commentLen = view.getUint16(pos + 20, true);
       if (pos + 22 + commentLen === bytes.byteLength) {
-        eocdOffset = pos;
-        break;
+        validEocdOffsets.push(pos);
+      } else if (pos + 22 + commentLen < bytes.byteLength) {
+        sawTrailingBytesEocd = true;
       }
     }
   }
 
-  if (eocdOffset === -1) {
-    return { ok: false, reason: 'Missing ZIP End of Central Directory signature.' };
+  if (validEocdOffsets.length === 0) {
+    return {
+      ok: false,
+      reason: sawTrailingBytesEocd
+        ? 'Trailing bytes found after ZIP End of Central Directory comment.'
+        : 'Missing ZIP End of Central Directory signature.',
+    };
   }
 
+  if (validEocdOffsets.length > 1) {
+    return { ok: false, reason: 'Multiple ZIP End of Central Directory signatures detected.' };
+  }
+
+  const eocdOffset = validEocdOffsets[0]!;
+
+  // Reject ZIP64 End of Central Directory locator immediately preceding EOCD
+  if (eocdOffset >= 20 && view.getUint32(eocdOffset - 20, true) === ZIP64_EOCD_LOCATOR_SIG) {
+    return { ok: false, reason: 'ZIP64 archives are not supported.' };
+  }
+
+  const diskNumber = view.getUint16(eocdOffset + 4, true);
+  const centralDirStartDisk = view.getUint16(eocdOffset + 6, true);
+  const diskEntries = view.getUint16(eocdOffset + 8, true);
   const totalEntries = view.getUint16(eocdOffset + 10, true);
   const centralDirSize = view.getUint32(eocdOffset + 12, true);
   const centralDirOffset = view.getUint32(eocdOffset + 16, true);
 
-  if (centralDirOffset + centralDirSize > eocdOffset) {
+  if (
+    diskNumber === UINT16_MAX ||
+    centralDirStartDisk === UINT16_MAX ||
+    diskEntries === UINT16_MAX ||
+    totalEntries === UINT16_MAX ||
+    centralDirSize === UINT32_MAX ||
+    centralDirOffset === UINT32_MAX
+  ) {
+    return { ok: false, reason: 'ZIP64 sentinel values in End of Central Directory are not supported.' };
+  }
+
+  if (diskNumber !== 0 || centralDirStartDisk !== 0) {
+    return { ok: false, reason: 'Multi-disk ZIP archives are not supported.' };
+  }
+
+  if (diskEntries !== totalEntries) {
+    return {
+      ok: false,
+      reason: `ZIP End of Central Directory entry count mismatch (diskEntries=${diskEntries}, totalEntries=${totalEntries}).`,
+    };
+  }
+
+  const centralDirEnd = centralDirOffset + centralDirSize;
+  if (centralDirEnd > eocdOffset) {
     return { ok: false, reason: 'ZIP Central Directory extends past End of Central Directory record.' };
   }
 
+  // Reject any ZIP64 locator/EOCD record or extra EOCD signature between Central Directory end and EOF
+  for (let pos = centralDirEnd; pos + 4 <= bytes.byteLength; pos++) {
+    const sig = view.getUint32(pos, true);
+    if (sig === ZIP64_EOCD_LOCATOR_SIG || sig === ZIP64_EOCD_SIG) {
+      return { ok: false, reason: 'ZIP64 End of Central Directory records are not supported.' };
+    }
+    if (sig === END_OF_CENTRAL_DIR_SIG && pos !== eocdOffset) {
+      return { ok: false, reason: 'Multiple ZIP End of Central Directory signatures detected.' };
+    }
+  }
+
   const entries: ParsedEntry[] = [];
+  const byteRanges: Array<{ start: number; end: number; name: string }> = [];
   let cursor = centralDirOffset;
 
   for (let i = 0; i < totalEntries; i++) {
-    if (cursor + 46 > centralDirOffset + centralDirSize) {
+    if (cursor + 46 > centralDirEnd) {
       return { ok: false, reason: `Truncated Central Directory entry at index ${i}.` };
     }
     if (view.getUint32(cursor, true) !== CENTRAL_DIR_HEADER_SIG) {
       return { ok: false, reason: `Invalid Central Directory header signature at index ${i}.` };
     }
 
+    const flags = view.getUint16(cursor + 8, true);
     const method = view.getUint16(cursor + 10, true);
     const crc32 = view.getUint32(cursor + 16, true);
     const compressedSize = view.getUint32(cursor + 20, true);
@@ -158,14 +254,36 @@ function parseZipEntriesBrowser(bytes: Uint8Array): ParseResult {
     const nameLen = view.getUint16(cursor + 28, true);
     const extraLen = view.getUint16(cursor + 30, true);
     const commentLen = view.getUint16(cursor + 32, true);
+    const entryDiskStart = view.getUint16(cursor + 34, true);
     const localHeaderOffset = view.getUint32(cursor + 42, true);
 
     const nameEnd = cursor + 46 + nameLen;
-    if (nameEnd + extraLen + commentLen > centralDirOffset + centralDirSize) {
+    if (nameEnd + extraLen + commentLen > centralDirEnd) {
       return { ok: false, reason: `Central Directory entry ${i} overflows Central Directory bounds.` };
     }
 
     const name = utf8Decoder.decode(bytes.subarray(cursor + 46, nameEnd));
+
+    if (
+      compressedSize === UINT32_MAX ||
+      uncompressedSize === UINT32_MAX ||
+      localHeaderOffset === UINT32_MAX ||
+      entryDiskStart === UINT16_MAX
+    ) {
+      return { ok: false, reason: `ZIP64 sentinel values in entry "${name}" are not supported.` };
+    }
+
+    if (entryDiskStart !== 0) {
+      return { ok: false, reason: `Multi-disk ZIP entry "${name}" is not supported.` };
+    }
+
+    if ((flags & (ZIP_FLAG_ENCRYPTED | ZIP_FLAG_STRONG_ENCRYPTED)) !== 0) {
+      return { ok: false, reason: `Encrypted ZIP entry "${name}" is not supported.` };
+    }
+
+    if (extraLen > 0 && hasUnicodePathExtraField(view, nameEnd, extraLen)) {
+      return { ok: false, reason: `ZIP entry "${name}" contains unsupported 0x7075 Unicode Path extra field.` };
+    }
 
     if (localHeaderOffset + 30 > centralDirOffset) {
       return { ok: false, reason: `Local file header for "${name}" is out of bounds.` };
@@ -174,6 +292,7 @@ function parseZipEntriesBrowser(bytes: Uint8Array): ParseResult {
       return { ok: false, reason: `Invalid local file header signature for "${name}".` };
     }
 
+    const localFlags = view.getUint16(localHeaderOffset + 6, true);
     const localMethod = view.getUint16(localHeaderOffset + 8, true);
     const localCrc32 = view.getUint32(localHeaderOffset + 14, true);
     const localCompressedSize = view.getUint32(localHeaderOffset + 18, true);
@@ -186,6 +305,21 @@ function parseZipEntriesBrowser(bytes: Uint8Array): ParseResult {
 
     if (dataStart > centralDirOffset) {
       return { ok: false, reason: `Local file header metadata for "${name}" extends past Central Directory.` };
+    }
+
+    if (localCompressedSize === UINT32_MAX || localUncompressedSize === UINT32_MAX) {
+      return { ok: false, reason: `ZIP64 sentinel values in local header for "${name}" are not supported.` };
+    }
+
+    if ((localFlags & (ZIP_FLAG_ENCRYPTED | ZIP_FLAG_STRONG_ENCRYPTED)) !== 0) {
+      return { ok: false, reason: `Encrypted local ZIP entry "${name}" is not supported.` };
+    }
+
+    if (localExtraLen > 0 && hasUnicodePathExtraField(view, localNameEnd, localExtraLen)) {
+      return {
+        ok: false,
+        reason: `Local file header for "${name}" contains unsupported 0x7075 Unicode Path extra field.`,
+      };
     }
 
     const localName = utf8Decoder.decode(bytes.subarray(localHeaderOffset + 30, localNameEnd));
@@ -228,6 +362,8 @@ function parseZipEntriesBrowser(bytes: Uint8Array): ParseResult {
       return { ok: false, reason: `Compressed payload for "${name}" extends past Central Directory.` };
     }
 
+    byteRanges.push({ start: localHeaderOffset, end: dataEnd, name });
+
     entries.push({
       name,
       method,
@@ -238,6 +374,23 @@ function parseZipEntriesBrowser(bytes: Uint8Array): ParseResult {
     });
 
     cursor = nameEnd + extraLen + commentLen;
+  }
+
+  if (cursor !== centralDirEnd) {
+    return { ok: false, reason: 'ZIP Central Directory contains unparsed trailing bytes.' };
+  }
+
+  // Reject overlapping local header or payload byte ranges
+  byteRanges.sort((a, b) => a.start - b.start || a.end - b.end);
+  for (let i = 1; i < byteRanges.length; i++) {
+    const prev = byteRanges[i - 1]!;
+    const curr = byteRanges[i]!;
+    if (curr.start < prev.end) {
+      return {
+        ok: false,
+        reason: `Overlapping ZIP entry byte ranges between "${prev.name}" and "${curr.name}".`,
+      };
+    }
   }
 
   return { ok: true, entries };
@@ -260,7 +413,9 @@ async function inflateEntryBoundedBrowser(entry: ParsedEntry, maxOutputBytes: nu
         reason: `Stored entry "${entry.name}" (${entry.compressedData.byteLength} bytes) exceeds limit (${maxOutputBytes} bytes).`,
       };
     }
-    return { ok: true, data: entry.compressedData };
+    const copy = new Uint8Array(entry.compressedData.byteLength);
+    copy.set(entry.compressedData);
+    return { ok: true, data: copy };
   }
 
   if (entry.method !== ZIP_METHOD_DEFLATE) {
@@ -409,6 +564,8 @@ function decodePercentEncodedPath(rawPath: string): string {
   return current;
 }
 
+const URI_SCHEME_REGEX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+
 function validateXmlReferencePath(
   rawRef: string,
   baseDirSegments: readonly string[],
@@ -429,6 +586,8 @@ function validateXmlReferencePath(
   const hashIndex = rawRef.indexOf('#');
   const rawWithoutFragment = hashIndex === -1 ? rawRef : rawRef.slice(0, hashIndex);
   const decoded = decodePercentEncodedPath(rawWithoutFragment);
+  const rawTrimmed = rawWithoutFragment.trimStart();
+  const decodedTrimmed = decoded.trimStart();
 
   for (const candidate of [rawRef, decoded]) {
     let hasControl = false;
@@ -455,18 +614,27 @@ function validateXmlReferencePath(
     });
   }
 
-  if (
+  const isAbsoluteOrDrive =
     decoded.startsWith('/') ||
     decoded.startsWith('\\') ||
+    decodedTrimmed.startsWith('//') ||
     /^[A-Za-z]:[\\/]/.test(decoded) ||
     rawWithoutFragment.startsWith('/') ||
     rawWithoutFragment.startsWith('\\') ||
-    /^[A-Za-z]:[\\/]/.test(rawWithoutFragment)
-  ) {
+    rawTrimmed.startsWith('//') ||
+    /^[A-Za-z]:[\\/]/.test(rawWithoutFragment);
+
+  if (isAbsoluteOrDrive) {
     violations.push({
       code: 'ABSOLUTE_PATH',
       entry: sourceEntry,
-      message: `${sourceEntry} ${attributeLabel} "${rawRef}" uses an absolute path.`,
+      message: `${sourceEntry} ${attributeLabel} "${rawRef}" uses an absolute or protocol-relative path.`,
+    });
+  } else if (URI_SCHEME_REGEX.test(rawTrimmed) || URI_SCHEME_REGEX.test(decodedTrimmed)) {
+    violations.push({
+      code: 'INVALID_ENTRY_NAME',
+      entry: sourceEntry,
+      message: `${sourceEntry} ${attributeLabel} "${rawRef}" uses a disallowed external URI scheme.`,
     });
   }
 
@@ -510,28 +678,322 @@ function validateXmlReferencePath(
   return { resolved: stack.join('/'), violations };
 }
 
-function stripXmlComments(xml: string): string {
-  return xml.replace(/<!--[\s\S]*?-->/g, '');
+function decodeXmlEntities(raw: string): string {
+  return raw.replace(
+    /&(?:#(\d+)|#[xX]([0-9a-fA-F]+)|(amp|lt|gt|quot|apos));/g,
+    (match, dec: string | undefined, hex: string | undefined, named: string | undefined) => {
+      if (dec !== undefined) {
+        const cp = Number.parseInt(dec, 10);
+        if (cp >= 0 && cp <= 0x10ffff) {
+          return String.fromCodePoint(cp);
+        }
+        return match;
+      }
+      if (hex !== undefined) {
+        const cp = Number.parseInt(hex, 16);
+        if (cp >= 0 && cp <= 0x10ffff) {
+          return String.fromCodePoint(cp);
+        }
+        return match;
+      }
+      switch (named) {
+        case 'amp':
+          return '&';
+        case 'lt':
+          return '<';
+        case 'gt':
+          return '>';
+        case 'quot':
+          return '"';
+        case 'apos':
+          return "'";
+        default:
+          return match;
+      }
+    },
+  );
 }
 
-function validateEpubXmlReferences(xmlEntries: ReadonlyMap<string, string>): ZipViolation[] {
-  const containerXml = xmlEntries.get('META-INF/container.xml');
-  if (containerXml === undefined) {
+interface ParsedXmlTag {
+  readonly kind: 'start' | 'end' | 'self-closing';
+  readonly localName: string;
+  readonly attributes: ReadonlyMap<string, string>;
+}
+
+type XmlScanResult =
+  | { readonly ok: true; readonly tags: ParsedXmlTag[] }
+  | { readonly ok: false; readonly reason: string };
+
+function isXmlWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r';
+}
+
+function isXmlNameChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x41 && code <= 0x5a) || // A-Z
+    (code >= 0x61 && code <= 0x7a) || // a-z
+    (code >= 0x30 && code <= 0x39) || // 0-9
+    ch === '_' ||
+    ch === '-' ||
+    ch === '.' ||
+    ch === ':' ||
+    code >= 0x80
+  );
+}
+
+function getLocalName(qualifiedName: string): string {
+  const colon = qualifiedName.lastIndexOf(':');
+  return (colon === -1 ? qualifiedName : qualifiedName.slice(colon + 1)).toLowerCase();
+}
+
+/**
+ * Strict, quote-aware XML tag scanner used as a zero-dependency Node 22 fallback when
+ * `DOMParser` is unavailable. Handles comments, CDATA, PIs, DOCTYPE, quoted `>` inside
+ * attribute values, and single-pass named/numeric XML entity decoding.
+ */
+function scanXmlTagsFallback(xml: string): XmlScanResult {
+  const tags: ParsedXmlTag[] = [];
+  const len = xml.length;
+  let pos = 0;
+
+  while (pos < len) {
+    const lt = xml.indexOf('<', pos);
+    if (lt === -1) break;
+    pos = lt;
+
+    if (xml.startsWith('<!--', pos)) {
+      const end = xml.indexOf('-->', pos + 4);
+      if (end === -1) return { ok: false, reason: 'Unterminated XML comment.' };
+      pos = end + 3;
+      continue;
+    }
+
+    if (xml.startsWith('<![CDATA[', pos)) {
+      const end = xml.indexOf(']]>', pos + 9);
+      if (end === -1) return { ok: false, reason: 'Unterminated XML CDATA section.' };
+      pos = end + 3;
+      continue;
+    }
+
+    if (xml.startsWith('<?', pos)) {
+      const end = xml.indexOf('?>', pos + 2);
+      if (end === -1) return { ok: false, reason: 'Unterminated XML processing instruction.' };
+      pos = end + 2;
+      continue;
+    }
+
+    if (xml.startsWith('<!', pos)) {
+      // Skip DOCTYPE or other declaration (respecting quotes and optional [...] internal subset)
+      pos += 2;
+      let bracketDepth = 0;
+      let quote: string | null = null;
+      while (pos < len) {
+        const ch = xml[pos]!;
+        if (quote !== null) {
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'") {
+          quote = ch;
+        } else if (ch === '[') {
+          bracketDepth += 1;
+        } else if (ch === ']') {
+          bracketDepth = Math.max(0, bracketDepth - 1);
+        } else if (ch === '>' && bracketDepth === 0) {
+          pos += 1;
+          break;
+        }
+        pos += 1;
+      }
+      if (quote !== null || bracketDepth !== 0) {
+        return { ok: false, reason: 'Unterminated XML declaration.' };
+      }
+      continue;
+    }
+
+    // End tag: </name>
+    if (xml.startsWith('</', pos)) {
+      pos += 2;
+      while (pos < len && isXmlWhitespace(xml[pos]!)) pos += 1;
+      const nameStart = pos;
+      while (pos < len && isXmlNameChar(xml[pos]!)) pos += 1;
+      if (pos === nameStart) return { ok: false, reason: 'Malformed XML end tag.' };
+      const rawName = xml.slice(nameStart, pos);
+      while (pos < len && isXmlWhitespace(xml[pos]!)) pos += 1;
+      if (pos >= len || xml[pos] !== '>') return { ok: false, reason: 'Unterminated XML end tag.' };
+      pos += 1;
+      tags.push({ kind: 'end', localName: getLocalName(rawName), attributes: new Map() });
+      continue;
+    }
+
+    // Start or self-closing tag: <name attr="val" ... /?>
+    pos += 1;
+    const nameStart = pos;
+    while (pos < len && isXmlNameChar(xml[pos]!)) pos += 1;
+    if (pos === nameStart) return { ok: false, reason: 'Malformed XML start tag.' };
+    const rawTagName = xml.slice(nameStart, pos);
+    const attributes = new Map<string, string>();
+    let selfClosing = false;
+    let closedTag = false;
+
+    while (pos < len) {
+      while (pos < len && isXmlWhitespace(xml[pos]!)) pos += 1;
+      if (pos >= len) break;
+
+      const ch = xml[pos]!;
+      if (ch === '>') {
+        pos += 1;
+        closedTag = true;
+        break;
+      }
+      if (ch === '/' && xml[pos + 1] === '>') {
+        pos += 2;
+        selfClosing = true;
+        closedTag = true;
+        break;
+      }
+
+      const attrNameStart = pos;
+      while (pos < len && isXmlNameChar(xml[pos]!)) pos += 1;
+      if (pos === attrNameStart) {
+        return { ok: false, reason: `Malformed attribute in <${rawTagName}>.` };
+      }
+      const rawAttrName = xml.slice(attrNameStart, pos);
+      while (pos < len && isXmlWhitespace(xml[pos]!)) pos += 1;
+      if (pos >= len || xml[pos] !== '=') {
+        return { ok: false, reason: `Missing "=" after attribute "${rawAttrName}" in <${rawTagName}>.` };
+      }
+      pos += 1; // skip '='
+      while (pos < len && isXmlWhitespace(xml[pos]!)) pos += 1;
+      if (pos >= len || (xml[pos] !== '"' && xml[pos] !== "'")) {
+        return { ok: false, reason: `Unquoted attribute value for "${rawAttrName}" in <${rawTagName}>.` };
+      }
+      const quote = xml[pos]!;
+      pos += 1;
+      const valStart = pos;
+      const valEnd = xml.indexOf(quote, pos);
+      if (valEnd === -1) {
+        return { ok: false, reason: `Unterminated attribute value for "${rawAttrName}" in <${rawTagName}>.` };
+      }
+      const decodedVal = decodeXmlEntities(xml.slice(valStart, valEnd));
+      attributes.set(getLocalName(rawAttrName), decodedVal);
+      pos = valEnd + 1;
+    }
+
+    if (!closedTag) {
+      return { ok: false, reason: `Unterminated XML tag <${rawTagName}>.` };
+    }
+
+    tags.push({
+      kind: selfClosing ? 'self-closing' : 'start',
+      localName: getLocalName(rawTagName),
+      attributes,
+    });
+  }
+
+  return { ok: true, tags };
+}
+
+type ExtractedAttrResult =
+  | { readonly ok: true; readonly values: string[] }
+  | { readonly ok: false; readonly reason: string };
+
+function extractContainerRootfilePaths(xml: string): ExtractedAttrResult {
+  if (typeof DOMParser === 'function') {
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) {
+      return { ok: false, reason: 'META-INF/container.xml is not well-formed XML.' };
+    }
+    const values: string[] = [];
+    for (const el of Array.from(doc.getElementsByTagName('*'))) {
+      if (el.localName.toLowerCase() !== 'rootfile') continue;
+      const fullPath = el.getAttribute('full-path');
+      if (fullPath !== null) {
+        values.push(fullPath);
+      }
+    }
+    return { ok: true, values };
+  }
+
+  const scanned = scanXmlTagsFallback(xml);
+  if (!scanned.ok) {
+    return { ok: false, reason: `META-INF/container.xml is not well-formed XML: ${scanned.reason}` };
+  }
+  const values: string[] = [];
+  for (const tag of scanned.tags) {
+    if (tag.kind === 'end' || tag.localName !== 'rootfile') continue;
+    const fullPath = tag.attributes.get('full-path');
+    if (fullPath !== undefined) {
+      values.push(fullPath);
+    }
+  }
+  return { ok: true, values };
+}
+
+function extractOpfManifestHrefs(xml: string, opfPath: string): ExtractedAttrResult {
+  if (typeof DOMParser === 'function') {
+    const doc = new DOMParser().parseFromString(xml, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length > 0) {
+      return { ok: false, reason: `OPF package document "${opfPath}" is not well-formed XML.` };
+    }
+    const values: string[] = [];
+    for (const manifestEl of Array.from(doc.getElementsByTagName('*'))) {
+      if (manifestEl.localName.toLowerCase() !== 'manifest') continue;
+      for (const itemEl of Array.from(manifestEl.getElementsByTagName('*'))) {
+        if (itemEl.localName.toLowerCase() !== 'item') continue;
+        const href = itemEl.getAttribute('href');
+        if (href !== null) {
+          values.push(href);
+        }
+      }
+    }
+    return { ok: true, values };
+  }
+
+  const scanned = scanXmlTagsFallback(xml);
+  if (!scanned.ok) {
+    return { ok: false, reason: `OPF package document "${opfPath}" is not well-formed XML: ${scanned.reason}` };
+  }
+  const values: string[] = [];
+  let manifestDepth = 0;
+  for (const tag of scanned.tags) {
+    if (tag.localName === 'manifest') {
+      if (tag.kind === 'start') {
+        manifestDepth += 1;
+      } else if (tag.kind === 'end') {
+        manifestDepth = Math.max(0, manifestDepth - 1);
+      }
+      continue;
+    }
+    if (manifestDepth > 0 && tag.kind !== 'end' && tag.localName === 'item') {
+      const href = tag.attributes.get('href');
+      if (href !== undefined) {
+        values.push(href);
+      }
+    }
+  }
+  return { ok: true, values };
+}
+
+export function validateEpubXmlReferences(entries: ReadonlyMap<string, Uint8Array>): ZipViolation[] {
+  const containerBytes = entries.get('META-INF/container.xml');
+  if (containerBytes === undefined) {
     return [];
   }
 
   const violations: ZipViolation[] = [];
-  const cleanContainer = stripXmlComments(containerXml);
-  const rootfileRegex = /<\s*(?:[a-zA-Z_][\w.-]*:)?rootfile\b([^>]*)>/gi;
-  const fullPathAttrRegex = /(?:^|\s)full-path\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+  const containerXml = utf8Decoder.decode(containerBytes);
+  const rootfiles = extractContainerRootfilePaths(containerXml);
+  if (!rootfiles.ok) {
+    violations.push({
+      code: 'MALFORMED_ARCHIVE',
+      entry: 'META-INF/container.xml',
+      message: rootfiles.reason,
+    });
+    return violations;
+  }
 
   const opfPaths: string[] = [];
-  let rootfileMatch: RegExpExecArray | null;
-  while ((rootfileMatch = rootfileRegex.exec(cleanContainer)) !== null) {
-    const attrs = rootfileMatch[1] ?? '';
-    const attrMatch = fullPathAttrRegex.exec(attrs);
-    if (!attrMatch) continue;
-    const rawFullPath = attrMatch[1] ?? attrMatch[2] ?? '';
+  for (const rawFullPath of rootfiles.values) {
     const check = validateXmlReferencePath(rawFullPath, [], 'META-INF/container.xml', 'full-path');
     violations.push(...check.violations);
     if (check.resolved !== null) {
@@ -540,30 +1002,25 @@ function validateEpubXmlReferences(xmlEntries: ReadonlyMap<string, string>): Zip
   }
 
   for (const opfPath of opfPaths) {
-    const opfXml = xmlEntries.get(opfPath);
-    if (opfXml === undefined) continue;
+    const opfBytes = entries.get(opfPath);
+    if (opfBytes === undefined) continue;
 
     const opfSegments = opfPath.split('/');
     const opfBaseDir = opfSegments.slice(0, -1);
-    const cleanOpf = stripXmlComments(opfXml);
-    const manifestRegex =
-      /<\s*(?:[a-zA-Z_][\w.-]*:)?manifest\b[^>]*>([\s\S]*?)<\s*\/\s*(?:[a-zA-Z_][\w.-]*:)?manifest\s*>/gi;
-    const itemRegex = /<\s*(?:[a-zA-Z_][\w.-]*:)?item\b([^>]*)>/gi;
-    const hrefAttrRegex = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)')/i;
+    const opfXml = utf8Decoder.decode(opfBytes);
+    const manifestHrefs = extractOpfManifestHrefs(opfXml, opfPath);
+    if (!manifestHrefs.ok) {
+      violations.push({
+        code: 'MALFORMED_ARCHIVE',
+        entry: opfPath,
+        message: manifestHrefs.reason,
+      });
+      continue;
+    }
 
-    let manifestMatch: RegExpExecArray | null;
-    while ((manifestMatch = manifestRegex.exec(cleanOpf)) !== null) {
-      const manifestBody = manifestMatch[1] ?? '';
-      let itemMatch: RegExpExecArray | null;
-      itemRegex.lastIndex = 0;
-      while ((itemMatch = itemRegex.exec(manifestBody)) !== null) {
-        const attrs = itemMatch[1] ?? '';
-        const hrefMatch = hrefAttrRegex.exec(attrs);
-        if (!hrefMatch) continue;
-        const rawHref = hrefMatch[1] ?? hrefMatch[2] ?? '';
-        const check = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href');
-        violations.push(...check.violations);
-      }
+    for (const rawHref of manifestHrefs.values) {
+      const check = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href');
+      violations.push(...check.violations);
     }
   }
 
@@ -571,7 +1028,8 @@ function validateEpubXmlReferences(xmlEntries: ReadonlyMap<string, string>): Zip
 }
 
 /**
- * Validates raw EPUB/ZIP bytes in the browser before passing them to foliate-js.
+ * Validates raw EPUB/ZIP bytes in the browser and returns a canonical in-memory map of
+ * inflated entries keyed by normalized path when the archive passes all SEC-03/SEC-04 checks.
  */
 export async function validateEpubArchive(
   bytes: Uint8Array,
@@ -615,14 +1073,16 @@ export async function validateEpubArchive(
   }
 
   const seenPaths = new Set<string>();
-  const xmlEntries = new Map<string, string>();
+  const validatedEntries = new Map<string, Uint8Array>();
   let totalUncompressedBytes = 0;
 
   for (const entry of entries) {
     const nameCheck = validateEntryName(entry.name);
     violations.push(...nameCheck.violations);
+    let isDuplicate = false;
     if (nameCheck.normalized !== null) {
       if (seenPaths.has(nameCheck.normalized)) {
+        isDuplicate = true;
         violations.push({
           code: 'DUPLICATE_ENTRY',
           entry: entry.name,
@@ -723,25 +1183,31 @@ export async function validateEpubArchive(
       });
     }
 
-    if (
-      nameCheck.normalized !== null &&
-      (nameCheck.normalized === 'META-INF/container.xml' ||
-        nameCheck.normalized.toLowerCase().endsWith('.opf') ||
-        nameCheck.normalized.toLowerCase().endsWith('.xml'))
-    ) {
-      xmlEntries.set(nameCheck.normalized, utf8Decoder.decode(inflated.data));
+    if (nameCheck.normalized !== null && !isDuplicate) {
+      validatedEntries.set(nameCheck.normalized, inflated.data);
     }
   }
 
-  violations.push(...validateEpubXmlReferences(xmlEntries));
+  violations.push(...validateEpubXmlReferences(validatedEntries));
+
+  const summary = {
+    compressedBytes,
+    uncompressedBytes: totalUncompressedBytes,
+    entryCount: entries.length,
+  };
+
+  if (violations.length > 0) {
+    return {
+      ok: false,
+      violations,
+      summary,
+    };
+  }
 
   return {
-    ok: violations.length === 0,
+    ok: true,
     violations,
-    summary: {
-      compressedBytes,
-      uncompressedBytes: totalUncompressedBytes,
-      entryCount: entries.length,
-    },
+    summary,
+    entries: validatedEntries,
   };
 }

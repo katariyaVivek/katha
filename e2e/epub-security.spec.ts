@@ -5,14 +5,23 @@ import {
   assertStrictEpubCsp,
 } from '../test/security/contract';
 import {
+  createEncryptedEntryEpub,
+  createEocdCountMismatchEpub,
+  createExternalOpfUriEpub,
   createInlineScriptEpub,
   createJavascriptLinkEpub,
   createLinkPreloadImagesrcsetEpub,
+  createMultipleEocdEpub,
+  createNumericXmlEntityTraversalEpub,
   createObfuscatedCssUrlEpub,
+  createOverlappingRangeEpub,
   createPingAndFramesEpub,
+  createQuotedGtXmlAttributeEpub,
   createRemoteResourceEpub,
   createStyleImportMxssHtmlCharsetEpub,
   createTemplateBypassEpub,
+  createUnicodePathExtraFieldEpub,
+  createZip64SentinelEpub,
 } from '../test/security/fixtures';
 import { expect, test } from './fixtures';
 
@@ -291,6 +300,81 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       expect(sentinelAfter.localStorageKey).toBe(SENTINEL_API_KEY);
       expect(sentinelAfter.idbKey).toBe(SENTINEL_API_KEY);
       assertKeyNotLeaked([frameCheck.serializedDom, ...consoleOutputs, ...postMessages], SENTINEL_API_KEY);
+    });
+  }
+});
+
+test.describe('hostile EPUB archive rejection (SEC-03, SEC-04 parser differentials)', () => {
+  const rejectedArchiveFixtures: ReadonlyArray<{
+    name: string;
+    fileName: string;
+    build: () => Buffer;
+  }> = [
+    {
+      name: 'EOCD count mismatch (totalEntries < diskEntries)',
+      fileName: 'eocd-count-mismatch.epub',
+      build: createEocdCountMismatchEpub,
+    },
+    {
+      name: 'multiple EOCD records',
+      fileName: 'multiple-eocd.epub',
+      build: createMultipleEocdEpub,
+    },
+    {
+      name: 'ZIP64 locator and sentinel counts',
+      fileName: 'zip64-sentinel.epub',
+      build: createZip64SentinelEpub,
+    },
+    {
+      name: '0x7075 Unicode Path extra field',
+      fileName: 'unicode-path-extra.epub',
+      build: createUnicodePathExtraFieldEpub,
+    },
+    {
+      name: 'overlapping local header/payload ranges',
+      fileName: 'overlapping-range.epub',
+      build: createOverlappingRangeEpub,
+    },
+    {
+      name: 'encrypted ZIP entry flag',
+      fileName: 'encrypted-entry.epub',
+      build: createEncryptedEntryEpub,
+    },
+    {
+      name: 'quoted > XML attribute hiding OPF traversal',
+      fileName: 'quoted-gt-xml.epub',
+      build: createQuotedGtXmlAttributeEpub,
+    },
+    {
+      name: 'numeric XML entity OPF traversal',
+      fileName: 'numeric-entity-traversal.epub',
+      build: createNumericXmlEntityTraversalEpub,
+    },
+    {
+      name: 'external https:// OPF manifest URI',
+      fileName: 'external-opf-uri.epub',
+      build: createExternalOpfUriEpub,
+    },
+  ];
+
+  for (const fixture of rejectedArchiveFixtures) {
+    test(`rejects ${fixture.name} before EPUB loads`, async ({ page, offlineGuard }) => {
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: fixture.fileName,
+        mimeType: 'application/epub+zip',
+        buffer: fixture.build(),
+      });
+
+      const errorRegion = page.locator('#error-region');
+      await expect(errorRegion).toBeVisible();
+      await expect(errorRegion).toContainText('Unsafe EPUB archive rejected:');
+      await expect(page.locator('#reader-view')).toBeHidden();
+
+      const blobFrames = page.frames().filter((frame) => frame.url().startsWith('blob:'));
+      expect(blobFrames).toEqual([]);
+      offlineGuard.assertNoBlockedRequests();
     });
   }
 });

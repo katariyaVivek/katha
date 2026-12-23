@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createEocdCountMismatchEpub, createNumericXmlEntityTraversalEpub } from '../../test/security/fixtures';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../../test/security/zip-builder';
+import type { FoliateLoader } from './vendor/foliate-js/epub.js';
 
 let mockRenditionLayout: string | undefined;
+let lastCapturedLoader: FoliateLoader | undefined;
+let epubConstructorCalls = 0;
 
 vi.mock('./vendor/foliate-js/epub.js', () => {
   class MockEPUB {
@@ -12,6 +16,10 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
       { id: 'ch1', linear: 'yes', createDocument: async () => ({ body: { textContent: 'Chapter 1' } }) },
       { id: 'ch2', linear: 'yes', createDocument: async () => ({ body: { textContent: 'Chapter 2' } }) },
     ];
+    constructor(loader: FoliateLoader) {
+      epubConstructorCalls += 1;
+      lastCapturedLoader = loader;
+    }
     get rendition() {
       return mockRenditionLayout ? { layout: mockRenditionLayout } : undefined;
     }
@@ -27,6 +35,7 @@ vi.mock('./vendor/foliate-js/paginator.js', () => ({}));
 vi.mock('./vendor/foliate-js/fixed-layout.js', () => ({}));
 
 import { FoliateBookRenderer } from './foliate-adapter';
+import { UnsafeEpubArchiveError } from './zip-validator';
 
 function createValidEpubBytes(): Uint8Array {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -121,6 +130,8 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
 
 afterEach(() => {
   mockRenditionLayout = undefined;
+  lastCapturedLoader = undefined;
+  epubConstructorCalls = 0;
   vi.unstubAllGlobals();
 });
 
@@ -370,5 +381,42 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
       createSpy.mockRestore();
       revokeSpy.mockRestore();
     }
+  });
+
+  it('serves validated archive entries directly to EPUB via FoliateLoader and releases references on close', async () => {
+    const renderer = new FoliateBookRenderer();
+    const session = await renderer.open(createValidEpubBytes());
+
+    expect(epubConstructorCalls).toBe(1);
+    expect(lastCapturedLoader).toBeDefined();
+    const loader = lastCapturedLoader!;
+
+    const containerXml = await loader.loadText('META-INF/container.xml');
+    expect(containerXml).toContain('OEBPS/content.opf');
+    expect(await loader.loadText('./OEBPS/content.opf')).toContain('The Lantern Harbor');
+    expect(await loader.loadText('OEBPS/missing.xhtml')).toBeNull();
+
+    const chapterBlob = await loader.loadBlob('OEBPS/ch1.xhtml', 'application/xhtml+xml');
+    expect(chapterBlob).not.toBeNull();
+    expect(chapterBlob!.type).toBe('application/xhtml+xml');
+    expect(await chapterBlob!.text()).toContain('http://www.w3.org/1999/xhtml');
+    expect(await loader.loadBlob('OEBPS/missing.xhtml')).toBeNull();
+
+    expect(loader.getSize('OEBPS/ch1.xhtml')).toBeGreaterThan(0);
+    expect(loader.getSize('OEBPS/missing.xhtml')).toBe(0);
+
+    await session.close();
+
+    // After session.close(), the in-memory archive map reference is released
+    expect(await loader.loadText('META-INF/container.xml')).toBeNull();
+    expect(await loader.loadBlob('OEBPS/ch1.xhtml')).toBeNull();
+    expect(loader.getSize('OEBPS/ch1.xhtml')).toBe(0);
+  });
+
+  it('rejects hostile parser-differential EPUBs with UnsafeEpubArchiveError before EPUB initializes', async () => {
+    const renderer = new FoliateBookRenderer();
+    await expect(renderer.open(createEocdCountMismatchEpub())).rejects.toBeInstanceOf(UnsafeEpubArchiveError);
+    await expect(renderer.open(createNumericXmlEntityTraversalEpub())).rejects.toBeInstanceOf(UnsafeEpubArchiveError);
+    expect(epubConstructorCalls).toBe(0);
   });
 });

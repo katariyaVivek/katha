@@ -6,24 +6,39 @@ import {
   createContainerPathTraversalEpub,
   createCorruptedCrc32Epub,
   createDuplicateEntryEpub,
+  createEncryptedEntryEpub,
+  createEocdCountMismatchEpub,
   createExcessiveEntriesEpub,
+  createExternalOpfUriEpub,
   createForgedSizeEpub,
   createLocalHeaderMismatchEpub,
+  createMultipleEocdEpub,
+  createNumericXmlEntityTraversalEpub,
   createOpfManifestTraversalEpub,
+  createOverlappingRangeEpub,
   createPathTraversalEpub,
+  createQuotedGtXmlAttributeEpub,
+  createUnicodePathExtraFieldEpub,
   createValidEpub,
+  createZip64SentinelEpub,
   createZipBombEpub,
 } from '../../test/security/fixtures';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../../test/security/zip-builder';
 import { EPUB_ARCHIVE_LIMITS, validateEpubArchive } from './zip-validator';
 
 describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
-  it('accepts a clean valid EPUB archive', async () => {
+  it('accepts a clean valid EPUB archive and returns a canonical in-memory archive map', async () => {
     const result = await validateEpubArchive(createValidEpub());
     expect(result.ok).toBe(true);
     expect(result.violations).toEqual([]);
     expect(result.summary.entryCount).toBe(5);
     expect(result.summary.uncompressedBytes).toBeGreaterThan(0);
+    if (!result.ok) throw new Error('Expected valid archive');
+
+    expect(result.entries.size).toBe(5);
+    expect(new TextDecoder().decode(result.entries.get('mimetype'))).toBe('application/epub+zip');
+    expect(new TextDecoder().decode(result.entries.get('META-INF/container.xml'))).toContain('OEBPS/content.opf');
+    expect(new TextDecoder().decode(result.entries.get('OEBPS/chapter1.xhtml'))).toContain('Chapter 1');
   });
 
   it('matches the expected archive validity for every adversarial fixture in ADVERSARIAL_FIXTURES', async () => {
@@ -137,5 +152,94 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     const result = await validateEpubArchive(patched);
     expect(result.ok).toBe(false);
     expect(result.violations.some((v) => v.code === 'UNSUPPORTED_COMPRESSION_METHOD')).toBe(true);
+  });
+
+  it('rejects parser-differential ZIP structures (EOCD mismatch, multi-EOCD, trailing bytes, non-zero disk, ZIP64, 0x7075, overlaps, encryption)', async () => {
+    const cases = [
+      { name: 'eocd-count-mismatch', buf: createEocdCountMismatchEpub() },
+      { name: 'multiple-eocd', buf: createMultipleEocdEpub() },
+      { name: 'zip64-sentinel', buf: createZip64SentinelEpub() },
+      { name: 'unicode-path-extra-field', buf: createUnicodePathExtraFieldEpub() },
+      { name: 'overlapping-range', buf: createOverlappingRangeEpub() },
+      { name: 'encrypted-entry', buf: createEncryptedEntryEpub() },
+    ];
+
+    for (const c of cases) {
+      const result = await validateEpubArchive(c.buf);
+      expect(result.ok, `${c.name} should fail`).toBe(false);
+      expect(result.entries, `${c.name} should not expose entries`).toBeUndefined();
+      expect(result.violations.some((v) => v.code === 'MALFORMED_ARCHIVE')).toBe(true);
+    }
+
+    // Trailing bytes after EOCD comment
+    const valid = createValidEpub();
+    const withTrailing = Buffer.concat([valid, Buffer.from('trailing-garbage')]);
+    const trailingRes = await validateEpubArchive(withTrailing);
+    expect(trailingRes.ok).toBe(false);
+    expect(trailingRes.violations[0]?.code).toBe('MALFORMED_ARCHIVE');
+
+    // Non-zero disk number in EOCD
+    const multiDisk = Buffer.from(valid);
+    multiDisk.writeUInt16LE(1, multiDisk.length - 22 + 4);
+    const multiDiskRes = await validateEpubArchive(multiDisk);
+    expect(multiDiskRes.ok).toBe(false);
+    expect(multiDiskRes.violations[0]?.code).toBe('MALFORMED_ARCHIVE');
+
+    // Standalone ZIP64 locator (0x07064b50) without 0xffff sentinels
+    const eocdOffset = valid.length - 22;
+    const locator = Buffer.alloc(20);
+    locator.writeUInt32LE(0x07064b50, 0);
+    const withLocatorOnly = Buffer.concat([valid.subarray(0, eocdOffset), locator, valid.subarray(eocdOffset)]);
+    const locatorRes = await validateEpubArchive(withLocatorOnly);
+    expect(locatorRes.ok).toBe(false);
+    expect(locatorRes.violations[0]?.code).toBe('MALFORMED_ARCHIVE');
+  });
+
+  it('rejects quoted > XML attributes, numeric XML entity traversal, external OPF URI schemes, and non-.opf/.xml OPF paths', async () => {
+    const quotedGt = await validateEpubArchive(createQuotedGtXmlAttributeEpub());
+    expect(quotedGt.ok).toBe(false);
+    expect(quotedGt.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
+
+    const entityTraversal = await validateEpubArchive(createNumericXmlEntityTraversalEpub());
+    expect(entityTraversal.ok).toBe(false);
+    expect(entityTraversal.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
+
+    const externalOpf = await validateEpubArchive(createExternalOpfUriEpub());
+    expect(externalOpf.ok).toBe(false);
+    expect(externalOpf.violations.some((v) => v.code === 'INVALID_ENTRY_NAME')).toBe(true);
+
+    // Test multiple external URI schemes and protocol-relative paths in container.xml & non-.opf package file
+    const makeContainer = (fullPath: string) =>
+      `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile media-type="a>b" full-path="${fullPath}"/></rootfiles></container>`;
+    const makePkg = (href: string) =>
+      `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="x" href="${href}" media-type="application/xhtml+xml"/></manifest></package>`;
+
+    for (const schemeHref of [
+      'http://evil.example/ch.xhtml',
+      'https://evil.example/ch.xhtml',
+      'file:///etc/passwd',
+      'data:text/html,<script>alert(1)</script>',
+      'javascript:alert(1)',
+      '//evil.example/ch.xhtml',
+      '&#x2e;&#x2e;/&#x2e;&#x2e;/evil.xhtml',
+    ]) {
+      const zip = buildZipBuffer([
+        { name: 'META-INF/container.xml', data: makeContainer('OEBPS/package.pkg'), method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/package.pkg', data: makePkg(schemeHref), method: ZIP_METHOD_DEFLATE },
+      ]);
+      const res = await validateEpubArchive(zip);
+      expect(res.ok, `non-.opf package href "${schemeHref}" should fail`).toBe(false);
+    }
+
+    // Quoted > in container.xml hiding external URI
+    const badContainerZip = buildZipBuffer([
+      {
+        name: 'META-INF/container.xml',
+        data: makeContainer('https://evil.example/content.opf'),
+        method: ZIP_METHOD_DEFLATE,
+      },
+    ]);
+    const badContainerRes = await validateEpubArchive(badContainerZip);
+    expect(badContainerRes.ok).toBe(false);
   });
 });
