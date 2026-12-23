@@ -24,6 +24,9 @@ export interface ScrollOptions {
   readonly instant?: boolean;
 }
 
+/** Callback invoked for unhandled keydown events originating inside rendered chapter content. */
+export type ContentKeydownHandler = (event: KeyboardEvent) => void;
+
 /**
  * A reader's position within a book.
  *

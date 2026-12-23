@@ -1043,4 +1043,127 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
       revokeSpy.mockRestore();
     }
   });
+
+  it('forwards unhandled chapter doc keydown events to onContentKeydown for reflowable renderers and skips events prevented by scroll handling', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const forwardedKeys: string[] = [];
+    const onContentKeydown = vi.fn((event: KeyboardEvent) => {
+      forwardedKeys.push(event.key);
+    });
+
+    const containerTarget = new EventTarget();
+    const container = Object.assign(containerTarget, {
+      replaceChildren: vi.fn(),
+    }) as unknown as HTMLElement;
+
+    const renderer = new FoliateBookRenderer({ container, onContentKeydown });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+    const paginator = createdElements[0]!;
+
+    const fakeDocTarget = new EventTarget();
+    const fakeDoc = Object.assign(fakeDocTarget, { title: 'Chapter 1' }) as unknown as Document;
+    paginator.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+
+    const dispatchKey = (key: string): KeyboardEvent => {
+      let prevented = false;
+      const evt = new Event('keydown', { cancelable: true }) as KeyboardEvent;
+      Object.defineProperties(evt, {
+        key: { value: key },
+        shiftKey: { value: false },
+        ctrlKey: { value: false },
+        altKey: { value: false },
+        metaKey: { value: false },
+        defaultPrevented: { get: () => prevented },
+        preventDefault: {
+          value: () => {
+            prevented = true;
+          },
+        },
+      });
+      fakeDocTarget.dispatchEvent(evt);
+      return evt;
+    };
+
+    // In scrolled mode, PageDown is handled by scroll.handleScrollKeydown (calls preventDefault)
+    // so onContentKeydown must NOT be invoked, while Escape is unhandled and IS forwarded.
+    const pageDownEvt = dispatchKey('PageDown');
+    expect(pageDownEvt.defaultPrevented).toBe(true);
+    expect(paginator.scrollContentCalls).toEqual([{ page: 1 }]);
+    expect(forwardedKeys).toEqual([]);
+
+    dispatchKey('Escape');
+    expect(forwardedKeys).toEqual(['Escape']);
+
+    // In paginated mode, scroll.handleScrollKeydown exits early so ArrowRight/PageDown/PageUp/ArrowLeft/Escape all forward
+    session.setLayout('paginated');
+    paginator.scrollContentCalls.length = 0;
+    forwardedKeys.length = 0;
+
+    dispatchKey('ArrowRight');
+    dispatchKey('ArrowLeft');
+    dispatchKey('PageDown');
+    dispatchKey('PageUp');
+    dispatchKey('Escape');
+
+    expect(paginator.scrollContentCalls).toEqual([]);
+    expect(forwardedKeys).toEqual(['ArrowRight', 'ArrowLeft', 'PageDown', 'PageUp', 'Escape']);
+
+    // After close, stale chapter doc keydown events are not forwarded
+    await session.close();
+    forwardedKeys.length = 0;
+    dispatchKey('ArrowRight');
+    expect(forwardedKeys).toEqual([]);
+  });
+
+  it('forwards chapter doc keydown events to onContentKeydown for fixed-layout (foliate-fxl) renderers', async () => {
+    mockRenditionLayout = 'pre-paginated';
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const forwardedKeys: string[] = [];
+    const onContentKeydown = vi.fn((event: KeyboardEvent) => {
+      forwardedKeys.push(event.key);
+    });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container, onContentKeydown });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+    const fxl = createdElements[0]!;
+    expect(fxl.tagName).toBe('foliate-fxl');
+
+    const fakeDocTarget = new EventTarget();
+    const fakeDoc = Object.assign(fakeDocTarget, { title: 'Plate 1' }) as unknown as Document;
+    fxl.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+
+    for (const key of ['ArrowRight', 'ArrowLeft', 'Escape']) {
+      const evt = new Event('keydown', { cancelable: true }) as KeyboardEvent;
+      Object.defineProperties(evt, {
+        key: { value: key },
+        shiftKey: { value: false },
+        ctrlKey: { value: false },
+        altKey: { value: false },
+        metaKey: { value: false },
+        defaultPrevented: { value: false },
+        preventDefault: { value: () => {} },
+      });
+      fakeDocTarget.dispatchEvent(evt);
+    }
+
+    expect(forwardedKeys).toEqual(['ArrowRight', 'ArrowLeft', 'Escape']);
+    await session.close();
+  });
 });

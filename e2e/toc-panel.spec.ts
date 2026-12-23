@@ -71,6 +71,7 @@ function createNestedEpub3WithFragments(): Buffer {
   <body>
     <h1>Chapter 1: Fog at the Pier</h1>
     <p>The harbor bells rang softly across the water at dusk.</p>
+    <p><a id="ch1-note-link" href="#lighthouse">Jump to lighthouse</a></p>
     ${filler}
     <h2 id="lighthouse">1.1 The Lighthouse</h2>
     <p>At the end of the breakwater, the brass lamp turned in steady intervals.</p>
@@ -356,6 +357,18 @@ test.describe('table of contents disclosure panel', () => {
     expect(reachedTocButton, 'Expected Tab to move focus into the TOC panel').toBe(true);
 
     // Press Escape to dismiss panel and return focus to Table of contents toggle button
+    await page.keyboard.press('Escape');
+    await expect(tocNav).toBeHidden();
+    await expect(tocToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(tocToggle).toBeFocused();
+
+    // Open again via Space, focus a link inside the chapter iframe, and dismiss via Escape
+    await page.keyboard.press('Space');
+    await expect(tocNav).toBeVisible();
+    const ch1Frame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+    const iframeLink = ch1Frame.locator('#ch1-note-link');
+    await iframeLink.focus();
+    await expect(iframeLink).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(tocNav).toBeHidden();
     await expect(tocToggle).toHaveAttribute('aria-expanded', 'false');

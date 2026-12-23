@@ -11,6 +11,7 @@ export type {
   BookRenderer,
   BookSession,
   BookSource,
+  ContentKeydownHandler,
   OpenBookOptions,
   PrefixText,
   ReadingLayout,
