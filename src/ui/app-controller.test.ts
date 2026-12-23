@@ -1,5 +1,108 @@
-import { describe, expect, it } from 'vitest';
-import { formatSectionAnnouncement } from './app-controller';
+import { describe, expect, it, vi } from 'vitest';
+import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
+import { LibraryStorageError } from '../storage/library-db';
+
+vi.mock('../renderer', async () => {
+  const { UnsafeEpubArchiveError: ZipUnsafeError } = await import('../renderer/zip-validator');
+  return {
+    createBookRenderer: vi.fn(),
+    UnsafeEpubArchiveError: ZipUnsafeError,
+  };
+});
+
+import { describeError, formatSectionAnnouncement } from './app-controller';
+
+describe('describeError', () => {
+  it('translates undersized non-ZIP End of Central Directory errors to plain reader guidance', () => {
+    const err = new UnsafeEpubArchiveError([
+      {
+        code: 'MALFORMED_ARCHIVE',
+        message: 'Archive is too small to contain a ZIP End of Central Directory record.',
+      },
+    ]);
+
+    const message = describeError(err);
+    expect(message).toContain('.epub');
+    expect(message).toContain('DRM-free');
+    expect(message).not.toContain('End of Central Directory');
+    expect(message).not.toContain('Unsafe EPUB archive rejected');
+  });
+
+  it('translates missing ZIP End of Central Directory signature errors to plain reader guidance', () => {
+    const err = new UnsafeEpubArchiveError([
+      {
+        code: 'MALFORMED_ARCHIVE',
+        message: 'Missing ZIP End of Central Directory signature.',
+      },
+    ]);
+
+    const message = describeError(err);
+    expect(message).toContain('.epub');
+    expect(message).not.toContain('End of Central Directory');
+    expect(message).not.toContain('Unsafe EPUB archive rejected');
+  });
+
+  it('keeps local-header mismatch MALFORMED_ARCHIVE errors under Unsafe EPUB archive rejected', () => {
+    const err = new UnsafeEpubArchiveError([
+      {
+        code: 'MALFORMED_ARCHIVE',
+        message: 'Local file header filename "evil.xhtml" does not match Central Directory filename "ch1.xhtml".',
+      },
+    ]);
+
+    const message = describeError(err);
+    expect(message).toMatch(/^Unsafe EPUB archive rejected:/);
+    expect(message).not.toContain('Central Directory');
+  });
+
+  it('maps every SEC-03 and SEC-04 violation code to a plain explanation with Unsafe EPUB archive rejected prefix', () => {
+    const codes: readonly ZipViolationCode[] = [
+      'MALFORMED_ARCHIVE',
+      'MAX_COMPRESSED_BYTES_EXCEEDED',
+      'MAX_ENTRY_COUNT_EXCEEDED',
+      'PATH_TRAVERSAL',
+      'ABSOLUTE_PATH',
+      'INVALID_ENTRY_NAME',
+      'DUPLICATE_ENTRY',
+      'MAX_ENTRY_UNCOMPRESSED_BYTES_EXCEEDED',
+      'MAX_UNCOMPRESSED_BYTES_EXCEEDED',
+      'MAX_COMPRESSION_RATIO_EXCEEDED',
+      'FORGED_UNCOMPRESSED_SIZE',
+      'CRC32_MISMATCH',
+      'UNSUPPORTED_COMPRESSION_METHOD',
+    ];
+
+    for (const code of codes) {
+      const err = new UnsafeEpubArchiveError([
+        {
+          code,
+          message: `Raw technical message for ${code}`,
+        },
+      ]);
+      const message = describeError(err);
+      expect(message, `Expected prefix for ${code}`).toMatch(/^Unsafe EPUB archive rejected:/);
+      expect(message, `Expected raw technical message to be translated for ${code}`).not.toContain(
+        `Raw technical message for ${code}`,
+      );
+    }
+  });
+
+  it('preserves LibraryStorageError messages', () => {
+    const err = new LibraryStorageError(
+      'QUOTA_EXCEEDED',
+      'Not enough browser storage space to save this book. Try removing an existing book first.',
+    );
+    expect(describeError(err)).toBe(err.message);
+  });
+
+  it('maps generic EPUB parser errors to plain reader guidance without forwarding raw jargon', () => {
+    const err = new Error('TypeError: Cannot read properties of undefined (reading "rootfiles")');
+    const message = describeError(err);
+    expect(message).toContain('.epub');
+    expect(message).not.toContain('rootfiles');
+    expect(message).not.toContain('TypeError');
+  });
+});
 
 describe('formatSectionAnnouncement', () => {
   it('formats section number with trimmed chapter title when present', () => {

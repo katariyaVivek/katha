@@ -64,7 +64,7 @@ main.is-reading.has-toc-open {
   max-width: 66rem;
 }
 
-main.is-reading #status-region {
+main.is-reading .status-bar {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -103,6 +103,10 @@ h2 {
 :focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 3px;
+}
+
+main#app:focus-visible {
+  outline: none;
 }
 
 .skip-link {
@@ -154,6 +158,29 @@ h2 {
   font-size: 0.95rem;
 }
 
+.status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+}
+
+.status-bar[hidden] {
+  display: none;
+}
+
+.status-message {
+  margin: 0;
+  flex: 1 1 12rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.status-action-button {
+  flex: 0 0 auto;
+}
+
 .status-error {
   color: var(--error-fg);
   background: var(--error-bg);
@@ -193,6 +220,10 @@ h2 {
   border: 1.5px solid var(--border);
   border-radius: 0.375rem;
   cursor: pointer;
+}
+
+.button[hidden] {
+  display: none;
 }
 
 .button:hover:not(:disabled) {

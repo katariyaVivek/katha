@@ -1,30 +1,58 @@
 import { appTitle } from '../app';
 
+export interface StatusUndoAction {
+  readonly ariaLabel: string;
+  readonly label?: string;
+}
+
+export interface StatusRegionOptions {
+  readonly onUndo?: () => void;
+}
+
 export interface StatusRegionView {
-  readonly elements: readonly [HTMLHeadingElement, HTMLParagraphElement, HTMLParagraphElement];
+  readonly elements: readonly [HTMLHeadingElement, HTMLDivElement, HTMLParagraphElement];
   readonly pageHeading: HTMLHeadingElement;
+  readonly statusBar: HTMLDivElement;
   readonly statusRegion: HTMLParagraphElement;
+  readonly undoButton: HTMLButtonElement;
   readonly errorRegion: HTMLParagraphElement;
   setHeading(text: string): void;
-  announceStatus(message: string): void;
+  announceStatus(message: string, undoAction?: StatusUndoAction): void;
   announceError(message: string): void;
+  hideUndoAction(): void;
 }
 
 /**
  * Renders the top-level heading and polite/assertive live regions inside `<main id="app">`.
  */
-export function createStatusRegion(): StatusRegionView {
+export function createStatusRegion(options?: StatusRegionOptions): StatusRegionView {
   const pageHeading = document.createElement('h1');
   pageHeading.id = 'page-heading';
   pageHeading.textContent = appTitle();
 
+  const statusBar = document.createElement('div');
+  statusBar.id = 'status-bar';
+  statusBar.className = 'status-banner status-bar';
+  statusBar.hidden = true;
+
   const statusRegion = document.createElement('p');
   statusRegion.id = 'status-region';
-  statusRegion.className = 'status-banner';
+  statusRegion.className = 'status-message';
   statusRegion.setAttribute('role', 'status');
   statusRegion.setAttribute('aria-live', 'polite');
   statusRegion.setAttribute('aria-atomic', 'true');
-  statusRegion.hidden = true;
+
+  const undoButton = document.createElement('button');
+  undoButton.id = 'undo-remove-button';
+  undoButton.type = 'button';
+  undoButton.className = 'button status-action-button';
+  undoButton.textContent = 'Undo';
+  undoButton.hidden = true;
+  undoButton.addEventListener('click', () => {
+    options?.onUndo?.();
+  });
+
+  statusBar.append(statusRegion, undoButton);
 
   const errorRegion = document.createElement('p');
   errorRegion.id = 'error-region';
@@ -38,27 +66,43 @@ export function createStatusRegion(): StatusRegionView {
     pageHeading.textContent = text;
   };
 
-  const announceStatus = (message: string): void => {
+  const hideUndoAction = (): void => {
+    undoButton.hidden = true;
+    undoButton.removeAttribute('aria-label');
+  };
+
+  const announceStatus = (message: string, undoAction?: StatusUndoAction): void => {
     errorRegion.hidden = true;
     errorRegion.textContent = '';
     statusRegion.textContent = message;
-    statusRegion.hidden = message.length === 0;
+    statusBar.hidden = message.length === 0;
+    if (message.length > 0 && undoAction) {
+      undoButton.textContent = undoAction.label ?? 'Undo';
+      undoButton.setAttribute('aria-label', undoAction.ariaLabel);
+      undoButton.hidden = false;
+    } else {
+      hideUndoAction();
+    }
   };
 
   const announceError = (message: string): void => {
-    statusRegion.hidden = true;
+    statusBar.hidden = true;
     statusRegion.textContent = '';
+    hideUndoAction();
     errorRegion.textContent = message;
     errorRegion.hidden = message.length === 0;
   };
 
   return {
-    elements: [pageHeading, statusRegion, errorRegion],
+    elements: [pageHeading, statusBar, errorRegion],
     pageHeading,
+    statusBar,
     statusRegion,
+    undoButton,
     errorRegion,
     setHeading,
     announceStatus,
     announceError,
+    hideUndoAction,
   };
 }

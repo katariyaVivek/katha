@@ -17,7 +17,6 @@ export interface LibraryView {
   setHidden(hidden: boolean): void;
   renderBooks(books: readonly StoredBookMetadata[]): void;
   focusBookOrOpenButton(bookId?: string): void;
-  focusFirstBookOrOpenButton(hasBooks: boolean): void;
 }
 
 /**
@@ -201,15 +200,6 @@ export function createLibraryView(callbacks: LibraryViewCallbacks): LibraryView 
     openEpubButton.focus();
   };
 
-  const focusFirstBookOrOpenButton = (hasBooks: boolean): void => {
-    const firstReadButton = bookList.querySelector<HTMLButtonElement>('button[data-action="read"]');
-    if (hasBooks && firstReadButton) {
-      firstReadButton.focus();
-    } else {
-      openEpubButton.focus();
-    }
-  };
-
   return {
     root,
     setHidden(hidden: boolean): void {
@@ -217,6 +207,5 @@ export function createLibraryView(callbacks: LibraryViewCallbacks): LibraryView 
     },
     renderBooks,
     focusBookOrOpenButton,
-    focusFirstBookOrOpenButton,
   };
 }
