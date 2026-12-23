@@ -65,8 +65,10 @@ interface FakeRendererElement extends EventTarget {
   goToCalls: number;
   nextCalls: number;
   prevCalls: number;
+  readonly frameTitles: string[];
   setAttribute(name: string, value: string): void;
   setStyles(styles: string): void;
+  setFrameTitle(title: string): void;
   open(book: unknown): void;
   goTo(target: { index: number }): Promise<void>;
   next(): Promise<void>;
@@ -78,9 +80,11 @@ interface FakeRendererElement extends EventTarget {
 function createFakeRendererElement(tagName: string): FakeRendererElement {
   const target = new EventTarget();
   const attributes = new Map<string, string>();
+  const frameTitles: string[] = [];
   const el: FakeRendererElement = Object.assign(target, {
     tagName,
     attributes,
+    frameTitles,
     classList: { add: () => {} },
     atStart: false,
     atEnd: false,
@@ -92,6 +96,9 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
       attributes.set(name, value);
     },
     setStyles() {},
+    setFrameTitle(title: string) {
+      frameTitles.push(title);
+    },
     open() {
       el.openCalls += 1;
     },
@@ -202,6 +209,40 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
 
     expect(await session.previousPage()).toEqual({ sectionIndex: 0, characterOffset: 0 });
     expect(fxl.prevCalls).toBe(1);
+
+    await session.close();
+  });
+
+  it('sets initial frame title from book metadata and updates it on load with fallbacks', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+
+    const paginator = createdElements[0]!;
+    expect(paginator.frameTitles).toEqual(['The Lantern Harbor']);
+
+    const makeFakeDoc = (title: string): Document =>
+      ({
+        title,
+        addEventListener: () => {},
+      }) as unknown as Document;
+
+    // Document title is used when TOC title is absent
+    paginator.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: makeFakeDoc('  Prologue  ') } }));
+    expect(paginator.frameTitles.at(-1)).toBe('Prologue');
+
+    // Blank document title falls back to book metadata title
+    paginator.dispatchEvent(new CustomEvent('load', { detail: { index: 1, doc: makeFakeDoc('   ') } }));
+    expect(paginator.frameTitles.at(-1)).toBe('The Lantern Harbor');
 
     await session.close();
   });

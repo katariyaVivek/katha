@@ -207,6 +207,12 @@ const setStylesImportant = (el, styles) => {
     for (const [k, v] of Object.entries(styles)) style.setProperty(k, v, 'important')
 }
 
+const DEFAULT_FRAME_TITLE = 'Book content'
+const normalizeFrameTitle = title =>
+    typeof title === 'string' && title.trim().length > 0
+        ? title.trim()
+        : DEFAULT_FRAME_TITLE
+
 class View {
     #observer = new ResizeObserver(() => this.expand())
     #element = document.createElement('div')
@@ -243,6 +249,10 @@ class View {
         // https://bugs.webkit.org/show_bug.cgi?id=218086
         this.#iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts')
         this.#iframe.setAttribute('scrolling', 'no')
+        this.#iframe.setAttribute('title', DEFAULT_FRAME_TITLE)
+    }
+    setTitle(title) {
+        this.#iframe.setAttribute('title', normalizeFrameTitle(title))
     }
     get element() {
         return this.#element
@@ -442,6 +452,7 @@ export class Paginator extends HTMLElement {
     #justAnchored = false
     #locked = false // while true, prevent any further navigation
     #styles
+    #frameTitle = DEFAULT_FRAME_TITLE
     #styleMap = new WeakMap()
     #mediaQuery = matchMedia('(prefers-color-scheme: dark)')
     #mediaQueryListener
@@ -675,6 +686,7 @@ export class Paginator extends HTMLElement {
             container: this,
             onExpand: () => this.#scrollToAnchor(this.#anchor),
         })
+        this.#view.setTitle(this.#frameTitle)
         this.#container.append(this.#view.element)
         return this.#view
     }
@@ -1117,6 +1129,10 @@ export class Paginator extends HTMLElement {
 
         // needed because the resize observer doesn't work in Firefox
         this.#view?.document?.fonts?.ready?.then(() => this.#view.expand())
+    }
+    setFrameTitle(title) {
+        this.#frameTitle = normalizeFrameTitle(title)
+        this.#view?.setTitle(this.#frameTitle)
     }
     focusView() {
         this.#view.document.defaultView.focus()

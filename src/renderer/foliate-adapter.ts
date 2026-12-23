@@ -304,6 +304,24 @@ export class FoliateBookRenderer implements BookRenderer {
     };
 
     if (this.container) {
+      const resolveFrameTitle = (index: number | undefined, doc: Document): string => {
+        const candidates = [
+          index !== undefined ? sections[index]?.title : undefined,
+          doc.title,
+          metadata.title,
+          'Book content',
+        ];
+        for (const candidate of candidates) {
+          if (typeof candidate === 'string') {
+            const trimmed = candidate.trim();
+            if (trimmed.length > 0) {
+              return trimmed;
+            }
+          }
+        }
+        return 'Book content';
+      };
+
       if (isFixedLayout) {
         await import('./vendor/foliate-js/fixed-layout.js');
         rendererEl = document.createElement('foliate-fxl') as FixedLayout;
@@ -312,6 +330,7 @@ export class FoliateBookRenderer implements BookRenderer {
         const paginator = document.createElement('foliate-paginator') as Paginator;
         paginator.setAttribute('flow', activeLayout);
         paginator.setStyles(READER_CONTENT_STYLES);
+        paginator.setFrameTitle(metadata.title);
         rendererEl = paginator;
       }
 
@@ -321,6 +340,10 @@ export class FoliateBookRenderer implements BookRenderer {
         const detail = (event as CustomEvent<{ doc?: Document; index?: number }>).detail;
         const doc = detail?.doc;
         if (!doc) return;
+
+        if (rendererEl && 'setFrameTitle' in rendererEl) {
+          rendererEl.setFrameTitle(resolveFrameTitle(detail.index, doc));
+        }
 
         // Prevent links inside rendered chapters from navigating away or opening popups
         doc.addEventListener('click', (clickEvent) => {

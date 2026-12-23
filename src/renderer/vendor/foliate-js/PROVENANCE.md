@@ -22,6 +22,7 @@
 ## Local Patches
 
 1. `paginator.js`: Converted the shadow-root inline `<style>` tag in `Paginator.constructor()` to a `CSSStyleSheet` attached via `this.#root.adoptedStyleSheets = [sheet]` (matching upstream `fixed-layout.js:L49-L50`) so Katha's strict root `style-src 'self'` CSP produces zero violations.
+2. `paginator.js`: Set a default `title="Book content"` attribute on `View`'s `#iframe` and added `View.setTitle()` / `Paginator.setFrameTitle()` (persisting `#frameTitle` across `#createView()` calls) so the chapter iframe inside the closed shadow root always exposes a descriptive accessible name (WCAG 4.1.2).
 
 ## Adapter Isolation
 
