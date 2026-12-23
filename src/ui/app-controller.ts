@@ -5,6 +5,7 @@ import {
   type BookPosition,
   type BookSession,
   type ReadingLayout,
+  type TocItem,
 } from '../renderer';
 import {
   createIndexedDbLibraryStore,
@@ -16,6 +17,7 @@ import {
   type ReadingPositionStore,
   type StoredBookMetadata,
 } from '../storage';
+import { findActiveTocHref, renderTocList, syncActiveTocItem } from './toc-panel';
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -52,14 +54,20 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const libraryEmpty = getRequiredElement<HTMLParagraphElement>('library-empty');
   const bookList = getRequiredElement<HTMLUListElement>('book-list');
   const backToLibraryButton = getRequiredElement<HTMLButtonElement>('back-to-library');
+  const tocToggleButton = getRequiredElement<HTMLButtonElement>('toc-toggle');
   const readingModeSelect = getRequiredElement<HTMLSelectElement>('reading-mode');
   const prevSectionButton = getRequiredElement<HTMLButtonElement>('prev-section');
   const nextSectionButton = getRequiredElement<HTMLButtonElement>('next-section');
   const sectionIndicator = getRequiredElement<HTMLSpanElement>('section-indicator');
+  const readerBody = getRequiredElement<HTMLDivElement>('reader-body');
+  const tocPanel = getRequiredElement<HTMLElement>('toc-panel');
+  const tocList = getRequiredElement<HTMLOListElement>('toc-list');
   const readerViewport = getRequiredElement<HTMLDivElement>('reader-viewport');
 
   let activeSession: BookSession | null = null;
   let activeBookId: string | null = null;
+  let tocOpen = false;
+  let selectedTocHref: string | null = null;
   let preferredLayout: ReadingLayout = loadReadingPreferences().layout;
   readingModeSelect.value = preferredLayout;
 
@@ -75,6 +83,28 @@ export function initKathaApp(options?: AppControllerOptions): void {
     statusRegion.textContent = '';
     errorRegion.textContent = message;
     errorRegion.hidden = message.length === 0;
+  };
+
+  const isNarrowViewport = (): boolean =>
+    typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 47.99rem)').matches : window.innerWidth < 768;
+
+  const setTocOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
+    tocOpen = open;
+    tocPanel.hidden = !open;
+    tocToggleButton.setAttribute('aria-expanded', open ? 'true' : 'false');
+    readerBody.classList.toggle('is-toc-open', open);
+    mainEl.classList.toggle('has-toc-open', open);
+    if (!open && options?.restoreFocus) {
+      tocToggleButton.focus();
+    }
+  };
+
+  const syncTocLocation = (session: BookSession, position: BookPosition): void => {
+    const activeHref = findActiveTocHref(session.toc, session.sections, position, selectedTocHref);
+    if (selectedTocHref !== null && activeHref !== selectedTocHref) {
+      selectedTocHref = null;
+    }
+    syncActiveTocItem(tocList, activeHref);
   };
 
   const isPaginatedNavigation = (session: BookSession): boolean =>
@@ -95,6 +125,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       prevSectionButton.disabled = position.sectionIndex <= 0;
       nextSectionButton.disabled = position.sectionIndex >= total - 1;
     }
+    syncTocLocation(session, position);
   };
 
   const flushActivePosition = (updatedAt?: number): Promise<void> => {
@@ -131,6 +162,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const showLibraryView = async (focusBookId?: string): Promise<void> => {
     await closeActiveSession();
+    selectedTocHref = null;
+    setTocOpen(false);
+    tocList.replaceChildren();
     mainEl.classList.remove('is-reading');
     readerView.hidden = true;
     libraryView.hidden = false;
@@ -151,7 +185,39 @@ export function initKathaApp(options?: AppControllerOptions): void {
     openEpubButton.focus();
   };
 
+  const handleSelectTocItem = async (item: TocItem): Promise<void> => {
+    if (!activeSession || item.href === null) {
+      return;
+    }
+    const session = activeSession;
+    selectedTocHref = item.href;
+    const nextPosition = await session.goToHref(item.href);
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      updateSectionControls(session, nextPosition);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      if (isNarrowViewport()) {
+        setTocOpen(false);
+      }
+      readerViewport.focus();
+      const total = session.sections.length;
+      const current = nextPosition.sectionIndex + 1;
+      announceStatus(`Moved to "${item.label}", Section ${current} of ${total}.`);
+    } else {
+      selectedTocHref = null;
+      syncTocLocation(session, session.currentPosition());
+      announceError(`Could not navigate to "${item.label}".`);
+    }
+  };
+
   const showReaderView = (session: BookSession): void => {
+    selectedTocHref = null;
+    setTocOpen(false);
     mainEl.classList.add('is-reading');
     libraryView.hidden = true;
     readerView.hidden = false;
@@ -160,6 +226,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
     document.title = `${title} — ${appTitle()}`;
     readingModeSelect.value = session.currentLayout();
     readingModeSelect.disabled = !session.supportsLayoutSwitching;
+    renderTocList(tocList, session.toc, (item) => {
+      void handleSelectTocItem(item);
+    });
     updateSectionControls(session, session.currentPosition());
     mainEl.focus();
   };
@@ -438,17 +507,32 @@ export function initKathaApp(options?: AppControllerOptions): void {
     announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
   });
 
+  tocToggleButton.addEventListener('click', () => {
+    if (!activeSession || readerView.hidden) {
+      return;
+    }
+    setTocOpen(!tocOpen);
+  });
+
   prevSectionButton.addEventListener('click', navigatePrevious);
   nextSectionButton.addEventListener('click', navigateNext);
 
   document.addEventListener('keydown', (event) => {
-    if (!activeSession || readerView.hidden || !isPaginatedNavigation(activeSession)) {
+    if (!activeSession || readerView.hidden) {
+      return;
+    }
+    if (tocOpen && event.key === 'Escape') {
+      event.preventDefault();
+      setTocOpen(false, { restoreFocus: true });
+      return;
+    }
+    if (!isPaginatedNavigation(activeSession)) {
       return;
     }
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
       return;
     }
-    if (isFormControlTarget(event.target)) {
+    if (isFormControlTarget(event.target) || (event.target instanceof Node && tocPanel.contains(event.target))) {
       return;
     }
 

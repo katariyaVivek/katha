@@ -34,6 +34,13 @@ export interface SectionInfo {
   readonly linear: boolean;
 }
 
+/** A single node in the publication's hierarchical table of contents. */
+export interface TocItem {
+  readonly label: string;
+  readonly href: string | null;
+  readonly subitems: readonly TocItem[];
+}
+
 /** Core publication metadata exposed by the renderer adapter. */
 export interface BookMetadata {
   readonly title: string;
@@ -58,11 +65,13 @@ export interface OpenBookOptions {
 export interface BookSession {
   readonly metadata: BookMetadata;
   readonly sections: readonly SectionInfo[];
+  readonly toc: readonly TocItem[];
   readonly supportsLayoutSwitching: boolean;
   currentLayout(): ReadingLayout;
   setLayout(layout: ReadingLayout): void;
   currentPosition(): BookPosition;
   goToSection(sectionIndex: number): Promise<BookPosition>;
+  goToHref(href: string): Promise<BookPosition | null>;
   nextSection(): Promise<BookPosition | null>;
   previousSection(): Promise<BookPosition | null>;
   nextPage(): Promise<BookPosition | null>;

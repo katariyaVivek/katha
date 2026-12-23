@@ -15,6 +15,7 @@ export type {
   PrefixText,
   ReadingLayout,
   SectionInfo,
+  TocItem,
 } from './contract';
 export { extractPrefixText } from './contract';
 export { FoliateBookRenderer, inspectEpubMetadata, type FoliateRendererOptions } from './foliate-adapter';

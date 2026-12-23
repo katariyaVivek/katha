@@ -58,6 +58,10 @@ main.is-reading {
   margin: 0.75rem auto;
 }
 
+main.is-reading.has-toc-open {
+  max-width: 66rem;
+}
+
 main.is-reading #status-region {
   position: absolute;
   width: 1px;
@@ -314,11 +318,120 @@ h2 {
   color: var(--muted);
 }
 
+.reader-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0.75rem;
+}
+
+.reader-body.is-toc-open {
+  display: grid;
+  grid-template-columns: minmax(14rem, 18rem) minmax(0, 1fr);
+  align-items: stretch;
+  gap: 0.75rem;
+}
+
+.toc-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(100vh - 9rem);
+  max-height: calc(100dvh - 9rem);
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.toc-panel[hidden] {
+  display: none;
+}
+
+.toc-heading {
+  flex: 0 0 auto;
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.toc-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 0.25rem;
+  margin: -0.25rem;
+}
+
+.toc-list,
+.toc-sublist {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.toc-sublist {
+  margin: 0.25rem 0 0;
+  padding: 0 0 0 1rem;
+}
+
+.toc-item {
+  min-width: 0;
+}
+
+.toc-button {
+  display: block;
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.45rem 0.625rem;
+  font: inherit;
+  font-size: 0.925rem;
+  line-height: 1.35;
+  text-align: left;
+  color: var(--button-fg);
+  background: var(--button-bg);
+  border: 1.5px solid transparent;
+  border-radius: 0.375rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.toc-button:hover {
+  background: var(--surface-strong);
+  border-color: var(--border);
+}
+
+.toc-button[aria-current='location'] {
+  color: var(--button-primary-fg);
+  background: var(--button-primary-bg);
+  border-color: var(--button-primary-bg);
+  font-weight: 700;
+}
+
+.toc-button[aria-current='location']:hover {
+  opacity: 0.92;
+  background: var(--button-primary-bg);
+}
+
+.toc-group-label {
+  display: block;
+  padding: 0.4rem 0.5rem 0.2rem;
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
 .reader-viewport {
   display: flex;
   flex-direction: column;
   width: 100%;
   flex: 1 1 auto;
+  min-width: 0;
   min-height: 8rem;
   border: 1.5px solid var(--border);
   border-radius: 0.5rem;
@@ -333,42 +446,83 @@ h2 {
   min-height: 0;
 }
 
+@media (max-width: 48rem) {
+  .reader-body.is-toc-open {
+    display: flex;
+    flex-direction: column;
+  }
+
+  .toc-panel {
+    max-height: min(20rem, 48dvh);
+    padding: 0.5rem;
+  }
+}
+
 @media (max-width: 40rem), (max-height: 30rem) {
   main.is-reading {
-    margin: 0.25rem auto;
+    margin: 0.2rem auto;
     padding: 0 0.75rem;
-    min-height: calc(100vh - 0.5rem);
-    min-height: calc(100dvh - 0.5rem);
+    min-height: calc(100vh - 0.4rem);
+    min-height: calc(100dvh - 0.4rem);
   }
 
   main.is-reading h1 {
-    margin: 0 0 0.25rem;
-    font-size: 1.125rem;
-    line-height: 1.2;
+    margin: 0 0 0.15rem;
+    font-size: 1rem;
+    line-height: 1.15;
   }
 
   .reader-toolbar {
-    gap: 0.25rem 0.375rem;
-    margin-bottom: 0.375rem;
+    gap: 0.2rem 0.3rem;
+    margin-bottom: 0.25rem;
   }
 
   .reader-nav-group,
   .reader-mode-group {
-    gap: 0.375rem;
+    gap: 0.3rem;
   }
 
   .reader-toolbar .button {
-    padding: 0.25rem 0.5rem;
-    font-size: 0.875rem;
+    padding: 0.25rem 0.45rem;
+    font-size: 0.8125rem;
   }
 
   .reader-toolbar .select-control {
-    padding: 0.25rem 0.5rem;
-    font-size: 0.875rem;
+    padding: 0.25rem 0.45rem;
+    font-size: 0.8125rem;
   }
 
   .reader-mode-label,
   .section-indicator {
+    font-size: 0.8125rem;
+  }
+}
+
+@media (max-height: 30rem) {
+  main.is-reading.has-toc-open {
+    height: calc(100vh - 0.5rem);
+    height: calc(100dvh - 0.5rem);
+  }
+
+  .reader-body.is-toc-open {
+    display: grid;
+    grid-template-columns: minmax(11rem, 15rem) minmax(0, 1fr);
+    gap: 0.5rem;
+  }
+
+  .toc-panel {
+    max-height: 100%;
+    padding: 0.5rem;
+  }
+
+  .toc-heading {
+    margin-bottom: 0.375rem;
+    font-size: 0.9rem;
+  }
+
+  .toc-button {
+    min-height: 2.25rem;
+    padding: 0.3rem 0.5rem;
     font-size: 0.85rem;
   }
 }
@@ -455,10 +609,22 @@ h2 {
   }
   .dropzone,
   .book-item,
+  .toc-panel,
   .reader-viewport,
   .status-banner {
     background: Canvas;
     color: CanvasText;
     border: 2px solid CanvasText;
+  }
+  .toc-button {
+    color: ButtonText;
+    background: ButtonFace;
+    border: 1.5px solid ButtonText;
+  }
+  .toc-button[aria-current='location'] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    border: 2px solid Highlight;
   }
 }

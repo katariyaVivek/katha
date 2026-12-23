@@ -10,6 +10,7 @@ import {
   type PrefixText,
   type ReadingLayout,
   type SectionInfo,
+  type TocItem,
 } from './contract';
 
 class InMemoryBookRenderer implements BookRenderer {
@@ -27,6 +28,12 @@ class InMemoryBookRenderer implements BookRenderer {
       href: `chapter-${index + 1}.xhtml`,
       title: `Chapter ${index + 1}`,
       linear: true,
+    }));
+
+    const toc: TocItem[] = sections.map((section) => ({
+      label: section.title ?? `Section ${section.index + 1}`,
+      href: section.href,
+      subitems: [],
     }));
 
     let position: BookPosition = options?.initialPosition ?? {
@@ -66,6 +73,7 @@ class InMemoryBookRenderer implements BookRenderer {
     return {
       metadata,
       sections,
+      toc,
       supportsLayoutSwitching: true,
       currentLayout(): ReadingLayout {
         assertOpen();
@@ -85,6 +93,14 @@ class InMemoryBookRenderer implements BookRenderer {
           throw new RangeError(`Invalid section index: ${sectionIndex}`);
         }
         position = { sectionIndex, characterOffset: 0 };
+        return position;
+      },
+      async goToHref(href: string): Promise<BookPosition | null> {
+        assertOpen();
+        const base = href.split('#')[0] ?? href;
+        const idx = sections.findIndex((s) => s.href === base);
+        if (idx < 0) return null;
+        position = { sectionIndex: idx, characterOffset: 0 };
         return position;
       },
       nextSection,
@@ -165,6 +181,14 @@ describe('BookRenderer adapter contract', () => {
     expect(renderer.engineName).toBe('in-memory-stub');
     expect(session.metadata.title).toBe('The Lantern Harbor');
     expect(session.sections).toHaveLength(3);
+    expect(session.toc).toEqual([
+      { label: 'Chapter 1', href: 'chapter-1.xhtml', subitems: [] },
+      { label: 'Chapter 2', href: 'chapter-2.xhtml', subitems: [] },
+      { label: 'Chapter 3', href: 'chapter-3.xhtml', subitems: [] },
+    ]);
+    expect(await session.goToHref('chapter-2.xhtml#sub')).toEqual({ sectionIndex: 1, characterOffset: 0 });
+    expect(await session.goToHref('missing.xhtml')).toBeNull();
+    await session.goToSection(0);
     expect(session.supportsLayoutSwitching).toBe(true);
     expect(session.currentLayout()).toBe('paginated');
     session.setLayout('scrolled');

@@ -9,6 +9,7 @@ import {
   type PrefixText,
   type ReadingLayout,
   type SectionInfo,
+  type TocItem,
 } from './contract';
 import { attachSecurityTransforms } from './sanitizer';
 import { buildSentencePosition } from './sentence-anchor';
@@ -126,19 +127,72 @@ function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadata {
   };
 }
 
-function flattenTocLabels(toc: readonly FoliateTocItem[] | undefined): Map<string, string> {
-  const map = new Map<string, string>();
-  if (!toc) return map;
+function normalizeTocLabel(label: string | undefined): string {
+  if (typeof label !== 'string') return '';
+  return label.replace(/\s+/g, ' ').trim();
+}
 
-  const visit = (items: readonly FoliateTocItem[]): void => {
+function normalizeTocHref(href: string | null | undefined): string | null {
+  if (typeof href !== 'string') return null;
+  const trimmed = href.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function stripHrefFragment(href: string): string {
+  const base = href.split('#')[0] ?? href;
+  try {
+    return decodeURI(base);
+  } catch {
+    return base;
+  }
+}
+
+function normalizeTocTree(items: readonly FoliateTocItem[] | undefined): TocItem[] {
+  if (!items || items.length === 0) return [];
+
+  const result: TocItem[] = [];
+  for (const item of items) {
+    const label = normalizeTocLabel(item.label);
+    const href = normalizeTocHref(item.href);
+    const subitems = normalizeTocTree(item.subitems ?? undefined);
+
+    if (label.length === 0 && href === null) {
+      if (subitems.length > 0) {
+        result.push(...subitems);
+      }
+      continue;
+    }
+
+    result.push({
+      label: label.length > 0 ? label : (href ?? 'Untitled section'),
+      href,
+      subitems,
+    });
+  }
+  return result;
+}
+
+function buildFallbackSpineToc(sections: readonly SectionInfo[]): TocItem[] {
+  const linearSections = sections.filter((section) => section.linear);
+  const sourceSections = linearSections.length > 0 ? linearSections : sections;
+  return sourceSections.map((section, idx) => ({
+    label: section.title && section.title.trim().length > 0 ? section.title.trim() : `Section ${idx + 1}`,
+    href: section.href,
+    subitems: [],
+  }));
+}
+
+function flattenTocLabels(toc: readonly TocItem[]): Map<string, string> {
+  const map = new Map<string, string>();
+  const visit = (items: readonly TocItem[]): void => {
     for (const item of items) {
       if (item.href && item.label) {
-        const cleanHref = item.href.split('#')[0] ?? item.href;
+        const cleanHref = stripHrefFragment(item.href);
         if (!map.has(cleanHref)) {
-          map.set(cleanHref, item.label.trim());
+          map.set(cleanHref, item.label);
         }
       }
-      if (item.subitems && item.subitems.length > 0) {
+      if (item.subitems.length > 0) {
         visit(item.subitems);
       }
     }
@@ -196,6 +250,7 @@ async function loadValidatedEpub(source: BookSource): Promise<{
   closeZip: () => Promise<void>;
   metadata: BookMetadata;
   sections: SectionInfo[];
+  toc: TocItem[];
 }> {
   const bytes = await sourceToBytes(source);
 
@@ -220,9 +275,10 @@ async function loadValidatedEpub(source: BookSource): Promise<{
     };
 
     const metadata = normalizeMetadata(book.metadata);
-    const tocLabels = flattenTocLabels(book.toc);
+    const normalizedToc = normalizeTocTree(book.toc);
+    const tocLabels = flattenTocLabels(normalizedToc);
     const sections: SectionInfo[] = book.sections.map((section, index) => {
-      const label = tocLabels.get(section.id);
+      const label = tocLabels.get(stripHrefFragment(section.id));
       return {
         index,
         id: section.id,
@@ -238,7 +294,9 @@ async function loadValidatedEpub(source: BookSource): Promise<{
       throw new Error('EPUB contains no readable spine sections.');
     }
 
-    return { book, closeZip: loader.close, metadata, sections };
+    const toc = normalizedToc.length > 0 ? normalizedToc : buildFallbackSpineToc(sections);
+
+    return { book, closeZip: loader.close, metadata, sections, toc };
   } catch (err) {
     await loader.close().catch(() => {});
     throw err;
@@ -279,7 +337,7 @@ export class FoliateBookRenderer implements BookRenderer {
   }
 
   async open(source: BookSource, options?: OpenBookOptions): Promise<BookSession> {
-    const { book, closeZip, metadata, sections } = await loadValidatedEpub(source);
+    const { book, closeZip, metadata, sections, toc } = await loadValidatedEpub(source);
 
     const initialIndex = Math.min(
       Math.max(0, options?.initialPosition?.sectionIndex ?? 0),
@@ -518,6 +576,97 @@ export class FoliateBookRenderer implements BookRenderer {
       return position;
     };
 
+    const resolveHrefTarget = (
+      rawHref: string,
+    ): { index: number; anchor?: (doc: Document) => Element | Range | number } | null => {
+      const trimmedHref = rawHref.trim();
+      if (trimmedHref.length === 0 || book.isExternal?.(trimmedHref)) {
+        return null;
+      }
+
+      if (typeof book.resolveHref === 'function') {
+        try {
+          const resolved = book.resolveHref(trimmedHref);
+          if (
+            resolved &&
+            Number.isInteger(resolved.index) &&
+            resolved.index >= 0 &&
+            resolved.index < sections.length
+          ) {
+            const safeAnchor = (doc: Document): Element | Range | number => {
+              try {
+                return resolved.anchor(doc) ?? 0;
+              } catch {
+                return 0;
+              }
+            };
+            return { index: resolved.index, anchor: safeAnchor };
+          }
+        } catch {
+          // Fall through to section-href matching
+        }
+      }
+
+      const hashIndex = trimmedHref.indexOf('#');
+      const rawPath = hashIndex >= 0 ? trimmedHref.slice(0, hashIndex) : trimmedHref;
+      const fragment = hashIndex >= 0 ? trimmedHref.slice(hashIndex + 1) : '';
+      const normalizedPath = stripHrefFragment(rawPath);
+      const sectionIndex = sections.findIndex((s) => stripHrefFragment(s.href) === normalizedPath);
+      if (sectionIndex < 0) {
+        return null;
+      }
+
+      if (fragment.length > 0) {
+        const decodedFragment = (() => {
+          try {
+            return decodeURIComponent(fragment);
+          } catch {
+            return fragment;
+          }
+        })();
+        return {
+          index: sectionIndex,
+          anchor: (doc: Document): Element | number => {
+            try {
+              const byId = doc.getElementById?.(decodedFragment) ?? doc.getElementById?.(fragment);
+              if (byId) return byId;
+              if (typeof doc.querySelector === 'function' && typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+                return doc.querySelector(`[name="${CSS.escape(decodedFragment)}"]`) ?? 0;
+              }
+              return 0;
+            } catch {
+              return 0;
+            }
+          },
+        };
+      }
+
+      return { index: sectionIndex };
+    };
+
+    const goToHref = async (href: string): Promise<BookPosition | null> => {
+      assertOpen();
+      const target = resolveHrefTarget(href);
+      if (!target) {
+        return null;
+      }
+      if (rendererEl) {
+        const prevPosition = position;
+        await rendererEl.goTo(target);
+        if (position !== prevPosition && position.sectionIndex === target.index) {
+          return position;
+        }
+      }
+      const sectionCfi = book.sections[target.index]?.cfi;
+      position = {
+        sectionIndex: target.index,
+        characterOffset: 0,
+        ...(sectionCfi !== undefined ? { cfi: sectionCfi } : {}),
+      };
+      onPositionChange?.(position);
+      return position;
+    };
+
     const nextSection = async (): Promise<BookPosition | null> => {
       assertOpen();
       if (position.sectionIndex + 1 >= sections.length) {
@@ -537,6 +686,7 @@ export class FoliateBookRenderer implements BookRenderer {
     return {
       metadata,
       sections,
+      toc,
       supportsLayoutSwitching,
       currentLayout(): ReadingLayout {
         assertOpen();
@@ -557,6 +707,7 @@ export class FoliateBookRenderer implements BookRenderer {
         return position;
       },
       goToSection,
+      goToHref,
       nextSection,
       previousSection,
       async nextPage(): Promise<BookPosition | null> {

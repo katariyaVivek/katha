@@ -1,24 +1,47 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createEocdCountMismatchEpub, createNumericXmlEntityTraversalEpub } from '../../test/security/fixtures';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../../test/security/zip-builder';
-import type { FoliateLoader } from './vendor/foliate-js/epub.js';
+import type { FoliateLoader, FoliateTocItem } from './vendor/foliate-js/epub.js';
 
 let mockRenditionLayout: string | undefined;
 let lastCapturedLoader: FoliateLoader | undefined;
 let epubConstructorCalls = 0;
+let mockToc: FoliateTocItem[] | undefined;
+let mockSectionsOverride:
+  | Array<{ id: string; cfi: string; linear: string; createDocument: () => Promise<{ body: { textContent: string } }> }>
+  | undefined;
 let mockResolveCfiImpl:
   | ((cfi: string) => { index: number; anchor: (doc: Document) => Element | Range | null } | null)
+  | undefined;
+let mockResolveHrefImpl:
+  | ((href: string) => { index: number; anchor: (doc: Document) => Element | Range | number | null } | null)
   | undefined;
 
 vi.mock('./vendor/foliate-js/epub.js', () => {
   class MockEPUB {
     readonly transformTarget = new EventTarget();
     readonly metadata = { title: 'The Lantern Harbor', author: 'Mira Solis', language: 'en' };
-    readonly toc = [];
-    readonly sections = [
-      { id: 'ch1', cfi: 'epubcfi(/6/4[ch1])', linear: 'yes', createDocument: async () => ({ body: { textContent: 'Chapter 1' } }) },
-      { id: 'ch2', cfi: 'epubcfi(/6/6[ch2])', linear: 'yes', createDocument: async () => ({ body: { textContent: 'Chapter 2' } }) },
-    ];
+    get toc() {
+      return mockToc ?? [];
+    }
+    get sections() {
+      return (
+        mockSectionsOverride ?? [
+          {
+            id: 'ch1',
+            cfi: 'epubcfi(/6/4[ch1])',
+            linear: 'yes',
+            createDocument: async () => ({ body: { textContent: 'Chapter 1' } }),
+          },
+          {
+            id: 'ch2',
+            cfi: 'epubcfi(/6/6[ch2])',
+            linear: 'yes',
+            createDocument: async () => ({ body: { textContent: 'Chapter 2' } }),
+          },
+        ]
+      );
+    }
     constructor(loader: FoliateLoader) {
       epubConstructorCalls += 1;
       lastCapturedLoader = loader;
@@ -26,9 +49,18 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
     get rendition() {
       return mockRenditionLayout ? { layout: mockRenditionLayout } : undefined;
     }
+    isExternal(uri: string) {
+      return /^https?:\/\//i.test(uri);
+    }
     resolveCFI(cfi: string) {
       if (mockResolveCfiImpl) {
         return mockResolveCfiImpl(cfi);
+      }
+      return null;
+    }
+    resolveHref(href: string) {
+      if (mockResolveHrefImpl) {
+        return mockResolveHrefImpl(href);
       }
       return null;
     }
@@ -144,7 +176,10 @@ afterEach(() => {
   mockRenditionLayout = undefined;
   lastCapturedLoader = undefined;
   epubConstructorCalls = 0;
+  mockToc = undefined;
+  mockSectionsOverride = undefined;
   mockResolveCfiImpl = undefined;
+  mockResolveHrefImpl = undefined;
   vi.unstubAllGlobals();
 });
 
@@ -524,5 +559,143 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     });
     expect(createdElements[1]!.goToTargets).toEqual([{ index: 1 }]);
     await s2.close();
+  });
+
+  it('normalizes nested TOC trees preserving subitems, fragments, and non-link headings', async () => {
+    mockToc = [
+      {
+        label: '  Part I:\n   The Harbor  ',
+        href: null,
+        subitems: [
+          {
+            label: 'Chapter 1',
+            href: 'ch1',
+            subitems: [
+              { label: '  1.1 Fog  ', href: 'ch1#fog', subitems: null },
+              { label: '   ', href: null, subitems: [] },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'Chapter 2',
+        href: 'ch2#start',
+        subitems: [],
+      },
+    ];
+
+    const renderer = new FoliateBookRenderer();
+    const session = await renderer.open(createValidEpubBytes());
+
+    expect(session.toc).toEqual([
+      {
+        label: 'Part I: The Harbor',
+        href: null,
+        subitems: [
+          {
+            label: 'Chapter 1',
+            href: 'ch1',
+            subitems: [{ label: '1.1 Fog', href: 'ch1#fog', subitems: [] }],
+          },
+        ],
+      },
+      {
+        label: 'Chapter 2',
+        href: 'ch2#start',
+        subitems: [],
+      },
+    ]);
+    // Section titles are still populated from the normalized TOC tree
+    expect(session.sections[0]?.title).toBe('Chapter 1');
+    expect(session.sections[1]?.title).toBe('Chapter 2');
+
+    await session.close();
+  });
+
+  it('falls back to linear spine sections with readable labels when the EPUB has no TOC', async () => {
+    mockToc = [];
+    mockSectionsOverride = [
+      {
+        id: 'OEBPS/cover.xhtml',
+        cfi: 'epubcfi(/6/2)',
+        linear: 'no',
+        createDocument: async () => ({ body: { textContent: 'Cover' } }),
+      },
+      {
+        id: 'OEBPS/ch1.xhtml',
+        cfi: 'epubcfi(/6/4)',
+        linear: 'yes',
+        createDocument: async () => ({ body: { textContent: 'Ch 1' } }),
+      },
+      {
+        id: 'OEBPS/ch2.xhtml',
+        cfi: 'epubcfi(/6/6)',
+        linear: 'yes',
+        createDocument: async () => ({ body: { textContent: 'Ch 2' } }),
+      },
+    ];
+
+    const renderer = new FoliateBookRenderer();
+    const session = await renderer.open(createValidEpubBytes());
+
+    expect(session.toc).toEqual([
+      { label: 'Section 1', href: 'OEBPS/ch1.xhtml', subitems: [] },
+      { label: 'Section 2', href: 'OEBPS/ch2.xhtml', subitems: [] },
+    ]);
+
+    await session.close();
+  });
+
+  it('navigates via goToHref with #fragment anchors, wraps anchor errors safely, and rejects external or missing hrefs', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const sentinelHeading = { id: 'bell-tower' } as unknown as Element;
+    mockResolveHrefImpl = (href) => {
+      if (href === 'ch2#bell-tower') {
+        return {
+          index: 1,
+          anchor: (doc) => {
+            if (!doc) throw new Error('broken doc');
+            return sentinelHeading;
+          },
+        };
+      }
+      return null;
+    };
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes());
+    const paginator = createdElements[0]!;
+
+    const pos = await session.goToHref('ch2#bell-tower');
+    expect(pos).toEqual({
+      sectionIndex: 1,
+      characterOffset: 0,
+      cfi: 'epubcfi(/6/6[ch2])',
+    });
+
+    const lastTarget = paginator.goToTargets.at(-1)!;
+    expect(lastTarget.index).toBe(1);
+    expect(typeof lastTarget.anchor).toBe('function');
+    const anchorFn = lastTarget.anchor as (doc: Document) => unknown;
+    expect(anchorFn({} as Document)).toBe(sentinelHeading);
+    expect(anchorFn(null as unknown as Document)).toBe(0);
+
+    // Rejects external URLs, blank hrefs, and missing targets
+    expect(await session.goToHref('https://example.com/ch1')).toBeNull();
+    expect(await session.goToHref('   ')).toBeNull();
+    expect(await session.goToHref('nonexistent.xhtml')).toBeNull();
+
+    // Throws when session is closed
+    await session.close();
+    await expect(session.goToHref('ch1')).rejects.toThrow('BookSession is closed');
   });
 });
