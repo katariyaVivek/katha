@@ -30,11 +30,26 @@ export interface LicenseCheckResult {
   violations: LicenseViolation[];
 }
 
+export interface VendoredLicenseViolation {
+  path: string;
+  license: string;
+  reason: string;
+}
+
+export interface VendoredLicenseCheckResult {
+  checked: number;
+  violations: VendoredLicenseViolation[];
+}
+
 export declare const ALLOWED_LICENSES: Set<string>;
 export declare const DEV_ONLY_EXCEPTIONS: Readonly<Record<string, DevOnlyException>>;
+export declare const DEFAULT_VENDOR_DIR: string;
 
 export declare function isAllowedLicenseExpression(license: unknown): boolean;
 export declare function extractPackageName(packagePath: string): string | null;
 export declare function checkLockfileLicenses(lockfile: unknown): LicenseCheckResult;
+export declare function identifyAllowedLicenses(licenseText: unknown): string[];
+export declare function checkVendoredLicenses(vendorRoot: string): VendoredLicenseCheckResult;
+export declare function formatVendoredViolation(violation: VendoredLicenseViolation): string;
 export declare function formatViolation(violation: LicenseViolation): string;
 export declare function checkLockfileFile(filePath: string): LicenseCheckResult;

@@ -1,9 +1,10 @@
-// Checks every package in package-lock.json against Katha's license allowlist
+// Checks every package in package-lock.json and every vendored package under
+// src/renderer/vendor/ against Katha's license allowlist
 // (CLAUDE.md: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, and SPDX expressions
 // composed solely of allowed licenses), plus an explicit dev-only MPL-2.0 exception list
 // for test and build tools. Runs completely offline using Node 22 built-in modules only.
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { extname, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const ALLOWED_LICENSES = new Set([
@@ -200,6 +201,212 @@ export function checkLockfileLicenses(lockfile) {
   return { checked, allowlisted, exceptions, violations };
 }
 
+export const DEFAULT_VENDOR_DIR = 'src/renderer/vendor';
+
+const VENDOR_SOURCE_EXTENSIONS = new Set([
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.mts',
+  '.cts',
+  '.jsx',
+  '.tsx',
+  '.css',
+  '.wasm',
+]);
+
+const DISALLOWED_LICENSE_PATTERNS = [
+  /\bgnu (?:general|lesser|affero) public license\b/i,
+  /\bmozilla public license\b/i,
+  /\b(?:a|l)?gpl-[0-9]/i,
+  /\bmpl-2\.0\b/i,
+  /\bcreative commons\b/i,
+  /\bwtfpl\b/i,
+];
+
+function isVendorSourceFile(fileName) {
+  if (/\.d\.[cm]?ts$/i.test(fileName)) return false;
+  return VENDOR_SOURCE_EXTENSIONS.has(extname(fileName).toLowerCase());
+}
+
+export function identifyAllowedLicenses(licenseText) {
+  if (typeof licenseText !== 'string') return [];
+  const normalized = licenseText.replace(/\s+/g, ' ').trim();
+  if (!normalized) return [];
+
+  for (const pattern of DISALLOWED_LICENSE_PATTERNS) {
+    if (pattern.test(normalized)) {
+      return [];
+    }
+  }
+
+  const lower = normalized.toLowerCase();
+  const matched = [];
+
+  if (
+    lower.includes('permission is hereby granted, free of charge, to any person obtaining a copy') &&
+    lower.includes('the above copyright notice and this permission notice shall be included in all')
+  ) {
+    matched.push('MIT');
+  }
+
+  if (
+    /\bapache license\b/i.test(normalized) &&
+    /\bversion 2\.0\b/i.test(normalized) &&
+    (/apache\.org\/licenses/i.test(normalized) ||
+      /licensed under the apache license, version 2\.0/i.test(normalized))
+  ) {
+    matched.push('Apache-2.0');
+  }
+
+  const hasBsdBase =
+    lower.includes(
+      'redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met',
+    ) &&
+    lower.includes('redistributions of source code must retain the above copyright notice') &&
+    lower.includes('redistributions in binary form must reproduce the above copyright notice');
+
+  const hasBsd3Clause =
+    hasBsdBase &&
+    lower.includes('neither the name of') &&
+    lower.includes(
+      'may be used to endorse or promote products derived from this software without specific prior written permission',
+    );
+
+  if (hasBsd3Clause) {
+    matched.push('BSD-3-Clause');
+  }
+
+  if (hasBsdBase && (!hasBsd3Clause || /\bbsd[- ]2[- ]clause\b/i.test(normalized))) {
+    matched.push('BSD-2-Clause');
+  }
+
+  if (
+    lower.includes(
+      'permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby granted',
+    ) &&
+    lower.includes(
+      'provided that the above copyright notice and this permission notice appear in all copies',
+    )
+  ) {
+    matched.push('ISC');
+  }
+
+  return matched.filter((license) => ALLOWED_LICENSES.has(license));
+}
+
+function readNonEmptyFile(filePath) {
+  if (!existsSync(filePath)) return null;
+  if (!statSync(filePath).isFile()) return null;
+  const content = readFileSync(filePath, 'utf8');
+  return content.trim().length > 0 ? content : null;
+}
+
+function directoryContainsSourceFiles(dirPath) {
+  const entries = readdirSync(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const fullPath = join(dirPath, entry.name);
+    if (entry.isFile() && isVendorSourceFile(entry.name)) {
+      return true;
+    }
+    if (entry.isDirectory() && directoryContainsSourceFiles(fullPath)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function findNestedVendorDirs(dirPath) {
+  const results = [];
+  const entries = readdirSync(dirPath, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const fullPath = join(dirPath, entry.name);
+    if (entry.name === 'vendor') {
+      results.push(fullPath);
+    }
+    results.push(...findNestedVendorDirs(fullPath));
+  }
+  return results;
+}
+
+export function checkVendoredLicenses(vendorRoot) {
+  if (!existsSync(vendorRoot)) {
+    throw new Error(`${vendorRoot}: vendor directory not found`);
+  }
+  if (!statSync(vendorRoot).isDirectory()) {
+    throw new Error(`${vendorRoot}: vendor path must be a directory`);
+  }
+
+  let checked = 0;
+  const violations = [];
+  const topLevelEntries = readdirSync(vendorRoot, { withFileTypes: true }).sort((a, b) =>
+    a.name.localeCompare(b.name),
+  );
+
+  for (const entry of topLevelEntries) {
+    if (!entry.isDirectory()) continue;
+    const pkgDir = join(vendorRoot, entry.name);
+    const pkgRel = entry.name;
+    checked += 1;
+
+    const licensePath = join(pkgDir, 'LICENSE');
+    const licenseContent = readNonEmptyFile(licensePath);
+    if (licenseContent === null) {
+      violations.push({
+        path: `${pkgRel}/LICENSE`,
+        license: '<missing>',
+        reason: 'missing or empty LICENSE file',
+      });
+    } else if (identifyAllowedLicenses(licenseContent).length === 0) {
+      violations.push({
+        path: `${pkgRel}/LICENSE`,
+        license: '<unrecognized>',
+        reason: 'LICENSE text does not match an allowed license',
+      });
+    }
+
+    const provenancePath = join(pkgDir, 'PROVENANCE.md');
+    if (readNonEmptyFile(provenancePath) === null) {
+      violations.push({
+        path: `${pkgRel}/PROVENANCE.md`,
+        license: '<n/a>',
+        reason: 'missing or empty PROVENANCE.md file',
+      });
+    }
+
+    for (const nestedVendorDir of findNestedVendorDirs(pkgDir)) {
+      if (!directoryContainsSourceFiles(nestedVendorDir)) continue;
+      checked += 1;
+      const nestedRel = relative(vendorRoot, nestedVendorDir).replaceAll('\\', '/');
+      const nestedLicensePath = join(nestedVendorDir, 'LICENSE');
+      const nestedLicenseContent = readNonEmptyFile(nestedLicensePath);
+      if (nestedLicenseContent === null) {
+        violations.push({
+          path: `${nestedRel}/LICENSE`,
+          license: '<missing>',
+          reason: 'missing or empty LICENSE file in nested vendor directory',
+        });
+      } else if (identifyAllowedLicenses(nestedLicenseContent).length === 0) {
+        violations.push({
+          path: `${nestedRel}/LICENSE`,
+          license: '<unrecognized>',
+          reason: 'LICENSE text does not match an allowed license',
+        });
+      }
+    }
+  }
+
+  return { checked, violations };
+}
+
+export function formatVendoredViolation(violation) {
+  return `FAIL vendor ${violation.path} (license=${violation.license}): ${violation.reason}`;
+}
+
 export function formatViolation(violation) {
   return `FAIL ${violation.packagePath}@${violation.version} (dev=${String(violation.dev)}, license=${violation.license}): ${violation.reason}`;
 }
@@ -221,24 +428,44 @@ export function checkLockfileFile(filePath) {
 
 function main() {
   const args = process.argv.slice(2);
-  if (args.length > 1) {
-    throw new Error('Usage: node scripts/check-licenses.mjs [path/to/package-lock.json]');
+  if (args.length > 2) {
+    throw new Error(
+      'Usage: node scripts/check-licenses.mjs [path/to/package-lock.json] [path/to/vendor-dir]',
+    );
   }
   const lockfilePath = resolve(args[0] ?? 'package-lock.json');
   const result = checkLockfileFile(lockfilePath);
 
-  if (result.violations.length > 0) {
+  const vendorDir =
+    args.length === 0
+      ? resolve(DEFAULT_VENDOR_DIR)
+      : args[1] !== undefined
+        ? resolve(args[1])
+        : null;
+  const vendorResult = vendorDir !== null ? checkVendoredLicenses(vendorDir) : null;
+
+  const totalViolations = result.violations.length + (vendorResult?.violations.length ?? 0);
+  if (totalViolations > 0) {
     for (const violation of result.violations) {
       console.error(formatViolation(violation));
     }
+    if (vendorResult) {
+      for (const violation of vendorResult.violations) {
+        console.error(formatVendoredViolation(violation));
+      }
+    }
+    const vendorSummary =
+      vendorResult !== null ? ` and ${vendorResult.checked} vendored directories` : '';
     console.error(
-      `License check failed: ${result.violations.length} violation(s) across ${result.checked} checked packages.`,
+      `License check failed: ${totalViolations} violation(s) across ${result.checked} checked packages${vendorSummary}.`,
     );
     process.exit(1);
   }
 
+  const vendorSummary =
+    vendorResult !== null ? `, ${vendorResult.checked} vendored directories` : '';
   console.log(
-    `ok: checked ${result.checked} packages (${result.allowlisted} allowlisted, ${result.exceptions} documented dev-only MPL-2.0 exceptions)`,
+    `ok: checked ${result.checked} packages (${result.allowlisted} allowlisted, ${result.exceptions} documented dev-only MPL-2.0 exceptions)${vendorSummary}`,
   );
 }
 
