@@ -6,6 +6,7 @@ export interface ReaderToolbarCallbacks {
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
+  readonly onNavigationFocusFallback?: () => void;
 }
 
 export interface ToolbarNavigationState {
@@ -122,16 +123,37 @@ export function createReaderToolbar(
     },
     updateNavigationState(state: ToolbarNavigationState): void {
       sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;
+      const nextPrevDisabled = state.paginated ? false : state.atFirstSection;
+      const nextNextDisabled = state.paginated ? false : state.atLastSection;
+
       if (state.paginated) {
         prevSectionButton.textContent = 'Previous page';
         nextSectionButton.textContent = 'Next page';
-        prevSectionButton.disabled = false;
-        nextSectionButton.disabled = false;
       } else {
         prevSectionButton.textContent = 'Previous section';
         nextSectionButton.textContent = 'Next section';
-        prevSectionButton.disabled = state.atFirstSection;
-        nextSectionButton.disabled = state.atLastSection;
+      }
+
+      const activeElement = document.activeElement;
+      if (activeElement === prevSectionButton && nextPrevDisabled) {
+        nextSectionButton.disabled = nextNextDisabled;
+        if (!nextNextDisabled) {
+          nextSectionButton.focus();
+        } else {
+          callbacks.onNavigationFocusFallback?.();
+        }
+        prevSectionButton.disabled = true;
+      } else if (activeElement === nextSectionButton && nextNextDisabled) {
+        prevSectionButton.disabled = nextPrevDisabled;
+        if (!nextPrevDisabled) {
+          prevSectionButton.focus();
+        } else {
+          callbacks.onNavigationFocusFallback?.();
+        }
+        nextSectionButton.disabled = true;
+      } else {
+        prevSectionButton.disabled = nextPrevDisabled;
+        nextSectionButton.disabled = nextNextDisabled;
       }
     },
   };

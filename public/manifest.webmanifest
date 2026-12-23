@@ -1,0 +1,36 @@
+{
+  "name": "Katha",
+  "short_name": "Katha",
+  "description": "An e-book reader for everyone: reads any EPUB right, works for blind readers, and keeps track of who's who without spoilers.",
+  "display": "standalone",
+  "start_url": "./",
+  "scope": "./",
+  "background_color": "#fbf7f0",
+  "theme_color": "#1f1b16",
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "./icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -143,6 +143,46 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(page.locator('#book-list')).toContainText('Mira Solis');
   });
 
+  test('transfers keyboard focus when section buttons become disabled at book boundaries', async ({ page }) => {
+    await page.goto('/');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-harbor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createTwoChapterEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    const prevButton = page.locator('#prev-section');
+    const nextButton = page.locator('#next-section');
+
+    await expect(prevButton).toBeDisabled();
+    await expect(nextButton).toBeEnabled();
+
+    // Activate Next section via keyboard to reach the last section
+    await nextButton.focus();
+    await expect(nextButton).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+    await expect(nextButton).toBeDisabled();
+    await expect(prevButton).toBeEnabled();
+    await expect(prevButton).toBeFocused();
+
+    // Activate Previous section via keyboard to return to the first section
+    await page.keyboard.press('Enter');
+
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+    await expect(prevButton).toBeDisabled();
+    await expect(nextButton).toBeEnabled();
+    await expect(nextButton).toBeFocused();
+  });
+
   test('opens an EPUB via drag and drop, persists across reload in IndexedDB, reopens, and removes', async ({
     page,
   }) => {
