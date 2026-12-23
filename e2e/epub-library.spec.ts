@@ -143,6 +143,97 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(page.locator('#book-list')).toContainText('Mira Solis');
   });
 
+  test('navigates to Chapter 2 when clicking an internal chapter link inside the chapter iframe', async ({ page }) => {
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:88888888-2222-4333-8444-555555555555</dc:identifier>
+    <dc:title>Internal Link Harbor</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Fog at the Pier</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Bell Tower</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Fog at the Pier</h1>
+    <p>The harbor bells rang softly across the water at dusk.</p>
+    <p><a id="next-chapter-link" href="chapter2.xhtml"><span>Continue to Chapter 2</span></a></p>
+  </body>
+</html>`;
+
+    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2</title></head>
+  <body>
+    <h1>Chapter 2: The Bell Tower</h1>
+    <p>Lanterns flickered along the stone steps above the quay.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'internal-link-harbor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epubBuffer,
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Internal Link Harbor' })).toBeVisible();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    const chapter1Frame = await waitForChapterFrameWithText(
+      page,
+      'The harbor bells rang softly across the water at dusk.',
+    );
+
+    // Click the nested inline span inside the internal chapter link
+    await chapter1Frame.locator('#next-chapter-link span').click();
+
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+  });
+
   test('announces section changes with chapter titles in the polite status region', async ({ page }) => {
     await page.goto('/');
 
