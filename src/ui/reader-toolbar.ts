@@ -1,0 +1,138 @@
+import type { ReadingLayout } from '../renderer';
+
+export interface ReaderToolbarCallbacks {
+  readonly onBackToLibrary: () => void;
+  readonly onToggleToc: () => void;
+  readonly onLayoutChange: (layout: ReadingLayout) => void;
+  readonly onNavigatePrevious: () => void;
+  readonly onNavigateNext: () => void;
+}
+
+export interface ToolbarNavigationState {
+  readonly currentSection: number;
+  readonly totalSections: number;
+  readonly paginated: boolean;
+  readonly atFirstSection: boolean;
+  readonly atLastSection: boolean;
+}
+
+export interface ReaderToolbar {
+  readonly root: HTMLElement;
+  setLayoutValue(layout: ReadingLayout): void;
+  setLayoutDisabled(disabled: boolean): void;
+  setTocExpanded(expanded: boolean): void;
+  focusTocToggle(): void;
+  updateNavigationState(state: ToolbarNavigationState): void;
+}
+
+/**
+ * Renders the reader controls toolbar (`<nav class="reader-toolbar">`).
+ */
+export function createReaderToolbar(
+  initialLayout: ReadingLayout,
+  callbacks: ReaderToolbarCallbacks,
+): ReaderToolbar {
+  const root = document.createElement('nav');
+  root.className = 'reader-toolbar';
+  root.setAttribute('aria-label', 'Reader controls');
+
+  const backToLibraryButton = document.createElement('button');
+  backToLibraryButton.id = 'back-to-library';
+  backToLibraryButton.type = 'button';
+  backToLibraryButton.className = 'button';
+  backToLibraryButton.textContent = 'Back to library';
+
+  const tocToggleButton = document.createElement('button');
+  tocToggleButton.id = 'toc-toggle';
+  tocToggleButton.type = 'button';
+  tocToggleButton.className = 'button';
+  tocToggleButton.setAttribute('aria-expanded', 'false');
+  tocToggleButton.setAttribute('aria-controls', 'toc-panel');
+  tocToggleButton.textContent = 'Table of contents';
+
+  const modeGroup = document.createElement('div');
+  modeGroup.className = 'reader-mode-group';
+
+  const modeLabel = document.createElement('label');
+  modeLabel.htmlFor = 'reading-mode';
+  modeLabel.className = 'reader-mode-label';
+  modeLabel.textContent = 'Layout';
+
+  const readingModeSelect = document.createElement('select');
+  readingModeSelect.id = 'reading-mode';
+  readingModeSelect.className = 'select-control';
+
+  const scrolledOption = document.createElement('option');
+  scrolledOption.value = 'scrolled';
+  scrolledOption.textContent = 'Scrolled';
+
+  const paginatedOption = document.createElement('option');
+  paginatedOption.value = 'paginated';
+  paginatedOption.textContent = 'Paginated';
+
+  readingModeSelect.append(scrolledOption, paginatedOption);
+  readingModeSelect.value = initialLayout;
+  modeGroup.append(modeLabel, readingModeSelect);
+
+  const navGroup = document.createElement('div');
+  navGroup.className = 'reader-nav-group';
+
+  const prevSectionButton = document.createElement('button');
+  prevSectionButton.id = 'prev-section';
+  prevSectionButton.type = 'button';
+  prevSectionButton.className = 'button';
+  prevSectionButton.textContent = 'Previous section';
+
+  const sectionIndicator = document.createElement('span');
+  sectionIndicator.id = 'section-indicator';
+  sectionIndicator.className = 'section-indicator';
+  sectionIndicator.textContent = 'Section 1 of 1';
+
+  const nextSectionButton = document.createElement('button');
+  nextSectionButton.id = 'next-section';
+  nextSectionButton.type = 'button';
+  nextSectionButton.className = 'button';
+  nextSectionButton.textContent = 'Next section';
+
+  navGroup.append(prevSectionButton, sectionIndicator, nextSectionButton);
+  root.append(backToLibraryButton, tocToggleButton, modeGroup, navGroup);
+
+  backToLibraryButton.addEventListener('click', callbacks.onBackToLibrary);
+  tocToggleButton.addEventListener('click', callbacks.onToggleToc);
+  readingModeSelect.addEventListener('change', () => {
+    const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
+    callbacks.onLayoutChange(nextLayout);
+  });
+  prevSectionButton.addEventListener('click', callbacks.onNavigatePrevious);
+  nextSectionButton.addEventListener('click', callbacks.onNavigateNext);
+
+  return {
+    root,
+    setLayoutValue(layout: ReadingLayout): void {
+      readingModeSelect.value = layout;
+    },
+    setLayoutDisabled(disabled: boolean): void {
+      readingModeSelect.disabled = disabled;
+    },
+    setTocExpanded(expanded: boolean): void {
+      tocToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    },
+    focusTocToggle(): void {
+      tocToggleButton.focus();
+    },
+    updateNavigationState(state: ToolbarNavigationState): void {
+      sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;
+      if (state.paginated) {
+        prevSectionButton.textContent = 'Previous page';
+        nextSectionButton.textContent = 'Next page';
+        prevSectionButton.disabled = false;
+        nextSectionButton.disabled = false;
+      } else {
+        prevSectionButton.textContent = 'Previous section';
+        nextSectionButton.textContent = 'Next section';
+        prevSectionButton.disabled = state.atFirstSection;
+        nextSectionButton.disabled = state.atLastSection;
+      }
+    },
+  };
+}

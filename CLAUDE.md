@@ -14,6 +14,31 @@ add one only when it saves real work, and say why in the PR. Dev-only MPL-2.0 ex
 `axe-core`, and `lightningcss` platform binaries) are explicitly allowlisted in `scripts/check-licenses.mjs` and
 rejected if used as runtime dependencies.
 
+## Module layout
+
+- **`index.html`**: Minimal HTML shell holding the `<head>` (including the strict Content-Security-Policy and
+  `no-referrer` meta tags), skip link, `<main id="app" tabindex="-1">`, and `/src/main.ts` entry script.
+- **`src/renderer/`**: EPUB renderer boundary (`index.ts`, `contract.ts`), security pipeline (`zip-validator.ts`,
+  `sanitizer.ts`), sentence anchoring (`sentence-anchor.ts`), vendored `vendor/foliate-js/`, and the `foliate-js`
+  adapter composed from focused modules:
+  - `foliate-adapter.ts` — thin `FoliateBookRenderer` entry point composing the modules below
+  - `foliate-loader.ts` — archive validation, `FoliateLoader`, metadata normalization, `inspectEpubMetadata`
+  - `foliate-toc.ts` — TOC tree normalization, spine fallback, and href/label helpers
+  - `foliate-styles.ts` — reader content stylesheet `blob:` lifecycle and `<head>` injection
+  - `foliate-scroll.ts` — scrolled-mode scrolling and keyboard scroll routing
+  - `foliate-position.ts` — initial CFI resolution, `relocate` tracking, and no-spoiler `readPrefixText`
+  - `foliate-navigation.ts` — section, href/fragment, and page navigation
+  - `foliate-lifecycle.ts` — custom element mounting, frame titles, chapter link handling, and session teardown
+- **`src/ui/`**: DOM-rendered UI modules mounted inside `<main id="app">`:
+  - `app-controller.ts` — coordinates stores, renderer sessions, view transitions, and persistence hooks
+  - `status-region.ts` — `#page-heading`, `#status-region`, and `#error-region` live banners
+  - `library-view.ts` — `#library-view` dropzone, file picker, and saved book list
+  - `reader-view.ts` — `#reader-view` composition, TOC open state, and reader keyboard shortcuts
+  - `reader-toolbar.ts` — reader navigation, TOC toggle, and layout selector toolbar
+  - `toc-panel.ts` — `#toc-panel` landmark, nested TOC rendering, and active-item synchronization
+  - `reader-viewport.ts` — `#reader-viewport` book content region
+- **`src/storage/`**: Local IndexedDB library store, reading position store, and reading preferences.
+
 ## Commands
 
 ```sh
