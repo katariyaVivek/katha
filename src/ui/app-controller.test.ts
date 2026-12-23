@@ -1,20 +1,99 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BookRenderer, BookSession } from '../renderer/contract';
 import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
 import { LibraryStorageError } from '../storage/library-db';
+import type { LibraryStore, ReadingPositionStore, StoredBookRecord } from '../storage';
+
+const { createBookRendererMock } = vi.hoisted(() => ({
+  createBookRendererMock: vi.fn(),
+}));
+
+let capturedLibraryHandlers:
+  | {
+      onFileSelected: (file: File) => void;
+      onReadBook: (bookId: string) => void;
+      onRemoveBook: (book: unknown) => void;
+    }
+  | undefined;
+let capturedReaderHandlers:
+  | {
+      onBackToLibrary: () => void;
+    }
+  | undefined;
+let statusCalls: string[] = [];
+let errorCalls: string[] = [];
+let shownSessions: BookSession[] = [];
+let libraryHiddenStates: boolean[] = [];
 
 vi.mock('../renderer', async () => {
   const { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError: ZipUnsafeError } = await import('../renderer/zip-validator');
   const { MalformedXhtmlError: SanitizerMalformedXhtmlError } = await import('../renderer/sanitizer');
   return {
-    createBookRenderer: vi.fn(),
+    createBookRenderer: createBookRendererMock,
     EPUB_ARCHIVE_LIMITS,
     MalformedXhtmlError: SanitizerMalformedXhtmlError,
     UnsafeEpubArchiveError: ZipUnsafeError,
   };
 });
 
-import { describeError, formatSectionAnnouncement } from './app-controller';
+vi.mock('./library-view', () => ({
+  createLibraryView: (handlers: {
+    onFileSelected: (file: File) => void;
+    onReadBook: (bookId: string) => void;
+    onRemoveBook: (book: unknown) => void;
+  }) => {
+    capturedLibraryHandlers = handlers;
+    return {
+      root: {} as HTMLElement,
+      renderBooks: vi.fn(),
+      setHidden: (hidden: boolean) => {
+        libraryHiddenStates.push(hidden);
+      },
+      focusBookOrOpenButton: vi.fn(),
+    };
+  },
+}));
+
+vi.mock('./reader-view', () => ({
+  isPaginatedNavigation: () => false,
+  createReaderView: (_mainEl: unknown, _layout: unknown, handlers: { onBackToLibrary: () => void }) => {
+    capturedReaderHandlers = handlers;
+    return {
+      root: {} as HTMLElement,
+      viewport: {
+        root: {} as HTMLElement,
+        clear: vi.fn(),
+        focus: vi.fn(),
+      },
+      showSession: (session: BookSession) => {
+        shownSessions.push(session);
+      },
+      resetForLibrary: vi.fn(),
+      updateSectionControls: vi.fn(),
+      setSelectedTocHref: vi.fn(),
+      syncTocLocation: vi.fn(),
+      closeTocIfNarrow: vi.fn(),
+      bindKeyboardShortcuts: vi.fn(),
+    };
+  },
+}));
+
+vi.mock('./status-region', () => ({
+  createStatusRegion: () => ({
+    elements: [],
+    setHeading: vi.fn(),
+    hideUndoAction: vi.fn(),
+    announceStatus: (message: string) => {
+      statusCalls.push(message);
+    },
+    announceError: (message: string) => {
+      errorCalls.push(message);
+    },
+  }),
+}));
+
+import { describeError, formatSectionAnnouncement, initKathaApp } from './app-controller';
 
 describe('describeError', () => {
   it('translates undersized non-ZIP End of Central Directory errors to plain reader guidance', () => {
@@ -146,5 +225,284 @@ describe('formatSectionAnnouncement', () => {
 
     expect(formatSectionAnnouncement(session, { sectionIndex: 0, characterOffset: 0 })).toBe('Section 1 of 2');
     expect(formatSectionAnnouncement(session, { sectionIndex: 1, characterOffset: 0 })).toBe('Section 2 of 2');
+  });
+});
+
+function createDeferred<T>(): {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+} {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function createFakeSession(title: string): BookSession & { closeSpy: ReturnType<typeof vi.fn> } {
+  const closeSpy = vi.fn(async () => {});
+  return {
+    metadata: { title, authors: ['Mira Solis'], language: 'en' },
+    sections: [{ index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true }],
+    toc: [],
+    supportsLayoutSwitching: true,
+    currentLayout: () => 'scrolled',
+    setLayout: vi.fn(),
+    currentPosition: () => ({ sectionIndex: 0, characterOffset: 0 }),
+    goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
+    goToHref: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
+    nextSection: vi.fn(async () => null),
+    previousSection: vi.fn(async () => null),
+    nextPage: vi.fn(async () => null),
+    previousPage: vi.fn(async () => null),
+    scrollBy: vi.fn(() => false),
+    scrollPage: vi.fn(() => false),
+    scrollToEdge: vi.fn(() => false),
+    readPrefixText: vi.fn(async () => ({ text: '', position: { sectionIndex: 0, characterOffset: 0 }, sections: [] })),
+    close: closeSpy,
+    closeSpy,
+  };
+}
+
+function setupControllerDom(): void {
+  const mainEl = { replaceChildren: vi.fn() };
+  const skipLink = { setAttribute: vi.fn() };
+  vi.stubGlobal('document', {
+    title: '',
+    visibilityState: 'visible',
+    getElementById: (id: string) => {
+      if (id === 'app') return mainEl;
+      if (id === 'skip-link') return skipLink;
+      return null;
+    },
+    addEventListener: vi.fn(),
+  });
+  vi.stubGlobal('window', {
+    addEventListener: vi.fn(),
+    localStorage: {
+      getItem: () => null,
+      setItem: vi.fn(),
+    },
+  });
+}
+
+async function flushMicrotasks(): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    await Promise.resolve();
+  }
+}
+
+describe('initKathaApp open sequence concurrency guards', () => {
+  afterEach(() => {
+    createBookRendererMock.mockReset();
+    capturedLibraryHandlers = undefined;
+    capturedReaderHandlers = undefined;
+    statusCalls = [];
+    errorCalls = [];
+    shownSessions = [];
+    libraryHiddenStates = [];
+    vi.unstubAllGlobals();
+  });
+
+  it('closes a superseded session when a newer openStoredBook request finishes first', async () => {
+    setupControllerDom();
+
+    const deferredOpenA = createDeferred<BookSession>();
+    const deferredOpenB = createDeferred<BookSession>();
+    let openCall = 0;
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(() => {
+        openCall += 1;
+        return openCall === 1 ? deferredOpenA.promise : deferredOpenB.promise;
+      }),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const makeRecord = (id: string, title: string): StoredBookRecord => ({
+      metadata: {
+        id,
+        title,
+        authors: ['Mira Solis'],
+        fileName: `${id}.epub`,
+        addedAt: 1,
+        lastOpenedAt: 1,
+        byteSize: 4,
+      },
+      data: new ArrayBuffer(4),
+    });
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async (id: string) => makeRecord(id, id === 'book-a' ? 'Book A' : 'Book B')),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(async () => {}),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      getActiveBookId: vi.fn(async () => null),
+      setActiveBookId: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    await flushMicrotasks();
+
+    // Trigger overlapping opens: Book A starts, then Book B supersedes it before A resolves
+    capturedLibraryHandlers!.onReadBook('book-a');
+    await flushMicrotasks();
+    capturedLibraryHandlers!.onReadBook('book-b');
+    await flushMicrotasks();
+
+    const sessionA = createFakeSession('Book A');
+    const sessionB = createFakeSession('Book B');
+
+    // Book B finishes first
+    deferredOpenB.resolve(sessionB);
+    await flushMicrotasks();
+    expect(shownSessions).toEqual([sessionB]);
+    expect(sessionB.closeSpy).not.toHaveBeenCalled();
+
+    // Stale Book A resolves afterwards and must close immediately without replacing Book B
+    deferredOpenA.resolve(sessionA);
+    await flushMicrotasks();
+    expect(sessionA.closeSpy).toHaveBeenCalledTimes(1);
+    expect(sessionB.closeSpy).not.toHaveBeenCalled();
+    expect(shownSessions).toEqual([sessionB]);
+    expect(statusCalls).toEqual(['Opened "Book B".']);
+  });
+
+  it('closes an in-flight handleIncomingFile session when the user returns to library before open resolves', async () => {
+    setupControllerDom();
+
+    const deferredOpen = createDeferred<BookSession>();
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(() => deferredOpen.promise),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => null),
+      saveBook: vi.fn(async () => ({
+        id: 'saved-1',
+        title: 'Slow Book',
+        authors: ['Mira Solis'],
+        fileName: 'slow.epub',
+        addedAt: 1,
+        lastOpenedAt: 1,
+        byteSize: 4,
+      })),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    await flushMicrotasks();
+
+    const fakeFile = {
+      name: 'slow.epub',
+      size: 4,
+      arrayBuffer: async () => new ArrayBuffer(4),
+    } as unknown as File;
+
+    capturedLibraryHandlers!.onFileSelected(fakeFile);
+    await flushMicrotasks();
+
+    // User clicks Back to library while the open is still in flight
+    capturedReaderHandlers!.onBackToLibrary();
+    await flushMicrotasks();
+
+    const lateSession = createFakeSession('Slow Book');
+    deferredOpen.resolve(lateSession);
+    await flushMicrotasks();
+
+    expect(lateSession.closeSpy).toHaveBeenCalledTimes(1);
+    expect(shownSessions).toEqual([]);
+    expect(libraryHiddenStates).toEqual([false]);
+    expect(statusCalls).toEqual(['Returned to library.']);
+  });
+
+  it('ignores errors from stale open requests so they do not close the newer session or announce stale errors', async () => {
+    setupControllerDom();
+
+    const deferredOpenA = createDeferred<BookSession>();
+    const deferredOpenB = createDeferred<BookSession>();
+    let openCall = 0;
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(() => {
+        openCall += 1;
+        return openCall === 1 ? deferredOpenA.promise : deferredOpenB.promise;
+      }),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async (id: string) => ({
+        metadata: {
+          id,
+          title: id,
+          authors: [],
+          fileName: `${id}.epub`,
+          addedAt: 1,
+          lastOpenedAt: 1,
+          byteSize: 4,
+        },
+        data: new ArrayBuffer(4),
+      })),
+      touchBook: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    await flushMicrotasks();
+
+    capturedLibraryHandlers!.onReadBook('book-a');
+    await flushMicrotasks();
+    capturedLibraryHandlers!.onReadBook('book-b');
+    await flushMicrotasks();
+
+    const sessionB = createFakeSession('Book B');
+    deferredOpenB.resolve(sessionB);
+    await flushMicrotasks();
+
+    // Now the stale Book A open rejects
+    deferredOpenA.reject(new Error('Stale open failed'));
+    await flushMicrotasks();
+
+    expect(sessionB.closeSpy).not.toHaveBeenCalled();
+    expect(errorCalls).toEqual([]);
+    expect(shownSessions).toEqual([sessionB]);
   });
 });

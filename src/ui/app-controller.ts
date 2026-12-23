@@ -59,6 +59,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let activeSession: BookSession | null = null;
   let activeBookId: string | null = null;
   let lastSectionIndex: number | null = null;
+  let openRequestToken = 0;
   let preferredLayout: ReadingLayout = loadReadingPreferences().layout;
   let currentBooks: StoredBookMetadata[] = [];
   let pendingUndo: {
@@ -108,8 +109,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
       // Synchronously clear activeBookId in localStorage, then persist to IDB after position flush
       void savePromise.then(() => positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1)));
       void positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1));
-      void showLibraryView(previousId).then(() => {
-        announceStatus('Returned to library.');
+      void showLibraryView(previousId).then((shown) => {
+        if (shown) {
+          announceStatus('Returned to library.');
+        }
       });
     },
     onLayoutChange: (nextLayout) => {
@@ -191,9 +194,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
-  const showLibraryView = async (focusBookId?: string): Promise<void> => {
+  const showLibraryView = async (focusBookId?: string): Promise<boolean> => {
+    const requestToken = ++openRequestToken;
     clearPendingUndo();
     await closeActiveSession();
+    if (requestToken !== openRequestToken) {
+      return false;
+    }
     readerView.resetForLibrary();
     skipLink.setAttribute('href', '#app');
     libraryView.setHidden(false);
@@ -201,7 +208,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     document.title = appTitle();
 
     await refreshLibraryList();
+    if (requestToken !== openRequestToken) {
+      return false;
+    }
     libraryView.focusBookOrOpenButton(focusBookId);
+    return true;
   };
 
   const handleSelectTocItem = async (item: TocItem): Promise<void> => {
@@ -254,11 +265,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const openStoredBook = async (id: string, isStartupRestore = false): Promise<void> => {
+    const requestToken = ++openRequestToken;
     clearPendingUndo();
     try {
       const record = await store.getBook(id);
+      if (requestToken !== openRequestToken) {
+        return;
+      }
       if (!record) {
         await positionStore.removeBookPosition(id).catch(() => {});
+        if (requestToken !== openRequestToken) {
+          return;
+        }
         if (!isStartupRestore) {
           announceError('Could not find that book in your local library.');
         }
@@ -267,6 +285,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
 
       const savedPosition = await positionStore.getPosition(id).catch(() => null);
+      if (requestToken !== openRequestToken) {
+        return;
+      }
       const initialPosition: BookPosition | undefined = savedPosition
         ? {
             sectionIndex: savedPosition.sectionIndex,
@@ -276,20 +297,34 @@ export function initKathaApp(options?: AppControllerOptions): void {
         : undefined;
 
       await closeActiveSession();
+      if (requestToken !== openRequestToken) {
+        return;
+      }
       const session = await renderer.open(record.data, {
         layout: preferredLayout,
         ...(initialPosition !== undefined ? { initialPosition } : {}),
       });
+      if (requestToken !== openRequestToken) {
+        await session.close().catch(() => {});
+        return;
+      }
+      await store.touchBook(id).catch(() => {});
+      if (requestToken !== openRequestToken) {
+        await session.close().catch(() => {});
+        return;
+      }
       activeSession = session;
       activeBookId = id;
       void positionStore.savePosition(id, session.currentPosition());
-      await store.touchBook(id).catch(() => {});
       showReaderView(session);
       const fixedLayoutNote = session.supportsLayoutSwitching
         ? ''
         : ' Fixed-layout book: layout switching is unavailable.';
       announceStatus(`Opened "${session.metadata.title}".${fixedLayoutNote}`);
     } catch (err) {
+      if (requestToken !== openRequestToken) {
+        return;
+      }
       await closeActiveSession();
       announceError(describeError(err));
     }
@@ -354,6 +389,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleIncomingFile = async (file: File): Promise<void> => {
+    const requestToken = ++openRequestToken;
     clearPendingUndo();
     try {
       if (file.size > EPUB_ARCHIVE_LIMITS.maxCompressedBytes) {
@@ -365,12 +401,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
         ]);
       }
       const buffer = await file.arrayBuffer();
+      if (requestToken !== openRequestToken) {
+        return;
+      }
       await closeActiveSession();
+      if (requestToken !== openRequestToken) {
+        return;
+      }
 
       // Open through the concrete foliate-js adapter (runs Layer 1 ZIP pre-validation,
       // Layer 2 DOM/CSS sanitization, and Layer 3 per-document CSP injection).
       const session = await renderer.open(buffer, { layout: preferredLayout });
-      activeSession = session;
+      if (requestToken !== openRequestToken) {
+        await session.close().catch(() => {});
+        return;
+      }
 
       let savedId: string | null = null;
       let storageWarning: string | null = null;
@@ -387,6 +432,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
         storageWarning = describeError(storageErr);
       }
 
+      if (requestToken !== openRequestToken) {
+        await session.close().catch(() => {});
+        return;
+      }
+
+      activeSession = session;
       activeBookId = savedId;
       if (savedId) {
         void positionStore.savePosition(savedId, session.currentPosition());
@@ -401,6 +452,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         announceStatus(`Opened "${session.metadata.title}" and saved to your library.${fixedLayoutNote}`);
       }
     } catch (err) {
+      if (requestToken !== openRequestToken) {
+        return;
+      }
       await closeActiveSession();
       announceError(describeError(err));
     }
@@ -459,7 +513,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       positionStore.reconcileOnStartup().catch(() => ({ activeBookId: null, positions: new Map() })),
       refreshLibraryList(),
     ]);
-    if (reconciled.activeBookId) {
+    if (reconciled.activeBookId && openRequestToken === 0) {
       await openStoredBook(reconciled.activeBookId, true);
     }
   };

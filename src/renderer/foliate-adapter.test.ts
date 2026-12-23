@@ -6,6 +6,7 @@ import type { FoliateLoader, FoliateTocItem } from './vendor/foliate-js/epub.js'
 let mockRenditionLayout: string | undefined;
 let lastCapturedLoader: FoliateLoader | undefined;
 let epubConstructorCalls = 0;
+let epubDestroyCalls = 0;
 let mockToc: FoliateTocItem[] | undefined;
 let mockSectionsOverride:
   | Array<{ id: string; cfi: string; linear: string; createDocument: () => Promise<{ body: { textContent: string } }> }>
@@ -67,7 +68,9 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
     async init() {
       return this;
     }
-    destroy() {}
+    destroy() {
+      epubDestroyCalls += 1;
+    }
   }
   return { EPUB: MockEPUB };
 });
@@ -118,6 +121,8 @@ interface FakeRendererElement extends EventTarget {
   readonly goToTargets: Array<{ index: number; anchor?: unknown }>;
   nextCalls: number;
   prevCalls: number;
+  destroyCalls: number;
+  removeCalls: number;
   readonly scrollContentCalls: Array<{ delta?: number; page?: number; edge?: 'start' | 'end' | null; instant?: boolean }>;
   readonly frameTitles: string[];
   setAttribute(name: string, value: string): void;
@@ -150,6 +155,8 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
     goToTargets: [],
     nextCalls: 0,
     prevCalls: 0,
+    destroyCalls: 0,
+    removeCalls: 0,
     setAttribute(name: string, value: string) {
       attributes.set(name, value);
     },
@@ -176,8 +183,12 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
       scrollContentCalls.push(options ?? {});
       return attributes.get('flow') === 'scrolled';
     },
-    destroy() {},
-    remove() {},
+    destroy() {
+      el.destroyCalls += 1;
+    },
+    remove() {
+      el.removeCalls += 1;
+    },
   });
   return el;
 }
@@ -186,6 +197,7 @@ afterEach(() => {
   mockRenditionLayout = undefined;
   lastCapturedLoader = undefined;
   epubConstructorCalls = 0;
+  epubDestroyCalls = 0;
   mockToc = undefined;
   mockSectionsOverride = undefined;
   mockResolveCfiImpl = undefined;
@@ -906,5 +918,129 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     expect(READER_CONTENT_STYLES).toContain('@media (prefers-reduced-motion: reduce)');
     expect(READER_CONTENT_STYLES).toContain('animation-duration: 0.01ms !important;');
     expect(READER_CONTENT_STYLES).toContain('scroll-behavior: auto !important;');
+  });
+
+  it('intercepts cross-realm element and text-node clicks on chapter links, blocking external links and routing internal links', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const navTarget = { index: 1, anchor: () => null };
+    mockResolveHrefImpl = (href) => (href === 'chapter2.xhtml' ? navTarget : null);
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+    const paginator = createdElements[0]!;
+    paginator.goToTargets.length = 0;
+
+    // Simulate a separate iframe realm with its own Element constructor
+    class IframeElement {
+      readonly nodeType = 1;
+      private readonly anchor: { getAttribute: (name: string) => string | null } | null;
+      constructor(href: string | null) {
+        this.anchor = href === null ? null : { getAttribute: (name: string) => (name === 'href' ? href : null) };
+      }
+      closest(selector: string) {
+        return selector === 'a[href]' ? this.anchor : null;
+      }
+    }
+
+    const fakeDocTarget = new EventTarget();
+    const fakeDoc = Object.assign(fakeDocTarget, {
+      title: 'Chapter 1',
+      defaultView: { Element: IframeElement },
+    }) as unknown as Document;
+    paginator.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+
+    const dispatchClick = (target: unknown): boolean => {
+      let prevented = false;
+      const evt = new Event('click', { cancelable: true });
+      Object.defineProperties(evt, {
+        target: { value: target },
+        preventDefault: {
+          value: () => {
+            prevented = true;
+          },
+        },
+      });
+      fakeDocTarget.dispatchEvent(evt);
+      return prevented;
+    };
+
+    // 1. Cross-realm external link click: prevented and NOT routed to goTo
+    const externalSpan = new IframeElement('https://evil.example/phish');
+    expect(dispatchClick(externalSpan)).toBe(true);
+    expect(paginator.goToTargets).toEqual([]);
+
+    // 2. Text node inside an internal link: falls back to parentElement, prevented, and routed to goTo
+    const internalSpan = new IframeElement('chapter2.xhtml');
+    const textNode = { nodeType: 3, parentElement: internalSpan };
+    expect(dispatchClick(textNode)).toBe(true);
+    expect(paginator.goToTargets).toEqual([navTarget]);
+
+    // 3. Non-link text click: not prevented and does not navigate
+    const plainParagraph = new IframeElement(null);
+    const plainText = { nodeType: 3, parentElement: plainParagraph };
+    expect(dispatchClick(plainText)).toBe(false);
+    expect(paginator.goToTargets).toEqual([navTarget]);
+
+    await session.close();
+  });
+
+  it('destroys rendererEl, revokes style blob URL, destroys book, and releases ZIP loader when goTo fails during open', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        el.goTo = async () => {
+          throw new Error('Failed to load initial chapter');
+        };
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:partial-fail-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    try {
+      const addListenerSpy = vi.fn();
+      const removeListenerSpy = vi.fn();
+      const container = {
+        replaceChildren: vi.fn(),
+        addEventListener: addListenerSpy,
+        removeEventListener: removeListenerSpy,
+      } as unknown as HTMLElement;
+
+      const renderer = new FoliateBookRenderer({ container });
+      await expect(renderer.open(createValidEpubBytes(), { layout: 'scrolled' })).rejects.toThrow(
+        'Failed to load initial chapter',
+      );
+
+      const paginator = createdElements[0]!;
+      expect(paginator.destroyCalls).toBe(1);
+      expect(paginator.removeCalls).toBe(1);
+      expect(epubDestroyCalls).toBe(1);
+      expect(revokedUrls).toEqual(['blob:partial-fail-0']);
+      expect(removeListenerSpy).toHaveBeenCalledTimes(1);
+      expect(await lastCapturedLoader!.loadText('META-INF/container.xml')).toBeNull();
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   });
 });

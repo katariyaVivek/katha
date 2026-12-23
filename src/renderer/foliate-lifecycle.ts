@@ -29,6 +29,27 @@ function resolveFrameTitle(
   return 'Book content';
 }
 
+function isRealmElement(candidate: EventTarget | null, doc: Document): candidate is Element {
+  const viewElement = doc.defaultView?.Element;
+  if (typeof viewElement === 'function' && candidate instanceof viewElement) {
+    return true;
+  }
+  return isElementNode(candidate);
+}
+
+function resolveClickElement(target: EventTarget | null, doc: Document): Element | null {
+  if (isRealmElement(target, doc)) {
+    return target;
+  }
+  if (target !== null && typeof target === 'object' && 'parentElement' in target) {
+    const parent = (target as { parentElement?: EventTarget | null }).parentElement ?? null;
+    if (isRealmElement(parent, doc)) {
+      return parent;
+    }
+  }
+  return null;
+}
+
 function attachChapterLinkHandler(
   doc: Document,
   book: EPUB,
@@ -37,9 +58,9 @@ function attachChapterLinkHandler(
 ): void {
   // Prevent links inside rendered chapters from navigating away or opening popups
   doc.addEventListener('click', (clickEvent) => {
-    const target = clickEvent.target;
-    if (!isElementNode(target) || typeof target.closest !== 'function') return;
-    const anchor = target.closest('a[href]');
+    const element = resolveClickElement(clickEvent.target, doc);
+    if (!element || typeof element.closest !== 'function') return;
+    const anchor = element.closest('a[href]');
     if (!anchor) return;
     clickEvent.preventDefault();
     const rawHref = anchor.getAttribute('href') ?? '';
@@ -96,51 +117,53 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     getRendererEl,
   } = options;
 
-  let rendererEl: Paginator | FixedLayout;
-  if (isFixedLayout) {
-    await import('./vendor/foliate-js/fixed-layout.js');
-    rendererEl = document.createElement('foliate-fxl') as FixedLayout;
-  } else {
-    await import('./vendor/foliate-js/paginator.js');
-    const paginator = document.createElement('foliate-paginator') as Paginator;
-    paginator.setAttribute('flow', activeLayout);
-    styles.createBlobUrl();
-    paginator.setFrameTitle(metadata.title);
-    rendererEl = paginator;
-  }
-
-  setRendererEl(rendererEl);
-  rendererEl.classList.add('katha-foliate-view');
-
-  rendererEl.addEventListener('load', (event) => {
-    const detail = (event as CustomEvent<{ doc?: Document; index?: number }>).detail;
-    const doc = detail?.doc;
-    if (!doc) return;
-
-    if (!isFixedLayout) {
-      styles.injectIntoDocument(doc);
-    }
-
-    const currentRenderer = getRendererEl();
-    if (currentRenderer && 'setFrameTitle' in currentRenderer) {
-      currentRenderer.setFrameTitle(resolveFrameTitle(detail.index, doc, sections, metadata));
-    }
-
-    // Route vertical/flow scroll keys from inside the chapter iframe through the adapter
-    doc.addEventListener('keydown', scroll.handleScrollKeydown);
-
-    attachChapterLinkHandler(doc, book, detail.index, getRendererEl);
-  });
-
-  rendererEl.addEventListener('relocate', (event) => {
-    const detail = (event as CustomEvent<{ index?: number; range?: Range | null }>).detail;
-    onRelocate(detail);
-  });
-
-  container.replaceChildren(rendererEl);
-  let detachContainerKeydown = scroll.attachContainerKeydown(container);
+  let detachContainerKeydown: (() => void) | null = null;
 
   try {
+    let rendererEl: Paginator | FixedLayout;
+    if (isFixedLayout) {
+      await import('./vendor/foliate-js/fixed-layout.js');
+      rendererEl = document.createElement('foliate-fxl') as FixedLayout;
+    } else {
+      await import('./vendor/foliate-js/paginator.js');
+      const paginator = document.createElement('foliate-paginator') as Paginator;
+      paginator.setAttribute('flow', activeLayout);
+      styles.createBlobUrl();
+      paginator.setFrameTitle(metadata.title);
+      rendererEl = paginator;
+    }
+
+    setRendererEl(rendererEl);
+    rendererEl.classList.add('katha-foliate-view');
+
+    rendererEl.addEventListener('load', (event) => {
+      const detail = (event as CustomEvent<{ doc?: Document; index?: number }>).detail;
+      const doc = detail?.doc;
+      if (!doc) return;
+
+      if (!isFixedLayout) {
+        styles.injectIntoDocument(doc);
+      }
+
+      const currentRenderer = getRendererEl();
+      if (currentRenderer && 'setFrameTitle' in currentRenderer) {
+        currentRenderer.setFrameTitle(resolveFrameTitle(detail.index, doc, sections, metadata));
+      }
+
+      // Route vertical/flow scroll keys from inside the chapter iframe through the adapter
+      doc.addEventListener('keydown', scroll.handleScrollKeydown);
+
+      attachChapterLinkHandler(doc, book, detail.index, getRendererEl);
+    });
+
+    rendererEl.addEventListener('relocate', (event) => {
+      const detail = (event as CustomEvent<{ index?: number; range?: Range | null }>).detail;
+      onRelocate(detail);
+    });
+
+    container.replaceChildren(rendererEl);
+    detachContainerKeydown = scroll.attachContainerKeydown(container);
+
     rendererEl.open(book);
     const initialTarget = resolveInitialTarget(book, sections, initialIndex, initialPosition);
     try {
@@ -154,11 +177,17 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     }
     return { rendererEl, detachContainerKeydown };
   } catch (err) {
-    detachContainerKeydown?.();
-    detachContainerKeydown = null;
-    styles.revoke();
-    book.destroy();
-    await closeZip().catch(() => {});
+    await closeFoliateSession({
+      getRendererEl,
+      setRendererEl,
+      detachContainerKeydown: () => {
+        detachContainerKeydown?.();
+        detachContainerKeydown = null;
+      },
+      book,
+      styles,
+      closeZip,
+    });
     throw err;
   }
 }

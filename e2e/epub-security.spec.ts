@@ -29,6 +29,7 @@ import {
   createXsltProcessingInstructionEpub,
   createZip64SentinelEpub,
 } from '../test/security/fixtures';
+import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { expect, test } from './fixtures';
 
 const SENTINEL_API_KEY = 'sk-ant-sentinel-test-key-987654321';
@@ -544,6 +545,75 @@ test.describe('valid EPUB 3 SVG spine and embedded SVG rendering with active CSP
     expect(imgMetrics.width).toBeGreaterThan(0);
     expect(imgMetrics.height).toBeGreaterThan(0);
 
+    offlineGuard.assertNoBlockedRequests();
+  });
+});
+
+test.describe('chapter iframe external link blocking', () => {
+  test('blocks clicking an external https:// link inside a chapter iframe with zero navigation and zero network requests', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-2222-4333-8444-555555555555</dc:identifier>
+    <dc:title>External Link Guard Book</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p><a id="external-link" href="https://evil.example/external-page"><span>Visit external site</span></a></p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'external-link.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epubBuffer,
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'External Link Guard Book' })).toBeVisible();
+    const chapterFrame = await waitForBlobChapterFrame(page, '#external-link');
+
+    const pageUrlBefore = page.url();
+    const frameUrlBefore = chapterFrame.url();
+
+    // Click the nested inline span inside the external anchor
+    await chapterFrame.locator('#external-link span').click();
+
+    // Verify neither the top-level page nor the chapter iframe navigated
+    expect(page.url()).toBe(pageUrlBefore);
+    expect(chapterFrame.url()).toBe(frameUrlBefore);
+    await expect(chapterFrame.locator('#external-link')).toBeVisible();
     offlineGuard.assertNoBlockedRequests();
   });
 });
