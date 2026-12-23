@@ -4,6 +4,7 @@ export class Paginator extends HTMLElement {
   next(): Promise<void>;
   prev(): Promise<void>;
   setStyles(styles: string | [string, string]): void;
+  setFrameTitle(title: string): void;
   getContents(): Array<{ index: number; doc: Document; overlayer?: unknown }>;
   destroy(): void;
 }
