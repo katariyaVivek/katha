@@ -16,6 +16,8 @@ import {
   type LibraryStore,
   type ReadingPositionStore,
   type StoredBookMetadata,
+  type StoredBookRecord,
+  type StoredReadingPosition,
 } from '../storage';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
@@ -56,8 +58,32 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let activeBookId: string | null = null;
   let lastSectionIndex: number | null = null;
   let preferredLayout: ReadingLayout = loadReadingPreferences().layout;
+  let currentBooks: StoredBookMetadata[] = [];
+  let pendingUndo: {
+    readonly record: StoredBookRecord;
+    readonly savedPosition: StoredReadingPosition | null;
+  } | null = null;
 
-  const status = createStatusRegion();
+  const status = createStatusRegion({
+    onUndo: () => {
+      void undoLastRemoval();
+    },
+  });
+
+  const clearPendingUndo = (): void => {
+    pendingUndo = null;
+    status.hideUndoAction();
+  };
+
+  const announceStatus = (message: string): void => {
+    pendingUndo = null;
+    status.announceStatus(message);
+  };
+
+  const announceError = (message: string): void => {
+    pendingUndo = null;
+    status.announceError(message);
+  };
 
   const libraryView = createLibraryView({
     onFileSelected: (file) => {
@@ -81,7 +107,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       void savePromise.then(() => positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1)));
       void positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1));
       void showLibraryView(previousId).then(() => {
-        status.announceStatus('Returned to library.');
+        announceStatus('Returned to library.');
       });
     },
     onLayoutChange: (nextLayout) => {
@@ -93,7 +119,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const position = activeSession.currentPosition();
       readerView.updateSectionControls(activeSession, position);
       lastSectionIndex = position.sectionIndex;
-      status.announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
+      announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
     },
     onNavigatePrevious: () => {
       navigatePrevious();
@@ -122,7 +148,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const updateSectionControls = (session: BookSession, position: BookPosition): void => {
     readerView.updateSectionControls(session, position);
     if (lastSectionIndex !== null && lastSectionIndex !== position.sectionIndex) {
-      status.announceStatus(formatSectionAnnouncement(session, position));
+      announceStatus(formatSectionAnnouncement(session, position));
     }
     lastSectionIndex = position.sectionIndex;
   };
@@ -152,16 +178,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const refreshLibraryList = async (): Promise<StoredBookMetadata[]> => {
     try {
       const books = await store.listBooks();
+      currentBooks = books;
       libraryView.renderBooks(books);
       return books;
     } catch (err) {
+      currentBooks = [];
       libraryView.renderBooks([]);
-      status.announceError(describeError(err));
+      announceError(describeError(err));
       return [];
     }
   };
 
   const showLibraryView = async (focusBookId?: string): Promise<void> => {
+    clearPendingUndo();
     await closeActiveSession();
     readerView.resetForLibrary();
     skipLink.setAttribute('href', '#app');
@@ -194,11 +223,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
       readerView.viewport.focus();
       const total = session.sections.length;
       const current = nextPosition.sectionIndex + 1;
-      status.announceStatus(`Moved to "${item.label}", Section ${current} of ${total}.`);
+      announceStatus(`Moved to "${item.label}", Section ${current} of ${total}.`);
     } else {
       readerView.setSelectedTocHref(null);
       readerView.syncTocLocation(session, session.currentPosition());
-      status.announceError(`Could not navigate to "${item.label}".`);
+      announceError(`Could not navigate to "${item.label}".`);
     }
   };
 
@@ -213,12 +242,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const openStoredBook = async (id: string, isStartupRestore = false): Promise<void> => {
+    clearPendingUndo();
     try {
       const record = await store.getBook(id);
       if (!record) {
         await positionStore.removeBookPosition(id).catch(() => {});
         if (!isStartupRestore) {
-          status.announceError('Could not find that book in your local library.');
+          announceError('Could not find that book in your local library.');
         }
         await refreshLibraryList();
         return;
@@ -246,26 +276,73 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const fixedLayoutNote = session.supportsLayoutSwitching
         ? ''
         : ' Fixed-layout book: layout switching is unavailable.';
-      status.announceStatus(`Opened "${session.metadata.title}".${fixedLayoutNote}`);
+      announceStatus(`Opened "${session.metadata.title}".${fixedLayoutNote}`);
     } catch (err) {
       await closeActiveSession();
-      status.announceError(describeError(err));
+      announceError(describeError(err));
     }
   };
 
   const removeStoredBook = async (book: StoredBookMetadata): Promise<void> => {
+    clearPendingUndo();
+    const removedIndex = currentBooks.findIndex((item) => item.id === book.id);
     try {
+      const [record, savedPosition] = await Promise.all([
+        store.getBook(book.id).catch(() => null),
+        positionStore.getPosition(book.id).catch(() => null),
+      ]);
       await store.deleteBook(book.id);
       await positionStore.removeBookPosition(book.id).catch(() => {});
       const remaining = await refreshLibraryList();
-      status.announceStatus(`Removed "${book.title}" from your library.`);
-      libraryView.focusFirstBookOrOpenButton(remaining.length > 0);
+      if (record) {
+        pendingUndo = { record, savedPosition };
+        status.announceStatus(`Removed "${book.title}" from your library.`, {
+          ariaLabel: `Undo removing ${book.title}`,
+        });
+      } else {
+        announceStatus(`Removed "${book.title}" from your library.`);
+      }
+      if (remaining.length > 0) {
+        const targetIndex = Math.min(Math.max(0, removedIndex), remaining.length - 1);
+        libraryView.focusBookOrOpenButton(remaining[targetIndex]?.id);
+      } else {
+        libraryView.focusBookOrOpenButton();
+      }
     } catch (err) {
-      status.announceError(describeError(err));
+      announceError(describeError(err));
+    }
+  };
+
+  const undoLastRemoval = async (): Promise<void> => {
+    const item = pendingUndo;
+    if (!item) {
+      status.hideUndoAction();
+      return;
+    }
+    clearPendingUndo();
+    try {
+      const { metadata, data } = item.record;
+      const restored = await store.saveBook({
+        id: metadata.id,
+        title: metadata.title,
+        authors: metadata.authors,
+        ...(metadata.language !== undefined ? { language: metadata.language } : {}),
+        fileName: metadata.fileName,
+        data,
+      });
+      if (item.savedPosition) {
+        await store.saveReadingPosition(item.savedPosition).catch(() => {});
+      }
+      await refreshLibraryList();
+      libraryView.focusBookOrOpenButton(restored.id);
+      announceStatus(`Restored "${restored.title}" to your library.`);
+    } catch (err) {
+      announceError(describeError(err));
     }
   };
 
   const handleIncomingFile = async (file: File): Promise<void> => {
+    clearPendingUndo();
     try {
       const buffer = await file.arrayBuffer();
       await closeActiveSession();
@@ -299,13 +376,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
         ? ''
         : ' Fixed-layout book: layout switching is unavailable.';
       if (storageWarning) {
-        status.announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
+        announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
       } else {
-        status.announceStatus(`Opened "${session.metadata.title}" and saved to your library.${fixedLayoutNote}`);
+        announceStatus(`Opened "${session.metadata.title}" and saved to your library.${fixedLayoutNote}`);
       }
     } catch (err) {
       await closeActiveSession();
-      status.announceError(describeError(err));
+      announceError(describeError(err));
     }
   };
 
@@ -359,15 +436,48 @@ export function initKathaApp(options?: AppControllerOptions): void {
   void initializeApp();
 }
 
-function describeError(err: unknown): string {
+export function describeError(err: unknown): string {
   if (err instanceof UnsafeEpubArchiveError) {
-    return err.message;
+    const primary = err.violations[0];
+    if (
+      primary?.code === 'MALFORMED_ARCHIVE' &&
+      (primary.message.includes('too small to contain a ZIP End of Central Directory') ||
+        primary.message.includes('Missing ZIP End of Central Directory signature'))
+    ) {
+      return 'This file does not appear to be a valid EPUB book. Please choose a valid, DRM-free .epub file.';
+    }
+
+    switch (primary?.code) {
+      case 'MAX_COMPRESSED_BYTES_EXCEEDED':
+        return 'Unsafe EPUB archive rejected: this file is too large to open safely.';
+      case 'MAX_UNCOMPRESSED_BYTES_EXCEEDED':
+        return 'Unsafe EPUB archive rejected: this book expands to more data than is safe to open.';
+      case 'MAX_ENTRY_UNCOMPRESSED_BYTES_EXCEEDED':
+        return 'Unsafe EPUB archive rejected: a file inside this book is too large to open safely.';
+      case 'MAX_COMPRESSION_RATIO_EXCEEDED':
+        return 'Unsafe EPUB archive rejected: this file uses an unsafe level of compression.';
+      case 'MAX_ENTRY_COUNT_EXCEEDED':
+        return 'Unsafe EPUB archive rejected: this file contains too many internal items to open safely.';
+      case 'PATH_TRAVERSAL':
+      case 'ABSOLUTE_PATH':
+      case 'INVALID_ENTRY_NAME':
+        return 'Unsafe EPUB archive rejected: this file contains unsafe internal file paths.';
+      case 'DUPLICATE_ENTRY':
+        return 'Unsafe EPUB archive rejected: this file contains conflicting duplicate entries.';
+      case 'FORGED_UNCOMPRESSED_SIZE':
+        return 'Unsafe EPUB archive rejected: this file has mismatched internal file sizes.';
+      case 'CRC32_MISMATCH':
+        return 'Unsafe EPUB archive rejected: this file appears damaged or tampered with.';
+      case 'UNSUPPORTED_COMPRESSION_METHOD':
+        return 'Unsafe EPUB archive rejected: this file uses an unsupported compression format.';
+      case 'MALFORMED_ARCHIVE':
+        return 'Unsafe EPUB archive rejected: this file is damaged or not structured like a valid EPUB archive.';
+      default:
+        return 'Unsafe EPUB archive rejected: this file could not pass safety checks.';
+    }
   }
   if (err instanceof LibraryStorageError) {
     return err.message;
   }
-  if (err instanceof Error && err.message.trim().length > 0) {
-    return `Could not open EPUB: ${err.message}`;
-  }
-  return 'Could not open this file. Please choose a valid, DRM-free EPUB archive.';
+  return 'Could not open this book. Please choose a valid, DRM-free .epub file.';
 }
