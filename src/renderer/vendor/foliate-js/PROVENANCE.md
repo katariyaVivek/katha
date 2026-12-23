@@ -3,7 +3,7 @@
 - **Upstream repository:** `https://github.com/johnfactotum/foliate-js`
 - **Pinned commit SHA:** `78914aef4466eb960965702401634c2cb348e9b1`
 - **License:** MIT (`LICENSE` in this directory)
-  - Bundled `vendor/zip.js` (zip.js by Gildas Lormeau): BSD-3-Clause (approved under `CLAUDE.md`)
+  - Bundled `vendor/zip.js` (`@zip.js/zip.js` `2.8.22`, `https://github.com/gildas-lormeau/zip.js`, tag `v2.8.22`, by Gildas Lormeau): BSD-3-Clause, with embedded SJCL crypto code under BSD-2-Clause (`vendor/LICENSE`, approved under `CLAUDE.md`)
 - **Architectural reference:** `docs/DECISIONS.md` (ADR 001), `docs/SECURITY.md`
 
 ## Vendored Files (EPUB subset)
@@ -16,8 +16,9 @@
 - `progress.js` — Section and TOC progress helpers
 - `overlayer.js` — Range overlay helper
 - `text-walker.js` — DOM text walker helper
+- `vendor/LICENSE` — Upstream BSD-3-Clause license for `@zip.js/zip.js` `2.8.22` and BSD-2-Clause notice for embedded SJCL crypto code
 - `vendor/zip.js` — Browser ZIP reader used by `makeZipLoader`
-- `types.d.ts` — Katha-authored TypeScript module declarations (not from upstream)
+- `epub.d.ts`, `fixed-layout.d.ts`, `paginator.d.ts`, `vendor/zip.d.ts` — Katha-authored TypeScript module declarations (not from upstream)
 
 ## Local Patches
 
