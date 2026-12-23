@@ -267,7 +267,8 @@ async function loadValidatedEpub(source: BookSource): Promise<{
 
     // Layers 2 & 3: Hook book.transformTarget for DOM/CSS sanitization and per-document CSP
     // before any chapter or subresource blob: URL is created (SEC-01, SEC-02).
-    const securityTransforms = attachSecurityTransforms(book.transformTarget);
+    const spineHrefs = new Set(book.sections.map((section) => section.id));
+    const securityTransforms = attachSecurityTransforms(book.transformTarget, { spineHrefs });
     const originalDestroy = book.destroy.bind(book);
     book.destroy = () => {
       securityTransforms.revokeBlobUrls();

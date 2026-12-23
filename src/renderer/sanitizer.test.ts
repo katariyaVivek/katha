@@ -17,13 +17,41 @@ interface FakeAttr {
   value: string;
 }
 
+interface FakeNode {
+  readonly nodeType: number;
+  readonly nodeName: string;
+  nodeValue: string | null;
+  parentNode: FakeNode | FakeElement | FakeDocument | null;
+  nextSibling: FakeNode | FakeElement | null;
+}
+
+class FakeProcessingInstruction implements FakeNode {
+  readonly nodeType = 7;
+  readonly nodeName: string;
+  nodeValue: string | null;
+  parentNode: FakeNode | FakeElement | FakeDocument | null = null;
+  nextSibling: FakeNode | FakeElement | null = null;
+
+  constructor(target: string, data: string) {
+    this.nodeName = target;
+    this.nodeValue = data;
+  }
+
+  serialize(): string {
+    return `<?${this.nodeName} ${this.nodeValue ?? ''}?>`;
+  }
+}
+
 class FakeElement {
+  readonly nodeType = 1;
+  readonly nodeName: string;
   readonly localName: string;
   readonly tagName: string;
   readonly namespaceURI: string | null;
   readonly attributes: FakeAttr[] = [];
   readonly children: FakeElement[] = [];
-  parentNode: FakeElement | null = null;
+  parentNode: FakeElement | FakeDocument | null = null;
+  nextSibling: FakeNode | FakeElement | null = null;
   textContent: string | null;
 
   constructor(
@@ -31,9 +59,10 @@ class FakeElement {
     attrs: Record<string, string> = {},
     options: { textContent?: string | null; namespaceURI?: string | null } = {},
   ) {
+    this.nodeName = tagName;
     this.localName = tagName;
     this.tagName = tagName;
-    this.namespaceURI = options.namespaceURI ?? 'http://www.w3.org/1999/xhtml';
+    this.namespaceURI = options.namespaceURI === undefined ? 'http://www.w3.org/1999/xhtml' : options.namespaceURI;
     this.textContent = options.textContent ?? null;
     for (const [name, value] of Object.entries(attrs)) {
       const localName = name.includes(':') ? name.split(':')[1]! : name;
@@ -110,14 +139,69 @@ class FakeElement {
 }
 
 class FakeDocument {
-  readonly documentElement: FakeElement;
-  readonly head: FakeElement | null;
-  readonly firstChild: FakeElement;
+  documentElement: FakeElement;
+  head: FakeElement | null;
+  readonly topNodes: Array<FakeProcessingInstruction | FakeElement> = [];
+  private readonly hasParserError: boolean;
 
-  constructor(root: FakeElement, head: FakeElement | null = null) {
+  constructor(
+    root: FakeElement,
+    head: FakeElement | null = null,
+    options: { processingInstructions?: FakeProcessingInstruction[]; hasParserError?: boolean } = {},
+  ) {
     this.documentElement = root;
     this.head = head;
-    this.firstChild = root;
+    this.hasParserError = options.hasParserError ?? false;
+    for (const pi of options.processingInstructions ?? []) {
+      pi.parentNode = this;
+      this.topNodes.push(pi);
+    }
+    root.parentNode = this;
+    this.topNodes.push(root);
+    this.syncSiblings();
+  }
+
+  private syncSiblings(): void {
+    for (let i = 0; i < this.topNodes.length; i++) {
+      this.topNodes[i]!.nextSibling = this.topNodes[i + 1] ?? null;
+    }
+  }
+
+  get firstChild(): FakeProcessingInstruction | FakeElement | null {
+    return this.topNodes[0] ?? null;
+  }
+
+  removeChild(node: FakeProcessingInstruction | FakeElement): FakeProcessingInstruction | FakeElement {
+    const idx = this.topNodes.indexOf(node);
+    if (idx !== -1) {
+      this.topNodes.splice(idx, 1);
+      node.parentNode = null;
+      node.nextSibling = null;
+      this.syncSiblings();
+    }
+    return node;
+  }
+
+  replaceChild(newChild: FakeElement, oldChild: FakeElement): FakeElement {
+    const idx = this.topNodes.indexOf(oldChild);
+    if (idx !== -1) {
+      this.topNodes.splice(idx, 1, newChild);
+    } else {
+      this.topNodes.push(newChild);
+    }
+    oldChild.parentNode = null;
+    newChild.parentNode = this;
+    if (this.documentElement === oldChild) {
+      this.documentElement = newChild;
+    }
+    this.syncSiblings();
+    return oldChild;
+  }
+
+  serialize(): string {
+    return this.topNodes
+      .map((node) => (node instanceof FakeProcessingInstruction ? node.serialize() : node.outerHTML))
+      .join('');
   }
 
   createElementNS(ns: string, tagName: string): FakeElement {
@@ -137,7 +221,7 @@ class FakeDocument {
   }
 
   querySelector(selector: string): FakeElement | null {
-    if (selector === 'parsererror') return null;
+    if (selector === 'parsererror') return this.hasParserError ? new FakeElement('parsererror') : null;
     if (selector === 'head') return this.head;
     return null;
   }
@@ -625,6 +709,212 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
       const resolvedData = await detail.data;
       expect(resolvedType).toBe(c.expectedType);
       expect(resolvedData).not.toContain('evil.example');
+    }
+  });
+
+  it('enforces fail-closed MIME allowlisting, routes XML-family types through DOM sanitization, and blocks XSLT/unknown types', async () => {
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, _type: string): FakeDocument {
+          const root = new FakeElement('root', {}, { namespaceURI: null });
+          root.appendChild(new FakeElement('script', {}, { textContent: 'window.__kathaPwned = true;' }));
+          root.appendChild(new FakeElement('p', { onclick: 'alert(1)' }, { textContent: 'XML content' }));
+          return new FakeDocument(root, null);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const target = new EventTarget();
+    attachSecurityTransforms(target);
+
+    // Load event blocks XSLT MIME types in addition to JS
+    for (const blockedLoadType of ['text/xsl', 'application/xslt+xml; charset=utf-8']) {
+      const loadDetail = { type: blockedLoadType, isScript: false, allow: true };
+      target.dispatchEvent(new CustomEvent('load', { detail: loadDetail }));
+      expect(loadDetail.allow).toBe(false);
+    }
+
+    // XML-family MIME types are sanitized and coerced to application/xhtml+xml with <head> CSP
+    for (const xmlMime of ['application/xml', 'text/xml; charset=utf-8', 'application/mathml+xml']) {
+      const detail: { data: string | Promise<string>; type: string | Promise<string>; name: string } = {
+        data: '<root><script>alert(1)</script><p onclick="alert(1)">XML content</p></root>',
+        type: xmlMime,
+        name: 'OEBPS/ch1.xml',
+      };
+      target.dispatchEvent(new CustomEvent('data', { detail }));
+      const outType = await detail.type;
+      const outData = await detail.data;
+      expect(outType).toBe('application/xhtml+xml');
+      expect(outData).toContain('<head><meta http-equiv="Content-Security-Policy"');
+      expect(outData).toContain('<body><root><p>XML content</p></root></body>');
+      expect(outData).not.toContain('<script');
+      expect(outData).not.toContain('onclick');
+    }
+
+    // Safe binary/media/font/raster MIME types pass through with canonical parameterless type
+    const pngBlob = new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' });
+    const safeDetail: { data: string | Blob | Promise<string | Blob>; type: string | Promise<string> } = {
+      data: pngBlob,
+      type: 'IMAGE/PNG; charset=binary',
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: safeDetail }));
+    expect(await safeDetail.type).toBe('image/png');
+    expect(await safeDetail.data).toBe(pngBlob);
+
+    // Unknown, active, or XSLT MIME types fail closed to empty text/plain
+    for (const blockedMime of [
+      'application/octet-stream',
+      'application/pdf',
+      'text/xsl',
+      'application/xslt+xml',
+      'application/x-unknown-type',
+      '',
+    ]) {
+      const detail: { data: string | Promise<string>; type: string | Promise<string> } = {
+        data: '<script>alert(1)</script>',
+        type: blockedMime,
+      };
+      target.dispatchEvent(new CustomEvent('data', { detail }));
+      expect(await detail.type).toBe('text/plain');
+      expect(await detail.data).toBe('');
+    }
+  });
+
+  it('strips all XML processing instructions except safe CSS stylesheets (type="text/css" with safe href)', () => {
+    const head = new FakeElement('head');
+    const body = new FakeElement('body');
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+
+    const pis = [
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/xsl" href="blob:http://localhost:4173/evil"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="application/xml" href="blob:http://localhost:4173/xsl"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'href="blob:http://localhost:4173/untyped.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="https://evil.example/remote.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" type="text/xsl" href="blob:http://localhost:4173/dup"'),
+      new FakeProcessingInstruction('custom-pi', 'foo="bar"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="blob:http://localhost:4173/safe.css"'),
+    ];
+    const fakeDoc = new FakeDocument(root, head, { processingInstructions: pis });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          return fakeDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    expect(result.content).toContain('<?xml-stylesheet type="text/css" href="blob:http://localhost:4173/safe.css"?>');
+    expect(result.content).not.toContain('text/xsl');
+    expect(result.content).not.toContain('application/xml');
+    expect(result.content).not.toContain('untyped.css');
+    expect(result.content).not.toContain('evil.example');
+    expect(result.content).not.toContain('custom-pi');
+  });
+
+  it('wraps standalone image/svg+xml spine items in XHTML with <head> CSP and reset CSS while keeping subresource SVGs as image/svg+xml', async () => {
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:svg-wrap-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          const svg = new FakeElement(
+            'svg',
+            { viewBox: '0 0 400 300' },
+            { namespaceURI: 'http://www.w3.org/2000/svg' },
+          );
+          svg.appendChild(new FakeElement('script', {}, { textContent: 'window.__kathaSvgPwned = true;', namespaceURI: 'http://www.w3.org/2000/svg' }));
+          svg.appendChild(new FakeElement('rect', { width: '400', height: '300', onload: 'alert(1)' }, { namespaceURI: 'http://www.w3.org/2000/svg' }));
+          return new FakeDocument(svg, null);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const target = new EventTarget();
+    attachSecurityTransforms(target, { spineHrefs: new Set(['OEBPS/page1.svg']) });
+
+    // Spine SVG -> wrapped in XHTML with <head><meta http-equiv="Content-Security-Policy"> and reset CSS blob
+    const spineDetail: { data: string | Promise<string>; type: string | Promise<string>; name: string } = {
+      data: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      type: 'image/svg+xml',
+      name: 'OEBPS/page1.svg',
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: spineDetail }));
+    expect(await spineDetail.type).toBe('application/xhtml+xml');
+    const spineHtml = await spineDetail.data;
+    expect(spineHtml).toContain('<head><meta http-equiv="Content-Security-Policy"');
+    expect(spineHtml).toContain('<link rel="stylesheet" href="blob:svg-wrap-0"></link>');
+    expect(spineHtml).toContain('<body><svg viewBox="0 0 400 300"><rect width="400" height="300"></rect></svg></body>');
+    expect(spineHtml).not.toContain('<script');
+    expect(spineHtml).not.toContain('onload');
+    expect(await createdBlobs[0]!.blob.text()).toContain('margin: 0');
+
+    // Subresource SVG (not in spineHrefs) -> stays sanitized image/svg+xml
+    const subDetail: { data: string | Promise<string>; type: string | Promise<string>; name: string } = {
+      data: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      type: 'image/svg+xml',
+      name: 'OEBPS/diagram.svg',
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: subDetail }));
+    expect(await subDetail.type).toBe('image/svg+xml');
+    const subSvg = await subDetail.data;
+    expect(subSvg).not.toContain('<script');
+    expect(subSvg).not.toContain('onload');
+
+    createSpy.mockRestore();
+  });
+
+  it('returns a minimal XHTML fallback with <head> CSP on SVG or XML parse errors', () => {
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          return new FakeDocument(new FakeElement('parsererror'), null, { hasParserError: true });
+        }
+      },
+    );
+
+    for (const mime of ['image/svg+xml', 'application/xml', 'text/xml', 'application/mathml+xml']) {
+      const result = sanitizeMarkupDocument('<broken', mime, { wrapSvgInXhtml: true });
+      expect(result.mediaType).toBe('application/xhtml+xml');
+      expect(result.content).toContain('<head><meta http-equiv="Content-Security-Policy"');
+      expect(result.content).toContain(STRICT_EPUB_CSP);
+      expect(result.content).not.toContain('<svg');
     }
   });
 

@@ -50,6 +50,124 @@ const SAFE_RASTER_DATA_URI_REGEX = /^data:\s*image\/(?:png|jpeg|gif|webp)\s*[;,]
 const DANGEROUS_OR_REMOTE_URI_REGEX = /^(?:javascript|vbscript|https?|wss?):|^\/\//i;
 const JS_MIME_REGEX = /\/(?:x-)?(?:javascript|ecmascript)/i;
 
+const XSL_MIME_TYPES: ReadonlySet<string> = new Set([
+  'text/xsl',
+  'application/xslt+xml',
+]);
+
+/**
+ * Fail-closed allowlist of non-markup, non-CSS MIME types permitted to pass through
+ * `attachSecurityTransforms()` as raw bytes (safe raster images, fonts, audio/video media,
+ * and plain text). All unknown or active MIME types are blocked/coerced.
+ */
+const SAFE_PASSTHROUGH_MIME_TYPES: ReadonlySet<string> = new Set([
+  // Raster images (image/svg+xml is intentionally excluded and routed through DOM sanitization)
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+  // Fonts
+  'font/woff',
+  'font/woff2',
+  'font/ttf',
+  'font/otf',
+  'font/collection',
+  'font/sfnt',
+  'application/font-woff',
+  'application/font-woff2',
+  'application/font-sfnt',
+  'application/vnd.ms-opentype',
+  'application/x-font-ttf',
+  'application/x-font-truetype',
+  'application/x-font-opentype',
+  'application/x-font-woff',
+  'application/vnd.ms-fontobject',
+  // Audio and video media
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/mp4',
+  'audio/ogg',
+  'audio/wav',
+  'audio/webm',
+  'audio/aac',
+  'audio/flac',
+  'audio/opus',
+  'video/mp4',
+  'video/webm',
+  'video/ogg',
+  // Safe plain text
+  'text/plain',
+  'text/vtt',
+]);
+
+const SVG_SPINE_WRAPPER_RESET_CSS = `html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+}
+body > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+}`;
+
+function isXmlFamilyMime(mime: string): boolean {
+  return mime === 'application/xml' || mime === 'text/xml' || mime.endsWith('+xml');
+}
+
+function createMinimalXhtmlFallback(): string {
+  return `<html xmlns="${XHTML_NS}"><head><meta http-equiv="Content-Security-Policy" content="${STRICT_EPUB_CSP}"/></head><body/></html>`;
+}
+
+/**
+ * Returns true ONLY for safe CSS `<?xml-stylesheet type="text/css" href="..."?>` processing
+ * instructions with a non-empty safe URI and well-formed, non-duplicate pseudo-attributes.
+ * Rejects `type="text/xsl"`, `type="application/xml"`, untyped, or unknown processing instructions.
+ */
+function isSafeCssStylesheetPi(node: ChildNode): boolean {
+  if (node.nodeName !== 'xml-stylesheet') {
+    return false;
+  }
+  const data = (node.nodeValue ?? '').trim();
+  if (data.length === 0) {
+    return false;
+  }
+
+  const attrs = new Map<string, string>();
+  const attrRegex = /([a-zA-Z_:][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = attrRegex.exec(data)) !== null) {
+    if (data.slice(lastIndex, match.index).trim().length > 0) {
+      return false;
+    }
+    const name = match[1]!.toLowerCase();
+    const value = (match[2] ?? match[3] ?? '').trim();
+    if (attrs.has(name)) {
+      return false;
+    }
+    attrs.set(name, value);
+    lastIndex = attrRegex.lastIndex;
+  }
+  if (data.slice(lastIndex).trim().length > 0) {
+    return false;
+  }
+
+  const type = (attrs.get('type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+  const href = attrs.get('href') ?? '';
+  if (type !== 'text/css' || href.length === 0) {
+    return false;
+  }
+  return !isUnsafeUri(href);
+}
+
 /**
  * Returns true if a URI value is unsafe (javascript:, vbscript:, remote http/https/ws/wss/protocol-relative,
  * or non-raster-image data: URI). Allows relative archive paths, fragment links, blob:, and safe raster data: URIs.
@@ -617,18 +735,17 @@ interface SanitizeDomOptions {
   readonly isSvg: boolean;
   readonly isHtml: boolean;
   readonly createdBlobUrls: string[];
+  readonly externalStyleLinks?: Element[];
 }
 
 function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
-  // Strip XML processing instructions that reference remote/unsafe URIs (e.g., <?xml-stylesheet href="https://..."?>)
+  // Strip all XML processing instructions except safe CSS stylesheets
+  // (<?xml-stylesheet type="text/css" href="..."?> with a safe URI).
   let topNode: ChildNode | null = doc.firstChild;
   while (topNode) {
     const next = topNode.nextSibling;
     if (topNode.nodeType === 7 /* PROCESSING_INSTRUCTION_NODE */) {
-      const data = topNode.nodeValue ?? '';
-      const hrefMatch = /(?:^|\s)href\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(data);
-      const hrefVal = hrefMatch?.[1] ?? hrefMatch?.[2] ?? '';
-      if (hrefVal && isUnsafeUri(hrefVal)) {
+      if (!isSafeCssStylesheetPi(topNode)) {
         topNode.parentNode?.removeChild(topNode);
       }
     }
@@ -702,7 +819,10 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
       const blobUrl = createCssBlobUrl(cleanedCss, options.createdBlobUrls);
       const link = createStylesheetLink(doc, blobUrl, media, title);
 
-      if (options.isSvg) {
+      if (options.externalStyleLinks) {
+        parent?.removeChild(element);
+        options.externalStyleLinks.push(link);
+      } else if (options.isSvg) {
         parent?.removeChild(element);
         svgStyleLinks.push(link);
       } else if (options.isHtml && insideSvg) {
@@ -790,6 +910,15 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
       return;
     }
 
+    // Strip any processing instructions nested inside elements
+    if (element.childNodes) {
+      for (const node of Array.from(element.childNodes)) {
+        if (node.nodeType === 7 /* PROCESSING_INSTRUCTION_NODE */) {
+          element.removeChild(node);
+        }
+      }
+    }
+
     // Recurse over element children (snapshot first)
     const children = Array.from(element.children);
     for (const child of children) {
@@ -798,6 +927,14 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
   };
 
   walk(root, options.isSvg);
+
+  if (options.externalStyleLinks) {
+    if (inlineStyleRules.length > 0) {
+      const inlineBlobUrl = createCssBlobUrl(inlineStyleRules.join('\n'), options.createdBlobUrls);
+      options.externalStyleLinks.push(createStylesheetLink(doc, inlineBlobUrl));
+    }
+    return;
+  }
 
   if (options.isSvg) {
     if (inlineStyleRules.length > 0) {
@@ -817,30 +954,101 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
   }
 }
 
+function wrapDocumentRootInXhtml(
+  doc: Document,
+  options: {
+    readonly isSvg: boolean;
+    readonly styleLinks: readonly Element[];
+    readonly createdBlobUrls: string[];
+  },
+): void {
+  const root = doc.documentElement;
+  if (!root) return;
+
+  // Remove any non-HTML DocumentType (e.g., <!DOCTYPE svg ...>) before switching root to <html>
+  let topNode: ChildNode | null = doc.firstChild;
+  while (topNode) {
+    const next = topNode.nextSibling;
+    if (topNode.nodeType === 10 /* DOCUMENT_TYPE_NODE */) {
+      topNode.parentNode?.removeChild(topNode);
+    }
+    topNode = next;
+  }
+
+  const html = doc.createElementNS(XHTML_NS, 'html');
+  const head = doc.createElementNS(XHTML_NS, 'head');
+  const body = doc.createElementNS(XHTML_NS, 'body');
+
+  const meta = doc.createElementNS(XHTML_NS, 'meta');
+  meta.setAttribute('http-equiv', 'Content-Security-Policy');
+  meta.setAttribute('content', STRICT_EPUB_CSP);
+  head.appendChild(meta);
+
+  if (options.isSvg) {
+    const resetBlobUrl = createCssBlobUrl(SVG_SPINE_WRAPPER_RESET_CSS, options.createdBlobUrls);
+    head.appendChild(createStylesheetLink(doc, resetBlobUrl));
+  }
+
+  for (const link of options.styleLinks) {
+    head.appendChild(link);
+  }
+
+  html.appendChild(head);
+  html.appendChild(body);
+
+  doc.replaceChild(html, root);
+  body.appendChild(root);
+}
+
 export interface SanitizedMarkupResult {
   content: string;
   mediaType: string;
   createdBlobUrls: string[];
 }
 
+export interface SanitizeMarkupOptions {
+  /** Wrap standalone `image/svg+xml` spine items inside an XHTML document with `<head>` CSP. */
+  readonly wrapSvgInXhtml?: boolean;
+}
+
+function isXhtmlHtmlRoot(root: Element | null): boolean {
+  return root !== null && root.namespaceURI === XHTML_NS && root.localName.toLowerCase() === 'html';
+}
+
 /**
  * Parses, sanitizes via DOM APIs (Layer 2), rewrites inline styles into blob: stylesheets,
- * injects strict per-document CSP (Layer 3), and re-serializes an XHTML, HTML, or SVG document string.
+ * injects strict per-document CSP (Layer 3), and re-serializes an XHTML, HTML, XML, or SVG document string.
  */
-export function sanitizeMarkupDocument(markup: string, mediaType: string): SanitizedMarkupResult {
+export function sanitizeMarkupDocument(
+  markup: string,
+  mediaType: string,
+  options?: SanitizeMarkupOptions,
+): SanitizedMarkupResult {
   const normalizedType = mediaType.split(';')[0]?.trim().toLowerCase() || 'application/xhtml+xml';
   const parser = new DOMParser();
   const createdBlobUrls: string[] = [];
 
   if (normalizedType === 'image/svg+xml') {
     const doc = parser.parseFromString(markup, 'image/svg+xml');
-    if (doc.querySelector('parsererror')) {
+    if (doc.querySelector('parsererror') || !doc.documentElement) {
       return {
-        content: `<svg xmlns="http://www.w3.org/2000/svg"><meta xmlns="${XHTML_NS}" http-equiv="Content-Security-Policy" content="${STRICT_EPUB_CSP}"/></svg>`,
-        mediaType: 'image/svg+xml',
+        content: createMinimalXhtmlFallback(),
+        mediaType: 'application/xhtml+xml',
         createdBlobUrls,
       };
     }
+
+    if (options?.wrapSvgInXhtml) {
+      const styleLinks: Element[] = [];
+      sanitizeDomTree(doc, { isSvg: true, isHtml: false, createdBlobUrls, externalStyleLinks: styleLinks });
+      wrapDocumentRootInXhtml(doc, { isSvg: true, styleLinks, createdBlobUrls });
+      return {
+        content: new XMLSerializer().serializeToString(doc),
+        mediaType: 'application/xhtml+xml',
+        createdBlobUrls,
+      };
+    }
+
     sanitizeDomTree(doc, { isSvg: true, isHtml: false, createdBlobUrls });
     injectPerDocumentCsp(doc, true);
     return {
@@ -861,21 +1069,61 @@ export function sanitizeMarkupDocument(markup: string, mediaType: string): Sanit
     };
   }
 
-  // Default: application/xhtml+xml (fall back to text/html if malformed XML)
-  const xmlDoc = parser.parseFromString(markup, 'application/xhtml+xml');
-  if (xmlDoc.querySelector('parsererror') || !xmlDoc.documentElement?.namespaceURI) {
-    const htmlDoc = parser.parseFromString(markup, 'text/html');
-    sanitizeDomTree(htmlDoc, { isSvg: false, isHtml: true, createdBlobUrls });
-    injectPerDocumentCsp(htmlDoc, false);
+  if (normalizedType === 'application/xhtml+xml') {
+    const xmlDoc = parser.parseFromString(markup, 'application/xhtml+xml');
+    if (xmlDoc.querySelector('parsererror') || !xmlDoc.documentElement?.namespaceURI) {
+      const htmlDoc = parser.parseFromString(markup, 'text/html');
+      sanitizeDomTree(htmlDoc, { isSvg: false, isHtml: true, createdBlobUrls });
+      injectPerDocumentCsp(htmlDoc, false);
+      return {
+        content: `<!doctype html>\n${htmlDoc.documentElement.outerHTML}`,
+        mediaType: 'text/html',
+        createdBlobUrls,
+      };
+    }
+
+    if (!isXhtmlHtmlRoot(xmlDoc.documentElement)) {
+      const rootIsSvg = xmlDoc.documentElement.localName.toLowerCase() === 'svg';
+      const styleLinks: Element[] = [];
+      sanitizeDomTree(xmlDoc, { isSvg: rootIsSvg, isHtml: false, createdBlobUrls, externalStyleLinks: styleLinks });
+      wrapDocumentRootInXhtml(xmlDoc, { isSvg: rootIsSvg, styleLinks, createdBlobUrls });
+      return {
+        content: new XMLSerializer().serializeToString(xmlDoc),
+        mediaType: 'application/xhtml+xml',
+        createdBlobUrls,
+      };
+    }
+
+    sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
+    injectPerDocumentCsp(xmlDoc, false);
     return {
-      content: `<!doctype html>\n${htmlDoc.documentElement.outerHTML}`,
-      mediaType: 'text/html',
+      content: new XMLSerializer().serializeToString(xmlDoc),
+      mediaType: 'application/xhtml+xml',
       createdBlobUrls,
     };
   }
 
-  sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
-  injectPerDocumentCsp(xmlDoc, false);
+  // All other XML-family MIME types (application/xml, text/xml, application/mathml+xml, *+xml):
+  // parse as XML, sanitize via DOM, coerce non-HTML roots into an XHTML wrapper with <head> CSP.
+  const xmlDoc = parser.parseFromString(markup, 'application/xml');
+  if (xmlDoc.querySelector('parsererror') || !xmlDoc.documentElement) {
+    return {
+      content: createMinimalXhtmlFallback(),
+      mediaType: 'application/xhtml+xml',
+      createdBlobUrls,
+    };
+  }
+
+  if (isXhtmlHtmlRoot(xmlDoc.documentElement)) {
+    sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
+    injectPerDocumentCsp(xmlDoc, false);
+  } else {
+    const rootIsSvg = xmlDoc.documentElement.localName.toLowerCase() === 'svg';
+    const styleLinks: Element[] = [];
+    sanitizeDomTree(xmlDoc, { isSvg: rootIsSvg, isHtml: false, createdBlobUrls, externalStyleLinks: styleLinks });
+    wrapDocumentRootInXhtml(xmlDoc, { isSvg: rootIsSvg, styleLinks, createdBlobUrls });
+  }
+
   return {
     content: new XMLSerializer().serializeToString(xmlDoc),
     mediaType: 'application/xhtml+xml',
@@ -895,6 +1143,11 @@ interface TransformDataDetail {
   readonly name?: string;
 }
 
+export interface SecurityTransformOptions {
+  /** Set of EPUB spine section hrefs (matching foliate-js `detail.name`). */
+  readonly spineHrefs?: ReadonlySet<string>;
+}
+
 export interface SecurityTransformHandle {
   /** Revokes all synthetic blob: stylesheet URLs created during document sanitization. */
   revokeBlobUrls(): void;
@@ -903,9 +1156,14 @@ export interface SecurityTransformHandle {
 /**
  * Attaches Layer 2 (DOM/CSS sanitization) and Layer 3 (per-document CSP injection)
  * listeners to a foliate-js book's `transformTarget` before any chapters or resources load.
+ * Enforces a fail-closed MIME allowlist and wraps standalone SVG spine chapters in XHTML.
  * Returns a handle whose `revokeBlobUrls()` revokes all synthetic stylesheet blob: URLs.
  */
-export function attachSecurityTransforms(transformTarget: EventTarget): SecurityTransformHandle {
+export function attachSecurityTransforms(
+  transformTarget: EventTarget,
+  options?: SecurityTransformOptions,
+): SecurityTransformHandle {
+  const spineHrefs = options?.spineHrefs;
   const trackedBlobUrls = new Set<string>();
   let revoked = false;
 
@@ -917,21 +1175,24 @@ export function attachSecurityTransforms(transformTarget: EventTarget): Security
     }
   };
 
-  // Block script manifest items from ever being loaded as blob: URLs
+  // Block script and XSLT manifest items from ever being loaded as blob: URLs
   transformTarget.addEventListener('load', (event) => {
     const detail = (event as CustomEvent<TransformLoadDetail>).detail;
     if (!detail) return;
     const loadMime = (detail.type ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
-    if (detail.isScript || (loadMime && JS_MIME_REGEX.test(loadMime))) {
+    if (detail.isScript || (loadMime && (JS_MIME_REGEX.test(loadMime) || XSL_MIME_TYPES.has(loadMime)))) {
       detail.allow = false;
     }
   });
 
-  // Transform XHTML, HTML, SVG, and CSS resources before blob: URL creation
+  // Fail-closed MIME routing: sanitize HTML/XML/SVG/CSS, allow safe binary media/fonts/rasters,
+  // and coerce unknown or active MIME types to empty text/plain.
   transformTarget.addEventListener('data', (event) => {
     const detail = (event as CustomEvent<TransformDataDetail>).detail;
     if (!detail) return;
 
+    const itemName = detail.name;
+    const isSpineItem = typeof itemName === 'string' && spineHrefs !== undefined && spineHrefs.has(itemName);
     const originalDataPromise = Promise.resolve(detail.data);
     const originalTypePromise = Promise.resolve(detail.type);
 
@@ -939,32 +1200,36 @@ export function attachSecurityTransforms(transformTarget: EventTarget): Security
       async ([rawData, rawType]) => {
         const mime = (rawType ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
 
-        if (JS_MIME_REGEX.test(mime)) {
+        if (!mime || JS_MIME_REGEX.test(mime) || XSL_MIME_TYPES.has(mime)) {
           return { data: '', type: 'text/plain' };
         }
 
-        const isMarkup = mime === 'application/xhtml+xml' || mime === 'text/html' || mime === 'image/svg+xml';
-        const isCss = mime === 'text/css';
-
-        if (!isMarkup && !isCss) {
-          return { data: rawData, type: rawType };
-        }
-
-        const text = typeof rawData === 'string' ? rawData : await rawData.text();
-
-        if (isCss) {
+        if (mime === 'text/css') {
+          const text = typeof rawData === 'string' ? rawData : await rawData.text();
           return { data: sanitizeCss(text), type: 'text/css' };
         }
 
-        const sanitized = sanitizeMarkupDocument(text, mime);
-        for (const url of sanitized.createdBlobUrls) {
-          if (revoked) {
-            revokeUrlSafely(url);
-          } else {
-            trackedBlobUrls.add(url);
+        if (mime === 'text/html' || isXmlFamilyMime(mime)) {
+          const text = typeof rawData === 'string' ? rawData : await rawData.text();
+          const sanitized = sanitizeMarkupDocument(text, mime, {
+            wrapSvgInXhtml: mime === 'image/svg+xml' && isSpineItem,
+          });
+          for (const url of sanitized.createdBlobUrls) {
+            if (revoked) {
+              revokeUrlSafely(url);
+            } else {
+              trackedBlobUrls.add(url);
+            }
           }
+          return { data: sanitized.content, type: sanitized.mediaType };
         }
-        return { data: sanitized.content, type: sanitized.mediaType };
+
+        if (SAFE_PASSTHROUGH_MIME_TYPES.has(mime)) {
+          return { data: rawData, type: mime };
+        }
+
+        // Fail-closed: block unknown or unallowlisted MIME types
+        return { data: '', type: 'text/plain' };
       },
     );
 
