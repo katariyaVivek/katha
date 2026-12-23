@@ -643,6 +643,7 @@ class Resources {
             .map(getAttributes('href', 'id', 'media-type', 'properties', 'media-overlay'))
             .map(item => {
                 item.href = resolveHref(item.href)
+                item.mediaType = item.mediaType?.split(';')[0]?.trim().toLowerCase() ?? ''
                 item.properties = item.properties?.split(/\s/)
                 return item
             })
