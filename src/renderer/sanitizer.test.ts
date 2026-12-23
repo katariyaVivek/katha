@@ -625,7 +625,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     target.dispatchEvent(new CustomEvent('data', { detail }));
     const serialized = await detail.data;
     expect(await detail.type).toBe('image/svg+xml');
-    expect(serialized).toContain('http-equiv="Content-Security-Policy"');
+    expect(serialized).not.toContain('http-equiv="Content-Security-Policy"');
     expect(serialized).toContain('href="blob:svg-style-0"');
     expect(serialized).toContain('href="blob:svg-style-1"');
     expect(serialized).toContain('data-katha-style="s0"');
@@ -878,13 +878,14 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(await spineDetail.type).toBe('application/xhtml+xml');
     const spineHtml = await spineDetail.data;
     expect(spineHtml).toContain('<head><meta http-equiv="Content-Security-Policy"');
+    expect(spineHtml).toContain('<meta name="viewport" content="width=400, height=300"></meta>');
     expect(spineHtml).toContain('<link rel="stylesheet" href="blob:svg-wrap-0"></link>');
     expect(spineHtml).toContain('<body><svg viewBox="0 0 400 300"><rect width="400" height="300"></rect></svg></body>');
     expect(spineHtml).not.toContain('<script');
     expect(spineHtml).not.toContain('onload');
     expect(await createdBlobs[0]!.blob.text()).toContain('margin: 0');
 
-    // Subresource SVG (not in spineHrefs) -> stays sanitized image/svg+xml
+    // Subresource SVG (not in spineHrefs) -> stays sanitized image/svg+xml without invalid <meta> under <svg>
     const subDetail: { data: string | Promise<string>; type: string | Promise<string>; name: string } = {
       data: '<svg xmlns="http://www.w3.org/2000/svg"/>',
       type: 'image/svg+xml',
@@ -893,8 +894,85 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     target.dispatchEvent(new CustomEvent('data', { detail: subDetail }));
     expect(await subDetail.type).toBe('image/svg+xml');
     const subSvg = await subDetail.data;
+    expect(subSvg).not.toContain('http-equiv="Content-Security-Policy"');
     expect(subSvg).not.toContain('<script');
     expect(subSvg).not.toContain('onload');
+
+    createSpy.mockRestore();
+  });
+
+  it('derives <meta name="viewport"> from whitespace or comma-separated viewBox and numeric width/height on wrapped spine SVGs', () => {
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:svg-viewport-reset');
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const cases: ReadonlyArray<{
+      name: string;
+      attrs: Record<string, string>;
+      expectedViewport: string | null;
+      pis?: FakeProcessingInstruction[];
+    }> = [
+      {
+        name: 'decimal whitespace-separated viewBox',
+        attrs: { viewBox: '0 0 46296.26 40689.13' },
+        expectedViewport: 'width=46296.26, height=40689.13',
+      },
+      {
+        name: 'comma-separated viewBox',
+        attrs: { viewBox: '0,0,200,200' },
+        expectedViewport: 'width=200, height=200',
+      },
+      {
+        name: 'numeric width and height fallback with px unit',
+        attrs: { width: '800px', height: '600' },
+        expectedViewport: 'width=800, height=600',
+      },
+      {
+        name: 'percentage width and height omit viewport meta',
+        attrs: { width: '100%', height: '100%' },
+        expectedViewport: null,
+      },
+      {
+        name: 'preserves safe xml-stylesheet PI while stripping unsafe XSLT PI',
+        attrs: { viewBox: '0 0 320 240' },
+        expectedViewport: 'width=320, height=240',
+        pis: [
+          new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="blob:http://localhost:4173/svg.css"'),
+          new FakeProcessingInstruction('xml-stylesheet', 'type="text/xsl" href="blob:http://localhost:4173/evil.xsl"'),
+        ],
+      },
+    ];
+
+    for (const c of cases) {
+      vi.stubGlobal(
+        'DOMParser',
+        class {
+          parseFromString(): FakeDocument {
+            const svg = new FakeElement('svg', c.attrs, { namespaceURI: 'http://www.w3.org/2000/svg' });
+            return new FakeDocument(svg, null, c.pis ? { processingInstructions: c.pis } : {});
+          }
+        },
+      );
+
+      const result = sanitizeMarkupDocument('<svg/>', 'image/svg+xml', { wrapSvgInXhtml: true });
+      expect(result.mediaType, c.name).toBe('application/xhtml+xml');
+      expect(result.content, c.name).toContain('<head><meta http-equiv="Content-Security-Policy"');
+      if (c.expectedViewport !== null) {
+        expect(result.content, c.name).toContain(`<meta name="viewport" content="${c.expectedViewport}"></meta>`);
+      } else {
+        expect(result.content, c.name).not.toContain('name="viewport"');
+      }
+      if (c.pis) {
+        expect(result.content, c.name).toContain('<?xml-stylesheet type="text/css" href="blob:http://localhost:4173/svg.css"?>');
+        expect(result.content, c.name).not.toContain('text/xsl');
+      }
+    }
 
     createSpy.mockRestore();
   });

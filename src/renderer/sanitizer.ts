@@ -712,21 +712,13 @@ function ensureHeadElement(doc: Document): Element | null {
   return head;
 }
 
-function injectPerDocumentCsp(doc: Document, isSvg: boolean): void {
-  const root = doc.documentElement;
-  if (!root) return;
+function injectPerDocumentCsp(doc: Document): void {
+  const head = ensureHeadElement(doc);
+  if (!head) return;
 
   const meta = doc.createElementNS(XHTML_NS, 'meta');
   meta.setAttribute('http-equiv', 'Content-Security-Policy');
   meta.setAttribute('content', STRICT_EPUB_CSP);
-
-  if (isSvg) {
-    root.insertBefore(meta, root.firstChild);
-    return;
-  }
-
-  const head = ensureHeadElement(doc);
-  if (!head) return;
 
   head.insertBefore(meta, head.firstChild);
 }
@@ -954,6 +946,47 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
   }
 }
 
+const NUMERIC_SVG_LENGTH_REGEX = /^\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*$/i;
+
+function parsePositiveSvgLength(raw: string | null): number | null {
+  if (!raw) return null;
+  const match = NUMERIC_SVG_LENGTH_REGEX.exec(raw);
+  if (!match) return null;
+  const value = Number(match[1]);
+  return Number.isFinite(value) && value > 0 ? value : null;
+}
+
+function extractSvgViewport(svgRoot: Element): { width: string; height: string } | null {
+  const rawViewBox = svgRoot.getAttribute('viewBox') ?? svgRoot.getAttribute('viewbox');
+  if (rawViewBox) {
+    const parts = rawViewBox.trim().split(/[\s,]+/).filter((part) => part.length > 0);
+    if (parts.length === 4) {
+      const minX = Number(parts[0]);
+      const minY = Number(parts[1]);
+      const width = Number(parts[2]);
+      const height = Number(parts[3]);
+      if (
+        Number.isFinite(minX) &&
+        Number.isFinite(minY) &&
+        Number.isFinite(width) &&
+        width > 0 &&
+        Number.isFinite(height) &&
+        height > 0
+      ) {
+        return { width: String(width), height: String(height) };
+      }
+    }
+  }
+
+  const width = parsePositiveSvgLength(svgRoot.getAttribute('width'));
+  const height = parsePositiveSvgLength(svgRoot.getAttribute('height'));
+  if (width !== null && height !== null) {
+    return { width: String(width), height: String(height) };
+  }
+
+  return null;
+}
+
 function wrapDocumentRootInXhtml(
   doc: Document,
   options: {
@@ -985,6 +1018,14 @@ function wrapDocumentRootInXhtml(
   head.appendChild(meta);
 
   if (options.isSvg) {
+    const viewport = extractSvgViewport(root);
+    if (viewport) {
+      const viewportMeta = doc.createElementNS(XHTML_NS, 'meta');
+      viewportMeta.setAttribute('name', 'viewport');
+      viewportMeta.setAttribute('content', `width=${viewport.width}, height=${viewport.height}`);
+      head.appendChild(viewportMeta);
+    }
+
     const resetBlobUrl = createCssBlobUrl(SVG_SPINE_WRAPPER_RESET_CSS, options.createdBlobUrls);
     head.appendChild(createStylesheetLink(doc, resetBlobUrl));
   }
@@ -1050,7 +1091,6 @@ export function sanitizeMarkupDocument(
     }
 
     sanitizeDomTree(doc, { isSvg: true, isHtml: false, createdBlobUrls });
-    injectPerDocumentCsp(doc, true);
     return {
       content: new XMLSerializer().serializeToString(doc),
       mediaType: 'image/svg+xml',
@@ -1061,7 +1101,7 @@ export function sanitizeMarkupDocument(
   if (normalizedType === 'text/html') {
     const doc = parser.parseFromString(markup, 'text/html');
     sanitizeDomTree(doc, { isSvg: false, isHtml: true, createdBlobUrls });
-    injectPerDocumentCsp(doc, false);
+    injectPerDocumentCsp(doc);
     return {
       content: `<!doctype html>\n${doc.documentElement.outerHTML}`,
       mediaType: 'text/html',
@@ -1074,7 +1114,7 @@ export function sanitizeMarkupDocument(
     if (xmlDoc.querySelector('parsererror') || !xmlDoc.documentElement?.namespaceURI) {
       const htmlDoc = parser.parseFromString(markup, 'text/html');
       sanitizeDomTree(htmlDoc, { isSvg: false, isHtml: true, createdBlobUrls });
-      injectPerDocumentCsp(htmlDoc, false);
+      injectPerDocumentCsp(htmlDoc);
       return {
         content: `<!doctype html>\n${htmlDoc.documentElement.outerHTML}`,
         mediaType: 'text/html',
@@ -1095,7 +1135,7 @@ export function sanitizeMarkupDocument(
     }
 
     sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
-    injectPerDocumentCsp(xmlDoc, false);
+    injectPerDocumentCsp(xmlDoc);
     return {
       content: new XMLSerializer().serializeToString(xmlDoc),
       mediaType: 'application/xhtml+xml',
@@ -1116,7 +1156,7 @@ export function sanitizeMarkupDocument(
 
   if (isXhtmlHtmlRoot(xmlDoc.documentElement)) {
     sanitizeDomTree(xmlDoc, { isSvg: false, isHtml: false, createdBlobUrls });
-    injectPerDocumentCsp(xmlDoc, false);
+    injectPerDocumentCsp(xmlDoc);
   } else {
     const rootIsSvg = xmlDoc.documentElement.localName.toLowerCase() === 'svg';
     const styleLinks: Element[] = [];
