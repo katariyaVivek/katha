@@ -97,6 +97,9 @@ export function createReaderView(
     onLayoutChange: callbacks.onLayoutChange,
     onNavigatePrevious: callbacks.onNavigatePrevious,
     onNavigateNext: callbacks.onNavigateNext,
+    onNavigationFocusFallback: () => {
+      viewport.focus();
+    },
   });
 
   root.append(toolbar.root, readerBody);
