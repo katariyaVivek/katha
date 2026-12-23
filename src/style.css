@@ -262,6 +262,40 @@ h2 {
   gap: 0.5rem;
 }
 
+.reader-mode-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.reader-mode-label {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.select-control {
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  font: inherit;
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--button-fg);
+  background: var(--button-bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+.select-control:hover:not(:disabled) {
+  background: var(--surface-strong);
+}
+
+.select-control:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .section-indicator {
   font-size: 0.9rem;
   color: var(--muted);
@@ -353,10 +387,15 @@ h2 {
     outline: 2px solid Highlight;
   }
   .button,
-  .primary-button {
+  .primary-button,
+  .select-control {
     color: ButtonText;
     background: ButtonFace;
     border: 2px solid ButtonText;
+  }
+  .select-control:disabled {
+    color: GrayText;
+    border-color: GrayText;
   }
   .dropzone,
   .book-item,

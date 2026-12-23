@@ -58,10 +58,15 @@ export interface OpenBookOptions {
 export interface BookSession {
   readonly metadata: BookMetadata;
   readonly sections: readonly SectionInfo[];
+  readonly supportsLayoutSwitching: boolean;
+  currentLayout(): ReadingLayout;
+  setLayout(layout: ReadingLayout): void;
   currentPosition(): BookPosition;
   goToSection(sectionIndex: number): Promise<BookPosition>;
   nextSection(): Promise<BookPosition | null>;
   previousSection(): Promise<BookPosition | null>;
+  nextPage(): Promise<BookPosition | null>;
+  previousPage(): Promise<BookPosition | null>;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
   close(): Promise<void>;
 }

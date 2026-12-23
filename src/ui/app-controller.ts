@@ -4,10 +4,13 @@ import {
   UnsafeEpubArchiveError,
   type BookPosition,
   type BookSession,
+  type ReadingLayout,
 } from '../renderer';
 import {
   createIndexedDbLibraryStore,
   LibraryStorageError,
+  loadReadingPreferences,
+  saveReadingPreferences,
   type LibraryStore,
   type StoredBookMetadata,
 } from '../storage';
@@ -45,6 +48,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const libraryEmpty = getRequiredElement<HTMLParagraphElement>('library-empty');
   const bookList = getRequiredElement<HTMLUListElement>('book-list');
   const backToLibraryButton = getRequiredElement<HTMLButtonElement>('back-to-library');
+  const readingModeSelect = getRequiredElement<HTMLSelectElement>('reading-mode');
   const prevSectionButton = getRequiredElement<HTMLButtonElement>('prev-section');
   const nextSectionButton = getRequiredElement<HTMLButtonElement>('next-section');
   const sectionIndicator = getRequiredElement<HTMLSpanElement>('section-indicator');
@@ -52,6 +56,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   let activeSession: BookSession | null = null;
   let activeBookId: string | null = null;
+  let preferredLayout: ReadingLayout = loadReadingPreferences().layout;
+  readingModeSelect.value = preferredLayout;
 
   const announceStatus = (message: string): void => {
     errorRegion.hidden = true;
@@ -67,12 +73,24 @@ export function initKathaApp(options?: AppControllerOptions): void {
     errorRegion.hidden = message.length === 0;
   };
 
+  const isPaginatedNavigation = (session: BookSession): boolean =>
+    session.currentLayout() === 'paginated' || !session.supportsLayoutSwitching;
+
   const updateSectionControls = (session: BookSession, position: BookPosition): void => {
     const total = session.sections.length;
     const current = position.sectionIndex + 1;
     sectionIndicator.textContent = `Section ${current} of ${total}`;
-    prevSectionButton.disabled = position.sectionIndex <= 0;
-    nextSectionButton.disabled = position.sectionIndex >= total - 1;
+    if (isPaginatedNavigation(session)) {
+      prevSectionButton.textContent = 'Previous page';
+      nextSectionButton.textContent = 'Next page';
+      prevSectionButton.disabled = false;
+      nextSectionButton.disabled = false;
+    } else {
+      prevSectionButton.textContent = 'Previous section';
+      nextSectionButton.textContent = 'Next section';
+      prevSectionButton.disabled = position.sectionIndex <= 0;
+      nextSectionButton.disabled = position.sectionIndex >= total - 1;
+    }
   };
 
   const renderer = createBookRenderer({
@@ -122,6 +140,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const title = session.metadata.title;
     pageHeading.textContent = title;
     document.title = `${title} — ${appTitle()}`;
+    readingModeSelect.value = session.currentLayout();
+    readingModeSelect.disabled = !session.supportsLayoutSwitching;
     updateSectionControls(session, session.currentPosition());
     mainEl.focus();
   };
@@ -136,12 +156,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
 
       await closeActiveSession();
-      const session = await renderer.open(record.data);
+      const session = await renderer.open(record.data, { layout: preferredLayout });
       activeSession = session;
       activeBookId = id;
       await store.touchBook(id).catch(() => {});
       showReaderView(session);
-      announceStatus(`Opened "${session.metadata.title}".`);
+      const fixedLayoutNote = session.supportsLayoutSwitching
+        ? ''
+        : ' Fixed-layout book: layout switching is unavailable.';
+      announceStatus(`Opened "${session.metadata.title}".${fixedLayoutNote}`);
     } catch (err) {
       await closeActiveSession();
       announceError(describeError(err));
@@ -250,7 +273,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
       // Open through the concrete foliate-js adapter (runs Layer 1 ZIP pre-validation,
       // Layer 2 DOM/CSS sanitization, and Layer 3 per-document CSP injection).
-      const session = await renderer.open(buffer);
+      const session = await renderer.open(buffer, { layout: preferredLayout });
       activeSession = session;
 
       let savedId: string | null = null;
@@ -270,10 +293,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
       activeBookId = savedId;
       showReaderView(session);
+      const fixedLayoutNote = session.supportsLayoutSwitching
+        ? ''
+        : ' Fixed-layout book: layout switching is unavailable.';
       if (storageWarning) {
         announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
       } else {
-        announceStatus(`Opened "${session.metadata.title}" and saved to your library.`);
+        announceStatus(`Opened "${session.metadata.title}" and saved to your library.${fixedLayoutNote}`);
       }
     } catch (err) {
       await closeActiveSession();
@@ -336,27 +362,76 @@ export function initKathaApp(options?: AppControllerOptions): void {
     });
   });
 
-  prevSectionButton.addEventListener('click', () => {
+  const navigatePrevious = (): void => {
     if (!activeSession) return;
-    void activeSession.previousSection().then((pos) => {
-      if (pos && activeSession) {
-        updateSectionControls(activeSession, pos);
+    const session = activeSession;
+    const action = isPaginatedNavigation(session) ? session.previousPage() : session.previousSection();
+    void action.then((pos) => {
+      if (pos && activeSession === session) {
+        updateSectionControls(session, pos);
       }
     });
+  };
+
+  const navigateNext = (): void => {
+    if (!activeSession) return;
+    const session = activeSession;
+    const action = isPaginatedNavigation(session) ? session.nextPage() : session.nextSection();
+    void action.then((pos) => {
+      if (pos && activeSession === session) {
+        updateSectionControls(session, pos);
+      }
+    });
+  };
+
+  readingModeSelect.addEventListener('change', () => {
+    const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
+    preferredLayout = saveReadingPreferences({ layout: nextLayout }).layout;
+    if (!activeSession || !activeSession.supportsLayoutSwitching) {
+      return;
+    }
+    activeSession.setLayout(preferredLayout);
+    updateSectionControls(activeSession, activeSession.currentPosition());
+    announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
   });
 
-  nextSectionButton.addEventListener('click', () => {
-    if (!activeSession) return;
-    void activeSession.nextSection().then((pos) => {
-      if (pos && activeSession) {
-        updateSectionControls(activeSession, pos);
-      }
-    });
+  prevSectionButton.addEventListener('click', navigatePrevious);
+  nextSectionButton.addEventListener('click', navigateNext);
+
+  document.addEventListener('keydown', (event) => {
+    if (!activeSession || readerView.hidden || !isPaginatedNavigation(activeSession)) {
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    if (isFormControlTarget(event.target)) {
+      return;
+    }
+
+    if (event.key === 'ArrowRight' || event.key === 'PageDown') {
+      event.preventDefault();
+      navigateNext();
+    } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+      event.preventDefault();
+      navigatePrevious();
+    }
   });
 
   // Initialize title and load persisted library
   document.title = appTitle();
   void refreshLibraryList();
+}
+
+function isFormControlTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  if (target.isContentEditable) {
+    return true;
+  }
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
 }
 
 function describeError(err: unknown): string {

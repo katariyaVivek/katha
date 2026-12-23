@@ -1,0 +1,321 @@
+import type { Frame, Page } from '@playwright/test';
+import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
+import { A11Y_MODES, checkAccessibility } from './a11y';
+import { expect, installOfflineGuard, test } from './fixtures';
+
+function createReflowableMultiPageEpub(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:22222222-3333-4444-8555-666666666666</dc:identifier>
+    <dc:title>The Lantern Harbor</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Fog at the Pier</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Bell Tower</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Fog at the Pier</h1>
+    <p>The harbor bells rang softly across the water at dusk.</p>
+  </body>
+</html>`;
+
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2</title></head>
+  <body>
+    <h1>Chapter 2: The Bell Tower</h1>
+    <p>Lanterns flickered along the stone steps above the quay.</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+function createFixedLayoutEpub(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-8888-4999-8aaa-bbbbbbbbbbbb</dc:identifier>
+    <dc:title>Atlas of Lanterns</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="rendition:layout">pre-paginated</meta>
+  </metadata>
+  <manifest>
+    <item id="p1" href="page1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p2" href="page2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p3" href="page3.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="p1"/>
+    <itemref idref="p2"/>
+    <itemref idref="p3"/>
+  </spine>
+</package>`;
+
+  const makePage = (num: number, text: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Plate ${num}</title>
+    <meta name="viewport" content="width=600, height=800"/>
+  </head>
+  <body>
+    <h1>Plate ${num}</h1>
+    <p>${text}</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page1.xhtml', data: makePage(1, 'First fixed-layout plate.'), method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page2.xhtml', data: makePage(2, 'Second fixed-layout plate.'), method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page3.xhtml', data: makePage(3, 'Third fixed-layout plate.'), method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+async function waitForChapterFrameWithText(page: Page, expectedText: string): Promise<Frame> {
+  let matchedFrame: Frame | null = null;
+  await expect
+    .poll(
+      async () => {
+        for (const frame of page.frames()) {
+          if (!frame.url().startsWith('blob:')) continue;
+          try {
+            const text = await frame.evaluate(() => document.body?.textContent ?? '');
+            if (text.includes(expectedText)) {
+              matchedFrame = frame;
+              return true;
+            }
+          } catch {
+            // Frame may still be navigating
+          }
+        }
+        return false;
+      },
+      { timeout: 10_000, message: `Expected blob: chapter iframe containing "${expectedText}"` },
+    )
+    .toBe(true);
+  return matchedFrame!;
+}
+
+test.describe('reading mode select and adaptive page navigation', () => {
+  test('switches live between scrolled and paginated via keyboard without reloading chapter blob iframe and persists across reload', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-harbor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableMultiPageEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    const initialFrame = await waitForChapterFrameWithText(
+      page,
+      'The harbor bells rang softly across the water at dusk.',
+    );
+    const initialFrameUrl = initialFrame.url();
+
+    // Verify native labelled Layout select in accessibility tree
+    const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
+    const toolbarSnapshot = await toolbar.ariaSnapshot();
+    expect(toolbarSnapshot).toContain('combobox "Layout"');
+    expect(toolbarSnapshot).toContain('option "Scrolled"');
+    expect(toolbarSnapshot).toContain('option "Paginated"');
+    expect(toolbarSnapshot).toContain('button "Previous section"');
+    expect(toolbarSnapshot).toContain('button "Next section"');
+
+    const layoutSelect = page.getByLabel('Layout');
+    await expect(layoutSelect).toHaveValue('scrolled');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'scrolled');
+    await expect(page.locator('foliate-paginator')).not.toHaveAttribute('animated', /.*/);
+
+    // Operate the select via keyboard (focus + ArrowDown -> Paginated)
+    await layoutSelect.focus();
+    await expect(layoutSelect).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+
+    await expect(layoutSelect).toHaveValue('paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+    await expect(page.getByRole('status')).toHaveText('Switched to paginated mode.');
+
+    // Verify the chapter blob: iframe was NOT reloaded on live mode switch
+    const afterSwitchFrame = await waitForChapterFrameWithText(
+      page,
+      'The harbor bells rang softly across the water at dusk.',
+    );
+    expect(afterSwitchFrame.url()).toBe(initialFrameUrl);
+
+    // Navigation buttons adapt to Previous page / Next page
+    const prevPageBtn = page.getByRole('button', { name: 'Previous page' });
+    const nextPageBtn = page.getByRole('button', { name: 'Next page' });
+    await expect(prevPageBtn).toBeVisible();
+    await expect(nextPageBtn).toBeVisible();
+
+    // Turn page forward via button click across section boundary
+    await nextPageBtn.click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+
+    // Allow foliate-paginator's post-turn lock (100ms) to release before pressing ArrowLeft
+    await page.waitForTimeout(150);
+
+    // Turn page backward via keyboard ArrowLeft when focus is on main (not a form control)
+    await page.locator('main#app').focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    await page.waitForTimeout(150);
+
+    // Turn page forward via ArrowRight
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+
+    // Reload browser and reopen saved book -> should persist Paginated mode
+    await page.reload();
+    await page.getByRole('button', { name: 'Read The Lantern Harbor' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await expect(page.getByLabel('Layout')).toHaveValue('paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+    await expect(page.getByRole('button', { name: 'Next page' })).toBeVisible();
+  });
+
+  test('keeps fixed-layout EPUB playable, disables Layout select with status note, and turns spreads', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'atlas-of-lanterns.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFixedLayoutEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+    await expect(page.locator('foliate-fxl')).toBeVisible();
+    await expect(page.getByLabel('Layout')).toBeDisabled();
+    await expect(page.getByLabel('Layout')).toHaveValue('paginated');
+    await expect(page.getByRole('status')).toContainText('Fixed-layout book: layout switching is unavailable.');
+    await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+
+    await page.getByRole('button', { name: 'Next page' }).click();
+    await waitForChapterFrameWithText(page, 'Second fixed-layout plate.');
+
+    await page.getByRole('button', { name: 'Previous page' }).click();
+    await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+  });
+
+  test('passes accessibility, instant page turns, and viewport bounds at 200% zoom and prefers-reduced-motion: reduce', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const zoomMode = A11Y_MODES.find((m) => m.name === '200% zoom')!;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: zoomMode.viewport,
+      colorScheme: zoomMode.colorScheme,
+      forcedColors: zoomMode.forcedColors,
+      reducedMotion: 'reduce',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'lantern-harbor.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableMultiPageEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+      // Switch to paginated mode
+      await page.getByLabel('Layout').selectOption('paginated');
+      await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+      await expect(page.locator('foliate-paginator')).not.toHaveAttribute('animated', /.*/);
+
+      // Verify instant page turns under prefers-reduced-motion: reduce (at 640x360 chapter 1 may span multiple pages)
+      const nextPageBtn = page.getByRole('button', { name: 'Next page' });
+      for (let i = 0; i < 4; i += 1) {
+        if ((await page.locator('#section-indicator').textContent()) === 'Section 2 of 2') {
+          break;
+        }
+        await nextPageBtn.click();
+        await page.waitForTimeout(150);
+      }
+      await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+      await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+
+      // Reset sequential focus starting point to the top of the document, then check full accessibility
+      // (landmarks, zero overflow, Tab traversal across all toolbar controls within 640x360 bounds, zero axe violations)
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        ...zoomMode,
+        reducedMotion: 'reduce',
+        name: '200% zoom + reduced motion (paginated reader)',
+      });
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+});
