@@ -26,11 +26,23 @@ img, svg, video {
   body {
     color: #ece6dc;
   }
+  a:any-link {
+    color: #9cc2ff;
+  }
+  a:visited {
+    color: #d0b3ff;
+  }
 }
 @media (prefers-contrast: more) {
   body {
     color: #000000;
     background: #ffffff;
+  }
+  a:any-link {
+    color: #0000ee;
+  }
+  a:visited {
+    color: #551a8b;
   }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
@@ -38,15 +50,40 @@ img, svg, video {
     color: #ffffff;
     background: #000000;
   }
+  a:any-link {
+    color: #9cc2ff;
+  }
+  a:visited {
+    color: #d0b3ff;
+  }
 }
 @media (forced-colors: active) {
   body {
     color: CanvasText;
     background: Canvas;
   }
+  a:any-link {
+    color: LinkText;
+  }
+  a:visited {
+    color: VisitedText;
+  }
   :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 `;
