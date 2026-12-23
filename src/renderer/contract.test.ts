@@ -107,6 +107,18 @@ class InMemoryBookRenderer implements BookRenderer {
       previousSection,
       nextPage: nextSection,
       previousPage: previousSection,
+      scrollBy(delta: number): boolean {
+        assertOpen();
+        return layout === 'scrolled' && Number.isFinite(delta) && delta !== 0;
+      },
+      scrollPage(): boolean {
+        assertOpen();
+        return layout === 'scrolled';
+      },
+      scrollToEdge(): boolean {
+        assertOpen();
+        return layout === 'scrolled';
+      },
       async readPrefixText(upTo?: BookPosition): Promise<PrefixText> {
         assertOpen();
         return extractPrefixText(sectionTexts, upTo ?? position);
@@ -191,8 +203,14 @@ describe('BookRenderer adapter contract', () => {
     await session.goToSection(0);
     expect(session.supportsLayoutSwitching).toBe(true);
     expect(session.currentLayout()).toBe('paginated');
+    expect(session.scrollBy(60)).toBe(false);
+    expect(session.scrollPage('forward')).toBe(false);
+    expect(session.scrollToEdge('end')).toBe(false);
     session.setLayout('scrolled');
     expect(session.currentLayout()).toBe('scrolled');
+    expect(session.scrollBy(60)).toBe(true);
+    expect(session.scrollPage('forward')).toBe(true);
+    expect(session.scrollToEdge('start')).toBe(true);
     session.setLayout('paginated');
     expect(session.currentLayout()).toBe('paginated');
     expect(session.currentPosition()).toEqual({ sectionIndex: 0, characterOffset: 0 });

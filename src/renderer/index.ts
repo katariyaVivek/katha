@@ -14,6 +14,9 @@ export type {
   OpenBookOptions,
   PrefixText,
   ReadingLayout,
+  ScrollDirection,
+  ScrollEdge,
+  ScrollOptions,
   SectionInfo,
   TocItem,
 } from './contract';

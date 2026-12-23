@@ -8,6 +8,9 @@ import {
   type OpenBookOptions,
   type PrefixText,
   type ReadingLayout,
+  type ScrollDirection,
+  type ScrollEdge,
+  type ScrollOptions,
   type SectionInfo,
   type TocItem,
 } from './contract';
@@ -44,6 +47,10 @@ img, svg, video {
   max-width: 100%;
   height: auto;
 }
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
 @media (prefers-color-scheme: dark) {
   body {
     color: #ece6dc;
@@ -66,8 +73,64 @@ img, svg, video {
     color: CanvasText;
     background: Canvas;
   }
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
 }
 `;
+
+const KEYBOARD_SCROLL_STEP_PX = 60;
+
+const EDITABLE_OR_BUTTON_SELECTOR = [
+  'input',
+  'textarea',
+  'select',
+  'button',
+  'summary',
+  '[contenteditable=""]',
+  '[contenteditable="true"]',
+  '[contenteditable="plaintext-only"]',
+  '[role="textbox"]',
+  '[role="searchbox"]',
+  '[role="combobox"]',
+  '[role="listbox"]',
+  '[role="spinbutton"]',
+  '[role="slider"]',
+  '[role="button"]',
+  '[role="checkbox"]',
+  '[role="radio"]',
+  '[role="switch"]',
+  '[role="menuitem"]',
+  '[role="tab"]',
+].join(', ');
+
+function isElementNode(target: EventTarget | null): target is Element {
+  return (
+    target !== null &&
+    typeof target === 'object' &&
+    'nodeType' in target &&
+    (target as { nodeType?: unknown }).nodeType === 1
+  );
+}
+
+function isInteractiveScrollConsumer(target: EventTarget | null): boolean {
+  if (!isElementNode(target)) {
+    return false;
+  }
+  const htmlTarget = target as HTMLElement;
+  if (htmlTarget.isContentEditable === true) {
+    return true;
+  }
+  const tag = (target.tagName ?? '').toUpperCase();
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'SUMMARY') {
+    return true;
+  }
+  if (typeof target.closest === 'function' && target.closest(EDITABLE_OR_BUTTON_SELECTOR) !== null) {
+    return true;
+  }
+  return false;
+}
 
 async function sourceToBytes(source: BookSource): Promise<Uint8Array> {
   if (source instanceof Blob) {
@@ -362,6 +425,7 @@ export class FoliateBookRenderer implements BookRenderer {
     let closed = false;
     let rendererEl: Paginator | FixedLayout | null = null;
     let readerStylesBlobUrl: string | null = null;
+    let detachContainerKeydown: (() => void) | null = null;
     const sectionTextCache = new Map<number, string>();
 
     const revokeReaderStylesBlobUrl = (): void => {
@@ -405,6 +469,85 @@ export class FoliateBookRenderer implements BookRenderer {
     const assertOpen = (): void => {
       if (closed) {
         throw new Error('BookSession is closed');
+      }
+    };
+
+    const runPaginatorScroll = (options: {
+      readonly delta?: number;
+      readonly page?: number;
+      readonly edge?: ScrollEdge;
+      readonly instant?: boolean;
+    }): boolean => {
+      if (closed || isFixedLayout || activeLayout !== 'scrolled' || !rendererEl) {
+        return false;
+      }
+      const paginator = rendererEl as Paginator;
+      if (typeof paginator.scrollContent !== 'function') {
+        return false;
+      }
+      return paginator.scrollContent(options);
+    };
+
+    const scrollBy = (delta: number, scrollOptions?: ScrollOptions): boolean => {
+      assertOpen();
+      if (!Number.isFinite(delta) || delta === 0) {
+        return false;
+      }
+      return runPaginatorScroll({
+        delta,
+        ...(scrollOptions?.instant !== undefined ? { instant: scrollOptions.instant } : {}),
+      });
+    };
+
+    const scrollPage = (direction: ScrollDirection, scrollOptions?: ScrollOptions): boolean => {
+      assertOpen();
+      return runPaginatorScroll({
+        page: direction === 'forward' ? 1 : -1,
+        ...(scrollOptions?.instant !== undefined ? { instant: scrollOptions.instant } : {}),
+      });
+    };
+
+    const scrollToEdge = (edge: ScrollEdge, scrollOptions?: ScrollOptions): boolean => {
+      assertOpen();
+      return runPaginatorScroll({
+        edge,
+        ...(scrollOptions?.instant !== undefined ? { instant: scrollOptions.instant } : {}),
+      });
+    };
+
+    const handleScrollKeydown = (event: KeyboardEvent): void => {
+      if (closed || isFixedLayout || activeLayout !== 'scrolled') {
+        return;
+      }
+      if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) {
+        return;
+      }
+      if (isInteractiveScrollConsumer(event.target)) {
+        return;
+      }
+
+      const key = event.key;
+      let handled = false;
+      if (key === ' ' || key === 'Spacebar') {
+        handled = scrollPage(event.shiftKey ? 'backward' : 'forward');
+      } else if (!event.shiftKey) {
+        if (key === 'PageDown') {
+          handled = scrollPage('forward');
+        } else if (key === 'PageUp') {
+          handled = scrollPage('backward');
+        } else if (key === 'ArrowDown') {
+          handled = scrollBy(KEYBOARD_SCROLL_STEP_PX);
+        } else if (key === 'ArrowUp') {
+          handled = scrollBy(-KEYBOARD_SCROLL_STEP_PX);
+        } else if (key === 'Home') {
+          handled = scrollToEdge('start');
+        } else if (key === 'End') {
+          handled = scrollToEdge('end');
+        }
+      }
+
+      if (handled) {
+        event.preventDefault();
       }
     };
 
@@ -471,10 +614,13 @@ export class FoliateBookRenderer implements BookRenderer {
           rendererEl.setFrameTitle(resolveFrameTitle(detail.index, doc));
         }
 
+        // Route vertical/flow scroll keys from inside the chapter iframe through the adapter
+        doc.addEventListener('keydown', handleScrollKeydown);
+
         // Prevent links inside rendered chapters from navigating away or opening popups
         doc.addEventListener('click', (clickEvent) => {
           const target = clickEvent.target;
-          if (!(target instanceof Element)) return;
+          if (!isElementNode(target) || typeof target.closest !== 'function') return;
           const anchor = target.closest('a[href]');
           if (!anchor) return;
           clickEvent.preventDefault();
@@ -533,6 +679,15 @@ export class FoliateBookRenderer implements BookRenderer {
       };
 
       this.container.replaceChildren(rendererEl);
+      if (typeof this.container.addEventListener === 'function') {
+        const containerEl = this.container;
+        containerEl.addEventListener('keydown', handleScrollKeydown);
+        detachContainerKeydown = () => {
+          if (typeof containerEl.removeEventListener === 'function') {
+            containerEl.removeEventListener('keydown', handleScrollKeydown);
+          }
+        };
+      }
       try {
         rendererEl.open(book);
         const initialTarget = resolveInitialTarget();
@@ -546,6 +701,8 @@ export class FoliateBookRenderer implements BookRenderer {
           }
         }
       } catch (err) {
+        detachContainerKeydown?.();
+        detachContainerKeydown = null;
         revokeReaderStylesBlobUrl();
         book.destroy();
         await closeZip().catch(() => {});
@@ -739,6 +896,9 @@ export class FoliateBookRenderer implements BookRenderer {
         await rendererEl.prev();
         return position;
       },
+      scrollBy,
+      scrollPage,
+      scrollToEdge,
       async readPrefixText(upTo?: BookPosition): Promise<PrefixText> {
         assertOpen();
         const target = upTo ?? position;
@@ -760,6 +920,8 @@ export class FoliateBookRenderer implements BookRenderer {
       async close(): Promise<void> {
         if (closed) return;
         closed = true;
+        detachContainerKeydown?.();
+        detachContainerKeydown = null;
         if (rendererEl) {
           try {
             rendererEl.destroy();

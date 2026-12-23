@@ -230,7 +230,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       void handleSelectTocItem(item);
     });
     updateSectionControls(session, session.currentPosition());
-    mainEl.focus();
+    readerViewport.focus();
   };
 
   const openStoredBook = async (id: string, isStartupRestore = false): Promise<void> => {

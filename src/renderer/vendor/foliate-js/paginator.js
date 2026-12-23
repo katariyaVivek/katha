@@ -558,7 +558,7 @@ export class Paginator extends HTMLElement {
         <div id="top">
             <div id="background" part="filter"></div>
             <div id="header"></div>
-            <div id="container"></div>
+            <div id="container" tabindex="-1"></div>
             <div id="footer"></div>
         </div>
         `
@@ -1144,6 +1144,44 @@ export class Paginator extends HTMLElement {
     setFrameTitle(title) {
         this.#frameTitle = normalizeFrameTitle(title)
         this.#view?.setTitle(this.#frameTitle)
+    }
+    scrollContent({ delta = 0, page = 0, edge = null, instant = false } = {}) {
+        if (!this.scrolled || !this.#view) return false
+        const element = this.#container
+        const prop = this.scrollProp
+        const axis = prop === 'scrollLeft' ? 'left' : 'top'
+        const clientSize = prop === 'scrollLeft' ? element.clientWidth : element.clientHeight
+        const scrollSize = prop === 'scrollLeft' ? element.scrollWidth : element.scrollHeight
+        const maxScroll = Math.max(0, scrollSize - clientSize)
+        const sign = this.#vertical ? -1 : 1
+        const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
+        const behavior = instant || reducedMotion ? 'instant' : 'smooth'
+
+        if (edge === 'start' || edge === 'end') {
+            const target = edge === 'start' ? 0 : sign * maxScroll
+            if (typeof element.scrollTo === 'function') {
+                element.scrollTo({ [axis]: target, behavior })
+            } else {
+                element[prop] = target
+            }
+            return true
+        }
+
+        const step = page !== 0
+            ? page * Math.max(40, Math.round(clientSize * 0.85))
+            : delta
+        if (!Number.isFinite(step) || step === 0) return false
+
+        const signedStep = sign * step
+        if (typeof element.scrollBy === 'function') {
+            element.scrollBy({ [axis]: signedStep, behavior })
+        } else {
+            const next = element[prop] + signedStep
+            element[prop] = sign > 0
+                ? Math.max(0, Math.min(maxScroll, next))
+                : Math.min(0, Math.max(-maxScroll, next))
+        }
+        return true
     }
     focusView() {
         this.#view.document.defaultView.focus()
