@@ -2,5 +2,13 @@
   "axe.violations": {
     "value": 0,
     "better": "lower"
+  },
+  "w3c.passRate": {
+    "value": 0.660377,
+    "better": "higher"
+  },
+  "w3c.covered": {
+    "value": 0.257282,
+    "better": "higher"
   }
 }

@@ -69,8 +69,8 @@ jobs:
       - run: npm run suites:fetch
       - run: npm run check:pdnc -- --require-corpus
       - run: npm run scores:clean
-      # Suite runners added by the roadmap write .scores/*.json here before the merge below.
       - run: npm run e2e
+      - run: npm run scores:w3c
       - name: Fetch PR base branch
         if: github.event_name == 'pull_request'
         env:
