@@ -27,6 +27,7 @@
 3. `paginator.js`: Added `tabindex="-1"` on the shadow-root `#container` to prevent Chromium's Keyboard Focusable Scrollers from inserting an unstyled duplicate tab stop or dropping focus to `BODY` in link-free chapters, and added `Paginator.scrollContent()` to scroll `#container` along the active writing-mode axis in scrolled flow mode while honoring `prefers-reduced-motion` without triggering automatic chapter turns or the 100ms `#locked` delay (WCAG 2.1.1).
 4. `epub.js`: Added OPF manifest `fallback` attribute parsing and cycle-safe `Resources.resolveFallback(item, isSupported)` resolution for non-core spine items in `EPUB.init()` and unsupported subresources in `Loader.loadItem()`; replaced the silent `text/html` downgrade on `DOMParser` `parsererror` in `Loader.loadReplaced()` with a thrown `Error` so malformed XHTML is reported rather than silently repaired.
 5. `paginator.js`: Removed the `.catch()` in `Paginator.#goTo()` that swallowed `section.load()` rejections into `{}` so malformed XHTML and section-load failures propagate to callers and surface in `#error-region` without corrupting `#index`.
+6. `fixed-layout.js`: Set a default `title="Book content"` attribute on each `iframe` in `FixedLayout.#createFrame()` and added `FixedLayout.setFrameTitle()` (persisting `#frameTitle` and updating active and in-flight shadow-root iframes) so fixed-layout chapter iframes inside the closed shadow root always expose a descriptive accessible name (WCAG 4.1.2).
 
 ## Adapter Isolation
 

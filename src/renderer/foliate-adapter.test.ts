@@ -4,6 +4,7 @@ import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../../test
 import type { FoliateLoader, FoliateTocItem } from './vendor/foliate-js/epub.js';
 
 let mockRenditionLayout: string | undefined;
+let mockMetadataTitle: string | undefined;
 let lastCapturedLoader: FoliateLoader | undefined;
 let epubConstructorCalls = 0;
 let epubDestroyCalls = 0;
@@ -21,7 +22,9 @@ let mockResolveHrefImpl:
 vi.mock('./vendor/foliate-js/epub.js', () => {
   class MockEPUB {
     readonly transformTarget = new EventTarget();
-    readonly metadata = { title: 'The Lantern Harbor', author: 'Mira Solis', language: 'en' };
+    get metadata() {
+      return { title: mockMetadataTitle ?? 'The Lantern Harbor', author: 'Mira Solis', language: 'en' };
+    }
     get toc() {
       return mockToc ?? [];
     }
@@ -195,6 +198,7 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
 
 afterEach(() => {
   mockRenditionLayout = undefined;
+  mockMetadataTitle = undefined;
   lastCapturedLoader = undefined;
   epubConstructorCalls = 0;
   epubDestroyCalls = 0;
@@ -285,8 +289,22 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
 
     const fxl = createdElements[0]!;
     expect(fxl.tagName).toBe('foliate-fxl');
+    expect(fxl.frameTitles).toEqual(['The Lantern Harbor']);
     expect(session.supportsLayoutSwitching).toBe(false);
     expect(session.currentLayout()).toBe('paginated');
+
+    const makeFakeDoc = (title: string): Document =>
+      ({
+        title,
+        addEventListener: () => {},
+      }) as unknown as Document;
+
+    // Load events update the fixed-layout frame title and fall back to book metadata
+    fxl.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: makeFakeDoc('  Plate 1  ') } }));
+    expect(fxl.frameTitles.at(-1)).toBe('Plate 1');
+
+    fxl.dispatchEvent(new CustomEvent('load', { detail: { index: 1, doc: makeFakeDoc('   ') } }));
+    expect(fxl.frameTitles.at(-1)).toBe('The Lantern Harbor');
 
     // setLayout is a safe no-op for fixed-layout
     session.setLayout('scrolled');
@@ -308,6 +326,20 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     expect(fxl.prevCalls).toBe(1);
 
     await session.close();
+
+    // Empty/whitespace titles fall back to 'Book content' on foliate-fxl
+    mockMetadataTitle = '   ';
+    const untitledSession = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+    const untitledFxl = createdElements[1]!;
+    expect(untitledFxl.tagName).toBe('foliate-fxl');
+    expect(untitledFxl.frameTitles).toEqual(['Untitled Book']);
+
+    // When both section/doc titles and metadata.title are blank, resolveFrameTitle falls back to 'Book content'
+    (untitledSession.metadata as { title: string }).title = '   ';
+    untitledFxl.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: makeFakeDoc('   ') } }));
+    expect(untitledFxl.frameTitles.at(-1)).toBe('Book content');
+
+    await untitledSession.close();
   });
 
   it('sets initial frame title from book metadata and updates it on load with fallbacks', async () => {
