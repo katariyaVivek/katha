@@ -149,6 +149,68 @@ test.describe('base shell accessibility and responsive layout', () => {
     expect(styles.borderTopWidth).toBe('2px');
   });
 
+  test('styles disabled buttons distinctly with GrayText in forced-colors: active mode', async ({ page }) => {
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      await page.goto('/');
+
+      await page.evaluate(() => {
+        const container = document.createElement('div');
+        container.setAttribute('data-testid', 'forced-colors-button-probe');
+
+        const makeButton = (id: string, className: string, disabled: boolean): HTMLButtonElement => {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.setAttribute('data-testid', id);
+          btn.className = className;
+          btn.disabled = disabled;
+          btn.textContent = id;
+          return btn;
+        };
+
+        container.append(
+          makeButton('enabled-button', 'button', false),
+          makeButton('disabled-button', 'button', true),
+          makeButton('enabled-primary', 'button primary-button', false),
+          makeButton('disabled-primary', 'button primary-button', true),
+        );
+        document.querySelector('main')!.appendChild(container);
+      });
+
+      const readButtonStyles = (testId: string) =>
+        page.getByTestId(testId).evaluate((el) => {
+          const style = getComputedStyle(el);
+          return {
+            color: style.color,
+            backgroundColor: style.backgroundColor,
+            borderTopColor: style.borderTopColor,
+            borderTopStyle: style.borderTopStyle,
+            borderTopWidth: style.borderTopWidth,
+            opacity: style.opacity,
+            cursor: style.cursor,
+          };
+        });
+
+      const enabledButton = await readButtonStyles('enabled-button');
+      const disabledButton = await readButtonStyles('disabled-button');
+      const enabledPrimary = await readButtonStyles('enabled-primary');
+      const disabledPrimary = await readButtonStyles('disabled-primary');
+
+      for (const { enabled, disabled } of [
+        { enabled: enabledButton, disabled: disabledButton },
+        { enabled: enabledPrimary, disabled: disabledPrimary },
+      ]) {
+        expect(disabled.color).not.toBe(enabled.color);
+        expect(disabled.borderTopColor).not.toBe(enabled.borderTopColor);
+        expect(disabled.opacity).toBe('1');
+        expect(disabled.backgroundColor).toBe(enabled.backgroundColor);
+        expect(disabled.borderTopStyle).toBe('solid');
+        expect(disabled.borderTopWidth).toBe('2px');
+        expect(disabled.cursor).toBe('not-allowed');
+      }
+    }
+  });
+
   test('passes axe-core WCAG 2.2 AA checks across themes and modes', async ({ page }, testInfo) => {
     const modes: Array<{ label: string; media: Parameters<typeof page.emulateMedia>[0] }> = [
       {
