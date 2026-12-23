@@ -990,12 +990,9 @@ export class Paginator extends HTMLElement {
         if (src) {
             const view = this.#createView()
             const afterLoad = doc => {
-                if (doc.head && this.#styles) {
-                    const $styleBefore = doc.createElement('style')
-                    doc.head.prepend($styleBefore)
-                    const $style = doc.createElement('style')
-                    doc.head.append($style)
-                    this.#styleMap.set(doc, [$styleBefore, $style])
+                if (this.#styles) {
+                    const sheets = this.#ensureAdoptedStyleSheets(doc)
+                    if (sheets) this.#styleMap.set(doc, sheets)
                 }
                 onLoad?.({ doc, index })
             }
@@ -1112,26 +1109,44 @@ export class Paginator extends HTMLElement {
         }]
         return []
     }
+    #ensureAdoptedStyleSheets(doc) {
+        let sheets = this.#styleMap.get(doc)
+        if (sheets) return sheets
+        const Sheet = doc.defaultView?.CSSStyleSheet ?? globalThis.CSSStyleSheet
+        if (!Sheet || !('adoptedStyleSheets' in doc) || doc.adoptedStyleSheets == null) {
+            return null
+        }
+        const beforeSheet = new Sheet()
+        const sheet = new Sheet()
+        doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, beforeSheet, sheet]
+        sheets = [beforeSheet, sheet]
+        this.#styleMap.set(doc, sheets)
+        return sheets
+    }
     setStyles(styles) {
         this.#styles = styles
         const doc = this.#view?.document
         if (!doc) return
-        if (styles && doc.head) {
-            let $$styles = this.#styleMap.get(doc)
-            if (!$$styles) {
-                const $styleBefore = doc.createElement('style')
-                doc.head.prepend($styleBefore)
-                const $style = doc.createElement('style')
-                doc.head.append($style)
-                $$styles = [$styleBefore, $style]
-                this.#styleMap.set(doc, $$styles)
+        if (styles) {
+            const sheets = this.#ensureAdoptedStyleSheets(doc)
+            if (sheets) {
+                const [beforeSheet, sheet] = sheets
+                if (Array.isArray(styles)) {
+                    const [beforeStyle, style] = styles
+                    beforeSheet.replaceSync(beforeStyle ?? '')
+                    sheet.replaceSync(style ?? '')
+                } else {
+                    beforeSheet.replaceSync('')
+                    sheet.replaceSync(styles)
+                }
             }
-            const [$beforeStyle, $style] = $$styles
-            if (Array.isArray(styles)) {
-                const [beforeStyle, style] = styles
-                $beforeStyle.textContent = beforeStyle
-                $style.textContent = style
-            } else $style.textContent = styles
+        } else {
+            const sheets = this.#styleMap.get(doc)
+            if (sheets) {
+                const [beforeSheet, sheet] = sheets
+                beforeSheet.replaceSync('')
+                sheet.replaceSync('')
+            }
         }
 
         // NOTE: needs `requestAnimationFrame` in Chromium

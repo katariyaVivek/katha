@@ -76,6 +76,7 @@ vi.mock('./vendor/foliate-js/paginator.js', () => ({}));
 vi.mock('./vendor/foliate-js/fixed-layout.js', () => ({}));
 
 import { FoliateBookRenderer } from './foliate-adapter';
+import { READER_CONTENT_STYLES } from './foliate-styles';
 import { UnsafeEpubArchiveError } from './zip-validator';
 
 function createValidEpubBytes(): Uint8Array {
@@ -837,5 +838,17 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     expect(() => session.scrollBy(60)).toThrow('BookSession is closed');
     expect(() => session.scrollPage('forward')).toThrow('BookSession is closed');
     expect(() => session.scrollToEdge('start')).toThrow('BookSession is closed');
+  });
+
+  it('defines dark, high-contrast, forced-colors link rules and reduced-motion rules in READER_CONTENT_STYLES', () => {
+    expect(READER_CONTENT_STYLES).toContain('@media (prefers-color-scheme: dark)');
+    expect(READER_CONTENT_STYLES).toContain('#9cc2ff');
+    expect(READER_CONTENT_STYLES).toContain('#d0b3ff');
+    expect(READER_CONTENT_STYLES).toContain('@media (prefers-contrast: more) and (prefers-color-scheme: dark)');
+    expect(READER_CONTENT_STYLES).toContain('color: LinkText;');
+    expect(READER_CONTENT_STYLES).toContain('color: VisitedText;');
+    expect(READER_CONTENT_STYLES).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(READER_CONTENT_STYLES).toContain('animation-duration: 0.01ms !important;');
+    expect(READER_CONTENT_STYLES).toContain('scroll-behavior: auto !important;');
   });
 });

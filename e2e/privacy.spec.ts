@@ -129,4 +129,45 @@ test.describe('privacy and Content Security Policy', () => {
     expect(result.violation.effectiveDirective).toBe('connect-src');
     expect(result.violation.blockedURI).toBe('https://example.com/telemetry');
   });
+
+  test('actively blocks inline <style> elements on the parent document via Content Security Policy', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    const result = await page.evaluate(async () => {
+      const violationPromise = new Promise<RecordedCspViolation>((resolve) => {
+        document.addEventListener(
+          'securitypolicyviolation',
+          (event) => {
+            resolve({
+              violatedDirective: event.violatedDirective,
+              effectiveDirective: event.effectiveDirective,
+              blockedURI: event.blockedURI,
+            });
+          },
+          { once: true },
+        );
+      });
+
+      const probe = document.createElement('div');
+      probe.id = 'csp-inline-style-probe';
+      document.body.appendChild(probe);
+
+      const inlineStyle = document.createElement('style');
+      inlineStyle.textContent = '#csp-inline-style-probe { color: rgb(255, 0, 128) !important; }';
+      document.head.appendChild(inlineStyle);
+
+      const violation = await violationPromise;
+      const computedColor = getComputedStyle(probe).color;
+      probe.remove();
+      inlineStyle.remove();
+
+      return { violation, computedColor };
+    });
+
+    expect(result.violation.effectiveDirective).toMatch(/^style-src(?:-elem)?$/);
+    expect(result.violation.blockedURI).toBe('inline');
+    expect(result.computedColor).not.toBe('rgb(255, 0, 128)');
+  });
 });
