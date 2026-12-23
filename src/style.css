@@ -644,6 +644,12 @@ main#app:focus-visible {
     background: ButtonFace;
     border: 2px solid ButtonText;
   }
+  .button:disabled,
+  .primary-button:disabled {
+    color: GrayText;
+    border-color: GrayText;
+    opacity: 1;
+  }
   .select-control:disabled {
     color: GrayText;
     border-color: GrayText;
