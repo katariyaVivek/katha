@@ -23,6 +23,64 @@ const MIME = {
     JS: /\/(x-)?(javascript|ecmascript)/,
 }
 
+const SUPPORTED_SPINE_MEDIA_TYPES = new Set([
+    MIME.XHTML,
+    MIME.HTML,
+    MIME.SVG,
+])
+
+const SUPPORTED_RESOURCE_MEDIA_TYPES = new Set([
+    MIME.XHTML,
+    MIME.HTML,
+    MIME.SVG,
+    MIME.CSS,
+    MIME.NCX,
+    'application/smil+xml',
+    'application/pls+xml',
+    'image/png',
+    'image/jpeg',
+    'image/jpg',
+    'image/gif',
+    'image/webp',
+    'image/avif',
+    'image/bmp',
+    'image/x-icon',
+    'image/vnd.microsoft.icon',
+    'font/woff',
+    'font/woff2',
+    'font/ttf',
+    'font/otf',
+    'font/collection',
+    'font/sfnt',
+    'application/font-woff',
+    'application/font-woff2',
+    'application/font-sfnt',
+    'application/vnd.ms-opentype',
+    'application/x-font-ttf',
+    'application/x-font-truetype',
+    'application/x-font-opentype',
+    'application/x-font-woff',
+    'application/vnd.ms-fontobject',
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/mp4',
+    'audio/ogg',
+    'audio/wav',
+    'audio/webm',
+    'audio/aac',
+    'audio/flac',
+    'audio/opus',
+    'video/mp4',
+    'video/webm',
+    'video/ogg',
+    'text/plain',
+    'text/vtt',
+])
+
+const isSupportedSpineMediaType = mediaType => SUPPORTED_SPINE_MEDIA_TYPES.has(mediaType)
+const isSupportedResourceMediaType = mediaType =>
+    SUPPORTED_RESOURCE_MEDIA_TYPES.has(mediaType) || MIME.JS.test(mediaType)
+
 // https://www.w3.org/TR/epub-33/#sec-reserved-prefixes
 const PREFIX = {
     a11y: 'http://www.idpf.org/epub/vocab/package/a11y/#',
@@ -640,7 +698,7 @@ class Resources {
         const $$itemref = $$($spine, 'itemref')
 
         this.manifest = $$($manifest, 'item')
-            .map(getAttributes('href', 'id', 'media-type', 'properties', 'media-overlay'))
+            .map(getAttributes('href', 'id', 'media-type', 'properties', 'media-overlay', 'fallback'))
             .map(item => {
                 item.href = resolveHref(item.href)
                 item.mediaType = item.mediaType?.split(';')[0]?.trim().toLowerCase() ?? ''
@@ -686,6 +744,18 @@ class Resources {
     getItemByProperty(prop) {
         return this.manifest.find(item => item.properties?.includes(prop))
     }
+    resolveFallback(item, isSupported) {
+        if (!item) return null
+        const visited = new Set()
+        let current = item
+        while (current) {
+            if (isSupported(current.mediaType)) return current
+            if (!current.fallback || visited.has(current)) return item
+            visited.add(current)
+            current = this.getItemByID(current.fallback)
+        }
+        return item
+    }
     resolveCFI(cfi) {
         const parts = CFI.parse(cfi)
         const top = (parts.parent ?? parts).shift()
@@ -712,6 +782,7 @@ class Loader {
     constructor({ loadText, loadBlob, resources }) {
         this.loadText = loadText
         this.loadBlob = loadBlob
+        this.resources = resources
         this.manifest = resources.manifest
         this.assets = resources.manifest
         // needed only when replacing in (X)HTML w/o parsing (see below)
@@ -763,6 +834,7 @@ class Loader {
     // load manifest item, recursively loading all resources as needed
     async loadItem(item, parents = []) {
         if (!item) return null
+        item = this.resources?.resolveFallback(item, isSupportedResourceMediaType) ?? item
         const { href, mediaType } = item
 
         const isScript = MIME.JS.test(item.mediaType)
@@ -814,12 +886,16 @@ class Loader {
         // parse and replace in HTML
         if ([MIME.XHTML, MIME.HTML, MIME.SVG].includes(mediaType)) {
             let doc = new DOMParser().parseFromString(str, mediaType)
-            // change to HTML if it's not valid XHTML
-            if (mediaType === MIME.XHTML && (doc.querySelector('parsererror')
-            || !doc.documentElement?.namespaceURI)) {
-                console.warn(doc.querySelector('parsererror')?.innerText ?? 'Invalid XHTML')
-                item.mediaType = MIME.HTML
-                doc = new DOMParser().parseFromString(str, item.mediaType)
+            if (mediaType === MIME.XHTML) {
+                const parserError = doc.querySelector('parsererror')
+                if (parserError) {
+                    const detail = (parserError.innerText ?? parserError.textContent ?? '').trim()
+                    throw new Error(detail ? `Malformed XHTML in ${href}: ${detail}` : `Malformed XHTML in ${href}`)
+                }
+                if (!doc.documentElement?.namespaceURI) {
+                    item.mediaType = MIME.HTML
+                    doc = new DOMParser().parseFromString(str, item.mediaType)
+                }
             }
             // replace hrefs in XML processing instructions
             // this is mainly for SVGs that use xml-stylesheet
@@ -979,11 +1055,12 @@ ${doc.querySelector('parsererror').innerText}`)
         this.transformTarget = this.#loader.eventTarget
         this.sections = this.resources.spine.map((spineItem, index) => {
             const { idref, linear, properties = [] } = spineItem
-            const item = this.resources.getItemByID(idref)
-            if (!item) {
+            const rawItem = this.resources.getItemByID(idref)
+            if (!rawItem) {
                 console.warn(`Could not find item with ID "${idref}" in manifest`)
                 return null
             }
+            const item = this.resources.resolveFallback(rawItem, isSupportedSpineMediaType) ?? rawItem
             return {
                 id: item.href,
                 load: () => this.#loader.loadItem(item),

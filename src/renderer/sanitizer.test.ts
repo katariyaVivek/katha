@@ -5,6 +5,7 @@ import { assertStrictEpubCsp, scanEpubContentForThreats } from '../../test/secur
 import {
   attachSecurityTransforms,
   isUnsafeUri,
+  MalformedXhtmlError,
   sanitizeCss,
   sanitizeMarkupDocument,
   sanitizeSrcset,
@@ -221,7 +222,11 @@ class FakeDocument {
   }
 
   querySelector(selector: string): FakeElement | null {
-    if (selector === 'parsererror') return this.hasParserError ? new FakeElement('parsererror') : null;
+    if (selector === 'parsererror') {
+      return this.hasParserError
+        ? new FakeElement('parsererror', {}, { textContent: this.documentElement.textContent ?? 'XML parse error' })
+        : null;
+    }
     if (selector === 'head') return this.head;
     return null;
   }
@@ -994,6 +999,149 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
       expect(result.content).toContain(STRICT_EPUB_CSP);
       expect(result.content).not.toContain('<svg');
     }
+  });
+
+  it('throws MalformedXhtmlError with parser error details when application/xhtml+xml fails XML parsing', () => {
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, type: string): FakeDocument {
+          expect(type).toBe('application/xhtml+xml');
+          return new FakeDocument(
+            new FakeElement('parsererror', {}, { textContent: 'Opening and ending tag mismatch: p line 1 and body' }),
+            null,
+            { hasParserError: true },
+          );
+        }
+      },
+    );
+
+    expect(() => sanitizeMarkupDocument('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>unclosed</body></html>', 'application/xhtml+xml')).toThrow(
+      MalformedXhtmlError,
+    );
+    expect(() => sanitizeMarkupDocument('<html xmlns="http://www.w3.org/1999/xhtml"><body><p>unclosed</body></html>', 'application/xhtml+xml')).toThrow(
+      /Opening and ending tag mismatch: p line 1 and body/,
+    );
+  });
+
+  it('allows sanitized data:image/svg+xml on <img src> while stripping malicious SVG payloads and blocking non-<img> attributes', () => {
+    const validSvg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>';
+    const maliciousSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"><script>alert(1)</script><foreignObject><p>x</p></foreignObject><circle r="5" onclick="alert(2)"/></svg>';
+    const nonSvgXml = '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>';
+
+    const imgPercent = new FakeElement('img', {
+      src: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(validSvg)}`,
+      alt: 'percent',
+    });
+    const imgBase64Malicious = new FakeElement('img', {
+      src: `data:image/svg+xml;base64,${Buffer.from(maliciousSvg, 'utf8').toString('base64')}`,
+      alt: 'base64-malicious',
+    });
+    const imgBadBase64 = new FakeElement('img', {
+      src: 'data:image/svg+xml;base64,%%%not-valid-base64%%%',
+      alt: 'bad-base64',
+    });
+    const imgBadPercent = new FakeElement('img', {
+      src: 'data:image/svg+xml,%E0%A4%A',
+      alt: 'bad-percent',
+    });
+    const imgParserError = new FakeElement('img', {
+      src: `data:image/svg+xml,${encodeURIComponent('<svg><unclosed></svg>')}`,
+      alt: 'parser-error',
+    });
+    const imgNonSvgRoot = new FakeElement('img', {
+      src: `data:image/svg+xml,${encodeURIComponent(nonSvgXml)}`,
+      alt: 'non-svg-root',
+    });
+    const imgSrcsetSvg = new FakeElement('img', {
+      src: 'ok.png',
+      srcset: `data:image/svg+xml;base64,${Buffer.from(validSvg, 'utf8').toString('base64')} 1x`,
+    });
+    const anchorSvg = new FakeElement('a', {
+      href: `data:image/svg+xml;base64,${Buffer.from(validSvg, 'utf8').toString('base64')}`,
+    });
+
+    const head = new FakeElement('head');
+    const body = new FakeElement('body');
+    body.appendChild(imgPercent);
+    body.appendChild(imgBase64Malicious);
+    body.appendChild(imgBadBase64);
+    body.appendChild(imgBadPercent);
+    body.appendChild(imgParserError);
+    body.appendChild(imgNonSvgRoot);
+    body.appendChild(imgSrcsetSvg);
+    body.appendChild(anchorSvg);
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const mainDoc = new FakeDocument(root, head);
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(markup: string, type: string): FakeDocument {
+          if (type === 'application/xhtml+xml') {
+            return mainDoc;
+          }
+          if (type === 'image/svg+xml') {
+            if (markup.includes('<unclosed>')) {
+              return new FakeDocument(new FakeElement('parsererror'), null, { hasParserError: true });
+            }
+            if (markup.includes('<html')) {
+              return new FakeDocument(new FakeElement('html'), null);
+            }
+            if (markup.includes('<script>')) {
+              const svg = new FakeElement('svg', { onload: 'alert(1)' }, { namespaceURI: 'http://www.w3.org/2000/svg' });
+              svg.appendChild(new FakeElement('script', {}, { textContent: 'alert(1)', namespaceURI: 'http://www.w3.org/2000/svg' }));
+              svg.appendChild(new FakeElement('foreignObject', {}, { namespaceURI: 'http://www.w3.org/2000/svg' }));
+              svg.appendChild(new FakeElement('circle', { r: '5', onclick: 'alert(2)' }, { namespaceURI: 'http://www.w3.org/2000/svg' }));
+              return new FakeDocument(svg, null);
+            }
+            const svg = new FakeElement('svg', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
+            svg.appendChild(new FakeElement('rect', { width: '10', height: '10' }, { namespaceURI: 'http://www.w3.org/2000/svg' }));
+            return new FakeDocument(svg, null);
+          }
+          throw new Error(`Unexpected parseFromString type: ${type}`);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    expect(result.mediaType).toBe('application/xhtml+xml');
+
+    // Valid percent-encoded SVG data URI is preserved and re-encoded cleanly
+    const percentSrc = imgPercent.getAttribute('src');
+    expect(percentSrc).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
+    expect(decodeURIComponent(percentSrc!.split(',')[1]!)).toContain('<rect width="10" height="10"></rect>');
+
+    // Malicious base64 SVG data URI is sanitized: <script>, <foreignObject>, onload, onclick stripped; <circle> kept
+    const cleanedMaliciousSrc = imgBase64Malicious.getAttribute('src');
+    expect(cleanedMaliciousSrc).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
+    const decodedMalicious = decodeURIComponent(cleanedMaliciousSrc!.split(',')[1]!);
+    expect(decodedMalicious).toContain('<circle r="5"></circle>');
+    expect(decodedMalicious).not.toContain('<script');
+    expect(decodedMalicious).not.toContain('foreignObject');
+    expect(decodedMalicious).not.toContain('onload');
+    expect(decodedMalicious).not.toContain('onclick');
+
+    // Malformed base64, malformed percent-encoding, XML parsererror, and non-<svg> root drop src without throwing
+    expect(imgBadBase64.getAttribute('src')).toBeNull();
+    expect(imgBadPercent.getAttribute('src')).toBeNull();
+    expect(imgParserError.getAttribute('src')).toBeNull();
+    expect(imgNonSvgRoot.getAttribute('src')).toBeNull();
+
+    // Non-<img src> positions remain blocked
+    expect(imgSrcsetSvg.getAttribute('srcset')).toBeNull();
+    expect(anchorSvg.getAttribute('href')).toBeNull();
   });
 
   it('enforces ADR 001 adapter isolation: no file outside src/renderer/ imports from vendor/foliate-js', () => {

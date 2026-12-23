@@ -177,7 +177,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
     const session = activeSession;
     readerView.setSelectedTocHref(item.href);
-    const nextPosition = await session.goToHref(item.href);
+    let nextPosition: BookPosition | null;
+    try {
+      nextPosition = await session.goToHref(item.href);
+    } catch (err) {
+      if (activeSession === session) {
+        readerView.setSelectedTocHref(null);
+        readerView.syncTocLocation(session, session.currentPosition());
+        status.announceError(describeError(err));
+      }
+      return;
+    }
     if (activeSession !== session) {
       return;
     }
@@ -310,22 +320,34 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) return;
     const session = activeSession;
     const action = isPaginatedNavigation(session) ? session.previousPage() : session.previousSection();
-    void action.then((pos) => {
-      if (pos && activeSession === session) {
-        updateSectionControls(session, pos);
-      }
-    });
+    void action
+      .then((pos) => {
+        if (pos && activeSession === session) {
+          updateSectionControls(session, pos);
+        }
+      })
+      .catch((err: unknown) => {
+        if (activeSession === session) {
+          status.announceError(describeError(err));
+        }
+      });
   };
 
   const navigateNext = (): void => {
     if (!activeSession) return;
     const session = activeSession;
     const action = isPaginatedNavigation(session) ? session.nextPage() : session.nextSection();
-    void action.then((pos) => {
-      if (pos && activeSession === session) {
-        updateSectionControls(session, pos);
-      }
-    });
+    void action
+      .then((pos) => {
+        if (pos && activeSession === session) {
+          updateSectionControls(session, pos);
+        }
+      })
+      .catch((err: unknown) => {
+        if (activeSession === session) {
+          status.announceError(describeError(err));
+        }
+      });
   };
 
   readerView.bindKeyboardShortcuts(() => activeSession);
