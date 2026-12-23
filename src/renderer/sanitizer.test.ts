@@ -153,7 +153,8 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(STRICT_EPUB_CSP).toContain("script-src 'none'");
     expect(STRICT_EPUB_CSP).toContain("connect-src 'none'");
     expect(STRICT_EPUB_CSP).toContain('img-src blob: data:');
-    expect(STRICT_EPUB_CSP).toContain("style-src 'unsafe-inline' blob:");
+    expect(STRICT_EPUB_CSP).toContain('style-src blob:');
+    expect(STRICT_EPUB_CSP).not.toContain("'unsafe-inline'");
     expect(STRICT_EPUB_CSP).toContain('font-src blob: data:');
     expect(STRICT_EPUB_CSP).toContain('media-src blob:');
   });
@@ -285,7 +286,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(sanitizeCss(validStrings)).toBe(validStrings);
   });
 
-  it('strips <template>, <frame>, <frameset>, ping, disallowed <link rel>, unsafe imagesrcset, and prevents </style breakout', () => {
+  it('strips <template>, <frame>, <frameset>, ping, disallowed <link rel>, unsafe imagesrcset, and prevents </style breakout', async () => {
     const head = new FakeElement('head');
     head.appendChild(new FakeElement('link', { rel: 'preload', as: 'image', imagesrcset: 'https://evil.example/a.png 1x' }));
     head.appendChild(new FakeElement('link', { rel: 'prefetch', href: 'https://evil.example/b.css' }));
@@ -351,20 +352,34 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
       },
     );
 
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:test-style-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+
     const result = sanitizeMarkupDocument('<html>...</html>', 'text/html; charset=utf-8');
+    createObjectUrlSpy.mockRestore();
+
     expect(result.mediaType).toBe('text/html');
     expect(result.content).toContain('http-equiv="Content-Security-Policy"');
 
-    // Only the legitimate <link rel="  StyleSheet  " href="local.css"> survives
+    // Legitimate <link rel="  StyleSheet  " href="local.css"> and rewritten <style> blob: link survive
     const remainingLinks = head.children.filter((el) => el.localName === 'link');
-    expect(remainingLinks).toHaveLength(1);
+    expect(remainingLinks).toHaveLength(2);
     expect(remainingLinks[0]!.getAttribute('href')).toBe('local.css');
+    expect(remainingLinks[1]!.getAttribute('rel')).toBe('stylesheet');
+    expect(remainingLinks[1]!.getAttribute('href')).toBe('blob:test-style-0');
+    expect(result.createdBlobUrls).toEqual(['blob:test-style-0']);
 
-    // Inline <style> contains no </style breakout sequence
+    // Inline <style> element is replaced outright and its blob CSS contains no evil.example
     const styleEl = head.children.find((el) => el.localName === 'style');
-    expect(styleEl).toBeDefined();
-    expect(styleEl!.textContent!.toLowerCase()).not.toContain('</style');
-    expect(styleEl!.textContent).not.toContain('evil.example');
+    expect(styleEl).toBeUndefined();
+    expect(createdBlobs).toHaveLength(1);
+    expect(createdBlobs[0]!.blob.type).toBe('text/css');
+    const styleCssText = await createdBlobs[0]!.blob.text();
+    expect(styleCssText).not.toContain('evil.example');
 
     // <template>, <frameset>, and <frame> removed outright
     expect(body.children.some((el) => ['template', 'frame', 'frameset'].includes(el.localName))).toBe(false);
@@ -376,6 +391,173 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     // imagesrcset sanitized or removed when empty
     expect(imgWithImageSrcset.getAttribute('imagesrcset')).toBe('local-1x.png 1x');
     expect(imgOnlyRemoteImageSrcset.getAttribute('imagesrcset')).toBeNull();
+  });
+
+  it('rewrites <style> blocks into blob: <link> elements in document order preserving media/title, and extracts inline style attributes', async () => {
+    const head = new FakeElement('head');
+    head.appendChild(new FakeElement('link', { rel: 'stylesheet', href: 'blob:existing-0' }));
+    head.appendChild(
+      new FakeElement('style', { media: 'screen and (min-width: 600px)', title: 'Primary' }, { textContent: 'p { color: navy; }' }),
+    );
+    head.appendChild(new FakeElement('style', {}, { textContent: '   ' })); // empty style removed
+    head.appendChild(new FakeElement('link', { rel: 'stylesheet', href: 'blob:existing-1' }));
+    head.appendChild(
+      new FakeElement('style', { media: 'print' }, { textContent: 'p { color: black; }' }),
+    );
+
+    const body = new FakeElement('body');
+    const p1 = new FakeElement('p', {
+      'data-katha-style': 'spoofed',
+      style: 'color: crimson; background: url("https://evil.example/track.png");',
+    });
+    const p2 = new FakeElement('p', {
+      style: 'font-weight: 700 !important; } body { display: none; }',
+    });
+    const p3 = new FakeElement('p', { style: '   ' }); // empty inline style removed without marker
+    body.appendChild(p1);
+    body.appendChild(p2);
+    body.appendChild(p3);
+
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const fakeDoc = new FakeDocument(root, head);
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, _type: string): FakeDocument {
+          return fakeDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.documentElement.outerHTML;
+        }
+      },
+    );
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:rewritten-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    createObjectUrlSpy.mockRestore();
+
+    // No <style> elements remain anywhere
+    expect(head.children.some((el) => el.localName === 'style')).toBe(false);
+
+    // Links in <head> preserve exact document order: existing-0, rewritten-0, existing-1, rewritten-1, inline-styles (rewritten-2)
+    const links = head.children.filter((el) => el.localName === 'link');
+    expect(links.map((l) => l.getAttribute('href'))).toEqual([
+      'blob:existing-0',
+      'blob:rewritten-0',
+      'blob:existing-1',
+      'blob:rewritten-1',
+      'blob:rewritten-2',
+    ]);
+    expect(links[1]!.getAttribute('media')).toBe('screen and (min-width: 600px)');
+    expect(links[1]!.getAttribute('title')).toBe('Primary');
+    expect(links[3]!.getAttribute('media')).toBe('print');
+    expect(links[3]!.getAttribute('title')).toBeNull();
+
+    // Raw style attributes removed; deterministic markers assigned; spoofed marker overwritten; empty style omitted
+    expect(p1.getAttribute('style')).toBeNull();
+    expect(p1.getAttribute('data-katha-style')).toBe('s0');
+    expect(p2.getAttribute('style')).toBeNull();
+    expect(p2.getAttribute('data-katha-style')).toBe('s1');
+    expect(p3.getAttribute('style')).toBeNull();
+    expect(p3.getAttribute('data-katha-style')).toBeNull();
+
+    // Verify generated inline-style CSS rules: specificity boost via :not(#__katha_s0):not(#__katha_s1),
+    // sanitized URLs, preserved !important, and stripped unquoted braces
+    expect(result.createdBlobUrls).toEqual(['blob:rewritten-0', 'blob:rewritten-1', 'blob:rewritten-2']);
+    const inlineCss = await createdBlobs[2]!.blob.text();
+    expect(inlineCss).toContain('[data-katha-style="s0"]:not(#__katha_s0):not(#__katha_s1)');
+    expect(inlineCss).toContain('color: crimson;');
+    expect(inlineCss).not.toContain('evil.example');
+    expect(inlineCss).toContain('[data-katha-style="s1"]:not(#__katha_s0):not(#__katha_s1)');
+    expect(inlineCss).toContain('font-weight: 700 !important;');
+    // Unquoted braces in p2's style attribute must not break out into a separate `body { ... }` rule
+    expect(inlineCss).not.toMatch(/\}\s*body\s*\{/);
+  });
+
+  it('rewrites <style> and inline style attributes in standalone SVG documents and revokes tracked blob URLs', async () => {
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:svg-style-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, _type: string): FakeDocument {
+          const svg = new FakeElement(
+            'svg',
+            { style: 'fill-rule: evenodd' },
+            { namespaceURI: 'http://www.w3.org/2000/svg' },
+          );
+          const defs = new FakeElement('defs', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
+          defs.appendChild(
+            new FakeElement(
+              'style',
+              { media: 'all' },
+              { textContent: '.fil0 { fill: url(#star); stroke: green; }', namespaceURI: 'http://www.w3.org/2000/svg' },
+            ),
+          );
+          svg.appendChild(defs);
+          return new FakeDocument(svg, null);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.documentElement.outerHTML;
+        }
+      },
+    );
+
+    const target = new EventTarget();
+    const handle = attachSecurityTransforms(target);
+
+    const detail: { data: string | Promise<string>; type: string | Promise<string> } = {
+      data: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      type: 'image/svg+xml',
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail }));
+    const serialized = await detail.data;
+    expect(await detail.type).toBe('image/svg+xml');
+    expect(serialized).toContain('http-equiv="Content-Security-Policy"');
+    expect(serialized).toContain('href="blob:svg-style-0"');
+    expect(serialized).toContain('href="blob:svg-style-1"');
+    expect(serialized).toContain('data-katha-style="s0"');
+    expect(serialized).not.toContain('<style');
+    expect(serialized).not.toContain('style="fill-rule');
+    expect(createdUrls).toEqual(['blob:svg-style-0', 'blob:svg-style-1']);
+
+    handle.revokeBlobUrls();
+    expect(revokedUrls).toEqual(['blob:svg-style-0', 'blob:svg-style-1']);
+
+    // Subsequent revoke is a safe no-op
+    handle.revokeBlobUrls();
+    expect(revokedUrls).toEqual(['blob:svg-style-0', 'blob:svg-style-1']);
+
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
   });
 
   it('normalizes parameterized MIME types to canonical parameterless types in attachSecurityTransforms', async () => {

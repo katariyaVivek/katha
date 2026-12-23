@@ -193,7 +193,12 @@ async function loadValidatedEpub(source: BookSource): Promise<{
 
     // Layers 2 & 3: Hook book.transformTarget for DOM/CSS sanitization and per-document CSP
     // before any chapter or subresource blob: URL is created (SEC-01, SEC-02).
-    attachSecurityTransforms(book.transformTarget);
+    const securityTransforms = attachSecurityTransforms(book.transformTarget);
+    const originalDestroy = book.destroy.bind(book);
+    book.destroy = () => {
+      securityTransforms.revokeBlobUrls();
+      originalDestroy();
+    };
 
     const metadata = normalizeMetadata(book.metadata);
     const tocLabels = flattenTocLabels(book.toc);
@@ -278,7 +283,46 @@ export class FoliateBookRenderer implements BookRenderer {
 
     let closed = false;
     let rendererEl: Paginator | FixedLayout | null = null;
+    let readerStylesBlobUrl: string | null = null;
     const sectionTextCache = new Map<number, string>();
+
+    const revokeReaderStylesBlobUrl = (): void => {
+      if (readerStylesBlobUrl) {
+        try {
+          URL.revokeObjectURL(readerStylesBlobUrl);
+        } catch {
+          // Ignore already-revoked blob URL
+        }
+        readerStylesBlobUrl = null;
+      }
+    };
+
+    const injectReaderStylesLink = (doc: Document): void => {
+      if (!readerStylesBlobUrl || !doc.head || typeof doc.createElementNS !== 'function') {
+        return;
+      }
+      if (typeof doc.head.querySelector === 'function' && doc.head.querySelector('link[data-katha-reader-styles]')) {
+        return;
+      }
+      const link = doc.createElementNS('http://www.w3.org/1999/xhtml', 'link');
+      link.setAttribute('rel', 'stylesheet');
+      link.setAttribute('href', readerStylesBlobUrl);
+      link.setAttribute('data-katha-reader-styles', 'true');
+
+      // Insert after any leading CSP <meta> tag so author stylesheets can override base defaults
+      const firstChild = doc.head.firstChild;
+      const isLeadingCspMeta =
+        firstChild !== null &&
+        firstChild.nodeType === 1 &&
+        (firstChild as Element).localName?.toLowerCase() === 'meta' &&
+        ((firstChild as Element).getAttribute('http-equiv') ?? '').trim().toLowerCase() === 'content-security-policy';
+
+      if (isLeadingCspMeta) {
+        doc.head.insertBefore(link, firstChild.nextSibling);
+      } else {
+        doc.head.insertBefore(link, firstChild);
+      }
+    };
 
     const assertOpen = (): void => {
       if (closed) {
@@ -329,7 +373,7 @@ export class FoliateBookRenderer implements BookRenderer {
         await import('./vendor/foliate-js/paginator.js');
         const paginator = document.createElement('foliate-paginator') as Paginator;
         paginator.setAttribute('flow', activeLayout);
-        paginator.setStyles(READER_CONTENT_STYLES);
+        readerStylesBlobUrl = URL.createObjectURL(new Blob([READER_CONTENT_STYLES], { type: 'text/css' }));
         paginator.setFrameTitle(metadata.title);
         rendererEl = paginator;
       }
@@ -340,6 +384,10 @@ export class FoliateBookRenderer implements BookRenderer {
         const detail = (event as CustomEvent<{ doc?: Document; index?: number }>).detail;
         const doc = detail?.doc;
         if (!doc) return;
+
+        if (!isFixedLayout) {
+          injectReaderStylesLink(doc);
+        }
 
         if (rendererEl && 'setFrameTitle' in rendererEl) {
           rendererEl.setFrameTitle(resolveFrameTitle(detail.index, doc));
@@ -378,8 +426,15 @@ export class FoliateBookRenderer implements BookRenderer {
       });
 
       this.container.replaceChildren(rendererEl);
-      rendererEl.open(book);
-      await rendererEl.goTo({ index: initialIndex });
+      try {
+        rendererEl.open(book);
+        await rendererEl.goTo({ index: initialIndex });
+      } catch (err) {
+        revokeReaderStylesBlobUrl();
+        book.destroy();
+        await closeZip().catch(() => {});
+        throw err;
+      }
     }
 
     const onPositionChange = this.onPositionChange;
@@ -497,6 +552,7 @@ export class FoliateBookRenderer implements BookRenderer {
           rendererEl = null;
         }
         book.destroy();
+        revokeReaderStylesBlobUrl();
         await closeZip().catch(() => {});
       },
     };
