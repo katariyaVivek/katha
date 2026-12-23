@@ -12,9 +12,28 @@ export interface StoredBookMetadata {
   readonly language?: string;
   readonly byteSize: number;
   readonly fileName: string;
+  readonly contentHash?: string;
   readonly addedAt: number;
   readonly lastOpenedAt: number;
 }
+
+export interface LibraryStorageLimits {
+  readonly maxTotalBytes: number;
+  readonly maxBookCount: number;
+}
+
+export const DEFAULT_LIBRARY_STORAGE_LIMITS: LibraryStorageLimits = {
+  maxTotalBytes: 500 * 1024 * 1024, // 500 MiB
+  maxBookCount: 200,
+};
+
+export const LIBRARY_METADATA_LIMITS = {
+  maxTitleLength: 256,
+  maxAuthorLength: 128,
+  maxAuthors: 10,
+  maxLanguageLength: 32,
+  maxFileNameLength: 255,
+} as const;
 
 export interface SaveBookInput {
   readonly id?: string;
@@ -93,6 +112,69 @@ function createBookId(): string {
   return `book-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function clampMetadataString(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLength) {
+    return trimmed;
+  }
+  let end = maxLength;
+  const lastCodeUnit = trimmed.charCodeAt(end - 1);
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    end -= 1;
+  }
+  return trimmed.slice(0, end).trimEnd();
+}
+
+function clampSaveMetadata(input: SaveBookInput): {
+  readonly title: string;
+  readonly authors: readonly string[];
+  readonly language?: string;
+  readonly fileName: string;
+} {
+  const clampedTitle = clampMetadataString(input.title, LIBRARY_METADATA_LIMITS.maxTitleLength);
+  const title = clampedTitle.length > 0 ? clampedTitle : 'Untitled Book';
+
+  const authors: string[] = [];
+  for (const author of input.authors) {
+    if (authors.length >= LIBRARY_METADATA_LIMITS.maxAuthors) {
+      break;
+    }
+    const clampedAuthor = clampMetadataString(author, LIBRARY_METADATA_LIMITS.maxAuthorLength);
+    if (clampedAuthor.length > 0) {
+      authors.push(clampedAuthor);
+    }
+  }
+
+  const clampedLanguage =
+    input.language !== undefined
+      ? clampMetadataString(input.language, LIBRARY_METADATA_LIMITS.maxLanguageLength)
+      : '';
+  const language = clampedLanguage.length > 0 ? clampedLanguage : undefined;
+
+  const clampedFileName = clampMetadataString(input.fileName, LIBRARY_METADATA_LIMITS.maxFileNameLength);
+  const fileName = clampedFileName.length > 0 ? clampedFileName : 'book.epub';
+
+  return {
+    title,
+    authors,
+    ...(language !== undefined ? { language } : {}),
+    fileName,
+  };
+}
+
+async function computeContentHash(buffer: ArrayBuffer): Promise<string | undefined> {
+  if (typeof globalThis.crypto?.subtle?.digest !== 'function') {
+    return undefined;
+  }
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', buffer);
+  const bytes = new Uint8Array(digest);
+  let hex = '';
+  for (let i = 0; i < bytes.length; i++) {
+    hex += bytes[i]!.toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
 function requestToPromise<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
@@ -127,8 +209,14 @@ export interface LibraryStore {
 export function createIndexedDbLibraryStore(
   dbName = DEFAULT_DB_NAME,
   idbFactory: IDBFactory | undefined = globalThis.indexedDB,
+  limits?: Partial<LibraryStorageLimits>,
 ): LibraryStore {
+  const effectiveLimits: LibraryStorageLimits = {
+    maxTotalBytes: limits?.maxTotalBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalBytes,
+    maxBookCount: limits?.maxBookCount ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookCount,
+  };
   let dbPromise: Promise<IDBDatabase> | null = null;
+  let saveQueue: Promise<void> = Promise.resolve();
 
   const openDb = (): Promise<IDBDatabase> => {
     if (!idbFactory) {
@@ -197,30 +285,101 @@ export function createIndexedDbLibraryStore(
     },
 
     async saveBook(input: SaveBookInput): Promise<StoredBookMetadata> {
-      try {
-        const db = await openDb();
-        const now = Date.now();
-        const buffer = toArrayBuffer(input.data);
-        const metadata: StoredBookMetadata = {
-          id: input.id ?? createBookId(),
-          title: input.title,
-          authors: [...input.authors],
-          ...(input.language !== undefined ? { language: input.language } : {}),
-          byteSize: buffer.byteLength,
-          fileName: input.fileName,
-          addedAt: now,
-          lastOpenedAt: now,
-        };
+      const runSave = async (): Promise<StoredBookMetadata> => {
+        try {
+          const db = await openDb();
+          const now = Date.now();
+          const buffer = toArrayBuffer(input.data);
+          const contentHash = await computeContentHash(buffer);
+          const clamped = clampSaveMetadata(input);
 
-        const tx = db.transaction([STORE_BOOKS, STORE_BLOBS], 'readwrite');
-        const done = transactionComplete(tx);
-        tx.objectStore(STORE_BOOKS).put(metadata);
-        tx.objectStore(STORE_BLOBS).put({ id: metadata.id, data: buffer });
-        await done;
-        return metadata;
-      } catch (err) {
-        throw classifyStorageError(err, 'Could not save the book to browser storage.');
-      }
+          const readTx = db.transaction(STORE_BOOKS, 'readonly');
+          const readDone = transactionComplete(readTx);
+          const existingBooks = await requestToPromise<StoredBookMetadata[]>(
+            readTx.objectStore(STORE_BOOKS).getAll(),
+          );
+          await readDone;
+
+          const existingById =
+            input.id !== undefined ? existingBooks.find((book) => book.id === input.id) : undefined;
+          const existingByHash =
+            contentHash !== undefined
+              ? existingBooks.find(
+                  (book) => typeof book.contentHash === 'string' && book.contentHash === contentHash,
+                )
+              : undefined;
+          const existing = existingById ?? existingByHash;
+
+          const currentTotalBytes = existingBooks.reduce(
+            (sum, book) =>
+              sum + (typeof book.byteSize === 'number' && Number.isFinite(book.byteSize) ? book.byteSize : 0),
+            0,
+          );
+
+          const isSameContentHash =
+            existing !== undefined &&
+            contentHash !== undefined &&
+            typeof existing.contentHash === 'string' &&
+            existing.contentHash === contentHash;
+
+          if (!existing) {
+            if (existingBooks.length + 1 > effectiveLimits.maxBookCount) {
+              throw new LibraryStorageError(
+                'QUOTA_EXCEEDED',
+                `Your local library has reached its limit of ${effectiveLimits.maxBookCount} books. Remove an existing book to save a new one.`,
+              );
+            }
+            if (currentTotalBytes + buffer.byteLength > effectiveLimits.maxTotalBytes) {
+              throw new LibraryStorageError(
+                'QUOTA_EXCEEDED',
+                'Not enough library storage space to save this book. Remove an existing book to free space.',
+              );
+            }
+          } else if (!isSameContentHash) {
+            const existingBytes =
+              typeof existing.byteSize === 'number' && Number.isFinite(existing.byteSize)
+                ? existing.byteSize
+                : 0;
+            const nextTotalBytes = currentTotalBytes - existingBytes + buffer.byteLength;
+            if (buffer.byteLength > existingBytes && nextTotalBytes > effectiveLimits.maxTotalBytes) {
+              throw new LibraryStorageError(
+                'QUOTA_EXCEEDED',
+                'Not enough library storage space to save this book. Remove an existing book to free space.',
+              );
+            }
+          }
+
+          const metadata: StoredBookMetadata = {
+            id: existing ? existing.id : (input.id ?? createBookId()),
+            title: clamped.title,
+            authors: clamped.authors,
+            ...(clamped.language !== undefined ? { language: clamped.language } : {}),
+            byteSize: buffer.byteLength,
+            fileName: clamped.fileName,
+            ...(contentHash !== undefined ? { contentHash } : {}),
+            addedAt: existing ? existing.addedAt : now,
+            lastOpenedAt: now,
+          };
+
+          const tx = db.transaction([STORE_BOOKS, STORE_BLOBS], 'readwrite');
+          const done = transactionComplete(tx);
+          tx.objectStore(STORE_BOOKS).put(metadata);
+          if (!isSameContentHash) {
+            tx.objectStore(STORE_BLOBS).put({ id: metadata.id, data: buffer });
+          }
+          await done;
+          return metadata;
+        } catch (err) {
+          throw classifyStorageError(err, 'Could not save the book to browser storage.');
+        }
+      };
+
+      const resultPromise = saveQueue.then(runSave, runSave);
+      saveQueue = resultPromise.then(
+        () => undefined,
+        () => undefined,
+      );
+      return resultPromise;
     },
 
     async getBook(id: string): Promise<StoredBookRecord | null> {

@@ -1044,6 +1044,11 @@ export async function validateEpubArchive(
       code: 'MAX_COMPRESSED_BYTES_EXCEEDED',
       message: `Archive compressed size (${compressedBytes} bytes) exceeds limit (${limits.maxCompressedBytes} bytes).`,
     });
+    return {
+      ok: false,
+      violations,
+      summary: { compressedBytes, uncompressedBytes: 0, entryCount: 0 },
+    };
   }
 
   const parsed = parseZipEntriesBrowser(bytes);

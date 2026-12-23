@@ -4,10 +4,11 @@ import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-v
 import { LibraryStorageError } from '../storage/library-db';
 
 vi.mock('../renderer', async () => {
-  const { UnsafeEpubArchiveError: ZipUnsafeError } = await import('../renderer/zip-validator');
+  const { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError: ZipUnsafeError } = await import('../renderer/zip-validator');
   const { MalformedXhtmlError: SanitizerMalformedXhtmlError } = await import('../renderer/sanitizer');
   return {
     createBookRenderer: vi.fn(),
+    EPUB_ARCHIVE_LIMITS,
     MalformedXhtmlError: SanitizerMalformedXhtmlError,
     UnsafeEpubArchiveError: ZipUnsafeError,
   };

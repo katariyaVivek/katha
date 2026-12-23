@@ -1,5 +1,10 @@
-import { describe, expect, it } from 'vitest';
-import { createIndexedDbLibraryStore, LibraryStorageError } from './library-db';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createIndexedDbLibraryStore,
+  DEFAULT_LIBRARY_STORAGE_LIMITS,
+  LIBRARY_METADATA_LIMITS,
+  LibraryStorageError,
+} from './library-db';
 
 interface MockStoreState {
   keyPath: string;
@@ -13,6 +18,7 @@ interface MockDbState {
 
 function createMockIdbFactory(options?: {
   failPutWithQuota?: boolean;
+  onBlobPut?: () => void;
   seedV1Db?: { name: string; books: Array<Record<string, unknown>>; blobs: Array<Record<string, unknown>> };
 }): IDBFactory {
   const databases = new Map<string, MockDbState>();
@@ -97,6 +103,9 @@ function createMockIdbFactory(options?: {
                   if (options?.failPutWithQuota) {
                     txError = new DOMException('Quota exceeded', 'QuotaExceededError');
                   } else {
+                    if (storeName === 'blobs') {
+                      options?.onBlobPut?.();
+                    }
                     const key = String(value[storeState.keyPath]);
                     storeState.records.set(key, value);
                   }
@@ -277,5 +286,185 @@ describe('IndexedDB library storage', () => {
         data: new Uint8Array([1, 2, 3]),
       }),
     ).rejects.toSatisfy((err: unknown) => err instanceof LibraryStorageError && err.code === 'QUOTA_EXCEEDED');
+  });
+
+  it('deduplicates identical EPUB bytes by SHA-256 contentHash and updates metadata and lastOpenedAt in place', async () => {
+    let blobPutCount = 0;
+    const store = createIndexedDbLibraryStore(
+      'katha-dedupe-db',
+      createMockIdbFactory({
+        onBlobPut: () => {
+          blobPutCount += 1;
+        },
+      }),
+    );
+
+    const nowSpy = vi.spyOn(Date, 'now');
+    try {
+      nowSpy.mockReturnValue(1_000);
+      const bytes = new Uint8Array([10, 20, 30, 40, 50]);
+      const first = await store.saveBook({
+        title: 'The Lantern Harbor',
+        authors: ['Mira Solis'],
+        language: 'en',
+        fileName: 'lantern.epub',
+        data: bytes,
+      });
+      expect(first.contentHash).toMatch(/^[0-9a-f]{64}$/);
+      expect(blobPutCount).toBe(1);
+
+      nowSpy.mockReturnValue(2_500);
+      const second = await store.saveBook({
+        title: 'The Lantern Harbor (Revised)',
+        authors: ['Mira Solis'],
+        language: 'en',
+        fileName: 'lantern-renamed.epub',
+        data: new Uint8Array([10, 20, 30, 40, 50]),
+      });
+
+      expect(second.id).toBe(first.id);
+      expect(second.contentHash).toBe(first.contentHash);
+      expect(second.addedAt).toBe(1_000);
+      expect(second.lastOpenedAt).toBe(2_500);
+      expect(second.title).toBe('The Lantern Harbor (Revised)');
+      expect(second.fileName).toBe('lantern-renamed.epub');
+      expect(blobPutCount).toBe(1);
+
+      const books = await store.listBooks();
+      expect(books).toHaveLength(1);
+      expect(books[0]?.id).toBe(first.id);
+      const loaded = await store.getBook(first.id);
+      expect(Array.from(new Uint8Array(loaded!.data))).toEqual([10, 20, 30, 40, 50]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('treats legacy books lacking contentHash as non-matching without failing listBooks or saveBook', async () => {
+    const legacyBytes = new Uint8Array([9, 8, 7, 6]).buffer;
+    const factory = createMockIdbFactory({
+      seedV1Db: {
+        name: 'katha-legacy-no-hash-db',
+        books: [
+          {
+            id: 'legacy-book',
+            title: 'Legacy Novel',
+            authors: ['Ada Lovelace'],
+            byteSize: 4,
+            fileName: 'legacy.epub',
+            addedAt: 500,
+            lastOpenedAt: 600,
+          },
+        ],
+        blobs: [{ id: 'legacy-book', data: legacyBytes }],
+      },
+    });
+
+    const store = createIndexedDbLibraryStore('katha-legacy-no-hash-db', factory);
+    const saved = await store.saveBook({
+      title: 'Legacy Novel Reimport',
+      authors: ['Ada Lovelace'],
+      fileName: 'legacy-2.epub',
+      data: new Uint8Array([9, 8, 7, 6]),
+    });
+
+    expect(saved.id).not.toBe('legacy-book');
+    expect(saved.contentHash).toMatch(/^[0-9a-f]{64}$/);
+    const books = await store.listBooks();
+    expect(books).toHaveLength(2);
+  });
+
+  it('enforces configurable total byte and book-count budgets while allowing deduplicated updates', async () => {
+    expect(DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalBytes).toBe(500 * 1024 * 1024);
+    expect(DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookCount).toBe(200);
+
+    // Total byte budget
+    const byteStore = createIndexedDbLibraryStore('katha-byte-limit-db', createMockIdbFactory(), {
+      maxTotalBytes: 10,
+      maxBookCount: 10,
+    });
+    const book1 = await byteStore.saveBook({
+      title: 'Book One',
+      authors: [],
+      fileName: 'one.epub',
+      data: new Uint8Array([1, 2, 3, 4, 5, 6]),
+    });
+
+    await expect(
+      byteStore.saveBook({
+        title: 'Book Two',
+        authors: [],
+        fileName: 'two.epub',
+        data: new Uint8Array([7, 8, 9, 10, 11]),
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof LibraryStorageError && err.code === 'QUOTA_EXCEEDED');
+    expect(await byteStore.listBooks()).toHaveLength(1);
+
+    // Re-importing the same bytes is allowed even though 6 + 6 > 10
+    const deduped = await byteStore.saveBook({
+      title: 'Book One Copy',
+      authors: [],
+      fileName: 'one-copy.epub',
+      data: new Uint8Array([1, 2, 3, 4, 5, 6]),
+    });
+    expect(deduped.id).toBe(book1.id);
+    expect(await byteStore.listBooks()).toHaveLength(1);
+
+    // Book count budget
+    const countStore = createIndexedDbLibraryStore('katha-count-limit-db', createMockIdbFactory(), {
+      maxTotalBytes: 1024,
+      maxBookCount: 2,
+    });
+    const c1 = await countStore.saveBook({
+      title: 'First',
+      authors: [],
+      fileName: '1.epub',
+      data: new Uint8Array([1]),
+    });
+    await countStore.saveBook({
+      title: 'Second',
+      authors: [],
+      fileName: '2.epub',
+      data: new Uint8Array([2]),
+    });
+
+    await expect(
+      countStore.saveBook({
+        title: 'Third',
+        authors: [],
+        fileName: '3.epub',
+        data: new Uint8Array([3]),
+      }),
+    ).rejects.toSatisfy((err: unknown) => err instanceof LibraryStorageError && err.code === 'QUOTA_EXCEEDED');
+    expect(await countStore.listBooks()).toHaveLength(2);
+
+    // Deduplicated re-import is still allowed at maxBookCount
+    const c1Updated = await countStore.saveBook({
+      title: 'First Again',
+      authors: [],
+      fileName: '1-again.epub',
+      data: new Uint8Array([1]),
+    });
+    expect(c1Updated.id).toBe(c1.id);
+    expect(await countStore.listBooks()).toHaveLength(2);
+  });
+
+  it('clamps oversized title, author names, author count, language, and fileName in saveBook', async () => {
+    const store = createIndexedDbLibraryStore('katha-clamp-db', createMockIdbFactory());
+    const saved = await store.saveBook({
+      title: 'X'.repeat(1_000),
+      authors: Array.from({ length: 25 }, (_, i) => `Author ${i} ${'Y'.repeat(300)}`),
+      language: 'en-' + 'z'.repeat(100),
+      fileName: 'F'.repeat(500) + '.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+
+    expect(saved.title.length).toBe(LIBRARY_METADATA_LIMITS.maxTitleLength);
+    expect(saved.authors).toHaveLength(LIBRARY_METADATA_LIMITS.maxAuthors);
+    for (const author of saved.authors) {
+      expect(author.length).toBe(LIBRARY_METADATA_LIMITS.maxAuthorLength);
+    }
+    expect(saved.language?.length).toBe(LIBRARY_METADATA_LIMITS.maxLanguageLength);
+    expect(saved.fileName.length).toBe(LIBRARY_METADATA_LIMITS.maxFileNameLength);
   });
 });
