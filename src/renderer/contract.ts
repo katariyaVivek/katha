@@ -12,6 +12,18 @@ export type BookSource = Blob | ArrayBuffer | Uint8Array;
 /** Supported reading flow modes. */
 export type ReadingLayout = 'paginated' | 'scrolled';
 
+/** Direction for relative page scrolling within a scrollable section. */
+export type ScrollDirection = 'forward' | 'backward';
+
+/** Target edge when jumping within a scrollable section. */
+export type ScrollEdge = 'start' | 'end';
+
+/** Options for engine-neutral scroll operations. */
+export interface ScrollOptions {
+  /** Override reduced-motion preference; defaults to respecting `prefers-reduced-motion`. */
+  readonly instant?: boolean;
+}
+
 /**
  * A reader's position within a book.
  *
@@ -76,6 +88,9 @@ export interface BookSession {
   previousSection(): Promise<BookPosition | null>;
   nextPage(): Promise<BookPosition | null>;
   previousPage(): Promise<BookPosition | null>;
+  scrollBy(delta: number, options?: ScrollOptions): boolean;
+  scrollPage(direction: ScrollDirection, options?: ScrollOptions): boolean;
+  scrollToEdge(edge: ScrollEdge, options?: ScrollOptions): boolean;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
   close(): Promise<void>;
 }

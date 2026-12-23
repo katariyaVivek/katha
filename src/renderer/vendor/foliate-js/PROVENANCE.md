@@ -24,6 +24,7 @@
 
 1. `paginator.js`: Converted the shadow-root inline `<style>` tag in `Paginator.constructor()` to a `CSSStyleSheet` attached via `this.#root.adoptedStyleSheets = [sheet]` (matching upstream `fixed-layout.js:L49-L50`) so Katha's strict root `style-src 'self'` CSP produces zero violations.
 2. `paginator.js`: Set a default `title="Book content"` attribute on `View`'s `#iframe` and added `View.setTitle()` / `Paginator.setFrameTitle()` (persisting `#frameTitle` across `#createView()` calls) so the chapter iframe inside the closed shadow root always exposes a descriptive accessible name (WCAG 4.1.2).
+3. `paginator.js`: Added `tabindex="-1"` on the shadow-root `#container` to prevent Chromium's Keyboard Focusable Scrollers from inserting an unstyled duplicate tab stop or dropping focus to `BODY` in link-free chapters, and added `Paginator.scrollContent()` to scroll `#container` along the active writing-mode axis in scrolled flow mode while honoring `prefers-reduced-motion` without triggering automatic chapter turns or the 100ms `#locked` delay (WCAG 2.1.1).
 
 ## Adapter Isolation
 

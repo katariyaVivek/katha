@@ -116,6 +116,7 @@ interface FakeRendererElement extends EventTarget {
   readonly goToTargets: Array<{ index: number; anchor?: unknown }>;
   nextCalls: number;
   prevCalls: number;
+  readonly scrollContentCalls: Array<{ delta?: number; page?: number; edge?: 'start' | 'end' | null; instant?: boolean }>;
   readonly frameTitles: string[];
   setAttribute(name: string, value: string): void;
   setStyles(styles: string): void;
@@ -124,6 +125,7 @@ interface FakeRendererElement extends EventTarget {
   goTo(target: { index: number; anchor?: unknown }): Promise<void>;
   next(): Promise<void>;
   prev(): Promise<void>;
+  scrollContent(options?: { delta?: number; page?: number; edge?: 'start' | 'end' | null; instant?: boolean }): boolean;
   destroy(): void;
   remove(): void;
 }
@@ -132,10 +134,12 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
   const target = new EventTarget();
   const attributes = new Map<string, string>();
   const frameTitles: string[] = [];
+  const scrollContentCalls: Array<{ delta?: number; page?: number; edge?: 'start' | 'end' | null; instant?: boolean }> = [];
   const el: FakeRendererElement = Object.assign(target, {
     tagName,
     attributes,
     frameTitles,
+    scrollContentCalls,
     classList: { add: () => {} },
     atStart: false,
     atEnd: false,
@@ -165,6 +169,10 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
     async prev() {
       el.prevCalls += 1;
       el.dispatchEvent(new CustomEvent('relocate', { detail: { index: 0 } }));
+    },
+    scrollContent(options?: { delta?: number; page?: number; edge?: 'start' | 'end' | null; instant?: boolean }) {
+      scrollContentCalls.push(options ?? {});
+      return attributes.get('flow') === 'scrolled';
     },
     destroy() {},
     remove() {},
@@ -697,5 +705,137 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     // Throws when session is closed
     await session.close();
     await expect(session.goToHref('ch1')).rejects.toThrow('BookSession is closed');
+  });
+
+  it('delegates BookSession scroll controls and routes keyboard scroll keys on container and chapter documents', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const containerTarget = new EventTarget();
+    const container = Object.assign(containerTarget, {
+      replaceChildren: vi.fn(),
+    }) as unknown as HTMLElement;
+
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+    const paginator = createdElements[0]!;
+
+    // Direct BookSession scroll methods
+    expect(session.scrollBy(60)).toBe(true);
+    expect(session.scrollBy(0)).toBe(false);
+    expect(session.scrollPage('forward', { instant: true })).toBe(true);
+    expect(session.scrollPage('backward')).toBe(true);
+    expect(session.scrollToEdge('start')).toBe(true);
+    expect(session.scrollToEdge('end', { instant: true })).toBe(true);
+
+    expect(paginator.scrollContentCalls).toEqual([
+      { delta: 60 },
+      { page: 1, instant: true },
+      { page: -1 },
+      { edge: 'start' },
+      { edge: 'end', instant: true },
+    ]);
+
+    paginator.scrollContentCalls.length = 0;
+
+    // Helper to dispatch synthetic KeyboardEvent-like events
+    const dispatchKey = (
+      target: EventTarget,
+      init: {
+        key: string;
+        shiftKey?: boolean;
+        ctrlKey?: boolean;
+        altKey?: boolean;
+        metaKey?: boolean;
+        eventTarget?: unknown;
+      },
+    ): { defaultPrevented: boolean } => {
+      let defaultPrevented = false;
+      const evt = new Event('keydown', { cancelable: true }) as KeyboardEvent & {
+        key: string;
+        shiftKey: boolean;
+        ctrlKey: boolean;
+        altKey: boolean;
+        metaKey: boolean;
+      };
+      Object.defineProperties(evt, {
+        key: { value: init.key },
+        shiftKey: { value: init.shiftKey ?? false },
+        ctrlKey: { value: init.ctrlKey ?? false },
+        altKey: { value: init.altKey ?? false },
+        metaKey: { value: init.metaKey ?? false },
+        ...(init.eventTarget !== undefined ? { target: { value: init.eventTarget } } : {}),
+        preventDefault: {
+          value: () => {
+            defaultPrevented = true;
+          },
+        },
+      });
+      target.dispatchEvent(evt);
+      return { defaultPrevented };
+    };
+
+    // Container keydown routing
+    expect(dispatchKey(containerTarget, { key: 'PageDown' }).defaultPrevented).toBe(true);
+    expect(dispatchKey(containerTarget, { key: 'PageUp' }).defaultPrevented).toBe(true);
+    expect(dispatchKey(containerTarget, { key: 'ArrowDown' }).defaultPrevented).toBe(true);
+    expect(dispatchKey(containerTarget, { key: 'ArrowUp' }).defaultPrevented).toBe(true);
+    expect(dispatchKey(containerTarget, { key: ' ' }).defaultPrevented).toBe(true);
+    expect(dispatchKey(containerTarget, { key: ' ', shiftKey: true }).defaultPrevented).toBe(true);
+    expect(dispatchKey(containerTarget, { key: 'Home' }).defaultPrevented).toBe(true);
+    expect(dispatchKey(containerTarget, { key: 'End' }).defaultPrevented).toBe(true);
+
+    // Modified shortcuts and Enter are ignored
+    expect(dispatchKey(containerTarget, { key: 'PageDown', ctrlKey: true }).defaultPrevented).toBe(false);
+    expect(dispatchKey(containerTarget, { key: 'ArrowDown', altKey: true }).defaultPrevented).toBe(false);
+    expect(dispatchKey(containerTarget, { key: 'Home', metaKey: true }).defaultPrevented).toBe(false);
+    expect(dispatchKey(containerTarget, { key: 'ArrowDown', shiftKey: true }).defaultPrevented).toBe(false);
+    expect(dispatchKey(containerTarget, { key: 'Enter' }).defaultPrevented).toBe(false);
+
+    expect(paginator.scrollContentCalls).toEqual([
+      { page: 1 },
+      { page: -1 },
+      { delta: 60 },
+      { delta: -60 },
+      { page: 1 },
+      { page: -1 },
+      { edge: 'start' },
+      { edge: 'end' },
+    ]);
+
+    // Chapter document keydown routing: scrolls on links, ignores inputs/buttons, leaves Enter alone
+    paginator.scrollContentCalls.length = 0;
+    const fakeDocTarget = new EventTarget();
+    const fakeDoc = Object.assign(fakeDocTarget, { title: 'Chapter 1' }) as unknown as Document;
+    paginator.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+
+    const fakeLink = { nodeType: 1, tagName: 'A', closest: () => null };
+    const fakeInput = { nodeType: 1, tagName: 'INPUT', closest: () => null };
+    const fakeButton = { nodeType: 1, tagName: 'BUTTON', closest: () => null };
+
+    expect(dispatchKey(fakeDocTarget, { key: ' ', eventTarget: fakeLink }).defaultPrevented).toBe(true);
+    expect(dispatchKey(fakeDocTarget, { key: 'Enter', eventTarget: fakeLink }).defaultPrevented).toBe(false);
+    expect(dispatchKey(fakeDocTarget, { key: ' ', eventTarget: fakeInput }).defaultPrevented).toBe(false);
+    expect(dispatchKey(fakeDocTarget, { key: ' ', eventTarget: fakeButton }).defaultPrevented).toBe(false);
+    expect(paginator.scrollContentCalls).toEqual([{ page: 1 }]);
+
+    // Paginated layout disables scroll helpers
+    session.setLayout('paginated');
+    expect(session.scrollBy(60)).toBe(false);
+    expect(session.scrollPage('forward')).toBe(false);
+    expect(session.scrollToEdge('end')).toBe(false);
+    expect(dispatchKey(containerTarget, { key: 'PageDown' }).defaultPrevented).toBe(false);
+
+    // Cleanup on close removes container listener and throws on closed session
+    await session.close();
+    expect(() => session.scrollBy(60)).toThrow('BookSession is closed');
+    expect(() => session.scrollPage('forward')).toThrow('BookSession is closed');
+    expect(() => session.scrollToEdge('start')).toThrow('BookSession is closed');
   });
 });

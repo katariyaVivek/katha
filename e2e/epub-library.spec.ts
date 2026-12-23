@@ -392,9 +392,10 @@ test.describe('EPUB reader and IndexedDB library', () => {
         await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
         await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
 
-        // Check reader screen accessibility (verify focus moved into main landmark first)
-        await expect(page.locator('main#app')).toBeFocused();
-        await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+        // Check reader screen accessibility (verify focus moved into the reader viewport first,
+        // then reset sequential focus starting point to the top of the document for full Tab traversal)
+        await expect(page.locator('#reader-viewport')).toBeFocused();
+        await page.mouse.click(0, 0);
         await checkAccessibility(page, testInfo, { ...mode, name: `${mode.name} (reader)` });
 
         // Return to library, verify focus management, then reload to check full Tab traversal on library with saved book
