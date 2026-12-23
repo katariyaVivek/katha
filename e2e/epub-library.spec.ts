@@ -213,6 +213,66 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(nextButton).toBeFocused();
   });
 
+  test('retargets skip link to reader viewport in reader view and suppresses full-page outline on main#app', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    const skipLink = page.locator('#skip-link');
+    const main = page.locator('main#app');
+    const viewport = page.locator('#reader-viewport');
+
+    await expect(skipLink).toHaveAttribute('href', '#app');
+
+    // Activating the skip link in library view focuses main#app without drawing a full-page outline
+    await page.keyboard.press('Tab');
+    await expect(skipLink).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(main).toBeFocused();
+    const libraryMainOutline = await main.evaluate((el) => getComputedStyle(el).outlineStyle);
+    expect(libraryMainOutline).toBe('none');
+
+    // Forced-colors mode also keeps main#app outline suppressed
+    await page.emulateMedia({ forcedColors: 'active' });
+    const forcedColorsMainOutline = await main.evaluate((el) => getComputedStyle(el).outlineStyle);
+    expect(forcedColorsMainOutline).toBe('none');
+    await page.emulateMedia({ forcedColors: 'none' });
+
+    // Open an EPUB and verify skip link retargets to #reader-viewport
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-harbor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createTwoChapterEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+    await expect(skipLink).toHaveAttribute('href', '#reader-viewport');
+
+    // Programmatic focus on main#app in reader view does not draw a full-page outline
+    await main.focus();
+    await expect(main).toBeFocused();
+    const readerMainOutline = await main.evaluate((el) => getComputedStyle(el).outlineStyle);
+    expect(readerMainOutline).toBe('none');
+
+    // Keyboard activation of the skip link in reader view jumps directly to #reader-viewport,
+    // bypassing #back-to-library and the reader toolbar
+    await page.mouse.click(0, 0);
+    await page.keyboard.press('Tab');
+    await expect(skipLink).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(viewport).toBeFocused();
+    await expect(page.locator('#back-to-library')).not.toBeFocused();
+
+    const viewportOutline = await viewport.evaluate((el) => getComputedStyle(el).outlineStyle);
+    expect(viewportOutline).toBe('solid');
+
+    // Returning to library resets the skip link target back to #app
+    await page.getByRole('button', { name: 'Back to library' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Katha' })).toBeVisible();
+    await expect(skipLink).toHaveAttribute('href', '#app');
+  });
+
   test('opens an EPUB via drag and drop, persists across reload in IndexedDB, reopens, and removes', async ({
     page,
   }) => {
