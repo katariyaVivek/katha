@@ -5,12 +5,14 @@ import {
   assertStrictEpubCsp,
 } from '../test/security/contract';
 import {
+  createApplicationXmlSpineEpub,
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
   createExternalOpfUriEpub,
   createInlineScriptEpub,
   createJavascriptLinkEpub,
   createLinkPreloadImagesrcsetEpub,
+  createMathMlXmlSpineEpub,
   createMultipleEocdEpub,
   createNumericXmlEntityTraversalEpub,
   createObfuscatedCssUrlEpub,
@@ -18,9 +20,13 @@ import {
   createPingAndFramesEpub,
   createQuotedGtXmlAttributeEpub,
   createRemoteResourceEpub,
+  createStandaloneSvgSpineHostileEpub,
   createStyleImportMxssHtmlCharsetEpub,
   createTemplateBypassEpub,
+  createTextXmlSpineEpub,
   createUnicodePathExtraFieldEpub,
+  createValidSvgSpineAndEmbeddedSvgEpub,
+  createXsltProcessingInstructionEpub,
   createZip64SentinelEpub,
 } from '../test/security/fixtures';
 import { expect, test } from './fixtures';
@@ -73,7 +79,7 @@ async function readSentinelStorage(page: Page): Promise<{ localStorageKey: strin
   });
 }
 
-async function waitForBlobChapterFrame(page: Page): Promise<Frame> {
+async function waitForBlobChapterFrame(page: Page, contentSelector = 'h1'): Promise<Frame> {
   let chapterFrame: Frame | null = null;
   await expect
     .poll(
@@ -81,8 +87,11 @@ async function waitForBlobChapterFrame(page: Page): Promise<Frame> {
         for (const frame of page.frames()) {
           if (!frame.url().startsWith('blob:')) continue;
           try {
-            const hasHeading = await frame.evaluate(() => Boolean(document.querySelector('h1')));
-            if (hasHeading) {
+            const hasContent = await frame.evaluate(
+              (sel) => Boolean(document.querySelector(sel)),
+              contentSelector,
+            );
+            if (hasContent) {
               chapterFrame = frame;
               return true;
             }
@@ -92,7 +101,7 @@ async function waitForBlobChapterFrame(page: Page): Promise<Frame> {
         }
         return false;
       },
-      { timeout: 10_000, message: 'Expected rendered blob: chapter iframe' },
+      { timeout: 10_000, message: `Expected rendered blob: chapter iframe matching "${contentSelector}"` },
     )
     .toBe(true);
   return chapterFrame!;
@@ -103,8 +112,10 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
     name: string;
     fileName: string;
     build: () => Buffer;
+    contentSelector?: string;
     clickInteractiveElements?: boolean;
     expectLocalStylesheet?: boolean;
+    verifyActiveCspFetchBlock?: boolean;
   }> = [
     {
       name: 'createInlineScriptEpub (inline script, onerror handler, SVG script)',
@@ -149,6 +160,38 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       build: createPingAndFramesEpub,
       clickInteractiveElements: true,
     },
+    {
+      name: 'createApplicationXmlSpineEpub (application/xml spine item with script and onerror)',
+      fileName: 'application-xml-spine.epub',
+      build: createApplicationXmlSpineEpub,
+      verifyActiveCspFetchBlock: true,
+    },
+    {
+      name: 'createTextXmlSpineEpub (text/xml spine item with script and onerror)',
+      fileName: 'text-xml-spine.epub',
+      build: createTextXmlSpineEpub,
+      verifyActiveCspFetchBlock: true,
+    },
+    {
+      name: 'createMathMlXmlSpineEpub (application/mathml+xml spine item with script and onclick)',
+      fileName: 'mathml-xml-spine.epub',
+      build: createMathMlXmlSpineEpub,
+      contentSelector: 'math',
+      verifyActiveCspFetchBlock: true,
+    },
+    {
+      name: 'createStandaloneSvgSpineHostileEpub (standalone image/svg+xml spine item wrapped in XHTML with <head> CSP)',
+      fileName: 'standalone-svg-spine.epub',
+      build: createStandaloneSvgSpineHostileEpub,
+      contentSelector: 'svg',
+      verifyActiveCspFetchBlock: true,
+    },
+    {
+      name: 'createXsltProcessingInstructionEpub (local blob: <?xml-stylesheet type="text/xsl"?> processing instruction)',
+      fileName: 'xslt-processing-instruction.epub',
+      build: createXsltProcessingInstructionEpub,
+      verifyActiveCspFetchBlock: true,
+    },
   ];
 
   for (const fixture of hostileFixtures) {
@@ -186,7 +229,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       });
 
       await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
-      const chapterFrame = await waitForBlobChapterFrame(page);
+      const chapterFrame = await waitForBlobChapterFrame(page, fixture.contentSelector ?? 'h1');
 
       // Click links and buttons inside javascript-link fixture to verify neutralized handlers
       if (fixture.clickInteractiveElements) {
@@ -250,7 +293,18 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
         const remoteCssDirectives = Array.from(document.querySelectorAll('style'))
           .map((styleEl) => styleEl.textContent ?? '')
           .filter((css) => /(?:@import|url\s*\(|image-set\s*\(|src\s*\()[^;)}]*evil\.example/i.test(css));
-        const cspMeta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+        const cspMeta = document.querySelector('head > meta[http-equiv="Content-Security-Policy"]');
+        const xsltProcessingInstructions: string[] = [];
+        let topNode: ChildNode | null = document.firstChild;
+        while (topNode) {
+          if (topNode.nodeType === Node.PROCESSING_INSTRUCTION_NODE) {
+            const val = topNode.nodeValue ?? '';
+            if (topNode.nodeName !== 'xml-stylesheet' || /text\/xsl/i.test(val) || !/type\s*=\s*["']text\/css["']/i.test(val)) {
+              xsltProcessingInstructions.push(`${topNode.nodeName}:${val}`);
+            }
+          }
+          topNode = topNode.nextSibling;
+        }
         const serializedDom = document.documentElement?.outerHTML ?? '';
         return {
           pwned: (window as unknown as Record<string, unknown>).__kathaPwned,
@@ -264,6 +318,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
           pingAttrs,
           remoteAttrs,
           remoteCssDirectives,
+          xsltProcessingInstructions,
           cspContent: cspMeta?.getAttribute('content') ?? null,
           serializedDom,
         };
@@ -279,14 +334,30 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       expect(frameCheck.pingAttrs).toEqual([]);
       expect(frameCheck.remoteAttrs).toEqual([]);
       expect(frameCheck.remoteCssDirectives).toEqual([]);
+      expect(frameCheck.xsltProcessingInstructions).toEqual([]);
       if (fixture.expectLocalStylesheet) {
         expect(frameCheck.localStylesheetLinks).toBeGreaterThanOrEqual(1);
       }
       expect(dialogs).toEqual([]);
 
-      // 2. Assert strict per-document CSP and safe iframe sandbox (SEC-01, SEC-02)
+      // 2. Assert strict per-document CSP inside <head>, zero CSP-outside-head warnings, and safe iframe sandbox (SEC-01, SEC-02)
       expect(frameCheck.cspContent).not.toBeNull();
       assertStrictEpubCsp(frameCheck.cspContent!);
+      expect(
+        consoleOutputs.filter((msg) => /Content Security Policy.*outside.*head|ignored.*meta.*head/i.test(msg)),
+      ).toEqual([]);
+
+      if (fixture.verifyActiveCspFetchBlock) {
+        const fetchResult = await chapterFrame.evaluate(async () => {
+          try {
+            const resp = await fetch(window.location.origin);
+            return { blocked: false, status: resp.status };
+          } catch (err) {
+            return { blocked: true, error: String(err) };
+          }
+        });
+        expect(fetchResult.blocked).toBe(true);
+      }
 
       const iframeElement = await chapterFrame.frameElement();
       const sandboxAttr = await iframeElement.getAttribute('sandbox');
@@ -377,4 +448,102 @@ test.describe('hostile EPUB archive rejection (SEC-03, SEC-04 parser differentia
       offlineGuard.assertNoBlockedRequests();
     });
   }
+});
+
+test.describe('valid EPUB 3 SVG spine and embedded SVG rendering with active CSP', () => {
+  test('renders standalone SVG spine chapter in XHTML wrapper with enforced CSP and embedded <img src="...svg">', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const consoleOutputs: string[] = [];
+    page.on('console', (msg) => {
+      consoleOutputs.push(msg.text());
+    });
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'valid-svg-spine-and-embedded.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createValidSvgSpineAndEmbeddedSvgEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Valid SVG Spine Book' })).toBeVisible();
+
+    // 1. Standalone SVG spine chapter renders visibly inside XHTML wrapper with <head> CSP
+    const svgFrame = await waitForBlobChapterFrame(page, 'svg');
+    const svgCheck = await svgFrame.evaluate(() => {
+      const svg = document.querySelector('svg');
+      const rect = svg?.getBoundingClientRect();
+      const cspMeta = document.querySelector('head > meta[http-equiv="Content-Security-Policy"]');
+      return {
+        rootTag: document.documentElement?.localName.toLowerCase() ?? null,
+        hasSvg: Boolean(svg),
+        width: rect?.width ?? 0,
+        height: rect?.height ?? 0,
+        cspContent: cspMeta?.getAttribute('content') ?? null,
+      };
+    });
+
+    expect(svgCheck.rootTag).toBe('html');
+    expect(svgCheck.hasSvg).toBe(true);
+    expect(svgCheck.width).toBeGreaterThan(0);
+    expect(svgCheck.height).toBeGreaterThan(0);
+    expect(svgCheck.cspContent).not.toBeNull();
+    assertStrictEpubCsp(svgCheck.cspContent!);
+    expect(
+      consoleOutputs.filter((msg) => /Content Security Policy.*outside.*head|ignored.*meta.*head/i.test(msg)),
+    ).toEqual([]);
+
+    // Active CSP enforcement inside standalone SVG spine chapter blocks same-origin fetch()
+    const svgFetch = await svgFrame.evaluate(async () => {
+      try {
+        const resp = await fetch(window.location.origin);
+        return { blocked: false, status: resp.status };
+      } catch (err) {
+        return { blocked: true, error: String(err) };
+      }
+    });
+    expect(svgFetch.blocked).toBe(true);
+
+    // 2. Navigate to chapter 2 and verify embedded <img src="diagram.svg"> renders visibly
+    await page.getByRole('button', { name: /next/i }).click();
+    const imgFrame = await waitForBlobChapterFrame(page, '#embedded-svg-img');
+    await expect
+      .poll(
+        async () =>
+          imgFrame.evaluate(() => {
+            const img = document.querySelector('#embedded-svg-img') as HTMLImageElement | null;
+            if (!img) return null;
+            const rect = img.getBoundingClientRect();
+            return {
+              complete: img.complete,
+              naturalWidth: img.naturalWidth,
+              naturalHeight: img.naturalHeight,
+              width: rect.width,
+              height: rect.height,
+            };
+          }),
+        { timeout: 10_000 },
+      )
+      .toMatchObject({
+        complete: true,
+      });
+
+    const imgMetrics = await imgFrame.evaluate(() => {
+      const img = document.querySelector('#embedded-svg-img') as HTMLImageElement;
+      const rect = img.getBoundingClientRect();
+      return {
+        naturalWidth: img.naturalWidth,
+        naturalHeight: img.naturalHeight,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+    expect(imgMetrics.naturalWidth).toBeGreaterThan(0);
+    expect(imgMetrics.naturalHeight).toBeGreaterThan(0);
+    expect(imgMetrics.width).toBeGreaterThan(0);
+    expect(imgMetrics.height).toBeGreaterThan(0);
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });

@@ -789,6 +789,278 @@ export function createExternalOpfUriEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter, { contentOpf: opfWithExternalUri }));
 }
 
+/**
+ * SEC-01 / SEC-02 fixture: EPUB with an `application/xml` spine chapter containing
+ * XHTML-namespaced `<script>` and `onerror` payloads.
+ */
+export function createApplicationXmlSpineEpub(): Buffer {
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xml" media-type="application/xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapterXml = `<?xml version="1.0" encoding="UTF-8"?>
+<root>
+  <h1 xmlns="http://www.w3.org/1999/xhtml">Application XML Chapter</h1>
+  <p xmlns="http://www.w3.org/1999/xhtml">Untrusted application/xml spine chapter.</p>
+  <script xmlns="http://www.w3.org/1999/xhtml">window.__kathaPwned = true;</script>
+  <img xmlns="http://www.w3.org/1999/xhtml" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="trap" onerror="window.__kathaOnError = true" />
+</root>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xml', data: chapterXml, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-01 / SEC-02 fixture: EPUB with a `text/xml` spine chapter containing
+ * XHTML-namespaced `<script>` and `onerror` payloads.
+ */
+export function createTextXmlSpineEpub(): Buffer {
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xml" media-type="text/xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapterXml = `<?xml version="1.0" encoding="UTF-8"?>
+<doc>
+  <h1 xmlns="http://www.w3.org/1999/xhtml">Text XML Chapter</h1>
+  <p xmlns="http://www.w3.org/1999/xhtml">Untrusted text/xml spine chapter.</p>
+  <script xmlns="http://www.w3.org/1999/xhtml">window.__kathaPwned = true;</script>
+  <img xmlns="http://www.w3.org/1999/xhtml" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="trap" onerror="window.__kathaOnError = true" />
+</doc>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xml', data: chapterXml, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-01 / SEC-02 fixture: EPUB with an `application/mathml+xml` spine chapter containing
+ * `<script>` and inline event handler payloads.
+ */
+export function createMathMlXmlSpineEpub(): Buffer {
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.mml" media-type="application/mathml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapterMathMl = `<?xml version="1.0" encoding="UTF-8"?>
+<math xmlns="http://www.w3.org/1998/Math/MathML">
+  <mrow onclick="window.__kathaOnError = true">
+    <mi>x</mi><mo>=</mo><mn>42</mn>
+  </mrow>
+  <script xmlns="http://www.w3.org/1999/xhtml">window.__kathaPwned = true;</script>
+</math>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.mml', data: chapterMathMl, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-01 / SEC-02 fixture: EPUB with a standalone `image/svg+xml` spine chapter containing
+ * `<script>` and `onload` payloads, requiring XHTML wrapping so Chromium enforces `<head>` CSP.
+ */
+export function createStandaloneSvgSpineHostileEpub(): Buffer {
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="page1.svg" media-type="image/svg+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const svgChapter = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+  <script>window.__kathaSvgPwned = true;</script>
+  <rect width="400" height="300" fill="#dbeafe" onload="window.__kathaOnError = true" />
+  <text x="24" y="64" font-size="24" fill="#1e3a8a">Hostile SVG Spine</text>
+</svg>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page1.svg', data: svgChapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-01 fixture: EPUB containing a local `<?xml-stylesheet type="text/xsl"?>` processing
+ * instruction rewritten by foliate-js to a local `blob:` URL.
+ */
+export function createXsltProcessingInstructionEpub(): Buffer {
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="xsl1" href="transform.xsl" media-type="application/xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet type="text/xsl" href="transform.xsl"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>XSLT PI Chapter</title></head>
+  <body>
+    <h1>XSLT Processing Instruction Chapter</h1>
+    <p>Local blob XSLT stylesheet processing instruction must be stripped.</p>
+  </body>
+</html>
+`;
+  const xsl = `<?xml version="1.0" encoding="UTF-8"?>
+<xsl:stylesheet version="1.0" xmlns:xsl="http://www.w3.org/1999/XSL/Transform">
+  <xsl:template match="/">
+    <html><body><script>window.__kathaPwned = true;</script></body></html>
+  </xsl:template>
+</xsl:stylesheet>
+`;
+  return buildZipBuffer(
+    buildMinimalEpubEntries(chapter, {
+      contentOpf: opf,
+      extraEntries: [{ name: 'OEBPS/transform.xsl', data: xsl, method: ZIP_METHOD_DEFLATE }],
+    }),
+  );
+}
+
+/**
+ * Positive control: valid EPUB 3 with a standalone SVG spine chapter and a second XHTML chapter
+ * embedding a subresource SVG via `<img src="diagram.svg">`.
+ */
+export function createValidSvgSpineAndEmbeddedSvgEpub(): Buffer {
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000002</dc:identifier>
+    <dc:title>Valid SVG Spine Book</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="svg-page" href="page1.svg" media-type="image/svg+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="diagram" href="diagram.svg" media-type="image/svg+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="svg-page"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>
+`;
+  const nav = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="page1.svg">Cover Illustration</a></li>
+        <li><a href="chapter2.xhtml">Embedded Diagram</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>
+`;
+  const page1Svg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+  <rect width="400" height="300" fill="#1e3a8a" />
+  <circle cx="200" cy="140" r="72" fill="#facc15" />
+  <text x="200" y="255" text-anchor="middle" fill="#ffffff" font-size="22" font-family="sans-serif">Standalone SVG Spine Page</text>
+</svg>
+`;
+  const chapter2 = wrapChapterXhtml(
+    '',
+    `<h1>Embedded Diagram Chapter</h1>
+    <p>Vector diagram rendered via &lt;img&gt;:</p>
+    <img id="embedded-svg-img" src="diagram.svg" alt="Vector diagram" width="240" height="140" />`,
+  );
+  const diagramSvg = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 140" width="240" height="140">
+  <rect width="240" height="140" rx="12" fill="#047857" />
+  <text x="120" y="78" text-anchor="middle" fill="#ffffff" font-size="18" font-family="sans-serif">Embedded SVG</text>
+</svg>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: nav, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page1.svg', data: page1Svg, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: chapter2, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/diagram.svg', data: diagramSvg, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1031,5 +1303,40 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'External https:// URI scheme in OPF manifest href',
     expectArchiveValid: false,
     build: createExternalOpfUriEpub,
+  },
+  {
+    id: 'application-xml-spine',
+    invariantId: 'SEC-01',
+    threatCategory: 'Untrusted application/xml spine chapter with active script and onerror handler',
+    expectArchiveValid: true,
+    build: createApplicationXmlSpineEpub,
+  },
+  {
+    id: 'text-xml-spine',
+    invariantId: 'SEC-01',
+    threatCategory: 'Untrusted text/xml spine chapter with active script and onerror handler',
+    expectArchiveValid: true,
+    build: createTextXmlSpineEpub,
+  },
+  {
+    id: 'mathml-xml-spine',
+    invariantId: 'SEC-01',
+    threatCategory: 'Untrusted application/mathml+xml spine chapter with active script and onclick handler',
+    expectArchiveValid: true,
+    build: createMathMlXmlSpineEpub,
+  },
+  {
+    id: 'standalone-svg-spine',
+    invariantId: 'SEC-02',
+    threatCategory: 'Standalone image/svg+xml spine chapter with script, onload handler, and CSP bypass risk',
+    expectArchiveValid: true,
+    build: createStandaloneSvgSpineHostileEpub,
+  },
+  {
+    id: 'xslt-processing-instruction',
+    invariantId: 'SEC-01',
+    threatCategory: 'Local blob: <?xml-stylesheet type="text/xsl"?> processing instruction',
+    expectArchiveValid: true,
+    build: createXsltProcessingInstructionEpub,
   },
 ];
