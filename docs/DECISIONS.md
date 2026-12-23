@@ -29,7 +29,7 @@ Katha is a server-free, browser-only e-book reader and installable PWA ([`CLAUDE
 
 Adopt **`johnfactotum/foliate-js`** (pinned to a specific commit SHA, e.g. `78914aef4466eb960965702401634c2cb348e9b1`, or vendored as an audited snapshot) as Katha's EPUB rendering engine, isolated behind a thin, Katha-owned TypeScript renderer adapter in `src/renderer/`.
 
-`foliate-js` is **not** installed or vendored in M0 (`package.json` keeps zero runtime dependencies); pinning/vendoring `foliate-js`, updating `index.html`, updating `test/security/contract.ts` assertions, and implementing the concrete M1 adapter are deferred to the M1 renderer integration PRs. M0 establishes the decision record, the minimal adapter contract in `src/renderer/contract.ts`, and the defense-in-depth security architecture reconciled with [`docs/SECURITY.md`](SECURITY.md).
+`foliate-js` is vendored in M1 as an audited EPUB snapshot at pinned commit `78914aef4466eb960965702401634c2cb348e9b1` inside `src/renderer/vendor/foliate-js/` (`package.json` keeps zero runtime dependencies), behind the concrete `FoliateBookRenderer` adapter (`src/renderer/foliate-adapter.ts`) and public boundary (`src/renderer/index.ts`), with the four-layer defense-in-depth security pipeline (`src/renderer/zip-validator.ts`, `src/renderer/sanitizer.ts`, and `index.html`) reconciled with [`docs/SECURITY.md`](SECURITY.md).
 
 ### Candidates Evaluated
 
@@ -80,9 +80,8 @@ As upstream `foliate-js` explicitly warns in its `README.md` Security section, `
      ```
    - This enforces `script-src 'none'` and `connect-src 'none'` directly inside the browser engine even though `foliate-js` sets `allow-scripts` on the `<iframe>` element.
 
-4. **Layer 4 — Root application CSP (`index.html`, planned M1 update):**
-   - Today (`index.html:L7-L10`), Katha's root CSP sets `default-src 'self'` with no `frame-src` or `media-src` directive, which blocks `blob:` iframes.
-   - In the M1 renderer integration PR, `index.html:L7-L10` will be updated to add `frame-src blob:` and `media-src blob:` so `foliate-js` can mount sanitized `blob:` chapter frames and embedded book media, while keeping `script-src 'self'`, `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `form-action 'self'` completely intact.
+4. **Layer 4 — Root application CSP (`index.html`, implemented in M1):**
+   - `index.html:L7-L10` includes `frame-src blob:` and `media-src blob:` so `foliate-js` can mount sanitized `blob:` chapter frames and embedded book media, while keeping `script-src 'self'`, `style-src 'self'`, `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `form-action 'self'` completely intact (verified by `e2e/privacy.spec.ts`).
 
 #### Residual Risk and Mitigation
 
@@ -101,5 +100,5 @@ As upstream `foliate-js` explicitly warns in its `README.md` Security section, `
    - **Position stability:** Reading positions are represented via Katha's `BookPosition` (section index, character offset, and optional CFI) so persistence and restoration remain decoupled from engine-specific formats.
 3. **Engine portability:**
    - If `foliate-js` ever becomes unmaintained, fails a future requirement, or a stronger browser isolation primitive becomes available (e.g., an opaque-origin rendering model that preserves full EPUB 3 and accessibility fidelity), Katha can replace it by implementing `BookRenderer` and `BookSession` with another engine (or a custom renderer) without rewriting UI, accessibility, read-aloud, or story-analysis code.
-4. **Deferred integration:**
-   - Pinning/vendoring `foliate-js`, editing `index.html:L7-L10`, updating `test/security/contract.ts` assertions for the defense-in-depth model, and implementing the M1 concrete adapter happen in the M1 renderer integration PRs, keeping M0 minimal and `package.json` free of runtime dependencies until needed.
+4. **M1 integration status:**
+   - The audited `foliate-js` snapshot (`src/renderer/vendor/foliate-js/`), `FoliateBookRenderer` adapter (`src/renderer/foliate-adapter.ts`), browser-side ZIP pre-validator (`src/renderer/zip-validator.ts`), DOM/CSS sanitizer & per-document CSP injector (`src/renderer/sanitizer.ts`), IndexedDB library store (`src/storage/library-db.ts`), `index.html` root CSP update, and `test/security/contract.ts` defense-in-depth assertions are implemented in M1 while keeping `package.json` free of runtime npm dependencies.

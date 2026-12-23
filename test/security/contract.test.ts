@@ -16,18 +16,29 @@ import { buildZipBuffer, parseZipEntries, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE }
 
 describe('security contract assertions (SEC-01..SEC-06)', () => {
   describe('SEC-01: iframe sandbox and active content scanning', () => {
-    it('accepts a strictly sandboxed opaque-origin iframe', () => {
+    it('accepts a strictly sandboxed opaque-origin iframe or foliate-js defense-in-depth iframe paired with strict CSP', () => {
+      const strictCsp =
+        "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; style-src 'unsafe-inline' blob:; font-src blob: data:; media-src blob:";
       expect(() => assertSafeIframeSandbox('')).not.toThrow();
       expect(() => assertSafeIframeSandbox('   ')).not.toThrow();
+      expect(() => assertSafeIframeSandbox('allow-same-origin allow-scripts', strictCsp)).not.toThrow();
     });
 
-    it('rejects missing sandbox or forbidden sandbox tokens', () => {
+    it('rejects missing sandbox, forbidden sandbox tokens, or defense-in-depth tokens without strict CSP', () => {
+      const strictCsp =
+        "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; style-src 'unsafe-inline' blob:; font-src blob: data:; media-src blob:";
       expect(() => assertSafeIframeSandbox(null)).toThrow(/SEC-01/);
-      expect(() => assertSafeIframeSandbox('allow-scripts')).toThrow(/allow-scripts/);
-      expect(() => assertSafeIframeSandbox('allow-same-origin')).toThrow(/allow-same-origin/);
-      expect(() => assertSafeIframeSandbox('allow-top-navigation')).toThrow(/allow-top-navigation/);
-      expect(() => assertSafeIframeSandbox('allow-forms')).toThrow(/allow-forms/);
-      expect(() => assertSafeIframeSandbox('allow-popups')).toThrow(/allow-popups/);
+      expect(() => assertSafeIframeSandbox('allow-scripts')).toThrow(/SEC-01\/SEC-05/);
+      expect(() => assertSafeIframeSandbox('allow-same-origin')).toThrow(/SEC-01\/SEC-05/);
+      expect(() => assertSafeIframeSandbox('allow-same-origin allow-scripts', "script-src 'unsafe-inline'")).toThrow(
+        /SEC-02/,
+      );
+      expect(() => assertSafeIframeSandbox('allow-top-navigation', strictCsp)).toThrow(/allow-top-navigation/);
+      expect(() => assertSafeIframeSandbox('allow-top-navigation-by-user-activation', strictCsp)).toThrow(
+        /allow-top-navigation-by-user-activation/,
+      );
+      expect(() => assertSafeIframeSandbox('allow-forms', strictCsp)).toThrow(/allow-forms/);
+      expect(() => assertSafeIframeSandbox('allow-popups', strictCsp)).toThrow(/allow-popups/);
     });
 
     it('ignores XML namespace URIs while flagging active scripts and remote URLs', () => {

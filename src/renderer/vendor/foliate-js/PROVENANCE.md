@@ -1,0 +1,28 @@
+# Vendored `foliate-js` Provenance
+
+- **Upstream repository:** `https://github.com/johnfactotum/foliate-js`
+- **Pinned commit SHA:** `78914aef4466eb960965702401634c2cb348e9b1`
+- **License:** MIT (`LICENSE` in this directory)
+  - Bundled `vendor/zip.js` (zip.js by Gildas Lormeau): BSD-3-Clause (approved under `CLAUDE.md`)
+- **Architectural reference:** `docs/DECISIONS.md` (ADR 001), `docs/SECURITY.md`
+
+## Vendored Files (EPUB subset)
+
+- `LICENSE` — Upstream MIT license
+- `epub.js` — EPUB 2/3 OCF, OPF, NCX, Nav, resource loader, and `transformTarget`
+- `epubcfi.js` — EPUB CFI parser/serializer
+- `paginator.js` — Reflowable paginated/scrolled custom element (`foliate-paginator`)
+- `fixed-layout.js` — Fixed-layout spread custom element (`foliate-fxl`)
+- `progress.js` — Section and TOC progress helpers
+- `overlayer.js` — Range overlay helper
+- `text-walker.js` — DOM text walker helper
+- `vendor/zip.js` — Browser ZIP reader used by `makeZipLoader`
+- `types.d.ts` — Katha-authored TypeScript module declarations (not from upstream)
+
+## Local Patches
+
+1. `paginator.js`: Converted the shadow-root inline `<style>` tag in `Paginator.constructor()` to a `CSSStyleSheet` attached via `this.#root.adoptedStyleSheets = [sheet]` (matching upstream `fixed-layout.js:L49-L50`) so Katha's strict root `style-src 'self'` CSP produces zero violations.
+
+## Adapter Isolation
+
+Per `docs/DECISIONS.md` (ADR 001), only modules inside `src/renderer/` may import from `src/renderer/vendor/foliate-js/`. All other application code depends exclusively on `src/renderer/contract.ts`.

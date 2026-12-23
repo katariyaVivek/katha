@@ -1,0 +1,51 @@
+export interface FoliateLoader {
+  loadText: (name: string) => Promise<string | null>;
+  loadBlob: (name: string, type?: string) => Promise<Blob | null>;
+  getSize: (name: string) => number;
+  sha1?: (data: Uint8Array) => Promise<Uint8Array>;
+}
+
+export interface FoliateContributor {
+  name?: string | Record<string, string>;
+  role?: string | string[];
+}
+
+export interface FoliateMetadata {
+  title?: string | Record<string, string>;
+  author?: string | FoliateContributor | Array<string | FoliateContributor>;
+  language?: string | string[];
+  identifier?: string;
+}
+
+export interface FoliateSection {
+  readonly id: string;
+  readonly linear?: string;
+  readonly cfi?: string;
+  readonly size?: number;
+  load: () => Promise<string | null>;
+  unload: () => void;
+  createDocument: () => Promise<Document>;
+  resolveHref?: (href: string) => string;
+}
+
+export interface FoliateTocItem {
+  label?: string;
+  href?: string;
+  subitems?: FoliateTocItem[];
+}
+
+export class EPUB {
+  constructor(loader: FoliateLoader);
+  init(): Promise<EPUB>;
+  destroy(): void;
+  transformTarget: EventTarget;
+  sections: FoliateSection[];
+  metadata: FoliateMetadata;
+  toc?: FoliateTocItem[];
+  rendition?: { layout?: string };
+  dir?: string;
+  splitTOCHref?: (href: string) => [string, string | null];
+  getTOCFragment?: (doc: Document, id: string) => Element | null;
+  resolveHref?: (href: string) => { index: number; anchor: (doc: Document) => Element | Range } | null;
+  isExternal?: (uri: string) => boolean;
+}

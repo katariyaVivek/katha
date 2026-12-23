@@ -20,11 +20,11 @@ export const ARCHIVE_LIMITS: ArchiveLimits = {
 };
 
 /**
- * Sandbox tokens forbidden on rendered EPUB iframes (SEC-01, SEC-05).
+ * Sandbox tokens always forbidden on rendered EPUB iframes (SEC-01, SEC-05).
+ * Under M1's foliate-js defense-in-depth model, `allow-same-origin allow-scripts` is permitted
+ * only when paired with Layer 2 DOM sanitization and Layer 3 strict per-document CSP (`script-src 'none'`).
  */
 export const FORBIDDEN_SANDBOX_TOKENS: readonly string[] = [
-  'allow-scripts',
-  'allow-same-origin',
   'allow-top-navigation',
   'allow-top-navigation-by-user-activation',
   'allow-forms',
@@ -635,9 +635,15 @@ export function scanEpubContentForThreats(content: string): ContentThreat[] {
 
 /**
  * Reusable M1 assertion (SEC-01, SEC-05):
- * Verifies that an EPUB rendering iframe specifies a `sandbox` attribute without forbidden tokens.
+ * Verifies that an EPUB rendering iframe specifies a `sandbox` attribute without forbidden
+ * navigation/popup/form tokens. Under M1's foliate-js defense-in-depth model, if `allow-scripts`
+ * or `allow-same-origin` is present, a strict per-document CSP header passing `assertStrictEpubCsp()`
+ * must also be enforced.
  */
-export function assertSafeIframeSandbox(sandboxAttr: string | null | undefined): void {
+export function assertSafeIframeSandbox(
+  sandboxAttr: string | null | undefined,
+  perDocumentCsp?: string | null,
+): void {
   if (sandboxAttr === null || sandboxAttr === undefined) {
     throw new Error('SEC-01 violation: EPUB rendering iframe must declare a sandbox attribute.');
   }
@@ -652,6 +658,16 @@ export function assertSafeIframeSandbox(sandboxAttr: string | null | undefined):
     if (tokens.includes(forbidden)) {
       throw new Error(`SEC-01/SEC-05 violation: EPUB iframe sandbox must not include "${forbidden}".`);
     }
+  }
+
+  const usesDefenseInDepthTokens = tokens.includes('allow-scripts') || tokens.includes('allow-same-origin');
+  if (usesDefenseInDepthTokens) {
+    if (!perDocumentCsp) {
+      throw new Error(
+        'SEC-01/SEC-05 violation: EPUB iframe using allow-same-origin or allow-scripts must pair with a strict per-document CSP.',
+      );
+    }
+    assertStrictEpubCsp(perDocumentCsp);
   }
 }
 

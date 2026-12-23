@@ -6,7 +6,7 @@
     <meta name="color-scheme" content="light dark" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
+      content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; font-src 'self' blob: data:; frame-src blob:; media-src blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'"
     />
     <meta name="referrer" content="no-referrer" />
     <title>Katha</title>
@@ -15,8 +15,43 @@
   <body>
     <a class="skip-link" href="#app">Skip to content</a>
     <main id="app" tabindex="-1">
-      <h1>Katha</h1>
-      <p>An e-book reader for everyone.</p>
+      <h1 id="page-heading">Katha</h1>
+      <p id="status-region" class="status-banner" role="status" aria-live="polite" aria-atomic="true" hidden></p>
+      <p id="error-region" class="status-banner status-error" role="alert" aria-live="assertive" aria-atomic="true" hidden></p>
+
+      <section id="library-view" aria-label="Library">
+        <p class="subtitle">An e-book reader for everyone.</p>
+
+        <div id="epub-dropzone" class="dropzone" data-testid="epub-dropzone">
+          <input id="epub-file-input" type="file" accept=".epub,application/epub+zip" hidden />
+          <button id="open-epub-button" type="button" class="button primary-button">Open EPUB file</button>
+          <p class="dropzone-hint">or drag and drop a DRM-free .epub file here. Books stay in your browser.</p>
+        </div>
+
+        <section class="library-section" aria-labelledby="saved-books-heading">
+          <h2 id="saved-books-heading">Your library</h2>
+          <p id="library-empty" class="empty-state">No books in your library yet. Open an EPUB to start reading.</p>
+          <ul id="book-list" class="book-list" hidden></ul>
+        </section>
+      </section>
+
+      <section id="reader-view" aria-label="Book reader" hidden>
+        <nav class="reader-toolbar" aria-label="Reader controls">
+          <button id="back-to-library" type="button" class="button">Back to library</button>
+          <div class="reader-nav-group">
+            <button id="prev-section" type="button" class="button">Previous section</button>
+            <span id="section-indicator" class="section-indicator">Section 1 of 1</span>
+            <button id="next-section" type="button" class="button">Next section</button>
+          </div>
+        </nav>
+        <div
+          id="reader-viewport"
+          class="reader-viewport"
+          role="region"
+          aria-labelledby="page-heading"
+          tabindex="-1"
+        ></div>
+      </section>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>

@@ -1,0 +1,426 @@
+import {
+  extractPrefixText,
+  type BookMetadata,
+  type BookPosition,
+  type BookRenderer,
+  type BookSession,
+  type BookSource,
+  type OpenBookOptions,
+  type PrefixText,
+  type SectionInfo,
+} from './contract';
+import { attachSecurityTransforms } from './sanitizer';
+import { UnsafeEpubArchiveError, validateEpubArchive } from './zip-validator';
+import { EPUB, type FoliateContributor, type FoliateMetadata, type FoliateTocItem } from './vendor/foliate-js/epub.js';
+import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
+import type { Paginator } from './vendor/foliate-js/paginator.js';
+import { BlobReader, BlobWriter, configure, TextWriter, ZipReader } from './vendor/foliate-js/vendor/zip.js';
+
+const READER_CONTENT_STYLES = `
+:root {
+  color-scheme: light dark;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+}
+body {
+  font-family: Georgia, 'Iowan Old Style', serif;
+  line-height: 1.65;
+  color: #1f1b16;
+  background: transparent;
+  padding: 0.75rem 1rem 2rem;
+  overflow-wrap: anywhere;
+}
+img, svg, video {
+  max-width: 100%;
+  height: auto;
+}
+@media (prefers-color-scheme: dark) {
+  body {
+    color: #ece6dc;
+  }
+}
+@media (prefers-contrast: more) {
+  body {
+    color: #000000;
+    background: #ffffff;
+  }
+}
+@media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  body {
+    color: #ffffff;
+    background: #000000;
+  }
+}
+@media (forced-colors: active) {
+  body {
+    color: CanvasText;
+    background: Canvas;
+  }
+}
+`;
+
+async function sourceToBytesAndBlob(source: BookSource): Promise<{ bytes: Uint8Array; blob: Blob }> {
+  if (source instanceof Blob) {
+    const buffer = await source.arrayBuffer();
+    return { bytes: new Uint8Array(buffer), blob: source };
+  }
+  if (source instanceof ArrayBuffer) {
+    const bytes = new Uint8Array(source);
+    return { bytes, blob: new Blob([source], { type: 'application/epub+zip' }) };
+  }
+  const copy = new Uint8Array(source.byteLength);
+  copy.set(source);
+  return { bytes: copy, blob: new Blob([copy], { type: 'application/epub+zip' }) };
+}
+
+function formatLanguageMap(value: string | Record<string, string> | undefined): string | undefined {
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  if (value && typeof value === 'object') {
+    const first = Object.values(value).find((v) => typeof v === 'string' && v.trim().length > 0);
+    return first?.trim();
+  }
+  return undefined;
+}
+
+function normalizeContributorName(item: string | FoliateContributor): string | undefined {
+  if (typeof item === 'string') {
+    const trimmed = item.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+  }
+  return formatLanguageMap(item.name);
+}
+
+function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadata {
+  const title = formatLanguageMap(raw?.title) ?? 'Untitled Book';
+
+  const rawAuthors = raw?.author;
+  const authorList = Array.isArray(rawAuthors)
+    ? rawAuthors
+    : rawAuthors !== undefined
+      ? [rawAuthors]
+      : [];
+  const authors = authorList
+    .map(normalizeContributorName)
+    .filter((name): name is string => name !== undefined);
+
+  const rawLang = raw?.language;
+  const language = Array.isArray(rawLang)
+    ? rawLang.find((l) => typeof l === 'string' && l.trim().length > 0)?.trim()
+    : typeof rawLang === 'string' && rawLang.trim().length > 0
+      ? rawLang.trim()
+      : undefined;
+
+  return {
+    title,
+    authors,
+    ...(language !== undefined ? { language } : {}),
+  };
+}
+
+function flattenTocLabels(toc: readonly FoliateTocItem[] | undefined): Map<string, string> {
+  const map = new Map<string, string>();
+  if (!toc) return map;
+
+  const visit = (items: readonly FoliateTocItem[]): void => {
+    for (const item of items) {
+      if (item.href && item.label) {
+        const cleanHref = item.href.split('#')[0] ?? item.href;
+        if (!map.has(cleanHref)) {
+          map.set(cleanHref, item.label.trim());
+        }
+      }
+      if (item.subitems && item.subitems.length > 0) {
+        visit(item.subitems);
+      }
+    }
+  };
+  visit(toc);
+  return map;
+}
+
+async function makeZipLoader(blob: Blob) {
+  configure({ useWebWorkers: false });
+  const reader = new ZipReader(new BlobReader(blob));
+  const entries = await reader.getEntries();
+  const map = new Map(entries.map((entry) => [entry.filename, entry]));
+
+  const loadText = async (name: string): Promise<string | null> => {
+    const entry = map.get(name);
+    if (!entry) return null;
+    return entry.getData<string>(new TextWriter());
+  };
+
+  const loadBlob = async (name: string, type?: string): Promise<Blob | null> => {
+    const entry = map.get(name);
+    if (!entry) return null;
+    return entry.getData<Blob>(new BlobWriter(type));
+  };
+
+  const getSize = (name: string): number => map.get(name)?.uncompressedSize ?? 0;
+
+  return {
+    entries,
+    loadText,
+    loadBlob,
+    getSize,
+    close: () => reader.close(),
+  };
+}
+
+async function loadValidatedEpub(source: BookSource): Promise<{
+  book: EPUB;
+  closeZip: () => Promise<void>;
+  metadata: BookMetadata;
+  sections: SectionInfo[];
+}> {
+  const { bytes, blob } = await sourceToBytesAndBlob(source);
+
+  // Layer 1: Browser-side ZIP pre-validation BEFORE foliate-js makeZipLoader runs (SEC-03, SEC-04)
+  const validation = await validateEpubArchive(bytes);
+  if (!validation.ok) {
+    throw new UnsafeEpubArchiveError(validation.violations);
+  }
+
+  const loader = await makeZipLoader(blob);
+  try {
+    const book = await new EPUB(loader).init();
+
+    // Layers 2 & 3: Hook book.transformTarget for DOM/CSS sanitization and per-document CSP
+    // before any chapter or subresource blob: URL is created (SEC-01, SEC-02).
+    attachSecurityTransforms(book.transformTarget);
+
+    const metadata = normalizeMetadata(book.metadata);
+    const tocLabels = flattenTocLabels(book.toc);
+    const sections: SectionInfo[] = book.sections.map((section, index) => {
+      const label = tocLabels.get(section.id);
+      return {
+        index,
+        id: section.id,
+        href: section.id,
+        ...(label !== undefined ? { title: label } : {}),
+        linear: section.linear !== 'no',
+      };
+    });
+
+    if (sections.length === 0) {
+      book.destroy();
+      await loader.close();
+      throw new Error('EPUB contains no readable spine sections.');
+    }
+
+    return { book, closeZip: loader.close, metadata, sections };
+  } catch (err) {
+    await loader.close().catch(() => {});
+    throw err;
+  }
+}
+
+/**
+ * Validates an EPUB archive and extracts its publication metadata without mounting a reader view.
+ */
+export async function inspectEpubMetadata(source: BookSource): Promise<BookMetadata> {
+  const { book, closeZip, metadata } = await loadValidatedEpub(source);
+  try {
+    return metadata;
+  } finally {
+    book.destroy();
+    await closeZip().catch(() => {});
+  }
+}
+
+export interface FoliateRendererOptions {
+  /** Container element where the foliate-js renderer custom element will be mounted. */
+  readonly container?: HTMLElement;
+  /** Optional callback invoked when the active reading position changes. */
+  readonly onPositionChange?: (position: BookPosition) => void;
+}
+
+/**
+ * Concrete Katha BookRenderer adapter backed by the vendored foliate-js snapshot.
+ */
+export class FoliateBookRenderer implements BookRenderer {
+  readonly engineName = 'foliate-js';
+  private readonly container: HTMLElement | undefined;
+  private readonly onPositionChange: ((position: BookPosition) => void) | undefined;
+
+  constructor(options?: FoliateRendererOptions) {
+    this.container = options?.container;
+    this.onPositionChange = options?.onPositionChange;
+  }
+
+  async open(source: BookSource, options?: OpenBookOptions): Promise<BookSession> {
+    const { book, closeZip, metadata, sections } = await loadValidatedEpub(source);
+
+    const initialIndex = Math.min(
+      Math.max(0, options?.initialPosition?.sectionIndex ?? 0),
+      sections.length - 1,
+    );
+
+    let position: BookPosition = {
+      sectionIndex: initialIndex,
+      characterOffset: options?.initialPosition?.characterOffset ?? 0,
+      ...(options?.initialPosition?.cfi !== undefined ? { cfi: options.initialPosition.cfi } : {}),
+    };
+
+    let closed = false;
+    let rendererEl: Paginator | FixedLayout | null = null;
+    const sectionTextCache = new Map<number, string>();
+
+    const assertOpen = (): void => {
+      if (closed) {
+        throw new Error('BookSession is closed');
+      }
+    };
+
+    const getSectionPlainText = async (index: number): Promise<string> => {
+      const cached = sectionTextCache.get(index);
+      if (cached !== undefined) return cached;
+
+      const section = book.sections[index];
+      if (!section) return '';
+
+      try {
+        const doc = await section.createDocument();
+        const text = (doc.body?.textContent ?? doc.documentElement?.textContent ?? '').trim();
+        sectionTextCache.set(index, text);
+        return text;
+      } catch {
+        return '';
+      }
+    };
+
+    if (this.container) {
+      const isFixedLayout = book.rendition?.layout === 'pre-paginated';
+      if (isFixedLayout) {
+        await import('./vendor/foliate-js/fixed-layout.js');
+        rendererEl = document.createElement('foliate-fxl') as FixedLayout;
+      } else {
+        await import('./vendor/foliate-js/paginator.js');
+        const paginator = document.createElement('foliate-paginator') as Paginator;
+        paginator.setAttribute('flow', options?.layout === 'paginated' ? 'paginated' : 'scrolled');
+        paginator.setStyles(READER_CONTENT_STYLES);
+        rendererEl = paginator;
+      }
+
+      rendererEl.classList.add('katha-foliate-view');
+
+      rendererEl.addEventListener('load', (event) => {
+        const detail = (event as CustomEvent<{ doc?: Document; index?: number }>).detail;
+        const doc = detail?.doc;
+        if (!doc) return;
+
+        // Prevent links inside rendered chapters from navigating away or opening popups
+        doc.addEventListener('click', (clickEvent) => {
+          const target = clickEvent.target;
+          if (!(target instanceof Element)) return;
+          const anchor = target.closest('a[href]');
+          if (!anchor) return;
+          clickEvent.preventDefault();
+          const rawHref = anchor.getAttribute('href') ?? '';
+          if (rawHref.length === 0 || book.isExternal?.(rawHref)) {
+            return;
+          }
+          const section = detail.index !== undefined ? book.sections[detail.index] : undefined;
+          const resolvedHref = section?.resolveHref?.(rawHref) ?? rawHref;
+          const navTarget = book.resolveHref?.(resolvedHref);
+          if (navTarget && rendererEl) {
+            void rendererEl.goTo(navTarget);
+          }
+        });
+      });
+
+      rendererEl.addEventListener('relocate', (event) => {
+        if (closed) return;
+        const detail = (event as CustomEvent<{ index?: number }>).detail;
+        if (typeof detail?.index === 'number' && detail.index >= 0 && detail.index < sections.length) {
+          position = {
+            sectionIndex: detail.index,
+            characterOffset: 0,
+          };
+          this.onPositionChange?.(position);
+        }
+      });
+
+      this.container.replaceChildren(rendererEl);
+      rendererEl.open(book);
+      await rendererEl.goTo({ index: initialIndex });
+    }
+
+    const onPositionChange = this.onPositionChange;
+
+    const goToSection = async (sectionIndex: number): Promise<BookPosition> => {
+      assertOpen();
+      if (!Number.isInteger(sectionIndex) || sectionIndex < 0 || sectionIndex >= sections.length) {
+        throw new RangeError(`Invalid section index: ${sectionIndex}`);
+      }
+      if (rendererEl) {
+        await rendererEl.goTo({ index: sectionIndex });
+      }
+      position = { sectionIndex, characterOffset: 0 };
+      onPositionChange?.(position);
+      return position;
+    };
+
+    return {
+      metadata,
+      sections,
+      currentPosition(): BookPosition {
+        assertOpen();
+        return position;
+      },
+      goToSection,
+      async nextSection(): Promise<BookPosition | null> {
+        assertOpen();
+        if (position.sectionIndex + 1 >= sections.length) {
+          return null;
+        }
+        return goToSection(position.sectionIndex + 1);
+      },
+      async previousSection(): Promise<BookPosition | null> {
+        assertOpen();
+        if (position.sectionIndex <= 0) {
+          return null;
+        }
+        return goToSection(position.sectionIndex - 1);
+      },
+      async readPrefixText(upTo?: BookPosition): Promise<PrefixText> {
+        assertOpen();
+        const target = upTo ?? position;
+        if (
+          !Number.isInteger(target.sectionIndex) ||
+          target.sectionIndex < 0 ||
+          target.sectionIndex >= sections.length
+        ) {
+          throw new RangeError(
+            `sectionIndex ${target.sectionIndex} is out of bounds for ${sections.length} sections`,
+          );
+        }
+        const texts: string[] = [];
+        for (let i = 0; i <= target.sectionIndex; i++) {
+          texts.push(await getSectionPlainText(i));
+        }
+        return extractPrefixText(texts, target);
+      },
+      async close(): Promise<void> {
+        if (closed) return;
+        closed = true;
+        if (rendererEl) {
+          try {
+            rendererEl.destroy();
+          } catch {
+            // Ignore cleanup errors on already-detached elements
+          }
+          rendererEl.remove();
+          rendererEl = null;
+        }
+        book.destroy();
+        await closeZip().catch(() => {});
+      },
+    };
+  }
+}

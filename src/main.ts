@@ -1,3 +1,3 @@
-import { appTitle } from './app';
+import { initKathaApp } from './ui/app-controller';
 
-document.title = appTitle();
+initKathaApp();
