@@ -19,7 +19,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 - [ ] Paginated and scrolled modes; font, size, line spacing, margins, themes (light, sepia, dark, high contrast)
 - [ ] Table of contents, footnotes as pop-ups, search in the book, bookmarks and highlights
 - [x] The reading position is never lost (reload, close, crash), down to the sentence
-- [ ] Installable PWA that works offline
+- [x] Installable PWA that works offline
 - [ ] Score: **W3C EPUB 3 reading-system tests** at least 60% of the tests that have an automated check, and each
       automated check listed with the test it covers
 
