@@ -6,6 +6,9 @@ import type { FoliateLoader } from './vendor/foliate-js/epub.js';
 let mockRenditionLayout: string | undefined;
 let lastCapturedLoader: FoliateLoader | undefined;
 let epubConstructorCalls = 0;
+let mockResolveCfiImpl:
+  | ((cfi: string) => { index: number; anchor: (doc: Document) => Element | Range | null } | null)
+  | undefined;
 
 vi.mock('./vendor/foliate-js/epub.js', () => {
   class MockEPUB {
@@ -13,8 +16,8 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
     readonly metadata = { title: 'The Lantern Harbor', author: 'Mira Solis', language: 'en' };
     readonly toc = [];
     readonly sections = [
-      { id: 'ch1', linear: 'yes', createDocument: async () => ({ body: { textContent: 'Chapter 1' } }) },
-      { id: 'ch2', linear: 'yes', createDocument: async () => ({ body: { textContent: 'Chapter 2' } }) },
+      { id: 'ch1', cfi: 'epubcfi(/6/4[ch1])', linear: 'yes', createDocument: async () => ({ body: { textContent: 'Chapter 1' } }) },
+      { id: 'ch2', cfi: 'epubcfi(/6/6[ch2])', linear: 'yes', createDocument: async () => ({ body: { textContent: 'Chapter 2' } }) },
     ];
     constructor(loader: FoliateLoader) {
       epubConstructorCalls += 1;
@@ -22,6 +25,12 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
     }
     get rendition() {
       return mockRenditionLayout ? { layout: mockRenditionLayout } : undefined;
+    }
+    resolveCFI(cfi: string) {
+      if (mockResolveCfiImpl) {
+        return mockResolveCfiImpl(cfi);
+      }
+      return null;
     }
     async init() {
       return this;
@@ -72,6 +81,7 @@ interface FakeRendererElement extends EventTarget {
   atEnd: boolean;
   openCalls: number;
   goToCalls: number;
+  readonly goToTargets: Array<{ index: number; anchor?: unknown }>;
   nextCalls: number;
   prevCalls: number;
   readonly frameTitles: string[];
@@ -79,7 +89,7 @@ interface FakeRendererElement extends EventTarget {
   setStyles(styles: string): void;
   setFrameTitle(title: string): void;
   open(book: unknown): void;
-  goTo(target: { index: number }): Promise<void>;
+  goTo(target: { index: number; anchor?: unknown }): Promise<void>;
   next(): Promise<void>;
   prev(): Promise<void>;
   destroy(): void;
@@ -99,6 +109,7 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
     atEnd: false,
     openCalls: 0,
     goToCalls: 0,
+    goToTargets: [],
     nextCalls: 0,
     prevCalls: 0,
     setAttribute(name: string, value: string) {
@@ -111,8 +122,9 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
     open() {
       el.openCalls += 1;
     },
-    async goTo() {
+    async goTo(target: { index: number; anchor?: unknown }) {
       el.goToCalls += 1;
+      el.goToTargets.push(target);
     },
     async next() {
       el.nextCalls += 1;
@@ -132,6 +144,7 @@ afterEach(() => {
   mockRenditionLayout = undefined;
   lastCapturedLoader = undefined;
   epubConstructorCalls = 0;
+  mockResolveCfiImpl = undefined;
   vi.unstubAllGlobals();
 });
 
@@ -168,10 +181,18 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     expect(paginator.goToCalls).toBe(goToCallsBefore);
 
     // nextPage / previousPage delegate to paginator.next() / paginator.prev()
-    expect(await session.nextPage()).toEqual({ sectionIndex: 1, characterOffset: 0 });
+    expect(await session.nextPage()).toEqual({
+      sectionIndex: 1,
+      characterOffset: 0,
+      cfi: 'epubcfi(/6/6[ch2])',
+    });
     expect(paginator.nextCalls).toBe(1);
 
-    expect(await session.previousPage()).toEqual({ sectionIndex: 0, characterOffset: 0 });
+    expect(await session.previousPage()).toEqual({
+      sectionIndex: 0,
+      characterOffset: 0,
+      cfi: 'epubcfi(/6/4[ch1])',
+    });
     expect(paginator.prevCalls).toBe(1);
 
     // Bounds check via atStart / atEnd
@@ -215,10 +236,18 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     expect(session.currentLayout()).toBe('paginated');
     expect(fxl.attributes.has('flow')).toBe(false);
 
-    expect(await session.nextPage()).toEqual({ sectionIndex: 1, characterOffset: 0 });
+    expect(await session.nextPage()).toEqual({
+      sectionIndex: 1,
+      characterOffset: 0,
+      cfi: 'epubcfi(/6/6[ch2])',
+    });
     expect(fxl.nextCalls).toBe(1);
 
-    expect(await session.previousPage()).toEqual({ sectionIndex: 0, characterOffset: 0 });
+    expect(await session.previousPage()).toEqual({
+      sectionIndex: 0,
+      characterOffset: 0,
+      cfi: 'epubcfi(/6/4[ch1])',
+    });
     expect(fxl.prevCalls).toBe(1);
 
     await session.close();
@@ -418,5 +447,82 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     await expect(renderer.open(createEocdCountMismatchEpub())).rejects.toBeInstanceOf(UnsafeEpubArchiveError);
     await expect(renderer.open(createNumericXmlEntityTraversalEpub())).rejects.toBeInstanceOf(UnsafeEpubArchiveError);
     expect(epubConstructorCalls).toBe(0);
+  });
+
+  it('restores options.initialPosition.cfi via book.resolveCFI and wraps anchor errors safely', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const sentinelAnchor = { nodeType: 1 } as unknown as Element;
+    let resolvedInput: string | null = null;
+    mockResolveCfiImpl = (cfi) => {
+      resolvedInput = cfi;
+      return {
+        index: 1,
+        anchor: (doc) => {
+          if (!doc) throw new Error('broken doc');
+          return sentinelAnchor;
+        },
+      };
+    };
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes(), {
+      initialPosition: {
+        sectionIndex: 0,
+        characterOffset: 42,
+        cfi: 'epubcfi(/6/6[ch2]!/4/2/2/1:18)',
+      },
+    });
+
+    expect(resolvedInput).toBe('epubcfi(/6/6[ch2]!/4/2/2/1:18)');
+    const paginator = createdElements[0]!;
+    expect(paginator.goToTargets).toHaveLength(1);
+    expect(paginator.goToTargets[0]!.index).toBe(1);
+    expect(typeof paginator.goToTargets[0]!.anchor).toBe('function');
+
+    const anchorFn = paginator.goToTargets[0]!.anchor as (doc: Document) => unknown;
+    expect(anchorFn({} as Document)).toBe(sentinelAnchor);
+    expect(anchorFn(null as unknown as Document)).toBe(0);
+
+    await session.close();
+  });
+
+  it('falls back gracefully to initialIndex when initialPosition.cfi is malformed, out of bounds, or throws', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    // Case 1: resolveCFI throws
+    mockResolveCfiImpl = () => {
+      throw new Error('Invalid CFI syntax');
+    };
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const s1 = await renderer.open(createValidEpubBytes(), {
+      initialPosition: { sectionIndex: 1, characterOffset: 10, cfi: 'not-a-valid-cfi' },
+    });
+    expect(createdElements[0]!.goToTargets).toEqual([{ index: 1 }]);
+    await s1.close();
+
+    // Case 2: resolveCFI returns out-of-bounds index (-1)
+    mockResolveCfiImpl = () => ({ index: -1, anchor: () => null });
+    const s2 = await renderer.open(createValidEpubBytes(), {
+      initialPosition: { sectionIndex: 1, characterOffset: 5, cfi: 'epubcfi(/6/999!/4/2)' },
+    });
+    expect(createdElements[1]!.goToTargets).toEqual([{ index: 1 }]);
+    await s2.close();
   });
 });

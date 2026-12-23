@@ -8,10 +8,12 @@ import {
 } from '../renderer';
 import {
   createIndexedDbLibraryStore,
+  createReadingPositionStore,
   LibraryStorageError,
   loadReadingPreferences,
   saveReadingPreferences,
   type LibraryStore,
+  type ReadingPositionStore,
   type StoredBookMetadata,
 } from '../storage';
 
@@ -31,10 +33,12 @@ function getRequiredElement<T extends HTMLElement>(id: string): T {
 
 export interface AppControllerOptions {
   readonly store?: LibraryStore;
+  readonly positionStore?: ReadingPositionStore;
 }
 
 export function initKathaApp(options?: AppControllerOptions): void {
   const store = options?.store ?? createIndexedDbLibraryStore();
+  const positionStore = options?.positionStore ?? createReadingPositionStore(store);
 
   const mainEl = getRequiredElement<HTMLElement>('app');
   const pageHeading = getRequiredElement<HTMLHeadingElement>('page-heading');
@@ -93,11 +97,25 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const flushActivePosition = (updatedAt?: number): Promise<void> => {
+    if (!activeSession || !activeBookId) {
+      return Promise.resolve();
+    }
+    try {
+      return positionStore.savePosition(activeBookId, activeSession.currentPosition(), updatedAt);
+    } catch {
+      return Promise.resolve();
+    }
+  };
+
   const renderer = createBookRenderer({
     container: readerViewport,
     onPositionChange: (position) => {
       if (activeSession) {
         updateSectionControls(activeSession, position);
+        if (activeBookId) {
+          void positionStore.savePosition(activeBookId, position);
+        }
       }
     },
   });
@@ -146,19 +164,35 @@ export function initKathaApp(options?: AppControllerOptions): void {
     mainEl.focus();
   };
 
-  const openStoredBook = async (id: string): Promise<void> => {
+  const openStoredBook = async (id: string, isStartupRestore = false): Promise<void> => {
     try {
       const record = await store.getBook(id);
       if (!record) {
-        announceError('Could not find that book in your local library.');
+        await positionStore.removeBookPosition(id).catch(() => {});
+        if (!isStartupRestore) {
+          announceError('Could not find that book in your local library.');
+        }
         await refreshLibraryList();
         return;
       }
 
+      const savedPosition = await positionStore.getPosition(id).catch(() => null);
+      const initialPosition: BookPosition | undefined = savedPosition
+        ? {
+            sectionIndex: savedPosition.sectionIndex,
+            characterOffset: savedPosition.characterOffset,
+            ...(savedPosition.cfi !== undefined ? { cfi: savedPosition.cfi } : {}),
+          }
+        : undefined;
+
       await closeActiveSession();
-      const session = await renderer.open(record.data, { layout: preferredLayout });
+      const session = await renderer.open(record.data, {
+        layout: preferredLayout,
+        ...(initialPosition !== undefined ? { initialPosition } : {}),
+      });
       activeSession = session;
       activeBookId = id;
+      void positionStore.savePosition(id, session.currentPosition());
       await store.touchBook(id).catch(() => {});
       showReaderView(session);
       const fixedLayoutNote = session.supportsLayoutSwitching
@@ -174,6 +208,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const removeStoredBook = async (book: StoredBookMetadata): Promise<void> => {
     try {
       await store.deleteBook(book.id);
+      await positionStore.removeBookPosition(book.id).catch(() => {});
       const remaining = await refreshLibraryList();
       announceStatus(`Removed "${book.title}" from your library.`);
 
@@ -292,6 +327,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
 
       activeBookId = savedId;
+      if (savedId) {
+        void positionStore.savePosition(savedId, session.currentPosition());
+      }
       showReaderView(session);
       const fixedLayoutNote = session.supportsLayoutSwitching
         ? ''
@@ -356,7 +394,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
   // Reader toolbar controls
   backToLibraryButton.addEventListener('click', () => {
     const previousId = activeBookId ?? undefined;
+    const flushTime = Date.now();
+    const savePromise = flushActivePosition(flushTime);
     activeBookId = null;
+    // Synchronously clear activeBookId in localStorage, then persist to IDB after position flush
+    void savePromise.then(() => positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1)));
+    void positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1));
     void showLibraryView(previousId).then(() => {
       announceStatus('Returned to library.');
     });
@@ -418,9 +461,30 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   });
 
-  // Initialize title and load persisted library
+  // Flush reading position on pagehide and tab backgrounding
+  window.addEventListener('pagehide', () => {
+    void flushActivePosition();
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      void flushActivePosition();
+    }
+  });
+
+  // Initialize title, reconcile persisted reading state, and restore active book if present
+  const initializeApp = async (): Promise<void> => {
+    const [reconciled] = await Promise.all([
+      positionStore.reconcileOnStartup().catch(() => ({ activeBookId: null, positions: new Map() })),
+      refreshLibraryList(),
+    ]);
+    if (reconciled.activeBookId) {
+      await openStoredBook(reconciled.activeBookId, true);
+    }
+  };
+
   document.title = appTitle();
-  void refreshLibraryList();
+  void initializeApp();
 }
 
 function isFormControlTarget(target: EventTarget | null): boolean {

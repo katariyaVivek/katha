@@ -46,6 +46,7 @@ export class EPUB {
   dir?: string;
   splitTOCHref?: (href: string) => [string, string | null];
   getTOCFragment?: (doc: Document, id: string) => Element | null;
+  resolveCFI?: (cfi: string) => { index: number; anchor: (doc: Document) => Element | Range | null } | null;
   resolveHref?: (href: string) => { index: number; anchor: (doc: Document) => Element | Range } | null;
   isExternal?: (uri: string) => boolean;
 }

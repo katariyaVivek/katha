@@ -1,0 +1,437 @@
+import type { BookPosition } from './contract';
+import { fromRange, joinIndir } from './vendor/foliate-js/epubcfi.js';
+
+const NODE_TYPE_ELEMENT = 1;
+const NODE_TYPE_TEXT = 3;
+
+const BLOCK_TAG_NAMES = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'dd',
+  'details',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'ul',
+]);
+
+const SKIPPED_TAG_NAMES = new Set(['script', 'style', 'noscript']);
+
+export interface SentenceAnchor {
+  readonly range: Range;
+  readonly node: Text;
+  readonly offset: number;
+}
+
+function getTagName(node: Node): string {
+  const el = node as Element;
+  return (el.localName ?? el.nodeName ?? '').toLowerCase();
+}
+
+function isBlockElement(node: Node): boolean {
+  return node.nodeType === NODE_TYPE_ELEMENT && BLOCK_TAG_NAMES.has(getTagName(node));
+}
+
+function isSkippedElement(node: Node): boolean {
+  return node.nodeType === NODE_TYPE_ELEMENT && SKIPPED_TAG_NAMES.has(getTagName(node));
+}
+
+function collectTextNodes(root: Node, stopAtNestedBlocks: boolean): Text[] {
+  const result: Text[] = [];
+  const visit = (node: Node, isRoot: boolean): void => {
+    if (node.nodeType === NODE_TYPE_TEXT) {
+      result.push(node as Text);
+      return;
+    }
+    if (node.nodeType !== NODE_TYPE_ELEMENT) {
+      return;
+    }
+    if (isSkippedElement(node)) {
+      return;
+    }
+    if (!isRoot && stopAtNestedBlocks && isBlockElement(node)) {
+      return;
+    }
+    const children = node.childNodes;
+    if (!children) return;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (child) {
+        visit(child, false);
+      }
+    }
+  };
+  visit(root, true);
+  return result;
+}
+
+function findNextNonWhitespaceTextNode(doc: Document, startNode: Node): Text | null {
+  const root = doc.body ?? doc.documentElement;
+  if (!root) return null;
+  const allText = collectTextNodes(root, false);
+  const startIndex = allText.indexOf(startNode as Text);
+  if (startIndex !== -1) {
+    for (let i = startIndex + 1; i < allText.length; i += 1) {
+      const candidate = allText[i]!;
+      if ((candidate.nodeValue ?? '').trim().length > 0) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+  return allText.find((n) => (n.nodeValue ?? '').trim().length > 0) ?? null;
+}
+
+function resolveStartTextPoint(
+  range: Range,
+): { doc: Document; node: Text; offset: number } | null {
+  const startContainer = range.startContainer;
+  if (!startContainer) return null;
+  const doc = startContainer.ownerDocument;
+  if (!doc) return null;
+
+  if (startContainer.nodeType === NODE_TYPE_TEXT) {
+    const textNode = startContainer as Text;
+    const raw = textNode.nodeValue ?? '';
+    const clamped = Math.max(0, Math.min(range.startOffset, raw.length));
+    // If remaining text from clamped offset is purely whitespace, advance to next text node
+    if (raw.slice(clamped).trim().length === 0) {
+      const next = findNextNonWhitespaceTextNode(doc, textNode);
+      if (next) {
+        const nextVal = next.nodeValue ?? '';
+        const firstNonWs = nextVal.search(/\S/);
+        return { doc, node: next, offset: firstNonWs === -1 ? 0 : firstNonWs };
+      }
+    }
+    return { doc, node: textNode, offset: clamped };
+  }
+
+  if (startContainer.nodeType === NODE_TYPE_ELEMENT) {
+    const children = startContainer.childNodes;
+    const childIndex = Math.max(0, Math.min(range.startOffset, children?.length ?? 0));
+    if (children) {
+      for (let i = childIndex; i < children.length; i += 1) {
+        const child = children[i];
+        if (!child) continue;
+        const nodes = collectTextNodes(child, false);
+        const nonEmpty = nodes.find((n) => (n.nodeValue ?? '').trim().length > 0);
+        if (nonEmpty) {
+          const val = nonEmpty.nodeValue ?? '';
+          const firstNonWs = val.search(/\S/);
+          return { doc, node: nonEmpty, offset: firstNonWs === -1 ? 0 : firstNonWs };
+        }
+      }
+    }
+    const fallback = collectTextNodes(startContainer, false).find(
+      (n) => (n.nodeValue ?? '').trim().length > 0,
+    );
+    if (fallback) {
+      const val = fallback.nodeValue ?? '';
+      const firstNonWs = val.search(/\S/);
+      return { doc, node: fallback, offset: firstNonWs === -1 ? 0 : firstNonWs };
+    }
+  }
+
+  return null;
+}
+
+function findContainingBlock(node: Node, doc: Document): Node {
+  let current: Node | null = node.parentNode;
+  while (current && current !== doc.documentElement) {
+    if (isBlockElement(current)) {
+      return current;
+    }
+    current = current.parentNode;
+  }
+  return doc.body ?? doc.documentElement ?? node;
+}
+
+function skipLeadingWhitespace(text: string, index: number, limit: number): number {
+  let pos = index;
+  while (pos < limit && /\s/.test(text[pos]!)) {
+    pos += 1;
+  }
+  return pos;
+}
+
+function findSentenceStartFallback(text: string, targetOffset: number): number {
+  // Scan backward for sentence-ending punctuation followed by optional closing quotes/brackets and whitespace
+  const prefix = text.slice(0, targetOffset);
+  const boundaryPattern = /[.!?…]["'”’)\]]*\s+/g;
+  let lastBoundaryEnd = 0;
+  let match: RegExpExecArray | null = boundaryPattern.exec(prefix);
+  while (match !== null) {
+    lastBoundaryEnd = match.index + match[0].length;
+    match = boundaryPattern.exec(prefix);
+  }
+  return skipLeadingWhitespace(text, lastBoundaryEnd, text.length);
+}
+
+/**
+ * Given a block of plain text and a character offset within it, returns the
+ * character offset of the start of the sentence containing `offset`.
+ *
+ * If `offset` lands on whitespace between sentences, it advances to the next
+ * non-whitespace character first so the reader anchors to the upcoming sentence.
+ */
+export function findSentenceStartOffset(
+  text: string,
+  offset: number,
+  language?: string,
+): number {
+  if (text.length === 0) return 0;
+
+  let target = Math.max(0, Math.min(offset, text.length));
+
+  // If target is at or on whitespace, advance to the start of the next word/sentence
+  if (target < text.length && /\s/.test(text[target]!)) {
+    const nextNonWs = skipLeadingWhitespace(text, target, text.length);
+    if (nextNonWs < text.length) {
+      target = nextNonWs;
+    } else {
+      // Trailing whitespace at end of block: step back to last non-whitespace char
+      let prev = target - 1;
+      while (prev > 0 && /\s/.test(text[prev]!)) {
+        prev -= 1;
+      }
+      target = Math.max(0, prev);
+    }
+  } else if (target === text.length && target > 0) {
+    let prev = target - 1;
+    while (prev > 0 && /\s/.test(text[prev]!)) {
+      prev -= 1;
+    }
+    target = Math.max(0, prev);
+  }
+
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    try {
+      const segmenter = new Intl.Segmenter(language || 'en', { granularity: 'sentence' });
+      let lastStart = 0;
+      for (const seg of segmenter.segment(text)) {
+        const segStart = seg.index;
+        const segEnd = segStart + seg.segment.length;
+        if (target >= segStart && target < segEnd) {
+          return skipLeadingWhitespace(text, segStart, segEnd);
+        }
+        lastStart = segStart;
+      }
+      return skipLeadingWhitespace(text, lastStart, text.length);
+    } catch {
+      // Fall back to deterministic regex scanner
+    }
+  }
+
+  return findSentenceStartFallback(text, target);
+}
+
+/**
+ * Snaps the start of a visible DOM Range to the start of its containing sentence
+ * and returns a collapsed Range at that sentence boundary.
+ */
+export function snapRangeToSentenceStart(
+  range: Range,
+  language?: string,
+): SentenceAnchor | null {
+  const startPoint = resolveStartTextPoint(range);
+  if (!startPoint) return null;
+
+  const { doc, node: startNode, offset: startOffset } = startPoint;
+  const block = findContainingBlock(startNode, doc);
+
+  // Collect text nodes in this block; if startNode is inside a nested block, fall back to all text nodes
+  let blockTextNodes = collectTextNodes(block, true);
+  if (!blockTextNodes.includes(startNode)) {
+    blockTextNodes = collectTextNodes(block, false);
+  }
+  if (!blockTextNodes.includes(startNode)) {
+    blockTextNodes = [startNode];
+  }
+
+  let flatOffset = 0;
+  let blockText = '';
+  let foundStart = false;
+  for (const textNode of blockTextNodes) {
+    const value = textNode.nodeValue ?? '';
+    if (textNode === startNode) {
+      flatOffset = blockText.length + Math.max(0, Math.min(startOffset, value.length));
+      foundStart = true;
+    }
+    blockText += value;
+  }
+
+  if (!foundStart) {
+    flatOffset = 0;
+  }
+
+  const sentenceFlatOffset = findSentenceStartOffset(blockText, flatOffset, language);
+
+  // Map sentenceFlatOffset back to (Text, nodeOffset)
+  let remaining = sentenceFlatOffset;
+  let anchorNode: Text = startNode;
+  let anchorOffset = startOffset;
+  for (const textNode of blockTextNodes) {
+    const len = (textNode.nodeValue ?? '').length;
+    if (remaining < len || (remaining === len && textNode === blockTextNodes[blockTextNodes.length - 1])) {
+      anchorNode = textNode;
+      anchorOffset = Math.min(remaining, len);
+      break;
+    }
+    remaining -= len;
+  }
+
+  if (typeof doc.createRange !== 'function') {
+    return null;
+  }
+
+  const collapsed = doc.createRange();
+  collapsed.setStart(anchorNode, anchorOffset);
+  collapsed.collapse(true);
+  return { range: collapsed, node: anchorNode, offset: anchorOffset };
+}
+
+/**
+ * Computes the character offset from the start of the active section's trimmed
+ * plain text (matching `getSectionPlainText`) to `(anchorNode, anchorOffset)`.
+ *
+ * Guarantees a non-negative integer that never exceeds the current reading
+ * position and never changes when text is appended after the anchor.
+ */
+export function computeSectionCharacterOffset(
+  doc: Document,
+  anchorNode: Node,
+  anchorOffset: number,
+): number {
+  const root = doc.body ?? doc.documentElement;
+  if (!root) return 0;
+
+  const rawText = root.textContent ?? '';
+  if (rawText.length === 0) return 0;
+
+  const trimmed = rawText.trim();
+  const leadingTrim = rawText.length - rawText.trimStart().length;
+
+  let rawOffset = 0;
+  let found = false;
+
+  const walk = (node: Node): void => {
+    if (found) return;
+    if (node === anchorNode) {
+      if (node.nodeType === NODE_TYPE_TEXT) {
+        const len = (node.nodeValue ?? '').length;
+        rawOffset += Math.max(0, Math.min(anchorOffset, len));
+      } else if (node.nodeType === NODE_TYPE_ELEMENT) {
+        const children = node.childNodes;
+        const limit = Math.max(0, Math.min(anchorOffset, children?.length ?? 0));
+        for (let i = 0; i < limit; i += 1) {
+          const child = children[i];
+          if (child) {
+            rawOffset += (child.textContent ?? '').length;
+          }
+        }
+      }
+      found = true;
+      return;
+    }
+    if (node.nodeType === NODE_TYPE_TEXT) {
+      rawOffset += (node.nodeValue ?? '').length;
+      return;
+    }
+    const children = node.childNodes;
+    if (!children) return;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (child) {
+        walk(child);
+        if (found) return;
+      }
+    }
+  };
+
+  walk(root);
+
+  if (!found) {
+    return 0;
+  }
+
+  return Math.max(0, Math.min(rawOffset - leadingTrim, trimmed.length));
+}
+
+/**
+ * Builds a sentence-anchored `BookPosition` from a `relocate` event's section
+ * index, section CFI, and visible DOM range.
+ */
+export function buildSentencePosition(
+  sectionIndex: number,
+  sectionCfi: string | undefined,
+  visibleRange: Range | null | undefined,
+  language?: string,
+): BookPosition {
+  if (visibleRange) {
+    try {
+      const anchor = snapRangeToSentenceStart(visibleRange, language);
+      if (anchor) {
+        const doc = anchor.node.ownerDocument;
+        const characterOffset = doc
+          ? computeSectionCharacterOffset(doc, anchor.node, anchor.offset)
+          : 0;
+        let cfi: string | undefined;
+        if (sectionCfi) {
+          try {
+            const rangeCfi = fromRange(anchor.range);
+            if (rangeCfi) {
+              cfi = joinIndir(sectionCfi, rangeCfi);
+            }
+          } catch {
+            // Fall back to section-level CFI if range serialization fails
+            cfi = sectionCfi;
+          }
+        }
+        return {
+          sectionIndex,
+          characterOffset,
+          ...(cfi !== undefined ? { cfi } : {}),
+        };
+      }
+    } catch {
+      // Fall back gracefully if visibleRange is detached or invalid
+    }
+  }
+
+  return {
+    sectionIndex,
+    characterOffset: 0,
+    ...(sectionCfi !== undefined ? { cfi: sectionCfi } : {}),
+  };
+}

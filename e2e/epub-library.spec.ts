@@ -165,7 +165,13 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
 
-    // Reload and verify persistence in IndexedDB
+    // Reload while reading restores the active book directly in the reader
+    await page.reload();
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    // Return to library, reload, and verify persistence in IndexedDB
+    await page.getByRole('button', { name: 'Back to library' }).click();
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Katha' })).toBeVisible();
     await expect(page.locator('#book-list')).toContainText('The Lantern Harbor');

@@ -226,13 +226,13 @@ test.describe('reading mode select and adaptive page navigation', () => {
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
     await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
 
-    // Reload browser and reopen saved book -> should persist Paginated mode
+    // Reload browser -> should auto-reopen the active book in Paginated mode at Section 2 of 2
     await page.reload();
-    await page.getByRole('button', { name: 'Read The Lantern Harbor' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
     await expect(page.getByLabel('Layout')).toHaveValue('paginated');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
     await expect(page.getByRole('button', { name: 'Next page' })).toBeVisible();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
   });
 
   test('keeps fixed-layout EPUB playable, disables Layout select with status note, and turns spreads', async ({

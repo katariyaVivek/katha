@@ -1,0 +1,211 @@
+import { describe, expect, it } from 'vitest';
+import { extractPrefixText } from './contract';
+import {
+  buildSentencePosition,
+  computeSectionCharacterOffset,
+  findSentenceStartOffset,
+  snapRangeToSentenceStart,
+} from './sentence-anchor';
+
+interface FakeNode {
+  readonly nodeType: number;
+  readonly nodeName: string;
+  readonly localName?: string;
+  nodeValue?: string;
+  parentNode: FakeNode | null;
+  ownerDocument: FakeDocument;
+  readonly childNodes: FakeNode[];
+  readonly textContent: string;
+  id?: string;
+}
+
+interface FakeRange {
+  startContainer: FakeNode;
+  startOffset: number;
+  endContainer: FakeNode;
+  endOffset: number;
+  collapsed: boolean;
+  setStart(node: FakeNode, offset: number): void;
+  setEnd(node: FakeNode, offset: number): void;
+  collapse(toStart?: boolean): void;
+}
+
+interface FakeDocument {
+  documentElement: FakeNode;
+  body: FakeNode;
+  createRange(): FakeRange;
+}
+
+function createFakeDom(buildBody: (createEl: (tag: string, children: FakeNode[]) => FakeNode, createText: (value: string) => FakeNode) => FakeNode): FakeDocument {
+  const doc: FakeDocument = {
+    documentElement: null as unknown as FakeNode,
+    body: null as unknown as FakeNode,
+    createRange() {
+      const r: FakeRange = {
+        startContainer: doc.body,
+        startOffset: 0,
+        endContainer: doc.body,
+        endOffset: 0,
+        collapsed: true,
+        setStart(node: FakeNode, offset: number) {
+          r.startContainer = node;
+          r.startOffset = offset;
+          r.collapsed = r.startContainer === r.endContainer && r.startOffset === r.endOffset;
+        },
+        setEnd(node: FakeNode, offset: number) {
+          r.endContainer = node;
+          r.endOffset = offset;
+          r.collapsed = r.startContainer === r.endContainer && r.startOffset === r.endOffset;
+        },
+        collapse(toStart = false) {
+          if (toStart) {
+            r.endContainer = r.startContainer;
+            r.endOffset = r.startOffset;
+          } else {
+            r.startContainer = r.endContainer;
+            r.startOffset = r.endOffset;
+          }
+          r.collapsed = true;
+        },
+      };
+      return r;
+    },
+  };
+
+  const createText = (value: string): FakeNode => ({
+    nodeType: 3,
+    nodeName: '#text',
+    nodeValue: value,
+    parentNode: null,
+    ownerDocument: doc,
+    childNodes: [],
+    get textContent() {
+      return this.nodeValue ?? '';
+    },
+  });
+
+  const createEl = (tag: string, children: FakeNode[]): FakeNode => {
+    const el: FakeNode = {
+      nodeType: 1,
+      nodeName: tag.toUpperCase(),
+      localName: tag.toLowerCase(),
+      parentNode: null,
+      ownerDocument: doc,
+      childNodes: children,
+      get textContent() {
+        return this.childNodes.map((c) => c.textContent).join('');
+      },
+    };
+    for (const child of children) {
+      child.parentNode = el;
+    }
+    return el;
+  };
+
+  const head = createEl('head', []);
+  const body = buildBody(createEl, createText);
+  const html = createEl('html', [head, body]);
+  doc.documentElement = html;
+  doc.body = body;
+  return doc;
+}
+
+describe('sentence-anchor', () => {
+  it('snaps mid-sentence offsets and inter-sentence whitespace to the containing sentence start', () => {
+    const paragraph = 'First sentence. Second sentence! Third sentence?';
+    const secondIdx = paragraph.indexOf('Second');
+    const thirdIdx = paragraph.indexOf('Third');
+
+    // Inside first sentence -> 0
+    expect(findSentenceStartOffset(paragraph, 6, 'en')).toBe(0);
+    // On the space right after "First sentence." -> advances to "Second sentence!"
+    expect(findSentenceStartOffset(paragraph, secondIdx - 1, 'en')).toBe(secondIdx);
+    // Mid-way through second sentence -> start of "Second sentence!"
+    expect(findSentenceStartOffset(paragraph, secondIdx + 8, 'en')).toBe(secondIdx);
+    // Mid-way through third sentence -> start of "Third sentence?"
+    expect(findSentenceStartOffset(paragraph, thirdIdx + 4, 'en')).toBe(thirdIdx);
+  });
+
+  it('snaps across inline elements within the same paragraph block and computes accurate characterOffset', () => {
+    let emText!: FakeNode;
+    let tailText!: FakeNode;
+    const doc = createFakeDom((el, text) =>
+      el('body', [
+        text('\n  '),
+        el('h1', [text('Chapter 1')]),
+        text('\n  '),
+        el('p', [
+          text('The bells rang softly. '),
+          el('em', [(emText = text('Lanterns'))]),
+          (tailText = text(' flickered along the quay. Fog settled over the pier.')),
+        ]),
+        text('\n'),
+      ]),
+    );
+
+    // Point into the middle of "Lanterns flickered along the quay." inside tailText
+    const visibleRange = doc.createRange();
+    visibleRange.setStart(tailText, 12); // inside "along"
+    visibleRange.setEnd(tailText, 20);
+
+    const anchor = snapRangeToSentenceStart(visibleRange as unknown as Range, 'en');
+    expect(anchor).not.toBeNull();
+    // Should snap back across <em> to the start of "Lanterns"
+    expect(anchor!.node).toBe(emText as unknown as Text);
+    expect(anchor!.offset).toBe(0);
+    expect(anchor!.range.collapsed).toBe(true);
+
+    const charOffset = computeSectionCharacterOffset(
+      doc as unknown as Document,
+      anchor!.node,
+      anchor!.offset,
+    );
+    const trimmedBody = doc.body.textContent.trim();
+    expect(trimmedBody.slice(charOffset)).toMatch(/^Lanterns flickered along the quay\./);
+
+    // Build full sentence position with CFI
+    const pos = buildSentencePosition(
+      0,
+      'epubcfi(/6/4[ch1])',
+      visibleRange as unknown as Range,
+      'en',
+    );
+    expect(pos.sectionIndex).toBe(0);
+    expect(pos.characterOffset).toBe(charOffset);
+    expect(pos.cfi).toBeDefined();
+    expect(pos.cfi).toMatch(/^epubcfi\(\/6\/4\[ch1\]!\/4\//);
+  });
+
+  it('preserves the no-spoiler invariant with extractPrefixText when later text is appended', () => {
+    let targetText!: FakeNode;
+    const buildDoc = (extraText: string) =>
+      createFakeDom((el, text) =>
+        el('body', [
+          text('  '),
+          el('p', [
+            (targetText = text(`Opening sentence. Second sentence here.${extraText}`)),
+          ]),
+        ]),
+      );
+
+    const docShort = buildDoc('');
+    const rangeShort = docShort.createRange();
+    rangeShort.setStart(targetText, 25); // mid "Second sentence here."
+    rangeShort.collapse(true);
+    const posShort = buildSentencePosition(0, 'epubcfi(/6/4)', rangeShort as unknown as Range, 'en');
+    const prefixShort = extractPrefixText([docShort.body.textContent.trim()], posShort);
+
+    const docLong = buildDoc(' Spoiler reveal in a later sentence!');
+    const rangeLong = docLong.createRange();
+    rangeLong.setStart(targetText, 25);
+    rangeLong.collapse(true);
+    const posLong = buildSentencePosition(0, 'epubcfi(/6/4)', rangeLong as unknown as Range, 'en');
+    const prefixLong = extractPrefixText([docLong.body.textContent.trim()], posLong);
+
+    expect(posLong.characterOffset).toBe(posShort.characterOffset);
+    expect(posLong.cfi).toBe(posShort.cfi);
+    expect(prefixLong.text).toBe(prefixShort.text);
+    expect(prefixLong.text).toBe('Opening sentence. ');
+    expect(prefixLong.text).not.toContain('Spoiler');
+  });
+});

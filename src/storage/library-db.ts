@@ -30,6 +30,20 @@ export interface StoredBookRecord {
   readonly data: ArrayBuffer;
 }
 
+export interface StoredReadingPosition {
+  readonly bookId: string;
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly cfi?: string;
+  readonly updatedAt: number;
+}
+
+export interface ActiveSessionState {
+  readonly key: 'active';
+  readonly activeBookId: string | null;
+  readonly updatedAt: number;
+}
+
 export class LibraryStorageError extends Error {
   readonly code: 'UNAVAILABLE' | 'QUOTA_EXCEEDED' | 'STORAGE_ERROR';
 
@@ -41,9 +55,12 @@ export class LibraryStorageError extends Error {
 }
 
 const DEFAULT_DB_NAME = 'katha-library';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE_BOOKS = 'books';
 const STORE_BLOBS = 'blobs';
+const STORE_POSITIONS = 'positions';
+const STORE_SESSION = 'session';
+const ACTIVE_SESSION_KEY = 'active' as const;
 
 function classifyStorageError(err: unknown, fallbackMessage: string): LibraryStorageError {
   if (err instanceof LibraryStorageError) {
@@ -97,6 +114,11 @@ export interface LibraryStore {
   getBook(id: string): Promise<StoredBookRecord | null>;
   touchBook(id: string): Promise<void>;
   deleteBook(id: string): Promise<void>;
+  getReadingPosition(bookId: string): Promise<StoredReadingPosition | null>;
+  saveReadingPosition(position: StoredReadingPosition): Promise<void>;
+  deleteReadingPosition(bookId: string): Promise<void>;
+  getActiveSession(): Promise<ActiveSessionState | null>;
+  setActiveSession(activeBookId: string | null, updatedAt?: number): Promise<void>;
 }
 
 /**
@@ -132,6 +154,12 @@ export function createIndexedDbLibraryStore(
         }
         if (!db.objectStoreNames.contains(STORE_BLOBS)) {
           db.createObjectStore(STORE_BLOBS, { keyPath: 'id' });
+        }
+        if (!db.objectStoreNames.contains(STORE_POSITIONS)) {
+          db.createObjectStore(STORE_POSITIONS, { keyPath: 'bookId' });
+        }
+        if (!db.objectStoreNames.contains(STORE_SESSION)) {
+          db.createObjectStore(STORE_SESSION, { keyPath: 'key' });
         }
       };
 
@@ -238,13 +266,103 @@ export function createIndexedDbLibraryStore(
     async deleteBook(id: string): Promise<void> {
       try {
         const db = await openDb();
-        const tx = db.transaction([STORE_BOOKS, STORE_BLOBS], 'readwrite');
+        const tx = db.transaction([STORE_BOOKS, STORE_BLOBS, STORE_POSITIONS, STORE_SESSION], 'readwrite');
         const done = transactionComplete(tx);
         tx.objectStore(STORE_BOOKS).delete(id);
         tx.objectStore(STORE_BLOBS).delete(id);
+        tx.objectStore(STORE_POSITIONS).delete(id);
+        const sessionStore = tx.objectStore(STORE_SESSION);
+        const currentSession = await requestToPromise<ActiveSessionState | undefined>(
+          sessionStore.get(ACTIVE_SESSION_KEY) as IDBRequest<ActiveSessionState | undefined>,
+        );
+        if (currentSession?.activeBookId === id) {
+          sessionStore.put({
+            key: ACTIVE_SESSION_KEY,
+            activeBookId: null,
+            updatedAt: Date.now(),
+          } satisfies ActiveSessionState);
+        }
         await done;
       } catch (err) {
         throw classifyStorageError(err, 'Could not remove the book from browser storage.');
+      }
+    },
+
+    async getReadingPosition(bookId: string): Promise<StoredReadingPosition | null> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_POSITIONS, 'readonly');
+        const done = transactionComplete(tx);
+        const record = await requestToPromise<StoredReadingPosition | undefined>(
+          tx.objectStore(STORE_POSITIONS).get(bookId) as IDBRequest<StoredReadingPosition | undefined>,
+        );
+        await done;
+        return record ?? null;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read saved reading position from browser storage.');
+      }
+    },
+
+    async saveReadingPosition(position: StoredReadingPosition): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_POSITIONS, 'readwrite');
+        const done = transactionComplete(tx);
+        const record: StoredReadingPosition = {
+          bookId: position.bookId,
+          sectionIndex: position.sectionIndex,
+          characterOffset: position.characterOffset,
+          ...(position.cfi !== undefined ? { cfi: position.cfi } : {}),
+          updatedAt: position.updatedAt,
+        };
+        tx.objectStore(STORE_POSITIONS).put(record);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save reading position to browser storage.');
+      }
+    },
+
+    async deleteReadingPosition(bookId: string): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_POSITIONS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_POSITIONS).delete(bookId);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not remove reading position from browser storage.');
+      }
+    },
+
+    async getActiveSession(): Promise<ActiveSessionState | null> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_SESSION, 'readonly');
+        const done = transactionComplete(tx);
+        const record = await requestToPromise<ActiveSessionState | undefined>(
+          tx.objectStore(STORE_SESSION).get(ACTIVE_SESSION_KEY) as IDBRequest<ActiveSessionState | undefined>,
+        );
+        await done;
+        return record ?? null;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read active session from browser storage.');
+      }
+    },
+
+    async setActiveSession(activeBookId: string | null, updatedAt = Date.now()): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_SESSION, 'readwrite');
+        const done = transactionComplete(tx);
+        const record: ActiveSessionState = {
+          key: ACTIVE_SESSION_KEY,
+          activeBookId,
+          updatedAt,
+        };
+        tx.objectStore(STORE_SESSION).put(record);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save active session to browser storage.');
       }
     },
   };
