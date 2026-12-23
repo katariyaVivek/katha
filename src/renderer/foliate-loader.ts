@@ -1,7 +1,12 @@
 import type { BookMetadata, BookSource, SectionInfo, TocItem } from './contract';
 import { buildFallbackSpineToc, flattenTocLabels, normalizeTocTree, stripHrefFragment } from './foliate-toc';
 import { attachSecurityTransforms } from './sanitizer';
-import { UnsafeEpubArchiveError, validateEntryName, validateEpubArchive } from './zip-validator';
+import {
+  EPUB_ARCHIVE_LIMITS,
+  UnsafeEpubArchiveError,
+  validateEntryName,
+  validateEpubArchive,
+} from './zip-validator';
 import {
   EPUB,
   type FoliateContributor,
@@ -9,13 +14,47 @@ import {
   type FoliateMetadata,
 } from './vendor/foliate-js/epub.js';
 
+export const METADATA_LIMITS = {
+  maxTitleLength: 256,
+  maxAuthorLength: 128,
+  maxAuthors: 10,
+  maxLanguageLength: 32,
+  maxFileNameLength: 255,
+} as const;
+
 const archiveTextDecoder = new TextDecoder('utf-8', { fatal: false });
+
+function clampString(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLength) {
+    return trimmed;
+  }
+  let end = maxLength;
+  const lastCodeUnit = trimmed.charCodeAt(end - 1);
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    end -= 1;
+  }
+  return trimmed.slice(0, end).trimEnd();
+}
+
+function assertCompressedSizeWithinLimit(byteLength: number): void {
+  if (byteLength > EPUB_ARCHIVE_LIMITS.maxCompressedBytes) {
+    throw new UnsafeEpubArchiveError([
+      {
+        code: 'MAX_COMPRESSED_BYTES_EXCEEDED',
+        message: `Archive compressed size (${byteLength} bytes) exceeds limit (${EPUB_ARCHIVE_LIMITS.maxCompressedBytes} bytes).`,
+      },
+    ]);
+  }
+}
 
 async function sourceToBytes(source: BookSource): Promise<Uint8Array> {
   if (source instanceof Blob) {
+    assertCompressedSizeWithinLimit(source.size);
     const buffer = await source.arrayBuffer();
     return new Uint8Array(buffer);
   }
+  assertCompressedSizeWithinLimit(source.byteLength);
   if (source instanceof ArrayBuffer) {
     return new Uint8Array(source);
   }
@@ -42,8 +81,10 @@ function normalizeContributorName(item: string | FoliateContributor): string | u
   return formatLanguageMap(item.name);
 }
 
-function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadata {
-  const title = formatLanguageMap(raw?.title) ?? 'Untitled Book';
+export function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadata {
+  const rawTitle = formatLanguageMap(raw?.title);
+  const clampedTitle = rawTitle !== undefined ? clampString(rawTitle, METADATA_LIMITS.maxTitleLength) : '';
+  const title = clampedTitle.length > 0 ? clampedTitle : 'Untitled Book';
 
   const rawAuthors = raw?.author;
   const authorList = Array.isArray(rawAuthors)
@@ -51,16 +92,29 @@ function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadata {
     : rawAuthors !== undefined
       ? [rawAuthors]
       : [];
-  const authors = authorList
-    .map(normalizeContributorName)
-    .filter((name): name is string => name !== undefined);
+  const authors: string[] = [];
+  for (const item of authorList) {
+    if (authors.length >= METADATA_LIMITS.maxAuthors) {
+      break;
+    }
+    const name = normalizeContributorName(item);
+    if (name !== undefined) {
+      const clampedName = clampString(name, METADATA_LIMITS.maxAuthorLength);
+      if (clampedName.length > 0) {
+        authors.push(clampedName);
+      }
+    }
+  }
 
   const rawLang = raw?.language;
-  const language = Array.isArray(rawLang)
+  const rawLanguage = Array.isArray(rawLang)
     ? rawLang.find((l) => typeof l === 'string' && l.trim().length > 0)?.trim()
     : typeof rawLang === 'string' && rawLang.trim().length > 0
       ? rawLang.trim()
       : undefined;
+  const clampedLanguage =
+    rawLanguage !== undefined ? clampString(rawLanguage, METADATA_LIMITS.maxLanguageLength) : '';
+  const language = clampedLanguage.length > 0 ? clampedLanguage : undefined;
 
   return {
     title,

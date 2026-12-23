@@ -1,7 +1,10 @@
 export {
   createIndexedDbLibraryStore,
+  DEFAULT_LIBRARY_STORAGE_LIMITS,
+  LIBRARY_METADATA_LIMITS,
   LibraryStorageError,
   type ActiveSessionState,
+  type LibraryStorageLimits,
   type LibraryStore,
   type SaveBookInput,
   type StoredBookMetadata,

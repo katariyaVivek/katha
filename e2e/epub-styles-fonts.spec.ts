@@ -68,6 +68,7 @@ function createStyledEpub(): Buffer {
 }
 
 async function waitForBlobChapterFrame(page: Page): Promise<Frame> {
+  await expect(page.locator('#reader-view')).toBeVisible({ timeout: 10_000 });
   let chapterFrame: Frame | null = null;
   await expect
     .poll(
@@ -479,6 +480,10 @@ html { scroll-behavior: smooth; }
 
         const frame = await waitForBlobChapterFrame(page);
         const fonts = await frame.evaluate(async () => {
+          // Ensure layout has run after #reader-view becomes visible so Chromium starts
+          // loading @font-face resources before document.fonts.ready settles.
+          document.body.getBoundingClientRect();
+          await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
           await document.fonts.ready;
           return [...document.fonts].map((f) => ({ family: f.family, status: f.status }));
         });
@@ -503,8 +508,8 @@ html { scroll-behavior: smooth; }
         }
       });
 
+      await page.goto('/');
       for (const testId of ['lay-fxl-layout-pre-paginated', 'css-epub-text-transform']) {
-        await page.goto('/');
         const epubBuffer = packageEpubDirectory(join(W3C_TESTS_DIR, testId));
         await page.locator('#epub-file-input').setInputFiles({
           name: `${testId}.epub`,
@@ -515,6 +520,9 @@ html { scroll-behavior: smooth; }
         const frame = await waitForBlobChapterFrame(page);
         const sheetCount = await frame.evaluate(() => document.styleSheets.length);
         expect(sheetCount).toBeGreaterThan(0);
+
+        await page.getByRole('button', { name: 'Back to library' }).click();
+        await expect(page.locator('#library-view')).toBeVisible();
       }
 
       expect(cspConsoleMessages).toEqual([]);

@@ -1,6 +1,7 @@
 import { appTitle } from '../app';
 import {
   createBookRenderer,
+  EPUB_ARCHIVE_LIMITS,
   MalformedXhtmlError,
   UnsafeEpubArchiveError,
   type BookPosition,
@@ -355,6 +356,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const handleIncomingFile = async (file: File): Promise<void> => {
     clearPendingUndo();
     try {
+      if (file.size > EPUB_ARCHIVE_LIMITS.maxCompressedBytes) {
+        throw new UnsafeEpubArchiveError([
+          {
+            code: 'MAX_COMPRESSED_BYTES_EXCEEDED',
+            message: `Archive compressed size (${file.size} bytes) exceeds limit (${EPUB_ARCHIVE_LIMITS.maxCompressedBytes} bytes).`,
+          },
+        ]);
+      }
       const buffer = await file.arrayBuffer();
       await closeActiveSession();
 

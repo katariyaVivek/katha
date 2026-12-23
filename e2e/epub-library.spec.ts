@@ -354,6 +354,226 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(page.locator('#library-empty')).toBeVisible();
   });
 
+  test('rejects oversized files (>100 MiB) fail-fast before reading bytes and announces an alert', async ({ page }) => {
+    await page.goto('/');
+
+    const arrayBufferCalled = await page.evaluate(() => {
+      const dropzone = document.querySelector('[data-testid="epub-dropzone"]');
+      if (!dropzone) throw new Error('Dropzone not found');
+      const file = new File([new Uint8Array([1, 2, 3, 4])], 'oversized.epub', {
+        type: 'application/epub+zip',
+      });
+      let called = false;
+      Object.defineProperty(file, 'size', { value: 100 * 1024 * 1024 + 1 });
+      Object.defineProperty(file, 'arrayBuffer', {
+        value: () => {
+          called = true;
+          return Promise.resolve(new ArrayBuffer(0));
+        },
+      });
+      const dt = new DataTransfer();
+      dt.items.add(file);
+      dropzone.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      return called;
+    });
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText(/too large to open safely/i);
+    expect(arrayBufferCalled).toBe(false);
+    await expect(page.locator('#reader-view')).toBeHidden();
+    await expect(page.locator('#library-empty')).toBeVisible();
+  });
+
+  test('deduplicates re-imported EPUBs by SHA-256 content hash even under a different file name', async ({ page }) => {
+    await page.goto('/');
+
+    const epubBuffer = createTwoChapterEpub('The Lantern Harbor');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-original.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epubBuffer,
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    await page.getByRole('button', { name: 'Back to library' }).click();
+    await expect(page.locator('#book-list .book-item')).toHaveCount(1);
+
+    const readBooksFromIdb = async () =>
+      page.evaluate(
+        () =>
+          new Promise<
+            Array<{
+              id: string;
+              title: string;
+              fileName: string;
+              contentHash?: string;
+              addedAt: number;
+              lastOpenedAt: number;
+            }>
+          >((resolve, reject) => {
+            const req = indexedDB.open('katha-library');
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+              const db = req.result;
+              const tx = db.transaction('books', 'readonly');
+              const getAll = tx.objectStore('books').getAll();
+              getAll.onerror = () => reject(getAll.error);
+              getAll.onsuccess = () => {
+                const res = getAll.result;
+                db.close();
+                resolve(res);
+              };
+            };
+          }),
+      );
+
+    const firstBooks = await readBooksFromIdb();
+    expect(firstBooks).toHaveLength(1);
+    const firstRecord = firstBooks[0]!;
+    expect(firstRecord.contentHash).toMatch(/^[0-9a-f]{64}$/);
+
+    // Re-import the exact same bytes under a different file name
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-renamed-copy.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epubBuffer,
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    await page.getByRole('button', { name: 'Back to library' }).click();
+    await expect(page.locator('#book-list .book-item')).toHaveCount(1);
+
+    const secondBooks = await readBooksFromIdb();
+    expect(secondBooks).toHaveLength(1);
+    const secondRecord = secondBooks[0]!;
+    expect(secondRecord.id).toBe(firstRecord.id);
+    expect(secondRecord.contentHash).toBe(firstRecord.contentHash);
+    expect(secondRecord.addedAt).toBe(firstRecord.addedAt);
+    expect(secondRecord.lastOpenedAt).toBeGreaterThanOrEqual(firstRecord.lastOpenedAt);
+    expect(secondRecord.fileName).toBe('lantern-renamed-copy.epub');
+  });
+
+  test('clamps hostile multi-megabyte OPF metadata and oversized file names without UI degradation', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    // Multi-megabyte dc:title (~1.5 MiB) and 150 oversized dc:creator entries.
+    // Stored uncompressed (STORE) so the archive stays within SEC-03's 100:1 compression ratio limit.
+    const hugeTitle = `HostileTitle_${'A'.repeat(1_500_000)}`;
+    const creatorsXml = Array.from(
+      { length: 150 },
+      (_, i) => `<dc:creator>Creator${i}_${'B'.repeat(300)}</dc:creator>`,
+    ).join('\n    ');
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:99999999-2222-4333-8444-555555555555</dc:identifier>
+    <dc:title>${hugeTitle}</dc:title>
+    ${creatorsXml}
+    <dc:language>en-${'x'.repeat(100)}</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p>Safe readable content inside an EPUB with hostile metadata.</p>
+  </body>
+</html>`;
+
+    const hostileEpub = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_STORE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    const hugeFileName = `${'F'.repeat(400)}.epub`;
+    await page.locator('#epub-file-input').setInputFiles({
+      name: hugeFileName,
+      mimeType: 'application/epub+zip',
+      buffer: hostileEpub,
+    });
+
+    await waitForChapterFrameWithText(page, 'Safe readable content inside an EPUB with hostile metadata.');
+
+    // Return to library and verify clamped rendering and IndexedDB persistence
+    await page.getByRole('button', { name: 'Back to library' }).click();
+    await expect(page.locator('#book-list .book-item')).toHaveCount(1);
+
+    const renderedTitle = await page.locator('#book-list .book-title').textContent();
+    expect(renderedTitle).not.toBeNull();
+    expect(renderedTitle!.startsWith('HostileTitle_')).toBe(true);
+    expect(renderedTitle!.length).toBeLessThanOrEqual(256);
+
+    const readAriaLabel = await page.locator('#book-list button[data-action="read"]').getAttribute('aria-label');
+    expect(readAriaLabel).toBe(`Read ${renderedTitle}`);
+
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
+
+    const storedBooks = await page.evaluate(
+      () =>
+        new Promise<
+          Array<{
+            title: string;
+            authors: string[];
+            language?: string;
+            fileName: string;
+          }>
+        >((resolve, reject) => {
+          const req = indexedDB.open('katha-library');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction('books', 'readonly');
+            const getAll = tx.objectStore('books').getAll();
+            getAll.onerror = () => reject(getAll.error);
+            getAll.onsuccess = () => {
+              const res = getAll.result;
+              db.close();
+              resolve(res);
+            };
+          };
+        }),
+    );
+
+    expect(storedBooks).toHaveLength(1);
+    const stored = storedBooks[0]!;
+    expect(stored.title.length).toBeLessThanOrEqual(256);
+    expect(stored.authors.length).toBeLessThanOrEqual(10);
+    for (const author of stored.authors) {
+      expect(author.length).toBeLessThanOrEqual(128);
+    }
+    expect((stored.language ?? '').length).toBeLessThanOrEqual(32);
+    expect(stored.fileName.length).toBeLessThanOrEqual(255);
+  });
+
   test('moves focus to the next book on removal, supports inline Undo, and focuses Open EPUB when empty', async ({
     page,
   }) => {

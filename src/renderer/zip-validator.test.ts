@@ -117,7 +117,19 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     const valid = createValidEpub();
     const tooLargeCompressed = await validateEpubArchive(valid, { maxCompressedBytes: 32 });
     expect(tooLargeCompressed.ok).toBe(false);
-    expect(tooLargeCompressed.violations.some((v) => v.code === 'MAX_COMPRESSED_BYTES_EXCEEDED')).toBe(true);
+    expect(tooLargeCompressed.violations).toHaveLength(1);
+    expect(tooLargeCompressed.violations[0]?.code).toBe('MAX_COMPRESSED_BYTES_EXCEEDED');
+    expect(tooLargeCompressed.summary.entryCount).toBe(0);
+    expect(tooLargeCompressed.summary.uncompressedBytes).toBe(0);
+
+    // Non-ZIP garbage exceeding maxCompressedBytes must return immediately without MALFORMED_ARCHIVE
+    const oversizedGarbage = new Uint8Array(64);
+    const tooLargeGarbage = await validateEpubArchive(oversizedGarbage, { maxCompressedBytes: 32 });
+    expect(tooLargeGarbage.ok).toBe(false);
+    expect(tooLargeGarbage.violations).toHaveLength(1);
+    expect(tooLargeGarbage.violations[0]?.code).toBe('MAX_COMPRESSED_BYTES_EXCEEDED');
+    expect(tooLargeGarbage.summary.entryCount).toBe(0);
+    expect(tooLargeGarbage.summary.compressedBytes).toBe(64);
 
     const tooLargeUncompressed = await validateEpubArchive(valid, { maxUncompressedBytes: 64 });
     expect(tooLargeUncompressed.ok).toBe(false);

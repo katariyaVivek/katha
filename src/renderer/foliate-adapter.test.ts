@@ -76,8 +76,9 @@ vi.mock('./vendor/foliate-js/paginator.js', () => ({}));
 vi.mock('./vendor/foliate-js/fixed-layout.js', () => ({}));
 
 import { FoliateBookRenderer } from './foliate-adapter';
+import { METADATA_LIMITS, normalizeMetadata } from './foliate-loader';
 import { READER_CONTENT_STYLES } from './foliate-styles';
-import { UnsafeEpubArchiveError } from './zip-validator';
+import { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError } from './zip-validator';
 
 function createValidEpubBytes(): Uint8Array {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -491,6 +492,61 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     await expect(renderer.open(createEocdCountMismatchEpub())).rejects.toBeInstanceOf(UnsafeEpubArchiveError);
     await expect(renderer.open(createNumericXmlEntityTraversalEpub())).rejects.toBeInstanceOf(UnsafeEpubArchiveError);
     expect(epubConstructorCalls).toBe(0);
+  });
+
+  it('rejects oversized Blob and typed-array sources before reading arrayBuffer or parsing ZIP', async () => {
+    const renderer = new FoliateBookRenderer();
+
+    const oversizedBlob = new Blob(['tiny']);
+    Object.defineProperty(oversizedBlob, 'size', {
+      value: EPUB_ARCHIVE_LIMITS.maxCompressedBytes + 1,
+    });
+    const arrayBufferSpy = vi.spyOn(oversizedBlob, 'arrayBuffer');
+
+    await expect(renderer.open(oversizedBlob)).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof UnsafeEpubArchiveError && err.violations[0]?.code === 'MAX_COMPRESSED_BYTES_EXCEEDED',
+    );
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+    expect(epubConstructorCalls).toBe(0);
+
+    const oversizedBytes = new Uint8Array(4);
+    Object.defineProperty(oversizedBytes, 'byteLength', {
+      value: EPUB_ARCHIVE_LIMITS.maxCompressedBytes + 1,
+    });
+    await expect(renderer.open(oversizedBytes)).rejects.toSatisfy(
+      (err: unknown) =>
+        err instanceof UnsafeEpubArchiveError && err.violations[0]?.code === 'MAX_COMPRESSED_BYTES_EXCEEDED',
+    );
+    expect(epubConstructorCalls).toBe(0);
+  });
+
+  it('clamps oversized title, author names, author count, and language in normalizeMetadata', () => {
+    const hugeTitle = `  ${'T'.repeat(5_000)}  `;
+    const hugeAuthors = [
+      '   ',
+      ...Array.from({ length: 50 }, (_, i) => `Author ${i} ${'A'.repeat(300)}`),
+    ];
+    const hugeLanguage = `en-${'x'.repeat(100)}`;
+
+    const normalized = normalizeMetadata({
+      title: hugeTitle,
+      author: hugeAuthors,
+      language: hugeLanguage,
+    });
+
+    expect(normalized.title.length).toBe(METADATA_LIMITS.maxTitleLength);
+    expect(normalized.authors).toHaveLength(METADATA_LIMITS.maxAuthors);
+    for (const author of normalized.authors) {
+      expect(author.length).toBe(METADATA_LIMITS.maxAuthorLength);
+    }
+    expect(normalized.language?.length).toBe(METADATA_LIMITS.maxLanguageLength);
+
+    // Surrogate pair at the clamping boundary is not split into a lone high surrogate
+    const emojiTitle = `${'a'.repeat(METADATA_LIMITS.maxTitleLength - 1)}😀tail`;
+    const clampedEmoji = normalizeMetadata({ title: emojiTitle });
+    expect(clampedEmoji.title.length).toBe(METADATA_LIMITS.maxTitleLength - 1);
+    expect(clampedEmoji.title).toBe('a'.repeat(METADATA_LIMITS.maxTitleLength - 1));
   });
 
   it('restores options.initialPosition.cfi via book.resolveCFI and wraps anchor errors safely', async () => {

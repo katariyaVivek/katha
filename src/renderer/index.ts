@@ -22,6 +22,7 @@ export type {
 } from './contract';
 export { extractPrefixText } from './contract';
 export { FoliateBookRenderer, inspectEpubMetadata, type FoliateRendererOptions } from './foliate-adapter';
+export { METADATA_LIMITS } from './foliate-loader';
 export {
   EPUB_ARCHIVE_LIMITS,
   UnsafeEpubArchiveError,
