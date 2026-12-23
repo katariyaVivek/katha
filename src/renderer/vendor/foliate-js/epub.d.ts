@@ -30,8 +30,8 @@ export interface FoliateSection {
 
 export interface FoliateTocItem {
   label?: string;
-  href?: string;
-  subitems?: FoliateTocItem[];
+  href?: string | null;
+  subitems?: FoliateTocItem[] | null;
 }
 
 export class EPUB {

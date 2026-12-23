@@ -38,6 +38,15 @@
       <section id="reader-view" aria-label="Book reader" hidden>
         <nav class="reader-toolbar" aria-label="Reader controls">
           <button id="back-to-library" type="button" class="button">Back to library</button>
+          <button
+            id="toc-toggle"
+            type="button"
+            class="button"
+            aria-expanded="false"
+            aria-controls="toc-panel"
+          >
+            Table of contents
+          </button>
           <div class="reader-mode-group">
             <label for="reading-mode" class="reader-mode-label">Layout</label>
             <select id="reading-mode" class="select-control">
@@ -51,13 +60,19 @@
             <button id="next-section" type="button" class="button">Next section</button>
           </div>
         </nav>
-        <div
-          id="reader-viewport"
-          class="reader-viewport"
-          role="region"
-          aria-labelledby="page-heading"
-          tabindex="-1"
-        ></div>
+        <div id="reader-body" class="reader-body">
+          <nav id="toc-panel" class="toc-panel" aria-label="Table of contents" hidden>
+            <h2 class="toc-heading">Table of contents</h2>
+            <ol id="toc-list" class="toc-list"></ol>
+          </nav>
+          <div
+            id="reader-viewport"
+            class="reader-viewport"
+            role="region"
+            aria-labelledby="page-heading"
+            tabindex="-1"
+          ></div>
+        </div>
       </section>
     </main>
     <script type="module" src="/src/main.ts"></script>
