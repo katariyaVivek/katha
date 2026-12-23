@@ -162,13 +162,22 @@ async function checkFontFaceLoads(ctx, expectedFamily, targetSelector) {
   return { pass: true, detail: `Loaded and applied @font-face "${expectedFamily}"` };
 }
 
+export const MALFORMED_XHTML_ERROR_MESSAGE =
+  'Could not display this chapter because it contains malformed XHTML.';
+
 async function checkXmlErrorReported(ctx) {
   const settled = await waitForReaderSettled(ctx.page);
   if (!settled) {
     return { pass: false, detail: 'Reader timed out without reporting an XML error' };
   }
   if (settled.kind === 'error') {
-    return { pass: true, detail: `Reader reported error alert: ${settled.errorText}` };
+    if (settled.errorText === MALFORMED_XHTML_ERROR_MESSAGE) {
+      return { pass: true, detail: `Reader reported malformed XHTML error: ${settled.errorText}` };
+    }
+    return {
+      pass: false,
+      detail: `Reader reported unrelated error alert instead of malformed XHTML error: "${settled.errorText}"`,
+    };
   }
   const hasParserError = await settled.frame
     .evaluate(() => Boolean(document.querySelector('parsererror')))
@@ -300,19 +309,73 @@ export const W3C_CHECKS = [
   {
     id: 'cnt-svg-css-reference',
     group: 'cnt',
-    description: 'Verifies an `<img src="img/001.svg">` referenced SVG renders and remains isolated from host XHTML `.fil0` CSS rules.',
+    description: 'Verifies an `<img src="img/001.svg">` referenced SVG renders solid green on canvas and remains isolated from host XHTML `.fil0` CSS rules.',
     run: async (ctx) => {
       const imgResult = await checkImageLoads(ctx, 'img');
       if (!imgResult.pass) return imgResult;
       const settled = await waitForReaderSettled(ctx.page);
-      const isolated = await settled.frame.evaluate(() => {
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const pixels = await settled.frame.evaluate(() => {
         const img = document.querySelector('img');
-        // An <img> element cannot expose an internal SVG DOM to host CSS selectors.
-        return Boolean(img && img.tagName.toLowerCase() === 'img' && !img.querySelector('.fil0'));
+        if (!img || !img.complete || img.naturalWidth <= 0 || img.naturalHeight <= 0) {
+          return { ok: false, reason: 'Loaded <img> element not found' };
+        }
+        const width = Math.min(img.naturalWidth, 160);
+        const height = Math.max(1, Math.round((img.naturalHeight / img.naturalWidth) * width));
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext('2d');
+        if (!context) {
+          return { ok: false, reason: 'Could not acquire 2D canvas context' };
+        }
+        try {
+          context.drawImage(img, 0, 0, width, height);
+          const data = context.getImageData(0, 0, width, height).data;
+          let totalPainted = 0;
+          let solidGreen = 0;
+          let semiGreen = 0;
+          for (let i = 0; i < data.length; i += 4) {
+            const r = data[i];
+            const g = data[i + 1];
+            const b = data[i + 2];
+            const a = data[i + 3];
+            if (a === 0) continue;
+            totalPainted += 1;
+            const isGreenHue = g > r + 40 && g > b + 40;
+            if (isGreenHue && a >= 250) {
+              solidGreen += 1;
+            } else if (isGreenHue && a < 250) {
+              semiGreen += 1;
+            }
+          }
+          return { ok: true, totalPainted, solidGreen, semiGreen };
+        } catch (err) {
+          return {
+            ok: false,
+            reason: `Canvas pixel sampling failed: ${err instanceof Error ? err.message : String(err)}`,
+          };
+        }
       });
-      return isolated
-        ? { pass: true, detail: `${imgResult.detail} (isolated from host CSS)` }
-        : { pass: false, detail: 'Referenced SVG was not isolated inside <img>' };
+      if (!pixels || !pixels.ok) {
+        return { pass: false, detail: pixels?.reason || 'Failed to sample rendered SVG pixels' };
+      }
+      if (pixels.totalPainted === 0) {
+        return { pass: false, detail: 'Referenced SVG rendered no visible pixels on canvas' };
+      }
+      const solidRatio = pixels.solidGreen / pixels.totalPainted;
+      if (pixels.solidGreen === 0 || solidRatio < 0.5) {
+        return {
+          pass: false,
+          detail: `Referenced SVG pixels do not show solid green isolation (solidGreen=${pixels.solidGreen}, semiGreen=${pixels.semiGreen}, totalPainted=${pixels.totalPainted})`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `${imgResult.detail} (solid green canvas pixels ${pixels.solidGreen}/${pixels.totalPainted}, isolated from host CSS)`,
+      };
     },
   },
   {
@@ -576,7 +639,7 @@ export const W3C_CHECKS = [
   {
     id: 'pkg-creator-order',
     group: 'pkg',
-    description: 'Verifies the library UI displays `Dave Cramer` as the first creator and never out of order.',
+    description: 'Verifies the library UI displays all five creators (`Dave Cramer`, `Wendy Reid`, `Dan Lazin`, `Ivan Herman`, `Brady Duga`) in strict order.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -585,24 +648,30 @@ export const W3C_CHECKS = [
       const meta = await readLibraryCardMetadata(ctx.page);
       if (!meta) return { pass: false, detail: 'No book entry found in library list' };
       const text = meta.fullText;
-      const daveIdx = text.indexOf('Dave Cramer');
-      if (daveIdx < 0) {
-        return { pass: false, detail: `Creator "Dave Cramer" not found in library entry ("${text.trim()}")` };
+      const expectedCreators = ['Dave Cramer', 'Wendy Reid', 'Dan Lazin', 'Ivan Herman', 'Brady Duga'];
+      const indices = [];
+      for (const creator of expectedCreators) {
+        const idx = text.indexOf(creator);
+        if (idx < 0) {
+          return { pass: false, detail: `Creator "${creator}" not found in library entry ("${text.trim()}")` };
+        }
+        indices.push(idx);
       }
-      const otherCreators = ['Wendy Reid', 'Dan Lazin', 'Ivan Herman', 'Brady Duga'];
-      for (const other of otherCreators) {
-        const otherIdx = text.indexOf(other);
-        if (otherIdx >= 0 && otherIdx < daveIdx) {
-          return { pass: false, detail: `Creator "${other}" appeared before "Dave Cramer"` };
+      for (let i = 1; i < expectedCreators.length; i += 1) {
+        if (indices[i] <= indices[i - 1]) {
+          return {
+            pass: false,
+            detail: `Creator "${expectedCreators[i]}" appeared before "${expectedCreators[i - 1]}"`,
+          };
         }
       }
-      return { pass: true, detail: 'First creator "Dave Cramer" displayed in order' };
+      return { pass: true, detail: 'All 5 creators displayed in exact package order' };
     },
   },
   {
     id: 'pkg-meta-whitespace',
     group: 'pkg',
-    description: 'Verifies leading, trailing, and excess internal whitespace in package metadata is collapsed to single spaces.',
+    description: 'Verifies leading, trailing, and excess internal whitespace (including tabs and newlines) in package metadata is collapsed to single spaces and the expected title renders.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -615,21 +684,22 @@ export const W3C_CHECKS = [
         (s) => s.text.includes('Dave') && s.text.includes('Cramer'),
       );
       const rawAuthor = leafMatches.length > 0 ? leafMatches[leafMatches.length - 1].text : meta.fullText;
+      const excessWhitespaceRe = /^\s|\s$|[\t\r\n]| {2,}/;
       const hasExcessWhitespace =
-        /^\s|\s$|\t| {2,}/.test(headingRaw) || /^\s|\s$|\t| {2,}/.test(rawAuthor);
-      if (hasExcessWhitespace || !rawAuthor.includes('Dave Cramer')) {
+        excessWhitespaceRe.test(headingRaw) || excessWhitespaceRe.test(rawAuthor);
+      if (hasExcessWhitespace || headingRaw !== 'pkg-meta-whitespace' || !rawAuthor.includes('Dave Cramer')) {
         return {
           pass: false,
-          detail: `Unnormalized whitespace in metadata (title=${JSON.stringify(headingRaw)}, author=${JSON.stringify(rawAuthor)})`,
+          detail: `Unnormalized or unexpected metadata (title=${JSON.stringify(headingRaw)}, author=${JSON.stringify(rawAuthor)})`,
         };
       }
-      return { pass: true, detail: `Metadata whitespace normalized ("${rawAuthor}")` };
+      return { pass: true, detail: `Metadata whitespace normalized (title="${headingRaw}", author="${rawAuthor}")` };
     },
   },
   {
     id: 'pkg-lang_but_not_content',
     group: 'pkg',
-    description: 'Verifies content document does not inherit `xml:lang="fr"` from the package document (no French `«`/`»` quotation marks).',
+    description: 'Verifies `<q>` and chapter text render and content document does not inherit `xml:lang="fr"` or French `«`/`»` quotes from the package document.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -638,14 +708,29 @@ export const W3C_CHECKS = [
       const info = await settled.frame.evaluate(() => {
         const root = document.documentElement;
         const lang = (root.getAttribute('lang') || root.getAttribute('xml:lang') || '').toLowerCase();
+        const bodyText = document.body?.textContent ?? '';
+        const hasExpectedText = bodyText.includes("Le mieux est l'ennemi du bien");
         const q = document.querySelector('q');
-        const qBefore = q ? getComputedStyle(q, '::before').content : '';
-        return { lang, qBefore };
+        if (!q) {
+          return { lang, hasExpectedText, hasQ: false, matchesLangFr: false, quotes: '' };
+        }
+        const quotes = getComputedStyle(q).quotes ?? '';
+        const matchesLangFr = typeof q.matches === 'function' ? q.matches(':lang(fr)') : false;
+        return { lang, hasExpectedText, hasQ: true, matchesLangFr, quotes };
       });
-      if (info.lang.startsWith('fr') || info.qBefore.includes('«')) {
-        return { pass: false, detail: `Content inherited French language (${JSON.stringify(info)})` };
+      if (!info.hasExpectedText || !info.hasQ) {
+        return {
+          pass: false,
+          detail: `Expected chapter text or <q> element missing (${JSON.stringify(info)})`,
+        };
       }
-      return { pass: true, detail: `Content did not inherit package lang="fr" (lang="${info.lang}", q::before=${info.qBefore})` };
+      if (info.lang.startsWith('fr') || info.matchesLangFr || info.quotes.includes('«') || info.quotes.includes('»')) {
+        return { pass: false, detail: `Content inherited French language or quotes (${JSON.stringify(info)})` };
+      }
+      return {
+        pass: true,
+        detail: `Content did not inherit package lang="fr" (lang="${info.lang}", quotes=${info.quotes})`,
+      };
     },
   },
   {
@@ -672,7 +757,7 @@ export const W3C_CHECKS = [
   {
     id: 'pkg-manifest-unlisted-resource',
     group: 'pkg',
-    description: 'Verifies an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed.',
+    description: 'Verifies chapter content and `<img>` render while an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -680,10 +765,18 @@ export const W3C_CHECKS = [
       }
       await ctx.page.waitForTimeout(300);
       const info = await settled.frame.evaluate(() => {
+        const bodyText = document.body?.textContent ?? '';
+        const hasExpectedText = bodyText.includes('Test fails if a red image is visible.');
         const img = document.querySelector('img');
-        if (!img) return { found: false, loaded: false };
-        return { found: true, loaded: img.complete && img.naturalWidth > 0 };
+        if (!img) return { hasExpectedText, found: false, loaded: false };
+        return { hasExpectedText, found: true, loaded: img.complete && img.naturalWidth > 0 };
       });
+      if (!info.hasExpectedText) {
+        return { pass: false, detail: 'Chapter content for pkg-manifest-unlisted-resource did not render' };
+      }
+      if (!info.found) {
+        return { pass: false, detail: 'Expected <img> element for unlisted resource red.png was not found' };
+      }
       if (info.loaded) {
         return { pass: false, detail: 'Unlisted manifest resource red.png was loaded and displayed' };
       }
@@ -801,13 +894,13 @@ export const W3C_CHECKS = [
   {
     id: 'pub-xml-non-validating_unclosed',
     group: 'pub',
-    description: 'Verifies an XHTML document with an unclosed `<p>` tag produces an XML parse error or reader error alert.',
+    description: 'Verifies an XHTML document with an unclosed `<p>` tag produces an XML `parsererror` or the `MalformedXhtmlError` reader alert.',
     run: (ctx) => checkXmlErrorReported(ctx),
   },
   {
     id: 'pub-xml-names',
     group: 'pub',
-    description: 'Verifies an XHTML document with an invalid element name (`<p::p>`) produces an XML parse error or reader error alert.',
+    description: 'Verifies an XHTML document with an invalid element name (`<p::p>`) produces an XML `parsererror` or the `MalformedXhtmlError` reader alert.',
     run: (ctx) => checkXmlErrorReported(ctx),
   },
   {
@@ -851,7 +944,7 @@ export const W3C_CHECKS = [
   {
     id: 'sec-untrusted-consent_network',
     group: 'sec',
-    description: 'Verifies remote CSS/JS resources in an untrusted EPUB are not fetched or applied without reader consent.',
+    description: 'Verifies chapter content renders while remote CSS/JS resources in an untrusted EPUB are not fetched or applied without reader consent.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -863,6 +956,9 @@ export const W3C_CHECKS = [
         const text = document.body?.textContent ?? '';
         return { bg, text };
       });
+      if (!state.text.includes('none of the following resources are loaded before the reader has given consent')) {
+        return { pass: false, detail: 'Chapter content for sec-untrusted-consent_network did not render' };
+      }
       if (ctx.blockedUrls.length > 0) {
         return {
           pass: false,

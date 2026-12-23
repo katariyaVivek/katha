@@ -79,7 +79,7 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `cnt-svg-support` | `cnt` | Verifies a standalone SVG spine content document (`content_001.svg`) renders an `<svg>` root with non-zero dimensions. |
 | `cnt-svg-css` | `cnt` | Verifies CSS rules inside a standalone SVG spine document apply computed fill/stroke styles to `.fil0`. |
 | `cnt-svg-css-inclusion` | `cnt` | Verifies XHTML `<style>` CSS rules apply to an inline `<svg>` element (`.fil0` receives `#star` fill and green stroke). |
-| `cnt-svg-css-reference` | `cnt` | Verifies an `<img src="img/001.svg">` referenced SVG renders and remains isolated from host XHTML `.fil0` CSS rules. |
+| `cnt-svg-css-reference` | `cnt` | Verifies an `<img src="img/001.svg">` referenced SVG renders solid green on canvas and remains isolated from host XHTML `.fil0` CSS rules. |
 | `cnt-mathml-support` | `cnt` | Verifies Presentation MathML `<math>` and `<msup>` render with superscript `<mn>` raised above base `<mi>`. |
 | `cnt-css-fonts_ot` | `cnt` | Verifies OpenType (`.otf`) `@font-face` loads via `document.fonts` and applies to `.font-opentype`. |
 | `cnt-css-fonts_tt` | `cnt` | Verifies TrueType (`.ttf`) `@font-face` loads via `document.fonts` and applies to `.font-truetype`. |
@@ -103,11 +103,11 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pkg-collections-unknown` | `pkg` | Verifies a `<collection>` with an unknown role is ignored and the EPUB opens cleanly. |
 | `pkg-version-backward` | `pkg` | Verifies an EPUB whose package `version` attribute is less than `3.0` (`version="0"`) still opens. |
 | `pkg-title-order` | `pkg` | Verifies the reader UI heading uses the first `<dc:title>` (`pkg-title-order`) rather than later titles. |
-| `pkg-creator-order` | `pkg` | Verifies the library UI displays `Dave Cramer` as the first creator and never out of order. |
-| `pkg-meta-whitespace` | `pkg` | Verifies leading, trailing, and excess internal whitespace in package metadata is collapsed to single spaces. |
-| `pkg-lang_but_not_content` | `pkg` | Verifies content document does not inherit `xml:lang="fr"` from the package document (no French `«`/`»` quotation marks). |
+| `pkg-creator-order` | `pkg` | Verifies the library UI displays all five creators (`Dave Cramer`, `Wendy Reid`, `Dan Lazin`, `Ivan Herman`, `Brady Duga`) in strict order. |
+| `pkg-meta-whitespace` | `pkg` | Verifies leading, trailing, and excess internal whitespace (including tabs and newlines) in package metadata is collapsed to single spaces and the expected title renders. |
+| `pkg-lang_but_not_content` | `pkg` | Verifies `<q>` and chapter text render and content document does not inherit `xml:lang="fr"` or French `«`/`»` quotes from the package document. |
 | `pkg-dir_but_not_content` | `pkg` | Verifies content document does not inherit `dir="rtl"` from the package document (`direction` remains `ltr`). |
-| `pkg-manifest-unlisted-resource` | `pkg` | Verifies an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed. |
+| `pkg-manifest-unlisted-resource` | `pkg` | Verifies chapter content and `<img>` render while an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed. |
 | `pub-cmt-avif` | `pub` | Verifies an AVIF image (`img/001.avif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-gif` | `pub` | Verifies a GIF image (`img/001.gif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-jpeg` | `pub` | Verifies a JPEG image (`img/001.jpg`) loads and decodes with non-zero natural dimensions. |
@@ -117,15 +117,15 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pub-data-urls_browsing-context` | `pub` | Verifies a `data:` URL `<img>` renders inline inside the chapter frame without navigating the top-level browsing context. |
 | `pub-file-urls` | `pub` | Verifies `file://` URL iframes in content do not load any local filesystem content. |
 | `pub-xml-non-validating_comment` | `pub` | Verifies a commented-out `<itemref idref="nav"/>` in the OPF spine is ignored (`Section 1 of 2`, starting at `content_001.xhtml`). |
-| `pub-xml-non-validating_unclosed` | `pub` | Verifies an XHTML document with an unclosed `<p>` tag produces an XML parse error or reader error alert. |
-| `pub-xml-names` | `pub` | Verifies an XHTML document with an invalid element name (`<p::p>`) produces an XML parse error or reader error alert. |
+| `pub-xml-non-validating_unclosed` | `pub` | Verifies an XHTML document with an unclosed `<p>` tag produces an XML `parsererror` or the `MalformedXhtmlError` reader alert. |
+| `pub-xml-names` | `pub` | Verifies an XHTML document with an invalid element name (`<p::p>`) produces an XML `parsererror` or the `MalformedXhtmlError` reader alert. |
 | `pub-foreign_image` | `pub` | Verifies a manifest fallback from an unsupported PSD image (`p009-star.psd`) to `Snowflake.png` displays the fallback image. |
 | `pub-foreign_json-spine` | `pub` | Verifies a manifest fallback for a JSON spine item displays the fallback XHTML content. |
 | `pub-foreign_xml-spine` | `pub` | Verifies a manifest fallback for an `application/xml` spine item displays the fallback XHTML content. |
 | `scr-support` | `scr` | Verifies whether spine-level inline JavaScript executes and updates `#scripting_support` to the pass message. |
 | `scr-support-fallback` | `scr` | Verifies that when scripting is unsupported, the reading system displays the scripted content fallback document. |
 | `scr-readingsystem-support` | `scr` | Verifies whether `navigator.epubReadingSystem` is exposed to spine-level scripts. |
-| `sec-untrusted-consent_network` | `sec` | Verifies remote CSS/JS resources in an untrusted EPUB are not fetched or applied without reader consent. |
+| `sec-untrusted-consent_network` | `sec` | Verifies chapter content renders while remote CSS/JS resources in an untrusted EPUB are not fetched or applied without reader consent. |
 | `sec-untrusted-consent_scripting` | `sec` | Verifies inline, external, and iframe scripts in an untrusted EPUB do not execute without reader consent. |
 
 ## Rules
