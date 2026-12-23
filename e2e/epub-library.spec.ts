@@ -294,6 +294,75 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(page.locator('#library-empty')).toBeVisible();
   });
 
+  test('moves focus to the next book on removal, supports inline Undo, and focuses Open EPUB when empty', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    const titles = ['First Harbor Book', 'Second Harbor Book', 'Third Harbor Book'] as const;
+    for (let i = 0; i < titles.length; i++) {
+      const title = titles[i]!;
+      await page.locator('#epub-file-input').setInputFiles({
+        name: `book-${i + 1}.epub`,
+        mimeType: 'application/epub+zip',
+        buffer: createTwoChapterEpub(title),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+      await page.getByRole('button', { name: 'Back to library' }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Katha' })).toBeVisible();
+    }
+
+    // Books are sorted newest-opened first: [Third, Second, First]
+    // Removing the middle book ("Second Harbor Book") should move focus to the next book ("First Harbor Book")
+    await page.getByRole('button', { name: 'Remove Second Harbor Book' }).click();
+    await expect(page.getByRole('status')).toContainText('Removed "Second Harbor Book"');
+    await expect(page.getByRole('button', { name: 'Read First Harbor Book' })).toBeFocused();
+
+    const undoButton = page.locator('#undo-remove-button');
+    await expect(undoButton).toBeVisible();
+    await expect(undoButton).toHaveAccessibleName('Undo removing Second Harbor Book');
+
+    // Clicking Undo restores the removed book, focuses its Read button, and hides Undo
+    await undoButton.click();
+    await expect(page.getByRole('status')).toContainText('Restored "Second Harbor Book"');
+    await expect(undoButton).toBeHidden();
+    await expect(page.locator('#book-list')).toContainText('Second Harbor Book');
+    await expect(page.getByRole('button', { name: 'Read Second Harbor Book' })).toBeFocused();
+
+    // Now order is [Second, Third, First]; removing the last book ("First Harbor Book") focuses previous ("Third Harbor Book")
+    await page.getByRole('button', { name: 'Remove First Harbor Book' }).click();
+    await expect(page.getByRole('button', { name: 'Read Third Harbor Book' })).toBeFocused();
+    await expect(undoButton).toBeVisible();
+    await expect(undoButton).toHaveAccessibleName('Undo removing First Harbor Book');
+
+    // Removing the next last book ("Third Harbor Book") focuses "Second Harbor Book"
+    await page.getByRole('button', { name: 'Remove Third Harbor Book' }).click();
+    await expect(page.getByRole('button', { name: 'Read Second Harbor Book' })).toBeFocused();
+
+    // Removing the final remaining book ("Second Harbor Book") focuses #open-epub-button
+    await page.getByRole('button', { name: 'Remove Second Harbor Book' }).click();
+    await expect(page.locator('#library-empty')).toBeVisible();
+    await expect(page.locator('#open-epub-button')).toBeFocused();
+  });
+
+  test('shows plain-language guidance for non-EPUB text files without ZIP parser jargon', async ({ page }) => {
+    await page.goto('/');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Hello world', 'utf-8'),
+    });
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText(/valid, DRM-free \.epub file/i);
+    await expect(alert).not.toContainText(/End of Central Directory/i);
+    await expect(page.locator('#reader-view')).toBeHidden();
+    await expect(page.locator('#undo-remove-button')).toBeHidden();
+  });
+
   test('exposes a descriptive accessible name on the chapter iframe that updates across sections', async ({
     page,
   }) => {
