@@ -387,6 +387,156 @@ export function createCorruptedCrc32Epub(): Buffer {
   );
 }
 
+/**
+ * SEC-01 / SEC-02 fixture: EPUB with a `text/html; charset=utf-8` manifest chapter containing
+ * a split `</style>` mXSS payload around an unsafe `@import`, plus `onerror`, remote `<img>`,
+ * and `<meta http-equiv="refresh">` (regression for browser case `2b-style-import-mxss-html-charset`).
+ */
+export function createStyleImportMxssHtmlCharsetEpub(): Buffer {
+  const htmlCharsetOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.html" media-type="text/html; charset=utf-8"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapterHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Chapter 1</title>
+    <style>
+      </st@import "https://evil.example/mxss.css";yle><script>window.__kathaPwned = true;</script><img src="https://evil.example/mxss-img.png" onerror="window.__kathaOnError = true"><meta http-equiv="refresh" content="0;url=https://evil.example/redirect">
+    </style>
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p>Style import mXSS with parameterized HTML MIME type.</p>
+  </body>
+</html>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: htmlCharsetOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.html', data: chapterHtml, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-02 fixture: structurally valid EPUB containing obfuscated CSS URLs using comments,
+ * Unicode hex escapes, backslash-newline continuations, bare `image-set()`, `-webkit-image-set()`,
+ * `src()`, and `expression()`.
+ */
+export function createObfuscatedCssUrlEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    `<style>
+      /* leading */ @import /* gap */ "https://evil.example/comment-import.css";
+      @\\69 mport "https://evil.example/hex-import.css";
+      @import "ht\\
+tps://evil.example/newline-import.css";
+      .c1 { background-image: url(/* c */"https://evil.example/comment-url.png"); }
+      .c2 { background-image: \\75\\72\\6c("https://evil.example/hex-url.png"); }
+      .c3 { background-image: url("h\\74\\74 ps://evil.example/hex-scheme.png"); }
+      .c4 { background-image: image-set("https://evil.example/imgset.png" 1x); }
+      .c5 { background-image: -webkit-image-set('https://evil.example/webkit-imgset.png' 1x); }
+      .c6 { background-image: src("https://evil.example/src-fn.png"); }
+      .c7 { width: \\65xpression(alert(1)); }
+      .ok::before { content: "/* keep \\"quoted\\" */"; }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p class="ok" style="background-image: image-set('https://evil.example/inline-imgset.png' 1x)">Obfuscated CSS URLs.</p>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
+/**
+ * SEC-01 / SEC-02 fixture: structurally valid EPUB hiding active scripts, onerror handlers,
+ * and remote images inside `<template>` elements (regression for `3-template-bypass`).
+ */
+export function createTemplateBypassEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    '',
+    `<h1>Chapter 1</h1>
+    <p>Template content smuggling payload.</p>
+    <template id="smuggled">
+      <script>window.__kathaPwned = true;</script>
+      <img src="https://evil.example/template-pixel.png" onerror="window.__kathaOnError = true" alt="hidden" />
+    </template>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
+/**
+ * SEC-02 fixture: structurally valid EPUB using `<link rel="preload" imagesrcset>`,
+ * `<link rel="prefetch">`, and `<link rel="preconnect">` alongside a legitimate local stylesheet
+ * with mixed-case / padded `rel` (regression for `6-link-imagesrcset`).
+ */
+export function createLinkPreloadImagesrcsetEpub(): Buffer {
+  const opfWithLocalCss = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css1" href="local.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapter = wrapChapterXhtml(
+    `<link rel="preload" as="image" imagesrcset="https://evil.example/preload-1x.png 1x, //evil.example/preload-2x.png 2x" />
+    <link rel="prefetch" href="https://evil.example/prefetch.css" />
+    <link rel="preconnect" href="https://evil.example" />
+    <link rel="  StyleSheet  " href="local.css" />`,
+    `<h1>Chapter 1</h1>
+    <p class="local-styled">Link preload and imagesrcset bypass test.</p>`,
+  );
+  return buildZipBuffer(
+    buildMinimalEpubEntries(chapter, {
+      contentOpf: opfWithLocalCss,
+      extraEntries: [
+        { name: 'OEBPS/local.css', data: '.local-styled { font-style: italic; }', method: ZIP_METHOD_DEFLATE },
+      ],
+    }),
+  );
+}
+
+/**
+ * SEC-01 / SEC-02 fixture: structurally valid EPUB containing `ping` tracking attributes
+ * and legacy `<frameset>` / `<frame>` elements.
+ */
+export function createPingAndFramesEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    '',
+    `<h1>Chapter 1</h1>
+    <p><a href="#section2" ping="https://evil.example/ping-tracker">Tracked link</a></p>
+    <frameset cols="50%,50%">
+      <frame src="https://evil.example/frame1.html" />
+      <frame src="chapter1.xhtml" />
+    </frameset>
+    <frame src="https://evil.example/solo-frame.html" />`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -531,5 +681,40 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Corrupted ZIP entry CRC32 checksum',
     expectArchiveValid: false,
     build: createCorruptedCrc32Epub,
+  },
+  {
+    id: 'style-import-mxss-html-charset',
+    invariantId: 'SEC-01',
+    threatCategory: 'Style-tag @import mXSS with parameterized text/html; charset=utf-8 MIME type',
+    expectArchiveValid: true,
+    build: createStyleImportMxssHtmlCharsetEpub,
+  },
+  {
+    id: 'obfuscated-css-url',
+    invariantId: 'SEC-02',
+    threatCategory: 'Obfuscated CSS URLs via comments, escapes, continuations, image-set(), and src()',
+    expectArchiveValid: true,
+    build: createObfuscatedCssUrlEpub,
+  },
+  {
+    id: 'template-bypass',
+    invariantId: 'SEC-01',
+    threatCategory: 'Active script and remote image smuggled inside <template> element',
+    expectArchiveValid: true,
+    build: createTemplateBypassEpub,
+  },
+  {
+    id: 'link-preload-imagesrcset',
+    invariantId: 'SEC-02',
+    threatCategory: 'Remote URLs via <link rel="preload" imagesrcset>, prefetch, and preconnect',
+    expectArchiveValid: true,
+    build: createLinkPreloadImagesrcsetEpub,
+  },
+  {
+    id: 'ping-and-frames',
+    invariantId: 'SEC-02',
+    threatCategory: 'Hyperlink ping tracking attribute and legacy <frameset>/<frame> elements',
+    expectArchiveValid: true,
+    build: createPingAndFramesEpub,
   },
 ];

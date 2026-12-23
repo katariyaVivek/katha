@@ -7,7 +7,12 @@ import {
 import {
   createInlineScriptEpub,
   createJavascriptLinkEpub,
+  createLinkPreloadImagesrcsetEpub,
+  createObfuscatedCssUrlEpub,
+  createPingAndFramesEpub,
   createRemoteResourceEpub,
+  createStyleImportMxssHtmlCharsetEpub,
+  createTemplateBypassEpub,
 } from '../test/security/fixtures';
 import { expect, test } from './fixtures';
 
@@ -90,6 +95,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
     fileName: string;
     build: () => Buffer;
     clickInteractiveElements?: boolean;
+    expectLocalStylesheet?: boolean;
   }> = [
     {
       name: 'createInlineScriptEpub (inline script, onerror handler, SVG script)',
@@ -106,6 +112,33 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       name: 'createRemoteResourceEpub (remote CSS, font, image, and script)',
       fileName: 'remote-resource.epub',
       build: createRemoteResourceEpub,
+    },
+    {
+      name: 'createStyleImportMxssHtmlCharsetEpub (style @import mXSS with text/html; charset=utf-8)',
+      fileName: 'style-import-mxss-html-charset.epub',
+      build: createStyleImportMxssHtmlCharsetEpub,
+    },
+    {
+      name: 'createObfuscatedCssUrlEpub (obfuscated CSS comments, escapes, continuations, image-set, src)',
+      fileName: 'obfuscated-css-url.epub',
+      build: createObfuscatedCssUrlEpub,
+    },
+    {
+      name: 'createTemplateBypassEpub (<template> script, onerror, and remote image smuggling)',
+      fileName: 'template-bypass.epub',
+      build: createTemplateBypassEpub,
+    },
+    {
+      name: 'createLinkPreloadImagesrcsetEpub (<link rel="preload" imagesrcset>, prefetch, preconnect)',
+      fileName: 'link-preload-imagesrcset.epub',
+      build: createLinkPreloadImagesrcsetEpub,
+      expectLocalStylesheet: true,
+    },
+    {
+      name: 'createPingAndFramesEpub (ping attribute and legacy <frameset>/<frame> elements)',
+      fileName: 'ping-and-frames.epub',
+      build: createPingAndFramesEpub,
+      clickInteractiveElements: true,
     },
   ];
 
@@ -174,23 +207,56 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
 
       const frameCheck = await chapterFrame.evaluate(() => {
         const scripts = document.querySelectorAll('script').length;
+        const forbiddenElements = document.querySelectorAll(
+          'template, frame, frameset, meta[http-equiv="refresh" i]',
+        ).length;
+        const disallowedLinks = Array.from(document.querySelectorAll('link')).filter((link) => {
+          const relTokens = (link.getAttribute('rel') ?? '')
+            .trim()
+            .toLowerCase()
+            .split(/\s+/)
+            .filter(Boolean);
+          return relTokens.length === 0 || relTokens.some((token) => token !== 'stylesheet');
+        }).length;
+        const localStylesheetLinks = Array.from(document.querySelectorAll('link')).filter(
+          (link) => (link.getAttribute('href') ?? '').startsWith('blob:'),
+        ).length;
         const inlineHandlers: string[] = [];
+        const pingAttrs: string[] = [];
+        const remoteAttrs: string[] = [];
         for (const el of Array.from(document.querySelectorAll('*'))) {
           for (const attr of Array.from(el.attributes)) {
-            if (attr.localName.toLowerCase().startsWith('on')) {
+            const local = attr.localName.toLowerCase();
+            if (local.startsWith('on')) {
               inlineHandlers.push(`${el.tagName}:${attr.name}`);
+            }
+            if (local === 'ping') {
+              pingAttrs.push(`${el.tagName}:${attr.value}`);
+            }
+            if (/evil\.example/i.test(attr.value)) {
+              remoteAttrs.push(`${el.tagName}[${attr.name}]=${attr.value}`);
             }
           }
         }
+        const remoteCssDirectives = Array.from(document.querySelectorAll('style'))
+          .map((styleEl) => styleEl.textContent ?? '')
+          .filter((css) => /(?:@import|url\s*\(|image-set\s*\(|src\s*\()[^;)}]*evil\.example/i.test(css));
         const cspMeta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+        const serializedDom = document.documentElement?.outerHTML ?? '';
         return {
           pwned: (window as unknown as Record<string, unknown>).__kathaPwned,
           onError: (window as unknown as Record<string, unknown>).__kathaOnError,
           svgPwned: (window as unknown as Record<string, unknown>).__kathaSvgPwned,
           scripts,
+          forbiddenElements,
+          disallowedLinks,
+          localStylesheetLinks,
           inlineHandlers,
+          pingAttrs,
+          remoteAttrs,
+          remoteCssDirectives,
           cspContent: cspMeta?.getAttribute('content') ?? null,
-          serializedDom: document.documentElement?.outerHTML ?? '',
+          serializedDom,
         };
       });
 
@@ -198,7 +264,15 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       expect(frameCheck.onError).toBeUndefined();
       expect(frameCheck.svgPwned).toBeUndefined();
       expect(frameCheck.scripts).toBe(0);
+      expect(frameCheck.forbiddenElements).toBe(0);
+      expect(frameCheck.disallowedLinks).toBe(0);
       expect(frameCheck.inlineHandlers).toEqual([]);
+      expect(frameCheck.pingAttrs).toEqual([]);
+      expect(frameCheck.remoteAttrs).toEqual([]);
+      expect(frameCheck.remoteCssDirectives).toEqual([]);
+      if (fixture.expectLocalStylesheet) {
+        expect(frameCheck.localStylesheetLinks).toBeGreaterThanOrEqual(1);
+      }
       expect(dialogs).toEqual([]);
 
       // 2. Assert strict per-document CSP and safe iframe sandbox (SEC-01, SEC-02)
