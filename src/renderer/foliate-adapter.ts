@@ -11,11 +11,16 @@ import {
   type SectionInfo,
 } from './contract';
 import { attachSecurityTransforms } from './sanitizer';
-import { UnsafeEpubArchiveError, validateEpubArchive } from './zip-validator';
-import { EPUB, type FoliateContributor, type FoliateMetadata, type FoliateTocItem } from './vendor/foliate-js/epub.js';
+import { UnsafeEpubArchiveError, validateEntryName, validateEpubArchive } from './zip-validator';
+import {
+  EPUB,
+  type FoliateContributor,
+  type FoliateLoader,
+  type FoliateMetadata,
+  type FoliateTocItem,
+} from './vendor/foliate-js/epub.js';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
-import { BlobReader, BlobWriter, configure, TextWriter, ZipReader } from './vendor/foliate-js/vendor/zip.js';
 
 const READER_CONTENT_STYLES = `
 :root {
@@ -62,18 +67,15 @@ img, svg, video {
 }
 `;
 
-async function sourceToBytesAndBlob(source: BookSource): Promise<{ bytes: Uint8Array; blob: Blob }> {
+async function sourceToBytes(source: BookSource): Promise<Uint8Array> {
   if (source instanceof Blob) {
     const buffer = await source.arrayBuffer();
-    return { bytes: new Uint8Array(buffer), blob: source };
+    return new Uint8Array(buffer);
   }
   if (source instanceof ArrayBuffer) {
-    const bytes = new Uint8Array(source);
-    return { bytes, blob: new Blob([source], { type: 'application/epub+zip' }) };
+    return new Uint8Array(source);
   }
-  const copy = new Uint8Array(source.byteLength);
-  copy.set(source);
-  return { bytes: copy, blob: new Blob([copy], { type: 'application/epub+zip' }) };
+  return new Uint8Array(source.buffer, source.byteOffset, source.byteLength);
 }
 
 function formatLanguageMap(value: string | Record<string, string> | undefined): string | undefined {
@@ -144,32 +146,47 @@ function flattenTocLabels(toc: readonly FoliateTocItem[] | undefined): Map<strin
   return map;
 }
 
-async function makeZipLoader(blob: Blob) {
-  configure({ useWebWorkers: false });
-  const reader = new ZipReader(new BlobReader(blob));
-  const entries = await reader.getEntries();
-  const map = new Map(entries.map((entry) => [entry.filename, entry]));
+const archiveTextDecoder = new TextDecoder('utf-8', { fatal: false });
+
+function createValidatedArchiveLoader(
+  entries: ReadonlyMap<string, Uint8Array>,
+): FoliateLoader & { close: () => Promise<void> } {
+  let archiveEntries: ReadonlyMap<string, Uint8Array> | null = entries;
+
+  const lookupEntry = (name: string): Uint8Array | undefined => {
+    if (!archiveEntries) return undefined;
+    const direct = archiveEntries.get(name);
+    if (direct !== undefined) return direct;
+    const check = validateEntryName(name);
+    if (check.normalized !== null) {
+      return archiveEntries.get(check.normalized);
+    }
+    return undefined;
+  };
 
   const loadText = async (name: string): Promise<string | null> => {
-    const entry = map.get(name);
-    if (!entry) return null;
-    return entry.getData<string>(new TextWriter());
+    const data = lookupEntry(name);
+    if (data === undefined) return null;
+    return archiveTextDecoder.decode(data);
   };
 
   const loadBlob = async (name: string, type?: string): Promise<Blob | null> => {
-    const entry = map.get(name);
-    if (!entry) return null;
-    return entry.getData<Blob>(new BlobWriter(type));
+    const data = lookupEntry(name);
+    if (data === undefined) return null;
+    const copy = new Uint8Array(data.byteLength);
+    copy.set(data);
+    return new Blob([copy], type ? { type } : undefined);
   };
 
-  const getSize = (name: string): number => map.get(name)?.uncompressedSize ?? 0;
+  const getSize = (name: string): number => lookupEntry(name)?.byteLength ?? 0;
 
   return {
-    entries,
     loadText,
     loadBlob,
     getSize,
-    close: () => reader.close(),
+    close: async () => {
+      archiveEntries = null;
+    },
   };
 }
 
@@ -179,15 +196,16 @@ async function loadValidatedEpub(source: BookSource): Promise<{
   metadata: BookMetadata;
   sections: SectionInfo[];
 }> {
-  const { bytes, blob } = await sourceToBytesAndBlob(source);
+  const bytes = await sourceToBytes(source);
 
-  // Layer 1: Browser-side ZIP pre-validation BEFORE foliate-js makeZipLoader runs (SEC-03, SEC-04)
+  // Layer 1: Single-parser ZIP validation and inflation (SEC-03, SEC-04).
+  // Validated entries are served directly to foliate-js without invoking zip.js.
   const validation = await validateEpubArchive(bytes);
   if (!validation.ok) {
     throw new UnsafeEpubArchiveError(validation.violations);
   }
 
-  const loader = await makeZipLoader(blob);
+  const loader = createValidatedArchiveLoader(validation.entries);
   try {
     const book = await new EPUB(loader).init();
 
