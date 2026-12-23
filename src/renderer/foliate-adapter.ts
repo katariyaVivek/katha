@@ -7,6 +7,7 @@ import {
   type BookSource,
   type OpenBookOptions,
   type PrefixText,
+  type ReadingLayout,
   type SectionInfo,
 } from './contract';
 import { attachSecurityTransforms } from './sanitizer';
@@ -267,6 +268,14 @@ export class FoliateBookRenderer implements BookRenderer {
       ...(options?.initialPosition?.cfi !== undefined ? { cfi: options.initialPosition.cfi } : {}),
     };
 
+    const isFixedLayout = book.rendition?.layout === 'pre-paginated';
+    const supportsLayoutSwitching = !isFixedLayout;
+    let activeLayout: ReadingLayout = isFixedLayout
+      ? 'paginated'
+      : options?.layout === 'paginated'
+        ? 'paginated'
+        : 'scrolled';
+
     let closed = false;
     let rendererEl: Paginator | FixedLayout | null = null;
     const sectionTextCache = new Map<number, string>();
@@ -295,14 +304,13 @@ export class FoliateBookRenderer implements BookRenderer {
     };
 
     if (this.container) {
-      const isFixedLayout = book.rendition?.layout === 'pre-paginated';
       if (isFixedLayout) {
         await import('./vendor/foliate-js/fixed-layout.js');
         rendererEl = document.createElement('foliate-fxl') as FixedLayout;
       } else {
         await import('./vendor/foliate-js/paginator.js');
         const paginator = document.createElement('foliate-paginator') as Paginator;
-        paginator.setAttribute('flow', options?.layout === 'paginated' ? 'paginated' : 'scrolled');
+        paginator.setAttribute('flow', activeLayout);
         paginator.setStyles(READER_CONTENT_STYLES);
         rendererEl = paginator;
       }
@@ -366,27 +374,74 @@ export class FoliateBookRenderer implements BookRenderer {
       return position;
     };
 
+    const nextSection = async (): Promise<BookPosition | null> => {
+      assertOpen();
+      if (position.sectionIndex + 1 >= sections.length) {
+        return null;
+      }
+      return goToSection(position.sectionIndex + 1);
+    };
+
+    const previousSection = async (): Promise<BookPosition | null> => {
+      assertOpen();
+      if (position.sectionIndex <= 0) {
+        return null;
+      }
+      return goToSection(position.sectionIndex - 1);
+    };
+
     return {
       metadata,
       sections,
+      supportsLayoutSwitching,
+      currentLayout(): ReadingLayout {
+        assertOpen();
+        return activeLayout;
+      },
+      setLayout(layout: ReadingLayout): void {
+        assertOpen();
+        if (!supportsLayoutSwitching || activeLayout === layout) {
+          return;
+        }
+        activeLayout = layout;
+        if (rendererEl) {
+          rendererEl.setAttribute('flow', layout);
+        }
+      },
       currentPosition(): BookPosition {
         assertOpen();
         return position;
       },
       goToSection,
-      async nextSection(): Promise<BookPosition | null> {
+      nextSection,
+      previousSection,
+      async nextPage(): Promise<BookPosition | null> {
         assertOpen();
-        if (position.sectionIndex + 1 >= sections.length) {
-          return null;
+        if (!rendererEl) {
+          return nextSection();
         }
-        return goToSection(position.sectionIndex + 1);
+        if (!isFixedLayout && activeLayout === 'paginated') {
+          const paginator = rendererEl as Paginator & { readonly atEnd?: boolean };
+          if (paginator.atEnd) {
+            return null;
+          }
+        }
+        await rendererEl.next();
+        return position;
       },
-      async previousSection(): Promise<BookPosition | null> {
+      async previousPage(): Promise<BookPosition | null> {
         assertOpen();
-        if (position.sectionIndex <= 0) {
-          return null;
+        if (!rendererEl) {
+          return previousSection();
         }
-        return goToSection(position.sectionIndex - 1);
+        if (!isFixedLayout && activeLayout === 'paginated') {
+          const paginator = rendererEl as Paginator & { readonly atStart?: boolean };
+          if (paginator.atStart) {
+            return null;
+          }
+        }
+        await rendererEl.prev();
+        return position;
       },
       async readPrefixText(upTo?: BookPosition): Promise<PrefixText> {
         assertOpen();

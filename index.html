@@ -38,6 +38,13 @@
       <section id="reader-view" aria-label="Book reader" hidden>
         <nav class="reader-toolbar" aria-label="Reader controls">
           <button id="back-to-library" type="button" class="button">Back to library</button>
+          <div class="reader-mode-group">
+            <label for="reading-mode" class="reader-mode-label">Layout</label>
+            <select id="reading-mode" class="select-control">
+              <option value="scrolled">Scrolled</option>
+              <option value="paginated">Paginated</option>
+            </select>
+          </div>
           <div class="reader-nav-group">
             <button id="prev-section" type="button" class="button">Previous section</button>
             <span id="section-indicator" class="section-indicator">Section 1 of 1</span>

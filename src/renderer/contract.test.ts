@@ -8,6 +8,7 @@ import {
   type BookSource,
   type OpenBookOptions,
   type PrefixText,
+  type ReadingLayout,
   type SectionInfo,
 } from './contract';
 
@@ -32,6 +33,7 @@ class InMemoryBookRenderer implements BookRenderer {
       sectionIndex: 0,
       characterOffset: 0,
     };
+    let layout: ReadingLayout = options?.layout ?? 'scrolled';
     let closed = false;
 
     const assertOpen = (): void => {
@@ -43,9 +45,36 @@ class InMemoryBookRenderer implements BookRenderer {
     const sectionTexts = this.sectionTexts;
     const metadata = this.metadata;
 
+    const nextSection = async (): Promise<BookPosition | null> => {
+      assertOpen();
+      if (position.sectionIndex + 1 >= sections.length) {
+        return null;
+      }
+      position = { sectionIndex: position.sectionIndex + 1, characterOffset: 0 };
+      return position;
+    };
+
+    const previousSection = async (): Promise<BookPosition | null> => {
+      assertOpen();
+      if (position.sectionIndex <= 0) {
+        return null;
+      }
+      position = { sectionIndex: position.sectionIndex - 1, characterOffset: 0 };
+      return position;
+    };
+
     return {
       metadata,
       sections,
+      supportsLayoutSwitching: true,
+      currentLayout(): ReadingLayout {
+        assertOpen();
+        return layout;
+      },
+      setLayout(nextLayout: ReadingLayout): void {
+        assertOpen();
+        layout = nextLayout;
+      },
       currentPosition(): BookPosition {
         assertOpen();
         return position;
@@ -58,22 +87,10 @@ class InMemoryBookRenderer implements BookRenderer {
         position = { sectionIndex, characterOffset: 0 };
         return position;
       },
-      async nextSection(): Promise<BookPosition | null> {
-        assertOpen();
-        if (position.sectionIndex + 1 >= sections.length) {
-          return null;
-        }
-        position = { sectionIndex: position.sectionIndex + 1, characterOffset: 0 };
-        return position;
-      },
-      async previousSection(): Promise<BookPosition | null> {
-        assertOpen();
-        if (position.sectionIndex <= 0) {
-          return null;
-        }
-        position = { sectionIndex: position.sectionIndex - 1, characterOffset: 0 };
-        return position;
-      },
+      nextSection,
+      previousSection,
+      nextPage: nextSection,
+      previousPage: previousSection,
       async readPrefixText(upTo?: BookPosition): Promise<PrefixText> {
         assertOpen();
         return extractPrefixText(sectionTexts, upTo ?? position);
@@ -148,17 +165,29 @@ describe('BookRenderer adapter contract', () => {
     expect(renderer.engineName).toBe('in-memory-stub');
     expect(session.metadata.title).toBe('The Lantern Harbor');
     expect(session.sections).toHaveLength(3);
+    expect(session.supportsLayoutSwitching).toBe(true);
+    expect(session.currentLayout()).toBe('paginated');
+    session.setLayout('scrolled');
+    expect(session.currentLayout()).toBe('scrolled');
+    session.setLayout('paginated');
+    expect(session.currentLayout()).toBe('paginated');
     expect(session.currentPosition()).toEqual({ sectionIndex: 0, characterOffset: 0 });
 
     expect(await session.previousSection()).toBeNull();
+    expect(await session.previousPage()).toBeNull();
+    expect(await session.nextPage()).toEqual({ sectionIndex: 1, characterOffset: 0 });
+    expect(await session.previousPage()).toEqual({ sectionIndex: 0, characterOffset: 0 });
     expect(await session.nextSection()).toEqual({ sectionIndex: 1, characterOffset: 0 });
     expect(await session.goToSection(2)).toEqual({ sectionIndex: 2, characterOffset: 0 });
     expect(await session.nextSection()).toBeNull();
+    expect(await session.nextPage()).toBeNull();
 
     const prefix = await session.readPrefixText({ sectionIndex: 1, characterOffset: 10 });
     expect(prefix.text).toBe('The harbor bells rang softly at dusk.\nDr. Corvus');
 
     await session.close();
     expect(() => session.currentPosition()).toThrow('BookSession is closed');
+    expect(() => session.currentLayout()).toThrow('BookSession is closed');
+    expect(() => session.setLayout('scrolled')).toThrow('BookSession is closed');
   });
 });
