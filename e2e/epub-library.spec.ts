@@ -143,6 +143,36 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(page.locator('#book-list')).toContainText('Mira Solis');
   });
 
+  test('announces section changes with chapter titles in the polite status region', async ({ page }) => {
+    await page.goto('/');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-harbor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createTwoChapterEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    const statusRegion = page.getByRole('status');
+    await expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    await expect(statusRegion).toHaveAttribute('aria-atomic', 'true');
+    await expect(statusRegion).toContainText('Opened "The Lantern Harbor"');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    // Navigate to Chapter 2 and verify polite status announcement includes section number and chapter title
+    await page.getByRole('button', { name: 'Next section' }).click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await expect(statusRegion).toHaveText('Section 2 of 2: Chapter 2: The Bell Tower');
+    await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+
+    // Navigate back to Chapter 1 and verify polite status announcement updates again
+    await page.getByRole('button', { name: 'Previous section' }).click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(statusRegion).toHaveText('Section 1 of 2: Chapter 1: Fog at the Pier');
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+  });
+
   test('transfers keyboard focus when section buttons become disabled at book boundaries', async ({ page }) => {
     await page.goto('/');
 
