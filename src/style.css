@@ -105,6 +105,10 @@ h2 {
   outline-offset: 3px;
 }
 
+main#app:focus-visible {
+  outline: none;
+}
+
 .skip-link {
   position: absolute;
   width: 1px;

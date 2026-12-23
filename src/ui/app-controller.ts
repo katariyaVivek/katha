@@ -50,6 +50,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const positionStore = options?.positionStore ?? createReadingPositionStore(store);
 
   const mainEl = getRequiredElement<HTMLElement>('app');
+  const skipLink = getRequiredElement<HTMLAnchorElement>('skip-link');
 
   let activeSession: BookSession | null = null;
   let activeBookId: string | null = null;
@@ -163,6 +164,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const showLibraryView = async (focusBookId?: string): Promise<void> => {
     await closeActiveSession();
     readerView.resetForLibrary();
+    skipLink.setAttribute('href', '#app');
     libraryView.setHidden(false);
     status.setHeading(appTitle());
     document.title = appTitle();
@@ -203,6 +205,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const showReaderView = (session: BookSession): void => {
     lastSectionIndex = session.currentPosition().sectionIndex;
     libraryView.setHidden(true);
+    skipLink.setAttribute('href', '#reader-viewport');
     const title = session.metadata.title;
     status.setHeading(title);
     document.title = `${title} — ${appTitle()}`;
