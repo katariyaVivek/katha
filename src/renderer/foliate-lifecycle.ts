@@ -1,0 +1,191 @@
+import type { BookMetadata, BookPosition, ReadingLayout, SectionInfo } from './contract';
+import { resolveInitialTarget } from './foliate-position';
+import { isElementNode, type ScrollController } from './foliate-scroll';
+import type { ReaderStylesManager } from './foliate-styles';
+import type { EPUB } from './vendor/foliate-js/epub.js';
+import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
+import type { Paginator } from './vendor/foliate-js/paginator.js';
+
+function resolveFrameTitle(
+  index: number | undefined,
+  doc: Document,
+  sections: readonly SectionInfo[],
+  metadata: BookMetadata,
+): string {
+  const candidates = [
+    index !== undefined ? sections[index]?.title : undefined,
+    doc.title,
+    metadata.title,
+    'Book content',
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const trimmed = candidate.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  return 'Book content';
+}
+
+function attachChapterLinkHandler(
+  doc: Document,
+  book: EPUB,
+  sectionIndex: number | undefined,
+  getRendererEl: () => Paginator | FixedLayout | null,
+): void {
+  // Prevent links inside rendered chapters from navigating away or opening popups
+  doc.addEventListener('click', (clickEvent) => {
+    const target = clickEvent.target;
+    if (!isElementNode(target) || typeof target.closest !== 'function') return;
+    const anchor = target.closest('a[href]');
+    if (!anchor) return;
+    clickEvent.preventDefault();
+    const rawHref = anchor.getAttribute('href') ?? '';
+    if (rawHref.length === 0 || book.isExternal?.(rawHref)) {
+      return;
+    }
+    const section = sectionIndex !== undefined ? book.sections[sectionIndex] : undefined;
+    const resolvedHref = section?.resolveHref?.(rawHref) ?? rawHref;
+    const navTarget = book.resolveHref?.(resolvedHref);
+    const rendererEl = getRendererEl();
+    if (navTarget && rendererEl) {
+      void rendererEl.goTo(navTarget);
+    }
+  });
+}
+
+export interface MountFoliateViewOptions {
+  readonly container: HTMLElement;
+  readonly book: EPUB;
+  readonly closeZip: () => Promise<void>;
+  readonly metadata: BookMetadata;
+  readonly sections: readonly SectionInfo[];
+  readonly isFixedLayout: boolean;
+  readonly activeLayout: ReadingLayout;
+  readonly initialIndex: number;
+  readonly initialPosition?: BookPosition;
+  readonly styles: ReaderStylesManager;
+  readonly scroll: ScrollController;
+  readonly onRelocate: (detail: { index?: number; range?: Range | null } | undefined) => void;
+  readonly setRendererEl: (el: Paginator | FixedLayout | null) => void;
+  readonly getRendererEl: () => Paginator | FixedLayout | null;
+}
+
+export interface MountedFoliateView {
+  readonly rendererEl: Paginator | FixedLayout;
+  readonly detachContainerKeydown: (() => void) | null;
+}
+
+export async function mountFoliateView(options: MountFoliateViewOptions): Promise<MountedFoliateView> {
+  const {
+    container,
+    book,
+    closeZip,
+    metadata,
+    sections,
+    isFixedLayout,
+    activeLayout,
+    initialIndex,
+    initialPosition,
+    styles,
+    scroll,
+    onRelocate,
+    setRendererEl,
+    getRendererEl,
+  } = options;
+
+  let rendererEl: Paginator | FixedLayout;
+  if (isFixedLayout) {
+    await import('./vendor/foliate-js/fixed-layout.js');
+    rendererEl = document.createElement('foliate-fxl') as FixedLayout;
+  } else {
+    await import('./vendor/foliate-js/paginator.js');
+    const paginator = document.createElement('foliate-paginator') as Paginator;
+    paginator.setAttribute('flow', activeLayout);
+    styles.createBlobUrl();
+    paginator.setFrameTitle(metadata.title);
+    rendererEl = paginator;
+  }
+
+  setRendererEl(rendererEl);
+  rendererEl.classList.add('katha-foliate-view');
+
+  rendererEl.addEventListener('load', (event) => {
+    const detail = (event as CustomEvent<{ doc?: Document; index?: number }>).detail;
+    const doc = detail?.doc;
+    if (!doc) return;
+
+    if (!isFixedLayout) {
+      styles.injectIntoDocument(doc);
+    }
+
+    const currentRenderer = getRendererEl();
+    if (currentRenderer && 'setFrameTitle' in currentRenderer) {
+      currentRenderer.setFrameTitle(resolveFrameTitle(detail.index, doc, sections, metadata));
+    }
+
+    // Route vertical/flow scroll keys from inside the chapter iframe through the adapter
+    doc.addEventListener('keydown', scroll.handleScrollKeydown);
+
+    attachChapterLinkHandler(doc, book, detail.index, getRendererEl);
+  });
+
+  rendererEl.addEventListener('relocate', (event) => {
+    const detail = (event as CustomEvent<{ index?: number; range?: Range | null }>).detail;
+    onRelocate(detail);
+  });
+
+  container.replaceChildren(rendererEl);
+  let detachContainerKeydown = scroll.attachContainerKeydown(container);
+
+  try {
+    rendererEl.open(book);
+    const initialTarget = resolveInitialTarget(book, sections, initialIndex, initialPosition);
+    try {
+      await rendererEl.goTo(initialTarget);
+    } catch (goToErr) {
+      if (initialTarget.anchor !== undefined) {
+        await rendererEl.goTo({ index: initialIndex });
+      } else {
+        throw goToErr;
+      }
+    }
+    return { rendererEl, detachContainerKeydown };
+  } catch (err) {
+    detachContainerKeydown?.();
+    detachContainerKeydown = null;
+    styles.revoke();
+    book.destroy();
+    await closeZip().catch(() => {});
+    throw err;
+  }
+}
+
+export interface CloseFoliateSessionOptions {
+  readonly getRendererEl: () => Paginator | FixedLayout | null;
+  readonly setRendererEl: (el: Paginator | FixedLayout | null) => void;
+  readonly detachContainerKeydown: () => void;
+  readonly book: EPUB;
+  readonly styles: ReaderStylesManager;
+  readonly closeZip: () => Promise<void>;
+}
+
+export async function closeFoliateSession(options: CloseFoliateSessionOptions): Promise<void> {
+  const { getRendererEl, setRendererEl, detachContainerKeydown, book, styles, closeZip } = options;
+  detachContainerKeydown();
+  const rendererEl = getRendererEl();
+  if (rendererEl) {
+    try {
+      rendererEl.destroy();
+    } catch {
+      // Ignore cleanup errors on already-detached elements
+    }
+    rendererEl.remove();
+    setRendererEl(null);
+  }
+  book.destroy();
+  styles.revoke();
+  await closeZip().catch(() => {});
+}

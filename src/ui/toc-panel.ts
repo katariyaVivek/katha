@@ -133,3 +133,46 @@ export function syncActiveTocItem(listEl: HTMLOListElement, activeHref: string |
     }
   }
 }
+
+export interface TocPanel {
+  readonly root: HTMLElement;
+  readonly list: HTMLOListElement;
+  setHidden(hidden: boolean): void;
+  clear(): void;
+  containsTarget(target: EventTarget | null): boolean;
+}
+
+/**
+ * Renders the Table of Contents navigation landmark (`<nav id="toc-panel">`).
+ */
+export function createTocPanel(): TocPanel {
+  const root = document.createElement('nav');
+  root.id = 'toc-panel';
+  root.className = 'toc-panel';
+  root.setAttribute('aria-label', 'Table of contents');
+  root.hidden = true;
+
+  const heading = document.createElement('h2');
+  heading.className = 'toc-heading';
+  heading.textContent = 'Table of contents';
+
+  const list = document.createElement('ol');
+  list.id = 'toc-list';
+  list.className = 'toc-list';
+
+  root.append(heading, list);
+
+  return {
+    root,
+    list,
+    setHidden(hidden: boolean): void {
+      root.hidden = hidden;
+    },
+    clear(): void {
+      list.replaceChildren();
+    },
+    containsTarget(target: EventTarget | null): boolean {
+      return target instanceof Node && root.contains(target);
+    },
+  };
+}
