@@ -31,7 +31,7 @@ export {
   type ZipViolation,
   type ZipViolationCode,
 } from './zip-validator';
-export { STRICT_EPUB_CSP } from './sanitizer';
+export { MalformedXhtmlError, STRICT_EPUB_CSP } from './sanitizer';
 
 import type { BookRenderer } from './contract';
 import { FoliateBookRenderer, type FoliateRendererOptions } from './foliate-adapter';

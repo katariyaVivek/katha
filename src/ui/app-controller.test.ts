@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
 import { LibraryStorageError } from '../storage/library-db';
 
 vi.mock('../renderer', async () => {
   const { UnsafeEpubArchiveError: ZipUnsafeError } = await import('../renderer/zip-validator');
+  const { MalformedXhtmlError: SanitizerMalformedXhtmlError } = await import('../renderer/sanitizer');
   return {
     createBookRenderer: vi.fn(),
+    MalformedXhtmlError: SanitizerMalformedXhtmlError,
     UnsafeEpubArchiveError: ZipUnsafeError,
   };
 });
@@ -101,6 +104,17 @@ describe('describeError', () => {
     expect(message).toContain('.epub');
     expect(message).not.toContain('rootfiles');
     expect(message).not.toContain('TypeError');
+  });
+
+  it('maps MalformedXhtmlError and foliate malformed XHTML errors to plain malformed XHTML guidance', () => {
+    const sanitizerErr = new MalformedXhtmlError('Opening and ending tag mismatch: p line 5 and div');
+    const sanitizerMessage = describeError(sanitizerErr);
+    expect(sanitizerMessage).toBe('Could not display this chapter because it contains malformed XHTML.');
+    expect(sanitizerMessage).not.toContain('line 5');
+
+    const loaderErr = new Error('Malformed XHTML in OEBPS/ch2.xhtml: Opening and ending tag mismatch');
+    loaderErr.name = 'MalformedXhtmlError';
+    expect(describeError(loaderErr)).toBe('Could not display this chapter because it contains malformed XHTML.');
   });
 });
 

@@ -1,6 +1,7 @@
 import { appTitle } from '../app';
 import {
   createBookRenderer,
+  MalformedXhtmlError,
   UnsafeEpubArchiveError,
   type BookPosition,
   type BookSession,
@@ -208,7 +209,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
     const session = activeSession;
     readerView.setSelectedTocHref(item.href);
-    const nextPosition = await session.goToHref(item.href);
+    let nextPosition: BookPosition | null;
+    try {
+      nextPosition = await session.goToHref(item.href);
+    } catch (err) {
+      if (activeSession === session) {
+        readerView.setSelectedTocHref(null);
+        readerView.syncTocLocation(session, session.currentPosition());
+        announceError(describeError(err));
+      }
+      return;
+    }
     if (activeSession !== session) {
       return;
     }
@@ -390,22 +401,34 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) return;
     const session = activeSession;
     const action = isPaginatedNavigation(session) ? session.previousPage() : session.previousSection();
-    void action.then((pos) => {
-      if (pos && activeSession === session) {
-        updateSectionControls(session, pos);
-      }
-    });
+    void action
+      .then((pos) => {
+        if (pos && activeSession === session) {
+          updateSectionControls(session, pos);
+        }
+      })
+      .catch((err: unknown) => {
+        if (activeSession === session) {
+          announceError(describeError(err));
+        }
+      });
   };
 
   const navigateNext = (): void => {
     if (!activeSession) return;
     const session = activeSession;
     const action = isPaginatedNavigation(session) ? session.nextPage() : session.nextSection();
-    void action.then((pos) => {
-      if (pos && activeSession === session) {
-        updateSectionControls(session, pos);
-      }
-    });
+    void action
+      .then((pos) => {
+        if (pos && activeSession === session) {
+          updateSectionControls(session, pos);
+        }
+      })
+      .catch((err: unknown) => {
+        if (activeSession === session) {
+          announceError(describeError(err));
+        }
+      });
   };
 
   readerView.bindKeyboardShortcuts(() => activeSession);
@@ -478,6 +501,9 @@ export function describeError(err: unknown): string {
   }
   if (err instanceof LibraryStorageError) {
     return err.message;
+  }
+  if (err instanceof MalformedXhtmlError || (err instanceof Error && err.name === 'MalformedXhtmlError')) {
+    return 'Could not display this chapter because it contains malformed XHTML.';
   }
   return 'Could not open this book. Please choose a valid, DRM-free .epub file.';
 }

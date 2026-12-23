@@ -47,8 +47,20 @@ const URI_ATTRIBUTES: ReadonlySet<string> = new Set([
 ]);
 
 const SAFE_RASTER_DATA_URI_REGEX = /^data:\s*image\/(?:png|jpeg|gif|webp)\s*[;,]/i;
+const SVG_DATA_URI_REGEX = /^data:\s*image\/svg\+xml((?:\s*;[^,]*)*)\s*,([\s\S]*)$/i;
 const DANGEROUS_OR_REMOTE_URI_REGEX = /^(?:javascript|vbscript|https?|wss?):|^\/\//i;
 const JS_MIME_REGEX = /\/(?:x-)?(?:javascript|ecmascript)/i;
+
+/**
+ * Thrown when an `application/xhtml+xml` document fails XML parsing.
+ */
+export class MalformedXhtmlError extends Error {
+  constructor(detail?: string) {
+    const trimmed = detail?.trim();
+    super(trimmed ? `Malformed XHTML document: ${trimmed}` : 'Malformed XHTML document.');
+    this.name = 'MalformedXhtmlError';
+  }
+}
 
 const XSL_MIME_TYPES: ReadonlySet<string> = new Set([
   'text/xsl',
@@ -728,6 +740,73 @@ interface SanitizeDomOptions {
   readonly isHtml: boolean;
   readonly createdBlobUrls: string[];
   readonly externalStyleLinks?: Element[];
+  readonly allowSvgDataUri?: boolean;
+}
+
+/**
+ * Decodes, parses, DOM-sanitizes, and re-encodes a `data:image/svg+xml` URI exclusively for
+ * `<img src="...">`. Returns `null` if decoding fails, XML parsing yields a `parsererror`,
+ * or the root element is not `<svg>`.
+ */
+function sanitizeSvgDataUri(rawValue: string, createdBlobUrls: string[]): string | null {
+  const match = SVG_DATA_URI_REGEX.exec(rawValue.trim());
+  if (!match) {
+    return null;
+  }
+
+  const rawParams = match[1] ?? '';
+  const rawPayload = match[2] ?? '';
+  const paramTokens = rawParams
+    .split(';')
+    .map((token) => token.trim().toLowerCase())
+    .filter((token) => token.length > 0);
+  const isBase64 = paramTokens.length > 0 && paramTokens[paramTokens.length - 1] === 'base64';
+
+  let svgMarkup: string;
+  try {
+    if (isBase64) {
+      const cleanedBase64 = rawPayload.replace(/[\t\n\f\r ]+/g, '');
+      if (cleanedBase64.length === 0) {
+        return null;
+      }
+      const binary = atob(cleanedBase64);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      svgMarkup = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+    } else {
+      svgMarkup = decodeURIComponent(rawPayload);
+    }
+  } catch {
+    return null;
+  }
+
+  if (svgMarkup.trim().length === 0) {
+    return null;
+  }
+
+  let svgDoc: Document;
+  try {
+    svgDoc = new DOMParser().parseFromString(svgMarkup, 'image/svg+xml');
+  } catch {
+    return null;
+  }
+
+  const root = svgDoc.documentElement;
+  if (!root || svgDoc.querySelector('parsererror') || root.localName.toLowerCase() !== 'svg') {
+    return null;
+  }
+
+  sanitizeDomTree(svgDoc, {
+    isSvg: true,
+    isHtml: false,
+    createdBlobUrls,
+    allowSvgDataUri: false,
+  });
+
+  const serialized = new XMLSerializer().serializeToString(svgDoc);
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
 }
 
 function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
@@ -854,8 +933,22 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
         continue;
       }
 
-      // Strip unsafe URI attributes
+      // Strip unsafe URI attributes (with sanitized SVG data URI support exclusively on <img src>)
       if (URI_ATTRIBUTES.has(attrNameLower) || URI_ATTRIBUTES.has(attrLocalLower)) {
+        if (
+          localName === 'img' &&
+          attrLocalLower === 'src' &&
+          options.allowSvgDataUri !== false &&
+          SVG_DATA_URI_REGEX.test(attr.value.trim())
+        ) {
+          const sanitizedSvgUri = sanitizeSvgDataUri(attr.value, options.createdBlobUrls);
+          if (sanitizedSvgUri !== null) {
+            attr.value = sanitizedSvgUri;
+          } else {
+            element.removeAttributeNode(attr);
+          }
+          continue;
+        }
         if (isUnsafeUri(attr.value)) {
           element.removeAttributeNode(attr);
           if (localName === 'link' && attrLocalLower === 'href') {
@@ -1111,7 +1204,12 @@ export function sanitizeMarkupDocument(
 
   if (normalizedType === 'application/xhtml+xml') {
     const xmlDoc = parser.parseFromString(markup, 'application/xhtml+xml');
-    if (xmlDoc.querySelector('parsererror') || !xmlDoc.documentElement?.namespaceURI) {
+    const parserError = xmlDoc.querySelector('parsererror');
+    if (parserError || !xmlDoc.documentElement) {
+      const detail = (parserError?.textContent ?? '').trim();
+      throw new MalformedXhtmlError(detail);
+    }
+    if (!xmlDoc.documentElement.namespaceURI) {
       const htmlDoc = parser.parseFromString(markup, 'text/html');
       sanitizeDomTree(htmlDoc, { isSvg: false, isHtml: true, createdBlobUrls });
       injectPerDocumentCsp(htmlDoc);

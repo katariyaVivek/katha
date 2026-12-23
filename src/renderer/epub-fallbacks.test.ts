@@ -1,0 +1,431 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { EPUB } from './vendor/foliate-js/epub.js';
+
+interface XmlAttr {
+  name: string;
+  value: string;
+}
+
+class MiniElement {
+  readonly nodeType = 1;
+  readonly localName: string;
+  readonly nodeName: string;
+  readonly namespaceURI: string | null;
+  readonly attributes: XmlAttr[] = [];
+  readonly children: MiniElement[] = [];
+  parentNode: MiniElement | MiniDocument | null = null;
+  ownerDocument: MiniDocument | null = null;
+  textContent = '';
+
+  constructor(tagName: string, attrs: Record<string, string>, namespaceURI: string | null) {
+    this.nodeName = tagName;
+    this.localName = tagName.includes(':') ? tagName.split(':')[1]! : tagName;
+    this.namespaceURI = namespaceURI;
+    for (const [name, value] of Object.entries(attrs)) {
+      this.attributes.push({ name, value });
+    }
+  }
+
+  get id(): string {
+    return this.getAttribute('id') ?? '';
+  }
+
+  get childNodes(): MiniElement[] {
+    return this.children;
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.find((a) => a.name === name)?.value ?? null;
+  }
+
+  setAttribute(name: string, value: string): void {
+    const existing = this.attributes.find((a) => a.name === name);
+    if (existing) existing.value = value;
+    else this.attributes.push({ name, value });
+  }
+
+  getAttributeNS(_ns: string, local: string): string | null {
+    return this.attributes.find((a) => a.name.endsWith(`:${local}`) || a.name === local)?.value ?? null;
+  }
+
+  setAttributeNS(_ns: string, name: string, value: string): void {
+    this.setAttribute(name, value);
+  }
+
+  getElementsByTagNameNS(ns: string, localName: string): MiniElement[] {
+    const found: MiniElement[] = [];
+    const visit = (el: MiniElement): void => {
+      if ((ns === '*' || el.namespaceURI === ns) && (localName === '*' || el.localName === localName)) {
+        found.push(el);
+      }
+      for (const child of el.children) visit(child);
+    };
+    visit(this);
+    return found;
+  }
+
+  getElementsByTagName(name: string): MiniElement[] {
+    return this.getElementsByTagNameNS('*', name);
+  }
+
+  querySelectorAll(selector: string): MiniElement[] {
+    const found: MiniElement[] = [];
+    const visit = (el: MiniElement): void => {
+      if (selector === '[src]' && el.getAttribute('src') !== null) {
+        found.push(el);
+      }
+      for (const child of el.children) visit(child);
+    };
+    visit(this);
+    return found;
+  }
+
+  serialize(): string {
+    const attrs = this.attributes.map((a) => ` ${a.name}="${a.value}"`).join('');
+    const inner = this.children.length > 0 ? this.children.map((c) => c.serialize()).join('') : this.textContent;
+    return `<${this.nodeName}${attrs}>${inner}</${this.nodeName}>`;
+  }
+}
+
+class MiniDocument {
+  readonly documentElement: MiniElement;
+  readonly firstChild: MiniElement;
+  private readonly parserErrorText: string | null;
+
+  constructor(root: MiniElement, parserErrorText: string | null = null) {
+    this.documentElement = root;
+    this.firstChild = root;
+    this.parserErrorText = parserErrorText;
+    root.parentNode = this;
+    const setDoc = (el: MiniElement): void => {
+      el.ownerDocument = this;
+      for (const child of el.children) {
+        child.parentNode = el;
+        setDoc(child);
+      }
+    };
+    setDoc(root);
+  }
+
+  lookupNamespaceURI(prefix: string | null): string | null {
+    if (prefix === null) return this.documentElement.namespaceURI;
+    return null;
+  }
+
+  lookupPrefix(_ns: string): string | null {
+    return null;
+  }
+
+  getElementsByTagNameNS(ns: string, localName: string): MiniElement[] {
+    return this.documentElement.getElementsByTagNameNS(ns, localName);
+  }
+
+  getElementsByTagName(name: string): MiniElement[] {
+    return this.documentElement.getElementsByTagName(name);
+  }
+
+  getElementById(id: string | null): MiniElement | null {
+    if (!id) return null;
+    const find = (el: MiniElement): MiniElement | null => {
+      if (el.id === id) return el;
+      for (const child of el.children) {
+        const match = find(child);
+        if (match) return match;
+      }
+      return null;
+    };
+    return find(this.documentElement);
+  }
+
+  querySelector(selector: string): { innerText: string; textContent: string } | null {
+    if (selector === 'parsererror' && this.parserErrorText !== null) {
+      return { innerText: this.parserErrorText, textContent: this.parserErrorText };
+    }
+    return null;
+  }
+
+  querySelectorAll(selector: string): MiniElement[] {
+    return this.documentElement.querySelectorAll(selector);
+  }
+}
+
+/**
+ * Minimal XML parser sufficient for container.xml, content.opf, and test XHTML documents in Node.
+ */
+function parseMiniXml(xml: string): MiniDocument {
+  const cleaned = xml.replace(/<\?[\s\S]*?\?>/g, '').trim();
+  if (cleaned.includes('<!--MALFORMED-->')) {
+    return new MiniDocument(new MiniElement('parsererror', {}, null), 'Opening and ending tag mismatch');
+  }
+
+  const tagRegex = /<\/?([a-zA-Z0-9_:-]+)([^>]*?)(\/?)>/g;
+  const stack: Array<{ el: MiniElement; prefixes: Map<string, string> }> = [];
+  let root: MiniElement | null = null;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = tagRegex.exec(cleaned)) !== null) {
+    const full = match[0]!;
+    const tagName = match[1]!;
+    const rawAttrs = match[2] ?? '';
+    const selfClosing = match[3] === '/';
+    const isClosing = full.startsWith('</');
+
+    if (stack.length > 0 && match.index > lastIdx) {
+      const text = cleaned.slice(lastIdx, match.index).trim();
+      if (text.length > 0) {
+        stack[stack.length - 1]!.el.textContent += text;
+      }
+    }
+    lastIdx = tagRegex.lastIndex;
+
+    if (isClosing) {
+      stack.pop();
+      continue;
+    }
+
+    const attrs: Record<string, string> = {};
+    const attrRegex = /([a-zA-Z0-9_:-]+)\s*=\s*"([^"]*)"/g;
+    let attrMatch: RegExpExecArray | null;
+    while ((attrMatch = attrRegex.exec(rawAttrs)) !== null) {
+      attrs[attrMatch[1]!] = attrMatch[2]!;
+    }
+
+    const parentEntry = stack.length > 0 ? stack[stack.length - 1]! : null;
+    const prefixes = new Map(parentEntry?.prefixes ?? []);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === 'xmlns') prefixes.set('', v);
+      else if (k.startsWith('xmlns:')) prefixes.set(k.slice(6), v);
+    }
+
+    const colonIdx = tagName.indexOf(':');
+    const prefix = colonIdx >= 0 ? tagName.slice(0, colonIdx) : '';
+    const ns = prefixes.get(prefix) ?? parentEntry?.el.namespaceURI ?? null;
+    const el = new MiniElement(tagName, attrs, ns);
+
+    if (parentEntry) {
+      parentEntry.el.children.push(el);
+    } else {
+      root = el;
+    }
+
+    if (!selfClosing) {
+      stack.push({ el, prefixes });
+    }
+  }
+
+  if (!root) {
+    return new MiniDocument(new MiniElement('parsererror', {}, null), 'Empty document');
+  }
+  return new MiniDocument(root);
+}
+
+function stubXmlGlobals(): void {
+  vi.stubGlobal(
+    'DOMParser',
+    class {
+      parseFromString(str: string, _type: string): MiniDocument {
+        return parseMiniXml(str);
+      }
+    },
+  );
+  vi.stubGlobal(
+    'XMLSerializer',
+    class {
+      serializeToString(doc: MiniDocument): string {
+        return doc.documentElement.serialize();
+      }
+    },
+  );
+  vi.stubGlobal('ProcessingInstruction', class {});
+}
+
+function createMemoryEpubLoader(files: Record<string, string | Uint8Array>) {
+  return {
+    loadText: async (name: string): Promise<string | null> => {
+      const entry = files[name];
+      if (entry === undefined) return null;
+      return typeof entry === 'string' ? entry : new TextDecoder().decode(entry);
+    },
+    loadBlob: async (name: string, type?: string): Promise<Blob | null> => {
+      const entry = files[name];
+      if (entry === undefined) return null;
+      if (typeof entry === 'string') {
+        return new Blob([entry], type ? { type } : undefined);
+      }
+      const copy = new Uint8Array(entry.byteLength);
+      copy.set(entry);
+      return new Blob([copy], type ? { type } : undefined);
+    },
+    getSize: (name: string): number => {
+      const entry = files[name];
+      if (entry === undefined) return 0;
+      return typeof entry === 'string' ? entry.length : entry.byteLength;
+    },
+  };
+}
+
+const CONTAINER_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
+  it('resolves foreign spine items and multi-hop fallback chains to core XHTML items', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:fallback-test-1</dc:identifier>
+    <dc:title>Fallback Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="foreign-1" href="ch1.foreign" media-type="application/x-custom+xml" fallback="ch1-xhtml"/>
+    <item id="ch1-xhtml" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="hop-1" href="ch2.v1" media-type="application/x-hop1" fallback="hop-2"/>
+    <item id="hop-2" href="ch2.v2" media-type="application/x-hop2" fallback="ch2-xhtml"/>
+    <item id="ch2-xhtml" href="ch2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="foreign-1"/>
+    <itemref idref="hop-1"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Fallback 1</p></body></html>',
+        'OEBPS/ch2.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Multi-hop 2</p></body></html>',
+      }),
+    ).init();
+
+    expect(book.sections).toHaveLength(2);
+    expect(book.sections[0]!.id).toBe('OEBPS/ch1.xhtml');
+    expect(book.sections[1]!.id).toBe('OEBPS/ch2.xhtml');
+    book.destroy();
+  });
+
+  it('resolves unsupported foreign image subresources to their supported manifest fallback', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:fallback-test-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:fallback-img-1</dc:identifier>
+    <dc:title>Foreign Image Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img-tiff" href="photo.tif" media-type="image/tiff" fallback="img-png"/>
+    <item id="img-png" href="photo.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="photo.tif"/></body></html>',
+        'OEBPS/photo.tif': new Uint8Array([0x49, 0x49, 0x2a, 0x00]),
+        'OEBPS/photo.png': pngBytes,
+      }),
+    ).init();
+
+    const chapterUrl = await book.sections[0]!.load();
+    expect(chapterUrl).toBe('blob:fallback-test-1');
+
+    // First blob created is the resolved PNG fallback image, not image/tiff
+    expect(createdBlobs[0]!.blob.type).toBe('image/png');
+    const resolvedBytes = new Uint8Array(await createdBlobs[0]!.blob.arrayBuffer());
+    expect(Array.from(resolvedBytes)).toEqual([0x89, 0x50, 0x4e, 0x47]);
+
+    // Chapter HTML references the resolved PNG blob URL
+    const chapterText = await createdBlobs[1]!.blob.text();
+    expect(chapterText).toContain('src="blob:fallback-test-0"');
+    book.destroy();
+  });
+
+  it('terminates cleanly on circular and dangling fallback chains without infinite recursion', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:fallback-cycle-1</dc:identifier>
+    <dc:title>Cycle Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="cycle-a" href="a.foreign" media-type="application/x-a" fallback="cycle-b"/>
+    <item id="cycle-b" href="b.foreign" media-type="application/x-b" fallback="cycle-a"/>
+    <item id="dangling" href="d.foreign" media-type="application/x-d" fallback="does-not-exist"/>
+  </manifest>
+  <spine>
+    <itemref idref="cycle-a"/>
+    <itemref idref="dangling"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+      }),
+    ).init();
+
+    expect(book.sections).toHaveLength(2);
+    expect(book.sections[0]!.id).toBe('OEBPS/a.foreign');
+    expect(book.sections[1]!.id).toBe('OEBPS/d.foreign');
+    book.destroy();
+  });
+
+  it('throws an error on malformed XHTML in Loader.loadReplaced instead of downgrading to text/html', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:malformed-xhtml-1</dc:identifier>
+    <dc:title>Malformed XHTML Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<!--MALFORMED--><html xmlns="http://www.w3.org/1999/xhtml"><body><p>unclosed</body></html>',
+      }),
+    ).init();
+
+    await expect(book.sections[0]!.load()).rejects.toThrow(/Malformed XHTML in OEBPS\/ch1\.xhtml: Opening and ending tag mismatch/);
+    book.destroy();
+  });
+});
