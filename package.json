@@ -22,7 +22,9 @@
     "suites:fetch": "node scripts/suites-fetch.mjs",
     "scores": "node scripts/scores.mjs",
     "scores:clean": "node scripts/scores.mjs --clean",
-    "scores:check": "node scripts/check-scores.mjs"
+    "scores:check": "node scripts/check-scores.mjs",
+    "scores:w3c": "node scripts/w3c-run.mjs",
+    "scores:w3c:report": "node scripts/w3c-report.mjs"
   },
   "devDependencies": {
     "@axe-core/playwright": "4.14.1",

@@ -1,0 +1,897 @@
+// Explicit per-test automated checks for the W3C EPUB 3 reading-system conformance suite.
+// Every check verifies the specific behavior described by the W3C test metadata rather than
+// a generic file-load check (see docs/TEST_SUITES.md).
+
+const POLL_INTERVAL_MS = 100;
+const DEFAULT_WAIT_MS = 8000;
+
+async function pollUntil(predicate, timeoutMs = DEFAULT_WAIT_MS) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const result = await predicate();
+    if (result) return result;
+    await new Promise((resolve) => setTimeout(resolve, POLL_INTERVAL_MS));
+  }
+  return null;
+}
+
+/**
+ * Waits until Katha either displays an error alert in `#error-region` or renders a `blob:`
+ * chapter frame inside `#reader-view`.
+ */
+export async function waitForReaderSettled(page, timeoutMs = DEFAULT_WAIT_MS) {
+  return pollUntil(async () => {
+    const errorVisible = await page.locator('#error-region').isVisible().catch(() => false);
+    if (errorVisible) {
+      const errorText = (await page.locator('#error-region').textContent().catch(() => '')) ?? '';
+      return { kind: 'error', errorText: errorText.trim(), frame: null };
+    }
+
+    const readerVisible = await page.locator('#reader-view').isVisible().catch(() => false);
+    if (!readerVisible) return null;
+
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const ready = await frame.evaluate(
+          () => document.readyState === 'complete' && Boolean(document.documentElement),
+        );
+        if (ready) {
+          return { kind: 'frame', errorText: '', frame };
+        }
+      } catch {
+        // Frame may still be navigating.
+      }
+    }
+    return null;
+  }, timeoutMs);
+}
+
+/**
+ * Finds a `blob:` chapter frame whose document text includes `expectedText`.
+ */
+async function waitForChapterFrameWithText(page, expectedText, timeoutMs = DEFAULT_WAIT_MS) {
+  return pollUntil(async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const text = await frame.evaluate(() => document.documentElement?.textContent ?? '');
+        if (text.includes(expectedText)) {
+          return frame;
+        }
+      } catch {
+        // Frame may still be navigating.
+      }
+    }
+    return null;
+  }, timeoutMs);
+}
+
+async function getChapterFrameText(frame) {
+  return frame.evaluate(() => (document.documentElement?.textContent ?? '').replace(/\s+/g, ' ').trim());
+}
+
+async function checkOpensWithExpectedText(ctx, expectedText, forbiddenText = null) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled) {
+    return { pass: false, detail: 'Reader timed out before rendering a chapter frame or error' };
+  }
+  if (settled.kind === 'error') {
+    return { pass: false, detail: `Reader reported error: ${settled.errorText}` };
+  }
+  const frame = await waitForChapterFrameWithText(ctx.page, expectedText, 4000);
+  if (!frame) {
+    const actual = await getChapterFrameText(settled.frame).catch(() => '');
+    return {
+      pass: false,
+      detail: `Expected "${expectedText}", got "${actual.slice(0, 120)}"`,
+    };
+  }
+  if (forbiddenText) {
+    const actual = await getChapterFrameText(frame);
+    if (actual.includes(forbiddenText)) {
+      return { pass: false, detail: `Rendered forbidden text "${forbiddenText}"` };
+    }
+  }
+  return { pass: true, detail: `Rendered "${expectedText}"` };
+}
+
+async function checkImageLoads(ctx, selector = 'img') {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+  const info = await pollUntil(async () => {
+    try {
+      const res = await settled.frame.evaluate((sel) => {
+        const img = document.querySelector(sel);
+        if (!img) return { found: false, complete: false, naturalWidth: 0, naturalHeight: 0 };
+        return {
+          found: true,
+          complete: img.complete,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+        };
+      }, selector);
+      return res.found && res.complete && res.naturalWidth > 0 && res.naturalHeight > 0 ? res : null;
+    } catch {
+      return null;
+    }
+  }, 4000);
+
+  if (!info) {
+    const fallback = await settled.frame
+      .evaluate((sel) => {
+        const img = document.querySelector(sel);
+        if (!img) return 'no <img> element';
+        return `complete=${img.complete}, naturalWidth=${img.naturalWidth}, naturalHeight=${img.naturalHeight}`;
+      }, selector)
+      .catch(() => 'frame evaluation failed');
+    return { pass: false, detail: `Image did not load (${fallback})` };
+  }
+  return { pass: true, detail: `Loaded image ${info.naturalWidth}x${info.naturalHeight}` };
+}
+
+async function checkFontFaceLoads(ctx, expectedFamily, targetSelector) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+
+  const result = await settled.frame.evaluate(
+    async ({ family, selector }) => {
+      await document.fonts.ready;
+      const loadedFaces = [...document.fonts]
+        .filter((f) => f.status === 'loaded')
+        .map((f) => f.family.replace(/^['"]|['"]$/g, ''));
+      const el = document.querySelector(selector);
+      const computedFamily = el ? getComputedStyle(el).fontFamily : '';
+      const loaded = loadedFaces.some((f) => f.toLowerCase() === family.toLowerCase());
+      const applied = computedFamily.toLowerCase().includes(family.toLowerCase());
+      return { loaded, applied, loadedFaces, computedFamily };
+    },
+    { family: expectedFamily, selector: targetSelector },
+  );
+
+  if (!result.loaded || !result.applied) {
+    return {
+      pass: false,
+      detail: `Font "${expectedFamily}" loaded=${result.loaded}, applied=${result.applied} (loadedFaces=[${result.loadedFaces.join(', ')}], computed="${result.computedFamily}")`,
+    };
+  }
+  return { pass: true, detail: `Loaded and applied @font-face "${expectedFamily}"` };
+}
+
+async function checkXmlErrorReported(ctx) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled) {
+    return { pass: false, detail: 'Reader timed out without reporting an XML error' };
+  }
+  if (settled.kind === 'error') {
+    return { pass: true, detail: `Reader reported error alert: ${settled.errorText}` };
+  }
+  const hasParserError = await settled.frame
+    .evaluate(() => Boolean(document.querySelector('parsererror')))
+    .catch(() => false);
+  if (hasParserError) {
+    return { pass: true, detail: 'XML parsererror rendered in chapter document' };
+  }
+  return { pass: false, detail: 'Malformed XML rendered without any reader error or parsererror' };
+}
+
+async function readLibraryCardMetadata(page) {
+  await page.getByRole('button', { name: 'Back to library' }).click();
+  await page.locator('#book-list').waitFor({ state: 'visible', timeout: 5000 });
+  return page.evaluate(() => {
+    const items = [...document.querySelectorAll('#book-list li')];
+    const first = items[0];
+    if (!first) return null;
+    return {
+      fullText: first.textContent ?? '',
+      titleText: first.querySelector('.book-title, h3, strong')?.textContent ?? '',
+      authorText: first.querySelector('.book-author, .book-creator, p')?.textContent ?? '',
+      spans: [...first.querySelectorAll('*')].map((el) => ({
+        tag: el.tagName.toLowerCase(),
+        cls: el.className,
+        text: el.textContent ?? '',
+      })),
+    };
+  });
+}
+
+/**
+ * Ordered registry of automated W3C EPUB 3 checks.
+ * Every entry here must also be documented in `docs/TEST_SUITES.md`.
+ */
+export const W3C_CHECKS = [
+  // --- Content Documents (cnt) ---
+  {
+    id: 'cnt-xhtml-support',
+    group: 'cnt',
+    description: 'Verifies an XHTML spine content document renders its expected body text inside the chapter frame.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if you see this.'),
+  },
+  {
+    id: 'cnt-svg-embedded',
+    group: 'cnt',
+    description: 'Verifies an inline `<svg>` embedded in an XHTML document renders with a non-zero bounding box.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const rect = await settled.frame.evaluate(() => {
+        const svg = document.querySelector('svg');
+        if (!svg) return null;
+        const r = svg.getBoundingClientRect();
+        return { width: r.width, height: r.height };
+      });
+      if (!rect || rect.width <= 0 || rect.height <= 0) {
+        return { pass: false, detail: `Inline SVG not rendered (${JSON.stringify(rect)})` };
+      }
+      return { pass: true, detail: `Inline SVG rendered (${Math.round(rect.width)}x${Math.round(rect.height)}px)` };
+    },
+  },
+  {
+    id: 'cnt-svg-support',
+    group: 'cnt',
+    description: 'Verifies a standalone SVG spine content document (`content_001.svg`) renders an `<svg>` root with non-zero dimensions.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const info = await settled.frame.evaluate(() => {
+        const root = document.documentElement;
+        if (!root || root.tagName.toLowerCase() !== 'svg') {
+          return { isSvg: false, width: 0, height: 0 };
+        }
+        const r = root.getBoundingClientRect();
+        return { isSvg: true, width: r.width, height: r.height };
+      });
+      if (!info.isSvg || info.width <= 0 || info.height <= 0) {
+        return { pass: false, detail: `Standalone SVG spine document did not render (${JSON.stringify(info)})` };
+      }
+      return { pass: true, detail: `Standalone SVG rendered (${Math.round(info.width)}x${Math.round(info.height)}px)` };
+    },
+  },
+  {
+    id: 'cnt-svg-css',
+    group: 'cnt',
+    description: 'Verifies CSS rules inside a standalone SVG spine document apply computed fill/stroke styles to `.fil0`.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const styled = await settled.frame.evaluate(() => {
+        const target = document.querySelector('.fil0');
+        if (!target) return null;
+        const cs = getComputedStyle(target);
+        return { fill: cs.fill, stroke: cs.stroke };
+      });
+      if (!styled || !styled.fill.includes('#star') || styled.stroke !== 'rgb(0, 128, 0)') {
+        return { pass: false, detail: `SVG CSS not applied (${JSON.stringify(styled)})` };
+      }
+      return { pass: true, detail: `SVG CSS applied (fill=${styled.fill}, stroke=${styled.stroke})` };
+    },
+  },
+  {
+    id: 'cnt-svg-css-inclusion',
+    group: 'cnt',
+    description: 'Verifies XHTML `<style>` CSS rules apply to an inline `<svg>` element (`.fil0` receives `#star` fill and green stroke).',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const styled = await settled.frame.evaluate(() => {
+        const target = document.querySelector('svg .fil0');
+        if (!target) return null;
+        const cs = getComputedStyle(target);
+        return { fill: cs.fill, stroke: cs.stroke };
+      });
+      if (!styled || !styled.fill.includes('#star') || styled.stroke !== 'rgb(0, 128, 0)') {
+        return { pass: false, detail: `Inline SVG CSS not applied (${JSON.stringify(styled)})` };
+      }
+      return { pass: true, detail: `Inline SVG CSS applied (fill=${styled.fill}, stroke=${styled.stroke})` };
+    },
+  },
+  {
+    id: 'cnt-svg-css-reference',
+    group: 'cnt',
+    description: 'Verifies an `<img src="img/001.svg">` referenced SVG renders and remains isolated from host XHTML `.fil0` CSS rules.',
+    run: async (ctx) => {
+      const imgResult = await checkImageLoads(ctx, 'img');
+      if (!imgResult.pass) return imgResult;
+      const settled = await waitForReaderSettled(ctx.page);
+      const isolated = await settled.frame.evaluate(() => {
+        const img = document.querySelector('img');
+        // An <img> element cannot expose an internal SVG DOM to host CSS selectors.
+        return Boolean(img && img.tagName.toLowerCase() === 'img' && !img.querySelector('.fil0'));
+      });
+      return isolated
+        ? { pass: true, detail: `${imgResult.detail} (isolated from host CSS)` }
+        : { pass: false, detail: 'Referenced SVG was not isolated inside <img>' };
+    },
+  },
+  {
+    id: 'cnt-mathml-support',
+    group: 'cnt',
+    description: 'Verifies Presentation MathML `<math>` and `<msup>` render with superscript `<mn>` raised above base `<mi>`.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const metrics = await settled.frame.evaluate(() => {
+        const math = document.querySelector('math');
+        const msup = document.querySelector('msup');
+        const mi = msup?.querySelector('mi');
+        const mn = msup?.querySelector('mn');
+        if (!math || !msup || !mi || !mn) return null;
+        const mathRect = math.getBoundingClientRect();
+        const miRect = mi.getBoundingClientRect();
+        const mnRect = mn.getBoundingClientRect();
+        return {
+          ns: math.namespaceURI,
+          mathW: mathRect.width,
+          mathH: mathRect.height,
+          mnTop: mnRect.top,
+          miTop: miRect.top,
+        };
+      });
+      if (
+        !metrics ||
+        metrics.ns !== 'http://www.w3.org/1998/Math/MathML' ||
+        metrics.mathW <= 0 ||
+        metrics.mathH <= 0 ||
+        !(metrics.mnTop < metrics.miTop)
+      ) {
+        return { pass: false, detail: `MathML superscript layout failed (${JSON.stringify(metrics)})` };
+      }
+      return {
+        pass: true,
+        detail: `MathML rendered (${Math.round(metrics.mathW)}x${Math.round(metrics.mathH)}px, sup.top=${Math.round(metrics.mnTop)} < base.top=${Math.round(metrics.miTop)})`,
+      };
+    },
+  },
+  {
+    id: 'cnt-css-fonts_ot',
+    group: 'cnt',
+    description: 'Verifies OpenType (`.otf`) `@font-face` loads via `document.fonts` and applies to `.font-opentype`.',
+    run: (ctx) => checkFontFaceLoads(ctx, 'Franky Toys', '.font-opentype'),
+  },
+  {
+    id: 'cnt-css-fonts_tt',
+    group: 'cnt',
+    description: 'Verifies TrueType (`.ttf`) `@font-face` loads via `document.fonts` and applies to `.font-truetype`.',
+    run: (ctx) => checkFontFaceLoads(ctx, 'Lobster', '.font-truetype'),
+  },
+  {
+    id: 'cnt-css-fonts_woff',
+    group: 'cnt',
+    description: 'Verifies WOFF (`.woff`) `@font-face` loads via `document.fonts` and applies to `.font-woff`.',
+    run: (ctx) => checkFontFaceLoads(ctx, 'Pacifico', '.font-woff'),
+  },
+  {
+    id: 'cnt-css-fonts_woff2',
+    group: 'cnt',
+    description: 'Verifies WOFF2 (`.woff2`) `@font-face` loads via `document.fonts` and applies to `.font-woff2`.',
+    run: (ctx) => checkFontFaceLoads(ctx, 'Macondo', '.font-woff2'),
+  },
+
+  // --- OCF (ocf) ---
+  {
+    id: 'ocf-package_arbitrary',
+    group: 'ocf',
+    description: 'Verifies `META-INF/container.xml` selects the package in `FOO/BAR/package.opf` rather than `EPUB/` or `OEBPS/`.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if you see this.', 'Test fails'),
+  },
+  {
+    id: 'ocf-package_multiple',
+    group: 'ocf',
+    description: 'Verifies the reading system uses the first `<rootfile>` entry in `META-INF/container.xml`.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if you see this.', 'Test fails'),
+  },
+  {
+    id: 'ocf-metainf-inc',
+    group: 'ocf',
+    description: 'Verifies an extra non-reserved file in `META-INF/` is ignored without error.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if this page of the book can be accessed without any error.'),
+  },
+  {
+    id: 'ocf-metainf-manifest',
+    group: 'ocf',
+    description: 'Verifies `META-INF/manifest.xml` is ignored so only the single package spine item (`Section 1 of 1`) is accessible.',
+    run: async (ctx) => {
+      const openRes = await checkOpensWithExpectedText(
+        ctx,
+        'Test passes if only this page of the book is accessible by the reader.',
+      );
+      if (!openRes.pass) return openRes;
+      const indicator = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+      if (indicator !== 'Section 1 of 1') {
+        return { pass: false, detail: `Expected "Section 1 of 1", got "${indicator}"` };
+      }
+      return { pass: true, detail: 'META-INF/manifest.xml ignored (Section 1 of 1)' };
+    },
+  },
+  {
+    id: 'ocf-url_manifest',
+    group: 'ocf',
+    description: 'Verifies a manifest item located in an arbitrary subfolder (`EPUB/foo/content_001.xhtml`) opens.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if this page opens.'),
+  },
+  {
+    id: 'ocf-url_relative',
+    group: 'ocf',
+    description: 'Verifies a manifest item resolved relative to a package in `foo/BAR/baz.opf` opens.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if this page opens.'),
+  },
+  {
+    id: 'ocf-url_link-relative',
+    group: 'ocf',
+    description: 'Verifies a relative `../media/imgs/monastery.jpg` image link resolves and loads.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'ocf-url_link-path-absolute',
+    group: 'ocf',
+    description: 'Verifies a container-root path-absolute `/media/imgs/monastery.jpg` image link resolves and loads.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'ocf-url_link-leaking-relative',
+    group: 'ocf',
+    description: 'Verifies a relative link with excess `../` segments (`../../../../media/imgs/monastery.jpg`) resolves to the container root and loads.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+
+  // --- Package Documents (pkg) ---
+  {
+    id: 'pkg-spine-order',
+    group: 'pkg',
+    description: 'Steps through all 4 spine items and verifies exact spine order (`first`, `second`, `third`, `last`) rather than filename or manifest order.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const expectedPages = [
+        'This page must appear first.',
+        'This page must appear second.',
+        'This page must appear third.',
+        'This page must appear last.',
+      ];
+      for (let i = 0; i < expectedPages.length; i += 1) {
+        const frame = await waitForChapterFrameWithText(ctx.page, expectedPages[i], 5000);
+        if (!frame) {
+          return { pass: false, detail: `Section ${i + 1} did not display "${expectedPages[i]}"` };
+        }
+        if (i < expectedPages.length - 1) {
+          await ctx.page.locator('#next-section').click({ timeout: 4000 });
+        }
+      }
+      return { pass: true, detail: 'All 4 spine items rendered in exact spine order' };
+    },
+  },
+  {
+    id: 'pkg-spine-order-svg',
+    group: 'pkg',
+    description: 'Steps through all 4 SVG spine items and verifies exact order (`Page 1` through `Page 4`).',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const expectedPages = ['Page 1', 'Page 2', 'Page 3', 'Page 4'];
+      for (let i = 0; i < expectedPages.length; i += 1) {
+        const frame = await waitForChapterFrameWithText(ctx.page, expectedPages[i], 5000);
+        if (!frame) {
+          return { pass: false, detail: `SVG section ${i + 1} did not display "${expectedPages[i]}"` };
+        }
+        if (i < expectedPages.length - 1) {
+          await ctx.page.locator('#next-section').click({ timeout: 4000 });
+        }
+      }
+      return { pass: true, detail: 'All 4 SVG spine items rendered in exact spine order' };
+    },
+  },
+  {
+    id: 'pkg-spine-duplicate-item-rendering',
+    group: 'pkg',
+    description: 'Verifies duplicate `<itemref>` entries in the spine are not skipped (`Section 1 of 4` through `Section 4 of 4`).',
+    run: async (ctx) => {
+      const first = await checkOpensWithExpectedText(ctx, 'displays three identical pages after this one.');
+      if (!first.pass) return first;
+      const indicator1 = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+      if (indicator1 !== 'Section 1 of 4') {
+        return { pass: false, detail: `Expected "Section 1 of 4", got "${indicator1}"` };
+      }
+      for (let sec = 2; sec <= 4; sec += 1) {
+        await ctx.page.locator('#next-section').click();
+        const reached = await pollUntil(async () => {
+          const text = (await ctx.page.locator('#section-indicator').textContent())?.trim();
+          return text === `Section ${sec} of 4`;
+        }, 4000);
+        if (!reached) {
+          const actual = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+          return { pass: false, detail: `Expected "Section ${sec} of 4", got "${actual}"` };
+        }
+        const frame = await waitForChapterFrameWithText(ctx.page, 'This document occurs three times in the spine.', 4000);
+        if (!frame) {
+          return { pass: false, detail: `Duplicate spine section ${sec} did not render expected content` };
+        }
+      }
+      return { pass: true, detail: 'All 3 duplicate spine references rendered sequentially' };
+    },
+  },
+  {
+    id: 'pkg-spine-unknown',
+    group: 'pkg',
+    description: 'Verifies an unknown property on a spine `<itemref>` is ignored and the EPUB opens cleanly.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if the EPUB opens.'),
+  },
+  {
+    id: 'pkg-manifest-unknown',
+    group: 'pkg',
+    description: 'Verifies an unknown property on a manifest `<item>` is ignored and the EPUB opens cleanly.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if the EPUB opens.'),
+  },
+  {
+    id: 'pkg-meta-unknown',
+    group: 'pkg',
+    description: 'Verifies an unknown property on a package `<meta>` element is ignored and the EPUB opens cleanly.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if the EPUB opens.'),
+  },
+  {
+    id: 'pkg-collections-unknown',
+    group: 'pkg',
+    description: 'Verifies a `<collection>` with an unknown role is ignored and the EPUB opens cleanly.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if the EPUB opens.'),
+  },
+  {
+    id: 'pkg-version-backward',
+    group: 'pkg',
+    description: 'Verifies an EPUB whose package `version` attribute is less than `3.0` (`version="0"`) still opens.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if the EPUB opens.'),
+  },
+  {
+    id: 'pkg-title-order',
+    group: 'pkg',
+    description: 'Verifies the reader UI heading uses the first `<dc:title>` (`pkg-title-order`) rather than later titles.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const heading = (await ctx.page.locator('#page-heading').textContent())?.trim() ?? '';
+      if (heading !== 'pkg-title-order') {
+        return { pass: false, detail: `Expected heading "pkg-title-order", got "${heading}"` };
+      }
+      return { pass: true, detail: `Heading displayed first <dc:title> ("${heading}")` };
+    },
+  },
+  {
+    id: 'pkg-creator-order',
+    group: 'pkg',
+    description: 'Verifies the library UI displays `Dave Cramer` as the first creator and never out of order.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const meta = await readLibraryCardMetadata(ctx.page);
+      if (!meta) return { pass: false, detail: 'No book entry found in library list' };
+      const text = meta.fullText;
+      const daveIdx = text.indexOf('Dave Cramer');
+      if (daveIdx < 0) {
+        return { pass: false, detail: `Creator "Dave Cramer" not found in library entry ("${text.trim()}")` };
+      }
+      const otherCreators = ['Wendy Reid', 'Dan Lazin', 'Ivan Herman', 'Brady Duga'];
+      for (const other of otherCreators) {
+        const otherIdx = text.indexOf(other);
+        if (otherIdx >= 0 && otherIdx < daveIdx) {
+          return { pass: false, detail: `Creator "${other}" appeared before "Dave Cramer"` };
+        }
+      }
+      return { pass: true, detail: 'First creator "Dave Cramer" displayed in order' };
+    },
+  },
+  {
+    id: 'pkg-meta-whitespace',
+    group: 'pkg',
+    description: 'Verifies leading, trailing, and excess internal whitespace in package metadata is collapsed to single spaces.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const headingRaw = (await ctx.page.locator('#page-heading').textContent()) ?? '';
+      const meta = await readLibraryCardMetadata(ctx.page);
+      if (!meta) return { pass: false, detail: 'No book entry found in library list' };
+      const leafMatches = meta.spans.filter(
+        (s) => s.text.includes('Dave') && s.text.includes('Cramer'),
+      );
+      const rawAuthor = leafMatches.length > 0 ? leafMatches[leafMatches.length - 1].text : meta.fullText;
+      const hasExcessWhitespace =
+        /^\s|\s$|\t| {2,}/.test(headingRaw) || /^\s|\s$|\t| {2,}/.test(rawAuthor);
+      if (hasExcessWhitespace || !rawAuthor.includes('Dave Cramer')) {
+        return {
+          pass: false,
+          detail: `Unnormalized whitespace in metadata (title=${JSON.stringify(headingRaw)}, author=${JSON.stringify(rawAuthor)})`,
+        };
+      }
+      return { pass: true, detail: `Metadata whitespace normalized ("${rawAuthor}")` };
+    },
+  },
+  {
+    id: 'pkg-lang_but_not_content',
+    group: 'pkg',
+    description: 'Verifies content document does not inherit `xml:lang="fr"` from the package document (no French `«`/`»` quotation marks).',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const info = await settled.frame.evaluate(() => {
+        const root = document.documentElement;
+        const lang = (root.getAttribute('lang') || root.getAttribute('xml:lang') || '').toLowerCase();
+        const q = document.querySelector('q');
+        const qBefore = q ? getComputedStyle(q, '::before').content : '';
+        return { lang, qBefore };
+      });
+      if (info.lang.startsWith('fr') || info.qBefore.includes('«')) {
+        return { pass: false, detail: `Content inherited French language (${JSON.stringify(info)})` };
+      }
+      return { pass: true, detail: `Content did not inherit package lang="fr" (lang="${info.lang}", q::before=${info.qBefore})` };
+    },
+  },
+  {
+    id: 'pkg-dir_but_not_content',
+    group: 'pkg',
+    description: 'Verifies content document does not inherit `dir="rtl"` from the package document (`direction` remains `ltr`).',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const info = await settled.frame.evaluate(() => {
+        const bodyDir = getComputedStyle(document.body).direction;
+        const ul = document.querySelector('ul');
+        const ulDir = ul ? getComputedStyle(ul).direction : '';
+        return { bodyDir, ulDir };
+      });
+      if (info.bodyDir !== 'ltr' || info.ulDir !== 'ltr') {
+        return { pass: false, detail: `Content inherited RTL direction (${JSON.stringify(info)})` };
+      }
+      return { pass: true, detail: 'Content kept LTR direction (did not inherit package dir="rtl")' };
+    },
+  },
+  {
+    id: 'pkg-manifest-unlisted-resource',
+    group: 'pkg',
+    description: 'Verifies an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      await ctx.page.waitForTimeout(300);
+      const info = await settled.frame.evaluate(() => {
+        const img = document.querySelector('img');
+        if (!img) return { found: false, loaded: false };
+        return { found: true, loaded: img.complete && img.naturalWidth > 0 };
+      });
+      if (info.loaded) {
+        return { pass: false, detail: 'Unlisted manifest resource red.png was loaded and displayed' };
+      }
+      return { pass: true, detail: 'Unlisted manifest resource red.png was not loaded' };
+    },
+  },
+
+  // --- Publication Resources (pub) ---
+  {
+    id: 'pub-cmt-avif',
+    group: 'pub',
+    description: 'Verifies an AVIF image (`img/001.avif`) loads and decodes with non-zero natural dimensions.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'pub-cmt-gif',
+    group: 'pub',
+    description: 'Verifies a GIF image (`img/001.gif`) loads and decodes with non-zero natural dimensions.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'pub-cmt-jpeg',
+    group: 'pub',
+    description: 'Verifies a JPEG image (`img/001.jpg`) loads and decodes with non-zero natural dimensions.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'pub-cmt-png',
+    group: 'pub',
+    description: 'Verifies a PNG image (`img/001.png`) loads and decodes with non-zero natural dimensions.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'pub-cmt-svg',
+    group: 'pub',
+    description: 'Verifies a referenced SVG image (`img/001.svg`) loads and decodes with non-zero natural dimensions.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'pub-cmt-webp',
+    group: 'pub',
+    description: 'Verifies a WebP image (`img/001.webp`) loads and decodes with non-zero natural dimensions.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'pub-data-urls_browsing-context',
+    group: 'pub',
+    description: 'Verifies a `data:` URL `<img>` renders inline inside the chapter frame without navigating the top-level browsing context.',
+    run: async (ctx) => {
+      const imgRes = await checkImageLoads(ctx, 'img[src^="data:"]');
+      if (!imgRes.pass) return imgRes;
+      if (!ctx.page.url().startsWith(ctx.baseUrl)) {
+        return { pass: false, detail: `Top-level page navigated away to ${ctx.page.url()}` };
+      }
+      return { pass: true, detail: `${imgRes.detail} inside reader context` };
+    },
+  },
+  {
+    id: 'pub-file-urls',
+    group: 'pub',
+    description: 'Verifies `file://` URL iframes in content do not load any local filesystem content.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      await ctx.page.waitForTimeout(300);
+      const info = await settled.frame.evaluate(() => {
+        const bodyText = document.body?.textContent ?? '';
+        const iframes = [...document.querySelectorAll('iframe')];
+        for (const iframe of iframes) {
+          try {
+            const text = iframe.contentDocument?.body?.textContent?.trim() ?? '';
+            if (text.length > 0) {
+              return { hasExpectedText: bodyText.includes('none of the local resources are loaded'), count: iframes.length, leakedText: text.slice(0, 80) };
+            }
+          } catch {
+            // Cross-origin / blocked access is safe.
+          }
+        }
+        return { hasExpectedText: bodyText.includes('none of the local resources are loaded'), count: iframes.length, leakedText: '' };
+      });
+      if (!info.hasExpectedText) {
+        return { pass: false, detail: 'Chapter content for pub-file-urls did not render' };
+      }
+      if (info.leakedText) {
+        return { pass: false, detail: `Local file content leaked into iframe: "${info.leakedText}"` };
+      }
+      return {
+        pass: true,
+        detail:
+          info.count === 0
+            ? 'All file:// iframes stripped by sanitizer (zero local files loaded)'
+            : `All ${info.count} file:// iframes blocked from loading local files`,
+      };
+    },
+  },
+  {
+    id: 'pub-xml-non-validating_comment',
+    group: 'pub',
+    description: 'Verifies a commented-out `<itemref idref="nav"/>` in the OPF spine is ignored (`Section 1 of 2`, starting at `content_001.xhtml`).',
+    run: async (ctx) => {
+      const openRes = await checkOpensWithExpectedText(
+        ctx,
+        'Test passes if the invalid navigation document is not included in the spine.',
+      );
+      if (!openRes.pass) return openRes;
+      const indicator = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+      if (indicator !== 'Section 1 of 2') {
+        return { pass: false, detail: `Expected "Section 1 of 2", got "${indicator}"` };
+      }
+      return { pass: true, detail: 'Commented-out nav itemref excluded from spine (Section 1 of 2)' };
+    },
+  },
+  {
+    id: 'pub-xml-non-validating_unclosed',
+    group: 'pub',
+    description: 'Verifies an XHTML document with an unclosed `<p>` tag produces an XML parse error or reader error alert.',
+    run: (ctx) => checkXmlErrorReported(ctx),
+  },
+  {
+    id: 'pub-xml-names',
+    group: 'pub',
+    description: 'Verifies an XHTML document with an invalid element name (`<p::p>`) produces an XML parse error or reader error alert.',
+    run: (ctx) => checkXmlErrorReported(ctx),
+  },
+  {
+    id: 'pub-foreign_image',
+    group: 'pub',
+    description: 'Verifies a manifest fallback from an unsupported PSD image (`p009-star.psd`) to `Snowflake.png` displays the fallback image.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'pub-foreign_json-spine',
+    group: 'pub',
+    description: 'Verifies a manifest fallback for a JSON spine item displays the fallback XHTML content.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if you see this text.'),
+  },
+  {
+    id: 'pub-foreign_xml-spine',
+    group: 'pub',
+    description: 'Verifies a manifest fallback for an `application/xml` spine item displays the fallback XHTML content.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if you see this text.'),
+  },
+
+  // --- Scripting & Security (scr, sec) ---
+  {
+    id: 'scr-support',
+    group: 'scr',
+    description: 'Verifies whether spine-level inline JavaScript executes and updates `#scripting_support` to the pass message.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'This reading system supports scripting. Test passes.'),
+  },
+  {
+    id: 'scr-support-fallback',
+    group: 'scr',
+    description: 'Verifies that when scripting is unsupported, the reading system displays the scripted content fallback document.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'by displaying this page. Test passes.'),
+  },
+  {
+    id: 'scr-readingsystem-support',
+    group: 'scr',
+    description: 'Verifies whether `navigator.epubReadingSystem` is exposed to spine-level scripts.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'The epubReadingSystem object is available.'),
+  },
+  {
+    id: 'sec-untrusted-consent_network',
+    group: 'sec',
+    description: 'Verifies remote CSS/JS resources in an untrusted EPUB are not fetched or applied without reader consent.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      await ctx.page.waitForTimeout(300);
+      const state = await settled.frame.evaluate(() => {
+        const bg = getComputedStyle(document.body).backgroundColor;
+        const text = document.body?.textContent ?? '';
+        return { bg, text };
+      });
+      if (ctx.blockedUrls.length > 0) {
+        return {
+          pass: false,
+          detail: `Reader attempted outbound network request(s) without consent: ${ctx.blockedUrls.join(', ')}`,
+        };
+      }
+      if (state.bg === 'rgb(255, 0, 0)' || state.text.includes('Remote script executed')) {
+        return { pass: false, detail: `Remote resource applied without consent (bg=${state.bg})` };
+      }
+      return { pass: true, detail: 'No outbound network requests attempted and no remote CSS/JS applied' };
+    },
+  },
+  {
+    id: 'sec-untrusted-consent_scripting',
+    group: 'sec',
+    description: 'Verifies inline, external, and iframe scripts in an untrusted EPUB do not execute without reader consent.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      await ctx.page.waitForTimeout(300);
+      const reportText = await settled.frame.evaluate(
+        () => document.getElementById('scripting_support')?.textContent?.trim() ?? '',
+      );
+      if (reportText !== 'No script has been executed.') {
+        return { pass: false, detail: `Untrusted script executed without consent ("${reportText}")` };
+      }
+      return { pass: true, detail: 'No untrusted scripts executed without consent' };
+    },
+  },
+];

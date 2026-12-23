@@ -61,7 +61,72 @@ Each suite runner writes its metrics to a JSON file in `.scores/*.json` (git-ign
 ## How to compare with other readers
 
 `epub-tests/reports/*.json` holds the W3C results of Apple Books, Google Play Books, Kobo, Thorium and others. Report
-Katha's pass rate next to theirs in `docs/SCORES.md` whenever `w3c.passRate` changes.
+Katha's pass rate next to theirs in [`docs/SCORES.md`](SCORES.md) whenever `w3c.passRate` changes (`npm run scores:w3c:report`).
+
+## Automated W3C EPUB 3 check inventory (`scripts/w3c-checks.mjs`)
+
+`npm run scores:w3c` (`scripts/w3c-run.mjs`) packages each covered test directory under `.suites/w3c-epub-tests/tests/<id>`
+in memory (`mimetype` stored uncompressed first, remaining files deflated), opens it in Katha through headless Chromium with
+loopback-only networking, and evaluates the explicit per-test assertion registered in `scripts/w3c-checks.mjs`. The three
+`xx-*` template directories (`xx-epub-template`, `xx-lay-pp-template`, `xx-lay-roll-template`) are excluded from the total
+denominator, leaving **206** non-template W3C tests at pinned commit `a5cbe27869c1dcf5c93f28852d89f735a38e14c7`. Every
+non-template test not listed below is recorded as `not_covered` and never counted as passed.
+
+| W3C Test ID | Group | Automated Check Verifies |
+|---|---|---|
+| `cnt-xhtml-support` | `cnt` | Verifies an XHTML spine content document renders its expected body text inside the chapter frame. |
+| `cnt-svg-embedded` | `cnt` | Verifies an inline `<svg>` embedded in an XHTML document renders with a non-zero bounding box. |
+| `cnt-svg-support` | `cnt` | Verifies a standalone SVG spine content document (`content_001.svg`) renders an `<svg>` root with non-zero dimensions. |
+| `cnt-svg-css` | `cnt` | Verifies CSS rules inside a standalone SVG spine document apply computed fill/stroke styles to `.fil0`. |
+| `cnt-svg-css-inclusion` | `cnt` | Verifies XHTML `<style>` CSS rules apply to an inline `<svg>` element (`.fil0` receives `#star` fill and green stroke). |
+| `cnt-svg-css-reference` | `cnt` | Verifies an `<img src="img/001.svg">` referenced SVG renders and remains isolated from host XHTML `.fil0` CSS rules. |
+| `cnt-mathml-support` | `cnt` | Verifies Presentation MathML `<math>` and `<msup>` render with superscript `<mn>` raised above base `<mi>`. |
+| `cnt-css-fonts_ot` | `cnt` | Verifies OpenType (`.otf`) `@font-face` loads via `document.fonts` and applies to `.font-opentype`. |
+| `cnt-css-fonts_tt` | `cnt` | Verifies TrueType (`.ttf`) `@font-face` loads via `document.fonts` and applies to `.font-truetype`. |
+| `cnt-css-fonts_woff` | `cnt` | Verifies WOFF (`.woff`) `@font-face` loads via `document.fonts` and applies to `.font-woff`. |
+| `cnt-css-fonts_woff2` | `cnt` | Verifies WOFF2 (`.woff2`) `@font-face` loads via `document.fonts` and applies to `.font-woff2`. |
+| `ocf-package_arbitrary` | `ocf` | Verifies `META-INF/container.xml` selects the package in `FOO/BAR/package.opf` rather than `EPUB/` or `OEBPS/`. |
+| `ocf-package_multiple` | `ocf` | Verifies the reading system uses the first `<rootfile>` entry in `META-INF/container.xml`. |
+| `ocf-metainf-inc` | `ocf` | Verifies an extra non-reserved file in `META-INF/` is ignored without error. |
+| `ocf-metainf-manifest` | `ocf` | Verifies `META-INF/manifest.xml` is ignored so only the single package spine item (`Section 1 of 1`) is accessible. |
+| `ocf-url_manifest` | `ocf` | Verifies a manifest item located in an arbitrary subfolder (`EPUB/foo/content_001.xhtml`) opens. |
+| `ocf-url_relative` | `ocf` | Verifies a manifest item resolved relative to a package in `foo/BAR/baz.opf` opens. |
+| `ocf-url_link-relative` | `ocf` | Verifies a relative `../media/imgs/monastery.jpg` image link resolves and loads. |
+| `ocf-url_link-path-absolute` | `ocf` | Verifies a container-root path-absolute `/media/imgs/monastery.jpg` image link resolves and loads. |
+| `ocf-url_link-leaking-relative` | `ocf` | Verifies a relative link with excess `../` segments (`../../../../media/imgs/monastery.jpg`) resolves to the container root and loads. |
+| `pkg-spine-order` | `pkg` | Steps through all 4 spine items and verifies exact spine order (`first`, `second`, `third`, `last`) rather than filename or manifest order. |
+| `pkg-spine-order-svg` | `pkg` | Steps through all 4 SVG spine items and verifies exact order (`Page 1` through `Page 4`). |
+| `pkg-spine-duplicate-item-rendering` | `pkg` | Verifies duplicate `<itemref>` entries in the spine are not skipped (`Section 1 of 4` through `Section 4 of 4`). |
+| `pkg-spine-unknown` | `pkg` | Verifies an unknown property on a spine `<itemref>` is ignored and the EPUB opens cleanly. |
+| `pkg-manifest-unknown` | `pkg` | Verifies an unknown property on a manifest `<item>` is ignored and the EPUB opens cleanly. |
+| `pkg-meta-unknown` | `pkg` | Verifies an unknown property on a package `<meta>` element is ignored and the EPUB opens cleanly. |
+| `pkg-collections-unknown` | `pkg` | Verifies a `<collection>` with an unknown role is ignored and the EPUB opens cleanly. |
+| `pkg-version-backward` | `pkg` | Verifies an EPUB whose package `version` attribute is less than `3.0` (`version="0"`) still opens. |
+| `pkg-title-order` | `pkg` | Verifies the reader UI heading uses the first `<dc:title>` (`pkg-title-order`) rather than later titles. |
+| `pkg-creator-order` | `pkg` | Verifies the library UI displays `Dave Cramer` as the first creator and never out of order. |
+| `pkg-meta-whitespace` | `pkg` | Verifies leading, trailing, and excess internal whitespace in package metadata is collapsed to single spaces. |
+| `pkg-lang_but_not_content` | `pkg` | Verifies content document does not inherit `xml:lang="fr"` from the package document (no French `«`/`»` quotation marks). |
+| `pkg-dir_but_not_content` | `pkg` | Verifies content document does not inherit `dir="rtl"` from the package document (`direction` remains `ltr`). |
+| `pkg-manifest-unlisted-resource` | `pkg` | Verifies an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed. |
+| `pub-cmt-avif` | `pub` | Verifies an AVIF image (`img/001.avif`) loads and decodes with non-zero natural dimensions. |
+| `pub-cmt-gif` | `pub` | Verifies a GIF image (`img/001.gif`) loads and decodes with non-zero natural dimensions. |
+| `pub-cmt-jpeg` | `pub` | Verifies a JPEG image (`img/001.jpg`) loads and decodes with non-zero natural dimensions. |
+| `pub-cmt-png` | `pub` | Verifies a PNG image (`img/001.png`) loads and decodes with non-zero natural dimensions. |
+| `pub-cmt-svg` | `pub` | Verifies a referenced SVG image (`img/001.svg`) loads and decodes with non-zero natural dimensions. |
+| `pub-cmt-webp` | `pub` | Verifies a WebP image (`img/001.webp`) loads and decodes with non-zero natural dimensions. |
+| `pub-data-urls_browsing-context` | `pub` | Verifies a `data:` URL `<img>` renders inline inside the chapter frame without navigating the top-level browsing context. |
+| `pub-file-urls` | `pub` | Verifies `file://` URL iframes in content do not load any local filesystem content. |
+| `pub-xml-non-validating_comment` | `pub` | Verifies a commented-out `<itemref idref="nav"/>` in the OPF spine is ignored (`Section 1 of 2`, starting at `content_001.xhtml`). |
+| `pub-xml-non-validating_unclosed` | `pub` | Verifies an XHTML document with an unclosed `<p>` tag produces an XML parse error or reader error alert. |
+| `pub-xml-names` | `pub` | Verifies an XHTML document with an invalid element name (`<p::p>`) produces an XML parse error or reader error alert. |
+| `pub-foreign_image` | `pub` | Verifies a manifest fallback from an unsupported PSD image (`p009-star.psd`) to `Snowflake.png` displays the fallback image. |
+| `pub-foreign_json-spine` | `pub` | Verifies a manifest fallback for a JSON spine item displays the fallback XHTML content. |
+| `pub-foreign_xml-spine` | `pub` | Verifies a manifest fallback for an `application/xml` spine item displays the fallback XHTML content. |
+| `scr-support` | `scr` | Verifies whether spine-level inline JavaScript executes and updates `#scripting_support` to the pass message. |
+| `scr-support-fallback` | `scr` | Verifies that when scripting is unsupported, the reading system displays the scripted content fallback document. |
+| `scr-readingsystem-support` | `scr` | Verifies whether `navigator.epubReadingSystem` is exposed to spine-level scripts. |
+| `sec-untrusted-consent_network` | `sec` | Verifies remote CSS/JS resources in an untrusted EPUB are not fetched or applied without reader consent. |
+| `sec-untrusted-consent_scripting` | `sec` | Verifies inline, external, and iframe scripts in an untrusted EPUB do not execute without reader consent. |
 
 ## Rules
 

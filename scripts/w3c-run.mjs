@@ -1,0 +1,277 @@
+// Standalone Playwright W3C EPUB 3 conformance runner.
+// Packages each covered test directory under `.suites/w3c-epub-tests/tests/<id>`, opens it in
+// Katha via `vite preview` + headless Chromium with loopback-only networking, runs the explicit
+// per-test check from `scripts/w3c-checks.mjs`, and writes `.scores/w3c.json`.
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from '@playwright/test';
+import { validateScoreMap } from './score-schema.mjs';
+import { W3C_CHECKS } from './w3c-checks.mjs';
+import { packageEpubDirectory } from './w3c-zip.mjs';
+
+const DEFAULT_SUITE_TESTS_DIR = '.suites/w3c-epub-tests/tests';
+const DEFAULT_SCORE_FILE = '.scores/w3c.json';
+const TEMPLATE_PREFIX = 'xx-';
+const ALLOWED_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
+
+export function listNonTemplateW3cTests(testsDir = DEFAULT_SUITE_TESTS_DIR) {
+  if (!existsSync(testsDir)) {
+    throw new Error(
+      `Missing W3C test suite at "${testsDir}". Run "npm run suites:fetch" first.`,
+    );
+  }
+  return readdirSync(testsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith(TEMPLATE_PREFIX))
+    .map((entry) => entry.name)
+    .sort();
+}
+
+export function roundScore(numerator, denominator) {
+  if (!Number.isFinite(numerator) || !Number.isFinite(denominator) || denominator <= 0) {
+    throw new Error(`Invalid score ratio: ${numerator} / ${denominator}`);
+  }
+  return Math.round((numerator / denominator) * 1e6) / 1e6;
+}
+
+function removeStaleScoreFile(scoreFile) {
+  if (existsSync(scoreFile)) {
+    rmSync(scoreFile, { force: true });
+  }
+}
+
+function findFreePort() {
+  return new Promise((resolvePort, rejectPort) => {
+    const server = createServer();
+    server.unref();
+    server.on('error', rejectPort);
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      if (!address || typeof address === 'string') {
+        server.close(() => rejectPort(new Error('Could not determine ephemeral TCP port')));
+        return;
+      }
+      const { port } = address;
+      server.close((err) => {
+        if (err) rejectPort(err);
+        else resolvePort(port);
+      });
+    });
+  });
+}
+
+function ensureDistBuilt(cwd) {
+  if (existsSync(join(cwd, 'dist', 'index.html'))) {
+    return;
+  }
+  console.log('dist/index.html not found; running vite build...');
+  const res = spawnSync(process.execPath, [join(cwd, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], {
+    cwd,
+    stdio: 'inherit',
+  });
+  if (res.status !== 0) {
+    throw new Error(`vite build failed with exit code ${res.status ?? 'unknown'}`);
+  }
+}
+
+async function waitForServerReady(url, timeoutMs = 30_000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+    } catch {
+      // Server not listening yet.
+    }
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error(`Timed out waiting for vite preview at ${url}`);
+}
+
+async function startPreviewServer(cwd, port) {
+  const viteBin = join(cwd, 'node_modules', 'vite', 'bin', 'vite.js');
+  const child = spawn(
+    process.execPath,
+    [viteBin, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'],
+    {
+      cwd,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    },
+  );
+
+  let stderrBuf = '';
+  child.stderr.on('data', (chunk) => {
+    stderrBuf += String(chunk);
+  });
+
+  const baseUrl = `http://127.0.0.1:${port}`;
+  try {
+    await waitForServerReady(baseUrl);
+  } catch (err) {
+    child.kill('SIGTERM');
+    throw new Error(
+      `${err instanceof Error ? err.message : String(err)}${stderrBuf ? `\n${stderrBuf.trim()}` : ''}`,
+    );
+  }
+
+  return {
+    baseUrl,
+    async stop() {
+      if (child.exitCode !== null || child.killed) return;
+      child.kill('SIGTERM');
+      await new Promise((resolveStop) => {
+        const timer = setTimeout(() => {
+          child.kill('SIGKILL');
+          resolveStop();
+        }, 5000);
+        child.once('exit', () => {
+          clearTimeout(timer);
+          resolveStop();
+        });
+      });
+    },
+  };
+}
+
+function isAllowedRequestUrl(rawUrl, allowedOrigin) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (ALLOWED_PROTOCOLS.has(parsed.protocol)) return true;
+    return parsed.origin === allowedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export async function runW3cSuite(options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  const testsDir = resolve(cwd, options.testsDir ?? DEFAULT_SUITE_TESTS_DIR);
+  const scoreFile = resolve(cwd, options.scoreFile ?? DEFAULT_SCORE_FILE);
+
+  // Always withhold/delete score output until a full run completes cleanly.
+  removeStaleScoreFile(scoreFile);
+
+  const allTests = listNonTemplateW3cTests(testsDir);
+  const allTestSet = new Set(allTests);
+
+  for (const check of W3C_CHECKS) {
+    if (!allTestSet.has(check.id)) {
+      throw new Error(`Registered W3C check "${check.id}" not found in ${testsDir}`);
+    }
+  }
+
+  ensureDistBuilt(cwd);
+  const port = await findFreePort();
+  const preview = await startPreviewServer(cwd, port);
+
+  const executablePath = process.env.PW_CHROMIUM_PATH;
+  const browser = await chromium.launch({
+    headless: true,
+    ...(executablePath ? { executablePath } : {}),
+  });
+
+  const results = [];
+  let passed = 0;
+  let failed = 0;
+
+  try {
+    for (const check of W3C_CHECKS) {
+      const testDir = join(testsDir, check.id);
+      const epubBuffer = packageEpubDirectory(testDir);
+      const blockedUrls = [];
+
+      const context = await browser.newContext({
+        baseURL: preview.baseUrl,
+        viewport: { width: 1280, height: 800 },
+      });
+
+      await context.route('**/*', async (route) => {
+        const reqUrl = route.request().url();
+        if (isAllowedRequestUrl(reqUrl, preview.baseUrl)) {
+          await route.continue();
+          return;
+        }
+        blockedUrls.push(reqUrl);
+        await route.abort('blockedbyclient');
+      });
+
+      let outcome;
+      try {
+        const page = await context.newPage();
+        await page.goto(preview.baseUrl, { waitUntil: 'domcontentloaded' });
+        await page.locator('#epub-file-input').setInputFiles({
+          name: `${check.id}.epub`,
+          mimeType: 'application/epub+zip',
+          buffer: epubBuffer,
+        });
+        outcome = await check.run({
+          page,
+          context,
+          baseUrl: preview.baseUrl,
+          blockedUrls,
+          testId: check.id,
+        });
+      } catch (err) {
+        outcome = {
+          pass: false,
+          detail: `Check threw error: ${err instanceof Error ? err.message : String(err)}`,
+        };
+      } finally {
+        await context.close();
+      }
+
+      const status = outcome.pass ? 'pass' : 'fail';
+      if (outcome.pass) passed += 1;
+      else failed += 1;
+
+      results.push({ id: check.id, group: check.group, status, detail: outcome.detail });
+      console.log(`${outcome.pass ? 'PASS' : 'FAIL'} ${check.id}: ${outcome.detail}`);
+    }
+  } finally {
+    await browser.close();
+    await preview.stop();
+  }
+
+  const covered = W3C_CHECKS.length;
+  const total = allTests.length;
+  const notCovered = total - covered;
+
+  const scoreData = validateScoreMap(
+    {
+      'w3c.passRate': { value: roundScore(passed, covered), better: 'higher' },
+      'w3c.covered': { value: roundScore(covered, total), better: 'higher' },
+    },
+    scoreFile,
+  );
+
+  mkdirSync(resolve(scoreFile, '..'), { recursive: true });
+  writeFileSync(scoreFile, JSON.stringify(scoreData, null, 2) + '\n');
+
+  console.log('');
+  console.log(
+    `W3C EPUB 3 summary: ${passed}/${covered} passed (${(scoreData['w3c.passRate'].value * 100).toFixed(1)}%), ` +
+      `${failed} failed, ${notCovered} not_covered (${covered}/${total} covered = ${(scoreData['w3c.covered'].value * 100).toFixed(1)}%)`,
+  );
+  console.log(`Wrote ${scoreFile}`);
+
+  return {
+    passed,
+    failed,
+    covered,
+    notCovered,
+    total,
+    scoreData,
+    results,
+  };
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  runW3cSuite().catch((err) => {
+    removeStaleScoreFile(resolve(process.cwd(), DEFAULT_SCORE_FILE));
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
