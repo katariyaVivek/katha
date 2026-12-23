@@ -21,12 +21,17 @@ const FORBIDDEN_ELEMENTS: ReadonlySet<string> = new Set([
   'applet',
   'base',
   'iframe',
+  'frame',
+  'frameset',
+  'template',
   'animate',
   'animatetransform',
   'animatemotion',
   'set',
   'foreignobject',
 ]);
+
+const ALLOWED_LINK_RELS: ReadonlySet<string> = new Set(['stylesheet']);
 
 const URI_ATTRIBUTES: ReadonlySet<string> = new Set([
   'href',
@@ -109,31 +114,411 @@ export function sanitizeSrcset(rawSrcset: string): string {
   return safeCandidates.join(', ');
 }
 
+function isHexDigit(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 0x30 && code <= 0x39) ||
+    (code >= 0x41 && code <= 0x46) ||
+    (code >= 0x61 && code <= 0x66)
+  );
+}
+
+function isCssWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+function decodeCssCodePoint(hex: string): string {
+  const cp = Number.parseInt(hex, 16);
+  if (!Number.isFinite(cp) || cp === 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+    return '\uFFFD';
+  }
+  return String.fromCodePoint(cp);
+}
+
+/**
+ * Replaces CSS comments (including unclosed trailing comments) with a single space while
+ * preserving quoted CSS strings containing literal `/*` characters or escaped quotes.
+ */
+function stripCssComments(cssText: string): string {
+  let out = '';
+  let i = 0;
+  const len = cssText.length;
+
+  while (i < len) {
+    const ch = cssText[i]!;
+
+    // Preserve single- and double-quoted strings verbatim
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      out += ch;
+      i++;
+      while (i < len) {
+        const sc = cssText[i]!;
+        if (sc === '\\') {
+          out += sc;
+          i++;
+          if (i < len) {
+            if (cssText[i] === '\r' && cssText[i + 1] === '\n') {
+              out += '\r\n';
+              i += 2;
+            } else {
+              out += cssText[i]!;
+              i++;
+            }
+          }
+          continue;
+        }
+        out += sc;
+        i++;
+        if (sc === quote || sc === '\n' || sc === '\r' || sc === '\f') {
+          break;
+        }
+      }
+      continue;
+    }
+
+    // Replace CSS comments (closed or unclosed) with a single space
+    if (ch === '/' && cssText[i + 1] === '*') {
+      out += ' ';
+      const closeIdx = cssText.indexOf('*/', i + 2);
+      if (closeIdx === -1) {
+        break;
+      }
+      i = closeIdx + 2;
+      continue;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+/**
+ * Decodes CSS backslash-newline continuations and CSS Unicode hex escapes (plus obfuscated
+ * ASCII letter escapes outside strings and non-delimiter escapes inside strings) while
+ * preserving escaped quote/backslash delimiters in valid CSS strings.
+ */
+function decodeCssEscapes(cssText: string): string {
+  let out = '';
+  let i = 0;
+  const len = cssText.length;
+  let quote: '"' | "'" | null = null;
+
+  while (i < len) {
+    const ch = cssText[i]!;
+
+    if (ch === '\\' && i + 1 < len) {
+      const next = cssText[i + 1]!;
+
+      // Backslash-newline continuation
+      if (next === '\r' && cssText[i + 2] === '\n') {
+        i += 3;
+        continue;
+      }
+      if (next === '\n' || next === '\r' || next === '\f') {
+        i += 2;
+        continue;
+      }
+
+      // CSS Unicode hex escape: \XXXXXX with optional single trailing whitespace
+      if (isHexDigit(next)) {
+        const start = i;
+        let j = i + 1;
+        while (j < len && j - (i + 1) < 6 && isHexDigit(cssText[j]!)) {
+          j++;
+        }
+        const hex = cssText.slice(i + 1, j);
+        if (j < len) {
+          if (cssText[j] === '\r' && cssText[j + 1] === '\n') {
+            j += 2;
+          } else if (isCssWhitespace(cssText[j]!)) {
+            j += 1;
+          }
+        }
+        const decoded = decodeCssCodePoint(hex);
+        if (
+          quote !== null &&
+          (decoded === quote || decoded === '\\' || decoded === '\n' || decoded === '\r' || decoded === '\f')
+        ) {
+          out += cssText.slice(start, j);
+        } else {
+          out += decoded;
+        }
+        i = j;
+        continue;
+      }
+
+      // Single-character backslash escape
+      if (quote !== null) {
+        if (next === quote || next === '\\') {
+          out += `\\${next}`;
+        } else {
+          out += next;
+        }
+      } else if (/^[a-zA-Z]$/.test(next)) {
+        out += next;
+      } else {
+        out += `\\${next}`;
+      }
+      i += 2;
+      continue;
+    }
+
+    if (quote !== null) {
+      if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    }
+
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+/**
+ * Unconditionally decodes all CSS escape sequences within an extracted URI value before
+ * passing it to `isUnsafeUri`.
+ */
+function decodeCssValue(rawValue: string): string {
+  let out = '';
+  let i = 0;
+  const len = rawValue.length;
+
+  while (i < len) {
+    const ch = rawValue[i]!;
+    if (ch === '\\' && i + 1 < len) {
+      const next = rawValue[i + 1]!;
+      if (next === '\r' && rawValue[i + 2] === '\n') {
+        i += 3;
+        continue;
+      }
+      if (next === '\n' || next === '\r' || next === '\f') {
+        i += 2;
+        continue;
+      }
+      if (isHexDigit(next)) {
+        let j = i + 1;
+        while (j < len && j - (i + 1) < 6 && isHexDigit(rawValue[j]!)) {
+          j++;
+        }
+        const hex = rawValue.slice(i + 1, j);
+        if (j < len) {
+          if (rawValue[j] === '\r' && rawValue[j + 1] === '\n') {
+            j += 2;
+          } else if (isCssWhitespace(rawValue[j]!)) {
+            j += 1;
+          }
+        }
+        out += decodeCssCodePoint(hex);
+        i = j;
+        continue;
+      }
+      out += next;
+      i += 2;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+
+  return out;
+}
+
+function findMatchingParen(text: string, openParenIdx: number): number {
+  let depth = 1;
+  let i = openParenIdx + 1;
+  const len = text.length;
+  let quote: '"' | "'" | null = null;
+
+  while (i < len) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+      }
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      depth--;
+      if (depth === 0) {
+        return i;
+      }
+    }
+    i++;
+  }
+
+  return len;
+}
+
+function splitTopLevelCommas(text: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote !== null) {
+      if (ch === '\\') {
+        i++;
+        continue;
+      }
+      if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '(') {
+      depth++;
+    } else if (ch === ')') {
+      if (depth > 0) depth--;
+    } else if (ch === ',' && depth === 0) {
+      parts.push(text.slice(start, i));
+      start = i + 1;
+    }
+  }
+  parts.push(text.slice(start));
+  return parts;
+}
+
+function hasUnsafeCssStringOrUrl(fragment: string): boolean {
+  const urlRegex = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)]*))\s*\)/gi;
+  let urlMatch: RegExpExecArray | null;
+  while ((urlMatch = urlRegex.exec(fragment)) !== null) {
+    const target = decodeCssValue(urlMatch[1] ?? urlMatch[2] ?? urlMatch[3] ?? '').trim();
+    if (isUnsafeUri(target)) {
+      return true;
+    }
+  }
+
+  const stringRegex = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'/g;
+  let strMatch: RegExpExecArray | null;
+  while ((strMatch = stringRegex.exec(fragment)) !== null) {
+    const target = decodeCssValue(strMatch[1] ?? strMatch[2] ?? '').trim();
+    if (isUnsafeUri(target)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function sanitizeCssUrlFunctions(cssText: string): string {
+  const fnRegex = /(?<![a-zA-Z0-9_-])(-webkit-image-set|image-set|src)\(/gi;
+  let out = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = fnRegex.exec(cssText)) !== null) {
+    const fnStart = match.index;
+    const fnName = match[1]!;
+    const openParenIdx = fnStart + match[0].length - 1;
+    const closeParenIdx = findMatchingParen(cssText, openParenIdx);
+    const inner = cssText.slice(openParenIdx + 1, closeParenIdx);
+    const afterIdx = closeParenIdx < cssText.length ? closeParenIdx + 1 : cssText.length;
+
+    out += cssText.slice(lastIdx, fnStart);
+
+    if (fnName.toLowerCase() === 'src') {
+      const strippedInner = decodeCssValue(inner.trim());
+      if (hasUnsafeCssStringOrUrl(inner) || isUnsafeUri(strippedInner)) {
+        out += 'none';
+      } else {
+        out += cssText.slice(fnStart, afterIdx);
+      }
+    } else {
+      const options = splitTopLevelCommas(inner)
+        .map((opt) => opt.trim())
+        .filter((opt) => opt.length > 0 && !hasUnsafeCssStringOrUrl(opt));
+      if (options.length === 0) {
+        out += 'none';
+      } else {
+        out += `${fnName}(${options.join(', ')})`;
+      }
+    }
+
+    lastIdx = afterIdx;
+    fnRegex.lastIndex = afterIdx;
+  }
+
+  out += cssText.slice(lastIdx);
+  return out;
+}
+
+function sanitizeCssExpressions(cssText: string): string {
+  const exprRegex = /(?<![a-zA-Z0-9_-])expression\s*\(/gi;
+  let out = '';
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = exprRegex.exec(cssText)) !== null) {
+    const start = match.index;
+    const openParenIdx = start + match[0].length - 1;
+    const closeParenIdx = findMatchingParen(cssText, openParenIdx);
+    const afterIdx = closeParenIdx < cssText.length ? closeParenIdx + 1 : cssText.length;
+
+    out += cssText.slice(lastIdx, start);
+    out += 'none';
+    lastIdx = afterIdx;
+    exprRegex.lastIndex = afterIdx;
+  }
+
+  out += cssText.slice(lastIdx);
+  return out;
+}
+
 /**
  * Sanitizes CSS text (standalone stylesheets, <style> elements, and style="" attributes)
- * by stripping remote/dangerous @import rules, unsafe url(...) values, and legacy expression(...).
+ * by stripping comments, decoding escapes, removing remote/dangerous @import rules,
+ * unsafe url(...)/image-set(...)/src(...) values, and legacy expression(...).
  */
 export function sanitizeCss(cssText: string): string {
-  // Strip @import rules referencing unsafe/remote URLs
-  let sanitized = cssText.replace(
-    /@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)|"([^"]*)"|'([^']*)')[^;]*;?/gi,
+  // 1. Replace CSS comments (including unclosed trailing comments) with a single space
+  let sanitized = stripCssComments(cssText);
+
+  // 2. Decode backslash-newline continuations and CSS Unicode hex escapes
+  sanitized = decodeCssEscapes(sanitized);
+
+  // 3. Replace unsafe/remote @import rules with /* stripped */ so deletion never merges tokens
+  sanitized = sanitized.replace(
+    /@import\s*(?:url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)\s]+))\s*\)|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')[^;]*;?/gi,
     (match, u1?: string, u2?: string, u3?: string, s1?: string, s2?: string) => {
-      const target = (u1 ?? u2 ?? u3 ?? s1 ?? s2 ?? '').trim();
-      return isUnsafeUri(target) ? '' : match;
+      const target = decodeCssValue(u1 ?? u2 ?? u3 ?? s1 ?? s2 ?? '').trim();
+      return isUnsafeUri(target) ? '/* stripped */' : match;
     },
   );
 
-  // Strip unsafe/remote url(...) references
+  // 4. Neutralize unsafe bare quoted strings and URLs inside image-set(), -webkit-image-set(), and src()
+  sanitized = sanitizeCssUrlFunctions(sanitized);
+
+  // 5. Strip unsafe/remote url(...) references
   sanitized = sanitized.replace(
-    /url\(\s*(?:"([^"]*)"|'([^']*)'|([^)]*))\s*\)/gi,
+    /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)]*))\s*\)/gi,
     (match, q1?: string, q2?: string, unq?: string) => {
-      const target = (q1 ?? q2 ?? unq ?? '').trim();
+      const target = decodeCssValue(q1 ?? q2 ?? unq ?? '').trim();
       return isUnsafeUri(target) ? 'none' : match;
     },
   );
 
-  // Neutralize legacy IE CSS expressions
-  sanitized = sanitized.replace(/expression\s*\([^)]*\)/gi, 'none');
+  // 6. Neutralize legacy IE CSS expressions
+  sanitized = sanitizeCssExpressions(sanitized);
 
   return sanitized;
 }
@@ -213,9 +598,23 @@ function sanitizeDomTree(doc: Document): void {
       }
     }
 
+    // Restrict <link> elements to an explicit rel allowlist (stylesheet only)
+    if (localName === 'link') {
+      const relTokens = (element.getAttribute('rel') ?? '')
+        .trim()
+        .toLowerCase()
+        .split(/\s+/)
+        .filter((token) => token.length > 0);
+      if (relTokens.length === 0 || relTokens.some((token) => !ALLOWED_LINK_RELS.has(token))) {
+        element.parentNode?.removeChild(element);
+        return;
+      }
+    }
+
     // Sanitize attributes (snapshot first so removals never skip subsequent attributes)
     const attrs = Array.from(element.attributes);
     let removedLinkHref = false;
+    let hasSafeLinkHref = false;
     for (const attr of attrs) {
       const attrNameLower = attr.name.toLowerCase();
       const attrLocalLower = attr.localName.toLowerCase();
@@ -225,8 +624,8 @@ function sanitizeDomTree(doc: Document): void {
         continue;
       }
 
-      // Strip all inline event handlers (on*) and srcdoc
-      if (attrLocalLower.startsWith('on') || attrLocalLower === 'srcdoc') {
+      // Strip all inline event handlers (on*), srcdoc, and ping
+      if (attrLocalLower.startsWith('on') || attrLocalLower === 'srcdoc' || attrLocalLower === 'ping') {
         element.removeAttributeNode(attr);
         continue;
       }
@@ -238,12 +637,14 @@ function sanitizeDomTree(doc: Document): void {
           if (localName === 'link' && attrLocalLower === 'href') {
             removedLinkHref = true;
           }
+        } else if (localName === 'link' && attrLocalLower === 'href' && attr.value.trim().length > 0) {
+          hasSafeLinkHref = true;
         }
         continue;
       }
 
-      // Sanitize srcset candidate lists
-      if (attrLocalLower === 'srcset') {
+      // Sanitize srcset and imagesrcset candidate lists
+      if (attrLocalLower === 'srcset' || attrLocalLower === 'imagesrcset') {
         const cleaned = sanitizeSrcset(attr.value);
         if (cleaned.length === 0) {
           element.removeAttributeNode(attr);
@@ -264,15 +665,15 @@ function sanitizeDomTree(doc: Document): void {
       }
     }
 
-    // Remove <link> elements whose href was stripped (e.g., remote stylesheets)
-    if (removedLinkHref) {
+    // Remove <link> elements whose href is missing, empty, or was stripped
+    if (localName === 'link' && (removedLinkHref || !hasSafeLinkHref)) {
       element.parentNode?.removeChild(element);
       return;
     }
 
-    // Sanitize inline <style> element text
+    // Sanitize inline <style> element text and prevent </style breakout during text/html outerHTML serialization
     if (localName === 'style' && element.textContent) {
-      element.textContent = sanitizeCss(element.textContent);
+      element.textContent = sanitizeCss(element.textContent).replace(/<\/(style)/gi, '<\\/$1');
     }
 
     // Recurse over element children (snapshot first)
@@ -290,7 +691,7 @@ function sanitizeDomTree(doc: Document): void {
  * and re-serializes an XHTML, HTML, or SVG document string.
  */
 export function sanitizeMarkupDocument(markup: string, mediaType: string): { content: string; mediaType: string } {
-  const normalizedType = mediaType.split(';')[0]?.trim().toLowerCase() ?? 'application/xhtml+xml';
+  const normalizedType = mediaType.split(';')[0]?.trim().toLowerCase() || 'application/xhtml+xml';
   const parser = new DOMParser();
 
   if (normalizedType === 'image/svg+xml') {
@@ -360,7 +761,8 @@ export function attachSecurityTransforms(transformTarget: EventTarget): void {
   transformTarget.addEventListener('load', (event) => {
     const detail = (event as CustomEvent<TransformLoadDetail>).detail;
     if (!detail) return;
-    if (detail.isScript || (detail.type && JS_MIME_REGEX.test(detail.type))) {
+    const loadMime = (detail.type ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    if (detail.isScript || (loadMime && JS_MIME_REGEX.test(loadMime))) {
       detail.allow = false;
     }
   });

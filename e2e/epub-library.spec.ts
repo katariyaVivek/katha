@@ -218,6 +218,64 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(page.locator('#library-empty')).toBeVisible();
   });
 
+  test('exposes a descriptive accessible name on the chapter iframe that updates across sections', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-harbor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createTwoChapterEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    const cdp = await page.context().newCDPSession(page);
+    try {
+      const getIframeNames = async (): Promise<string[]> => {
+        const { nodes } = (await cdp.send('Accessibility.getFullAXTree')) as {
+          nodes: Array<{
+            ignored?: boolean;
+            role?: { value?: string };
+            name?: { value?: string };
+          }>;
+        };
+        return nodes
+          .filter((node) => !node.ignored && node.role?.value === 'Iframe')
+          .map((node) => (node.name?.value ?? '').trim());
+      };
+
+      const chapter1Names = await getIframeNames();
+      expect(chapter1Names.length, 'Expected at least one Iframe node in the accessibility tree').toBeGreaterThan(0);
+      for (const name of chapter1Names) {
+        expect(name.length, 'Expected every Iframe node to have a non-empty accessible name').toBeGreaterThan(0);
+      }
+      expect(chapter1Names).toContain('Chapter 1: Fog at the Pier');
+
+      await page.getByRole('button', { name: 'Next section' }).click();
+      await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+      await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+
+      await expect
+        .poll(async () => getIframeNames(), {
+          timeout: 5_000,
+          message: 'Expected chapter iframe accessible name to update to Chapter 2',
+        })
+        .toContain('Chapter 2: The Bell Tower');
+
+      const chapter2Names = await getIframeNames();
+      expect(chapter2Names.length).toBeGreaterThan(0);
+      for (const name of chapter2Names) {
+        expect(name.length, 'Expected every Iframe node to remain named after navigation').toBeGreaterThan(0);
+      }
+      expect(chapter2Names).not.toEqual(chapter1Names);
+    } finally {
+      await cdp.detach();
+    }
+  });
+
   for (const mode of A11Y_MODES) {
     test(`library and reader screens are accessible in ${mode.name}`, async ({ browser }, testInfo) => {
       const baseURL = testInfo.project.use.baseURL;

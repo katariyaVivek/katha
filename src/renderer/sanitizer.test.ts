@@ -1,8 +1,151 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { assertStrictEpubCsp, scanEpubContentForThreats } from '../../test/security/contract';
-import { isUnsafeUri, sanitizeCss, sanitizeSrcset, STRICT_EPUB_CSP } from './sanitizer';
+import {
+  attachSecurityTransforms,
+  isUnsafeUri,
+  sanitizeCss,
+  sanitizeMarkupDocument,
+  sanitizeSrcset,
+  STRICT_EPUB_CSP,
+} from './sanitizer';
+
+interface FakeAttr {
+  name: string;
+  localName: string;
+  value: string;
+}
+
+class FakeElement {
+  readonly localName: string;
+  readonly tagName: string;
+  readonly namespaceURI: string | null;
+  readonly attributes: FakeAttr[] = [];
+  readonly children: FakeElement[] = [];
+  parentNode: FakeElement | null = null;
+  textContent: string | null;
+
+  constructor(
+    tagName: string,
+    attrs: Record<string, string> = {},
+    options: { textContent?: string | null; namespaceURI?: string | null } = {},
+  ) {
+    this.localName = tagName;
+    this.tagName = tagName;
+    this.namespaceURI = options.namespaceURI ?? 'http://www.w3.org/1999/xhtml';
+    this.textContent = options.textContent ?? null;
+    for (const [name, value] of Object.entries(attrs)) {
+      const localName = name.includes(':') ? name.split(':')[1]! : name;
+      this.attributes.push({ name, localName, value });
+    }
+  }
+
+  get firstChild(): FakeElement | null {
+    return this.children[0] ?? null;
+  }
+
+  appendChild(child: FakeElement): FakeElement {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  insertBefore(newChild: FakeElement, refChild: FakeElement | null): FakeElement {
+    newChild.parentNode = this;
+    if (!refChild) {
+      this.children.push(newChild);
+      return newChild;
+    }
+    const idx = this.children.indexOf(refChild);
+    if (idx === -1) {
+      this.children.push(newChild);
+    } else {
+      this.children.splice(idx, 0, newChild);
+    }
+    return newChild;
+  }
+
+  removeChild(child: FakeElement): FakeElement {
+    const idx = this.children.indexOf(child);
+    if (idx !== -1) {
+      this.children.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  getAttribute(name: string): string | null {
+    const lower = name.toLowerCase();
+    return this.attributes.find((a) => a.name.toLowerCase() === lower)?.value ?? null;
+  }
+
+  getAttributeNS(_ns: string, localName: string): string | null {
+    const lower = localName.toLowerCase();
+    return this.attributes.find((a) => a.localName.toLowerCase() === lower)?.value ?? null;
+  }
+
+  setAttribute(name: string, value: string): void {
+    const existing = this.attributes.find((a) => a.name.toLowerCase() === name.toLowerCase());
+    if (existing) {
+      existing.value = value;
+    } else {
+      const localName = name.includes(':') ? name.split(':')[1]! : name;
+      this.attributes.push({ name, localName, value });
+    }
+  }
+
+  removeAttributeNode(attr: FakeAttr): void {
+    const idx = this.attributes.indexOf(attr);
+    if (idx !== -1) {
+      this.attributes.splice(idx, 1);
+    }
+  }
+
+  get outerHTML(): string {
+    const attrsStr = this.attributes.map((a) => ` ${a.name}="${a.value}"`).join('');
+    const inner = this.children.length > 0 ? this.children.map((c) => c.outerHTML).join('') : (this.textContent ?? '');
+    return `<${this.localName}${attrsStr}>${inner}</${this.localName}>`;
+  }
+}
+
+class FakeDocument {
+  readonly documentElement: FakeElement;
+  readonly head: FakeElement | null;
+  readonly firstChild: FakeElement;
+
+  constructor(root: FakeElement, head: FakeElement | null = null) {
+    this.documentElement = root;
+    this.head = head;
+    this.firstChild = root;
+  }
+
+  createElementNS(ns: string, tagName: string): FakeElement {
+    return new FakeElement(tagName, {}, { namespaceURI: ns });
+  }
+
+  getElementsByTagNameNS(_ns: string, tagName: string): FakeElement[] {
+    const found: FakeElement[] = [];
+    const visit = (el: FakeElement): void => {
+      if (el.localName.toLowerCase() === tagName.toLowerCase()) {
+        found.push(el);
+      }
+      for (const child of el.children) visit(child);
+    };
+    visit(this.documentElement);
+    return found;
+  }
+
+  querySelector(selector: string): FakeElement | null {
+    if (selector === 'parsererror') return null;
+    if (selector === 'head') return this.head;
+    return null;
+  }
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
   it('defines a STRICT_EPUB_CSP that passes assertStrictEpubCsp', () => {
@@ -58,6 +201,249 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(scanEpubContentForThreats(cleaned)).toEqual([]);
     expect(cleaned).toContain('blob:http://localhost:4173/abc');
     expect(cleaned).toContain('data:image/png;base64,iVBORw0KGgo=');
+  });
+
+  it('neutralizes all 11 CSS bypass vectors (comments, escapes, continuations, image-set, src, expression, mXSS)', () => {
+    const bypassVectors: ReadonlyArray<{ name: string; input: string; forbidden: RegExp }> = [
+      {
+        name: '1. CSS comment between @import and URL',
+        input: '@import/*comment*/"https://evil.example/1.css";',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '2. CSS comment inside url()',
+        input: '.a { background: url(/*comment*/"https://evil.example/2.png"); }',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '3. Unicode hex escape in @import keyword',
+        input: '@\\69 mport "https://evil.example/3.css";',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '4. Unicode hex escape in url() function name',
+        input: '.a { background: \\75\\72\\6c("https://evil.example/4.png"); }',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '5. Unicode hex escape in URI scheme',
+        input: '.a { background: url("h\\74\\74 ps://evil.example/5.png"); }',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '6. Backslash-newline continuation inside @import URL',
+        input: '@import "ht\\\ntps://evil.example/6.css";',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '7. Backslash-newline continuation inside url()',
+        input: '.a { background: url("https:\\\r\n//evil.example/7.png"); }',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '8. Bare quoted string URL inside image-set()',
+        input: '.a { background: image-set("https://evil.example/8.png" 1x); }',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '9. Bare quoted string URL inside -webkit-image-set()',
+        input: ".a { background: -webkit-image-set('https://evil.example/9.png' 1x); }",
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '10. Bare quoted string URL inside src()',
+        input: '.a { background: src("https://evil.example/10.png"); }',
+        forbidden: /evil\.example/i,
+      },
+      {
+        name: '11. Escaped expression() and split </style @import mXSS',
+        input: '</st@import "https://evil.example/11.css";yle> .a { width: \\65xpression(alert(1)); }',
+        forbidden: /evil\.example|<\/style|expression\s*\(/i,
+      },
+    ];
+
+    for (const vector of bypassVectors) {
+      const cleaned = sanitizeCss(vector.input);
+      expect(cleaned, `Failed vector: ${vector.name}`).not.toMatch(vector.forbidden);
+    }
+
+    // Replaced @import uses /* stripped */ placeholder instead of empty string
+    const mxssCleaned = sanitizeCss('</st@import "https://evil.example/x.css";yle>');
+    expect(mxssCleaned).toContain('/* stripped */');
+    expect(mxssCleaned.toLowerCase()).not.toContain('</style');
+
+    // Unclosed trailing CSS comment is replaced with a single space
+    expect(sanitizeCss('body { color: red; }/* unclosed trailing comment')).toBe('body { color: red; } ');
+
+    // Mixed image-set preserves safe local options while dropping remote ones
+    expect(
+      sanitizeCss('.hero { background: image-set("https://evil.example/r.png" 1x, "local.png" type("image/png") 2x); }'),
+    ).toBe('.hero { background: image-set("local.png" type("image/png") 2x); }');
+
+    // Preserves valid CSS strings containing literal /* and escaped quotes \"
+    const validStrings = '.note::before { content: "/* keep \\"this\\" literal */"; }';
+    expect(sanitizeCss(validStrings)).toBe(validStrings);
+  });
+
+  it('strips <template>, <frame>, <frameset>, ping, disallowed <link rel>, unsafe imagesrcset, and prevents </style breakout', () => {
+    const head = new FakeElement('head');
+    head.appendChild(new FakeElement('link', { rel: 'preload', as: 'image', imagesrcset: 'https://evil.example/a.png 1x' }));
+    head.appendChild(new FakeElement('link', { rel: 'prefetch', href: 'https://evil.example/b.css' }));
+    head.appendChild(new FakeElement('link', { rel: 'preconnect', href: 'https://evil.example' }));
+    head.appendChild(new FakeElement('link', { rel: 'stylesheet preload', href: 'local.css' }));
+    head.appendChild(new FakeElement('link', { rel: 'stylesheet' })); // missing href
+    head.appendChild(new FakeElement('link', { rel: 'stylesheet', href: 'https://evil.example/remote.css' }));
+    head.appendChild(new FakeElement('link', { rel: '  StyleSheet  ', href: 'local.css' }));
+    head.appendChild(
+      new FakeElement(
+        'style',
+        {},
+        {
+          textContent:
+            '</st@import "https://evil.example/x.css";yle> .x { content: "</STYLE><script>alert(1)</script>"; }',
+        },
+      ),
+    );
+
+    const body = new FakeElement('body');
+    const tpl = new FakeElement('template');
+    tpl.appendChild(new FakeElement('script', {}, { textContent: 'window.__kathaPwned = 1;' }));
+    body.appendChild(tpl);
+
+    const frameset = new FakeElement('frameset');
+    frameset.appendChild(new FakeElement('frame', { src: 'https://evil.example/f.html' }));
+    body.appendChild(frameset);
+    body.appendChild(new FakeElement('frame', { src: 'https://evil.example/solo.html' }));
+
+    const anchor = new FakeElement('a', { href: '#ch2', ping: 'https://evil.example/ping' });
+    body.appendChild(anchor);
+
+    const imgWithImageSrcset = new FakeElement('img', {
+      src: 'local.png',
+      imagesrcset: 'local-1x.png 1x, https://evil.example/remote-2x.png 2x',
+    });
+    const imgOnlyRemoteImageSrcset = new FakeElement('img', {
+      src: 'local.png',
+      imagesrcset: 'https://evil.example/only-remote.png 1x',
+    });
+    body.appendChild(imgWithImageSrcset);
+    body.appendChild(imgOnlyRemoteImageSrcset);
+
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const fakeDoc = new FakeDocument(root, head);
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, _type: string): FakeDocument {
+          return fakeDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.documentElement.outerHTML;
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html>...</html>', 'text/html; charset=utf-8');
+    expect(result.mediaType).toBe('text/html');
+    expect(result.content).toContain('http-equiv="Content-Security-Policy"');
+
+    // Only the legitimate <link rel="  StyleSheet  " href="local.css"> survives
+    const remainingLinks = head.children.filter((el) => el.localName === 'link');
+    expect(remainingLinks).toHaveLength(1);
+    expect(remainingLinks[0]!.getAttribute('href')).toBe('local.css');
+
+    // Inline <style> contains no </style breakout sequence
+    const styleEl = head.children.find((el) => el.localName === 'style');
+    expect(styleEl).toBeDefined();
+    expect(styleEl!.textContent!.toLowerCase()).not.toContain('</style');
+    expect(styleEl!.textContent).not.toContain('evil.example');
+
+    // <template>, <frameset>, and <frame> removed outright
+    expect(body.children.some((el) => ['template', 'frame', 'frameset'].includes(el.localName))).toBe(false);
+
+    // ping stripped while safe href kept
+    expect(anchor.getAttribute('ping')).toBeNull();
+    expect(anchor.getAttribute('href')).toBe('#ch2');
+
+    // imagesrcset sanitized or removed when empty
+    expect(imgWithImageSrcset.getAttribute('imagesrcset')).toBe('local-1x.png 1x');
+    expect(imgOnlyRemoteImageSrcset.getAttribute('imagesrcset')).toBeNull();
+  });
+
+  it('normalizes parameterized MIME types to canonical parameterless types in attachSecurityTransforms', async () => {
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, type: string): FakeDocument {
+          const head = new FakeElement('head');
+          const body = new FakeElement('body');
+          const root = new FakeElement(type === 'image/svg+xml' ? 'svg' : 'html', {}, {
+            namespaceURI: type === 'image/svg+xml' ? 'http://www.w3.org/2000/svg' : 'http://www.w3.org/1999/xhtml',
+          });
+          if (type !== 'image/svg+xml') {
+            root.appendChild(head);
+            root.appendChild(body);
+          }
+          return new FakeDocument(root, type === 'image/svg+xml' ? null : head);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.documentElement.outerHTML;
+        }
+      },
+    );
+
+    const target = new EventTarget();
+    attachSecurityTransforms(target);
+
+    // Load event blocks parameterized JS MIME types
+    const jsLoadDetail = { type: 'application/javascript; charset=utf-8', isScript: false, allow: true };
+    target.dispatchEvent(new CustomEvent('load', { detail: jsLoadDetail }));
+    expect(jsLoadDetail.allow).toBe(false);
+
+    // Data event emits canonical parameterless MIME types for HTML, XHTML, SVG, and CSS
+    const cases: ReadonlyArray<{ inputType: string; inputData: string; expectedType: string }> = [
+      { inputType: 'TEXT/HTML; charset=UTF-8', inputData: '<html><body>ok</body></html>', expectedType: 'text/html' },
+      {
+        inputType: 'application/xhtml+xml; charset=utf-8',
+        inputData: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>',
+        expectedType: 'application/xhtml+xml',
+      },
+      {
+        inputType: 'image/svg+xml; charset=utf-8',
+        inputData: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+        expectedType: 'image/svg+xml',
+      },
+      {
+        inputType: 'text/css; charset=utf-8',
+        inputData: '@import "https://evil.example/a.css"; body { color: black; }',
+        expectedType: 'text/css',
+      },
+    ];
+
+    for (const c of cases) {
+      const detail: { data: string | Promise<string>; type: string | Promise<string> } = {
+        data: c.inputData,
+        type: c.inputType,
+      };
+      target.dispatchEvent(new CustomEvent('data', { detail }));
+      const resolvedType = await detail.type;
+      const resolvedData = await detail.data;
+      expect(resolvedType).toBe(c.expectedType);
+      expect(resolvedData).not.toContain('evil.example');
+    }
   });
 
   it('enforces ADR 001 adapter isolation: no file outside src/renderer/ imports from vendor/foliate-js', () => {
