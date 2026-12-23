@@ -123,7 +123,9 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     let rendererEl: Paginator | FixedLayout;
     if (isFixedLayout) {
       await import('./vendor/foliate-js/fixed-layout.js');
-      rendererEl = document.createElement('foliate-fxl') as FixedLayout;
+      const fixedLayout = document.createElement('foliate-fxl') as FixedLayout;
+      fixedLayout.setFrameTitle(metadata.title);
+      rendererEl = fixedLayout;
     } else {
       await import('./vendor/foliate-js/paginator.js');
       const paginator = document.createElement('foliate-paginator') as Paginator;
