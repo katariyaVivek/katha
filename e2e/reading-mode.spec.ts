@@ -51,6 +51,8 @@ function createReflowableMultiPageEpub(): Buffer {
   <body>
     <h1>Chapter 1: Fog at the Pier</h1>
     <p>The harbor bells rang softly across the water at dusk.</p>
+    <p><a id="ch1-link" href="#ch1-note">Pier note</a></p>
+    <p id="ch1-note">The pier lantern stays lit until dawn.</p>
   </body>
 </html>`;
 
@@ -60,6 +62,8 @@ function createReflowableMultiPageEpub(): Buffer {
   <body>
     <h1>Chapter 2: The Bell Tower</h1>
     <p>Lanterns flickered along the stone steps above the quay.</p>
+    <p><a id="ch2-link" href="#ch2-note">Tower note</a></p>
+    <p id="ch2-note">The bell tower overlooks the outer shoals.</p>
   </body>
 </html>`;
 
@@ -112,6 +116,8 @@ function createFixedLayoutEpub(): Buffer {
   <body>
     <h1>Plate ${num}</h1>
     <p>${text}</p>
+    <p><a id="plate-${num}-link" href="#plate-${num}-note">Plate ${num} note</a></p>
+    <p id="plate-${num}-note">Detail for plate ${num}.</p>
   </body>
 </html>`;
 
@@ -385,6 +391,101 @@ test.describe('reading mode select and adaptive page navigation', () => {
     } finally {
       await cdp.detach();
     }
+
+    // Verify ArrowRight, ArrowLeft, and Escape work when focus is inside a fixed-layout chapter iframe
+    const plate1Frame = await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+    const plate1Link = plate1Frame.locator('#plate-1-link');
+    await plate1Link.focus();
+    await expect(plate1Link).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    const plate2Frame = await waitForChapterFrameWithText(page, 'Second fixed-layout plate.');
+
+    const plate2Link = plate2Frame.locator('#plate-2-link');
+    await plate2Link.focus();
+    await expect(plate2Link).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    const returnedPlate1Frame = await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+
+    const tocToggle = page.getByRole('button', { name: 'Table of contents' });
+    const tocNav = page.getByRole('navigation', { name: 'Table of contents' });
+    await tocToggle.click();
+    await expect(tocNav).toBeVisible();
+
+    const returnedPlate1Link = returnedPlate1Frame.locator('#plate-1-link');
+    await returnedPlate1Link.focus();
+    await expect(returnedPlate1Link).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(tocNav).toBeHidden();
+    await expect(tocToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(tocToggle).toBeFocused();
+  });
+
+  test('forwards ArrowRight, ArrowLeft, PageDown, PageUp, and Escape when focus is inside a paginated chapter iframe', async ({
+    page,
+  }) => {
+    await page.goto('/');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-harbor-iframe-keys.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableMultiPageEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    // Switch to paginated mode
+    await page.getByLabel('Layout').selectOption('paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+
+    // Focus an in-chapter link inside the chapter 1 iframe and press ArrowRight
+    let ch1Frame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+    await ch1Frame.locator('#ch1-link').focus();
+    await expect(ch1Frame.locator('#ch1-link')).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    let ch2Frame = await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+
+    // Allow foliate-paginator's post-turn lock (100ms) to release
+    await page.waitForTimeout(150);
+
+    // Focus an in-chapter link inside the chapter 2 iframe and press ArrowLeft
+    await ch2Frame.locator('#ch2-link').focus();
+    await expect(ch2Frame.locator('#ch2-link')).toBeFocused();
+    await page.keyboard.press('ArrowLeft');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    ch1Frame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    await page.waitForTimeout(150);
+
+    // Focus the chapter 1 link and press PageDown
+    await ch1Frame.locator('#ch1-link').focus();
+    await expect(ch1Frame.locator('#ch1-link')).toBeFocused();
+    await page.keyboard.press('PageDown');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    ch2Frame = await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
+
+    await page.waitForTimeout(150);
+
+    // Focus the chapter 2 link and press PageUp
+    await ch2Frame.locator('#ch2-link').focus();
+    await expect(ch2Frame.locator('#ch2-link')).toBeFocused();
+    await page.keyboard.press('PageUp');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    ch1Frame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+    // Open TOC panel, focus chapter 1 iframe link, and dismiss TOC with Escape
+    const tocToggle = page.getByRole('button', { name: 'Table of contents' });
+    const tocNav = page.getByRole('navigation', { name: 'Table of contents' });
+    await tocToggle.click();
+    await expect(tocNav).toBeVisible();
+
+    await ch1Frame.locator('#ch1-link').focus();
+    await expect(ch1Frame.locator('#ch1-link')).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(tocNav).toBeHidden();
+    await expect(tocToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(tocToggle).toBeFocused();
   });
 
   test('passes accessibility, instant page turns, and viewport bounds at 200% zoom and prefers-reduced-motion: reduce', async ({

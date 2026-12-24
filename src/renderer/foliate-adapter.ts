@@ -3,6 +3,7 @@ import type {
   BookRenderer,
   BookSession,
   BookSource,
+  ContentKeydownHandler,
   OpenBookOptions,
   ReadingLayout,
 } from './contract';
@@ -26,6 +27,8 @@ export interface FoliateRendererOptions {
   readonly container?: HTMLElement;
   /** Optional callback invoked when the active reading position changes. */
   readonly onPositionChange?: (position: BookPosition) => void;
+  /** Optional callback invoked for unhandled keydown events inside rendered chapter iframes. */
+  readonly onContentKeydown?: ContentKeydownHandler;
 }
 
 /**
@@ -35,10 +38,12 @@ export class FoliateBookRenderer implements BookRenderer {
   readonly engineName = 'foliate-js';
   private readonly container: HTMLElement | undefined;
   private readonly onPositionChange: ((position: BookPosition) => void) | undefined;
+  private readonly onContentKeydown: ContentKeydownHandler | undefined;
 
   constructor(options?: FoliateRendererOptions) {
     this.container = options?.container;
     this.onPositionChange = options?.onPositionChange;
+    this.onContentKeydown = options?.onContentKeydown;
   }
 
   async open(source: BookSource, options?: OpenBookOptions): Promise<BookSession> {
@@ -108,6 +113,7 @@ export class FoliateBookRenderer implements BookRenderer {
         ...(options?.initialPosition !== undefined ? { initialPosition: options.initialPosition } : {}),
         styles,
         scroll,
+        ...(this.onContentKeydown !== undefined ? { onContentKeydown: this.onContentKeydown } : {}),
         onRelocate: positions.handleRelocate,
         setRendererEl: (el) => {
           rendererEl = el;

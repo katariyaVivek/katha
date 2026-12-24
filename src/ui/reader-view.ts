@@ -10,13 +10,19 @@ function isNarrowViewport(): boolean {
 }
 
 function isFormControlTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
+  if (
+    target === null ||
+    typeof target !== 'object' ||
+    !('nodeType' in target) ||
+    (target as { nodeType?: unknown }).nodeType !== 1
+  ) {
     return false;
   }
-  if (target.isContentEditable) {
+  const element = target as { isContentEditable?: unknown; tagName?: unknown };
+  if (element.isContentEditable === true) {
     return true;
   }
-  const tag = target.tagName;
+  const tag = typeof element.tagName === 'string' ? element.tagName.toUpperCase() : '';
   return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
 }
 
@@ -48,6 +54,7 @@ export interface ReaderView {
   showSession(session: BookSession): void;
   resetForLibrary(): void;
   closeTocIfNarrow(): void;
+  handleContentKeydown(event: KeyboardEvent): void;
   bindKeyboardShortcuts(getActiveSession: () => BookSession | null): void;
 }
 
@@ -147,35 +154,40 @@ export function createReaderView(
     root.hidden = true;
   };
 
-  const bindKeyboardShortcuts = (getActiveSession: () => BookSession | null): void => {
-    document.addEventListener('keydown', (event) => {
-      const activeSession = getActiveSession();
-      if (!activeSession || root.hidden) {
-        return;
-      }
-      if (tocOpen && event.key === 'Escape') {
-        event.preventDefault();
-        setTocOpen(false, { restoreFocus: true });
-        return;
-      }
-      if (!isPaginatedNavigation(activeSession)) {
-        return;
-      }
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
-        return;
-      }
-      if (isFormControlTarget(event.target) || tocPanel.containsTarget(event.target)) {
-        return;
-      }
+  let getActiveSession: (() => BookSession | null) | null = null;
 
-      if (event.key === 'ArrowRight' || event.key === 'PageDown') {
-        event.preventDefault();
-        callbacks.onNavigateNext();
-      } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
-        event.preventDefault();
-        callbacks.onNavigatePrevious();
-      }
-    });
+  const handleContentKeydown = (event: KeyboardEvent): void => {
+    const activeSession = getActiveSession?.() ?? null;
+    if (!activeSession || root.hidden || event.defaultPrevented) {
+      return;
+    }
+    if (tocOpen && event.key === 'Escape') {
+      event.preventDefault();
+      setTocOpen(false, { restoreFocus: true });
+      return;
+    }
+    if (!isPaginatedNavigation(activeSession)) {
+      return;
+    }
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    if (isFormControlTarget(event.target) || tocPanel.containsTarget(event.target)) {
+      return;
+    }
+
+    if (event.key === 'ArrowRight' || event.key === 'PageDown') {
+      event.preventDefault();
+      callbacks.onNavigateNext();
+    } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+      event.preventDefault();
+      callbacks.onNavigatePrevious();
+    }
+  };
+
+  const bindKeyboardShortcuts = (resolveActiveSession: () => BookSession | null): void => {
+    getActiveSession = resolveActiveSession;
+    document.addEventListener('keydown', handleContentKeydown);
   };
 
   return {
@@ -204,6 +216,7 @@ export function createReaderView(
         setTocOpen(false);
       }
     },
+    handleContentKeydown,
     bindKeyboardShortcuts,
   };
 }

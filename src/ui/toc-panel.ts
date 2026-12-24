@@ -172,7 +172,7 @@ export function createTocPanel(): TocPanel {
       list.replaceChildren();
     },
     containsTarget(target: EventTarget | null): boolean {
-      return target instanceof Node && root.contains(target);
+      return typeof Node !== 'undefined' && target instanceof Node && root.contains(target);
     },
   };
 }
