@@ -52,6 +52,8 @@ const MARGIN_OPTIONS: ReadonlyArray<{ readonly value: ReadingMargins; readonly l
   { value: 'wide', label: 'Wide' },
 ];
 
+const FIXED_LAYOUT_TYPOGRAPHY_HINT = 'Fixed-layout book: typography settings are unavailable. Theme still applies.';
+
 function createSelectField<T extends string>(
   id: string,
   labelText: string,
@@ -111,6 +113,12 @@ export function createTypographyPanel(
 
   const controls = document.createElement('div');
   controls.className = 'typography-controls';
+
+  const disabledHint = document.createElement('p');
+  disabledHint.id = 'typography-disabled-hint';
+  disabledHint.className = 'typography-hint';
+  disabledHint.textContent = FIXED_LAYOUT_TYPOGRAPHY_HINT;
+  disabledHint.hidden = true;
 
   const themeField = createSelectField('typography-theme', 'Theme', THEME_OPTIONS, currentTheme, (theme) => {
     currentTheme = theme;
@@ -188,8 +196,24 @@ export function createTypographyPanel(
 
   footer.append(resetButton);
 
-  controls.append(themeField.group, fontField.group, fontSizeField, lineHeightField.group, marginsField.group, footer);
+  controls.append(
+    disabledHint,
+    themeField.group,
+    fontField.group,
+    fontSizeField,
+    lineHeightField.group,
+    marginsField.group,
+    footer,
+  );
   root.append(heading, controls);
+
+  const typographyControls: readonly HTMLElement[] = [
+    fontField.select,
+    decreaseButton,
+    increaseButton,
+    lineHeightField.select,
+    marginsField.select,
+  ];
 
   const syncControlStates = (): void => {
     themeField.select.value = currentTheme;
@@ -203,6 +227,17 @@ export function createTypographyPanel(
     lineHeightField.select.disabled = typographyDisabled;
     marginsField.select.disabled = typographyDisabled;
     resetButton.disabled = false;
+
+    disabledHint.hidden = !typographyDisabled;
+    for (const control of typographyControls) {
+      if (typographyDisabled) {
+        control.title = FIXED_LAYOUT_TYPOGRAPHY_HINT;
+        control.setAttribute('aria-describedby', disabledHint.id);
+      } else {
+        control.removeAttribute('title');
+        control.removeAttribute('aria-describedby');
+      }
+    }
 
     const nextDecreaseDisabled = typographyDisabled || current.fontSize <= FONT_SIZE_MIN;
     const nextIncreaseDisabled = typographyDisabled || current.fontSize >= FONT_SIZE_MAX;

@@ -367,17 +367,36 @@ test.describe('typography settings disclosure panel', () => {
     await expect(page.getByRole('status')).toContainText('Typography settings are unavailable.');
     await expect(settingsPanel).toBeHidden();
 
+    const expectedHint = 'Fixed-layout book: typography settings are unavailable. Theme still applies.';
+    const disabledHint = page.locator('#typography-disabled-hint');
+    const themeSelect = settingsPanel.getByLabel('Theme', { exact: true });
+    const resetButton = settingsPanel.getByRole('button', { name: 'Reset defaults' });
+    const disabledControls = [
+      settingsPanel.getByLabel('Font', { exact: true }),
+      settingsPanel.getByRole('button', { name: 'Decrease font size' }),
+      settingsPanel.getByRole('button', { name: 'Increase font size' }),
+      settingsPanel.getByLabel('Line spacing'),
+      settingsPanel.getByLabel('Margins'),
+    ];
+
     await settingsToggle.click();
     await expect(settingsPanel).toBeVisible();
-    await expect(settingsPanel.getByLabel('Theme', { exact: true })).toBeEnabled();
-    await expect(settingsPanel.getByRole('button', { name: 'Reset defaults' })).toBeEnabled();
-    await expect(settingsPanel.getByLabel('Font', { exact: true })).toBeDisabled();
-    await expect(settingsPanel.getByRole('button', { name: 'Decrease font size' })).toBeDisabled();
-    await expect(settingsPanel.getByRole('button', { name: 'Increase font size' })).toBeDisabled();
-    await expect(settingsPanel.getByLabel('Line spacing')).toBeDisabled();
-    await expect(settingsPanel.getByLabel('Margins')).toBeDisabled();
+    await expect(disabledHint).toBeVisible();
+    await expect(disabledHint).toHaveText(expectedHint);
+    await expect(themeSelect).toBeEnabled();
+    expect(await themeSelect.getAttribute('aria-describedby')).toBeNull();
+    expect(await themeSelect.getAttribute('title')).toBeNull();
+    await expect(resetButton).toBeEnabled();
+    expect(await resetButton.getAttribute('aria-describedby')).toBeNull();
+    expect(await resetButton.getAttribute('title')).toBeNull();
 
-    // Return to library and open a reflowable book -> typography controls re-enable
+    for (const control of disabledControls) {
+      await expect(control).toBeDisabled();
+      await expect(control).toHaveAttribute('aria-describedby', 'typography-disabled-hint');
+      await expect(control).toHaveAttribute('title', expectedHint);
+    }
+
+    // Return to library and open a reflowable book -> typography controls re-enable and hint hides
     await page.getByRole('button', { name: 'Back to library' }).click();
     await expect(page.locator('#library-view')).toBeVisible();
 
@@ -392,11 +411,83 @@ test.describe('typography settings disclosure panel', () => {
     await expect(settingsToggle).toBeEnabled();
     await settingsToggle.click();
     await expect(settingsPanel).toBeVisible();
-    await expect(settingsPanel.getByLabel('Theme', { exact: true })).toBeEnabled();
+    await expect(disabledHint).toBeHidden();
+    await expect(themeSelect).toBeEnabled();
     await expect(settingsPanel.getByLabel('Font', { exact: true })).toBeEnabled();
     await expect(settingsPanel.getByLabel('Line spacing')).toBeEnabled();
     await expect(settingsPanel.getByLabel('Margins')).toBeEnabled();
+
+    for (const control of disabledControls) {
+      expect(await control.getAttribute('aria-describedby')).toBeNull();
+      expect(await control.getAttribute('title')).toBeNull();
+    }
   });
+
+  for (const mode of [
+    {
+      name: 'narrow phone (360px)',
+      viewport: { width: 360, height: 667 },
+      colorScheme: 'light' as const,
+      forcedColors: 'none' as const,
+      reducedMotion: 'no-preference' as const,
+    },
+    {
+      name: '200% zoom (640x360)',
+      viewport: { width: 640, height: 360 },
+      colorScheme: 'light' as const,
+      forcedColors: 'none' as const,
+      reducedMotion: 'no-preference' as const,
+    },
+    {
+      name: 'forced-colors high contrast',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light' as const,
+      forcedColors: 'active' as const,
+      reducedMotion: 'no-preference' as const,
+    },
+  ]) {
+    test(`fixed-layout Reading settings hint is accessible with zero overflow in ${mode.name}`, async ({
+      browser,
+    }, testInfo) => {
+      const baseURL = testInfo.project.use.baseURL;
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: mode.viewport,
+        colorScheme: mode.colorScheme,
+        forcedColors: mode.forcedColors,
+        reducedMotion: mode.reducedMotion,
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'atlas-of-lanterns-a11y.epub',
+          mimeType: 'application/epub+zip',
+          buffer: createFixedLayoutTypographyEpub(),
+        });
+
+        await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+        await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+
+        await page.getByRole('button', { name: 'Reading settings' }).click();
+        await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeVisible();
+        await expect(page.locator('#typography-disabled-hint')).toBeVisible();
+
+        await page.mouse.click(0, 0);
+        await checkAccessibility(page, testInfo, {
+          ...mode,
+          name: `${mode.name} (fixed-layout Reading settings hint open)`,
+        });
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    });
+  }
 
   for (const mode of A11Y_MODES) {
     test(`Reading settings disclosure panel is accessible in ${mode.name}`, async ({ browser }, testInfo) => {
