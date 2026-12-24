@@ -1152,4 +1152,106 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await check.run(createCtx(createMockPage({ frames: [multiChildFrame] })))).pass).toBe(false);
     });
   });
+
+  describe('new pub-* checks (JXL, audio, data URLs, XML external entity, xml+suffix fallback)', () => {
+    it('pub-cmt-jxl passes when <img> decodes with non-zero dimensions and fails when zero-sized', async () => {
+      const check = await getCheck('pub-cmt-jxl');
+      const passFrame = createMockFrame(() => ({
+        found: true,
+        complete: true,
+        naturalWidth: 320,
+        naturalHeight: 240,
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      const failFrame = createMockFrame(() => ({
+        found: true,
+        complete: true,
+        naturalWidth: 0,
+        naturalHeight: 0,
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
+    }, 10_000);
+
+    for (const testId of ['pub-cmt-mp3', 'pub-cmt-mp4', 'pub-cmt-opus'] as const) {
+      it(`${testId} passes for a loaded blob: <audio> and fails on non-blob src, readyState 0, zero duration, or media error`, async () => {
+        const check = await getCheck(testId);
+
+        const passFrame = createMockFrame(() => ({
+          found: true,
+          src: 'blob:http://127.0.0.1:4173/audio-1',
+          readyState: 4,
+          duration: 3.5,
+          error: null,
+        }));
+        expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+        const nonBlobFrame = createMockFrame(() => ({
+          found: true,
+          src: 'aud/001.mp3',
+          readyState: 4,
+          duration: 3.5,
+          error: null,
+        }));
+        expect((await check.run(createCtx(createMockPage({ frames: [nonBlobFrame] })))).pass).toBe(false);
+
+        const errorFrame = createMockFrame(() => ({
+          found: true,
+          src: 'blob:http://127.0.0.1:4173/audio-1',
+          readyState: 0,
+          duration: NaN,
+          error: { code: 4, message: 'MEDIA_ERR_SRC_NOT_SUPPORTED' },
+        }));
+        expect((await check.run(createCtx(createMockPage({ frames: [errorFrame] })))).pass).toBe(false);
+      }, 15_000);
+    }
+
+    it('pub-data-urls_top-level-content passes when inline data: <img> loads in page 1 and fails if missing or navigated away', async () => {
+      const check = await getCheck('pub-data-urls_top-level-content');
+
+      const passFrame = createMockFrame((fnSource) => {
+        if (fnSource.includes('textContent')) {
+          return 'Test passes if you can see the SVG below (instead of on its own page).';
+        }
+        return { found: true, complete: true, naturalWidth: 200, naturalHeight: 34 };
+      });
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      const navigatedPage = {
+        ...createMockPage({ frames: [passFrame] }),
+        url: () => 'data:image/svg+xml,%3Csvg%3E%3C/svg%3E',
+      };
+      expect((await check.run(createCtx(navigatedPage))).pass).toBe(false);
+
+      const missingImgFrame = createMockFrame((fnSource) => {
+        if (fnSource.includes('textContent')) {
+          return 'Test passes if you can see the SVG below.';
+        }
+        return { found: false, complete: false, naturalWidth: 0, naturalHeight: 0 };
+      });
+      expect((await check.run(createCtx(createMockPage({ frames: [missingImgFrame] })))).pass).toBe(false);
+    }, 10_000);
+
+    it('pub-foreign_xml-suffix-spine passes on fallback XHTML text and fails on raw XML text', async () => {
+      const check = await getCheck('pub-foreign_xml-suffix-spine');
+
+      const passFrame = createMockFrame(() => 'Test passes if you see this text.');
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      const failFrame = createMockFrame(() => 'Test fails. Call me Ishmael.');
+      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
+    }, 10_000);
+
+    it('pub-xml-external-id passes when external entity is unresolved and fails if failure text appears', async () => {
+      const check = await getCheck('pub-xml-external-id');
+
+      const passFrame = createMockFrame(() => 'Test passes unless a failure statement follows this paragraph.');
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      const failFrame = createMockFrame(
+        () => 'Test passes unless a failure statement follows this paragraph. The test fails.',
+      );
+      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
+    }, 10_000);
+  });
 });

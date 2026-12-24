@@ -43,6 +43,7 @@ const SUPPORTED_RESOURCE_MEDIA_TYPES = new Set([
     'image/gif',
     'image/webp',
     'image/avif',
+    'image/jxl',
     'image/bmp',
     'image/x-icon',
     'image/vnd.microsoft.icon',
@@ -819,7 +820,7 @@ class Resources {
         const visited = new Set()
         let current = item
         while (current) {
-            if (isSupported(current.mediaType)) return current
+            if (isSupported(current)) return current
             if (!current.fallback || visited.has(current)) return item
             visited.add(current)
             current = this.getItemByID(current.fallback)
@@ -904,7 +905,10 @@ class Loader {
     // load manifest item, recursively loading all resources as needed
     async loadItem(item, parents = []) {
         if (!item) return null
-        item = this.resources?.resolveFallback(item, isSupportedResourceMediaType) ?? item
+        item = this.resources?.resolveFallback(
+            item,
+            candidate => isSupportedResourceMediaType(candidate.mediaType),
+        ) ?? item
         const { href, mediaType } = item
 
         const isScript = MIME.JS.test(item.mediaType)
@@ -1132,7 +1136,11 @@ ${doc.querySelector('parsererror').innerText}`)
                 console.warn(`Could not find item with ID "${idref}" in manifest`)
                 return null
             }
-            const item = this.resources.resolveFallback(rawItem, isSupportedSpineMediaType) ?? rawItem
+            const item = this.resources.resolveFallback(
+                rawItem,
+                candidate => isSupportedSpineMediaType(candidate.mediaType)
+                    && !candidate.properties?.includes('scripted'),
+            ) ?? rawItem
             return {
                 id: item.href,
                 load: () => this.#loader.loadItem(item),

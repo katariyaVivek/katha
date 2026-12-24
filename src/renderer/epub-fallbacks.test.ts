@@ -428,4 +428,94 @@ describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
     await expect(book.sections[0]!.load()).rejects.toThrow(/Malformed XHTML in OEBPS\/ch1\.xhtml: Opening and ending tag mismatch/);
     book.destroy();
   });
+
+  it('resolves scripted spine items to non-scripted core fallbacks and falls back to rawItem when none exist', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:scripted-fallback-1</dc:identifier>
+    <dc:title>Scripted Fallback Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="scr-1" href="scr1.xhtml" media-type="application/xhtml+xml" properties="scripted" fallback="fb-1"/>
+    <item id="fb-1" href="fb1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="scr-hop-1" href="hop1.xhtml" media-type="application/xhtml+xml" properties="scripted svg" fallback="scr-hop-2"/>
+    <item id="scr-hop-2" href="hop2.xhtml" media-type="application/xhtml+xml" properties="scripted" fallback="fb-2"/>
+    <item id="fb-2" href="fb2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="scr-only" href="only.xhtml" media-type="application/xhtml+xml" properties="scripted"/>
+    <item id="scr-cycle-a" href="cycle-a.xhtml" media-type="application/xhtml+xml" properties="scripted" fallback="scr-cycle-b"/>
+    <item id="scr-cycle-b" href="cycle-b.xhtml" media-type="application/xhtml+xml" properties="scripted" fallback="scr-cycle-a"/>
+    <item id="plain" href="plain.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="scr-1"/>
+    <itemref idref="scr-hop-1"/>
+    <itemref idref="scr-only"/>
+    <itemref idref="scr-cycle-a"/>
+    <itemref idref="plain"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+      }),
+    ).init();
+
+    expect(book.sections).toHaveLength(5);
+    expect(book.sections[0]!.id).toBe('OEBPS/fb1.xhtml');
+    expect(book.sections[1]!.id).toBe('OEBPS/fb2.xhtml');
+    expect(book.sections[2]!.id).toBe('OEBPS/only.xhtml');
+    expect(book.sections[3]!.id).toBe('OEBPS/cycle-a.xhtml');
+    expect(book.sections[4]!.id).toBe('OEBPS/plain.xhtml');
+    book.destroy();
+  });
+
+  it('treats image/jxl subresources as supported without falling back', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:jxl-test-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:jxl-support-1</dc:identifier>
+    <dc:title>JXL Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img-jxl" href="photo.jxl" media-type="image/jxl" fallback="img-png"/>
+    <item id="img-png" href="photo.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const jxlBytes = new Uint8Array([0xff, 0x0a, 0x00, 0x01]);
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="photo.jxl"/></body></html>',
+        'OEBPS/photo.jxl': jxlBytes,
+        'OEBPS/photo.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+      }),
+    ).init();
+
+    await book.sections[0]!.load();
+    expect(createdBlobs[0]!.blob.type).toBe('image/jxl');
+    const resolvedBytes = new Uint8Array(await createdBlobs[0]!.blob.arrayBuffer());
+    expect(Array.from(resolvedBytes)).toEqual([0xff, 0x0a, 0x00, 0x01]);
+    book.destroy();
+  });
 });
