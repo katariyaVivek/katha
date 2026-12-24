@@ -1,5 +1,11 @@
 import type { BookPosition } from '../renderer/contract';
-import type { ActiveSessionState, LibraryStore, StoredReadingPosition } from './library-db';
+import {
+  DEFAULT_LIBRARY_STORAGE_LIMITS,
+  normalizeReadingPositionCfi,
+  type ActiveSessionState,
+  type LibraryStore,
+  type StoredReadingPosition,
+} from './library-db';
 
 /** Schema version for the compact synchronous localStorage crash journal. */
 export const READING_POSITION_JOURNAL_VERSION = 1 as const;
@@ -93,6 +99,41 @@ function isValidStoredPosition(value: unknown, expectedBookId?: string): value i
   return true;
 }
 
+function sanitizeStoredPosition(pos: StoredReadingPosition): StoredReadingPosition {
+  const safeCfi = normalizeReadingPositionCfi(pos.cfi);
+  return {
+    bookId: pos.bookId,
+    sectionIndex: pos.sectionIndex,
+    characterOffset: pos.characterOffset,
+    ...(safeCfi !== undefined ? { cfi: safeCfi } : {}),
+    updatedAt: pos.updatedAt,
+  };
+}
+
+function pruneJournalPositions(
+  positions: Readonly<Record<string, StoredReadingPosition>>,
+  maxEntries = DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookCount,
+): Record<string, StoredReadingPosition> {
+  const entries = Object.entries(positions);
+  if (entries.length <= maxEntries) {
+    const sanitized: Record<string, StoredReadingPosition> = {};
+    for (const [bookId, pos] of entries) {
+      sanitized[bookId] = sanitizeStoredPosition(pos);
+    }
+    return sanitized;
+  }
+
+  const indexed = entries.map((entry, idx) => ({ entry, idx }));
+  indexed.sort((a, b) => b.entry[1].updatedAt - a.entry[1].updatedAt || b.idx - a.idx);
+
+  const kept: Record<string, StoredReadingPosition> = {};
+  for (let i = 0; i < maxEntries; i += 1) {
+    const [bookId, pos] = indexed[i]!.entry;
+    kept[bookId] = sanitizeStoredPosition(pos);
+  }
+  return kept;
+}
+
 export function readPositionJournal(storage?: JournalStorageLike | null): ReadingPositionJournal {
   const target = resolveStorage(storage);
   if (!target) {
@@ -133,13 +174,7 @@ export function readPositionJournal(storage?: JournalStorageLike | null): Readin
     if (rec.positions && typeof rec.positions === 'object') {
       for (const [bookId, entry] of Object.entries(rec.positions as Record<string, unknown>)) {
         if (isValidStoredPosition(entry, bookId)) {
-          positions[bookId] = {
-            bookId: entry.bookId,
-            sectionIndex: entry.sectionIndex,
-            characterOffset: entry.characterOffset,
-            ...(entry.cfi !== undefined ? { cfi: entry.cfi } : {}),
-            updatedAt: entry.updatedAt,
-          };
+          positions[bookId] = sanitizeStoredPosition(entry);
         }
       }
     }
@@ -148,7 +183,7 @@ export function readPositionJournal(storage?: JournalStorageLike | null): Readin
       version: READING_POSITION_JOURNAL_VERSION,
       activeBookId,
       activeBookUpdatedAt,
-      positions,
+      positions: pruneJournalPositions(positions),
     };
   } catch {
     return { ...EMPTY_JOURNAL, positions: {} };
@@ -161,8 +196,14 @@ export function writePositionJournal(
 ): void {
   const target = resolveStorage(storage);
   if (!target) return;
+  const boundedJournal: ReadingPositionJournal = {
+    version: READING_POSITION_JOURNAL_VERSION,
+    activeBookId: journal.activeBookId,
+    activeBookUpdatedAt: journal.activeBookUpdatedAt,
+    positions: pruneJournalPositions(journal.positions),
+  };
   try {
-    target.setItem(READING_POSITION_JOURNAL_KEY, JSON.stringify(journal));
+    target.setItem(READING_POSITION_JOURNAL_KEY, JSON.stringify(boundedJournal));
   } catch {
     // Ignore localStorage unavailability or quota errors without breaking reading
   }
@@ -193,11 +234,12 @@ export function createReadingPositionStore(
 ): ReadingPositionStore {
   return {
     async savePosition(bookId: string, position: BookPosition, updatedAt = Date.now()): Promise<void> {
+      const safeCfi = normalizeReadingPositionCfi(position.cfi);
       const record: StoredReadingPosition = {
         bookId,
         sectionIndex: Math.max(0, Math.floor(position.sectionIndex)),
         characterOffset: Math.max(0, Math.floor(position.characterOffset)),
-        ...(position.cfi !== undefined && position.cfi.length > 0 ? { cfi: position.cfi } : {}),
+        ...(safeCfi !== undefined ? { cfi: safeCfi } : {}),
         updatedAt,
       };
 
@@ -207,10 +249,10 @@ export function createReadingPositionStore(
         version: READING_POSITION_JOURNAL_VERSION,
         activeBookId: bookId,
         activeBookUpdatedAt: updatedAt,
-        positions: {
+        positions: pruneJournalPositions({
           ...current.positions,
           [bookId]: record,
-        },
+        }),
       };
       writePositionJournal(nextJournal, storage);
 
@@ -259,7 +301,8 @@ export function createReadingPositionStore(
 
       let idbPos: StoredReadingPosition | null = null;
       try {
-        idbPos = await libraryStore.getReadingPosition(bookId);
+        const rawIdbPos = await libraryStore.getReadingPosition(bookId);
+        idbPos = rawIdbPos ? sanitizeStoredPosition(rawIdbPos) : null;
       } catch {
         idbPos = null;
       }
@@ -288,6 +331,30 @@ export function createReadingPositionStore(
     async reconcileOnStartup(): Promise<ReconciledStartupState> {
       const journal = readPositionJournal(storage);
 
+      let existingBookIds: Set<string> | null = null;
+      try {
+        const books = await libraryStore.listBooks();
+        if (books.length > 0) {
+          existingBookIds = new Set(books.map((book) => book.id));
+        }
+      } catch {
+        existingBookIds = null;
+      }
+
+      let workingPositions: Record<string, StoredReadingPosition> = { ...journal.positions };
+      let prunedJournal = false;
+      if (existingBookIds) {
+        const filtered: Record<string, StoredReadingPosition> = {};
+        for (const [bookId, pos] of Object.entries(workingPositions)) {
+          if (existingBookIds.has(bookId)) {
+            filtered[bookId] = pos;
+          } else {
+            prunedJournal = true;
+          }
+        }
+        workingPositions = filtered;
+      }
+
       let idbSession: ActiveSessionState | null = null;
       try {
         idbSession = await libraryStore.getActiveSession();
@@ -297,6 +364,8 @@ export function createReadingPositionStore(
 
       let activeBookId: string | null = null;
       let activeBookUpdatedAt = 0;
+      let journalNeedsWrite = prunedJournal;
+      let idbSessionNeedsWrite = false;
 
       const journalHasActiveState = journal.activeBookUpdatedAt > 0 || journal.activeBookId !== null;
       if (journalHasActiveState && idbSession) {
@@ -304,48 +373,58 @@ export function createReadingPositionStore(
           activeBookId = journal.activeBookId;
           activeBookUpdatedAt = journal.activeBookUpdatedAt;
           if (journal.activeBookUpdatedAt > idbSession.updatedAt) {
-            await libraryStore.setActiveSession(activeBookId, activeBookUpdatedAt).catch(() => {});
+            idbSessionNeedsWrite = true;
           }
         } else {
           activeBookId = idbSession.activeBookId;
           activeBookUpdatedAt = idbSession.updatedAt;
-          writePositionJournal(
-            {
-              ...journal,
-              activeBookId,
-              activeBookUpdatedAt,
-            },
-            storage,
-          );
+          journalNeedsWrite = true;
         }
       } else if (journalHasActiveState) {
         activeBookId = journal.activeBookId;
         activeBookUpdatedAt = journal.activeBookUpdatedAt;
-        await libraryStore.setActiveSession(activeBookId, activeBookUpdatedAt).catch(() => {});
+        idbSessionNeedsWrite = true;
       } else if (idbSession) {
         activeBookId = idbSession.activeBookId;
         activeBookUpdatedAt = idbSession.updatedAt;
+        journalNeedsWrite = true;
+      }
+
+      if (existingBookIds && activeBookId !== null && !existingBookIds.has(activeBookId)) {
+        activeBookId = null;
+        activeBookUpdatedAt = Date.now();
+        journalNeedsWrite = true;
+        idbSessionNeedsWrite = true;
+      }
+
+      if (idbSessionNeedsWrite) {
+        await libraryStore.setActiveSession(activeBookId, activeBookUpdatedAt).catch(() => {});
+      }
+
+      if (journalNeedsWrite) {
         writePositionJournal(
           {
-            ...journal,
+            version: READING_POSITION_JOURNAL_VERSION,
             activeBookId,
             activeBookUpdatedAt,
+            positions: workingPositions,
           },
           storage,
         );
       }
 
       const reconciledPositions = new Map<string, StoredReadingPosition>();
-      const bookIds = new Set<string>(Object.keys(journal.positions));
+      const bookIds = new Set<string>(Object.keys(workingPositions));
       if (activeBookId) {
         bookIds.add(activeBookId);
       }
 
       for (const bookId of bookIds) {
-        const journalPos = journal.positions[bookId] ?? null;
+        const journalPos = workingPositions[bookId] ?? null;
         let idbPos: StoredReadingPosition | null = null;
         try {
-          idbPos = await libraryStore.getReadingPosition(bookId);
+          const rawIdbPos = await libraryStore.getReadingPosition(bookId);
+          idbPos = rawIdbPos ? sanitizeStoredPosition(rawIdbPos) : null;
         } catch {
           idbPos = null;
         }
@@ -355,14 +434,16 @@ export function createReadingPositionStore(
           if (source === 'journal' && (!idbPos || winner.updatedAt > idbPos.updatedAt)) {
             await libraryStore.saveReadingPosition(winner).catch(() => {});
           } else if (source === 'idb' && (!journalPos || winner.updatedAt > journalPos.updatedAt)) {
-            const latest = readPositionJournal(storage);
+            workingPositions = {
+              ...workingPositions,
+              [bookId]: winner,
+            };
             writePositionJournal(
               {
-                ...latest,
-                positions: {
-                  ...latest.positions,
-                  [bookId]: winner,
-                },
+                version: READING_POSITION_JOURNAL_VERSION,
+                activeBookId,
+                activeBookUpdatedAt,
+                positions: workingPositions,
               },
               storage,
             );

@@ -39,6 +39,21 @@ export const LIBRARY_METADATA_LIMITS = {
   maxFileNameLength: 255,
 } as const;
 
+/** Maximum allowed length (in UTF-16 code units) for persisted reading-position CFI strings. */
+export const MAX_CFI_LENGTH = 2048;
+
+/**
+ * Returns `cfi` when it is a non-empty string within `MAX_CFI_LENGTH`, or
+ * `undefined` otherwise so oversized CFIs are omitted instead of truncated into
+ * invalid CFIs.
+ */
+export function normalizeReadingPositionCfi(cfi: unknown): string | undefined {
+  if (typeof cfi !== 'string' || cfi.length === 0 || cfi.length > MAX_CFI_LENGTH) {
+    return undefined;
+  }
+  return cfi;
+}
+
 export interface SaveBookInput {
   readonly id?: string;
   readonly title: string;
@@ -484,7 +499,18 @@ export function createIndexedDbLibraryStore(
           tx.objectStore(STORE_POSITIONS).get(bookId) as IDBRequest<StoredReadingPosition | undefined>,
         );
         await done;
-        return record ?? null;
+        if (!record) return null;
+        const safeCfi = normalizeReadingPositionCfi(record.cfi);
+        if (record.cfi === safeCfi) {
+          return record;
+        }
+        return {
+          bookId: record.bookId,
+          sectionIndex: record.sectionIndex,
+          characterOffset: record.characterOffset,
+          ...(safeCfi !== undefined ? { cfi: safeCfi } : {}),
+          updatedAt: record.updatedAt,
+        };
       } catch (err) {
         throw classifyStorageError(err, 'Could not read saved reading position from browser storage.');
       }
@@ -495,11 +521,12 @@ export function createIndexedDbLibraryStore(
         const db = await openDb();
         const tx = db.transaction(STORE_POSITIONS, 'readwrite');
         const done = transactionComplete(tx);
+        const safeCfi = normalizeReadingPositionCfi(position.cfi);
         const record: StoredReadingPosition = {
           bookId: position.bookId,
           sectionIndex: position.sectionIndex,
           characterOffset: position.characterOffset,
-          ...(position.cfi !== undefined ? { cfi: position.cfi } : {}),
+          ...(safeCfi !== undefined ? { cfi: safeCfi } : {}),
           updatedAt: position.updatedAt,
         };
         tx.objectStore(STORE_POSITIONS).put(record);

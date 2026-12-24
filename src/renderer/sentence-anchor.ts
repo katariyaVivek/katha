@@ -1,4 +1,5 @@
 import type { BookPosition } from './contract';
+import { normalizeReadingPositionCfi } from '../storage/library-db';
 import { fromRange, joinIndir } from './vendor/foliate-js/epubcfi.js';
 
 const NODE_TYPE_ELEMENT = 1;
@@ -398,6 +399,8 @@ export function buildSentencePosition(
   visibleRange: Range | null | undefined,
   language?: string,
 ): BookPosition {
+  const safeSectionCfi = normalizeReadingPositionCfi(sectionCfi);
+
   if (visibleRange) {
     try {
       const anchor = snapRangeToSentenceStart(visibleRange, language);
@@ -407,15 +410,15 @@ export function buildSentencePosition(
           ? computeSectionCharacterOffset(doc, anchor.node, anchor.offset)
           : 0;
         let cfi: string | undefined;
-        if (sectionCfi) {
+        if (safeSectionCfi) {
           try {
             const rangeCfi = fromRange(anchor.range);
             if (rangeCfi) {
-              cfi = joinIndir(sectionCfi, rangeCfi);
+              cfi = normalizeReadingPositionCfi(joinIndir(safeSectionCfi, rangeCfi));
             }
           } catch {
             // Fall back to section-level CFI if range serialization fails
-            cfi = sectionCfi;
+            cfi = safeSectionCfi;
           }
         }
         return {
@@ -432,6 +435,6 @@ export function buildSentencePosition(
   return {
     sectionIndex,
     characterOffset: 0,
-    ...(sectionCfi !== undefined ? { cfi: sectionCfi } : {}),
+    ...(safeSectionCfi !== undefined ? { cfi: safeSectionCfi } : {}),
   };
 }
