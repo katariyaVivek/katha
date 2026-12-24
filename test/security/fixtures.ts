@@ -1209,6 +1209,35 @@ export function createSvgHeadCspBypassEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-01 / SEC-02 fixture: structurally valid EPUB containing non-allowlisted URI scheme links
+ * across HTML `<a href="mailto:...">`, SVG `<a xlink:href="ms-msdt:...">`, HTML `<area href="ftp://...">`,
+ * and `<a href="custom-app://...">`, alongside a safe internal fragment link.
+ */
+export function createUnsafeSchemeLinksEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    '',
+    `<h1>Chapter 1</h1>
+    <p><a id="mailto-link" href="mailto:reader@evil.example">Email link</a></p>
+    <p><a id="custom-app-link" href="custom-app://open?book=1">Custom protocol link</a></p>
+    <p><a id="safe-fragment-link" href="#footnote-1">Safe footnote</a></p>
+    <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="120" height="40">
+      <a id="svg-msdt-link" xlink:href="ms-msdt:/id%20PCWDiagnostic">
+        <rect width="120" height="40" fill="#cccccc" />
+        <text x="8" y="24">SVG Link</text>
+      </a>
+    </svg>
+    <p>
+      <img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="100" height="40" usemap="#hostile-map" alt="image map" />
+      <map name="hostile-map">
+        <area id="area-ftp-link" shape="rect" coords="0,0,100,40" href="ftp://evil.example/download.zip" alt="FTP area" />
+      </map>
+    </p>
+    <p id="footnote-1">Footnote text.</p>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1514,5 +1543,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Percent-encoded OPF rootfile path bypassing OPF manifest validation',
     expectArchiveValid: false,
     build: createPercentEncodedOpfPathEpub,
+  },
+  {
+    id: 'unsafe-scheme-links',
+    invariantId: 'SEC-01',
+    threatCategory: 'Non-allowlisted URI schemes (mailto:, ms-msdt:, ftp://, custom-app://) on <a>, SVG <a xlink:href>, and <area>',
+    expectArchiveValid: true,
+    build: createUnsafeSchemeLinksEpub,
   },
 ];

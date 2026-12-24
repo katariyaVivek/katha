@@ -164,7 +164,7 @@ const resolveURL = (url, relativeTo) => {
     }
 }
 
-const isExternal = uri => /^(?!blob)\w+:/i.test(uri)
+const isExternal = uri => typeof uri === 'string' && /^(?!blob:)(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(uri.trim())
 
 // like `path.relative()` in Node.js
 const pathRelative = (from, to) => {

@@ -65,7 +65,8 @@ const SVG_URL_PRESENTATION_ATTRIBUTES: ReadonlySet<string> = new Set([
 
 const SAFE_RASTER_DATA_URI_REGEX = /^data:\s*image\/(?:png|jpeg|gif|webp)\s*[;,]/i;
 const SVG_DATA_URI_REGEX = /^data:\s*image\/svg\+xml((?:\s*;[^,]*)*)\s*,([\s\S]*)$/i;
-const DANGEROUS_OR_REMOTE_URI_REGEX = /^(?:javascript|vbscript|https?|wss?):|^\/\//i;
+const URI_SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+const PROTOCOL_RELATIVE_URI_REGEX = /^\/\//;
 const JS_MIME_REGEX = /\/(?:x-)?(?:javascript|ecmascript)/i;
 
 /**
@@ -198,20 +199,28 @@ function isSafeCssStylesheetPi(node: ChildNode): boolean {
 }
 
 /**
- * Returns true if a URI value is unsafe (javascript:, vbscript:, remote http/https/ws/wss/protocol-relative,
- * or non-raster-image data: URI). Allows relative archive paths, fragment links, blob:, and safe raster data: URIs.
+ * Returns true if a URI value is unsafe. Enforces a fail-closed scheme allowlist:
+ * permits only relative archive paths, `#fragment` links, `blob:` URIs, and safe raster
+ * `data:` URIs (`image/png`, `image/jpeg`, `image/gif`, `image/webp`). Rejects
+ * protocol-relative `//` URLs and all other RFC 3986 URI schemes.
  */
 export function isUnsafeUri(rawValue: string): boolean {
   // Strip ASCII whitespace and control characters before scheme detection
   const normalized = rawValue.replace(/[\u0000-\u0020]+/g, '').trim();
   if (normalized.length === 0) return false;
-  if (DANGEROUS_OR_REMOTE_URI_REGEX.test(normalized)) {
+  if (PROTOCOL_RELATIVE_URI_REGEX.test(normalized)) {
     return true;
+  }
+  if (!URI_SCHEME_REGEX.test(normalized)) {
+    return false;
+  }
+  if (/^blob:/i.test(normalized)) {
+    return false;
   }
   if (/^data:/i.test(normalized)) {
     return !SAFE_RASTER_DATA_URI_REGEX.test(rawValue.trim());
   }
-  return false;
+  return true;
 }
 
 /**
