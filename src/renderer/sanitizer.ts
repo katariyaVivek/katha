@@ -18,6 +18,11 @@ const INLINE_STYLE_MARKER_ATTR = 'data-katha-style';
 
 const FORBIDDEN_ELEMENTS: ReadonlySet<string> = new Set([
   'script',
+  'noscript',
+  'noembed',
+  'noframes',
+  'xmp',
+  'plaintext',
   'object',
   'embed',
   'applet',

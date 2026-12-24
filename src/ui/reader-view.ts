@@ -128,6 +128,8 @@ export function createReaderView(
       paginated: isPaginatedNavigation(session),
       atFirstSection: position.sectionIndex <= 0,
       atLastSection: position.sectionIndex >= total - 1,
+      ...(position.atStart !== undefined ? { atStart: position.atStart } : {}),
+      ...(position.atEnd !== undefined ? { atEnd: position.atEnd } : {}),
     });
     syncTocLocation(session, position);
   };

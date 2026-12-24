@@ -19,6 +19,20 @@ let capturedLibraryHandlers:
 let capturedReaderHandlers:
   | {
       onBackToLibrary: () => void;
+      onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
+      onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
+    }
+  | undefined;
+let capturedRendererOptions:
+  | {
+      onPositionChange?: (position: {
+        sectionIndex: number;
+        characterOffset: number;
+        cfi?: string;
+        atStart?: boolean;
+        atEnd?: boolean;
+        sectionFraction?: number;
+      }) => void;
     }
   | undefined;
 let statusCalls: string[] = [];
@@ -56,8 +70,17 @@ vi.mock('./library-view', () => ({
 }));
 
 vi.mock('./reader-view', () => ({
-  isPaginatedNavigation: () => false,
-  createReaderView: (_mainEl: unknown, _layout: unknown, handlers: { onBackToLibrary: () => void }) => {
+  isPaginatedNavigation: (session: BookSession) =>
+    session.currentLayout() === 'paginated' || !session.supportsLayoutSwitching,
+  createReaderView: (
+    _mainEl: unknown,
+    _layout: unknown,
+    handlers: {
+      onBackToLibrary: () => void;
+      onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
+      onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
+    },
+  ) => {
     capturedReaderHandlers = handlers;
     return {
       root: {} as HTMLElement,
@@ -94,7 +117,12 @@ vi.mock('./status-region', () => ({
   }),
 }));
 
-import { describeError, formatSectionAnnouncement, initKathaApp } from './app-controller';
+import {
+  describeError,
+  formatPageTurnAnnouncement,
+  formatSectionAnnouncement,
+  initKathaApp,
+} from './app-controller';
 
 describe('describeError', () => {
   it('translates undersized non-ZIP End of Central Directory errors to plain reader guidance', () => {
@@ -229,6 +257,73 @@ describe('formatSectionAnnouncement', () => {
   });
 });
 
+describe('formatPageTurnAnnouncement', () => {
+  const session = {
+    sections: [
+      { index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true },
+      { index: 1, id: 'ch2', href: 'ch2.xhtml', title: 'Chapter 2', linear: true },
+    ],
+  };
+
+  it('formats rounded percentages and start of section at 0%', () => {
+    expect(
+      formatPageTurnAnnouncement(session, {
+        sectionIndex: 0,
+        characterOffset: 120,
+        sectionFraction: 0.1111,
+      }),
+    ).toBe('Section 1 of 2, 11%');
+    expect(
+      formatPageTurnAnnouncement(session, {
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionFraction: 0,
+      }),
+    ).toBe('Section 1 of 2, start of section');
+    expect(
+      formatPageTurnAnnouncement(session, {
+        sectionIndex: 1,
+        characterOffset: 900,
+        sectionFraction: 1,
+      }),
+    ).toBe('Section 2 of 2, 100%');
+  });
+
+  it('clamps out-of-range fractions, handles missing or non-finite fractions, and supports directional cues', () => {
+    expect(
+      formatPageTurnAnnouncement(session, {
+        sectionIndex: 0,
+        characterOffset: 10,
+        sectionFraction: 1.5,
+      }),
+    ).toBe('Section 1 of 2, 100%');
+    expect(
+      formatPageTurnAnnouncement(session, {
+        sectionIndex: 0,
+        characterOffset: 10,
+        sectionFraction: Number.NaN,
+      }),
+    ).toBe('Section 1 of 2');
+    expect(
+      formatPageTurnAnnouncement(
+        session,
+        { sectionIndex: 0, characterOffset: 120, sectionFraction: 0.1111 },
+        'next',
+      ),
+    ).toBe('Next page, Section 1 of 2, 11%');
+    expect(
+      formatPageTurnAnnouncement(
+        session,
+        { sectionIndex: 0, characterOffset: 80, sectionFraction: 0.1111 },
+        'previous',
+      ),
+    ).toBe('Previous page, Section 1 of 2, 11%');
+    expect(
+      formatPageTurnAnnouncement(session, { sectionIndex: 0, characterOffset: 50 }, 'next'),
+    ).toBe('Next page, Section 1 of 2');
+  });
+});
+
 function createDeferred<T>(): {
   promise: Promise<T>;
   resolve: (value: T) => void;
@@ -301,6 +396,7 @@ describe('initKathaApp open sequence concurrency guards', () => {
     createBookRendererMock.mockReset();
     capturedLibraryHandlers = undefined;
     capturedReaderHandlers = undefined;
+    capturedRendererOptions = undefined;
     statusCalls = [];
     errorCalls = [];
     shownSessions = [];
@@ -505,5 +601,135 @@ describe('initKathaApp open sequence concurrency guards', () => {
     expect(sessionB.closeSpy).not.toHaveBeenCalled();
     expect(errorCalls).toEqual([]);
     expect(shownSessions).toEqual([sessionB]);
+  });
+
+  it('announces intra-chapter paginated turns without duplicate announcements on mode switch or TOC jump', async () => {
+    setupControllerDom();
+
+    let currentLayout: 'scrolled' | 'paginated' = 'scrolled';
+    let currentPos: {
+      sectionIndex: number;
+      characterOffset: number;
+      sectionFraction?: number;
+      atStart?: boolean;
+      atEnd?: boolean;
+    } = {
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionFraction: 0,
+      atStart: true,
+      atEnd: false,
+    };
+
+    const session: BookSession = {
+      metadata: { title: 'The Lantern Harbor', authors: ['Mira Solis'], language: 'en' },
+      sections: [
+        { index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true },
+        { index: 1, id: 'ch2', href: 'ch2.xhtml', title: 'Chapter 2', linear: true },
+      ],
+      toc: [{ label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] }],
+      supportsLayoutSwitching: true,
+      currentLayout: () => currentLayout,
+      setLayout: vi.fn((layout) => {
+        currentLayout = layout;
+      }),
+      currentPosition: () => currentPos,
+      goToSection: vi.fn(async () => currentPos),
+      goToHref: vi.fn(async () => {
+        currentPos = {
+          sectionIndex: 0,
+          characterOffset: 300,
+          sectionFraction: 0.5,
+          atStart: false,
+          atEnd: false,
+        };
+        return currentPos;
+      }),
+      nextSection: vi.fn(async () => null),
+      previousSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      previousPage: vi.fn(async () => null),
+      scrollBy: vi.fn(() => false),
+      scrollPage: vi.fn(() => false),
+      scrollToEdge: vi.fn(() => false),
+      readPrefixText: vi.fn(async () => ({ text: '', position: currentPos, sections: [] })),
+      close: vi.fn(async () => {}),
+    };
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return renderer;
+    });
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'book-1',
+          title: 'The Lantern Harbor',
+          authors: ['Mira Solis'],
+          fileName: 'lantern.epub',
+          addedAt: 1,
+          lastOpenedAt: 1,
+          byteSize: 4,
+        },
+        data: new ArrayBuffer(4),
+      })),
+      touchBook: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    await flushMicrotasks();
+
+    capturedLibraryHandlers!.onReadBook('book-1');
+    await flushMicrotasks();
+    expect(statusCalls).toEqual(['Opened "The Lantern Harbor".']);
+
+    // In scrolled mode, intra-section fraction change does not announce a page turn
+    currentPos = { sectionIndex: 0, characterOffset: 50, sectionFraction: 0.1 };
+    capturedRendererOptions!.onPositionChange?.(currentPos);
+    expect(statusCalls).toEqual(['Opened "The Lantern Harbor".']);
+
+    // Switching to paginated mode announces only the mode switch (no duplicate page-turn announcement)
+    capturedReaderHandlers!.onLayoutChange('paginated');
+    expect(statusCalls).toEqual(['Opened "The Lantern Harbor".', 'Switched to paginated mode.']);
+
+    // Re-emitting the same position after mode switch does not overwrite the mode-switch status
+    capturedRendererOptions!.onPositionChange?.(currentPos);
+    expect(statusCalls).toEqual(['Opened "The Lantern Harbor".', 'Switched to paginated mode.']);
+
+    // Turning forward inside Chapter 1 announces rounded percentage
+    currentPos = { sectionIndex: 0, characterOffset: 120, sectionFraction: 0.251 };
+    capturedRendererOptions!.onPositionChange?.(currentPos);
+    expect(statusCalls.at(-1)).toBe('Section 1 of 2, 25%');
+
+    // Adjacent turn with same rounded percentage appends directional cue
+    currentPos = { sectionIndex: 0, characterOffset: 160, sectionFraction: 0.254 };
+    capturedRendererOptions!.onPositionChange?.(currentPos);
+    expect(statusCalls.at(-1)).toBe('Next page, Section 1 of 2, 25%');
+
+    // Turning backward to 0% announces start of section
+    currentPos = { sectionIndex: 0, characterOffset: 0, sectionFraction: 0 };
+    capturedRendererOptions!.onPositionChange?.(currentPos);
+    expect(statusCalls.at(-1)).toBe('Section 1 of 2, start of section');
+
+    // TOC jump syncs tracked position so subsequent identical relocate does not overwrite TOC announcement
+    capturedReaderHandlers!.onSelectTocItem({ label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] });
+    await flushMicrotasks();
+    expect(statusCalls.at(-1)).toBe('Moved to "Chapter 1", Section 1 of 2.');
+    capturedRendererOptions!.onPositionChange?.(currentPos);
+    expect(statusCalls.at(-1)).toBe('Moved to "Chapter 1", Section 1 of 2.');
   });
 });

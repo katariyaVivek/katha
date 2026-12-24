@@ -1061,6 +1061,51 @@ export function createValidSvgSpineAndEmbeddedSvgEpub(): Buffer {
   ]);
 }
 
+/**
+ * SEC-01 / SEC-02 fixture: EPUB with a `text/html` spine chapter containing a `<noscript>`
+ * parser-differential mXSS payload whose inner attribute holds `</noscript>` followed by
+ * `<script>`, an `onerror` handler with a remote image, and `<meta http-equiv="refresh">`.
+ */
+export function createNoscriptMxssEpub(): Buffer {
+  const htmlOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.html" media-type="text/html"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapterHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Chapter 1</title>
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p>Safe text before noscript mXSS payload.</p>
+    <noscript><p title="</noscript><script>window.__kathaPwned = true;</script><img src='https://evil.example/noscript-attr-mxss.png' onerror='window.__kathaOnError = true'><meta http-equiv='refresh' content='0;url=https://evil.example/redirect'>">Fallback</p></noscript>
+    <noscript><!--</noscript><script>window.__kathaPwned = true;</script><img src='https://evil.example/noscript-comment-mxss.png' onerror='window.__kathaOnError = true'><meta http-equiv='refresh' content='0;url=https://evil.example/redirect'>--></noscript>
+  </body>
+</html>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: htmlOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.html', data: chapterHtml, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1338,5 +1383,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Local blob: <?xml-stylesheet type="text/xsl"?> processing instruction',
     expectArchiveValid: true,
     build: createXsltProcessingInstructionEpub,
+  },
+  {
+    id: 'noscript-mxss',
+    invariantId: 'SEC-01',
+    threatCategory: 'Parser-differential <noscript> mXSS smuggling script, onerror, remote img, and meta refresh in text/html chapter',
+    expectArchiveValid: true,
+    build: createNoscriptMxssEpub,
   },
 ];
