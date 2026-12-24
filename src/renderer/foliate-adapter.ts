@@ -4,6 +4,7 @@ import type {
   BookSession,
   BookSource,
   ContentKeydownHandler,
+  FootnoteActivateHandler,
   OpenBookOptions,
   ReadingLayout,
   ReadingTypography,
@@ -32,6 +33,8 @@ export interface FoliateRendererOptions {
   readonly onPositionChange?: (position: BookPosition) => void;
   /** Optional callback invoked for unhandled keydown events inside rendered chapter iframes. */
   readonly onContentKeydown?: ContentKeydownHandler;
+  /** Optional callback invoked when a footnote or endnote reference is activated inside chapter content. */
+  readonly onFootnoteActivate?: FootnoteActivateHandler;
 }
 
 /**
@@ -42,11 +45,13 @@ export class FoliateBookRenderer implements BookRenderer {
   private readonly container: HTMLElement | undefined;
   private readonly onPositionChange: ((position: BookPosition) => void) | undefined;
   private readonly onContentKeydown: ContentKeydownHandler | undefined;
+  private readonly onFootnoteActivate: FootnoteActivateHandler | undefined;
 
   constructor(options?: FoliateRendererOptions) {
     this.container = options?.container;
     this.onPositionChange = options?.onPositionChange;
     this.onContentKeydown = options?.onContentKeydown;
+    this.onFootnoteActivate = options?.onFootnoteActivate;
   }
 
   async open(source: BookSource, options?: OpenBookOptions): Promise<BookSession> {
@@ -121,6 +126,7 @@ export class FoliateBookRenderer implements BookRenderer {
         styles,
         scroll,
         ...(this.onContentKeydown !== undefined ? { onContentKeydown: this.onContentKeydown } : {}),
+        ...(this.onFootnoteActivate !== undefined ? { onFootnoteActivate: this.onFootnoteActivate } : {}),
         onRelocate: positions.handleRelocate,
         setRendererEl: (el) => {
           rendererEl = el;

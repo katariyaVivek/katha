@@ -1,0 +1,400 @@
+import type { Frame, Page } from '@playwright/test';
+import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
+import { A11Y_MODES, checkAccessibility } from './a11y';
+import { expect, installOfflineGuard, test } from './fixtures';
+
+function createFootnotesEpubFixture(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-8888-4999-8aaa-bbbbbbbbbbbb</dc:identifier>
+    <dc:title>Notes from the Harbor</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="endnotes" href="endnotes.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="endnotes"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Fog at the Pier</a></li>
+        <li><a href="endnotes.xhtml">Endnotes</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const filler = Array.from(
+    { length: 18 },
+    (_, i) =>
+      `<p>Harbor log entry ${i + 1}: the tide rolled gently beneath the wooden pilings while gulls circled overhead.</p>`,
+  ).join('\n');
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Fog at the Pier</h1>
+    <p>
+      The harbor bells rang softly<a id="ref1" href="#fn1" epub:type="noteref">[1]</a> across the water at dusk,
+      while the lantern keeper checked the tide chart<a id="ref2" href="#fn2" role="doc-noteref">[2]</a>
+      and consulted the archive<a id="ref-en1" href="endnotes.xhtml#en1" epub:type="noteref">[3]</a>.
+    </p>
+    <p><a id="normal-xref" href="#lighthouse">Jump to lighthouse</a></p>
+    ${filler}
+    <h2 id="lighthouse">The Lighthouse</h2>
+    <p>At the end of the breakwater, the brass lamp turned in steady intervals.</p>
+    <aside id="fn1" epub:type="footnote">
+      <p>The bronze bells were cast in <em>1882</em> with <strong>heavy</strong> oak yokes and code <code>B-12</code><sup>a</sup><sub>0</sub>.<br/>They rang every half-hour. <a href="#ref1" role="doc-backlink">↩</a></p>
+    </aside>
+    <aside id="fn2" role="doc-footnote">
+      <p>Tide charts were updated weekly by the harbor master. <a href="#ref2" epub:type="backlink">Back</a></p>
+    </aside>
+  </body>
+</html>`;
+
+  const endnotes = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Endnotes</title></head>
+  <body>
+    <h1>Endnotes</h1>
+    <ol>
+      <li id="en1" epub:type="endnote">
+        <script>window.__footnoteXss = true;</script>
+        <img src="x" onerror="window.__footnoteXss = true"/>
+        <p>Preserved in the <em>Municipal Harbor Archive</em>, folio <strong>IV</strong>. <a href="chapter1.xhtml#ref-en1" role="doc-backlink">↩</a></p>
+      </li>
+    </ol>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/endnotes.xhtml', data: endnotes, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+async function waitForChapterFrameWithText(page: Page, expectedText: string): Promise<Frame> {
+  let matchedFrame: Frame | null = null;
+  await expect
+    .poll(
+      async () => {
+        for (const frame of page.frames()) {
+          if (!frame.url().startsWith('blob:')) continue;
+          try {
+            const text = await frame.evaluate(() => document.body?.textContent ?? '');
+            if (text.includes(expectedText)) {
+              matchedFrame = frame;
+              return true;
+            }
+          } catch {
+            // Frame may still be navigating
+          }
+        }
+        return false;
+      },
+      { timeout: 10_000, message: `Expected blob: chapter iframe containing "${expectedText}"` },
+    )
+    .toBe(true);
+  return matchedFrame!;
+}
+
+test.describe('Docked non-modal footnote dialog', () => {
+  test('opens same-chapter EPUB 3 and ARIA footnotes without navigating, strips backlinks, and preserves allowlisted inline formatting', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'notes-harbor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFootnotesEpubFixture(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes from the Harbor' })).toBeVisible();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    const chapterFrame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
+
+    const dialog = page.locator('#footnote-dialog');
+    await expect(dialog).toBeHidden();
+
+    // 1. Activate epub:type="noteref" same-chapter footnote
+    await chapterFrame.locator('#ref1').click();
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute('role', 'dialog');
+    await expect(dialog).toHaveAttribute('aria-modal', 'false');
+    await expect(dialog).toBeFocused();
+    await expect(page.locator('#footnote-dialog-heading')).toHaveText('Footnote 1');
+    await expect(page.locator('#footnote-go-to-button')).toBeHidden();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    // Allowlisted inline nodes rendered, back-link stripped
+    const body = page.locator('#footnote-dialog-body');
+    await expect(body).toContainText('The bronze bells were cast in 1882 with heavy oak yokes and code B-12a0.');
+    await expect(body).not.toContainText('↩');
+    await expect(body.locator('em')).toHaveText('1882');
+    await expect(body.locator('strong')).toHaveText('heavy');
+    await expect(body.locator('code')).toHaveText('B-12');
+    await expect(body.locator('sup')).toHaveText('a');
+    await expect(body.locator('sub')).toHaveText('0');
+    await expect(body.locator('br')).toHaveCount(1);
+
+    // Close via Close button returns focus to originating link in chapter iframe
+    await page.getByRole('button', { name: 'Close' }).click();
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(async () => chapterFrame.evaluate(() => document.activeElement?.id ?? null))
+      .toBe('ref1');
+
+    // 2. Activate role="doc-noteref" same-chapter footnote
+    await chapterFrame.locator('#ref2').click();
+    await expect(dialog).toBeVisible();
+    await expect(page.locator('#footnote-dialog-heading')).toHaveText('Footnote 2');
+    await expect(body).toContainText('Tide charts were updated weekly by the harbor master.');
+    await expect(body).not.toContainText('Back');
+    await expect(page.locator('#footnote-go-to-button')).toBeHidden();
+
+    // Close via Escape while focus is in the dialog -> returns focus to #ref2
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(async () => chapterFrame.evaluate(() => document.activeElement?.id ?? null))
+      .toBe('ref2');
+  });
+
+  test('opens cross-chapter endnotes safely with Go to note button and navigates normally for non-footnote links', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'notes-harbor-endnotes.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFootnotesEpubFixture(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes from the Harbor' })).toBeVisible();
+    const chapterFrame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
+    const dialog = page.locator('#footnote-dialog');
+
+    // 1. Cross-chapter endnote opens dialog without changing section and rejects XSS
+    await chapterFrame.locator('#ref-en1').click();
+    await expect(dialog).toBeVisible();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(page.locator('#footnote-dialog-heading')).toHaveText('Footnote 3');
+    await expect(page.locator('#footnote-dialog-body')).toContainText(
+      'Preserved in the Municipal Harbor Archive, folio IV.',
+    );
+    await expect(page.locator('#footnote-dialog-body script')).toHaveCount(0);
+    await expect(page.locator('#footnote-dialog-body img')).toHaveCount(0);
+    expect(await page.evaluate(() => Boolean((window as unknown as { __footnoteXss?: boolean }).__footnoteXss))).toBe(
+      false,
+    );
+
+    const goToButton = page.getByRole('button', { name: 'Go to note' });
+    await expect(goToButton).toBeVisible();
+
+    // 2. Activating Go to note navigates to the endnotes section and closes the dialog
+    await goToButton.click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await waitForChapterFrameWithText(page, 'Municipal Harbor Archive');
+
+    // 3. Navigate back to Chapter 1 and verify normal internal link navigates without opening dialog
+    await page.getByRole('button', { name: 'Previous section' }).click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    const chapter1Again = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
+
+    await chapter1Again.locator('#normal-xref').click();
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+  });
+
+  test('closes on Escape from chapter iframe, falls back to #reader-viewport when detached, and auto-closes on navigation/library return', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'notes-harbor-keyboard.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFootnotesEpubFixture(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes from the Harbor' })).toBeVisible();
+    const chapterFrame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
+    const dialog = page.locator('#footnote-dialog');
+
+    // 1. Escape when focus is inside the chapter iframe closes dialog and returns focus to #ref1
+    await chapterFrame.locator('#ref1').click();
+    await expect(dialog).toBeVisible();
+    await chapterFrame.locator('#normal-xref').focus();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect
+      .poll(async () => chapterFrame.evaluate(() => document.activeElement?.id ?? null))
+      .toBe('ref1');
+
+    // 2. Detached originating link falls back focus to #reader-viewport on Escape
+    await chapterFrame.locator('#ref2').click();
+    await expect(dialog).toBeVisible();
+    await chapterFrame.evaluate(() => {
+      document.getElementById('ref2')?.remove();
+    });
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('#reader-viewport')).toBeFocused();
+
+    // 3. Changing sections auto-closes open footnote dialog
+    await chapterFrame.locator('#ref1').click();
+    await expect(dialog).toBeVisible();
+    await page.getByRole('button', { name: 'Next section' }).click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await expect(dialog).toBeHidden();
+
+    // 4. Returning to library auto-closes open footnote dialog
+    await page.getByRole('button', { name: 'Previous section' }).click();
+    const ch1Reloaded = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
+    await ch1Reloaded.locator('#ref1').click();
+    await expect(dialog).toBeVisible();
+    await page.getByRole('button', { name: 'Back to library' }).click();
+    await expect(page.getByRole('heading', { level: 1, name: 'Katha' })).toBeVisible();
+    await expect(dialog).toBeHidden();
+  });
+
+function createSingleFootnoteA11yFixture(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:88888888-9999-4aaa-8bbb-cccccccccccc</dc:identifier>
+    <dc:title>Harbor Endnotes</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="endnotes" href="endnotes.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="endnotes"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1</a></li>
+        <li><a href="endnotes.xhtml">Endnotes</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p>The lantern keeper consulted the archive<a id="ref-en1" href="endnotes.xhtml#en1" epub:type="noteref">[1]</a> before dusk.</p>
+  </body>
+</html>`;
+
+  const endnotes = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Endnotes</title></head>
+  <body>
+    <h1>Endnotes</h1>
+    <ol>
+      <li id="en1" epub:type="endnote">
+        <p>Preserved in the <em>Municipal Harbor Archive</em>, folio <strong>IV</strong>.</p>
+      </li>
+    </ol>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/endnotes.xhtml', data: endnotes, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+  for (const mode of A11Y_MODES) {
+    test(`footnote dialog is accessible in ${mode.name}`, async ({ browser }, testInfo) => {
+      const baseURL = testInfo.project.use.baseURL;
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: mode.viewport,
+        colorScheme: mode.colorScheme,
+        forcedColors: mode.forcedColors,
+        reducedMotion: mode.reducedMotion,
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'harbor-endnotes-a11y.epub',
+          mimeType: 'application/epub+zip',
+          buffer: createSingleFootnoteA11yFixture(),
+        });
+
+        await expect(page.getByRole('heading', { level: 1, name: 'Harbor Endnotes' })).toBeVisible();
+        const chapterFrame = await waitForChapterFrameWithText(page, 'The lantern keeper consulted the archive');
+
+        // Open cross-chapter endnote so both Go to note and Close buttons are visible
+        await chapterFrame.locator('#ref-en1').click();
+        await expect(page.locator('#footnote-dialog')).toBeVisible();
+        await expect(page.getByRole('button', { name: 'Go to note' })).toBeVisible();
+
+        // Reset sequential focus to top of document before full keyboard + axe check
+        await page.mouse.click(0, 0);
+        await checkAccessibility(page, testInfo, { ...mode, name: `${mode.name} (reader with footnote dialog open)` });
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});

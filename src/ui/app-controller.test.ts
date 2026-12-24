@@ -21,6 +21,7 @@ let capturedReaderHandlers:
       onBackToLibrary: () => void;
       onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
       onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
+      onGoToFootnote?: (href: string) => void;
     }
   | undefined;
 let capturedRendererOptions:
@@ -33,8 +34,11 @@ let capturedRendererOptions:
         atEnd?: boolean;
         sectionFraction?: number;
       }) => void;
+      onFootnoteActivate?: (footnote: unknown) => void;
     }
   | undefined;
+let showFootnoteCalls: unknown[] = [];
+let closeFootnoteCalls = 0;
 let statusCalls: string[] = [];
 let errorCalls: string[] = [];
 let shownSessions: BookSession[] = [];
@@ -81,6 +85,7 @@ vi.mock('./reader-view', () => ({
       onBackToLibrary: () => void;
       onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
       onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
+      onGoToFootnote?: (href: string) => void;
     },
   ) => {
     capturedReaderHandlers = handlers;
@@ -93,6 +98,12 @@ vi.mock('./reader-view', () => ({
       },
       showSession: (session: BookSession) => {
         shownSessions.push(session);
+      },
+      showFootnote: (footnote: unknown) => {
+        showFootnoteCalls.push(footnote);
+      },
+      closeFootnote: () => {
+        closeFootnoteCalls += 1;
       },
       resetForLibrary: vi.fn(),
       updateSectionControls: vi.fn(),
@@ -740,5 +751,26 @@ describe('initKathaApp open sequence concurrency guards', () => {
     expect(statusCalls.at(-1)).toBe('Moved to "Chapter 1", Section 1 of 2.');
     capturedRendererOptions!.onPositionChange?.(currentPos);
     expect(statusCalls.at(-1)).toBe('Moved to "Chapter 1", Section 1 of 2.');
+
+    // Footnote activation forwards to readerView.showFootnote and section change auto-closes it
+    showFootnoteCalls = [];
+    closeFootnoteCalls = 0;
+    const sampleFootnote = {
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'Harbor note.' }]],
+      isCrossChapter: true,
+      targetHref: 'ch2.xhtml#en1',
+      restoreFocus: () => true,
+    };
+    capturedRendererOptions!.onFootnoteActivate?.(sampleFootnote);
+    expect(showFootnoteCalls).toEqual([sampleFootnote]);
+
+    // Same-section relocate does NOT auto-close footnote
+    capturedRendererOptions!.onPositionChange?.({ sectionIndex: 0, characterOffset: 10, sectionFraction: 0.05 });
+    expect(closeFootnoteCalls).toBe(0);
+
+    // Changing section auto-closes footnote
+    capturedRendererOptions!.onPositionChange?.({ sectionIndex: 1, characterOffset: 0, sectionFraction: 0 });
+    expect(closeFootnoteCalls).toBe(1);
   });
 });

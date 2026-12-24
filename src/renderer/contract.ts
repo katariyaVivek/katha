@@ -61,6 +61,32 @@ export interface ScrollOptions {
 /** Callback invoked for unhandled keydown events originating inside rendered chapter content. */
 export type ContentKeydownHandler = (event: KeyboardEvent) => void;
 
+/** Allowlisted inline HTML tags preserved inside footnote dialog content. */
+export type FootnoteInlineTag = 'em' | 'strong' | 'sup' | 'sub' | 'code';
+
+/** Safe, attribute-free inline AST node for rendering footnote content via DOM APIs. */
+export type FootnoteInlineNode =
+  | { readonly type: 'text'; readonly text: string }
+  | { readonly type: 'br' }
+  | {
+      readonly type: 'element';
+      readonly tag: FootnoteInlineTag;
+      readonly children: readonly FootnoteInlineNode[];
+    };
+
+/** Safe structured footnote payload delivered from rendered chapter content to the reader UI. */
+export interface FootnoteContent {
+  readonly label: string;
+  readonly paragraphs: readonly (readonly FootnoteInlineNode[])[];
+  readonly isCrossChapter: boolean;
+  readonly targetHref?: string;
+  /** Attempts to return focus to the originating footnote link; returns false if unavailable/detached. */
+  readonly restoreFocus: () => boolean;
+}
+
+/** Callback invoked when a reader activates a footnote or endnote reference in chapter content. */
+export type FootnoteActivateHandler = (footnote: FootnoteContent) => void;
+
 /**
  * A reader's position within a book.
  *

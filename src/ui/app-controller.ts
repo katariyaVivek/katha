@@ -249,6 +249,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onSelectTocItem: (item) => {
         void handleSelectTocItem(item);
       },
+      onGoToFootnote: (href) => {
+        void handleGoToFootnote(href);
+      },
     },
     preferredTypography,
   );
@@ -274,6 +277,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         : null;
 
     if (lastSectionIndex !== null && lastSectionIndex !== position.sectionIndex) {
+      readerView.closeFootnote();
       announceStatus(formatSectionAnnouncement(session, position));
     } else if (lastSectionIndex !== null && isPaginatedNavigation(session)) {
       const fractionChanged =
@@ -316,10 +320,16 @@ export function initKathaApp(options?: AppControllerOptions): void {
         readerView.handleContentKeydown(event);
       }
     },
+    onFootnoteActivate: (footnote) => {
+      if (activeSession) {
+        readerView.showFootnote(footnote);
+      }
+    },
   });
 
   const closeActiveSession = async (): Promise<void> => {
     resetTrackedPosition();
+    readerView.closeFootnote();
     if (activeSession) {
       const session = activeSession;
       activeSession = null;
@@ -385,6 +395,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
 
     if (nextPosition) {
+      readerView.closeFootnote();
       readerView.updateSectionControls(session, nextPosition);
       syncTrackedPosition(nextPosition);
       if (activeBookId) {
@@ -399,6 +410,38 @@ export function initKathaApp(options?: AppControllerOptions): void {
       readerView.setSelectedTocHref(null);
       readerView.syncTocLocation(session, session.currentPosition());
       announceError(`Could not navigate to "${item.label}".`);
+    }
+  };
+
+  const handleGoToFootnote = async (href: string): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    const session = activeSession;
+    let nextPosition: BookPosition | null;
+    try {
+      nextPosition = await session.goToHref(href);
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+      return;
+    }
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      readerView.closeFootnote();
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      readerView.viewport.focus();
+      announceStatus(formatSectionAnnouncement(session, nextPosition));
+    } else {
+      announceError('Could not navigate to that note.');
     }
   };
 

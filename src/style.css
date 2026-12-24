@@ -575,6 +575,81 @@ main#app:focus-visible {
   min-height: 0;
 }
 
+.footnote-dialog {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-height: min(16rem, 35dvh);
+  margin-top: 0.75rem;
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.footnote-dialog[hidden] {
+  display: none;
+}
+
+.footnote-dialog:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.footnote-dialog-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.75rem;
+  flex: 0 0 auto;
+  padding-bottom: 0.5rem;
+  margin-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.footnote-dialog-heading {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.footnote-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.footnote-dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  font-size: 0.95rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.footnote-dialog-body p {
+  margin: 0 0 0.6rem;
+}
+
+.footnote-dialog-body p:last-child {
+  margin-bottom: 0;
+}
+
+.footnote-dialog-body code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 0.05em 0.25em;
+  background: var(--surface-strong);
+  border-radius: 0.2rem;
+}
+
 @media (max-width: 48rem) {
   .reader-body.is-toc-open {
     display: flex;
@@ -669,6 +744,33 @@ main#app:focus-visible {
   .section-indicator {
     font-size: 0.8125rem;
   }
+
+  .footnote-dialog {
+    margin-top: 0.35rem;
+    padding: 0.45rem 0.65rem;
+    max-height: min(14rem, 40dvh);
+  }
+
+  .footnote-dialog-header {
+    gap: 0.35rem 0.5rem;
+    padding-bottom: 0.35rem;
+    margin-bottom: 0.35rem;
+  }
+
+  .footnote-dialog-heading {
+    font-size: 0.9rem;
+  }
+
+  .footnote-dialog .button {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.55rem;
+    font-size: 0.8125rem;
+  }
+
+  .footnote-dialog-body {
+    font-size: 0.875rem;
+    line-height: 1.45;
+  }
 }
 
 @media (max-height: 30rem) {
@@ -743,6 +845,21 @@ main#app:focus-visible {
     min-height: 2.25rem;
     padding: 0.3rem 0.5rem;
     font-size: 0.85rem;
+  }
+
+  #reader-view.has-footnote-open .reader-viewport {
+    min-height: 3.5rem;
+  }
+
+  .footnote-dialog {
+    max-height: 42dvh;
+    padding: 0.35rem 0.6rem;
+  }
+
+  .footnote-dialog .button {
+    min-height: 2rem;
+    padding: 0.2rem 0.5rem;
+    font-size: 0.8rem;
   }
 }
 
@@ -838,15 +955,22 @@ main#app:focus-visible {
   .toc-panel,
   .typography-panel,
   .reader-viewport,
+  .footnote-dialog,
   .status-banner {
     background: Canvas;
     color: CanvasText;
     border: 2px solid CanvasText;
   }
   .reader-viewport:focus-visible,
-  .reader-viewport:focus-within {
+  .reader-viewport:focus-within,
+  .footnote-dialog:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
+  }
+  .footnote-dialog-body code {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
   }
   .toc-button {
     color: ButtonText;
