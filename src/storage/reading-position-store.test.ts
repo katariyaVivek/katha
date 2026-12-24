@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import type { ActiveSessionState, LibraryStore, StoredReadingPosition } from './library-db';
+import {
+  DEFAULT_LIBRARY_STORAGE_LIMITS,
+  MAX_CFI_LENGTH,
+  type ActiveSessionState,
+  type LibraryStore,
+  type StoredBookMetadata,
+  type StoredReadingPosition,
+} from './library-db';
+import { loadReadingPreferences, saveReadingPreferences } from './reading-preferences';
 import {
   createReadingPositionStore,
   READING_POSITION_JOURNAL_KEY,
@@ -20,16 +28,43 @@ function createMemoryStorage(): JournalStorageLike & { readonly data: Map<string
   };
 }
 
-function createFakeLibraryStore(): LibraryStore & {
+function createQuotaMemoryStorage(
+  maxTotalChars: number,
+): JournalStorageLike & { readonly data: Map<string, string> } {
+  const data = new Map<string, string>();
+  return {
+    data,
+    getItem(key: string) {
+      return data.get(key) ?? null;
+    },
+    setItem(key: string, value: string) {
+      let total = key.length + value.length;
+      for (const [k, v] of data.entries()) {
+        if (k !== key) {
+          total += k.length + v.length;
+        }
+      }
+      if (total > maxTotalChars) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError');
+      }
+      data.set(key, value);
+    },
+  };
+}
+
+function createFakeLibraryStore(initialBooks: StoredBookMetadata[] = []): LibraryStore & {
+  readonly books: StoredBookMetadata[];
   readonly positions: Map<string, StoredReadingPosition>;
   session: ActiveSessionState | null;
 } {
+  const books = [...initialBooks];
   const positions = new Map<string, StoredReadingPosition>();
   const fake = {
+    books,
     positions,
     session: null as ActiveSessionState | null,
     async listBooks() {
-      return [];
+      return [...books];
     },
     async saveBook() {
       throw new Error('not used');
@@ -219,5 +254,186 @@ describe('dual-layer ReadingPositionStore', () => {
       cfi: 'epubcfi(/6/6!/4/2/2/1:0)',
       updatedAt: 3000,
     });
+  });
+
+  it('drops hostile 5.24 MB CFI so unrelated books and reading preferences stay writable in 5 MiB localStorage', async () => {
+    const FIVE_MIB = 5 * 1024 * 1024;
+    const idb = createFakeLibraryStore();
+    const quotaStorage = createQuotaMemoryStorage(FIVE_MIB);
+    const store = createReadingPositionStore(idb, quotaStorage);
+
+    const hostileCfi = `epubcfi(/6/4!/4/2[${'x'.repeat(5_242_880)}]/1:0)`;
+    await store.savePosition(
+      'hostile-book',
+      { sectionIndex: 3, characterOffset: 240, cfi: hostileCfi },
+      1000,
+    );
+
+    // Hostile book position is saved with sectionIndex & characterOffset, without oversized CFI
+    const journalAfterHostile = readPositionJournal(quotaStorage);
+    expect(journalAfterHostile.positions['hostile-book']).toEqual({
+      bookId: 'hostile-book',
+      sectionIndex: 3,
+      characterOffset: 240,
+      updatedAt: 1000,
+    });
+    expect(idb.positions.get('hostile-book')).toEqual({
+      bookId: 'hostile-book',
+      sectionIndex: 3,
+      characterOffset: 240,
+      updatedAt: 1000,
+    });
+
+    // Unrelated book save succeeds in the same 5 MiB localStorage
+    await store.savePosition(
+      'normal-book',
+      { sectionIndex: 1, characterOffset: 42, cfi: 'epubcfi(/6/4!/4/2/4/1:0)' },
+      2000,
+    );
+    const journalAfterNormal = readPositionJournal(quotaStorage);
+    expect(journalAfterNormal.positions['normal-book']?.cfi).toBe('epubcfi(/6/4!/4/2/4/1:0)');
+
+    // Reading preferences remain writable in the same 5 MiB localStorage
+    saveReadingPreferences({ layout: 'paginated', theme: 'sepia' }, quotaStorage);
+    const prefs = loadReadingPreferences(quotaStorage);
+    expect(prefs.layout).toBe('paginated');
+    expect(prefs.theme).toBe('sepia');
+  });
+
+  it('strips legacy oversized CFI already persisted in localStorage instead of re-writing it', async () => {
+    const idb = createFakeLibraryStore();
+    const storage = createMemoryStorage();
+
+    const oversizedCfi = `epubcfi(/6/4!/4/2[${'z'.repeat(MAX_CFI_LENGTH + 500)}]/1:0)`;
+    storage.setItem(
+      READING_POSITION_JOURNAL_KEY,
+      JSON.stringify({
+        version: 1,
+        activeBookId: 'legacy-hostile',
+        activeBookUpdatedAt: 1500,
+        positions: {
+          'legacy-hostile': {
+            bookId: 'legacy-hostile',
+            sectionIndex: 4,
+            characterOffset: 512,
+            cfi: oversizedCfi,
+            updatedAt: 1500,
+          },
+          'legacy-ok': {
+            bookId: 'legacy-ok',
+            sectionIndex: 1,
+            characterOffset: 20,
+            cfi: 'epubcfi(/6/4!/4/2/1:0)',
+            updatedAt: 1400,
+          },
+        },
+      }),
+    );
+
+    const parsed = readPositionJournal(storage);
+    expect(parsed.positions['legacy-hostile']).toEqual({
+      bookId: 'legacy-hostile',
+      sectionIndex: 4,
+      characterOffset: 512,
+      updatedAt: 1500,
+    });
+    expect(parsed.positions['legacy-ok']?.cfi).toBe('epubcfi(/6/4!/4/2/1:0)');
+
+    // Subsequent write must not re-persist the stripped legacy oversized CFI
+    const store = createReadingPositionStore(idb, storage);
+    await store.savePosition(
+      'book-new',
+      { sectionIndex: 0, characterOffset: 10, cfi: 'epubcfi(/6/2!/4/2/1:0)' },
+      2000,
+    );
+    const rawAfterWrite = storage.getItem(READING_POSITION_JOURNAL_KEY) ?? '';
+    expect(rawAfterWrite.length).toBeLessThan(MAX_CFI_LENGTH);
+    expect(rawAfterWrite).not.toContain('z'.repeat(100));
+  });
+
+  it('caps journal positions to DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookCount by evicting oldest updatedAt entries', async () => {
+    const idb = createFakeLibraryStore();
+    const storage = createMemoryStorage();
+    const store = createReadingPositionStore(idb, storage);
+    const maxCount = DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookCount;
+    const totalBooks = maxCount + 5;
+
+    for (let i = 0; i < totalBooks; i += 1) {
+      await store.savePosition(
+        `book-${i}`,
+        { sectionIndex: 0, characterOffset: i, cfi: `epubcfi(/6/4!/4/2/1:${i})` },
+        1000 + i,
+      );
+    }
+
+    const journal = readPositionJournal(storage);
+    const keys = Object.keys(journal.positions);
+    expect(keys).toHaveLength(maxCount);
+    // 5 oldest entries (book-0 .. book-4) evicted
+    for (let i = 0; i < 5; i += 1) {
+      expect(journal.positions[`book-${i}`]).toBeUndefined();
+    }
+    // 200 newest entries (book-5 .. book-204) retained
+    expect(journal.positions['book-5']?.updatedAt).toBe(1005);
+    expect(journal.positions[`book-${totalBooks - 1}`]?.updatedAt).toBe(1000 + totalBooks - 1);
+  });
+
+  it('prunes orphaned book entries and clears deleted activeBookId on reconcileOnStartup when library books exist', async () => {
+    const keptBook: StoredBookMetadata = {
+      id: 'book-kept',
+      title: 'Kept Book',
+      authors: ['Author'],
+      byteSize: 128,
+      fileName: 'kept.epub',
+      addedAt: 100,
+      lastOpenedAt: 200,
+    };
+    const idb = createFakeLibraryStore([keptBook]);
+    const storage = createMemoryStorage();
+
+    await idb.setActiveSession('book-deleted', 1000);
+    storage.setItem(
+      READING_POSITION_JOURNAL_KEY,
+      JSON.stringify({
+        version: 1,
+        activeBookId: 'book-deleted',
+        activeBookUpdatedAt: 2000,
+        positions: {
+          'book-kept': {
+            bookId: 'book-kept',
+            sectionIndex: 2,
+            characterOffset: 90,
+            cfi: 'epubcfi(/6/6!/4/2/1:0)',
+            updatedAt: 1800,
+          },
+          'book-deleted': {
+            bookId: 'book-deleted',
+            sectionIndex: 1,
+            characterOffset: 30,
+            cfi: 'epubcfi(/6/4!/4/2/1:0)',
+            updatedAt: 2000,
+          },
+          'book-orphan': {
+            bookId: 'book-orphan',
+            sectionIndex: 0,
+            characterOffset: 15,
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            updatedAt: 1500,
+          },
+        },
+      }),
+    );
+
+    const store = createReadingPositionStore(idb, storage);
+    const startup = await store.reconcileOnStartup();
+
+    expect(startup.activeBookId).toBeNull();
+    expect(Array.from(startup.positions.keys())).toEqual(['book-kept']);
+    expect(idb.session?.activeBookId).toBeNull();
+
+    // Pruned journal persisted back to localStorage
+    const journalAfter = readPositionJournal(storage);
+    expect(journalAfter.activeBookId).toBeNull();
+    expect(Object.keys(journalAfter.positions)).toEqual(['book-kept']);
   });
 });

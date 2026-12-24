@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_CFI_LENGTH } from '../storage/library-db';
 import { extractPrefixText } from './contract';
 import {
   buildSentencePosition,
@@ -207,5 +208,66 @@ describe('sentence-anchor', () => {
     expect(prefixLong.text).toBe(prefixShort.text);
     expect(prefixLong.text).toBe('Opening sentence. ');
     expect(prefixLong.text).not.toContain('Spoiler');
+  });
+
+  it('omits oversized CFI generated from a hostile 5.24 MB element id while preserving sectionIndex and characterOffset', () => {
+    let hostilePara!: FakeNode;
+    let targetText!: FakeNode;
+    const doc = createFakeDom((el, text) =>
+      el('body', [
+        el('p', [text('First sentence. ')]),
+        (hostilePara = el('p', [(targetText = text('Second sentence inside hostile element.'))])),
+      ]),
+    );
+    hostilePara.id = 'a'.repeat(5_242_880); // 5.24 MB hostile id
+
+    const visibleRange = doc.createRange();
+    visibleRange.setStart(targetText, 7);
+    visibleRange.setEnd(targetText, 15);
+
+    const pos = buildSentencePosition(
+      2,
+      'epubcfi(/6/8[ch3])',
+      visibleRange as unknown as Range,
+      'en',
+    );
+
+    expect(pos.sectionIndex).toBe(2);
+    expect(pos.characterOffset).toBe('First sentence. '.length);
+    expect(pos.cfi).toBeUndefined();
+  });
+
+  it('omits oversized spine sectionCfi (> MAX_CFI_LENGTH) both with and without visibleRange and preserves exact boundary lengths', () => {
+    let targetText!: FakeNode;
+    const doc = createFakeDom((el, text) =>
+      el('body', [el('p', [(targetText = text('Boundary sentence check.'))])]),
+    );
+    const range = doc.createRange();
+    range.setStart(targetText, 5);
+    range.collapse(true);
+
+    // Oversized spine sectionCfi (> 2048 chars)
+    const oversizedSectionCfi = `epubcfi(/6/4[${'s'.repeat(MAX_CFI_LENGTH)}])`;
+    const posWithRange = buildSentencePosition(1, oversizedSectionCfi, range as unknown as Range, 'en');
+    expect(posWithRange.sectionIndex).toBe(1);
+    expect(posWithRange.characterOffset).toBe(0);
+    expect(posWithRange.cfi).toBeUndefined();
+
+    const posWithoutRange = buildSentencePosition(1, oversizedSectionCfi, null, 'en');
+    expect(posWithoutRange.sectionIndex).toBe(1);
+    expect(posWithoutRange.characterOffset).toBe(0);
+    expect(posWithoutRange.cfi).toBeUndefined();
+
+    // Exact MAX_CFI_LENGTH (2048) is preserved; MAX_CFI_LENGTH + 1 (2049) is omitted
+    const prefix = 'epubcfi(/6/4[';
+    const suffix = '])';
+    const exactIdLen = MAX_CFI_LENGTH - prefix.length - suffix.length;
+    const exactCfi = `${prefix}${'b'.repeat(exactIdLen)}${suffix}`;
+    expect(exactCfi.length).toBe(MAX_CFI_LENGTH);
+    expect(buildSentencePosition(0, exactCfi, null, 'en').cfi).toBe(exactCfi);
+
+    const overByOneCfi = `${prefix}${'b'.repeat(exactIdLen + 1)}${suffix}`;
+    expect(overByOneCfi.length).toBe(MAX_CFI_LENGTH + 1);
+    expect(buildSentencePosition(0, overByOneCfi, null, 'en').cfi).toBeUndefined();
   });
 });

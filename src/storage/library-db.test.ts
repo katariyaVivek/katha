@@ -4,6 +4,7 @@ import {
   DEFAULT_LIBRARY_STORAGE_LIMITS,
   LIBRARY_METADATA_LIMITS,
   LibraryStorageError,
+  MAX_CFI_LENGTH,
 } from './library-db';
 
 interface MockStoreState {
@@ -509,5 +510,60 @@ describe('IndexedDB library storage', () => {
     expect(rtlBook?.authorDirs).toEqual([undefined, 'rtl']);
     expect(legacyBook?.titleDir).toBeUndefined();
     expect(legacyBook?.authorDirs).toBeUndefined();
+  });
+
+  it('omits oversized CFI strings (> MAX_CFI_LENGTH) in saveReadingPosition while preserving sectionIndex, characterOffset, and valid CFIs', async () => {
+    const store = createIndexedDbLibraryStore('katha-cfi-cap-db', createMockIdbFactory());
+
+    // Hostile 5.24 MB CFI is omitted
+    const hostileCfi = `epubcfi(/6/4!/4/2[${'a'.repeat(5_242_880)}]/1:0)`;
+    await store.saveReadingPosition({
+      bookId: 'hostile-book',
+      sectionIndex: 3,
+      characterOffset: 180,
+      cfi: hostileCfi,
+      updatedAt: 1000,
+    });
+    expect(await store.getReadingPosition('hostile-book')).toEqual({
+      bookId: 'hostile-book',
+      sectionIndex: 3,
+      characterOffset: 180,
+      updatedAt: 1000,
+    });
+
+    // CFI of MAX_CFI_LENGTH + 1 (2049) is omitted
+    const overByOne = `epubcfi(/6/4[${'b'.repeat(MAX_CFI_LENGTH + 1 - 15)}])`;
+    expect(overByOne.length).toBe(MAX_CFI_LENGTH + 1);
+    await store.saveReadingPosition({
+      bookId: 'over-by-one',
+      sectionIndex: 1,
+      characterOffset: 12,
+      cfi: overByOne,
+      updatedAt: 2000,
+    });
+    expect(await store.getReadingPosition('over-by-one')).toEqual({
+      bookId: 'over-by-one',
+      sectionIndex: 1,
+      characterOffset: 12,
+      updatedAt: 2000,
+    });
+
+    // CFI of exact MAX_CFI_LENGTH (2048) is preserved
+    const exactLimit = `epubcfi(/6/4[${'c'.repeat(MAX_CFI_LENGTH - 15)}])`;
+    expect(exactLimit.length).toBe(MAX_CFI_LENGTH);
+    await store.saveReadingPosition({
+      bookId: 'exact-limit',
+      sectionIndex: 2,
+      characterOffset: 44,
+      cfi: exactLimit,
+      updatedAt: 3000,
+    });
+    expect(await store.getReadingPosition('exact-limit')).toEqual({
+      bookId: 'exact-limit',
+      sectionIndex: 2,
+      characterOffset: 44,
+      cfi: exactLimit,
+      updatedAt: 3000,
+    });
   });
 });
