@@ -12,15 +12,24 @@ const DEFAULT_TESTS_DIR = '.suites/w3c-epub-tests/tests';
 const DEFAULT_SUITES_MANIFEST = 'scripts/suites.json';
 const DEFAULT_OUTPUT_PATH = 'docs/SCORES.md';
 
-export function parseVendorReport(filePath) {
+export function parseVendorReport(filePath, validTestIds = null) {
   const raw = JSON.parse(readFileSync(filePath, 'utf8'));
   const tests = raw && typeof raw.tests === 'object' && raw.tests !== null ? raw.tests : {};
+  const validSet =
+    validTestIds == null ? null : validTestIds instanceof Set ? validTestIds : new Set(validTestIds);
 
   let passed = 0;
   let failed = 0;
-  for (const val of Object.values(tests)) {
-    if (val === true) passed += 1;
-    else if (val === false) failed += 1;
+  const filteredTests = {};
+  for (const [id, val] of Object.entries(tests)) {
+    if (validSet && !validSet.has(id)) continue;
+    if (val === true) {
+      passed += 1;
+      filteredTests[id] = true;
+    } else if (val === false) {
+      failed += 1;
+      filteredTests[id] = false;
+    }
   }
 
   const evaluated = passed + failed;
@@ -35,10 +44,11 @@ export function parseVendorReport(filePath) {
     failed,
     evaluated,
     passRate,
+    tests: filteredTests,
   };
 }
 
-export function loadAllVendorReports(reportsDir = DEFAULT_REPORTS_DIR) {
+export function loadAllVendorReports(reportsDir = DEFAULT_REPORTS_DIR, validTestIds = null) {
   if (!existsSync(reportsDir)) {
     throw new Error(
       `Missing W3C vendor reports at "${reportsDir}". Run "npm run suites:fetch" first.`,
@@ -50,7 +60,7 @@ export function loadAllVendorReports(reportsDir = DEFAULT_REPORTS_DIR) {
 
   return files.map((file) => ({
     file,
-    ...parseVendorReport(join(reportsDir, file)),
+    ...parseVendorReport(join(reportsDir, file), validTestIds),
   }));
 }
 
@@ -84,41 +94,114 @@ function readPinnedCommit(cwd) {
   }
 }
 
-function countNonTemplateTests(testsDir) {
-  if (!existsSync(testsDir)) return 206;
-  return readdirSync(testsDir, { withFileTypes: true }).filter(
-    (entry) => entry.isDirectory() && !entry.name.startsWith('xx-'),
-  ).length;
+export function listNonTemplateTestIds(testsDir) {
+  if (!existsSync(testsDir)) return null;
+  return readdirSync(testsDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('xx-'))
+    .map((entry) => entry.name)
+    .sort();
 }
 
 function formatPct(ratio) {
   return `${(ratio * 100).toFixed(1)}%`;
 }
 
-export function buildScoresMarkdown({ katha, vendorReports, totalTests, coveredCount, commitSha }) {
+function computeSubsetMetrics(report, coveredIdList) {
+  const testsMap = report.tests && typeof report.tests === 'object' ? report.tests : {};
+  let passed = 0;
+  let failed = 0;
+  for (const id of coveredIdList) {
+    if (!Object.prototype.hasOwnProperty.call(testsMap, id)) continue;
+    const val = testsMap[id];
+    if (val === true) passed += 1;
+    else if (val === false) failed += 1;
+  }
+  const evaluated = passed + failed;
+  const passRate = evaluated > 0 ? passed / evaluated : 0;
+  const coverage = coveredIdList.length > 0 ? evaluated / coveredIdList.length : 0;
+  return { passed, failed, evaluated, passRate, coverage };
+}
+
+export function buildScoresMarkdown({
+  katha,
+  vendorReports,
+  totalTests,
+  coveredCount,
+  coveredTestIds = W3C_CHECKS.map((check) => check.id),
+  commitSha,
+}) {
   const kathaPassed = Math.round(katha.passRate * coveredCount);
-  const rows = [
+  const kathaCoverage =
+    typeof katha.covered === 'number' && Number.isFinite(katha.covered)
+      ? katha.covered
+      : totalTests > 0
+        ? coveredCount / totalTests
+        : 0;
+  const coveredIdList = [...new Set(coveredTestIds)];
+  const subsetSize = coveredIdList.length;
+
+  const overallRows = [
     {
       reader: '**Katha**',
+      sortName: 'Katha',
       variant: 'Chromium (automated Playwright runner)',
-      passRate: katha.passRate,
+      overallPassRate: totalTests > 0 ? kathaPassed / totalTests : 0,
+      evaluatedPassRate: katha.passRate,
       passed: kathaPassed,
       evaluated: coveredCount,
-      coverage: katha.covered,
+      coverage: kathaCoverage,
       date: 'current',
-      isKatha: true,
     },
     ...vendorReports.map((r) => ({
       reader: r.name,
+      sortName: r.name,
       variant: r.variant || '—',
-      passRate: r.passRate,
+      overallPassRate: totalTests > 0 ? r.passed / totalTests : 0,
+      evaluatedPassRate: r.passRate,
       passed: r.passed,
       evaluated: r.evaluated,
       coverage: totalTests > 0 ? r.evaluated / totalTests : 0,
       date: r.date || '—',
-      isKatha: false,
     })),
-  ].sort((a, b) => b.passRate - a.passRate || b.evaluated - a.evaluated || a.reader.localeCompare(b.reader));
+  ].sort(
+    (a, b) =>
+      b.passed - a.passed ||
+      b.evaluated - a.evaluated ||
+      a.sortName.localeCompare(b.sortName) ||
+      a.variant.localeCompare(b.variant),
+  );
+
+  const headToHeadRows = [
+    {
+      reader: '**Katha**',
+      sortName: 'Katha',
+      variant: 'Chromium (automated Playwright runner)',
+      passRate: katha.passRate,
+      passed: kathaPassed,
+      evaluated: coveredCount,
+      coverage: subsetSize > 0 ? coveredCount / subsetSize : 0,
+      date: 'current',
+    },
+    ...vendorReports.map((r) => {
+      const sub = computeSubsetMetrics(r, coveredIdList);
+      return {
+        reader: r.name,
+        sortName: r.name,
+        variant: r.variant || '—',
+        passRate: sub.passRate,
+        passed: sub.passed,
+        evaluated: sub.evaluated,
+        coverage: sub.coverage,
+        date: r.date || '—',
+      };
+    }),
+  ].sort(
+    (a, b) =>
+      b.passRate - a.passRate ||
+      b.evaluated - a.evaluated ||
+      a.sortName.localeCompare(b.sortName) ||
+      a.variant.localeCompare(b.variant),
+  );
 
   const lines = [
     '# W3C EPUB 3 Conformance Scores',
@@ -129,21 +212,51 @@ export function buildScoresMarkdown({ katha, vendorReports, totalTests, coveredC
     '## Katha Summary',
     '',
     `- **\`w3c.passRate\`**: \`${katha.passRate}\` (${formatPct(katha.passRate)} — ${kathaPassed} / ${coveredCount} automated checks passing)`,
-    `- **\`w3c.covered\`**: \`${katha.covered}\` (${formatPct(katha.covered)} — ${coveredCount} / ${totalTests} non-template W3C tests with an automated check)`,
+    `- **\`w3c.covered\`**: \`${kathaCoverage}\` (${formatPct(kathaCoverage)} — ${coveredCount} / ${totalTests} non-template W3C tests with an automated check)`,
     '- **M1 target**: `>= 60.0%` pass rate (`ROADMAP.md`)',
     '',
     'See [`docs/TEST_SUITES.md`](TEST_SUITES.md) for the complete inventory of automated W3C checks.',
     '',
-    `## Comparison with Reading Systems (${vendorReports.length} W3C Reports)`,
+    `## Overall Conformance Across All ${totalTests} Tests (${vendorReports.length} W3C Reports)`,
     '',
-    'Vendor pass rates are computed as `true` divided by evaluated (`true` + `false`) entries in each',
-    '`.suites/w3c-epub-tests/reports/*.json` file (`null` and `"n/a"` entries are excluded).',
+    `Readers are ranked by total passes across all ${totalTests} non-template W3C tests`,
+    '(`Overall Pass Rate` = `passed / ' + totalTests + '`), followed by evaluated count and reader name.',
+    'Vendor counts exclude `null`, `"n/a"`, unknown/deprecated keys, and `xx-*` template keys when the',
+    'W3C suite directory is present.',
     '',
-    '| Reading System | Variant | Pass Rate | Passed / Evaluated | Coverage (of ' + totalTests + ') | Report Date |',
-    '|---|---|---:|---:|---:|---|',
+    `| Reading System | Variant | Overall Pass Rate | Passed / ${totalTests} | Evaluated Pass Rate | Passed / Evaluated | Coverage (of ${totalTests}) | Report Date |`,
+    '|---|---|---:|---:|---:|---:|---:|---|',
   ];
 
-  for (const row of rows) {
+  for (const row of overallRows) {
+    lines.push(
+      `| ${row.reader} | ${row.variant} | ${formatPct(row.overallPassRate)} | ${row.passed} / ${totalTests} | ${formatPct(row.evaluatedPassRate)} | ${row.passed} / ${row.evaluated} | ${formatPct(row.coverage)} | ${row.date} |`,
+    );
+  }
+
+  lines.push(
+    '',
+    `## Head-to-Head on Katha's ${subsetSize} Covered Tests (${vendorReports.length} W3C Reports)`,
+    '',
+    `Each reading system is scored strictly on the ${subsetSize} W3C test IDs automated by Katha`,
+    '(`scripts/w3c-checks.mjs`). Rows are sorted by subset pass rate, then subset evaluated count, then',
+    'reader name.',
+    '',
+  );
+
+  if (coveredCount !== subsetSize) {
+    lines.push(
+      `> **Note:** Katha's loaded score file covers ${coveredCount} test(s), while the current check set has ${subsetSize} test ID(s). Re-run \`npm run scores:w3c\` to refresh Katha's scores.`,
+      '',
+    );
+  }
+
+  lines.push(
+    `| Reading System | Variant | Pass Rate | Passed / Evaluated | Coverage (of ${subsetSize}) | Report Date |`,
+    '|---|---|---:|---:|---:|---|',
+  );
+
+  for (const row of headToHeadRows) {
     lines.push(
       `| ${row.reader} | ${row.variant} | ${formatPct(row.passRate)} | ${row.passed} / ${row.evaluated} | ${formatPct(row.coverage)} | ${row.date} |`,
     );
@@ -159,10 +272,16 @@ export function generateW3cReport(options = {}) {
   const testsDir = resolve(cwd, options.testsDir ?? DEFAULT_TESTS_DIR);
   const outputPath = resolve(cwd, options.outputPath ?? DEFAULT_OUTPUT_PATH);
 
-  const vendorReports = loadAllVendorReports(reportsDir);
+  const validTestIds = listNonTemplateTestIds(testsDir);
+  const validTestIdSet = validTestIds ? new Set(validTestIds) : null;
+  const vendorReports = loadAllVendorReports(reportsDir, validTestIdSet);
   const katha = options.katha ?? readKathaW3cScores(cwd);
-  const totalTests = options.totalTests ?? countNonTemplateTests(testsDir);
-  const coveredCount = options.coveredCount ?? W3C_CHECKS.length;
+  const totalTests = options.totalTests ?? (validTestIds ? validTestIds.length : 206);
+  const hasKathaCovered = typeof katha.covered === 'number' && Number.isFinite(katha.covered);
+  const coveredCount =
+    options.coveredCount ??
+    (hasKathaCovered ? Math.round(katha.covered * totalTests) : W3C_CHECKS.length);
+  const coveredTestIds = options.coveredTestIds ?? W3C_CHECKS.map((check) => check.id);
   const commitSha = options.commitSha ?? readPinnedCommit(cwd);
 
   const markdown = buildScoresMarkdown({
@@ -170,6 +289,7 @@ export function generateW3cReport(options = {}) {
     vendorReports,
     totalTests,
     coveredCount,
+    coveredTestIds,
     commitSha,
   });
 
