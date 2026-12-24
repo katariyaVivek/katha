@@ -825,64 +825,183 @@ export const W3C_CHECKS = [
 
   // --- EPUB Prefixed CSS (css) ---
   {
-    id: 'css-epub-hyphens',
-    group: 'css',
-    description: 'Verifies inline `-epub-hyphens` (`none`, `manual`, `auto`) normalizes and applies computed `hyphens` styles.',
-    run: async (ctx) => {
-      const settled = await waitForReaderSettled(ctx.page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
-      }
-      const res = await settled.frame.evaluate(() => {
-        const paragraphs = [...document.querySelectorAll('p')];
-        const findHyphens = (needle) => {
-          const el = paragraphs.find((p) => (p.textContent ?? '').includes(needle));
-          return el ? getComputedStyle(el).hyphens : null;
-        };
-        return {
-          body: getComputedStyle(document.body).hyphens,
-          none: findHyphens('The nineteenth century'),
-          manual: findHyphens('The art\u00ADist'),
-          auto: findHyphens('Those who go beneath'),
-        };
-      });
-      if (res.body !== 'none' || res.none !== 'none' || res.manual !== 'manual' || res.auto !== 'auto') {
-        return { pass: false, detail: `Computed hyphens mismatch (${JSON.stringify(res)})` };
-      }
-      return { pass: true, detail: 'Applied -epub-hyphens (none, manual, auto)' };
-    },
-  },
-  {
     id: 'css-epub-line-break',
     group: 'css',
-    description: 'Verifies `<style>` `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) applies computed `line-break` styles.',
+    description:
+      'Verifies `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) updates line breaks around `々` and `ぁ` with zero horizontal viewport overflow.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
       }
-      const res = await settled.frame.evaluate(() => {
-        const getVal = (sel) => {
-          const el = document.querySelector(sel);
-          return el ? getComputedStyle(el).lineBreak : null;
-        };
-        return {
-          auto: getVal('p.auto'),
-          loose: getVal('p.loose'),
-          normal: getVal('p.normal'),
-          strict: getVal('p.strict'),
-        };
-      });
-      if (res.auto !== 'auto' || res.loose !== 'loose' || res.normal !== 'normal' || res.strict !== 'strict') {
-        return { pass: false, detail: `Computed line-break mismatch (${JSON.stringify(res)})` };
+
+      const inspectLineBreak = async (frame) =>
+        frame.evaluate(() => {
+          const docClientW = document.documentElement.clientWidth;
+          const docScrollW = document.documentElement.scrollWidth;
+          const inspectParagraph = (sel) => {
+            const p = document.querySelector(sel);
+            if (!p) return null;
+            const pb = p.getBoundingClientRect();
+            const lines = [];
+            const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              const text = node.textContent ?? '';
+              for (let i = 0; i < text.length; i += 1) {
+                const range = document.createRange();
+                range.setStart(node, i);
+                range.setEnd(node, i + 1);
+                const rc = range.getBoundingClientRect();
+                if (rc.width === 0 && rc.height === 0) continue;
+                let line = lines.find((l) => Math.abs(l.top - rc.top) <= 4);
+                if (!line) {
+                  line = { top: rc.top, chars: '' };
+                  lines.push(line);
+                }
+                line.chars += text[i];
+              }
+            }
+            return {
+              width: pb.width,
+              right: pb.right,
+              overflow: pb.right > docClientW + 1,
+              lines: lines.map((l) => l.chars),
+            };
+          };
+
+          const autoP = document.querySelector('p.auto');
+          let tenCharWidth = 160;
+          if (autoP) {
+            const walker = document.createTreeWalker(autoP, NodeFilter.SHOW_TEXT);
+            let node;
+            while ((node = walker.nextNode())) {
+              const txt = node.textContent ?? '';
+              const idx = txt.indexOf('そこは湖のほとりで木');
+              if (idx !== -1) {
+                const r = document.createRange();
+                r.setStart(node, idx);
+                r.setEnd(node, idx + 10);
+                const w = r.getBoundingClientRect().width;
+                if (w > 0) tenCharWidth = w;
+                break;
+              }
+            }
+          }
+
+          return {
+            docClientW,
+            docScrollW,
+            docOverflow: docScrollW > docClientW + 1,
+            tenCharWidth,
+            auto: inspectParagraph('p.auto'),
+            loose: inspectParagraph('p.loose'),
+            normal: inspectParagraph('p.normal'),
+            strict: inspectParagraph('p.strict'),
+          };
+        });
+
+      const initial = await inspectLineBreak(settled.frame);
+      if (!initial.auto || !initial.loose || !initial.normal || !initial.strict) {
+        return { pass: false, detail: 'Missing one or more line-break test paragraphs' };
       }
-      return { pass: true, detail: 'Applied -epub-line-break (auto, loose, normal, strict)' };
+      if (
+        initial.docOverflow ||
+        initial.auto.overflow ||
+        initial.loose.overflow ||
+        initial.normal.overflow ||
+        initial.strict.overflow
+      ) {
+        return {
+          pass: false,
+          detail: `Horizontal overflow at initial viewport (${JSON.stringify({
+            docClientW: initial.docClientW,
+            docScrollW: initial.docScrollW,
+          })})`,
+        };
+      }
+
+      const startsWithChar = (lines, ch) => lines.some((line) => line.startsWith(ch));
+      const endsWithForbidden = (lines) => lines.some((line) => line.endsWith('々') || line.endsWith('ぁ'));
+      const satisfiesWrapping = (res) => {
+        if (!res.auto || !res.loose || !res.normal || !res.strict) return false;
+        if (
+          res.docOverflow ||
+          res.auto.overflow ||
+          res.loose.overflow ||
+          res.normal.overflow ||
+          res.strict.overflow
+        ) {
+          return false;
+        }
+        const modes = [res.auto, res.loose, res.normal, res.strict];
+        if (modes.some((m) => m.lines.length < 4 || endsWithForbidden(m.lines))) {
+          return false;
+        }
+        return (
+          startsWithChar(res.loose.lines, '々') &&
+          !startsWithChar(res.normal.lines, '々') &&
+          !startsWithChar(res.strict.lines, '々') &&
+          startsWithChar(res.auto.lines, 'ぁ') &&
+          startsWithChar(res.loose.lines, 'ぁ') &&
+          startsWithChar(res.normal.lines, 'ぁ') &&
+          !startsWithChar(res.strict.lines, 'ぁ')
+        );
+      };
+
+      if (satisfiesWrapping(initial)) {
+        return { pass: true, detail: 'Verified -epub-line-break wrapping around 々 and ぁ with zero overflow' };
+      }
+
+      const originalViewport = ctx.page.viewportSize?.() ?? { width: 1280, height: 800 };
+      const chromeDelta = Math.max(0, originalViewport.width - initial.docClientW);
+      const targetWidth = Math.max(
+        220,
+        Math.min(480, Math.round(initial.tenCharWidth + chromeDelta + 86)),
+      );
+      const candidateWidths = [...new Set([targetWidth, 280, targetWidth - 15, targetWidth + 15, 270, 290])]
+        .map((w) => Math.max(220, Math.min(480, w)));
+
+      let lastRes = initial;
+      try {
+        if (typeof ctx.page.setViewportSize === 'function') {
+          for (const width of candidateWidths) {
+            await ctx.page.setViewportSize({ width, height: originalViewport.height });
+            await ctx.page.waitForTimeout(150);
+            const activeFrame =
+              ctx.page.frames().find((f) => f.url().startsWith('blob:')) ?? settled.frame;
+            lastRes = await inspectLineBreak(activeFrame);
+            if (satisfiesWrapping(lastRes)) {
+              return {
+                pass: true,
+                detail: `Verified -epub-line-break wrapping around 々 and ぁ at viewport width ${width}px with zero overflow`,
+              };
+            }
+          }
+        }
+      } finally {
+        if (typeof ctx.page.setViewportSize === 'function') {
+          await ctx.page.setViewportSize(originalViewport).catch(() => undefined);
+        }
+      }
+
+      return {
+        pass: false,
+        detail: `Line-break geometry mismatch (${JSON.stringify({
+          docOverflow: lastRes.docOverflow,
+          auto: lastRes.auto?.lines,
+          loose: lastRes.loose?.lines,
+          normal: lastRes.normal?.lines,
+          strict: lastRes.strict?.lines,
+        })})`,
+      };
     },
   },
   {
     id: 'css-epub-text-align-last',
     group: 'css',
-    description: 'Verifies inline `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) applies computed `text-align-last` styles.',
+    description:
+      'Verifies `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) via last-line bounding box geometry against its container.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -890,203 +1009,153 @@ export const W3C_CHECKS = [
       }
       const res = await settled.frame.evaluate(() => {
         const paragraphs = [...document.querySelectorAll('p')];
-        const findAlign = (needle) => {
-          const el = paragraphs.find((p) => (p.textContent ?? '').includes(needle));
-          return el ? getComputedStyle(el).textAlignLast : null;
+        const measureLastLine = (needle) => {
+          const p = paragraphs.find((el) => (el.textContent ?? '').includes(needle));
+          if (!p) return null;
+          const pb = p.getBoundingClientRect();
+          const range = document.createRange();
+          range.selectNodeContents(p);
+          const rects = [...range.getClientRects()].filter((rc) => rc.width > 0 && rc.height > 0);
+          if (rects.length === 0) return null;
+          const distinctTops = [];
+          for (const rc of rects) {
+            if (!distinctTops.some((t) => Math.abs(t - rc.top) <= 4)) {
+              distinctTops.push(rc.top);
+            }
+          }
+          const maxTop = Math.max(...rects.map((rc) => rc.top));
+          const lastLineRects = rects.filter((rc) => Math.abs(rc.top - maxTop) <= 4);
+          const lastLeft = Math.min(...lastLineRects.map((rc) => rc.left));
+          const lastRight = Math.max(...lastLineRects.map((rc) => rc.right));
+          return {
+            lines: distinctTops.length,
+            containerWidth: pb.width,
+            lastWidth: lastRight - lastLeft,
+            leftGap: lastLeft - pb.left,
+            rightGap: pb.right - lastRight,
+          };
         };
         return {
-          auto: findAlign('Alice was beginning'),
-          start: findAlign('So she was considering'),
-          end: findAlign('There was nothing so very remarkable'),
-          left: findAlign('Alice started to her feet'),
-          right: findAlign('The rabbit-hole went straight on'),
-          center: findAlign('Either the well was very deep'),
-          justify: findAlign('She took down a jar'),
+          auto: measureLastLine('Alice was beginning'),
+          start: measureLastLine('So she was considering'),
+          end: measureLastLine('There was nothing so very remarkable'),
+          left: measureLastLine('Alice started to her feet'),
+          right: measureLastLine('The rabbit-hole went straight on'),
+          center: measureLastLine('Either the well was very deep'),
+          justify: measureLastLine('She took down a jar'),
         };
       });
-      const expected = {
-        auto: 'auto',
-        start: 'start',
-        end: 'end',
-        left: 'left',
-        right: 'right',
-        center: 'center',
-        justify: 'justify',
-      };
-      for (const [key, val] of Object.entries(expected)) {
-        if (res[key] !== val) {
-          return { pass: false, detail: `Computed text-align-last mismatch (${JSON.stringify(res)})` };
-        }
+
+      const isLeftAligned = (m) => Boolean(m && m.lines >= 2 && m.leftGap <= 4 && m.rightGap > 20);
+      const isRightAligned = (m) => Boolean(m && m.lines >= 2 && m.rightGap <= 4 && m.leftGap > 20);
+      const isCentered = (m) =>
+        Boolean(m && m.lines >= 2 && Math.abs(m.leftGap - m.rightGap) <= 6 && m.leftGap > 20 && m.rightGap > 20);
+      const isJustified = (m) =>
+        Boolean(m && m.lines >= 2 && m.leftGap <= 4 && m.rightGap <= 4 && m.lastWidth >= m.containerWidth - 8);
+
+      if (
+        !isLeftAligned(res.auto) ||
+        !isLeftAligned(res.start) ||
+        !isLeftAligned(res.end) ||
+        !isLeftAligned(res.left) ||
+        !isRightAligned(res.right) ||
+        !isCentered(res.center) ||
+        !isJustified(res.justify)
+      ) {
+        return { pass: false, detail: `Last-line alignment geometry mismatch (${JSON.stringify(res)})` };
       }
-      return { pass: true, detail: 'Applied -epub-text-align-last (auto, start, end, left, right, center, justify)' };
+      return {
+        pass: true,
+        detail: 'Verified last-line bounding box alignment for all 7 -epub-text-align-last modes',
+      };
     },
   },
   {
     id: 'css-epub-text-combine-horizontal',
     group: 'css',
-    description: 'Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` (`none`, `horizontal`) map to computed `text-combine-upright` (`none`, `all`).',
+    description:
+      'Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` render combined digit pairs horizontally within a single vertical character advance.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
       }
       const res = await settled.frame.evaluate(() => {
-        const getCombine = (sel) => {
-          const el = document.querySelector(sel);
-          return el ? getComputedStyle(el).textCombineUpright : null;
-        };
-        return {
-          writingMode: getComputedStyle(document.documentElement).writingMode,
-          horizNone: getCombine('.epub-text-combine-horizontal-none'),
-          horizAll: getCombine('.epub-text-combine-horizontal-all'),
-          legacyNone: getCombine('.epub-text-combine-none'),
-          legacyHoriz: getCombine('.epub-text-combine-horizontal'),
-        };
-      });
-      if (
-        res.writingMode !== 'vertical-rl' ||
-        res.horizNone !== 'none' ||
-        res.horizAll !== 'all' ||
-        res.legacyNone !== 'none' ||
-        res.legacyHoriz !== 'all'
-      ) {
-        return { pass: false, detail: `Computed text-combine-upright mismatch (${JSON.stringify(res)})` };
-      }
-      return { pass: true, detail: 'Applied -epub-text-combine-horizontal and legacy -epub-text-combine' };
-    },
-  },
-  {
-    id: 'css-epub-text-emphasis',
-    group: 'css',
-    description: 'Verifies `-epub-text-emphasis-style`, `-color`, and `-position` across all spine sections apply computed `text-emphasis-*` styles.',
-    run: async (ctx) => {
-      const settled = await waitForReaderSettled(ctx.page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
-      }
-      const sec1 = await settled.frame.evaluate(() => {
-        const read = (sel) => {
-          const el = document.querySelector(sel);
-          if (!el) return null;
-          const cs = getComputedStyle(el);
-          return {
-            style: cs.textEmphasisStyle,
-            color: cs.textEmphasisColor,
-            position: cs.textEmphasisPosition,
-          };
-        };
-        return {
-          filledDot: read('.emphasis-filled-dot'),
-          filledCircle: read('.emphasis-filled-circle'),
-          filledDoubleCircle: read('.emphasis-filled-double-circle'),
-          filledTriangle: read('.emphasis-filled-double-triangle'),
-          filledSesame: read('.emphasis-filled-sesame'),
-          charA: read('.emphasis-a'),
-          openDot: read('.emphasis-open-dot'),
-          blueDot: read('.emphasis-filled-dot-blue'),
-          underDot: read('.emphasis-filled-dot-under'),
-        };
-      });
-      const hasStyle = (entry, token) =>
-        Boolean(entry && entry.style && entry.style !== 'none' && entry.style.includes(token));
-      if (
-        !hasStyle(sec1.filledDot, 'dot') ||
-        !hasStyle(sec1.filledCircle, 'circle') ||
-        !hasStyle(sec1.filledDoubleCircle, 'double-circle') ||
-        !hasStyle(sec1.filledTriangle, 'triangle') ||
-        !hasStyle(sec1.filledSesame, 'sesame') ||
-        !hasStyle(sec1.charA, 'a') ||
-        sec1.openDot?.style !== 'open dot' ||
-        !hasStyle(sec1.blueDot, 'dot') ||
-        sec1.blueDot?.color !== 'rgb(0, 0, 255)' ||
-        !hasStyle(sec1.underDot, 'dot') ||
-        !sec1.underDot?.position?.includes('under')
-      ) {
-        return { pass: false, detail: `Section 1 text-emphasis mismatch (${JSON.stringify(sec1)})` };
-      }
+        const measureSpans = (sel) =>
+          [...document.querySelectorAll(sel)].map((el) => {
+            const box = el.getBoundingClientRect();
+            const textNode = el.firstChild;
+            let d0 = null;
+            let d1 = null;
+            if (textNode && textNode.nodeType === Node.TEXT_NODE && (textNode.textContent?.length ?? 0) >= 2) {
+              const r0 = document.createRange();
+              r0.setStart(textNode, 0);
+              r0.setEnd(textNode, 1);
+              const b0 = r0.getBoundingClientRect();
+              d0 = { x: b0.x, y: b0.y, width: b0.width, height: b0.height };
 
-      await ctx.page.locator('#next-section').click({ timeout: 4000 });
-      const frame2 = await waitForChapterFrameWithText(ctx.page, 'forces from the rest of the Greeks', 5000);
-      if (!frame2) {
-        return { pass: false, detail: 'Section 2 of css-epub-text-emphasis did not render' };
-      }
-      const sec2 = await frame2.evaluate(() => {
-        const el = document.querySelector('.emphasis-filled-dot-over-left');
-        if (!el) return null;
-        const cs = getComputedStyle(el);
-        return { style: cs.textEmphasisStyle, position: cs.textEmphasisPosition };
-      });
-      if (!hasStyle(sec2, 'dot') || !sec2?.position?.includes('over') || !sec2?.position?.includes('left')) {
-        return { pass: false, detail: `Section 2 text-emphasis-position mismatch (${JSON.stringify(sec2)})` };
-      }
+              const r1 = document.createRange();
+              r1.setStart(textNode, 1);
+              r1.setEnd(textNode, 2);
+              const b1 = r1.getBoundingClientRect();
+              d1 = { x: b1.x, y: b1.y, width: b1.width, height: b1.height };
+            }
+            return { width: box.width, height: box.height, d0, d1 };
+          });
 
-      await ctx.page.locator('#next-section').click({ timeout: 4000 });
-      const frame3 = await waitForChapterFrameWithText(ctx.page, 'emphasis marks appear to the right', 5000);
-      if (!frame3) {
-        return { pass: false, detail: 'Section 3 of css-epub-text-emphasis did not render' };
-      }
-      await ctx.page.locator('#next-section').click({ timeout: 4000 });
-      const frame4 = await waitForChapterFrameWithText(ctx.page, 'supplicates Jupiter', 5000);
-      if (!frame4) {
-        return { pass: false, detail: 'Section 4 of css-epub-text-emphasis did not render' };
-      }
-      const sec4 = await frame4.evaluate(() => {
-        const el = document.querySelector('.emphasis-filled-dot-over-right');
-        if (!el) return null;
-        const cs = getComputedStyle(el);
-        return { style: cs.textEmphasisStyle, position: cs.textEmphasisPosition };
-      });
-      const pos4 = sec4?.position ?? '';
-      if (!hasStyle(sec4, 'dot') || !(pos4 === 'over' || pos4 === 'over right' || pos4 === 'right over')) {
-        return { pass: false, detail: `Section 4 text-emphasis-position mismatch (${JSON.stringify(sec4)})` };
-      }
-
-      return { pass: true, detail: 'Applied -epub-text-emphasis-style, -color, and -position across sections' };
-    },
-  },
-  {
-    id: 'css-epub-text-orientation',
-    group: 'css',
-    description: 'Verifies `-epub-text-orientation` (`mixed`, `upright`, `sideways`, and legacy `sideways-right`) applies computed `text-orientation` styles.',
-    run: async (ctx) => {
-      const settled = await waitForReaderSettled(ctx.page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
-      }
-      await ctx.page.locator('#next-section').click({ timeout: 4000 });
-      const frame2 = await waitForChapterFrameWithText(ctx.page, 'turned 90 degrees', 5000);
-      if (!frame2) {
-        return { pass: false, detail: 'Section 2 of css-epub-text-orientation did not render' };
-      }
-      const res = await frame2.evaluate(() => {
-        const getOrient = (sel) => {
-          const el = document.querySelector(sel);
-          return el ? getComputedStyle(el).textOrientation : null;
-        };
         return {
-          writingMode: getComputedStyle(document.documentElement).writingMode,
-          mixed: getOrient('.text-orientation-mixed'),
-          upright: getOrient('.text-orientation-upright'),
-          sideways: getOrient('.text-orientation-sideways'),
-          sidewaysRight: getOrient('.text-orientation-sideways-right'),
+          horizNone: measureSpans('.epub-text-combine-horizontal-none'),
+          horizAll: measureSpans('.epub-text-combine-horizontal-all'),
+          legacyNone: measureSpans('.epub-text-combine-none'),
+          legacyHoriz: measureSpans('.epub-text-combine-horizontal'),
         };
       });
+
+      const isUncombinedVertical = (spans) =>
+        spans.length >= 1 &&
+        spans.every(
+          (s) =>
+            s.width > 0 &&
+            s.height > s.width * 2 &&
+            s.d0 &&
+            s.d1 &&
+            s.d1.y > s.d0.y + 1 &&
+            Math.abs(s.d1.x - s.d0.x) <= 2,
+        );
+
+      const isCombinedHorizontal = (spans, refHeight) =>
+        spans.length >= 3 &&
+        spans.every(
+          (s) =>
+            s.width > 0 &&
+            s.height > 0 &&
+            s.height <= s.width * 1.25 &&
+            s.height < refHeight * 0.5 &&
+            s.d0 &&
+            s.d1 &&
+            s.d1.x > s.d0.x + 1 &&
+            Math.abs(s.d1.y - s.d0.y) <= 2,
+        );
+
       if (
-        res.writingMode !== 'vertical-rl' ||
-        res.mixed !== 'mixed' ||
-        res.upright !== 'upright' ||
-        res.sideways !== 'sideways' ||
-        res.sidewaysRight !== 'sideways'
+        !isUncombinedVertical(res.horizNone) ||
+        !isUncombinedVertical(res.legacyNone) ||
+        !isCombinedHorizontal(res.horizAll, res.horizNone[0].height) ||
+        !isCombinedHorizontal(res.legacyHoriz, res.legacyNone[0].height)
       ) {
-        return { pass: false, detail: `Computed text-orientation mismatch (${JSON.stringify(res)})` };
+        return { pass: false, detail: `Text-combine geometry mismatch (${JSON.stringify(res)})` };
       }
-      return { pass: true, detail: 'Applied -epub-text-orientation (mixed, upright, sideways, sideways-right)' };
+      return {
+        pass: true,
+        detail: 'Verified combined digit spans render horizontally within a single vertical character advance',
+      };
     },
   },
   {
     id: 'css-epub-text-transform',
     group: 'css',
-    description: 'Verifies inline `text-transform: -epub-fullwidth` maps to computed `text-transform: full-width`.',
+    description:
+      'Verifies `text-transform: -epub-fullwidth` renders Latin characters (`123456abcdef`) with full-width character advance in vertical mode.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -1096,79 +1165,70 @@ export const W3C_CHECKS = [
         const target = [...document.querySelectorAll('p')].find((p) =>
           (p.textContent ?? '').includes('123456abcdef'),
         );
+        if (!target) return null;
+        let cjkNode = null;
+        let latinNode = null;
+        const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT);
+        let node;
+        while ((node = walker.nextNode())) {
+          const text = node.textContent ?? '';
+          if (text.includes('これはテストです')) cjkNode = node;
+          if (text.includes('123456abcdef')) latinNode = node;
+        }
+        if (!cjkNode || !latinNode) return null;
+
+        const cjkRange = document.createRange();
+        cjkRange.selectNodeContents(cjkNode);
+        const cjkRect = cjkRange.getBoundingClientRect();
+
+        const latinRange = document.createRange();
+        latinRange.selectNodeContents(latinNode);
+        const latinRect = latinRange.getBoundingClientRect();
+
+        const r0 = document.createRange();
+        r0.setStart(cjkNode, 0);
+        r0.setEnd(cjkNode, 1);
+        const c0 = r0.getBoundingClientRect();
+
+        const r4 = document.createRange();
+        r4.setStart(cjkNode, 4);
+        r4.setEnd(cjkNode, 5);
+        const c4 = r4.getBoundingClientRect();
+
+        const cjkLen = (cjkNode.textContent ?? '').trim().length;
+        const latinLen = (latinNode.textContent ?? '').trim().length;
         return {
-          writingMode: getComputedStyle(document.documentElement).writingMode,
-          textTransform: target ? getComputedStyle(target).textTransform : null,
+          verticalProgression: c4.y > c0.y + 4 && Math.abs(c4.x - c0.x) <= 4,
+          cjkWidth: cjkRect.width,
+          cjkHeight: cjkRect.height,
+          cjkPerChar: cjkLen > 0 ? cjkRect.height / cjkLen : 0,
+          latinWidth: latinRect.width,
+          latinHeight: latinRect.height,
+          latinPerChar: latinLen > 0 ? latinRect.height / latinLen : 0,
         };
       });
-      if (res.writingMode !== 'vertical-rl' || res.textTransform !== 'full-width') {
-        return { pass: false, detail: `Computed text-transform mismatch (${JSON.stringify(res)})` };
-      }
-      return { pass: true, detail: 'Applied text-transform: -epub-fullwidth -> full-width' };
-    },
-  },
-  {
-    id: 'css-epub-text-underline-position',
-    group: 'css',
-    description: 'Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) across spine sections applies computed `text-underline-position`.',
-    run: async (ctx) => {
-      const settled = await waitForReaderSettled(ctx.page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
-      }
-      const sec1 = await settled.frame.evaluate(() => getComputedStyle(document.documentElement).textUnderlinePosition);
-      if (sec1 !== 'auto') {
-        return { pass: false, detail: `Section 1 text-underline-position expected "auto", got "${sec1}"` };
-      }
 
-      await ctx.page.locator('#next-section').click({ timeout: 4000 });
-      const frame2 = await waitForChapterFrameWithText(ctx.page, 'former fame', 5000);
-      if (!frame2) {
-        return { pass: false, detail: 'Section 2 of css-epub-text-underline-position did not render' };
+      if (
+        !res ||
+        !res.verticalProgression ||
+        res.cjkHeight <= res.cjkWidth ||
+        res.latinHeight <= res.latinWidth ||
+        res.cjkPerChar <= 0 ||
+        res.latinPerChar < res.cjkPerChar * 0.85
+      ) {
+        return { pass: false, detail: `Full-width vertical advance mismatch (${JSON.stringify(res)})` };
       }
-      const sec2 = await frame2.evaluate(() => getComputedStyle(document.documentElement).textUnderlinePosition);
-      if (sec2 !== 'under') {
-        return { pass: false, detail: `Section 2 text-underline-position expected "under", got "${sec2}"` };
-      }
-
-      await ctx.page.locator('#next-section').click({ timeout: 4000 });
-      const frame3 = await waitForChapterFrameWithText(ctx.page, '或日の暮方の事である', 5000);
-      if (!frame3) {
-        return { pass: false, detail: 'Section 3 of css-epub-text-underline-position did not render' };
-      }
-      const sec3 = await frame3.evaluate(() => ({
-        writingMode: getComputedStyle(document.documentElement).writingMode,
-        pos: getComputedStyle(document.documentElement).textUnderlinePosition,
-      }));
-      if (sec3.writingMode !== 'vertical-rl' || !sec3.pos.includes('under') || !sec3.pos.includes('left')) {
-        return { pass: false, detail: `Section 3 text-underline-position mismatch (${JSON.stringify(sec3)})` };
-      }
-
-      await ctx.page.locator('#next-section').click({ timeout: 4000 });
-      const frame4 = await waitForChapterFrameWithText(ctx.page, 'sits to the right', 5000);
-      if (!frame4) {
-        return { pass: false, detail: 'Section 4 of css-epub-text-underline-position did not render' };
-      }
-      await ctx.page.locator('#next-section').click({ timeout: 4000 });
-      const frame5 = await waitForChapterFrameWithText(ctx.page, '羅生門', 5000);
-      if (!frame5) {
-        return { pass: false, detail: 'Section 5 of css-epub-text-underline-position did not render' };
-      }
-      const sec5 = await frame5.evaluate(() => ({
-        writingMode: getComputedStyle(document.documentElement).writingMode,
-        pos: getComputedStyle(document.documentElement).textUnderlinePosition,
-      }));
-      if (sec5.writingMode !== 'vertical-rl' || !sec5.pos.includes('under') || !sec5.pos.includes('right')) {
-        return { pass: false, detail: `Section 5 text-underline-position mismatch (${JSON.stringify(sec5)})` };
-      }
-
-      return { pass: true, detail: 'Applied -epub-text-underline-position (auto, under, under left, under right)' };
+      return {
+        pass: true,
+        detail: `Verified full-width vertical advance (${res.latinPerChar.toFixed(1)}px vs ${res.cjkPerChar.toFixed(1)}px CJK)`,
+      };
     },
   },
   {
     id: 'css-epub-word-break',
     group: 'css',
-    description: 'Verifies inline `-epub-word-break` (`normal`, `keep-all`, `break-all`) applies computed `word-break` styles.',
+    description:
+      'Verifies `-epub-word-break` (`normal`, `keep-all`, `break-all`) via rendered line-wrap counts and mid-word break positions.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -1176,39 +1236,117 @@ export const W3C_CHECKS = [
       }
       const res = await settled.frame.evaluate(() => {
         const paragraphs = [...document.querySelectorAll('p')];
-        const findBreak = (needle) => {
-          const el = paragraphs.find((p) => (p.textContent ?? '').includes(needle));
-          return el ? getComputedStyle(el).wordBreak : null;
+        const measureBreaks = (needle) => {
+          const p = paragraphs.find((el) => (el.textContent ?? '').includes(needle));
+          if (!p) return null;
+          let lineCount = 0;
+          let midWordBreaks = 0;
+          let prevTop = null;
+          let prevChar = '';
+          const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const text = node.textContent ?? '';
+            for (let i = 0; i < text.length; i += 1) {
+              const range = document.createRange();
+              range.setStart(node, i);
+              range.setEnd(node, i + 1);
+              const rect = range.getBoundingClientRect();
+              if (rect.width === 0 && rect.height === 0) continue;
+              if (prevTop === null) {
+                lineCount = 1;
+              } else if (Math.abs(rect.top - prevTop) > 4) {
+                lineCount += 1;
+                if (/[A-Za-z]/.test(prevChar) && /[A-Za-z]/.test(text[i])) {
+                  midWordBreaks += 1;
+                }
+              }
+              prevTop = rect.top;
+              prevChar = text[i];
+            }
+          }
+          return { lineCount, midWordBreaks };
         };
         return {
-          normal: findBreak('The family of Dashwood'),
-          keepAll: findBreak('The late owner of this estate'),
-          breakAll: findBreak('In the society of his nephew'),
+          normal: measureBreaks('The family of Dashwood'),
+          keepAll: measureBreaks('The late owner of this estate'),
+          breakAll: measureBreaks('In the society of his nephew'),
         };
       });
-      if (res.normal !== 'normal' || res.keepAll !== 'keep-all' || res.breakAll !== 'break-all') {
-        return { pass: false, detail: `Computed word-break mismatch (${JSON.stringify(res)})` };
+
+      if (
+        !res.normal ||
+        !res.keepAll ||
+        !res.breakAll ||
+        res.normal.lineCount < 2 ||
+        res.normal.midWordBreaks !== 0 ||
+        res.keepAll.lineCount < 2 ||
+        res.keepAll.midWordBreaks !== 0 ||
+        res.breakAll.lineCount < 2 ||
+        res.breakAll.midWordBreaks < 1
+      ) {
+        return { pass: false, detail: `Word-break layout geometry mismatch (${JSON.stringify(res)})` };
       }
-      return { pass: true, detail: 'Applied -epub-word-break (normal, keep-all, break-all)' };
+      return {
+        pass: true,
+        detail: `Verified -epub-word-break geometry (normal=${res.normal.midWordBreaks}, keep-all=${res.keepAll.midWordBreaks}, break-all=${res.breakAll.midWordBreaks} mid-word breaks)`,
+      };
     },
   },
   {
     id: 'css-epub-writing-mode',
     group: 'css',
-    description: 'Verifies inline `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) across spine sections applies computed `writing-mode`.',
+    description:
+      'Verifies `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) via inline character progression and column/block progression across all 3 sections.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
       }
-      const sec1 = await settled.frame.evaluate(() => {
-        const target = [...document.querySelectorAll('p')].find((p) =>
-          (p.textContent ?? '').includes('renders horizontally'),
-        );
-        return target ? getComputedStyle(target).writingMode : null;
-      });
-      if (sec1 !== 'horizontal-tb') {
-        return { pass: false, detail: `Section 1 writing-mode expected "horizontal-tb", got "${sec1}"` };
+
+      const measureSection = async (frame, needle) =>
+        frame.evaluate((n) => {
+          const p = [...document.querySelectorAll('p')].find((el) => (el.textContent ?? '').includes(n));
+          const h1 = document.querySelector('h1');
+          if (!p || !h1) return null;
+          const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+          const node = walker.nextNode();
+          if (!node || (node.textContent?.length ?? 0) < 6) return null;
+
+          const charRect = (idx) => {
+            const r = document.createRange();
+            r.setStart(node, idx);
+            r.setEnd(node, idx + 1);
+            const rc = r.getBoundingClientRect();
+            return { x: rc.x, y: rc.y, width: rc.width, height: rc.height };
+          };
+
+          const fullRange = document.createRange();
+          fullRange.selectNodeContents(p);
+          const lineRects = [...fullRange.getClientRects()]
+            .filter((rc) => rc.width > 0 && rc.height > 0)
+            .map((rc) => ({ x: rc.x, y: rc.y, width: rc.width, height: rc.height }));
+
+          const pb = p.getBoundingClientRect();
+          const hb = h1.getBoundingClientRect();
+          return {
+            c0: charRect(0),
+            c5: charRect(5),
+            pRect: { left: pb.left, top: pb.top, right: pb.right, bottom: pb.bottom, width: pb.width, height: pb.height },
+            h1Rect: { left: hb.left, top: hb.top, right: hb.right, bottom: hb.bottom, width: hb.width, height: hb.height },
+            lineRects,
+          };
+        }, needle);
+
+      const sec1 = await measureSection(settled.frame, 'renders horizontally');
+      if (
+        !sec1 ||
+        sec1.c5.x <= sec1.c0.x + 4 ||
+        Math.abs(sec1.c5.y - sec1.c0.y) > 4 ||
+        sec1.pRect.width <= sec1.pRect.height ||
+        sec1.pRect.top < sec1.h1Rect.bottom - 1
+      ) {
+        return { pass: false, detail: `Section 1 horizontal-tb geometry mismatch (${JSON.stringify(sec1)})` };
       }
 
       await ctx.page.locator('#next-section').click({ timeout: 4000 });
@@ -1216,9 +1354,18 @@ export const W3C_CHECKS = [
       if (!frame2) {
         return { pass: false, detail: 'Section 2 of css-epub-writing-mode did not render' };
       }
-      const sec2 = await frame2.evaluate(() => getComputedStyle(document.body).writingMode);
-      if (sec2 !== 'vertical-rl') {
-        return { pass: false, detail: `Section 2 writing-mode expected "vertical-rl", got "${sec2}"` };
+      const sec2 = await measureSection(frame2, 'starting from the right-hand side');
+      const sec2ColumnRl =
+        !sec2 || sec2.lineRects.length < 2 ? true : sec2.lineRects[1].x < sec2.lineRects[0].x - 4;
+      if (
+        !sec2 ||
+        sec2.c5.y <= sec2.c0.y + 4 ||
+        Math.abs(sec2.c5.x - sec2.c0.x) > 4 ||
+        sec2.pRect.height <= sec2.pRect.width ||
+        sec2.pRect.left >= sec2.h1Rect.left - 4 ||
+        !sec2ColumnRl
+      ) {
+        return { pass: false, detail: `Section 2 vertical-rl geometry mismatch (${JSON.stringify(sec2)})` };
       }
 
       await ctx.page.locator('#next-section').click({ timeout: 4000 });
@@ -1226,12 +1373,24 @@ export const W3C_CHECKS = [
       if (!frame3) {
         return { pass: false, detail: 'Section 3 of css-epub-writing-mode did not render' };
       }
-      const sec3 = await frame3.evaluate(() => getComputedStyle(document.body).writingMode);
-      if (sec3 !== 'vertical-lr') {
-        return { pass: false, detail: `Section 3 writing-mode expected "vertical-lr", got "${sec3}"` };
+      const sec3 = await measureSection(frame3, 'starting from the left-hand side');
+      const sec3ColumnLr =
+        !sec3 || sec3.lineRects.length < 2 ? true : sec3.lineRects[1].x > sec3.lineRects[0].x + 4;
+      if (
+        !sec3 ||
+        sec3.c5.y <= sec3.c0.y + 4 ||
+        Math.abs(sec3.c5.x - sec3.c0.x) > 4 ||
+        sec3.pRect.height <= sec3.pRect.width ||
+        sec3.pRect.left <= sec3.h1Rect.left + 4 ||
+        !sec3ColumnLr
+      ) {
+        return { pass: false, detail: `Section 3 vertical-lr geometry mismatch (${JSON.stringify(sec3)})` };
       }
 
-      return { pass: true, detail: 'Applied -epub-writing-mode (horizontal-tb, vertical-rl, vertical-lr)' };
+      return {
+        pass: true,
+        detail: 'Verified -epub-writing-mode layout geometry (horizontal-tb, vertical-rl, vertical-lr)',
+      };
     },
   },
 

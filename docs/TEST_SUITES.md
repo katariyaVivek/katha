@@ -85,16 +85,12 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `cnt-css-fonts_tt` | `cnt` | Verifies TrueType (`.ttf`) `@font-face` loads via `document.fonts` and applies to `.font-truetype`. |
 | `cnt-css-fonts_woff` | `cnt` | Verifies WOFF (`.woff`) `@font-face` loads via `document.fonts` and applies to `.font-woff`. |
 | `cnt-css-fonts_woff2` | `cnt` | Verifies WOFF2 (`.woff2`) `@font-face` loads via `document.fonts` and applies to `.font-woff2`. |
-| `css-epub-hyphens` | `css` | Verifies inline `-epub-hyphens` (`none`, `manual`, `auto`) normalizes and applies computed `hyphens` styles. |
-| `css-epub-line-break` | `css` | Verifies `<style>` `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) applies computed `line-break` styles. |
-| `css-epub-text-align-last` | `css` | Verifies inline `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) applies computed `text-align-last` styles. |
-| `css-epub-text-combine-horizontal` | `css` | Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` (`none`, `horizontal`) map to computed `text-combine-upright` (`none`, `all`). |
-| `css-epub-text-emphasis` | `css` | Verifies `-epub-text-emphasis-style`, `-color`, and `-position` across all spine sections apply computed `text-emphasis-*` styles. |
-| `css-epub-text-orientation` | `css` | Verifies `-epub-text-orientation` (`mixed`, `upright`, `sideways`, and legacy `sideways-right`) applies computed `text-orientation` styles. |
-| `css-epub-text-transform` | `css` | Verifies inline `text-transform: -epub-fullwidth` maps to computed `text-transform: full-width`. |
-| `css-epub-text-underline-position` | `css` | Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) across spine sections applies computed `text-underline-position`. |
-| `css-epub-word-break` | `css` | Verifies inline `-epub-word-break` (`normal`, `keep-all`, `break-all`) applies computed `word-break` styles. |
-| `css-epub-writing-mode` | `css` | Verifies inline `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) across spine sections applies computed `writing-mode`. |
+| `css-epub-line-break` | `css` | Verifies `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) updates line breaks around `々` and `ぁ` with zero horizontal viewport overflow. |
+| `css-epub-text-align-last` | `css` | Verifies `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) via last-line bounding box geometry against its container. |
+| `css-epub-text-combine-horizontal` | `css` | Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` render combined digit pairs horizontally within a single vertical character advance. |
+| `css-epub-text-transform` | `css` | Verifies `text-transform: -epub-fullwidth` renders Latin characters (`123456abcdef`) with full-width character advance in vertical mode. |
+| `css-epub-word-break` | `css` | Verifies `-epub-word-break` (`normal`, `keep-all`, `break-all`) via rendered line-wrap counts and mid-word break positions. |
+| `css-epub-writing-mode` | `css` | Verifies `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) via inline character progression and column/block progression across all 3 sections. |
 | `nav-access` | `nav` | Verifies opening `#toc-panel` exposes the single TOC link (`Test passes if you can see this link`). |
 | `nav-activation` | `nav` | Verifies clicking `Click to access 2nd content document` in `#toc-list` navigates to `content_002.xhtml`. |
 | `nav-non-text_img` | `nav` | Verifies an image-only TOC link uses its `<img>` `alt` text (`Description of the Abbey of Sénanque`) instead of raw `href` and navigates to `senanque.xhtml`. |
