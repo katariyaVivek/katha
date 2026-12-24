@@ -565,6 +565,12 @@ function decodePercentEncodedPath(rawPath: string): string {
 }
 
 const URI_SCHEME_REGEX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
+const PERCENT_ENCODED_DOT_OR_SLASH_REGEX = /%(?:25)*(?:2e|2f|5c)/i;
+
+interface XmlReferencePathOptions {
+  readonly allowContainerRootClamp?: boolean;
+  readonly validatedEntries?: ReadonlyMap<string, Uint8Array>;
+}
 
 function resolveRelativeSegments(
   path: string,
@@ -572,18 +578,20 @@ function resolveRelativeSegments(
 ): { resolved: string | null; escapedRoot: boolean } {
   const stack = [...baseDirSegments];
   const segments = path.split(/[\\/]/);
+  let escapedRoot = false;
   for (const segment of segments) {
     if (segment === '' || segment === '.') continue;
     if (segment === '..') {
       if (stack.length === 0) {
-        return { resolved: null, escapedRoot: true };
+        escapedRoot = true;
+      } else {
+        stack.pop();
       }
-      stack.pop();
     } else {
       stack.push(segment);
     }
   }
-  return { resolved: stack.length > 0 ? stack.join('/') : null, escapedRoot: false };
+  return { resolved: stack.length > 0 ? stack.join('/') : null, escapedRoot };
 }
 
 function validateXmlReferencePath(
@@ -591,8 +599,11 @@ function validateXmlReferencePath(
   baseDirSegments: readonly string[],
   sourceEntry: string,
   attributeLabel: string,
+  options?: XmlReferencePathOptions,
 ): { resolved: string | null; rawResolved: string | null; violations: ZipViolation[] } {
   const violations: ZipViolation[] = [];
+  const allowClamp = options?.allowContainerRootClamp === true && options.validatedEntries !== undefined;
+  const validatedEntries = options?.validatedEntries;
 
   if (rawRef.length === 0) {
     violations.push({
@@ -634,17 +645,23 @@ function validateXmlReferencePath(
     });
   }
 
-  const isAbsoluteOrDrive =
-    decoded.startsWith('/') ||
+  const hasPercentEncodedDotOrSlash = PERCENT_ENCODED_DOT_OR_SLASH_REGEX.test(rawWithoutFragment);
+  const isProtocolRelativeOrDriveOrBackslash =
     decoded.startsWith('\\') ||
     decodedTrimmed.startsWith('//') ||
     /^[A-Za-z]:[\\/]/.test(decoded) ||
-    rawWithoutFragment.startsWith('/') ||
     rawWithoutFragment.startsWith('\\') ||
     rawTrimmed.startsWith('//') ||
     /^[A-Za-z]:[\\/]/.test(rawWithoutFragment);
+  const hasLeadingSlash = decoded.startsWith('/') || rawWithoutFragment.startsWith('/');
+  const isClampableLeadingSlash =
+    allowClamp &&
+    !hasPercentEncodedDotOrSlash &&
+    !isProtocolRelativeOrDriveOrBackslash &&
+    rawWithoutFragment.startsWith('/') &&
+    decoded.startsWith('/');
 
-  if (isAbsoluteOrDrive) {
+  if (isProtocolRelativeOrDriveOrBackslash || (hasLeadingSlash && !isClampableLeadingSlash)) {
     violations.push({
       code: 'ABSOLUTE_PATH',
       entry: sourceEntry,
@@ -658,10 +675,34 @@ function validateXmlReferencePath(
     });
   }
 
-  const decodedResolution = resolveRelativeSegments(decoded, baseDirSegments);
-  const rawResolution = resolveRelativeSegments(rawWithoutFragment, baseDirSegments);
+  const effectiveBaseDir = isClampableLeadingSlash ? [] : baseDirSegments;
+  const decodedResolution = resolveRelativeSegments(decoded, effectiveBaseDir);
+  const rawResolution = resolveRelativeSegments(rawWithoutFragment, effectiveBaseDir);
+  const escapedRoot = decodedResolution.escapedRoot || rawResolution.escapedRoot;
 
-  if (decodedResolution.escapedRoot || rawResolution.escapedRoot) {
+  if (allowClamp && hasPercentEncodedDotOrSlash && violations.length === 0) {
+    violations.push({
+      code: escapedRoot || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) ? 'PATH_TRAVERSAL' : 'INVALID_ENTRY_NAME',
+      entry: sourceEntry,
+      message: `${sourceEntry} ${attributeLabel} "${rawRef}" contains percent-encoded path separators or dot segments.`,
+    });
+  }
+
+  const clampTargetExists =
+    allowClamp &&
+    validatedEntries !== undefined &&
+    !hasPercentEncodedDotOrSlash &&
+    violations.length === 0 &&
+    ((decodedResolution.resolved !== null && validatedEntries.has(decodedResolution.resolved)) ||
+      (rawResolution.resolved !== null && validatedEntries.has(rawResolution.resolved)));
+
+  if (isClampableLeadingSlash && !clampTargetExists) {
+    violations.push({
+      code: 'ABSOLUTE_PATH',
+      entry: sourceEntry,
+      message: `${sourceEntry} ${attributeLabel} "${rawRef}" uses an absolute path that does not resolve to an archive entry.`,
+    });
+  } else if (escapedRoot && !clampTargetExists) {
     violations.push({
       code: 'PATH_TRAVERSAL',
       entry: sourceEntry,
@@ -1050,7 +1091,10 @@ export function validateEpubXmlReferences(entries: ReadonlyMap<string, Uint8Arra
       }
 
       for (const rawHref of manifestHrefs.values) {
-        const hrefCheck = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href');
+        const hrefCheck = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href', {
+          allowContainerRootClamp: true,
+          validatedEntries: entries,
+        });
         violations.push(...hrefCheck.violations);
       }
     }

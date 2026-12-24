@@ -7,6 +7,7 @@ import { deflateRawSync } from 'node:zlib';
 
 export const ZIP_METHOD_STORE = 0;
 export const ZIP_METHOD_DEFLATE = 8;
+export const ZIP_METHOD_BZIP2 = 12;
 
 const LOCAL_FILE_HEADER_SIG = 0x04034b50;
 const CENTRAL_DIR_HEADER_SIG = 0x02014b50;
@@ -36,9 +37,10 @@ export function computeCrc32(data) {
 /**
  * Deterministically builds a ZIP archive buffer in memory with fixed DOS timestamps (0).
  * @param {Array<{ name: string, data: Uint8Array | Buffer | string, method?: number }>} entries
+ * @param {{ multiDisk?: boolean, diskNumber?: number, centralDirStartDisk?: number }} [options]
  * @returns {Buffer}
  */
-export function buildZipBuffer(entries) {
+export function buildZipBuffer(entries, options = {}) {
   const localParts = [];
   const centralParts = [];
   let offset = 0;
@@ -99,10 +101,13 @@ export function buildZipBuffer(entries) {
     centralDirSize += part.length;
   }
 
+  const diskNumber = options.diskNumber ?? (options.multiDisk ? 1 : 0);
+  const centralDirStartDisk = options.centralDirStartDisk ?? 0;
+
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(END_OF_CENTRAL_DIR_SIG, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(diskNumber, 4);
+  eocd.writeUInt16LE(centralDirStartDisk, 6);
   eocd.writeUInt16LE(entries.length, 8);
   eocd.writeUInt16LE(entries.length, 10);
   eocd.writeUInt32LE(centralDirSize, 12);
@@ -127,11 +132,13 @@ function collectFilesRecursive(rootDir, currentDir = rootDir, out = []) {
 
 /**
  * Packages an unpacked EPUB directory into an EPUB ZIP buffer in memory.
- * `mimetype` is always placed first with STORE (uncompressed); all other files are deflated.
+ * `mimetype` is always placed first with STORE (uncompressed); all other files are deflated
+ * unless `options.compressionMethod` overrides the method.
  * @param {string} epubDir
+ * @param {{ compressionMethod?: number, multiDisk?: boolean, diskNumber?: number, centralDirStartDisk?: number }} [options]
  * @returns {Buffer}
  */
-export function packageEpubDirectory(epubDir) {
+export function packageEpubDirectory(epubDir, options = {}) {
   if (!statSync(epubDir).isDirectory()) {
     throw new Error(`${epubDir}: not a directory`);
   }
@@ -139,6 +146,7 @@ export function packageEpubDirectory(epubDir) {
   const files = collectFilesRecursive(epubDir).sort((a, b) => a.rel.localeCompare(b.rel));
   const mimetypeFile = files.find((f) => f.rel === 'mimetype');
   const otherFiles = files.filter((f) => f.rel !== 'mimetype');
+  const contentMethod = options.compressionMethod ?? ZIP_METHOD_DEFLATE;
 
   const entries = [];
   if (mimetypeFile) {
@@ -153,9 +161,13 @@ export function packageEpubDirectory(epubDir) {
     entries.push({
       name: file.rel,
       data: readFileSync(file.fullPath),
-      method: ZIP_METHOD_DEFLATE,
+      method: contentMethod,
     });
   }
 
-  return buildZipBuffer(entries);
+  return buildZipBuffer(entries, {
+    multiDisk: options.multiDisk,
+    diskNumber: options.diskNumber,
+    centralDirStartDisk: options.centralDirStartDisk,
+  });
 }

@@ -360,4 +360,77 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     expect(overDeclaredRes.violations.some((v) => v.code === 'FORGED_UNCOMPRESSED_SIZE')).toBe(true);
     expect(overDeclaredRes.summary.uncompressedBytes).toBe(5);
   });
+
+  it('clamps OPF manifest hrefs with leading / or excess ../ to container root only when the target exists in validatedEntries', async () => {
+    const makeContainer = (fullPath: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="${fullPath}" media-type="application/oebps-package+xml"/></rootfiles></container>`;
+    const makeOpf = (extraHref: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/><item id="img" href="${extraHref}" media-type="image/jpeg"/></manifest><spine><itemref idref="ch1"/></spine></package>`;
+
+    const buildWithHref = (href: string, includeTarget = true) =>
+      buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: makeContainer('EPUB/package.opf'), method: ZIP_METHOD_DEFLATE },
+        { name: 'EPUB/package.opf', data: makeOpf(href), method: ZIP_METHOD_DEFLATE },
+        { name: 'EPUB/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+        ...(includeTarget
+          ? [
+              {
+                name: 'media/imgs/monastery.jpg',
+                data: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]),
+                method: ZIP_METHOD_DEFLATE as 0 | 8,
+              },
+            ]
+          : []),
+      ]);
+
+    // 1. Valid path-absolute OPF manifest href resolving to existing container-root entry
+    const pathAbsoluteRes = await validateEpubArchive(buildWithHref('/media/imgs/monastery.jpg'));
+    expect(pathAbsoluteRes.ok).toBe(true);
+    expect(pathAbsoluteRes.violations).toEqual([]);
+
+    // 2. Valid leaking-relative OPF manifest href resolving to existing container-root entry
+    const leakingRelativeRes = await validateEpubArchive(buildWithHref('../../../../media/imgs/monastery.jpg'));
+    expect(leakingRelativeRes.ok).toBe(true);
+    expect(leakingRelativeRes.violations).toEqual([]);
+
+    // 3. Missing target with leading / must fail with ABSOLUTE_PATH
+    const missingAbsoluteRes = await validateEpubArchive(buildWithHref('/media/imgs/monastery.jpg', false));
+    expect(missingAbsoluteRes.ok).toBe(false);
+    expect(missingAbsoluteRes.violations.some((v) => v.code === 'ABSOLUTE_PATH')).toBe(true);
+
+    // 4. Missing target with excess ../ must fail with PATH_TRAVERSAL
+    const missingRelativeRes = await validateEpubArchive(buildWithHref('../../../../media/imgs/monastery.jpg', false));
+    expect(missingRelativeRes.ok).toBe(false);
+    expect(missingRelativeRes.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
+
+    // 5. Percent-encoded dots/slashes, protocol-relative, drive letters, backslashes, control chars, and external schemes remain rejected even when target exists
+    for (const unsafeHref of [
+      '%2e%2e/%2e%2e/media/imgs/monastery.jpg',
+      '%252e%252e/%252e%252e/media/imgs/monastery.jpg',
+      '%2fmedia/imgs/monastery.jpg',
+      '../media%2fimgs/monastery.jpg',
+      '..%5cmedia/imgs/monastery.jpg',
+      '\\media\\imgs\\monastery.jpg',
+      '//media/imgs/monastery.jpg',
+      'C:/media/imgs/monastery.jpg',
+      '/media/imgs/monastery.jpg\u0000',
+      'https://evil.example/monastery.jpg',
+    ]) {
+      const res = await validateEpubArchive(buildWithHref(unsafeHref, true));
+      expect(res.ok, `OPF href "${unsafeHref}" should be rejected`).toBe(false);
+    }
+
+    // 6. META-INF/container.xml full-path must NEVER be clamped even when target exists
+    for (const containerFullPath of ['/EPUB/package.opf', '../../EPUB/package.opf']) {
+      const containerZip = buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: makeContainer(containerFullPath), method: ZIP_METHOD_DEFLATE },
+        { name: 'EPUB/package.opf', data: makeOpf('chapter1.xhtml'), method: ZIP_METHOD_DEFLATE },
+        { name: 'EPUB/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+      ]);
+      const res = await validateEpubArchive(containerZip);
+      expect(res.ok, `container.xml full-path "${containerFullPath}" should be rejected`).toBe(false);
+    }
+  });
 });

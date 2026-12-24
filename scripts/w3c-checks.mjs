@@ -2,6 +2,8 @@
 // Every check verifies the specific behavior described by the W3C test metadata rather than
 // a generic file-load check (see docs/TEST_SUITES.md).
 
+import { ZIP_METHOD_BZIP2 } from './w3c-zip.mjs';
+
 const POLL_INTERVAL_MS = 100;
 const DEFAULT_WAIT_MS = 8000;
 
@@ -162,8 +164,70 @@ async function checkFontFaceLoads(ctx, expectedFamily, targetSelector) {
   return { pass: true, detail: `Loaded and applied @font-face "${expectedFamily}"` };
 }
 
+async function checkFontFaceDoesNotLoad(ctx, forbiddenFamily, targetSelector) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+
+  const result = await settled.frame.evaluate(
+    async ({ family, selector }) => {
+      const el = document.querySelector(selector);
+      if (!el) {
+        return { found: false, loaded: false, loadedFaces: [] };
+      }
+      el.getBoundingClientRect();
+      await document.fonts.ready;
+      const loadedFaces = [...document.fonts]
+        .filter((f) => f.status === 'loaded')
+        .map((f) => f.family.replace(/^['"]|['"]$/g, ''));
+      const loaded = loadedFaces.some((f) => f.toLowerCase() === family.toLowerCase());
+      return { found: true, loaded, loadedFaces };
+    },
+    { family: forbiddenFamily, selector: targetSelector },
+  );
+
+  if (!result.found) {
+    return {
+      pass: false,
+      detail: `Target element "${targetSelector}" not found in chapter document`,
+    };
+  }
+  if (result.loaded) {
+    return {
+      pass: false,
+      detail: `Font "${forbiddenFamily}" unexpectedly loaded (loadedFaces=[${result.loadedFaces.join(', ')}])`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `Font "${forbiddenFamily}" did not load on "${targetSelector}" (loadedFaces=[${result.loadedFaces.join(', ')}])`,
+  };
+}
+
 export const MALFORMED_XHTML_ERROR_MESSAGE =
   'Could not display this chapter because it contains malformed XHTML.';
+export const UNSUPPORTED_COMPRESSION_ERROR_MESSAGE =
+  'Unsafe EPUB archive rejected: this file uses an unsupported compression format.';
+export const MALFORMED_ARCHIVE_ERROR_MESSAGE =
+  'Unsafe EPUB archive rejected: this file is damaged or not structured like a valid EPUB archive.';
+
+async function checkArchiveRejected(ctx, expectedErrorMessage) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled) {
+    return { pass: false, detail: 'Reader timed out without reporting an archive rejection error' };
+  }
+  if (settled.kind !== 'error') {
+    return { pass: false, detail: 'Invalid ZIP container rendered a chapter frame instead of being rejected' };
+  }
+  if (settled.errorText !== expectedErrorMessage) {
+    return {
+      pass: false,
+      detail: `Expected archive rejection alert "${expectedErrorMessage}", got "${settled.errorText}"`,
+    };
+  }
+  return { pass: true, detail: `Archive rejected with alert: ${settled.errorText}` };
+}
 
 async function checkXmlErrorReported(ctx) {
   const settled = await waitForReaderSettled(ctx.page);
@@ -1283,6 +1347,32 @@ export const W3C_CHECKS = [
     group: 'ocf',
     description: 'Verifies a relative link with excess `../` segments (`../../../../media/imgs/monastery.jpg`) resolves to the container root and loads.',
     run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'ocf-font_obfuscation',
+    group: 'ocf',
+    description: 'Verifies an obfuscated TrueType font (`Lobster.ttf`) de-obfuscates, loads via `document.fonts`, and applies to `.font-truetype`.',
+    run: (ctx) => checkFontFaceLoads(ctx, 'Lobster', '.font-truetype'),
+  },
+  {
+    id: 'ocf-font_obfuscation_bis',
+    group: 'ocf',
+    description: 'Verifies an obfuscated TrueType font using a mismatched publication identifier does not load via `document.fonts` on `.font-truetype`.',
+    run: (ctx) => checkFontFaceDoesNotLoad(ctx, 'Lobster', '.font-truetype'),
+  },
+  {
+    id: 'ocf-zip-comp',
+    group: 'ocf',
+    description: 'Verifies an OCF ZIP container using non-Deflate compression (BZIP2) is rejected with an explicit unsupported compression error alert.',
+    packageOptions: { compressionMethod: ZIP_METHOD_BZIP2 },
+    run: (ctx) => checkArchiveRejected(ctx, UNSUPPORTED_COMPRESSION_ERROR_MESSAGE),
+  },
+  {
+    id: 'ocf-zip-mult',
+    group: 'ocf',
+    description: 'Verifies a multi-disk OCF ZIP container (non-zero EOCD disk number) is rejected with an explicit malformed archive error alert.',
+    packageOptions: { multiDisk: true },
+    run: (ctx) => checkArchiveRejected(ctx, MALFORMED_ARCHIVE_ERROR_MESSAGE),
   },
 
   // --- Package Documents (pkg) ---
