@@ -1112,6 +1112,7 @@ export async function validateEpubArchive(
   const seenPaths = new Set<string>();
   const validatedEntries = new Map<string, Uint8Array>();
   let totalUncompressedBytes = 0;
+  let abortedEarly = false;
 
   for (const entry of entries) {
     const nameCheck = validateEntryName(entry.name);
@@ -1158,7 +1159,13 @@ export async function validateEpubArchive(
     }
 
     const remainingTotalBudget = Math.max(0, limits.maxUncompressedBytes - totalUncompressedBytes);
-    const maxAllowedForEntry = Math.min(limits.maxEntryUncompressedBytes, remainingTotalBudget);
+    const maxByRatio = entry.compressedSize > 0 ? Math.floor(entry.compressedSize * limits.maxCompressionRatio) : 0;
+    const maxAllowedForEntry = Math.min(
+      limits.maxEntryUncompressedBytes,
+      remainingTotalBudget,
+      entry.uncompressedSize,
+      maxByRatio,
+    );
     const inflated = await inflateEntryBoundedBrowser(entry, maxAllowedForEntry);
 
     if (!inflated.ok) {
@@ -1169,12 +1176,24 @@ export async function validateEpubArchive(
           message: inflated.reason,
         });
       } else if (inflated.code === 'OUTPUT_LIMIT_EXCEEDED') {
-        const exceededTotal = remainingTotalBudget < limits.maxEntryUncompressedBytes;
+        let code: ZipViolationCode;
+        if (remainingTotalBudget === maxAllowedForEntry) {
+          code = 'MAX_UNCOMPRESSED_BYTES_EXCEEDED';
+        } else if (entry.uncompressedSize === maxAllowedForEntry) {
+          code = 'FORGED_UNCOMPRESSED_SIZE';
+        } else if (maxByRatio === maxAllowedForEntry) {
+          code = 'MAX_COMPRESSION_RATIO_EXCEEDED';
+        } else {
+          code = 'MAX_ENTRY_UNCOMPRESSED_BYTES_EXCEEDED';
+        }
         violations.push({
-          code: exceededTotal ? 'MAX_UNCOMPRESSED_BYTES_EXCEEDED' : 'MAX_ENTRY_UNCOMPRESSED_BYTES_EXCEEDED',
+          code,
           entry: entry.name,
           message: inflated.reason,
         });
+        abortedEarly = true;
+        validatedEntries.clear();
+        break;
       } else {
         violations.push({
           code: 'MALFORMED_ARCHIVE',
@@ -1186,12 +1205,14 @@ export async function validateEpubArchive(
     }
 
     const actualSize = inflated.data.byteLength;
+    let fatalSizeViolation = false;
     if (actualSize !== entry.uncompressedSize) {
       violations.push({
         code: 'FORGED_UNCOMPRESSED_SIZE',
         entry: entry.name,
         message: `Entry "${entry.name}" actual inflated size (${actualSize} bytes) does not match declared header size (${entry.uncompressedSize} bytes).`,
       });
+      fatalSizeViolation = true;
     }
 
     const actualCrc32 = computeCrc32(inflated.data);
@@ -1209,6 +1230,7 @@ export async function validateEpubArchive(
         entry: entry.name,
         message: `Entry "${entry.name}" actual compression ratio (${(actualSize / entry.compressedSize).toFixed(1)}:1) exceeds limit (${limits.maxCompressionRatio}:1).`,
       });
+      fatalSizeViolation = true;
     }
 
     totalUncompressedBytes += actualSize;
@@ -1218,14 +1240,23 @@ export async function validateEpubArchive(
         entry: entry.name,
         message: `Archive total uncompressed size (${totalUncompressedBytes} bytes) exceeds limit (${limits.maxUncompressedBytes} bytes).`,
       });
+      fatalSizeViolation = true;
     }
 
-    if (nameCheck.normalized !== null && !isDuplicate) {
+    if (fatalSizeViolation) {
+      abortedEarly = true;
+      validatedEntries.clear();
+      break;
+    }
+
+    if (violations.length === 0 && nameCheck.normalized !== null && !isDuplicate) {
       validatedEntries.set(nameCheck.normalized, inflated.data);
     }
   }
 
-  violations.push(...validateEpubXmlReferences(validatedEntries));
+  if (!abortedEarly) {
+    violations.push(...validateEpubXmlReferences(validatedEntries));
+  }
 
   const summary = {
     compressedBytes,

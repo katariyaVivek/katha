@@ -220,6 +220,28 @@ export function createForgedSizeEpub(actualUncompressedBytes = 128 * 1024): Buff
 }
 
 /**
+ * SEC-03 fixture: hostile multi-entry EPUB where multiple DEFLATE entries declare tiny
+ * uncompressed sizes (16 bytes) while each actually inflates to a multi-megabyte payload.
+ */
+export function createMultiEntryForgedSizeEpub(
+  entryCount = 4,
+  actualUncompressedBytesPerEntry = 2 * 1024 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Archive with multi-entry forged header sizes.</p>');
+  const payload = Buffer.alloc(actualUncompressedBytesPerEntry, 0x41);
+  const forgedEntries: ZipEntryInput[] = [];
+  for (let i = 0; i < entryCount; i++) {
+    forgedEntries.push({
+      name: `OEBPS/forged-${i}.bin`,
+      data: payload,
+      method: ZIP_METHOD_DEFLATE,
+      declaredUncompressedSizeOverride: 16,
+    });
+  }
+  return buildZipBuffer(buildMinimalEpubEntries(chapter, forgedEntries));
+}
+
+/**
  * SEC-03 fixture: ZIP archive containing more entries than ARCHIVE_LIMITS.maxEntryCount.
  */
 export function createExcessiveEntriesEpub(entryCount = ARCHIVE_LIMITS.maxEntryCount + 1): Buffer {
@@ -1312,6 +1334,13 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Forged ZIP header uncompressed size mismatch',
     expectArchiveValid: false,
     build: () => createForgedSizeEpub(),
+  },
+  {
+    id: 'multi-entry-forged-size',
+    invariantId: 'SEC-03',
+    threatCategory: 'Multi-entry forged ZIP header uncompressed size amplification',
+    expectArchiveValid: false,
+    build: () => createMultiEntryForgedSizeEpub(),
   },
   {
     id: 'excessive-entries',

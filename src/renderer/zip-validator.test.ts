@@ -12,6 +12,7 @@ import {
   createExternalOpfUriEpub,
   createForgedSizeEpub,
   createLocalHeaderMismatchEpub,
+  createMultiEntryForgedSizeEpub,
   createMultipleEocdEpub,
   createNumericXmlEntityTraversalEpub,
   createOpfManifestTraversalEpub,
@@ -305,5 +306,58 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     const benignLiteralPercentRes = await validateEpubArchive(benignLiteralPercentZip);
     expect(benignLiteralPercentRes.ok).toBe(true);
     expect(benignLiteralPercentRes.violations).toEqual([]);
+  });
+
+  it('aborts forged-size amplification immediately, stops inflating later entries, and keeps uncompressedBytes bounded', async () => {
+    const hostile = createMultiEntryForgedSizeEpub(4, 2 * 1024 * 1024);
+    const result = await validateEpubArchive(hostile);
+
+    expect(result.ok).toBe(false);
+    expect(result.entries).toBeUndefined();
+    expect(result.violations).toHaveLength(1);
+    expect(result.violations[0]?.code).toBe('FORGED_UNCOMPRESSED_SIZE');
+    expect(result.violations[0]?.entry).toBe('OEBPS/forged-0.bin');
+    // Must abort before inflating multi-megabyte forged entries; only the small minimal EPUB entries precede forged-0.bin
+    expect(result.summary.uncompressedBytes).toBeLessThan(64 * 1024);
+  });
+
+  it('allows valid empty DEFLATE entries and preserves MAX_UNCOMPRESSED_BYTES_EXCEEDED classification on budget overrides', async () => {
+    const withEmptyDeflate = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'OEBPS/empty.txt', data: '', method: ZIP_METHOD_DEFLATE },
+    ]);
+    const emptyRes = await validateEpubArchive(withEmptyDeflate);
+    expect(emptyRes.ok).toBe(true);
+    expect(emptyRes.violations).toEqual([]);
+    if (!emptyRes.ok) throw new Error('Expected empty DEFLATE entry archive to pass');
+    expect(emptyRes.entries.get('OEBPS/empty.txt')?.byteLength).toBe(0);
+
+    // Valid archive with a small maxUncompressedBytes override must report MAX_UNCOMPRESSED_BYTES_EXCEEDED (not FORGED_UNCOMPRESSED_SIZE)
+    const budgetRes = await validateEpubArchive(createValidEpub(), { maxUncompressedBytes: 64 });
+    expect(budgetRes.ok).toBe(false);
+    expect(budgetRes.entries).toBeUndefined();
+    expect(budgetRes.violations).toHaveLength(1);
+    expect(budgetRes.violations[0]?.code).toBe('MAX_UNCOMPRESSED_BYTES_EXCEEDED');
+    expect(budgetRes.summary.uncompressedBytes).toBeLessThanOrEqual(64);
+
+    // Forged entry declaring a larger size than actual must still report FORGED_UNCOMPRESSED_SIZE and stop inflating subsequent entries
+    const overDeclaredZip = buildZipBuffer([
+      {
+        name: 'OEBPS/short.bin',
+        data: 'short',
+        method: ZIP_METHOD_DEFLATE,
+        declaredUncompressedSizeOverride: 256,
+      },
+      {
+        name: 'OEBPS/later.bin',
+        data: Buffer.alloc(128 * 1024, 0x42),
+        method: ZIP_METHOD_DEFLATE,
+      },
+    ]);
+    const overDeclaredRes = await validateEpubArchive(overDeclaredZip);
+    expect(overDeclaredRes.ok).toBe(false);
+    expect(overDeclaredRes.entries).toBeUndefined();
+    expect(overDeclaredRes.violations.some((v) => v.code === 'FORGED_UNCOMPRESSED_SIZE')).toBe(true);
+    expect(overDeclaredRes.summary.uncompressedBytes).toBe(5);
   });
 });
