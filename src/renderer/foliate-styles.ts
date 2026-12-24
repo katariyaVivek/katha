@@ -88,17 +88,63 @@ img, svg, video {
 }
 `;
 
+export const FIXED_LAYOUT_CONTENT_STYLES = `
+:where(html) {
+  color-scheme: light;
+  background-color: #ffffff;
+  color: #1f1b16;
+}
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+@media (forced-colors: active) {
+  :where(html) {
+    color-scheme: light dark;
+    background-color: Canvas;
+    color: CanvasText;
+  }
+  body {
+    color: CanvasText;
+    background: Canvas;
+  }
+  a:any-link {
+    color: LinkText;
+  }
+  a:visited {
+    color: VisitedText;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+`;
+
 export interface ReaderStylesManager {
   createBlobUrl(): void;
   injectIntoDocument(doc: Document): void;
   revoke(): void;
 }
 
-export function createReaderStylesManager(): ReaderStylesManager {
+export function createReaderStylesManager(css: string = READER_CONTENT_STYLES): ReaderStylesManager {
   let readerStylesBlobUrl: string | null = null;
 
   const createBlobUrl = (): void => {
-    readerStylesBlobUrl = URL.createObjectURL(new Blob([READER_CONTENT_STYLES], { type: 'text/css' }));
+    readerStylesBlobUrl = URL.createObjectURL(new Blob([css], { type: 'text/css' }));
   };
 
   const injectIntoDocument = (doc: Document): void => {
