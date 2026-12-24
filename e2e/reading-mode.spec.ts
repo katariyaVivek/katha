@@ -471,4 +471,108 @@ test.describe('reading mode select and adaptive page navigation', () => {
       await context.close();
     }
   });
+
+  test('keeps disabled Layout select legible in forced-colors mode, explains why it is disabled, and resets for reflowable books', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      colorScheme: 'light',
+      forcedColors: 'active',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'atlas-of-lanterns.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createFixedLayoutEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+      await expect(page.locator('foliate-fxl')).toBeVisible();
+      await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+
+      const layoutSelect = page.getByLabel('Layout');
+      const layoutHint = page.locator('#reading-mode-hint');
+
+      await expect(layoutSelect).toBeDisabled();
+      await expect(layoutSelect).toHaveAttribute('title', 'Fixed-layout book: layout switching is unavailable.');
+      await expect(layoutSelect).toHaveAttribute('aria-describedby', 'reading-mode-hint');
+      await expect(layoutHint).toBeVisible();
+      await expect(layoutHint).toHaveText('Fixed layout');
+
+      for (const colorScheme of ['light', 'dark'] as const) {
+        await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+
+        const [selectStyles, enabledButtonStyles] = await Promise.all([
+          layoutSelect.evaluate((el) => {
+            const style = getComputedStyle(el);
+            return {
+              color: style.color,
+              borderTopColor: style.borderTopColor,
+              borderTopStyle: style.borderTopStyle,
+              borderTopWidth: style.borderTopWidth,
+              opacity: style.opacity,
+              cursor: style.cursor,
+            };
+          }),
+          page.locator('#back-to-library').evaluate((el) => {
+            const style = getComputedStyle(el);
+            return {
+              color: style.color,
+              borderTopColor: style.borderTopColor,
+            };
+          }),
+        ]);
+
+        expect(selectStyles.opacity).toBe('1');
+        expect(selectStyles.cursor).toBe('not-allowed');
+        expect(selectStyles.borderTopStyle).toBe('solid');
+        expect(selectStyles.borderTopWidth).toBe('2px');
+        expect(selectStyles.color).not.toBe(enabledButtonStyles.color);
+        expect(selectStyles.borderTopColor).not.toBe(enabledButtonStyles.borderTopColor);
+      }
+
+      // Verify zero horizontal overflow with the visible hint at narrow viewports
+      for (const viewport of [
+        { width: 375, height: 667 },
+        { width: 640, height: 360 },
+      ]) {
+        await page.setViewportSize(viewport);
+        const overflow = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+        }));
+        expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
+      }
+
+      // Return to library and open a reflowable book -> Layout select re-enables and clears hint/attributes
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.getByRole('button', { name: 'Back to library' }).click();
+      await expect(page.locator('#library-view')).toBeVisible();
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'lantern-harbor.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableMultiPageEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+      await expect(layoutSelect).toBeEnabled();
+      await expect(layoutHint).toBeHidden();
+      expect(await layoutSelect.getAttribute('title')).toBeNull();
+      expect(await layoutSelect.getAttribute('aria-describedby')).toBeNull();
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });
