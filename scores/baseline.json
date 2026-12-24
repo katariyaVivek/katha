@@ -4,11 +4,11 @@
     "better": "lower"
   },
   "w3c.passRate": {
-    "value": 0.867925,
+    "value": 0.873016,
     "better": "higher"
   },
   "w3c.covered": {
-    "value": 0.257282,
+    "value": 0.305825,
     "better": "higher"
   }
 }

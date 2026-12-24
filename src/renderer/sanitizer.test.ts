@@ -1628,6 +1628,164 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(safeDataImg.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
   });
 
+  it('normalizes all standard -epub-* CSS properties across stylesheets and inline styles', () => {
+    const standardProps: ReadonlyArray<[string, string, string]> = [
+      ['-epub-hyphens', 'hyphens', 'auto'],
+      ['-epub-line-break', 'line-break', 'strict'],
+      ['-epub-text-align-last', 'text-align-last', 'justify'],
+      ['-epub-text-emphasis', 'text-emphasis', 'filled dot blue'],
+      ['-epub-text-emphasis-style', 'text-emphasis-style', 'open circle'],
+      ['-epub-text-emphasis-color', 'text-emphasis-color', 'blue'],
+      ['-epub-text-emphasis-position', 'text-emphasis-position', 'over left'],
+      ['-epub-text-orientation', 'text-orientation', 'upright'],
+      ['-epub-text-transform', 'text-transform', 'uppercase'],
+      ['-epub-text-underline-position', 'text-underline-position', 'under left'],
+      ['-epub-word-break', 'word-break', 'keep-all'],
+      ['-epub-writing-mode', 'writing-mode', 'vertical-rl'],
+    ];
+
+    for (const [prefixed, standard, value] of standardProps) {
+      // Inline style at start of string (with and without trailing semicolon)
+      expect(sanitizeCss(`${prefixed}: ${value};`)).toBe(`${standard}: ${value};`);
+      expect(sanitizeCss(`  ${prefixed}: ${value}`)).toBe(`  ${standard}: ${value}`);
+      // After `;`
+      expect(sanitizeCss(`margin: 1em; ${prefixed}: ${value};`)).toBe(`margin: 1em; ${standard}: ${value};`);
+      // After `{`
+      expect(sanitizeCss(`p { ${prefixed}: ${value}; }`)).toBe(`p { ${standard}: ${value}; }`);
+      expect(sanitizeCss(`p{${prefixed}:${value}}`)).toBe(`p{${standard}:${value}}`);
+      // Case-insensitive + !important
+      expect(sanitizeCss(`p { ${prefixed.toUpperCase()}: ${value} !important; }`)).toBe(
+        `p { ${standard}: ${value} !important; }`,
+      );
+    }
+  });
+
+  it('maps legacy EPUB 3.0 properties and values to modern CSS equivalents', () => {
+    // -epub-text-combine-horizontal -> text-combine-upright
+    expect(sanitizeCss('.tcy { -epub-text-combine-horizontal: all; }')).toBe('.tcy { text-combine-upright: all; }');
+    expect(sanitizeCss('.tcy { -epub-text-combine-horizontal: none; }')).toBe('.tcy { text-combine-upright: none; }');
+
+    // -epub-text-combine: horizontal -> text-combine-upright: all; none -> none
+    expect(sanitizeCss('.tcy { -epub-text-combine: horizontal; }')).toBe('.tcy { text-combine-upright: all; }');
+    expect(sanitizeCss('.tcy { -EPUB-Text-Combine: Horizontal !important; }')).toBe(
+      '.tcy { text-combine-upright: all !important; }',
+    );
+    expect(sanitizeCss('.tcy { -epub-text-combine: none; }')).toBe('.tcy { text-combine-upright: none; }');
+    expect(sanitizeCss('-epub-text-combine: horizontal')).toBe('text-combine-upright: all');
+
+    // text-transform: -epub-fullwidth and -epub-text-transform: -epub-fullwidth -> text-transform: full-width
+    expect(sanitizeCss('margin: 1em; text-transform: -epub-fullwidth;')).toBe(
+      'margin: 1em; text-transform: full-width;',
+    );
+    expect(sanitizeCss('-epub-text-transform: -epub-fullwidth;')).toBe('text-transform: full-width;');
+    expect(sanitizeCss('p { text-transform: uppercase -EPUB-FULLWIDTH !important; }')).toBe(
+      'p { text-transform: uppercase full-width !important; }',
+    );
+    expect(sanitizeCss('p { text-transform: none; }')).toBe('p { text-transform: none; }');
+
+    // text-orientation: sideways-right and -epub-text-orientation: sideways-right -> text-orientation: sideways
+    expect(sanitizeCss('.o { text-orientation: sideways-right; }')).toBe('.o { text-orientation: sideways; }');
+    expect(sanitizeCss('.o { -epub-text-orientation: sideways-right; }')).toBe('.o { text-orientation: sideways; }');
+    expect(sanitizeCss('-epub-text-orientation: SIDEWAYS-RIGHT !important')).toBe(
+      'text-orientation: sideways !important',
+    );
+    expect(sanitizeCss('.o { -epub-text-orientation: mixed; }')).toBe('.o { text-orientation: mixed; }');
+  });
+
+  it('does not rewrite -epub- substrings inside quoted strings, URLs, or selectors', () => {
+    const css = [
+      '.-epub-hyphens { color: red; }',
+      '#-epub-word-break { color: blue; }',
+      '[data-prop="-epub-writing-mode: vertical-rl"] { color: green; }',
+      'text-transform:hover { color: purple; }',
+      '.note::before { content: "-epub-hyphens: auto; text-transform: -epub-fullwidth; -epub-text-combine: horizontal"; }',
+      ".alt::after { content: '-epub-writing-mode: vertical-rl; text-orientation: sideways-right'; }",
+      '.bg { background-image: url(-epub-writing-mode/bg.png); }',
+      '.bg2 { background-image: url("-epub-text-combine/icon.png"); }',
+      '.custom { --my-var: -epub-fullwidth; }',
+    ].join('\n');
+
+    expect(sanitizeCss(css)).toBe(css);
+
+    // Ensure identifier boundaries prevent partial keyword rewrites
+    expect(sanitizeCss('p { -epub-writing-mode: horizontal-tb; }')).toBe('p { writing-mode: horizontal-tb; }');
+    expect(sanitizeCss('p { text-orientation: sideways-right-custom; }')).toBe(
+      'p { text-orientation: sideways-right-custom; }',
+    );
+    expect(sanitizeCss('p { text-transform: -epub-fullwidth-extra; }')).toBe(
+      'p { text-transform: -epub-fullwidth-extra; }',
+    );
+  });
+
+  it('normalizes -epub-* CSS across <style> blocks, inline style attributes, and external text/css resources while preserving security sanitization', async () => {
+    const createdBlobs: string[] = [];
+    const blobPayloads: string[] = [];
+    vi.stubGlobal('URL', {
+      createObjectURL: (blob: Blob) => {
+        const id = `blob:http://localhost:4173/epub-css-${createdBlobs.length}`;
+        createdBlobs.push(id);
+        void blob.text().then((t) => blobPayloads.push(t));
+        return id;
+      },
+      revokeObjectURL: () => undefined,
+    });
+
+    // 1. <style> block + inline style attribute via sanitizeMarkupDocument
+    const head = new FakeElement('head');
+    const styleEl = new FakeElement(
+      'style',
+      {},
+      {
+        textContent:
+          '@import "https://evil.example/a.css"; .tcy { -epub-text-combine: horizontal; } .v { -epub-text-orientation: sideways-right; }',
+      },
+    );
+    head.appendChild(styleEl);
+
+    const body = new FakeElement('body', { style: '-epub-writing-mode: vertical-rl;' });
+    const para = new FakeElement(
+      'p',
+      { style: 'margin: 1em; text-transform: -epub-fullwidth; -epub-hyphens: auto;' },
+      { textContent: 'Hello' },
+    );
+    body.appendChild(para);
+
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const fakeDoc = new FakeDocument(root, head);
+
+    vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+    vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+    sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(blobPayloads.length).toBeGreaterThanOrEqual(2);
+    const styleSheetCss = blobPayloads[0]!;
+    expect(styleSheetCss).not.toContain('evil.example');
+    expect(styleSheetCss).toContain('text-combine-upright: all;');
+    expect(styleSheetCss).toContain('text-orientation: sideways;');
+
+    const inlineSheetCss = blobPayloads[1]!;
+    expect(inlineSheetCss).toContain('writing-mode: vertical-rl;');
+    expect(inlineSheetCss).toContain('text-transform: full-width;');
+    expect(inlineSheetCss).toContain('hyphens: auto;');
+
+    // 2. External text/css resource via attachSecurityTransforms
+    const target = new EventTarget();
+    attachSecurityTransforms(target);
+    const detail: { data: string | Blob | Promise<string | Blob>; type?: string | Promise<string> } = {
+      data: 'body { -epub-line-break: strict; background: url("https://evil.example/p.png"); }',
+      type: 'text/css',
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail }));
+    const outCss = await detail.data;
+    expect(typeof outCss).toBe('string');
+    expect(outCss).toContain('line-break: strict;');
+    expect(outCss).not.toContain('evil.example');
+  });
+
   it('enforces ADR 001 adapter isolation: no file outside src/renderer/ imports from vendor/foliate-js', () => {
     const srcRoot = resolve(process.cwd(), 'src');
     const rendererRoot = resolve(srcRoot, 'renderer');

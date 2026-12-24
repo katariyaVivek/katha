@@ -85,6 +85,16 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `cnt-css-fonts_tt` | `cnt` | Verifies TrueType (`.ttf`) `@font-face` loads via `document.fonts` and applies to `.font-truetype`. |
 | `cnt-css-fonts_woff` | `cnt` | Verifies WOFF (`.woff`) `@font-face` loads via `document.fonts` and applies to `.font-woff`. |
 | `cnt-css-fonts_woff2` | `cnt` | Verifies WOFF2 (`.woff2`) `@font-face` loads via `document.fonts` and applies to `.font-woff2`. |
+| `css-epub-hyphens` | `css` | Verifies inline `-epub-hyphens` (`none`, `manual`, `auto`) normalizes and applies computed `hyphens` styles. |
+| `css-epub-line-break` | `css` | Verifies `<style>` `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) applies computed `line-break` styles. |
+| `css-epub-text-align-last` | `css` | Verifies inline `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) applies computed `text-align-last` styles. |
+| `css-epub-text-combine-horizontal` | `css` | Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` (`none`, `horizontal`) map to computed `text-combine-upright` (`none`, `all`). |
+| `css-epub-text-emphasis` | `css` | Verifies `-epub-text-emphasis-style`, `-color`, and `-position` across all spine sections apply computed `text-emphasis-*` styles. |
+| `css-epub-text-orientation` | `css` | Verifies `-epub-text-orientation` (`mixed`, `upright`, `sideways`, and legacy `sideways-right`) applies computed `text-orientation` styles. |
+| `css-epub-text-transform` | `css` | Verifies inline `text-transform: -epub-fullwidth` maps to computed `text-transform: full-width`. |
+| `css-epub-text-underline-position` | `css` | Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) across spine sections applies computed `text-underline-position`. |
+| `css-epub-word-break` | `css` | Verifies inline `-epub-word-break` (`normal`, `keep-all`, `break-all`) applies computed `word-break` styles. |
+| `css-epub-writing-mode` | `css` | Verifies inline `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) across spine sections applies computed `writing-mode`. |
 | `ocf-package_arbitrary` | `ocf` | Verifies `META-INF/container.xml` selects the package in `FOO/BAR/package.opf` rather than `EPUB/` or `OEBPS/`. |
 | `ocf-package_multiple` | `ocf` | Verifies the reading system uses the first `<rootfile>` entry in `META-INF/container.xml`. |
 | `ocf-metainf-inc` | `ocf` | Verifies an extra non-reserved file in `META-INF/` is ignored without error. |

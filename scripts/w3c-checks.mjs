@@ -444,6 +444,418 @@ export const W3C_CHECKS = [
     run: (ctx) => checkFontFaceLoads(ctx, 'Macondo', '.font-woff2'),
   },
 
+  // --- EPUB Prefixed CSS (css) ---
+  {
+    id: 'css-epub-hyphens',
+    group: 'css',
+    description: 'Verifies inline `-epub-hyphens` (`none`, `manual`, `auto`) normalizes and applies computed `hyphens` styles.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const res = await settled.frame.evaluate(() => {
+        const paragraphs = [...document.querySelectorAll('p')];
+        const findHyphens = (needle) => {
+          const el = paragraphs.find((p) => (p.textContent ?? '').includes(needle));
+          return el ? getComputedStyle(el).hyphens : null;
+        };
+        return {
+          body: getComputedStyle(document.body).hyphens,
+          none: findHyphens('The nineteenth century'),
+          manual: findHyphens('The art\u00ADist'),
+          auto: findHyphens('Those who go beneath'),
+        };
+      });
+      if (res.body !== 'none' || res.none !== 'none' || res.manual !== 'manual' || res.auto !== 'auto') {
+        return { pass: false, detail: `Computed hyphens mismatch (${JSON.stringify(res)})` };
+      }
+      return { pass: true, detail: 'Applied -epub-hyphens (none, manual, auto)' };
+    },
+  },
+  {
+    id: 'css-epub-line-break',
+    group: 'css',
+    description: 'Verifies `<style>` `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) applies computed `line-break` styles.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const res = await settled.frame.evaluate(() => {
+        const getVal = (sel) => {
+          const el = document.querySelector(sel);
+          return el ? getComputedStyle(el).lineBreak : null;
+        };
+        return {
+          auto: getVal('p.auto'),
+          loose: getVal('p.loose'),
+          normal: getVal('p.normal'),
+          strict: getVal('p.strict'),
+        };
+      });
+      if (res.auto !== 'auto' || res.loose !== 'loose' || res.normal !== 'normal' || res.strict !== 'strict') {
+        return { pass: false, detail: `Computed line-break mismatch (${JSON.stringify(res)})` };
+      }
+      return { pass: true, detail: 'Applied -epub-line-break (auto, loose, normal, strict)' };
+    },
+  },
+  {
+    id: 'css-epub-text-align-last',
+    group: 'css',
+    description: 'Verifies inline `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) applies computed `text-align-last` styles.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const res = await settled.frame.evaluate(() => {
+        const paragraphs = [...document.querySelectorAll('p')];
+        const findAlign = (needle) => {
+          const el = paragraphs.find((p) => (p.textContent ?? '').includes(needle));
+          return el ? getComputedStyle(el).textAlignLast : null;
+        };
+        return {
+          auto: findAlign('Alice was beginning'),
+          start: findAlign('So she was considering'),
+          end: findAlign('There was nothing so very remarkable'),
+          left: findAlign('Alice started to her feet'),
+          right: findAlign('The rabbit-hole went straight on'),
+          center: findAlign('Either the well was very deep'),
+          justify: findAlign('She took down a jar'),
+        };
+      });
+      const expected = {
+        auto: 'auto',
+        start: 'start',
+        end: 'end',
+        left: 'left',
+        right: 'right',
+        center: 'center',
+        justify: 'justify',
+      };
+      for (const [key, val] of Object.entries(expected)) {
+        if (res[key] !== val) {
+          return { pass: false, detail: `Computed text-align-last mismatch (${JSON.stringify(res)})` };
+        }
+      }
+      return { pass: true, detail: 'Applied -epub-text-align-last (auto, start, end, left, right, center, justify)' };
+    },
+  },
+  {
+    id: 'css-epub-text-combine-horizontal',
+    group: 'css',
+    description: 'Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` (`none`, `horizontal`) map to computed `text-combine-upright` (`none`, `all`).',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const res = await settled.frame.evaluate(() => {
+        const getCombine = (sel) => {
+          const el = document.querySelector(sel);
+          return el ? getComputedStyle(el).textCombineUpright : null;
+        };
+        return {
+          writingMode: getComputedStyle(document.documentElement).writingMode,
+          horizNone: getCombine('.epub-text-combine-horizontal-none'),
+          horizAll: getCombine('.epub-text-combine-horizontal-all'),
+          legacyNone: getCombine('.epub-text-combine-none'),
+          legacyHoriz: getCombine('.epub-text-combine-horizontal'),
+        };
+      });
+      if (
+        res.writingMode !== 'vertical-rl' ||
+        res.horizNone !== 'none' ||
+        res.horizAll !== 'all' ||
+        res.legacyNone !== 'none' ||
+        res.legacyHoriz !== 'all'
+      ) {
+        return { pass: false, detail: `Computed text-combine-upright mismatch (${JSON.stringify(res)})` };
+      }
+      return { pass: true, detail: 'Applied -epub-text-combine-horizontal and legacy -epub-text-combine' };
+    },
+  },
+  {
+    id: 'css-epub-text-emphasis',
+    group: 'css',
+    description: 'Verifies `-epub-text-emphasis-style`, `-color`, and `-position` across all spine sections apply computed `text-emphasis-*` styles.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const sec1 = await settled.frame.evaluate(() => {
+        const read = (sel) => {
+          const el = document.querySelector(sel);
+          if (!el) return null;
+          const cs = getComputedStyle(el);
+          return {
+            style: cs.textEmphasisStyle,
+            color: cs.textEmphasisColor,
+            position: cs.textEmphasisPosition,
+          };
+        };
+        return {
+          filledDot: read('.emphasis-filled-dot'),
+          filledCircle: read('.emphasis-filled-circle'),
+          filledDoubleCircle: read('.emphasis-filled-double-circle'),
+          filledTriangle: read('.emphasis-filled-double-triangle'),
+          filledSesame: read('.emphasis-filled-sesame'),
+          charA: read('.emphasis-a'),
+          openDot: read('.emphasis-open-dot'),
+          blueDot: read('.emphasis-filled-dot-blue'),
+          underDot: read('.emphasis-filled-dot-under'),
+        };
+      });
+      const hasStyle = (entry, token) =>
+        Boolean(entry && entry.style && entry.style !== 'none' && entry.style.includes(token));
+      if (
+        !hasStyle(sec1.filledDot, 'dot') ||
+        !hasStyle(sec1.filledCircle, 'circle') ||
+        !hasStyle(sec1.filledDoubleCircle, 'double-circle') ||
+        !hasStyle(sec1.filledTriangle, 'triangle') ||
+        !hasStyle(sec1.filledSesame, 'sesame') ||
+        !hasStyle(sec1.charA, 'a') ||
+        sec1.openDot?.style !== 'open dot' ||
+        !hasStyle(sec1.blueDot, 'dot') ||
+        sec1.blueDot?.color !== 'rgb(0, 0, 255)' ||
+        !hasStyle(sec1.underDot, 'dot') ||
+        !sec1.underDot?.position?.includes('under')
+      ) {
+        return { pass: false, detail: `Section 1 text-emphasis mismatch (${JSON.stringify(sec1)})` };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame2 = await waitForChapterFrameWithText(ctx.page, 'forces from the rest of the Greeks', 5000);
+      if (!frame2) {
+        return { pass: false, detail: 'Section 2 of css-epub-text-emphasis did not render' };
+      }
+      const sec2 = await frame2.evaluate(() => {
+        const el = document.querySelector('.emphasis-filled-dot-over-left');
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        return { style: cs.textEmphasisStyle, position: cs.textEmphasisPosition };
+      });
+      if (!hasStyle(sec2, 'dot') || !sec2?.position?.includes('over') || !sec2?.position?.includes('left')) {
+        return { pass: false, detail: `Section 2 text-emphasis-position mismatch (${JSON.stringify(sec2)})` };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame3 = await waitForChapterFrameWithText(ctx.page, 'emphasis marks appear to the right', 5000);
+      if (!frame3) {
+        return { pass: false, detail: 'Section 3 of css-epub-text-emphasis did not render' };
+      }
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame4 = await waitForChapterFrameWithText(ctx.page, 'supplicates Jupiter', 5000);
+      if (!frame4) {
+        return { pass: false, detail: 'Section 4 of css-epub-text-emphasis did not render' };
+      }
+      const sec4 = await frame4.evaluate(() => {
+        const el = document.querySelector('.emphasis-filled-dot-over-right');
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        return { style: cs.textEmphasisStyle, position: cs.textEmphasisPosition };
+      });
+      const pos4 = sec4?.position ?? '';
+      if (!hasStyle(sec4, 'dot') || !(pos4 === 'over' || pos4 === 'over right' || pos4 === 'right over')) {
+        return { pass: false, detail: `Section 4 text-emphasis-position mismatch (${JSON.stringify(sec4)})` };
+      }
+
+      return { pass: true, detail: 'Applied -epub-text-emphasis-style, -color, and -position across sections' };
+    },
+  },
+  {
+    id: 'css-epub-text-orientation',
+    group: 'css',
+    description: 'Verifies `-epub-text-orientation` (`mixed`, `upright`, `sideways`, and legacy `sideways-right`) applies computed `text-orientation` styles.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame2 = await waitForChapterFrameWithText(ctx.page, 'turned 90 degrees', 5000);
+      if (!frame2) {
+        return { pass: false, detail: 'Section 2 of css-epub-text-orientation did not render' };
+      }
+      const res = await frame2.evaluate(() => {
+        const getOrient = (sel) => {
+          const el = document.querySelector(sel);
+          return el ? getComputedStyle(el).textOrientation : null;
+        };
+        return {
+          writingMode: getComputedStyle(document.documentElement).writingMode,
+          mixed: getOrient('.text-orientation-mixed'),
+          upright: getOrient('.text-orientation-upright'),
+          sideways: getOrient('.text-orientation-sideways'),
+          sidewaysRight: getOrient('.text-orientation-sideways-right'),
+        };
+      });
+      if (
+        res.writingMode !== 'vertical-rl' ||
+        res.mixed !== 'mixed' ||
+        res.upright !== 'upright' ||
+        res.sideways !== 'sideways' ||
+        res.sidewaysRight !== 'sideways'
+      ) {
+        return { pass: false, detail: `Computed text-orientation mismatch (${JSON.stringify(res)})` };
+      }
+      return { pass: true, detail: 'Applied -epub-text-orientation (mixed, upright, sideways, sideways-right)' };
+    },
+  },
+  {
+    id: 'css-epub-text-transform',
+    group: 'css',
+    description: 'Verifies inline `text-transform: -epub-fullwidth` maps to computed `text-transform: full-width`.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const res = await settled.frame.evaluate(() => {
+        const target = [...document.querySelectorAll('p')].find((p) =>
+          (p.textContent ?? '').includes('123456abcdef'),
+        );
+        return {
+          writingMode: getComputedStyle(document.documentElement).writingMode,
+          textTransform: target ? getComputedStyle(target).textTransform : null,
+        };
+      });
+      if (res.writingMode !== 'vertical-rl' || res.textTransform !== 'full-width') {
+        return { pass: false, detail: `Computed text-transform mismatch (${JSON.stringify(res)})` };
+      }
+      return { pass: true, detail: 'Applied text-transform: -epub-fullwidth -> full-width' };
+    },
+  },
+  {
+    id: 'css-epub-text-underline-position',
+    group: 'css',
+    description: 'Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) across spine sections applies computed `text-underline-position`.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const sec1 = await settled.frame.evaluate(() => getComputedStyle(document.documentElement).textUnderlinePosition);
+      if (sec1 !== 'auto') {
+        return { pass: false, detail: `Section 1 text-underline-position expected "auto", got "${sec1}"` };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame2 = await waitForChapterFrameWithText(ctx.page, 'former fame', 5000);
+      if (!frame2) {
+        return { pass: false, detail: 'Section 2 of css-epub-text-underline-position did not render' };
+      }
+      const sec2 = await frame2.evaluate(() => getComputedStyle(document.documentElement).textUnderlinePosition);
+      if (sec2 !== 'under') {
+        return { pass: false, detail: `Section 2 text-underline-position expected "under", got "${sec2}"` };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame3 = await waitForChapterFrameWithText(ctx.page, '或日の暮方の事である', 5000);
+      if (!frame3) {
+        return { pass: false, detail: 'Section 3 of css-epub-text-underline-position did not render' };
+      }
+      const sec3 = await frame3.evaluate(() => ({
+        writingMode: getComputedStyle(document.documentElement).writingMode,
+        pos: getComputedStyle(document.documentElement).textUnderlinePosition,
+      }));
+      if (sec3.writingMode !== 'vertical-rl' || !sec3.pos.includes('under') || !sec3.pos.includes('left')) {
+        return { pass: false, detail: `Section 3 text-underline-position mismatch (${JSON.stringify(sec3)})` };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame4 = await waitForChapterFrameWithText(ctx.page, 'sits to the right', 5000);
+      if (!frame4) {
+        return { pass: false, detail: 'Section 4 of css-epub-text-underline-position did not render' };
+      }
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame5 = await waitForChapterFrameWithText(ctx.page, '羅生門', 5000);
+      if (!frame5) {
+        return { pass: false, detail: 'Section 5 of css-epub-text-underline-position did not render' };
+      }
+      const sec5 = await frame5.evaluate(() => ({
+        writingMode: getComputedStyle(document.documentElement).writingMode,
+        pos: getComputedStyle(document.documentElement).textUnderlinePosition,
+      }));
+      if (sec5.writingMode !== 'vertical-rl' || !sec5.pos.includes('under') || !sec5.pos.includes('right')) {
+        return { pass: false, detail: `Section 5 text-underline-position mismatch (${JSON.stringify(sec5)})` };
+      }
+
+      return { pass: true, detail: 'Applied -epub-text-underline-position (auto, under, under left, under right)' };
+    },
+  },
+  {
+    id: 'css-epub-word-break',
+    group: 'css',
+    description: 'Verifies inline `-epub-word-break` (`normal`, `keep-all`, `break-all`) applies computed `word-break` styles.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const res = await settled.frame.evaluate(() => {
+        const paragraphs = [...document.querySelectorAll('p')];
+        const findBreak = (needle) => {
+          const el = paragraphs.find((p) => (p.textContent ?? '').includes(needle));
+          return el ? getComputedStyle(el).wordBreak : null;
+        };
+        return {
+          normal: findBreak('The family of Dashwood'),
+          keepAll: findBreak('The late owner of this estate'),
+          breakAll: findBreak('In the society of his nephew'),
+        };
+      });
+      if (res.normal !== 'normal' || res.keepAll !== 'keep-all' || res.breakAll !== 'break-all') {
+        return { pass: false, detail: `Computed word-break mismatch (${JSON.stringify(res)})` };
+      }
+      return { pass: true, detail: 'Applied -epub-word-break (normal, keep-all, break-all)' };
+    },
+  },
+  {
+    id: 'css-epub-writing-mode',
+    group: 'css',
+    description: 'Verifies inline `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) across spine sections applies computed `writing-mode`.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const sec1 = await settled.frame.evaluate(() => {
+        const target = [...document.querySelectorAll('p')].find((p) =>
+          (p.textContent ?? '').includes('renders horizontally'),
+        );
+        return target ? getComputedStyle(target).writingMode : null;
+      });
+      if (sec1 !== 'horizontal-tb') {
+        return { pass: false, detail: `Section 1 writing-mode expected "horizontal-tb", got "${sec1}"` };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame2 = await waitForChapterFrameWithText(ctx.page, 'starting from the right-hand side', 5000);
+      if (!frame2) {
+        return { pass: false, detail: 'Section 2 of css-epub-writing-mode did not render' };
+      }
+      const sec2 = await frame2.evaluate(() => getComputedStyle(document.body).writingMode);
+      if (sec2 !== 'vertical-rl') {
+        return { pass: false, detail: `Section 2 writing-mode expected "vertical-rl", got "${sec2}"` };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame3 = await waitForChapterFrameWithText(ctx.page, 'starting from the left-hand side', 5000);
+      if (!frame3) {
+        return { pass: false, detail: 'Section 3 of css-epub-writing-mode did not render' };
+      }
+      const sec3 = await frame3.evaluate(() => getComputedStyle(document.body).writingMode);
+      if (sec3 !== 'vertical-lr') {
+        return { pass: false, detail: `Section 3 writing-mode expected "vertical-lr", got "${sec3}"` };
+      }
+
+      return { pass: true, detail: 'Applied -epub-writing-mode (horizontal-tb, vertical-rl, vertical-lr)' };
+    },
+  },
+
   // --- OCF (ocf) ---
   {
     id: 'ocf-package_arbitrary',
