@@ -74,6 +74,7 @@ vi.mock('./reader-view', () => ({
       setSelectedTocHref: vi.fn(),
       syncTocLocation: vi.fn(),
       closeTocIfNarrow: vi.fn(),
+      handleContentKeydown: vi.fn(),
       bindKeyboardShortcuts: vi.fn(),
     };
   },
