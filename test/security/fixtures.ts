@@ -1148,6 +1148,48 @@ export function createUnclosedCssAndSvgAttrEpub(): Buffer {
 }
 
 /**
+ * SEC-04 fixture: EPUB archive whose `META-INF/container.xml` references a percent-encoded
+ * OPF entry path (`OEBPS/content.%6fpf`) that matches a literal ZIP entry containing
+ * disallowed OPF manifest references.
+ */
+export function createPercentEncodedOpfPathEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Percent-encoded OPF path bypass.</p>');
+  const containerWithPercentEncodedOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.%6fpf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>
+`;
+  const hostileOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="remote" href="https://evil.example/chapter.xhtml" media-type="application/xhtml+xml"/>
+    <item id="escape" href="../../evil.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerWithPercentEncodedOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.%6fpf', data: hostileOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
  * SEC-01 / SEC-02 fixture: structurally valid XHTML EPUB chapter that omits a top-level
  * XHTML `<head>` and includes an SVG-namespaced `<head>` to attempt dropping Layer 3 CSP.
  */
@@ -1465,5 +1507,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'XHTML chapter omitting top-level <head> with SVG-namespaced <head> attempting to drop Layer 3 CSP',
     expectArchiveValid: true,
     build: createSvgHeadCspBypassEpub,
+  },
+  {
+    id: 'percent-encoded-opf-path',
+    invariantId: 'SEC-04',
+    threatCategory: 'Percent-encoded OPF rootfile path bypassing OPF manifest validation',
+    expectArchiveValid: false,
+    build: createPercentEncodedOpfPathEpub,
   },
 ];

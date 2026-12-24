@@ -17,6 +17,7 @@ import {
   createOpfManifestTraversalEpub,
   createOverlappingRangeEpub,
   createPathTraversalEpub,
+  createPercentEncodedOpfPathEpub,
   createQuotedGtXmlAttributeEpub,
   createUnicodePathExtraFieldEpub,
   createValidEpub,
@@ -253,5 +254,56 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     ]);
     const badContainerRes = await validateEpubArchive(badContainerZip);
     expect(badContainerRes.ok).toBe(false);
+  });
+
+  it('validates both raw and percent-decoded OPF rootfile paths and rejects unresolved rootfile targets', async () => {
+    const makeContainer = (fullPath: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="${fullPath}" media-type="application/oebps-package+xml"/></rootfiles></container>`;
+    const makeOpf = (extraItem = '') =>
+      `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>${extraItem}</manifest><spine><itemref idref="ch1"/></spine></package>`;
+
+    // 1. Percent-encoded OPF bypass fixture must fail with manifest violations
+    const percentBypass = await validateEpubArchive(createPercentEncodedOpfPathEpub());
+    expect(percentBypass.ok).toBe(false);
+    expect(
+      percentBypass.violations.some((v) => v.code === 'INVALID_ENTRY_NAME' || v.code === 'PATH_TRAVERSAL'),
+    ).toBe(true);
+
+    // 2. Decoy benign decoded OPF must not shadow a malicious percent-encoded OPF
+    const decoyShadowZip = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: makeContainer('OEBPS/content.%6fpf'), method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: makeOpf(), method: ZIP_METHOD_DEFLATE },
+      {
+        name: 'OEBPS/content.%6fpf',
+        data: makeOpf('<item id="evil" href="https://evil.example/exfil.xhtml" media-type="application/xhtml+xml"/>'),
+        method: ZIP_METHOD_DEFLATE,
+      },
+      { name: 'OEBPS/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+    ]);
+    const decoyShadowRes = await validateEpubArchive(decoyShadowZip);
+    expect(decoyShadowRes.ok).toBe(false);
+    expect(decoyShadowRes.violations.some((v) => v.code === 'INVALID_ENTRY_NAME')).toBe(true);
+
+    // 3. Unresolved rootfile target must fail with MALFORMED_ARCHIVE instead of silently skipping
+    const missingRootfileZip = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: makeContainer('OEBPS/missing.opf'), method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+    ]);
+    const missingRootfileRes = await validateEpubArchive(missingRootfileZip);
+    expect(missingRootfileRes.ok).toBe(false);
+    expect(missingRootfileRes.violations.some((v) => v.code === 'MALFORMED_ARCHIVE')).toBe(true);
+
+    // 4. Valid benign literal-percent OPF control must pass with zero violations
+    const benignLiteralPercentZip = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: makeContainer('OEBPS/content.%6fpf'), method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.%6fpf', data: makeOpf(), method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+    ]);
+    const benignLiteralPercentRes = await validateEpubArchive(benignLiteralPercentZip);
+    expect(benignLiteralPercentRes.ok).toBe(true);
+    expect(benignLiteralPercentRes.violations).toEqual([]);
   });
 });
