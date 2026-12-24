@@ -1139,7 +1139,7 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
         this.anchor = href === null ? null : { getAttribute: (name: string) => (name === 'href' ? href : null) };
       }
       closest(selector: string) {
-        return selector === 'a[href]' ? this.anchor : null;
+        return selector.split(',').some((part) => part.trim() === 'a[href]') ? this.anchor : null;
       }
     }
 
@@ -1436,6 +1436,107 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     }
 
     expect(forwardedKeys).toEqual(['ArrowRight', 'ArrowLeft', 'Escape']);
+    await session.close();
+  });
+
+  it('intercepts click and auxclick on a[href], SVG a[*|href], and area[href], blocking unsafe schemes and auxclick navigation', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    mockResolveHrefImpl = (href: string) => ({ index: 1, anchor: () => href.length });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'paginated' });
+    const paginator = createdElements[0]!;
+    paginator.goToTargets.length = 0;
+
+    const fakeDocTarget = new EventTarget();
+    const fakeDoc = Object.assign(fakeDocTarget, { title: 'Chapter 1' }) as unknown as Document;
+    paginator.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+
+    const makeLinkTarget = (opts: {
+      href?: string | null;
+      xlinkHref?: string | null;
+      selectorMatches?: boolean;
+    }): Element => {
+      const linkEl = {
+        nodeType: 1,
+        getAttribute(name: string) {
+          if (name === 'href') return opts.href ?? null;
+          if (name === 'xlink:href') return opts.xlinkHref ?? null;
+          return null;
+        },
+        getAttributeNS(ns: string, localName: string) {
+          if (ns === 'http://www.w3.org/1999/xlink' && localName === 'href') {
+            return opts.xlinkHref ?? null;
+          }
+          return null;
+        },
+        closest(selector: string) {
+          if (opts.selectorMatches === false) return null;
+          expect(selector).toBe('a[href], a[*|href], area[href]');
+          return linkEl;
+        },
+      };
+      return linkEl as unknown as Element;
+    };
+
+    const dispatchLinkEvent = (type: 'click' | 'auxclick', target: Element): { defaultPrevented: boolean } => {
+      let prevented = false;
+      const evt = new Event(type, { cancelable: true });
+      Object.defineProperties(evt, {
+        target: { value: target },
+        defaultPrevented: { get: () => prevented },
+        preventDefault: {
+          value: () => {
+            prevented = true;
+          },
+        },
+      });
+      fakeDocTarget.dispatchEvent(evt);
+      return { defaultPrevented: prevented };
+    };
+
+    // Unsafe schemes on a[href], SVG a[*|href], and area[href] are prevented and never navigate
+    for (const target of [
+      makeLinkTarget({ href: 'mailto:reader@evil.example' }),
+      makeLinkTarget({ xlinkHref: 'ms-msdt:/id%20PCWDiagnostic' }),
+      makeLinkTarget({ href: 'ftp://evil.example/file.zip' }),
+      makeLinkTarget({ href: 'custom-app://launch' }),
+      makeLinkTarget({ href: '//evil.example/proto-relative' }),
+    ]) {
+      const clickRes = dispatchLinkEvent('click', target);
+      expect(clickRes.defaultPrevented).toBe(true);
+      const auxRes = dispatchLinkEvent('auxclick', target);
+      expect(auxRes.defaultPrevented).toBe(true);
+    }
+    expect(paginator.goToTargets).toEqual([]);
+
+    // auxclick on a valid internal link prevents default and skips navigation
+    const validInternalTarget = makeLinkTarget({ href: 'chapter2.xhtml#sec1' });
+    const auxInternal = dispatchLinkEvent('auxclick', validInternalTarget);
+    expect(auxInternal.defaultPrevented).toBe(true);
+    expect(paginator.goToTargets).toEqual([]);
+
+    // Primary click on a valid internal link navigates via rendererEl.goTo
+    const clickInternal = dispatchLinkEvent('click', validInternalTarget);
+    expect(clickInternal.defaultPrevented).toBe(true);
+    expect(paginator.goToTargets).toHaveLength(1);
+    expect(paginator.goToTargets[0]?.index).toBe(1);
+
+    // Primary click on an internal SVG xlink:href link also navigates safely
+    const validSvgTarget = makeLinkTarget({ xlinkHref: 'chapter2.xhtml#diagram' });
+    const clickSvg = dispatchLinkEvent('click', validSvgTarget);
+    expect(clickSvg.defaultPrevented).toBe(true);
+    expect(paginator.goToTargets).toHaveLength(2);
+
     await session.close();
   });
 });

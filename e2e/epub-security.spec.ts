@@ -29,6 +29,7 @@ import {
   createTextXmlSpineEpub,
   createUnclosedCssAndSvgAttrEpub,
   createUnicodePathExtraFieldEpub,
+  createUnsafeSchemeLinksEpub,
   createValidSvgSpineAndEmbeddedSvgEpub,
   createXsltProcessingInstructionEpub,
   createZip64SentinelEpub,
@@ -212,6 +213,12 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       fileName: 'svg-head-csp-bypass.epub',
       build: createSvgHeadCspBypassEpub,
       verifyActiveCspFetchBlock: true,
+    },
+    {
+      name: 'createUnsafeSchemeLinksEpub (mailto:, ms-msdt: SVG xlink:href, ftp:// area, custom-app:// links)',
+      fileName: 'unsafe-scheme-links.epub',
+      build: createUnsafeSchemeLinksEpub,
+      clickInteractiveElements: true,
     },
   ];
 
@@ -685,6 +692,108 @@ test.describe('chapter iframe external link blocking', () => {
     expect(page.url()).toBe(pageUrlBefore);
     expect(chapterFrame.url()).toBe(frameUrlBefore);
     await expect(chapterFrame.locator('#external-link')).toBeVisible();
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('strips unsafe URI schemes on a, SVG a[xlink:href], and area and blocks primary and middle clicks with zero navigation or network requests', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const popups: string[] = [];
+    page.on('popup', (popup) => {
+      popups.push(popup.url());
+    });
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'unsafe-scheme-links.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createUnsafeSchemeLinksEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
+    const chapterFrame = await waitForBlobChapterFrame(page, '#mailto-link');
+
+    // 1. Verify Layer 2 sanitization stripped all unsafe link attributes while preserving safe fragment href
+    const linkAttrs = await chapterFrame.evaluate(() => {
+      const xlinkNs = 'http://www.w3.org/1999/xlink';
+      const mailto = document.querySelector('#mailto-link');
+      const customApp = document.querySelector('#custom-app-link');
+      const svgMsdt = document.querySelector('#svg-msdt-link');
+      const areaFtp = document.querySelector('#area-ftp-link');
+      const safeFrag = document.querySelector('#safe-fragment-link');
+      return {
+        mailtoHref: mailto?.getAttribute('href') ?? null,
+        customAppHref: customApp?.getAttribute('href') ?? null,
+        svgMsdtHref: svgMsdt?.getAttribute('href') ?? null,
+        svgMsdtXlinkHref: svgMsdt?.getAttributeNS(xlinkNs, 'href') ?? svgMsdt?.getAttribute('xlink:href') ?? null,
+        areaFtpHref: areaFtp?.getAttribute('href') ?? null,
+        safeFragHref: safeFrag?.getAttribute('href') ?? null,
+      };
+    });
+
+    expect(linkAttrs.mailtoHref).toBeNull();
+    expect(linkAttrs.customAppHref).toBeNull();
+    expect(linkAttrs.svgMsdtHref).toBeNull();
+    expect(linkAttrs.svgMsdtXlinkHref).toBeNull();
+    expect(linkAttrs.areaFtpHref).toBeNull();
+    expect(linkAttrs.safeFragHref).toBe('#footnote-1');
+
+    const pageUrlBefore = page.url();
+    const frameUrlBefore = chapterFrame.url();
+
+    // 2. Primary and middle clicks on stripped elements cause zero navigation or popups
+    for (const selector of ['#mailto-link', '#custom-app-link', '#svg-msdt-link']) {
+      await chapterFrame.locator(selector).click();
+      await chapterFrame.locator(selector).click({ button: 'middle' });
+    }
+
+    // 3. Verify attachChapterLinkHandler intercepts click and auxclick on a[href], SVG a[*|href], and area[href]
+    const interceptionCheck = await chapterFrame.evaluate(() => {
+      const xlinkNs = 'http://www.w3.org/1999/xlink';
+      const mailto = document.querySelector('#mailto-link')!;
+      const svgMsdt = document.querySelector('#svg-msdt-link')!;
+      const areaFtp = document.querySelector('#area-ftp-link')!;
+      const safeFrag = document.querySelector('#safe-fragment-link')!;
+
+      // Temporarily restore attributes inside the live frame to test Layer 3 link handler defense-in-depth
+      mailto.setAttribute('href', 'mailto:reader@evil.example');
+      svgMsdt.setAttributeNS(xlinkNs, 'xlink:href', 'ms-msdt:/id%20PCWDiagnostic');
+      areaFtp.setAttribute('href', 'ftp://evil.example/download.zip');
+
+      const dispatchAndCheck = (el: Element, eventType: 'click' | 'auxclick'): boolean => {
+        const evt = new MouseEvent(eventType, { bubbles: true, cancelable: true, button: eventType === 'auxclick' ? 1 : 0 });
+        el.dispatchEvent(evt);
+        return evt.defaultPrevented;
+      };
+
+      return {
+        mailtoClickPrevented: dispatchAndCheck(mailto, 'click'),
+        mailtoAuxPrevented: dispatchAndCheck(mailto, 'auxclick'),
+        svgClickPrevented: dispatchAndCheck(svgMsdt, 'click'),
+        svgAuxPrevented: dispatchAndCheck(svgMsdt, 'auxclick'),
+        areaClickPrevented: dispatchAndCheck(areaFtp, 'click'),
+        areaAuxPrevented: dispatchAndCheck(areaFtp, 'auxclick'),
+        safeFragAuxPrevented: dispatchAndCheck(safeFrag, 'auxclick'),
+      };
+    });
+
+    expect(interceptionCheck).toEqual({
+      mailtoClickPrevented: true,
+      mailtoAuxPrevented: true,
+      svgClickPrevented: true,
+      svgAuxPrevented: true,
+      areaClickPrevented: true,
+      areaAuxPrevented: true,
+      safeFragAuxPrevented: true,
+    });
+
+    // Also perform a real Playwright middle-click on the safe fragment link
+    await chapterFrame.locator('#safe-fragment-link').click({ button: 'middle' });
+
+    expect(page.url()).toBe(pageUrlBefore);
+    expect(chapterFrame.url()).toBe(frameUrlBefore);
+    expect(popups).toEqual([]);
     offlineGuard.assertNoBlockedRequests();
   });
 });

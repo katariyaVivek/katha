@@ -2,6 +2,7 @@ import type { BookMetadata, BookPosition, ContentKeydownHandler, ReadingLayout, 
 import { resolveInitialTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
 import type { ReaderStylesManager } from './foliate-styles';
+import { isUnsafeUri } from './sanitizer';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
@@ -50,6 +51,22 @@ function resolveClickElement(target: EventTarget | null, doc: Document): Element
   return null;
 }
 
+const XLINK_NS = 'http://www.w3.org/1999/xlink';
+const CHAPTER_LINK_SELECTOR = 'a[href], a[*|href], area[href]';
+
+function getLinkHref(linkEl: Element): string {
+  const directHref = linkEl.getAttribute('href');
+  if (directHref !== null && directHref.trim().length > 0) {
+    return directHref;
+  }
+  const xlinkHref =
+    typeof linkEl.getAttributeNS === 'function' ? linkEl.getAttributeNS(XLINK_NS, 'href') : null;
+  if (xlinkHref !== null && xlinkHref.trim().length > 0) {
+    return xlinkHref;
+  }
+  return linkEl.getAttribute('xlink:href') ?? directHref ?? '';
+}
+
 function attachChapterLinkHandler(
   doc: Document,
   book: EPUB,
@@ -57,23 +74,36 @@ function attachChapterLinkHandler(
   getRendererEl: () => Paginator | FixedLayout | null,
 ): void {
   // Prevent links inside rendered chapters from navigating away or opening popups
-  doc.addEventListener('click', (clickEvent) => {
-    const element = resolveClickElement(clickEvent.target, doc);
+  const handleLinkEvent = (event: Event, isAuxClick: boolean): void => {
+    const element = resolveClickElement(event.target, doc);
     if (!element || typeof element.closest !== 'function') return;
-    const anchor = element.closest('a[href]');
-    if (!anchor) return;
-    clickEvent.preventDefault();
-    const rawHref = anchor.getAttribute('href') ?? '';
-    if (rawHref.length === 0 || book.isExternal?.(rawHref)) {
+    const linkEl = element.closest(CHAPTER_LINK_SELECTOR);
+    if (!linkEl) return;
+    event.preventDefault();
+    if (isAuxClick) {
+      return;
+    }
+    const rawHref = getLinkHref(linkEl).trim();
+    if (rawHref.length === 0 || isUnsafeUri(rawHref) || book.isExternal?.(rawHref)) {
       return;
     }
     const section = sectionIndex !== undefined ? book.sections[sectionIndex] : undefined;
     const resolvedHref = section?.resolveHref?.(rawHref) ?? rawHref;
+    if (isUnsafeUri(resolvedHref) || book.isExternal?.(resolvedHref)) {
+      return;
+    }
     const navTarget = book.resolveHref?.(resolvedHref);
     const rendererEl = getRendererEl();
     if (navTarget && rendererEl) {
       void rendererEl.goTo(navTarget);
     }
+  };
+
+  doc.addEventListener('click', (clickEvent) => {
+    handleLinkEvent(clickEvent, false);
+  });
+  doc.addEventListener('auxclick', (auxClickEvent) => {
+    handleLinkEvent(auxClickEvent, true);
   });
 }
 

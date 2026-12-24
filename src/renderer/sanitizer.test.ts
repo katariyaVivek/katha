@@ -259,8 +259,23 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(isUnsafeUri('wss://evil.example/socket')).toBe(true);
     expect(isUnsafeUri('data:text/html,<script>alert(1)</script>')).toBe(true);
     expect(isUnsafeUri('data:image/svg+xml;base64,PHN2Zz4=')).toBe(true);
+    expect(isUnsafeUri('mailto:reader@evil.example')).toBe(true);
+    expect(isUnsafeUri('m\tailto:reader@evil.example')).toBe(true);
+    expect(isUnsafeUri('tel:+15551234567')).toBe(true);
+    expect(isUnsafeUri('ftp://evil.example/pub/file.txt')).toBe(true);
+    expect(isUnsafeUri('file:///etc/passwd')).toBe(true);
+    expect(isUnsafeUri('filesystem:https://evil.example/temporary/file.txt')).toBe(true);
+    expect(isUnsafeUri('ms-msdt:/id%20PCWDiagnostic')).toBe(true);
+    expect(isUnsafeUri('view-source:https://evil.example/')).toBe(true);
+    expect(isUnsafeUri('custom-app://launch?token=1')).toBe(true);
+    expect(isUnsafeUri('app.v2+custom://open')).toBe(true);
 
     expect(isUnsafeUri('chapter2.xhtml#sec1')).toBe(false);
+    expect(isUnsafeUri('../images/cover.png')).toBe(false);
+    expect(isUnsafeUri('./notes:appendix.xhtml')).toBe(false);
+    expect(isUnsafeUri('chapters/part:1.xhtml')).toBe(false);
+    expect(isUnsafeUri('#footnote-1')).toBe(false);
+    expect(isUnsafeUri('#note:1')).toBe(false);
     expect(isUnsafeUri('blob:http://localhost:4173/1234-5678')).toBe(false);
     expect(isUnsafeUri('data:image/png;base64,iVBORw0KGgo=')).toBe(false);
     expect(isUnsafeUri('data:image/jpeg;base64,/9j/4AAQ=')).toBe(false);
@@ -268,7 +283,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(isUnsafeUri('data:image/webp;base64,UklGRh4=')).toBe(false);
   });
 
-  it('sanitizes srcset candidate lists by stripping remote and executable data: candidates', () => {
+  it('sanitizes srcset candidate lists by stripping remote, non-allowlisted scheme, and executable data: candidates', () => {
     expect(sanitizeSrcset('cover-1x.webp 1x, https://evil.example/cover-2x.webp 2x')).toBe('cover-1x.webp 1x');
     expect(sanitizeSrcset('https://evil.example/a.png 1x, //evil.example/b.png 2x')).toBe('');
     expect(
@@ -276,20 +291,36 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
         'data:image/png;base64,iVBORw0KGgo= 1x, data:image/svg+xml;base64,PHN2Zz4= 2x',
       ),
     ).toBe('data:image/png;base64,iVBORw0KGgo= 1x');
+    expect(
+      sanitizeSrcset(
+        'mailto:a@evil.example 1x, tel:+15551234 1.5x, ftp://evil.example/a.png 2x, file:///etc/passwd 3x, filesystem:https://evil.example/x 4x, ms-msdt:/id 5x, view-source:https://evil.example/ 6x, custom-app://img 7x, local-2x.png 2x',
+      ),
+    ).toBe('local-2x.png 2x');
   });
 
   it('sanitizes CSS @import and url(...) remote/dangerous references while preserving blob: and safe raster data:', () => {
     const hostileCss = `
       @import url("http://evil.example/import.css");
       @import "https://evil.example/other.css";
+      @import url("ftp://evil.example/sheet.css");
+      @import "file:///etc/passwd";
       @font-face { font-family: "EvilFont"; src: url("//evil.example/font.woff2"); }
       .bg { background-image: url("https://evil.example/pixel.png"); }
+      .mailto { background-image: url("mailto:reader@evil.example"); }
+      .tel { background-image: url("tel:+15551234567"); }
+      .fs { background-image: url("filesystem:https://evil.example/a.png"); }
+      .msdt { background-image: url("ms-msdt:/id"); }
+      .vs { background-image: url("view-source:https://evil.example/"); }
+      .custom { background-image: url("custom-app://open"); }
       .ok { background-image: url("blob:http://localhost:4173/abc"); }
+      .rel { background-image: url("images/local.png"); }
       .raster { background-image: url("data:image/png;base64,iVBORw0KGgo="); }
     `;
     const cleaned = sanitizeCss(hostileCss);
     expect(scanEpubContentForThreats(cleaned)).toEqual([]);
+    expect(cleaned).not.toMatch(/mailto:|tel:|ftp:|file:|filesystem:|ms-msdt:|view-source:|custom-app:/i);
     expect(cleaned).toContain('blob:http://localhost:4173/abc');
+    expect(cleaned).toContain('images/local.png');
     expect(cleaned).toContain('data:image/png;base64,iVBORw0KGgo=');
   });
 
@@ -1538,6 +1569,63 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     } finally {
       URL.createObjectURL = originalCreateObjectURL;
     }
+  });
+
+  it('strips non-allowlisted URI schemes in sanitizeMarkupDocument() while preserving relative, fragment, blob:, and safe raster data: URIs', () => {
+    const head = new FakeElement('head');
+    const body = new FakeElement('body');
+
+    const unsafeLinks = [
+      new FakeElement('a', { id: 'mailto', href: 'mailto:reader@evil.example' }, { textContent: 'Mail' }),
+      new FakeElement('a', { id: 'tel', href: 'tel:+15551234567' }, { textContent: 'Call' }),
+      new FakeElement('area', { id: 'ftp', href: 'ftp://evil.example/file.zip' }),
+      new FakeElement('a', { id: 'file', href: 'file:///etc/passwd' }, { textContent: 'File' }),
+      new FakeElement('a', { id: 'fs', href: 'filesystem:https://evil.example/temp' }, { textContent: 'FS' }),
+      new FakeElement('a', { id: 'vs', href: 'view-source:https://evil.example/' }, { textContent: 'Source' }),
+      new FakeElement('a', { id: 'custom', href: 'custom-app://open?id=1' }, { textContent: 'App' }),
+      new FakeElement('a', { id: 'obf', href: 'm\tailto:obf@evil.example' }, { textContent: 'Obf' }),
+    ];
+    for (const el of unsafeLinks) {
+      body.appendChild(el);
+    }
+
+    const svg = new FakeElement('svg', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
+    const svgUnsafeLink = new FakeElement(
+      'a',
+      { id: 'svg-msdt', 'xlink:href': 'ms-msdt:/id%20PCWDiagnostic' },
+      { namespaceURI: 'http://www.w3.org/2000/svg' },
+    );
+    svg.appendChild(svgUnsafeLink);
+    body.appendChild(svg);
+
+    const safeRelative = new FakeElement('a', { id: 'safe-rel', href: 'chapter2.xhtml#sec1' }, { textContent: 'Ch 2' });
+    const safeFragment = new FakeElement('a', { id: 'safe-frag', href: '#fn1' }, { textContent: 'Footnote' });
+    const safeBlobImg = new FakeElement('img', { id: 'safe-blob', src: 'blob:http://localhost:4173/img1' });
+    const safeDataImg = new FakeElement('img', { id: 'safe-data', src: 'data:image/png;base64,iVBORw0KGgo=' });
+    body.appendChild(safeRelative);
+    body.appendChild(safeFragment);
+    body.appendChild(safeBlobImg);
+    body.appendChild(safeDataImg);
+
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const fakeDoc = new FakeDocument(root, head);
+
+    vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+    vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+    sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+
+    for (const el of unsafeLinks) {
+      expect(el.getAttribute('href'), `Expected href stripped on #${el.getAttribute('id')}`).toBeNull();
+    }
+    expect(svgUnsafeLink.getAttribute('xlink:href')).toBeNull();
+
+    expect(safeRelative.getAttribute('href')).toBe('chapter2.xhtml#sec1');
+    expect(safeFragment.getAttribute('href')).toBe('#fn1');
+    expect(safeBlobImg.getAttribute('src')).toBe('blob:http://localhost:4173/img1');
+    expect(safeDataImg.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
   });
 
   it('enforces ADR 001 adapter isolation: no file outside src/renderer/ imports from vendor/foliate-js', () => {
