@@ -284,6 +284,162 @@ test.describe('Docked non-modal footnote dialog', () => {
     await expect(dialog).toBeHidden();
   });
 
+function createOverflowingFootnoteFixture(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:99999999-aaaa-4bbb-8ccc-dddddddddddd</dc:identifier>
+    <dc:title>Long Footnote Archive</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const longNoteParagraphs = Array.from(
+    { length: 18 },
+    (_, i) =>
+      `<p>Archive annotation paragraph ${i + 1}: detailed harbour soundings, tidal coefficients, and lighthouse keeper remarks recorded during the winter gales.</p>`,
+  ).join('\n');
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p>
+      The archivist opened the ledger<a id="ref-long" href="#fn-long" epub:type="noteref">[1]</a>
+      and compared it with the second entry<a id="ref-short" href="#fn-short" epub:type="noteref">[2]</a>.
+    </p>
+    <aside id="fn-long" epub:type="footnote">
+      ${longNoteParagraphs}
+    </aside>
+    <aside id="fn-short" epub:type="footnote">
+      <p>Second footnote entry confirming the spring tide measurement.</p>
+    </aside>
+  </body>
+</html>`;
+
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Chapter 2</title></head>
+  <body>
+    <h1>Chapter 2</h1>
+    <p>Morning light returned to the harbour wall.</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+  test('focuses and scrolls an overflowing footnote body via keyboard without changing sections and resets scroll on new footnote', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'long-footnote-archive.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createOverflowingFootnoteFixture(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Long Footnote Archive' })).toBeVisible();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    const chapterFrame = await waitForChapterFrameWithText(page, 'The archivist opened the ledger');
+
+    await chapterFrame.locator('#ref-long').click();
+    const dialog = page.locator('#footnote-dialog');
+    const body = page.locator('#footnote-dialog-body');
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toBeFocused();
+
+    await expect(body).toHaveAttribute('tabindex', '0');
+    await expect(body).toHaveAttribute('role', 'region');
+    await expect(body).toHaveAttribute('aria-labelledby', 'footnote-dialog-heading');
+
+    const overflowMetrics = await body.evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollTop: el.scrollTop,
+    }));
+    expect(overflowMetrics.scrollHeight).toBeGreaterThan(overflowMetrics.clientHeight);
+    expect(overflowMetrics.scrollTop).toBe(0);
+
+    // Tab from dialog root -> Close button -> #footnote-dialog-body so :focus-visible applies
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#footnote-close-button')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(body).toBeFocused();
+
+    const focusStyle = await body.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        matchesFocusVisible: el.matches(':focus-visible'),
+        outlineStyle: style.outlineStyle,
+        outlineWidth: Number.parseFloat(style.outlineWidth),
+      };
+    });
+    expect(focusStyle.matchesFocusVisible).toBe(true);
+    expect(focusStyle.outlineStyle).not.toBe('none');
+    expect(focusStyle.outlineWidth).toBeGreaterThanOrEqual(2);
+
+    // Scroll with ArrowDown and PageDown without changing sections
+    await page.keyboard.press('ArrowDown');
+    await expect
+      .poll(async () => body.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(0);
+    const afterArrowDown = await body.evaluate((el) => el.scrollTop);
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    await page.keyboard.press('PageDown');
+    await expect
+      .poll(async () => body.evaluate((el) => el.scrollTop))
+      .toBeGreaterThan(afterArrowDown);
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    // Opening another footnote resets scrollTop to 0
+    await chapterFrame.locator('#ref-short').click();
+    await expect(page.locator('#footnote-dialog-heading')).toHaveText('Footnote 2');
+    await expect(body).toContainText('Second footnote entry confirming the spring tide measurement.');
+    expect(await body.evaluate((el) => el.scrollTop)).toBe(0);
+  });
+
 function createSingleFootnoteA11yFixture(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">

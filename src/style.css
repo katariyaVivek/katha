@@ -666,7 +666,8 @@ main#app:focus-visible {
   display: none;
 }
 
-.footnote-dialog:focus-visible {
+.footnote-dialog:focus-visible,
+.footnote-dialog-body:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
@@ -1049,7 +1050,8 @@ main#app:focus-visible {
   }
   .reader-viewport:focus-visible,
   .reader-viewport:focus-within,
-  .footnote-dialog:focus-visible {
+  .footnote-dialog:focus-visible,
+  .footnote-dialog-body:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
