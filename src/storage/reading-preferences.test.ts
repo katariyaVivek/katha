@@ -183,4 +183,42 @@ describe('reading-preferences storage', () => {
       fontFamily: 'serif',
     });
   });
+
+  it('persists valid reading themes, preserves theme across partial updates, falls back invalid themes, and clears theme when set to undefined', () => {
+    const storage = createMemoryStorage();
+
+    // Legacy v1 record without theme loads with theme: undefined
+    storage.setItem(READING_PREFERENCES_STORAGE_KEY, JSON.stringify({ version: 1, layout: 'paginated' }));
+    expect(loadReadingPreferences(storage).theme).toBeUndefined();
+
+    // Save sepia theme
+    const sepia = saveReadingPreferences({ theme: 'sepia' }, storage);
+    expect(sepia.theme).toBe('sepia');
+    expect(JSON.parse(storage.data.get(READING_PREFERENCES_STORAGE_KEY)!).theme).toBe('sepia');
+
+    // Partial typography update preserves saved theme
+    const afterFontChange = saveReadingPreferences({ fontSize: 120 }, storage);
+    expect(afterFontChange.theme).toBe('sepia');
+    expect(afterFontChange.fontSize).toBe(120);
+
+    // Switch through remaining themes
+    expect(saveReadingPreferences({ theme: 'dark' }, storage).theme).toBe('dark');
+    expect(saveReadingPreferences({ theme: 'high-contrast' }, storage).theme).toBe('high-contrast');
+    expect(saveReadingPreferences({ theme: 'light' }, storage).theme).toBe('light');
+
+    // Explicitly clearing theme removes it from persisted JSON
+    const cleared = saveReadingPreferences({ theme: undefined }, storage);
+    expect(cleared.theme).toBeUndefined();
+    expect('theme' in JSON.parse(storage.data.get(READING_PREFERENCES_STORAGE_KEY)!)).toBe(false);
+
+    // Invalid theme falls back to undefined without discarding valid fields
+    storage.setItem(
+      READING_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({ version: 1, layout: 'paginated', fontFamily: 'serif', theme: 'neon' }),
+    );
+    const loaded = loadReadingPreferences(storage);
+    expect(loaded.layout).toBe('paginated');
+    expect(loaded.fontFamily).toBe('serif');
+    expect(loaded.theme).toBeUndefined();
+  });
 });

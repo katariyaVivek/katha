@@ -24,6 +24,7 @@ export {
 } from './reading-position-store';
 export {
   DEFAULT_READING_PREFERENCES,
+  isReadingTheme,
   loadReadingPreferences,
   READING_PREFERENCES_STORAGE_KEY,
   READING_PREFERENCES_VERSION,

@@ -5,8 +5,54 @@ import {
   type ReadingFontFamily,
   type ReadingLineHeight,
   type ReadingMargins,
+  type ReadingTheme,
   type ReadingTypography,
 } from './contract';
+
+interface ReaderThemePalette {
+  readonly colorScheme: 'light' | 'dark';
+  readonly background: string;
+  readonly color: string;
+  readonly link: string;
+  readonly visited: string;
+}
+
+const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> = {
+  light: {
+    colorScheme: 'light',
+    background: '#fbf7f0',
+    color: '#1f1b16',
+    link: '#0b4f8c',
+    visited: '#5b2c6f',
+  },
+  sepia: {
+    colorScheme: 'light',
+    background: '#f4ecd8',
+    color: '#2c2115',
+    link: '#0b4f8c',
+    visited: '#5b2c6f',
+  },
+  dark: {
+    colorScheme: 'dark',
+    background: '#17140f',
+    color: '#ece6dc',
+    link: '#9cc2ff',
+    visited: '#d0b3ff',
+  },
+  'high-contrast': {
+    colorScheme: 'dark',
+    background: '#000000',
+    color: '#ffffff',
+    link: '#9cc2ff',
+    visited: '#d0b3ff',
+  },
+};
+
+export function normalizeTheme(theme?: unknown): ReadingTheme | undefined {
+  return theme === 'light' || theme === 'sepia' || theme === 'dark' || theme === 'high-contrast'
+    ? theme
+    : undefined;
+}
 
 const FONT_FAMILY_STACKS: Readonly<Record<ReadingFontFamily, string>> = {
   publisher: "Georgia, 'Iowan Old Style', serif",
@@ -84,8 +130,12 @@ export function normalizeTypography(
   };
 }
 
-export function buildReaderContentStyles(typography: ReadingTypography = DEFAULT_READING_TYPOGRAPHY): string {
+export function buildReaderContentStyles(
+  typography: ReadingTypography = DEFAULT_READING_TYPOGRAPHY,
+  theme?: ReadingTheme,
+): string {
   const normalized = normalizeTypography(typography);
+  const normalizedTheme = normalizeTheme(theme);
   const fontStack = FONT_FAMILY_STACKS[normalized.fontFamily];
   const lineHeightValue = LINE_HEIGHT_VALUES[normalized.lineHeight];
   const bodyPadding = SCROLLED_BODY_PADDING[normalized.margins];
@@ -105,31 +155,24 @@ export function buildReaderContentStyles(typography: ReadingTypography = DEFAULT
       ? `\nbody, p, div, li, blockquote, dd, dt {\n  line-height: ${lineHeightValue} !important;\n}`
       : '';
 
-  return `
-:root {
-  color-scheme: light dark;
+  const palette = normalizedTheme ? READER_THEME_PALETTES[normalizedTheme] : null;
+  const colorSchemeValue = palette ? palette.colorScheme : 'light dark';
+
+  const themeRules = palette
+    ? `html, body {
+  color: ${palette.color} !important;
+  background-color: ${palette.background} !important;
 }
-html, body {
-  margin: 0;
-  padding: 0;
-}${htmlFontSizeRule}
-body {
-  font-family: ${fontStack};
-  line-height: ${lineHeightValue};
-  color: #1f1b16;
-  background: transparent;
-  padding: ${bodyPadding};
-  overflow-wrap: anywhere;
-}${fontOverrideRule}${lineHeightOverrideRule}
-img, svg, video {
-  max-width: 100%;
-  height: auto;
+body, p, div, span, li, blockquote, dd, dt, h1, h2, h3, h4, h5, h6 {
+  color: ${palette.color} !important;
 }
-:focus-visible {
-  outline: 2px solid currentColor;
-  outline-offset: 2px;
+a:any-link {
+  color: ${palette.link} !important;
 }
-@media (prefers-color-scheme: dark) {
+a:visited {
+  color: ${palette.visited} !important;
+}`
+    : `@media (prefers-color-scheme: dark) {
   body {
     color: #ece6dc;
   }
@@ -163,8 +206,30 @@ img, svg, video {
   a:visited {
     color: #d0b3ff;
   }
-}
-@media (forced-colors: active) {
+}`;
+
+  const forcedColorsRules = palette
+    ? `@media (forced-colors: active) {
+  html, body {
+    color-scheme: light dark;
+    color: CanvasText !important;
+    background-color: Canvas !important;
+  }
+  body, p, div, span, li, blockquote, dd, dt, h1, h2, h3, h4, h5, h6 {
+    color: CanvasText !important;
+  }
+  a:any-link {
+    color: LinkText !important;
+  }
+  a:visited {
+    color: VisitedText !important;
+  }
+  :focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}`
+    : `@media (forced-colors: active) {
   body {
     color: CanvasText;
     background: Canvas;
@@ -179,7 +244,34 @@ img, svg, video {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+}`;
+
+  return `
+:root {
+  color-scheme: ${colorSchemeValue};
 }
+html, body {
+  margin: 0;
+  padding: 0;
+}${htmlFontSizeRule}
+body {
+  font-family: ${fontStack};
+  line-height: ${lineHeightValue};
+  color: #1f1b16;
+  background: transparent;
+  padding: ${bodyPadding};
+  overflow-wrap: anywhere;
+}${fontOverrideRule}${lineHeightOverrideRule}
+img, svg, video {
+  max-width: 100%;
+  height: auto;
+}
+:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+${themeRules}
+${forcedColorsRules}
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;

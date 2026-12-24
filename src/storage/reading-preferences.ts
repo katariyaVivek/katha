@@ -6,13 +6,14 @@ import {
   type ReadingLayout,
   type ReadingLineHeight,
   type ReadingMargins,
+  type ReadingTheme,
   type ReadingTypography,
 } from '../renderer/contract';
 
 /** Schema version for persisted reading preferences. */
 export const READING_PREFERENCES_VERSION = 1 as const;
 
-/** Single localStorage key reserved for reading preferences (layout, typography, and later themes). */
+/** Single localStorage key reserved for reading preferences (layout, typography, and themes). */
 export const READING_PREFERENCES_STORAGE_KEY = 'katha:reading-preferences';
 
 /** Minimal Storage subset needed to read and write preferences. */
@@ -25,10 +26,13 @@ export interface PreferencesStorageLike {
 export interface ReadingPreferences extends ReadingTypography {
   readonly version: typeof READING_PREFERENCES_VERSION;
   readonly layout: ReadingLayout;
+  readonly theme?: ReadingTheme;
 }
 
-/** Partial update accepted by `saveReadingPreferences`. */
-export type ReadingPreferencesUpdate = Partial<Omit<ReadingPreferences, 'version'>>;
+/** Partial update accepted by `saveReadingPreferences`. Passing `theme: undefined` clears the saved theme. */
+export type ReadingPreferencesUpdate = Partial<Omit<ReadingPreferences, 'version' | 'theme'>> & {
+  readonly theme?: ReadingTheme | undefined;
+};
 
 export const DEFAULT_READING_PREFERENCES: ReadingPreferences = {
   version: READING_PREFERENCES_VERSION,
@@ -54,6 +58,10 @@ export function isReadingLineHeight(value: unknown): value is ReadingLineHeight 
 
 export function isReadingMargins(value: unknown): value is ReadingMargins {
   return value === 'narrow' || value === 'normal' || value === 'wide';
+}
+
+export function isReadingTheme(value: unknown): value is ReadingTheme {
+  return value === 'light' || value === 'sepia' || value === 'dark' || value === 'high-contrast';
 }
 
 function resolveStorage(storage?: PreferencesStorageLike | null): PreferencesStorageLike | null {
@@ -109,6 +117,7 @@ export function loadReadingPreferences(storage?: PreferencesStorageLike | null):
       fontSize: isReadingFontSize(record.fontSize) ? record.fontSize : DEFAULT_READING_PREFERENCES.fontSize,
       lineHeight: isReadingLineHeight(record.lineHeight) ? record.lineHeight : DEFAULT_READING_PREFERENCES.lineHeight,
       margins: isReadingMargins(record.margins) ? record.margins : DEFAULT_READING_PREFERENCES.margins,
+      ...(isReadingTheme(record.theme) ? { theme: record.theme } : {}),
     };
   } catch {
     return { ...DEFAULT_READING_PREFERENCES };
@@ -124,6 +133,13 @@ export function saveReadingPreferences(
   storage?: PreferencesStorageLike | null,
 ): ReadingPreferences {
   const current = loadReadingPreferences(storage);
+  const nextTheme: ReadingTheme | undefined =
+    'theme' in update
+      ? isReadingTheme(update.theme)
+        ? update.theme
+        : undefined
+      : current.theme;
+
   const next: ReadingPreferences = {
     version: READING_PREFERENCES_VERSION,
     layout: isReadingLayout(update.layout) ? update.layout : current.layout,
@@ -131,6 +147,7 @@ export function saveReadingPreferences(
     fontSize: isReadingFontSize(update.fontSize) ? update.fontSize : current.fontSize,
     lineHeight: isReadingLineHeight(update.lineHeight) ? update.lineHeight : current.lineHeight,
     margins: isReadingMargins(update.margins) ? update.margins : current.margins,
+    ...(nextTheme !== undefined ? { theme: nextTheme } : {}),
   };
 
   const target = resolveStorage(storage);

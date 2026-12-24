@@ -7,6 +7,7 @@ import type {
   FootnoteActivateHandler,
   OpenBookOptions,
   ReadingLayout,
+  ReadingTheme,
   ReadingTypography,
 } from './contract';
 import { closeFoliateSession, mountFoliateView } from './foliate-lifecycle';
@@ -19,6 +20,7 @@ import {
   createReaderStylesManager,
   FIXED_LAYOUT_CONTENT_STYLES,
   getPaginatorMarginAttributes,
+  normalizeTheme,
   normalizeTypography,
 } from './foliate-styles';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
@@ -77,6 +79,7 @@ export class FoliateBookRenderer implements BookRenderer {
         ? 'paginated'
         : 'scrolled';
     let activeTypography: ReadingTypography = normalizeTypography(options?.typography);
+    let activeTheme: ReadingTheme | undefined = normalizeTheme(options?.theme);
 
     let closed = false;
     let rendererEl: Paginator | FixedLayout | null = null;
@@ -88,8 +91,20 @@ export class FoliateBookRenderer implements BookRenderer {
       }
     };
 
+    const getLoadedDocuments = (): Document[] => {
+      const loadedDocs: Document[] = [];
+      if (rendererEl && 'getContents' in rendererEl && typeof rendererEl.getContents === 'function') {
+        for (const item of rendererEl.getContents()) {
+          if (item?.doc) {
+            loadedDocs.push(item.doc);
+          }
+        }
+      }
+      return loadedDocs;
+    };
+
     const styles = createReaderStylesManager(
-      isFixedLayout ? FIXED_LAYOUT_CONTENT_STYLES : buildReaderContentStyles(activeTypography),
+      isFixedLayout ? FIXED_LAYOUT_CONTENT_STYLES : buildReaderContentStyles(activeTypography, activeTheme),
     );
 
     const scroll = createScrollController({
@@ -192,21 +207,29 @@ export class FoliateBookRenderer implements BookRenderer {
         const marginsChanged = nextTypography.margins !== activeTypography.margins;
         activeTypography = nextTypography;
 
-        const loadedDocs: Document[] = [];
-        if (rendererEl && 'getContents' in rendererEl && typeof rendererEl.getContents === 'function') {
-          for (const item of rendererEl.getContents()) {
-            if (item?.doc) {
-              loadedDocs.push(item.doc);
-            }
-          }
-        }
-        styles.updateStyles(buildReaderContentStyles(activeTypography), loadedDocs);
+        styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());
 
         if (marginsChanged && rendererEl) {
           const marginAttrs = getPaginatorMarginAttributes(activeTypography.margins);
           rendererEl.setAttribute('margin', marginAttrs.margin);
           rendererEl.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
         }
+      },
+      currentTheme(): ReadingTheme | undefined {
+        assertOpen();
+        return activeTheme;
+      },
+      setTheme(theme: ReadingTheme | undefined): void {
+        assertOpen();
+        const nextTheme = normalizeTheme(theme);
+        if (nextTheme === activeTheme) {
+          return;
+        }
+        activeTheme = nextTheme;
+        if (isFixedLayout) {
+          return;
+        }
+        styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());
       },
       currentPosition(): BookPosition {
         assertOpen();

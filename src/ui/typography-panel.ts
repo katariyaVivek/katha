@@ -5,11 +5,13 @@ import {
   type ReadingFontFamily,
   type ReadingLineHeight,
   type ReadingMargins,
+  type ReadingTheme,
   type ReadingTypography,
 } from '../renderer';
 
 export interface TypographyPanelCallbacks {
   readonly onChange: (update: Partial<ReadingTypography>) => void;
+  readonly onThemeChange?: (theme: ReadingTheme) => void;
   readonly onReset: () => void;
 }
 
@@ -17,9 +19,18 @@ export interface TypographyPanel {
   readonly root: HTMLElement;
   setHidden(hidden: boolean): void;
   setValues(typography: ReadingTypography): void;
+  setThemeValue(theme: ReadingTheme): void;
+  setTypographyDisabled(disabled: boolean): void;
   setDisabled(disabled: boolean): void;
   containsTarget(target: EventTarget | null): boolean;
 }
+
+const THEME_OPTIONS: ReadonlyArray<{ readonly value: ReadingTheme; readonly label: string }> = [
+  { value: 'light', label: 'Light' },
+  { value: 'sepia', label: 'Sepia' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'high-contrast', label: 'High contrast' },
+];
 
 const FONT_OPTIONS: ReadonlyArray<{ readonly value: ReadingFontFamily; readonly label: string }> = [
   { value: 'publisher', label: 'Publisher' },
@@ -82,9 +93,11 @@ function createSelectField<T extends string>(
 export function createTypographyPanel(
   initialTypography: ReadingTypography,
   callbacks: TypographyPanelCallbacks,
+  initialTheme: ReadingTheme = 'light',
 ): TypographyPanel {
   let current: ReadingTypography = { ...initialTypography };
-  let panelDisabled = false;
+  let currentTheme: ReadingTheme = initialTheme;
+  let typographyDisabled = false;
 
   const root = document.createElement('aside');
   root.id = 'typography-panel';
@@ -98,6 +111,11 @@ export function createTypographyPanel(
 
   const controls = document.createElement('div');
   controls.className = 'typography-controls';
+
+  const themeField = createSelectField('typography-theme', 'Theme', THEME_OPTIONS, currentTheme, (theme) => {
+    currentTheme = theme;
+    callbacks.onThemeChange?.(theme);
+  });
 
   const fontField = createSelectField('typography-font', 'Font', FONT_OPTIONS, current.fontFamily, (fontFamily) => {
     callbacks.onChange({ fontFamily });
@@ -170,31 +188,33 @@ export function createTypographyPanel(
 
   footer.append(resetButton);
 
-  controls.append(fontField.group, fontSizeField, lineHeightField.group, marginsField.group, footer);
+  controls.append(themeField.group, fontField.group, fontSizeField, lineHeightField.group, marginsField.group, footer);
   root.append(heading, controls);
 
   const syncControlStates = (): void => {
+    themeField.select.value = currentTheme;
     fontField.select.value = current.fontFamily;
     lineHeightField.select.value = current.lineHeight;
     marginsField.select.value = current.margins;
     fontSizeReadout.textContent = `${current.fontSize}%`;
 
-    fontField.select.disabled = panelDisabled;
-    lineHeightField.select.disabled = panelDisabled;
-    marginsField.select.disabled = panelDisabled;
-    resetButton.disabled = panelDisabled;
+    themeField.select.disabled = false;
+    fontField.select.disabled = typographyDisabled;
+    lineHeightField.select.disabled = typographyDisabled;
+    marginsField.select.disabled = typographyDisabled;
+    resetButton.disabled = false;
 
-    const nextDecreaseDisabled = panelDisabled || current.fontSize <= FONT_SIZE_MIN;
-    const nextIncreaseDisabled = panelDisabled || current.fontSize >= FONT_SIZE_MAX;
+    const nextDecreaseDisabled = typographyDisabled || current.fontSize <= FONT_SIZE_MIN;
+    const nextIncreaseDisabled = typographyDisabled || current.fontSize >= FONT_SIZE_MAX;
 
     const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
-    if (!panelDisabled && activeElement === decreaseButton && nextDecreaseDisabled) {
+    if (!typographyDisabled && activeElement === decreaseButton && nextDecreaseDisabled) {
       increaseButton.disabled = nextIncreaseDisabled;
       if (!nextIncreaseDisabled) {
         increaseButton.focus();
       }
       decreaseButton.disabled = true;
-    } else if (!panelDisabled && activeElement === increaseButton && nextIncreaseDisabled) {
+    } else if (!typographyDisabled && activeElement === increaseButton && nextIncreaseDisabled) {
       decreaseButton.disabled = nextDecreaseDisabled;
       if (!nextDecreaseDisabled) {
         decreaseButton.focus();
@@ -235,8 +255,16 @@ export function createTypographyPanel(
       current = { ...typography };
       syncControlStates();
     },
+    setThemeValue(theme: ReadingTheme): void {
+      currentTheme = theme;
+      syncControlStates();
+    },
+    setTypographyDisabled(disabled: boolean): void {
+      typographyDisabled = disabled;
+      syncControlStates();
+    },
     setDisabled(disabled: boolean): void {
-      panelDisabled = disabled;
+      typographyDisabled = disabled;
       syncControlStates();
     },
     containsTarget(target: EventTarget | null): boolean {

@@ -158,10 +158,7 @@ export function createReaderToolbar(
     },
     setSettingsDisabled(disabled: boolean): void {
       settingsToggleButton.disabled = disabled;
-      if (disabled) {
-        settingsToggleButton.title = 'Fixed-layout book: typography settings are unavailable.';
-        settingsToggleButton.setAttribute('aria-describedby', modeHint.id);
-      } else {
+      if (!disabled) {
         settingsToggleButton.removeAttribute('title');
         settingsToggleButton.removeAttribute('aria-describedby');
       }

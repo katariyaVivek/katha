@@ -17,7 +17,7 @@
 }
 
 @media (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
     color: #ece6dc;
     background: #17140f;
     --surface: #211d17;
@@ -32,6 +32,74 @@
     --error-fg: #ffb8b3;
     --error-border: #ffb8b3;
   }
+}
+
+:root[data-theme='light'] {
+  color-scheme: light;
+  color: #1f1b16;
+  background: #fbf7f0;
+  --surface: #f4ede1;
+  --surface-strong: #ebe1d0;
+  --border: #6b5f52;
+  --muted: #52483e;
+  --button-primary-bg: #1f1b16;
+  --button-primary-fg: #fbf7f0;
+  --button-bg: #fbf7f0;
+  --button-fg: #1f1b16;
+  --error-bg: #fdf0ef;
+  --error-fg: #7a1c1c;
+  --error-border: #7a1c1c;
+}
+
+:root[data-theme='sepia'] {
+  color-scheme: light;
+  color: #2c2115;
+  background: #f4ecd8;
+  --surface: #ece0c4;
+  --surface-strong: #e1d1ad;
+  --border: #6e593e;
+  --muted: #52412c;
+  --button-primary-bg: #2c2115;
+  --button-primary-fg: #f4ecd8;
+  --button-bg: #f8f2e4;
+  --button-fg: #2c2115;
+  --error-bg: #fae9e6;
+  --error-fg: #7a1c1c;
+  --error-border: #7a1c1c;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  color: #ece6dc;
+  background: #17140f;
+  --surface: #211d17;
+  --surface-strong: #2c261e;
+  --border: #9e9486;
+  --muted: #c4bbb0;
+  --button-primary-bg: #ece6dc;
+  --button-primary-fg: #17140f;
+  --button-bg: #17140f;
+  --button-fg: #ece6dc;
+  --error-bg: #341514;
+  --error-fg: #ffb8b3;
+  --error-border: #ffb8b3;
+}
+
+:root[data-theme='high-contrast'] {
+  color-scheme: dark;
+  color: #ffffff;
+  background: #000000;
+  --surface: #000000;
+  --surface-strong: #1a1a1a;
+  --border: #ffffff;
+  --muted: #ffffff;
+  --button-primary-bg: #ffffff;
+  --button-primary-fg: #000000;
+  --button-bg: #000000;
+  --button-fg: #ffffff;
+  --error-bg: #000000;
+  --error-fg: #ffffff;
+  --error-border: #ffffff;
 }
 
 *,
@@ -135,19 +203,12 @@ main#app:focus-visible {
   clip-path: none;
   white-space: normal;
   max-width: calc(100vw - 1.5rem);
-  color: #1f1b16;
-  background: #fbf7f0;
+  color: var(--button-fg);
+  background: var(--button-bg);
   border: 2px solid currentColor;
   border-radius: 0.25rem;
   text-decoration: none;
   font-weight: 600;
-}
-
-@media (prefers-color-scheme: dark) {
-  .skip-link:focus-visible {
-    color: #ece6dc;
-    background: #17140f;
-  }
 }
 
 .status-banner {
@@ -837,8 +898,10 @@ main#app:focus-visible {
   }
 
   .typography-footer {
-    grid-column: 1 / -1;
-    padding-top: 0.3rem;
+    grid-column: auto;
+    align-self: end;
+    padding-top: 0;
+    border-top: 0;
   }
 
   .toc-button {
@@ -878,7 +941,7 @@ main#app:focus-visible {
 }
 
 @media (prefers-contrast: more) {
-  :root {
+  :root:not([data-theme]) {
     color: #000000;
     background: #ffffff;
     --surface: #ffffff;
@@ -893,14 +956,10 @@ main#app:focus-visible {
     --error-fg: #000000;
     --error-border: #000000;
   }
-  .skip-link:focus-visible {
-    color: #000000;
-    background: #ffffff;
-  }
 }
 
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
-  :root {
+  :root:not([data-theme]) {
     color: #ffffff;
     background: #000000;
     --surface: #000000;
@@ -914,10 +973,6 @@ main#app:focus-visible {
     --error-bg: #000000;
     --error-fg: #ffffff;
     --error-border: #ffffff;
-  }
-  .skip-link:focus-visible {
-    color: #ffffff;
-    background: #000000;
   }
 }
 

@@ -10,6 +10,7 @@ import {
   type OpenBookOptions,
   type PrefixText,
   type ReadingLayout,
+  type ReadingTheme,
   type ReadingTypography,
   type SectionInfo,
   type TocItem,
@@ -44,6 +45,7 @@ class InMemoryBookRenderer implements BookRenderer {
     };
     let layout: ReadingLayout = options?.layout ?? 'scrolled';
     let typography: ReadingTypography = { ...DEFAULT_READING_TYPOGRAPHY, ...options?.typography };
+    let theme: ReadingTheme | undefined = options?.theme;
     let closed = false;
 
     const assertOpen = (): void => {
@@ -94,6 +96,14 @@ class InMemoryBookRenderer implements BookRenderer {
       setTypography(update: Partial<ReadingTypography>): void {
         assertOpen();
         typography = { ...typography, ...update };
+      },
+      currentTheme(): ReadingTheme | undefined {
+        assertOpen();
+        return theme;
+      },
+      setTheme(nextTheme: ReadingTheme | undefined): void {
+        assertOpen();
+        theme = nextTheme;
       },
       currentPosition(): BookPosition {
         assertOpen();
