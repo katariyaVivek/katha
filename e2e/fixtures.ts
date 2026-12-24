@@ -5,6 +5,9 @@ import http from 'node:http';
 import http2 from 'node:http2';
 import https from 'node:https';
 import { syncBuiltinESMExports } from 'node:module';
+import net from 'node:net';
+import tls from 'node:tls';
+import workerThreads from 'node:worker_threads';
 import {
   test as base,
   expect,
@@ -106,13 +109,54 @@ function describeUrlOrStringTarget(input: string | URL): string {
   return typeof input === 'string' ? input : input.href;
 }
 
-function describeHttpTarget(defaultProtocol: 'http:' | 'https:', input: unknown): string {
-  if (typeof input === 'string') {
-    return input;
+function describeHttpTarget(defaultProtocol: 'http:' | 'https:', args: unknown[]): string {
+  const input = args[0];
+  const second = args[1];
+
+  if (typeof input === 'string' || input instanceof URL) {
+    if (typeof second === 'object' && second !== null) {
+      const opts = second as http.RequestOptions;
+      const hostnameOverride =
+        typeof opts.hostname === 'string' && opts.hostname.length > 0 ? opts.hostname : null;
+      const hostOverride =
+        typeof opts.host === 'string' && opts.host.length > 0 ? opts.host : null;
+      const overrideHost =
+        hostnameOverride && !isLoopbackHost(hostnameOverride)
+          ? hostnameOverride
+          : hostOverride && !isLoopbackHost(extractHostWithoutPort(hostOverride))
+            ? hostOverride
+            : hostnameOverride ?? hostOverride;
+
+      if (overrideHost !== null) {
+        let protocol = opts.protocol ?? defaultProtocol;
+        let path = opts.path ?? '/';
+        let defaultPort = '';
+        try {
+          const parsed = input instanceof URL ? input : new URL(input);
+          protocol = opts.protocol ?? parsed.protocol;
+          path = opts.path ?? `${parsed.pathname}${parsed.search}`;
+          defaultPort = parsed.port ? `:${parsed.port}` : '';
+        } catch {
+          // Fall back to default protocol, port, and path.
+        }
+        const hasPortInHost = overrideHost.startsWith('[')
+          ? overrideHost.includes(']:')
+          : overrideHost.includes(':');
+        const port =
+          opts.port !== undefined && opts.port !== null
+            ? hasPortInHost
+              ? ''
+              : `:${String(opts.port)}`
+            : hasPortInHost
+              ? ''
+              : defaultPort;
+        return `${protocol}//${overrideHost}${port}${path}`;
+      }
+    }
+
+    return typeof input === 'string' ? input : input.href;
   }
-  if (input instanceof URL) {
-    return input.href;
-  }
+
   if (typeof input === 'object' && input !== null) {
     const opts = input as http.RequestOptions;
     const protocol = opts.protocol ?? defaultProtocol;
@@ -154,26 +198,195 @@ function isAllowedNodeHttpArgs(args: unknown[]): boolean {
   }
 
   if (typeof first === 'string' || first instanceof URL) {
+    let parsed: URL;
     try {
-      const parsed = first instanceof URL ? first : new URL(first);
-      return isLoopbackHost(parsed.hostname);
+      parsed = first instanceof URL ? first : new URL(first);
     } catch {
       return false;
     }
+
+    let hasHostnameOverride = false;
+    if (typeof second === 'object' && second !== null) {
+      const opts = second as { hostname?: unknown; host?: unknown };
+      if (typeof opts.hostname === 'string' && opts.hostname.length > 0) {
+        hasHostnameOverride = true;
+        if (!isLoopbackHost(opts.hostname)) {
+          return false;
+        }
+      }
+      if (typeof opts.host === 'string' && opts.host.length > 0) {
+        if (!isLoopbackHost(extractHostWithoutPort(opts.host))) {
+          return false;
+        }
+      }
+    }
+
+    return hasHostnameOverride || isLoopbackHost(parsed.hostname);
   }
 
   if (typeof first === 'object' && first !== null) {
     const opts = first as { hostname?: unknown; host?: unknown };
     if (typeof opts.hostname === 'string' && opts.hostname.length > 0) {
-      return isLoopbackHost(opts.hostname);
+      if (!isLoopbackHost(opts.hostname)) {
+        return false;
+      }
     }
     if (typeof opts.host === 'string' && opts.host.length > 0) {
-      return isLoopbackHost(extractHostWithoutPort(opts.host));
+      if (!isLoopbackHost(extractHostWithoutPort(opts.host))) {
+        return false;
+      }
     }
     return true;
   }
 
   return false;
+}
+
+function isIpcPath(value: unknown): value is string {
+  return (
+    typeof value === 'string' && value.trim().length > 0 && Number.isNaN(Number(value))
+  );
+}
+
+function isAllowedNodeNetArgs(args: unknown[]): boolean {
+  if (args.length === 0) {
+    return false;
+  }
+  const first = args[0];
+  if (Array.isArray(first)) {
+    return isAllowedNodeNetArgs(first);
+  }
+  if (isIpcPath(first)) {
+    return true;
+  }
+  if (
+    typeof first === 'number' ||
+    (typeof first === 'string' && first.trim().length > 0 && !Number.isNaN(Number(first)))
+  ) {
+    return typeof args[1] === 'string' ? isLoopbackHost(args[1]) : true;
+  }
+  if (typeof first === 'object' && first !== null) {
+    const opts = first as { host?: unknown; hostname?: unknown; port?: unknown; path?: unknown };
+    if (isIpcPath(opts.path) && opts.port === undefined) {
+      return true;
+    }
+    if (typeof opts.host === 'string' && opts.host.length > 0) {
+      return isLoopbackHost(opts.host);
+    }
+    if (typeof opts.hostname === 'string' && opts.hostname.length > 0) {
+      return isLoopbackHost(opts.hostname);
+    }
+    return true;
+  }
+  return false;
+}
+
+function describeNetTarget(args: unknown[]): string {
+  const first = args[0];
+  if (Array.isArray(first)) {
+    return describeNetTarget(first);
+  }
+  if (
+    typeof first === 'number' ||
+    (typeof first === 'string' && first.trim().length > 0 && !Number.isNaN(Number(first)))
+  ) {
+    const host = typeof args[1] === 'string' ? args[1] : 'localhost';
+    return `${host}:${String(first)}`;
+  }
+  if (typeof first === 'object' && first !== null) {
+    const opts = first as { host?: unknown; hostname?: unknown; port?: unknown; path?: unknown };
+    if (typeof opts.path === 'string' && opts.port === undefined) {
+      return opts.path;
+    }
+    const host =
+      typeof opts.host === 'string'
+        ? opts.host
+        : typeof opts.hostname === 'string'
+          ? opts.hostname
+          : 'localhost';
+    const port = opts.port !== undefined && opts.port !== null ? `:${String(opts.port)}` : '';
+    return `${host}${port}`;
+  }
+  return 'unknown';
+}
+
+function isAllowedNodeTlsOptions(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const opts = value as { host?: unknown; servername?: unknown; port?: unknown; path?: unknown };
+  if (isIpcPath(opts.path) && opts.port === undefined) {
+    return true;
+  }
+  if (typeof opts.host === 'string' && opts.host.length > 0) {
+    return isLoopbackHost(opts.host);
+  }
+  if (typeof opts.servername === 'string' && opts.servername.length > 0) {
+    return isLoopbackHost(opts.servername);
+  }
+  return true;
+}
+
+function isAllowedNodeTlsArgs(args: unknown[]): boolean {
+  if (args.length === 0) {
+    return false;
+  }
+  const first = args[0];
+  if (isIpcPath(first)) {
+    return true;
+  }
+  if (typeof first === 'number') {
+    const second = args[1];
+    if (typeof second === 'string') {
+      if (!isLoopbackHost(second)) {
+        return false;
+      }
+      if (typeof args[2] === 'object' && args[2] !== null) {
+        return isAllowedNodeTlsOptions(args[2]);
+      }
+      return true;
+    }
+    if (typeof second === 'object' && second !== null) {
+      return isAllowedNodeTlsOptions(second);
+    }
+    return true;
+  }
+  if (typeof first === 'object' && first !== null) {
+    return isAllowedNodeTlsOptions(first);
+  }
+  return false;
+}
+
+function describeTlsTarget(args: unknown[]): string {
+  const first = args[0];
+  if (typeof first === 'number') {
+    const second = args[1];
+    const host =
+      typeof second === 'string'
+        ? second
+        : typeof second === 'object' &&
+            second !== null &&
+            'host' in second &&
+            typeof second.host === 'string'
+          ? second.host
+          : 'localhost';
+    return `${host}:${String(first)}`;
+  }
+  if (typeof first === 'object' && first !== null) {
+    const opts = first as { host?: unknown; servername?: unknown; port?: unknown; path?: unknown };
+    if (typeof opts.path === 'string' && opts.port === undefined) {
+      return opts.path;
+    }
+    const host =
+      typeof opts.host === 'string'
+        ? opts.host
+        : typeof opts.servername === 'string'
+          ? opts.servername
+          : 'localhost';
+    const port = opts.port !== undefined && opts.port !== null ? `:${String(opts.port)}` : '';
+    return `${host}${port}`;
+  }
+  return 'unknown';
 }
 
 function isAllowedNodeHttp2Authority(authority: string | URL): boolean {
@@ -272,14 +485,14 @@ function installNodeOfflineGuard(): void {
         args,
       );
     }
-    throw createNodeOfflineError('node:http.request', describeHttpTarget('http:', args[0]));
+    throw createNodeOfflineError('node:http.request', describeHttpTarget('http:', args));
   }) as typeof http.request;
 
   http.get = (function guardedHttpGet(this: unknown, ...args: unknown[]) {
     if (isAllowedNodeHttpArgs(args)) {
       return (originalHttpGet as (...innerArgs: unknown[]) => http.ClientRequest).apply(this, args);
     }
-    throw createNodeOfflineError('node:http.get', describeHttpTarget('http:', args[0]));
+    throw createNodeOfflineError('node:http.get', describeHttpTarget('http:', args));
   }) as typeof http.get;
 
   https.request = (function guardedHttpsRequest(this: unknown, ...args: unknown[]) {
@@ -289,7 +502,7 @@ function installNodeOfflineGuard(): void {
         args,
       );
     }
-    throw createNodeOfflineError('node:https.request', describeHttpTarget('https:', args[0]));
+    throw createNodeOfflineError('node:https.request', describeHttpTarget('https:', args));
   }) as typeof https.request;
 
   https.get = (function guardedHttpsGet(this: unknown, ...args: unknown[]) {
@@ -299,7 +512,7 @@ function installNodeOfflineGuard(): void {
         args,
       );
     }
-    throw createNodeOfflineError('node:https.get', describeHttpTarget('https:', args[0]));
+    throw createNodeOfflineError('node:https.get', describeHttpTarget('https:', args));
   }) as typeof https.get;
 
   http2.connect = (function guardedHttp2Connect(
@@ -434,6 +647,57 @@ function installNodeOfflineGuard(): void {
       );
     };
   }
+
+  const originalNetConnect = net.connect;
+  const originalNetCreateConnection = net.createConnection;
+  const originalSocketConnect = net.Socket.prototype.connect;
+
+  net.connect = (function guardedNetConnect(this: unknown, ...args: unknown[]) {
+    if (isAllowedNodeNetArgs(args)) {
+      return (originalNetConnect as (...innerArgs: unknown[]) => net.Socket).apply(this, args);
+    }
+    throw createNodeOfflineError('node:net.connect', describeNetTarget(args));
+  }) as typeof net.connect;
+
+  net.createConnection = (function guardedNetCreateConnection(this: unknown, ...args: unknown[]) {
+    if (isAllowedNodeNetArgs(args)) {
+      return (originalNetCreateConnection as (...innerArgs: unknown[]) => net.Socket).apply(
+        this,
+        args,
+      );
+    }
+    throw createNodeOfflineError('node:net.createConnection', describeNetTarget(args));
+  }) as typeof net.createConnection;
+
+  net.Socket.prototype.connect = (function guardedSocketConnect(
+    this: net.Socket,
+    ...args: unknown[]
+  ) {
+    if (isAllowedNodeNetArgs(args)) {
+      return (
+        originalSocketConnect as (this: net.Socket, ...innerArgs: unknown[]) => net.Socket
+      ).apply(this, args);
+    }
+    throw createNodeOfflineError('node:net.Socket.prototype.connect', describeNetTarget(args));
+  }) as typeof net.Socket.prototype.connect;
+
+  const originalTlsConnect = tls.connect;
+  tls.connect = (function guardedTlsConnect(this: unknown, ...args: unknown[]) {
+    if (isAllowedNodeTlsArgs(args)) {
+      return (originalTlsConnect as (...innerArgs: unknown[]) => tls.TLSSocket).apply(this, args);
+    }
+    throw createNodeOfflineError('node:tls.connect', describeTlsTarget(args));
+  }) as typeof tls.connect;
+
+  class BlockedWorker {
+    constructor(filename: string | URL, _options?: workerThreads.WorkerOptions) {
+      throw createNodeOfflineError(
+        'node:worker_threads.Worker',
+        describeUrlOrStringTarget(filename),
+      );
+    }
+  }
+  workerThreads.Worker = BlockedWorker as unknown as typeof workerThreads.Worker;
 
   syncBuiltinESMExports();
 }

@@ -17,7 +17,7 @@
     "check:pdnc": "node scripts/check-pdnc-leakage.mjs",
     "deps:licenses": "node scripts/check-licenses.mjs",
     "deps:audit": "npm audit --audit-level=moderate",
-    "e2e": "playwright test",
+    "e2e": "PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS=1 playwright test",
     "samples:fetch": "node scripts/samples-fetch.mjs",
     "suites:fetch": "node scripts/suites-fetch.mjs",
     "scores": "node scripts/scores.mjs",
