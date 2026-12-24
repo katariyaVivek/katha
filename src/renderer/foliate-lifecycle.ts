@@ -2,10 +2,12 @@ import type {
   BookMetadata,
   BookPosition,
   ContentKeydownHandler,
+  FootnoteActivateHandler,
   ReadingLayout,
   ReadingMargins,
   SectionInfo,
 } from './contract';
+import { resolveFootnoteFromLink } from './foliate-footnotes';
 import { resolveInitialTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
 import { getPaginatorMarginAttributes, type ReaderStylesManager } from './foliate-styles';
@@ -79,7 +81,10 @@ function attachChapterLinkHandler(
   book: EPUB,
   sectionIndex: number | undefined,
   getRendererEl: () => Paginator | FixedLayout | null,
+  onFootnoteActivate?: FootnoteActivateHandler,
 ): void {
+  let linkRequestToken = 0;
+
   // Prevent links inside rendered chapters from navigating away or opening popups
   const handleLinkEvent = (event: Event, isAuxClick: boolean): void => {
     const element = resolveClickElement(event.target, doc);
@@ -101,9 +106,36 @@ function attachChapterLinkHandler(
     }
     const navTarget = book.resolveHref?.(resolvedHref);
     const rendererEl = getRendererEl();
-    if (navTarget && rendererEl) {
-      void rendererEl.goTo(navTarget);
+    if (!navTarget || !rendererEl) {
+      return;
     }
+    if (!onFootnoteActivate) {
+      void rendererEl.goTo(navTarget);
+      return;
+    }
+
+    const requestToken = ++linkRequestToken;
+    void resolveFootnoteFromLink({
+      linkEl,
+      currentDoc: doc,
+      currentSectionIndex: sectionIndex,
+      book,
+      resolvedHref,
+      navTarget,
+    }).then((footnote) => {
+      if (requestToken !== linkRequestToken) {
+        return;
+      }
+      const activeRenderer = getRendererEl();
+      if (!activeRenderer) {
+        return;
+      }
+      if (footnote) {
+        onFootnoteActivate(footnote);
+      } else {
+        void activeRenderer.goTo(navTarget);
+      }
+    });
   };
 
   doc.addEventListener('click', (clickEvent) => {
@@ -128,6 +160,7 @@ export interface MountFoliateViewOptions {
   readonly styles: ReaderStylesManager;
   readonly scroll: ScrollController;
   readonly onContentKeydown?: ContentKeydownHandler;
+  readonly onFootnoteActivate?: FootnoteActivateHandler;
   readonly onRelocate: (
     detail: { index?: number; range?: Range | null; fraction?: number } | undefined,
   ) => void;
@@ -155,6 +188,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     styles,
     scroll,
     onContentKeydown,
+    onFootnoteActivate,
     onRelocate,
     setRendererEl,
     getRendererEl,
@@ -205,7 +239,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
         }
       });
 
-      attachChapterLinkHandler(doc, book, detail.index, getRendererEl);
+      attachChapterLinkHandler(doc, book, detail.index, getRendererEl, onFootnoteActivate);
     });
 
     rendererEl.addEventListener('relocate', (event) => {

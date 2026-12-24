@@ -2,10 +2,12 @@ import {
   DEFAULT_READING_TYPOGRAPHY,
   type BookPosition,
   type BookSession,
+  type FootnoteContent,
   type ReadingLayout,
   type ReadingTypography,
   type TocItem,
 } from '../renderer';
+import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
 import { createTocPanel, findActiveTocHref, renderTocList, syncActiveTocItem, type TocPanel } from './toc-panel';
@@ -46,6 +48,7 @@ export interface ReaderViewCallbacks {
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
   readonly onSelectTocItem: (item: TocItem) => void;
+  readonly onGoToFootnote?: (href: string) => void;
 }
 
 export interface ReaderView {
@@ -54,6 +57,7 @@ export interface ReaderView {
   readonly tocPanel: TocPanel;
   readonly typographyPanel: TypographyPanel;
   readonly viewport: ReaderViewport;
+  readonly footnoteDialog: FootnoteDialog;
   isHidden(): boolean;
   setHidden(hidden: boolean): void;
   isTocOpen(): boolean;
@@ -62,6 +66,9 @@ export interface ReaderView {
   isSettingsOpen(): boolean;
   setSettingsOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleSettings(): void;
+  isFootnoteOpen(): boolean;
+  showFootnote(footnote: FootnoteContent): void;
+  closeFootnote(options?: { readonly restoreFocus?: boolean }): void;
   setTypographyValues(typography: ReadingTypography): void;
   setSelectedTocHref(href: string | null): void;
   syncTocLocation(session: BookSession, position: BookPosition): void;
@@ -85,6 +92,8 @@ export function createReaderView(
 ): ReaderView {
   let tocOpen = false;
   let settingsOpen = false;
+  let footnoteOpen = false;
+  let activeFootnote: FootnoteContent | null = null;
   let selectedTocHref: string | null = null;
 
   const root = document.createElement('section');
@@ -168,7 +177,48 @@ export function createReaderView(
     },
   });
 
-  root.append(toolbar.root, readerBody);
+  const closeFootnote = (options?: { readonly restoreFocus?: boolean }): void => {
+    if (!footnoteOpen) {
+      return;
+    }
+    const previous = activeFootnote;
+    activeFootnote = null;
+    footnoteOpen = false;
+    footnoteDialog.hide();
+    root.classList.remove('has-footnote-open');
+    if (options?.restoreFocus) {
+      const restored = previous?.restoreFocus() ?? false;
+      if (!restored) {
+        viewport.focus();
+      }
+    }
+  };
+
+  const showFootnote = (footnote: FootnoteContent): void => {
+    if (root.hidden) {
+      return;
+    }
+    activeFootnote = footnote;
+    footnoteOpen = true;
+    footnoteDialog.show(footnote);
+    root.classList.add('has-footnote-open');
+    footnoteDialog.focus();
+  };
+
+  const footnoteDialog = createFootnoteDialog({
+    onClose: () => {
+      closeFootnote({ restoreFocus: true });
+    },
+    onGoToNote: () => {
+      const targetHref = activeFootnote?.targetHref;
+      closeFootnote({ restoreFocus: false });
+      if (targetHref) {
+        callbacks.onGoToFootnote?.(targetHref);
+      }
+    },
+  });
+
+  root.append(toolbar.root, readerBody, footnoteDialog.root);
 
   const syncTocLocation = (session: BookSession, position: BookPosition): void => {
     const activeHref = findActiveTocHref(session.toc, session.sections, position, selectedTocHref);
@@ -195,6 +245,7 @@ export function createReaderView(
 
   const showSession = (session: BookSession): void => {
     selectedTocHref = null;
+    closeFootnote();
     setTocOpen(false);
     setSettingsOpen(false);
     mainEl.classList.add('is-reading');
@@ -213,6 +264,7 @@ export function createReaderView(
 
   const resetForLibrary = (): void => {
     selectedTocHref = null;
+    closeFootnote();
     setTocOpen(false);
     setSettingsOpen(false);
     tocPanel.clear();
@@ -225,6 +277,11 @@ export function createReaderView(
   const handleContentKeydown = (event: KeyboardEvent): void => {
     const activeSession = getActiveSession?.() ?? null;
     if (!activeSession || root.hidden || event.defaultPrevented) {
+      return;
+    }
+    if (footnoteOpen && event.key === 'Escape') {
+      event.preventDefault();
+      closeFootnote({ restoreFocus: true });
       return;
     }
     if (settingsOpen && event.key === 'Escape') {
@@ -246,7 +303,8 @@ export function createReaderView(
     if (
       isFormControlTarget(event.target) ||
       tocPanel.containsTarget(event.target) ||
-      typographyPanel.containsTarget(event.target)
+      typographyPanel.containsTarget(event.target) ||
+      footnoteDialog.containsTarget(event.target)
     ) {
       return;
     }
@@ -271,6 +329,7 @@ export function createReaderView(
     tocPanel,
     typographyPanel,
     viewport,
+    footnoteDialog,
     isHidden: () => root.hidden,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
@@ -285,6 +344,9 @@ export function createReaderView(
     toggleSettings(): void {
       setSettingsOpen(!settingsOpen);
     },
+    isFootnoteOpen: () => footnoteOpen,
+    showFootnote,
+    closeFootnote,
     setTypographyValues(typography: ReadingTypography): void {
       typographyPanel.setValues(typography);
     },

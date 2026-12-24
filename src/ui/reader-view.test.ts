@@ -127,6 +127,9 @@ function installStubDom(): {
       return activeElement;
     },
     createElement: createStubElement,
+    createTextNode(text: string) {
+      return { nodeType: 3, textContent: text };
+    },
     addEventListener(type: string, listener: (event: KeyboardEvent) => void) {
       if (type === 'keydown') {
         docKeydownListeners.push(listener);
@@ -445,5 +448,68 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(readerView.isSettingsOpen()).toBe(false);
     expect(dom.elementsById.get('typography-toggle')?.attributes['aria-expanded']).toBe('false');
     expect(dom.getActiveElement()).toBe(dom.elementsById.get('typography-toggle'));
+  });
+
+  it('opens footnote dialog with focus, closes on Escape restoring link focus or falling back to #reader-viewport', () => {
+    const dom = installStubDom();
+    const onGoToFootnote = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+      onGoToFootnote,
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    // 1. Connected originating link -> Escape calls restoreFocus() and does not move focus to viewport
+    const restoreConnected = vi.fn(() => true);
+    readerView.showFootnote({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'A note about the harbor.' }]],
+      isCrossChapter: false,
+      restoreFocus: restoreConnected,
+    });
+    expect(readerView.isFootnoteOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('footnote-dialog'));
+
+    const escape1 = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escape1.event);
+    expect(escape1.isDefaultPrevented()).toBe(true);
+    expect(readerView.isFootnoteOpen()).toBe(false);
+    expect(restoreConnected).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).not.toBe(dom.elementsById.get('reader-viewport'));
+
+    // 2. Detached originating link -> Escape falls back to #reader-viewport
+    const restoreDetached = vi.fn(() => false);
+    readerView.showFootnote({
+      label: 'Footnote 2',
+      paragraphs: [[{ type: 'text', text: 'Another note.' }]],
+      isCrossChapter: true,
+      targetHref: 'endnotes.xhtml#en2',
+      restoreFocus: restoreDetached,
+    });
+    expect(readerView.isFootnoteOpen()).toBe(true);
+    const escape2 = makeKeyEvent({ key: 'Escape' });
+    dom.dispatchDocumentKeydown(escape2.event);
+    expect(escape2.isDefaultPrevented()).toBe(true);
+    expect(readerView.isFootnoteOpen()).toBe(false);
+    expect(restoreDetached).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('reader-viewport'));
+
+    // 3. Auto-closes on showSession and resetForLibrary
+    readerView.showFootnote({
+      label: 'Footnote 3',
+      paragraphs: [[{ type: 'text', text: 'Note before reset.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    expect(readerView.isFootnoteOpen()).toBe(true);
+    readerView.resetForLibrary();
+    expect(readerView.isFootnoteOpen()).toBe(false);
   });
 });
