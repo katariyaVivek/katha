@@ -464,9 +464,16 @@ test.describe('reading mode select and adaptive page navigation', () => {
       if (await nextPageBtn.isDisabled()) {
         break;
       }
-      await page.waitForTimeout(150);
+      // Allow foliate-paginator's post-turn lock (100ms) to release after the previous relocate
+      await page.waitForTimeout(200);
+      if (await nextPageBtn.isDisabled()) {
+        break;
+      }
+      const previousStatus = (await page.getByRole('status').textContent()) ?? '';
       await nextPageBtn.focus();
+      await expect(nextPageBtn).toBeFocused();
       await page.keyboard.press('Enter');
+      await expect(page.getByRole('status')).not.toHaveText(previousStatus);
     }
 
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
