@@ -16,6 +16,7 @@ interface StubElement {
   textContent: string;
   hidden: boolean;
   tabIndex: number;
+  scrollTop: number;
   readonly attributes: Record<string, string>;
   readonly children: Array<StubElement | StubTextNode>;
   readonly listeners: Map<string, Array<() => void>>;
@@ -43,7 +44,8 @@ function installStubDom(): {
       className: '',
       textContent: '',
       hidden: false,
-      tabIndex: 0,
+      tabIndex: tag.toLowerCase() === 'button' ? 0 : -1,
+      scrollTop: 0,
       attributes: {},
       children: [],
       listeners: new Map(),
@@ -171,5 +173,35 @@ describe('createFootnoteDialog', () => {
     expect(dialog.isHidden()).toBe(true);
     expect(dialog.goToButton.hidden).toBe(true);
     expect((dialog.body as unknown as StubElement).children).toHaveLength(0);
+  });
+
+  it('exposes #footnote-dialog-body as a focusable named region and resets scrollTop on show() and hide()', () => {
+    installStubDom();
+    const dialog = createFootnoteDialog({ onClose: vi.fn(), onGoToNote: vi.fn() });
+    const body = dialog.body as unknown as StubElement;
+
+    expect(body.tabIndex).toBe(0);
+    expect(body.attributes['role']).toBe('region');
+    expect(body.attributes['aria-labelledby']).toBe('footnote-dialog-heading');
+
+    dialog.show({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'First long footnote.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    body.scrollTop = 180;
+
+    dialog.show({
+      label: 'Footnote 2',
+      paragraphs: [[{ type: 'text', text: 'Second footnote.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    expect(body.scrollTop).toBe(0);
+
+    body.scrollTop = 95;
+    dialog.hide();
+    expect(body.scrollTop).toBe(0);
   });
 });
