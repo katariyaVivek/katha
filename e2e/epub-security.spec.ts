@@ -18,6 +18,7 @@ import {
   createNumericXmlEntityTraversalEpub,
   createObfuscatedCssUrlEpub,
   createOverlappingRangeEpub,
+  createPercentEncodedOpfPathEpub,
   createPingAndFramesEpub,
   createQuotedGtXmlAttributeEpub,
   createRemoteResourceEpub,
@@ -491,6 +492,11 @@ test.describe('hostile EPUB archive rejection (SEC-03, SEC-04 parser differentia
       name: 'external https:// OPF manifest URI',
       fileName: 'external-opf-uri.epub',
       build: createExternalOpfUriEpub,
+    },
+    {
+      name: 'percent-encoded OPF rootfile path',
+      fileName: 'percent-encoded-opf-path.epub',
+      build: createPercentEncodedOpfPathEpub,
     },
   ];
 

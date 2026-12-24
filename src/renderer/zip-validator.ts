@@ -566,12 +566,32 @@ function decodePercentEncodedPath(rawPath: string): string {
 
 const URI_SCHEME_REGEX = /^[A-Za-z][A-Za-z0-9+.-]*:/;
 
+function resolveRelativeSegments(
+  path: string,
+  baseDirSegments: readonly string[],
+): { resolved: string | null; escapedRoot: boolean } {
+  const stack = [...baseDirSegments];
+  const segments = path.split(/[\\/]/);
+  for (const segment of segments) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (stack.length === 0) {
+        return { resolved: null, escapedRoot: true };
+      }
+      stack.pop();
+    } else {
+      stack.push(segment);
+    }
+  }
+  return { resolved: stack.length > 0 ? stack.join('/') : null, escapedRoot: false };
+}
+
 function validateXmlReferencePath(
   rawRef: string,
   baseDirSegments: readonly string[],
   sourceEntry: string,
   attributeLabel: string,
-): { resolved: string | null; violations: ZipViolation[] } {
+): { resolved: string | null; rawResolved: string | null; violations: ZipViolation[] } {
   const violations: ZipViolation[] = [];
 
   if (rawRef.length === 0) {
@@ -580,7 +600,7 @@ function validateXmlReferencePath(
       entry: sourceEntry,
       message: `${sourceEntry} ${attributeLabel} reference must not be empty.`,
     });
-    return { resolved: null, violations };
+    return { resolved: null, rawResolved: null, violations };
   }
 
   const hashIndex = rawRef.indexOf('#');
@@ -638,23 +658,10 @@ function validateXmlReferencePath(
     });
   }
 
-  const stack = [...baseDirSegments];
-  const segments = decoded.split(/[\\/]/);
-  let escapedRoot = false;
-  for (const segment of segments) {
-    if (segment === '' || segment === '.') continue;
-    if (segment === '..') {
-      if (stack.length === 0) {
-        escapedRoot = true;
-        break;
-      }
-      stack.pop();
-    } else {
-      stack.push(segment);
-    }
-  }
+  const decodedResolution = resolveRelativeSegments(decoded, baseDirSegments);
+  const rawResolution = resolveRelativeSegments(rawWithoutFragment, baseDirSegments);
 
-  if (escapedRoot) {
+  if (decodedResolution.escapedRoot || rawResolution.escapedRoot) {
     violations.push({
       code: 'PATH_TRAVERSAL',
       entry: sourceEntry,
@@ -663,19 +670,19 @@ function validateXmlReferencePath(
   }
 
   if (violations.length > 0) {
-    return { resolved: null, violations };
+    return { resolved: null, rawResolved: null, violations };
   }
 
-  if (stack.length === 0) {
+  if (decodedResolution.resolved === null || rawResolution.resolved === null) {
     violations.push({
       code: 'INVALID_ENTRY_NAME',
       entry: sourceEntry,
       message: `${sourceEntry} ${attributeLabel} "${rawRef}" resolves to an empty path.`,
     });
-    return { resolved: null, violations };
+    return { resolved: null, rawResolved: null, violations };
   }
 
-  return { resolved: stack.join('/'), violations };
+  return { resolved: decodedResolution.resolved, rawResolved: rawResolution.resolved, violations };
 }
 
 function decodeXmlEntities(raw: string): string {
@@ -992,35 +999,60 @@ export function validateEpubXmlReferences(entries: ReadonlyMap<string, Uint8Arra
     return violations;
   }
 
-  const opfPaths: string[] = [];
+  const inspectedOpfPaths = new Set<string>();
   for (const rawFullPath of rootfiles.values) {
     const check = validateXmlReferencePath(rawFullPath, [], 'META-INF/container.xml', 'full-path');
     violations.push(...check.violations);
-    if (check.resolved !== null) {
-      opfPaths.push(check.resolved);
+    if (check.violations.length > 0) {
+      continue;
     }
-  }
 
-  for (const opfPath of opfPaths) {
-    const opfBytes = entries.get(opfPath);
-    if (opfBytes === undefined) continue;
+    const candidateKeys = new Set<string>();
+    if (check.rawResolved !== null) candidateKeys.add(check.rawResolved);
+    if (check.resolved !== null) candidateKeys.add(check.resolved);
+    const rawNameCheck = validateEntryName(rawFullPath);
+    if (rawNameCheck.normalized !== null) candidateKeys.add(rawNameCheck.normalized);
 
-    const opfSegments = opfPath.split('/');
-    const opfBaseDir = opfSegments.slice(0, -1);
-    const opfXml = utf8Decoder.decode(opfBytes);
-    const manifestHrefs = extractOpfManifestHrefs(opfXml, opfPath);
-    if (!manifestHrefs.ok) {
+    const matchedKeys: string[] = [];
+    for (const candidateKey of candidateKeys) {
+      if (entries.has(candidateKey)) {
+        matchedKeys.push(candidateKey);
+      }
+    }
+
+    if (matchedKeys.length === 0) {
       violations.push({
         code: 'MALFORMED_ARCHIVE',
-        entry: opfPath,
-        message: manifestHrefs.reason,
+        entry: 'META-INF/container.xml',
+        message: `META-INF/container.xml rootfile full-path "${rawFullPath}" does not match any entry in the archive.`,
       });
       continue;
     }
 
-    for (const rawHref of manifestHrefs.values) {
-      const check = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href');
-      violations.push(...check.violations);
+    for (const opfPath of matchedKeys) {
+      if (inspectedOpfPaths.has(opfPath)) continue;
+      inspectedOpfPaths.add(opfPath);
+
+      const opfBytes = entries.get(opfPath);
+      if (opfBytes === undefined) continue;
+
+      const opfSegments = opfPath.split('/');
+      const opfBaseDir = opfSegments.slice(0, -1);
+      const opfXml = utf8Decoder.decode(opfBytes);
+      const manifestHrefs = extractOpfManifestHrefs(opfXml, opfPath);
+      if (!manifestHrefs.ok) {
+        violations.push({
+          code: 'MALFORMED_ARCHIVE',
+          entry: opfPath,
+          message: manifestHrefs.reason,
+        });
+        continue;
+      }
+
+      for (const rawHref of manifestHrefs.values) {
+        const hrefCheck = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href');
+        violations.push(...hrefCheck.violations);
+      }
     }
   }
 
