@@ -55,10 +55,12 @@ export function resolveEffectiveTheme(explicitTheme?: ReadingTheme): ReadingThem
     return explicitTheme;
   }
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-    if (window.matchMedia('(prefers-contrast: more)').matches) {
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+    const prefersMoreContrast = window.matchMedia('(prefers-contrast: more)').matches;
+    if (prefersDark && prefersMoreContrast) {
       return 'high-contrast';
     }
-    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+    if (prefersDark) {
       return 'dark';
     }
   }
