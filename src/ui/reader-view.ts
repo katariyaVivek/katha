@@ -320,10 +320,11 @@ export function createReaderView(
       return;
     }
 
-    if (event.key === 'ArrowRight' || event.key === 'PageDown') {
+    const isRtl = activeSession.pageProgressionDirection === 'rtl';
+    if (event.key === 'PageDown' || event.key === (isRtl ? 'ArrowLeft' : 'ArrowRight')) {
       event.preventDefault();
       callbacks.onNavigateNext();
-    } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+    } else if (event.key === 'PageUp' || event.key === (isRtl ? 'ArrowRight' : 'ArrowLeft')) {
       event.preventDefault();
       callbacks.onNavigatePrevious();
     }

@@ -6,6 +6,7 @@ import type {
   ContentKeydownHandler,
   FootnoteActivateHandler,
   OpenBookOptions,
+  PageProgressionDirection,
   ReadingLayout,
   ReadingTheme,
   ReadingTypography,
@@ -70,6 +71,7 @@ export class FoliateBookRenderer implements BookRenderer {
       ...(options?.initialPosition?.cfi !== undefined ? { cfi: options.initialPosition.cfi } : {}),
     };
 
+    const pageProgressionDirection: PageProgressionDirection = book.dir === 'rtl' ? 'rtl' : 'ltr';
     const isFixedLayout = book.rendition?.layout === 'pre-paginated';
     const supportsLayoutSwitching = !isFixedLayout;
     const supportsTypography = !isFixedLayout;
@@ -167,6 +169,7 @@ export class FoliateBookRenderer implements BookRenderer {
       metadata,
       sections,
       toc,
+      pageProgressionDirection,
       supportsLayoutSwitching,
       supportsTypography,
       currentLayout(): ReadingLayout {

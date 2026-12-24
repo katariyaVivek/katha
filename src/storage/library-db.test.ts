@@ -467,4 +467,47 @@ describe('IndexedDB library storage', () => {
     expect(saved.language?.length).toBe(LIBRARY_METADATA_LIMITS.maxLanguageLength);
     expect(saved.fileName.length).toBe(LIBRARY_METADATA_LIMITS.maxFileNameLength);
   });
+
+  it('persists optional titleDir and authorDirs and preserves compatibility with legacy records', async () => {
+    const legacyBytes = new Uint8Array([4, 5, 6]).buffer;
+    const factory = createMockIdbFactory({
+      seedV1Db: {
+        name: 'katha-dir-db',
+        books: [
+          {
+            id: 'legacy-book',
+            title: 'Legacy Book',
+            authors: ['Legacy Author'],
+            byteSize: legacyBytes.byteLength,
+            fileName: 'legacy.epub',
+            addedAt: 100,
+            lastOpenedAt: 100,
+          },
+        ],
+        blobs: [{ id: 'legacy-book', data: legacyBytes }],
+      },
+    });
+    const store = createIndexedDbLibraryStore('katha-dir-db', factory);
+
+    const saved = await store.saveBook({
+      title: 'CSS: הרפתקה חדשה!',
+      titleDir: 'rtl',
+      authors: ['Alice', 'Dave Cramer'],
+      authorDirs: [undefined, 'rtl'],
+      language: 'he',
+      fileName: 'rtl.epub',
+      data: new Uint8Array([7, 8, 9]),
+    });
+
+    expect(saved.titleDir).toBe('rtl');
+    expect(saved.authorDirs).toEqual([undefined, 'rtl']);
+
+    const books = await store.listBooks();
+    const rtlBook = books.find((b) => b.id === saved.id);
+    const legacyBook = books.find((b) => b.id === 'legacy-book');
+    expect(rtlBook?.titleDir).toBe('rtl');
+    expect(rtlBook?.authorDirs).toEqual([undefined, 'rtl']);
+    expect(legacyBook?.titleDir).toBeUndefined();
+    expect(legacyBook?.authorDirs).toBeUndefined();
+  });
 });

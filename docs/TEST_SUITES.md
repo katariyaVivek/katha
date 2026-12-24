@@ -126,6 +126,21 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pkg-meta-whitespace` | `pkg` | Verifies leading, trailing, and excess internal whitespace (including tabs and newlines) in package metadata is collapsed to single spaces and the expected title renders. |
 | `pkg-lang_but_not_content` | `pkg` | Verifies `<q>` and chapter text render and content document does not inherit `xml:lang="fr"` or French `«`/`»` quotes from the package document. |
 | `pkg-dir_but_not_content` | `pkg` | Verifies content document does not inherit `dir="rtl"` from the package document (`direction` remains `ltr`). |
+| `pkg-dir-auto_root-rtl` | `pkg` | Verifies explicit `dir="auto"` on `<dc:title>` overrides `<package dir="rtl">` in `#page-heading` and the library card. |
+| `pkg-dir-auto_root-unset` | `pkg` | Verifies explicit `dir="auto"` on `<dc:title>` applies `dir="auto"` to `#page-heading` and the library card. |
+| `pkg-dir_creator-rtl` | `pkg` | Verifies `<dc:creator dir="rtl">` renders the creator span with `dir="rtl"` and computed `rtl` direction in the library card. |
+| `pkg-dir_rtl-root-ltr` | `pkg` | Verifies `<dc:title dir="rtl">` overrides `<package dir="ltr">` with `dir="rtl"` and computed `rtl` direction. |
+| `pkg-dir_rtl-root-unset` | `pkg` | Verifies `<dc:title dir="rtl">` with unset root `dir` applies `dir="rtl"` and computed `rtl` direction. |
+| `pkg-dir_unset-root-rtl` | `pkg` | Verifies `<dc:title>` without `dir` inherits `dir="rtl"` from `<package dir="rtl">`. |
+| `pkg-dir_unset-root-unset` | `pkg` | Verifies `<dc:title>` without `dir` or ancestor `dir` omits the `dir` attribute and keeps default `ltr` direction. |
+| `pkg-spine-progression-default` | `pkg` | Verifies omitted `page-progression-direction` with `dc:language="ar"` infers RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation. |
+| `pkg-spine-progression-pre-paginated` | `pkg` | Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content paginates left-to-right via `ArrowRight`/`ArrowLeft`. |
+| `pkg-spine-progression_ltr` | `pkg` | Verifies explicit `page-progression-direction="ltr"` uses LTR reflowable pagination and `ArrowRight`/`ArrowLeft` navigation. |
+| `pkg-spine-progression_rtl` | `pkg` | Verifies explicit `page-progression-direction="rtl"` uses RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation. |
+| `pkg-linked-records` | `pkg` | Verifies package metadata title (`Package metadata title!`) and creator (`Matthew Chan`) are processed when a linked ONIX record is present. |
+| `pkg-spine-duplicate-item-hyperlink` | `pkg` | Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`). |
+| `pkg-spine-nonlinear-activation` | `pkg` | Verifies clicking an XHTML link to a `linear="no"` spine item opens the non-linear document. |
+| `pkg-unique-id` | `pkg` | Verifies two publications sharing the same `dc:identifier` (`pkg-unique-id` and `pkg-unique-id_duplicate`) are stored and displayed independently in the library. |
 | `pkg-manifest-unlisted-resource` | `pkg` | Verifies chapter content and `<img>` render while an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed. |
 | `pub-cmt-avif` | `pub` | Verifies an AVIF image (`img/001.avif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-gif` | `pub` | Verifies a GIF image (`img/001.gif`) loads and decodes with non-zero natural dimensions. |

@@ -143,17 +143,31 @@ export function createLibraryView(callbacks: LibraryViewCallbacks): LibraryView 
       const titleSpan = document.createElement('span');
       titleSpan.className = 'book-title';
       titleSpan.textContent = book.title;
-      metaDiv.append(titleSpan);
-
-      const detailsParts: string[] = [];
-      if (book.authors.length > 0) {
-        detailsParts.push(book.authors.join(', '));
+      if (book.titleDir !== undefined) {
+        titleSpan.setAttribute('dir', book.titleDir);
       }
-      detailsParts.push(formatBytes(book.byteSize));
+      metaDiv.append(titleSpan);
 
       const detailsSpan = document.createElement('span');
       detailsSpan.className = 'book-details';
-      detailsSpan.textContent = detailsParts.join(' · ');
+      if (book.authors.length > 0) {
+        for (let i = 0; i < book.authors.length; i++) {
+          if (i > 0) {
+            detailsSpan.append(', ');
+          }
+          const authorSpan = document.createElement('span');
+          authorSpan.className = 'book-author';
+          authorSpan.textContent = book.authors[i]!;
+          const authorDir = book.authorDirs?.[i];
+          if (authorDir !== undefined) {
+            authorSpan.setAttribute('dir', authorDir);
+          }
+          detailsSpan.append(authorSpan);
+        }
+        detailsSpan.append(` · ${formatBytes(book.byteSize)}`);
+      } else {
+        detailsSpan.textContent = formatBytes(book.byteSize);
+      }
       metaDiv.append(detailsSpan);
 
       const actionsDiv = document.createElement('div');

@@ -201,6 +201,17 @@ export async function runW3cSuite(options = {}) {
       try {
         const page = await context.newPage();
         await page.goto(preview.baseUrl, { waitUntil: 'domcontentloaded' });
+        const loadEpub = async (targetTestId) => {
+          if (!allTestSet.has(targetTestId)) {
+            throw new Error(`W3C test "${targetTestId}" not found in ${testsDir}`);
+          }
+          const targetBuffer = packageEpubDirectory(join(testsDir, targetTestId));
+          await page.locator('#epub-file-input').setInputFiles({
+            name: `${targetTestId}.epub`,
+            mimeType: 'application/epub+zip',
+            buffer: targetBuffer,
+          });
+        };
         await page.locator('#epub-file-input').setInputFiles({
           name: `${check.id}.epub`,
           mimeType: 'application/epub+zip',
@@ -212,6 +223,7 @@ export async function runW3cSuite(options = {}) {
           baseUrl: preview.baseUrl,
           blockedUrls,
           testId: check.id,
+          loadEpub,
         });
       } catch (err) {
         outcome = {

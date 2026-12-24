@@ -17,6 +17,7 @@ export type {
   FootnoteInlineNode,
   FootnoteInlineTag,
   OpenBookOptions,
+  PageProgressionDirection,
   PrefixText,
   ReadingFontFamily,
   ReadingLayout,
@@ -28,6 +29,7 @@ export type {
   ScrollEdge,
   ScrollOptions,
   SectionInfo,
+  TextDirection,
   TocItem,
 } from './contract';
 export {

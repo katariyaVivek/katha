@@ -228,6 +228,19 @@ const getPropertyURL = (value, prefixes) => {
     return baseURL ? baseURL + reference : null
 }
 
+const normalizeDir = value => {
+    if (typeof value !== 'string') return null
+    const lower = value.trim().toLowerCase()
+    return lower === 'ltr' || lower === 'rtl' || lower === 'auto' ? lower : null
+}
+
+const RTL_LANGS = new Set(['ar', 'he', 'fa', 'ur', 'yi', 'ps', 'sd', 'ug', 'dv'])
+const isRTLLang = lang => {
+    if (typeof lang !== 'string') return false
+    const primary = lang.trim().toLowerCase().split(/[-_]/)[0]
+    return RTL_LANGS.has(primary)
+}
+
 const getMetadata = opf => {
     const { $ } = childGetter(opf, NS.OPF)
     const $metadata = $(opf.documentElement, 'metadata')
@@ -239,6 +252,8 @@ const getMetadata = opf => {
             (el.hasAttribute('name') ? 'legacyMeta' : 'meta') : '')
     const baseLang = $metadata.getAttribute('xml:lang')
         ?? opf.documentElement.getAttribute('xml:lang') ?? 'und'
+    const baseDir = normalizeDir($metadata.getAttribute('dir'))
+        ?? normalizeDir(opf.documentElement.getAttribute('dir'))
     const prefixes = getPrefixes(opf)
     const parse = el => {
         const property = el.getAttribute('property')
@@ -247,6 +262,7 @@ const getMetadata = opf => {
             property: getPropertyURL(property, prefixes) ?? property,
             scheme: getPropertyURL(scheme, prefixes) ?? scheme,
             lang: el.getAttribute('xml:lang'),
+            dir: normalizeDir(el.getAttribute('dir')) ?? baseDir,
             value: getElementText(el),
             props: getProperties(el),
             // `opf:` attributes from EPUB 2 & EPUB 3.1 (removed in EPUB 3.2)
@@ -282,6 +298,7 @@ const getMetadata = opf => {
     }
     const makeContributor = x => x ? ({
         name: makeLanguageMap(x),
+        dir: x.dir,
         sortAs: makeLanguageMap(x.props?.['file-as']?.[0]) ?? x.attrs['file-as'],
         role: x.props?.role?.filter(x => x.scheme === PREFIX.marc + 'relators')
             ?.map(x => x.value) ?? [x.attrs.role],
@@ -319,6 +336,7 @@ const getMetadata = opf => {
     const metadata = {
         identifier: getIdentifier(opf),
         title: makeLanguageMap(mainTitle),
+        titleDir: mainTitle?.dir,
         sortAs: makeLanguageMap(mainTitle?.props?.['file-as']?.[0])
             ?? mainTitle?.attrs?.['file-as']
             ?? legacyMeta?.['calibre:title_sort'],
@@ -1154,7 +1172,15 @@ ${doc.querySelector('parsererror').innerText}`)
         this.metadata = metadata
         this.rendition = rendition
         this.media = media
-        this.dir = this.resources.pageProgressionDirection
+        const rawPpd = this.resources.pageProgressionDirection?.trim().toLowerCase()
+        if (rawPpd === 'rtl' || rawPpd === 'ltr') {
+            this.dir = rawPpd
+        } else {
+            const primaryLang = Array.isArray(this.metadata?.language)
+                ? this.metadata.language[0]
+                : this.metadata?.language
+            this.dir = isRTLLang(primaryLang) ? 'rtl' : 'ltr'
+        }
         const displayOptions = getDisplayOptions(
             await this.#loadXML('META-INF/com.apple.ibooks.display-options.xml')
             ?? await this.#loadXML('META-INF/com.kobobooks.display-options.xml'))
