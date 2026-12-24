@@ -370,4 +370,109 @@ test.describe('reading mode select and adaptive page navigation', () => {
       await context.close();
     }
   });
+
+  test('disables paginated boundary buttons with focus transfer and announces intra-chapter page turns', async ({
+    page,
+  }) => {
+    const longParagraphs = Array.from(
+      { length: 28 },
+      (_, idx) =>
+        `<p>Paragraph ${idx + 1}: The harbor bells rang softly across the water at dusk while lanterns flickered along the wet stone steps above the quay, guiding every skiff home through the silver mist.</p>`,
+    ).join('\n    ');
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:99999999-3333-4444-8555-666666666666</dc:identifier>
+    <dc:title>Long Harbor Chronicle</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Long Crossing</h1>
+    ${longParagraphs}
+  </body>
+</html>`;
+
+    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2</title></head>
+  <body>
+    <h1>Chapter 2: Harbor Dawn</h1>
+    <p>Morning light settled quietly over the empty pier.</p>
+  </body>
+</html>`;
+
+    const longBookBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'long-harbor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: longBookBuffer,
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Long Harbor Chronicle' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'Paragraph 1:');
+
+    await page.getByLabel('Layout').selectOption('paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+    await expect(page.getByRole('status')).toHaveText('Switched to paginated mode.');
+
+    const prevPageBtn = page.getByRole('button', { name: 'Previous page' });
+    const nextPageBtn = page.getByRole('button', { name: 'Next page' });
+
+    // At book start: Previous page is disabled, Next page is enabled
+    await expect(prevPageBtn).toBeDisabled();
+    await expect(nextPageBtn).toBeEnabled();
+
+    // Intra-chapter page turn announces progress in #status-region and enables Previous page
+    await nextPageBtn.click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(page.getByRole('status')).toHaveText(/Section 1 of 2, \d+%/);
+    await expect(prevPageBtn).toBeEnabled();
+
+    // Turn forward until book end using focused Next page button -> Next page disables and transfers focus to Previous page
+    for (let step = 0; step < 25; step += 1) {
+      if (await nextPageBtn.isDisabled()) {
+        break;
+      }
+      await page.waitForTimeout(150);
+      await nextPageBtn.focus();
+      await page.keyboard.press('Enter');
+    }
+
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await waitForChapterFrameWithText(page, 'Morning light settled quietly over the empty pier.');
+    await expect(nextPageBtn).toBeDisabled();
+    await expect(prevPageBtn).toBeEnabled();
+    await expect(prevPageBtn).toBeFocused();
+  });
 });

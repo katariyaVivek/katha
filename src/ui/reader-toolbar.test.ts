@@ -241,4 +241,79 @@ describe('ReaderToolbar.updateNavigationState focus transfer', () => {
     expect(dom.getActiveElement()).toBe(backButton);
     expect(onFallback).not.toHaveBeenCalled();
   });
+
+  it('disables Previous page at atStart and Next page at atEnd in paginated mode and transfers focus', () => {
+    const dom = installStubDocument();
+    const onFallback = vi.fn();
+    const toolbar = createReaderToolbar('paginated', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onNavigationFocusFallback: onFallback,
+    });
+
+    const prevButton = dom.elementsById.get('prev-section')!;
+    const nextButton = dom.elementsById.get('next-section')!;
+
+    // At book start in paginated mode: Previous page disabled, Next page enabled
+    toolbar.updateNavigationState({
+      currentSection: 1,
+      totalSections: 2,
+      paginated: true,
+      atFirstSection: true,
+      atLastSection: false,
+      atStart: true,
+      atEnd: false,
+    });
+    expect(prevButton.textContent).toBe('Previous page');
+    expect(nextButton.textContent).toBe('Next page');
+    expect(prevButton.disabled).toBe(true);
+    expect(nextButton.disabled).toBe(false);
+
+    // Mid-chapter inside section 1: both buttons enabled even though atFirstSection is true
+    toolbar.updateNavigationState({
+      currentSection: 1,
+      totalSections: 2,
+      paginated: true,
+      atFirstSection: true,
+      atLastSection: false,
+      atStart: false,
+      atEnd: false,
+    });
+    expect(prevButton.disabled).toBe(false);
+    expect(nextButton.disabled).toBe(false);
+
+    // Focus Next page and reach book end -> Next page disables and focus transfers to Previous page
+    nextButton.focus();
+    expect(dom.getActiveElement()).toBe(nextButton);
+    toolbar.updateNavigationState({
+      currentSection: 2,
+      totalSections: 2,
+      paginated: true,
+      atFirstSection: false,
+      atLastSection: true,
+      atStart: false,
+      atEnd: true,
+    });
+    expect(nextButton.disabled).toBe(true);
+    expect(prevButton.disabled).toBe(false);
+    expect(dom.getActiveElement()).toBe(prevButton);
+    expect(onFallback).not.toHaveBeenCalled();
+
+    // Focus Previous page on a single-page book (both atStart and atEnd) -> invokes fallback
+    toolbar.updateNavigationState({
+      currentSection: 1,
+      totalSections: 1,
+      paginated: true,
+      atFirstSection: true,
+      atLastSection: true,
+      atStart: true,
+      atEnd: true,
+    });
+    expect(prevButton.disabled).toBe(true);
+    expect(nextButton.disabled).toBe(true);
+    expect(onFallback).toHaveBeenCalledTimes(1);
+  });
 });

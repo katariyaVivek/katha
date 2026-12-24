@@ -84,6 +84,7 @@ export class FoliateBookRenderer implements BookRenderer {
       sections,
       metadata,
       initialPosition,
+      getRendererEl: () => rendererEl,
       ...(this.onPositionChange !== undefined ? { onPositionChange: this.onPositionChange } : {}),
       isClosed: () => closed,
       assertOpen,
@@ -140,6 +141,9 @@ export class FoliateBookRenderer implements BookRenderer {
         activeLayout = layout;
         if (rendererEl) {
           rendererEl.setAttribute('flow', layout);
+        }
+        if (layout === 'paginated') {
+          positions.refreshBoundaries();
         }
       },
       currentPosition(): BookPosition {

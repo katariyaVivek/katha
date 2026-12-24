@@ -6,6 +6,8 @@ export interface PaginatorScrollOptions {
 }
 
 export class Paginator extends HTMLElement {
+  readonly atStart?: boolean;
+  readonly atEnd?: boolean;
   open(book: unknown): void;
   goTo(target: { index: number; anchor?: unknown }): Promise<unknown>;
   next(): Promise<void>;

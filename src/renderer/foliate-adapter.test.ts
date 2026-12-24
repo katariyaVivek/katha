@@ -117,8 +117,8 @@ interface FakeRendererElement extends EventTarget {
   readonly tagName: string;
   readonly attributes: Map<string, string>;
   readonly classList: { add: (cls: string) => void };
-  atStart: boolean;
-  atEnd: boolean;
+  atStart?: boolean;
+  atEnd?: boolean;
   openCalls: number;
   goToCalls: number;
   readonly goToTargets: Array<{ index: number; anchor?: unknown }>;
@@ -151,8 +151,7 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
     frameTitles,
     scrollContentCalls,
     classList: { add: () => {} },
-    atStart: false,
-    atEnd: false,
+    ...(tagName === 'foliate-paginator' ? { atStart: false, atEnd: false } : {}),
     openCalls: 0,
     goToCalls: 0,
     goToTargets: [],
@@ -246,6 +245,8 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
       sectionIndex: 1,
       characterOffset: 0,
       cfi: 'epubcfi(/6/6[ch2])',
+      atStart: false,
+      atEnd: false,
     });
     expect(paginator.nextCalls).toBe(1);
 
@@ -253,6 +254,8 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
       sectionIndex: 0,
       characterOffset: 0,
       cfi: 'epubcfi(/6/4[ch1])',
+      atStart: false,
+      atEnd: false,
     });
     expect(paginator.prevCalls).toBe(1);
 
@@ -315,6 +318,8 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
       sectionIndex: 1,
       characterOffset: 0,
       cfi: 'epubcfi(/6/6[ch2])',
+      atStart: false,
+      atEnd: true,
     });
     expect(fxl.nextCalls).toBe(1);
 
@@ -322,6 +327,8 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
       sectionIndex: 0,
       characterOffset: 0,
       cfi: 'epubcfi(/6/4[ch1])',
+      atStart: true,
+      atEnd: false,
     });
     expect(fxl.prevCalls).toBe(1);
 
@@ -1074,5 +1081,85 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
       createSpy.mockRestore();
       revokeSpy.mockRestore();
     }
+  });
+
+  it('propagates atStart, atEnd, and clamped sectionFraction on relocate and refreshes boundaries on setLayout', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const reportedPositions: Array<Record<string, unknown>> = [];
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({
+      container,
+      onPositionChange: (pos) => {
+        reportedPositions.push({ ...pos });
+      },
+    });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+    const paginator = createdElements[0]!;
+
+    // Switch to paginated mode refreshes atStart / atEnd immediately on currentPosition()
+    paginator.atStart = true;
+    paginator.atEnd = false;
+    session.setLayout('paginated');
+    expect(session.currentPosition()).toMatchObject({
+      sectionIndex: 0,
+      atStart: true,
+      atEnd: false,
+    });
+
+    // Normal intra-section relocate propagates atStart, atEnd, and sectionFraction
+    paginator.atStart = false;
+    paginator.atEnd = false;
+    paginator.dispatchEvent(new CustomEvent('relocate', { detail: { index: 0, fraction: 0.25 } }));
+    expect(session.currentPosition()).toMatchObject({
+      sectionIndex: 0,
+      atStart: false,
+      atEnd: false,
+      sectionFraction: 0.25,
+    });
+    expect(reportedPositions.at(-1)).toMatchObject({
+      sectionIndex: 0,
+      atStart: false,
+      atEnd: false,
+      sectionFraction: 0.25,
+    });
+
+    // Out-of-range fractions are clamped to [0, 1]
+    paginator.atEnd = true;
+    paginator.dispatchEvent(new CustomEvent('relocate', { detail: { index: 1, fraction: 1.4 } }));
+    expect(session.currentPosition()).toMatchObject({
+      sectionIndex: 1,
+      atStart: false,
+      atEnd: true,
+      sectionFraction: 1,
+    });
+
+    paginator.atStart = true;
+    paginator.atEnd = false;
+    paginator.dispatchEvent(new CustomEvent('relocate', { detail: { index: 0, fraction: -0.2 } }));
+    expect(session.currentPosition()).toMatchObject({
+      sectionIndex: 0,
+      atStart: true,
+      atEnd: false,
+      sectionFraction: 0,
+    });
+
+    // Non-finite fractions (NaN / Infinity when pages <= 2) are ignored
+    paginator.dispatchEvent(new CustomEvent('relocate', { detail: { index: 0, fraction: Number.NaN } }));
+    expect(session.currentPosition().sectionFraction).toBeUndefined();
+
+    paginator.dispatchEvent(
+      new CustomEvent('relocate', { detail: { index: 0, fraction: Number.POSITIVE_INFINITY } }),
+    );
+    expect(session.currentPosition().sectionFraction).toBeUndefined();
+
+    await session.close();
   });
 });

@@ -38,6 +38,8 @@ export interface AppControllerOptions {
   readonly positionStore?: ReadingPositionStore;
 }
 
+export type PageTurnDirection = 'next' | 'previous';
+
 export function formatSectionAnnouncement(
   session: Pick<BookSession, 'sections'>,
   position: BookPosition,
@@ -47,6 +49,31 @@ export function formatSectionAnnouncement(
   const rawTitle = session.sections[position.sectionIndex]?.title;
   const title = typeof rawTitle === 'string' ? rawTitle.trim() : '';
   return title.length > 0 ? `Section ${current} of ${total}: ${title}` : `Section ${current} of ${total}`;
+}
+
+export function formatPageTurnAnnouncement(
+  session: Pick<BookSession, 'sections'>,
+  position: BookPosition,
+  direction?: PageTurnDirection,
+): string {
+  const total = session.sections.length;
+  const current = position.sectionIndex + 1;
+  const sectionLabel = `Section ${current} of ${total}`;
+  const fraction = position.sectionFraction;
+  const base =
+    typeof fraction === 'number' && Number.isFinite(fraction)
+      ? (() => {
+          const percent = Math.round(Math.min(1, Math.max(0, fraction)) * 100);
+          return percent === 0 ? `${sectionLabel}, start of section` : `${sectionLabel}, ${percent}%`;
+        })()
+      : sectionLabel;
+  if (direction === 'next') {
+    return `Next page, ${base}`;
+  }
+  if (direction === 'previous') {
+    return `Previous page, ${base}`;
+  }
+  return base;
 }
 
 export function initKathaApp(options?: AppControllerOptions): void {
@@ -59,6 +86,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let activeSession: BookSession | null = null;
   let activeBookId: string | null = null;
   let lastSectionIndex: number | null = null;
+  let lastSectionFraction: number | null = null;
+  let lastCharacterOffset: number | null = null;
+  let lastStatusMessage = '';
   let openRequestToken = 0;
   let preferredLayout: ReadingLayout = loadReadingPreferences().layout;
   let currentBooks: StoredBookMetadata[] = [];
@@ -80,12 +110,29 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const announceStatus = (message: string): void => {
     pendingUndo = null;
+    lastStatusMessage = message;
     status.announceStatus(message);
   };
 
   const announceError = (message: string): void => {
     pendingUndo = null;
+    lastStatusMessage = '';
     status.announceError(message);
+  };
+
+  const syncTrackedPosition = (position: BookPosition): void => {
+    lastSectionIndex = position.sectionIndex;
+    lastSectionFraction =
+      typeof position.sectionFraction === 'number' && Number.isFinite(position.sectionFraction)
+        ? position.sectionFraction
+        : null;
+    lastCharacterOffset = position.characterOffset;
+  };
+
+  const resetTrackedPosition = (): void => {
+    lastSectionIndex = null;
+    lastSectionFraction = null;
+    lastCharacterOffset = null;
   };
 
   const libraryView = createLibraryView({
@@ -123,7 +170,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       activeSession.setLayout(preferredLayout);
       const position = activeSession.currentPosition();
       readerView.updateSectionControls(activeSession, position);
-      lastSectionIndex = position.sectionIndex;
+      syncTrackedPosition(position);
       announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
     },
     onNavigatePrevious: () => {
@@ -152,10 +199,37 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const updateSectionControls = (session: BookSession, position: BookPosition): void => {
     readerView.updateSectionControls(session, position);
+    const nextFraction =
+      typeof position.sectionFraction === 'number' && Number.isFinite(position.sectionFraction)
+        ? position.sectionFraction
+        : null;
+
     if (lastSectionIndex !== null && lastSectionIndex !== position.sectionIndex) {
       announceStatus(formatSectionAnnouncement(session, position));
+    } else if (lastSectionIndex !== null && isPaginatedNavigation(session)) {
+      const fractionChanged =
+        nextFraction !== null &&
+        (lastSectionFraction !== null
+          ? Math.abs(nextFraction - lastSectionFraction) > 1e-6
+          : nextFraction > 1e-6);
+      const offsetChanged =
+        lastCharacterOffset !== null && position.characterOffset !== lastCharacterOffset;
+
+      if (fractionChanged || offsetChanged) {
+        let announcement = formatPageTurnAnnouncement(session, position);
+        if (announcement === lastStatusMessage) {
+          const direction: PageTurnDirection =
+            (nextFraction !== null && lastSectionFraction !== null && nextFraction < lastSectionFraction) ||
+            (lastCharacterOffset !== null && position.characterOffset < lastCharacterOffset)
+              ? 'previous'
+              : 'next';
+          announcement = formatPageTurnAnnouncement(session, position, direction);
+        }
+        announceStatus(announcement);
+      }
     }
-    lastSectionIndex = position.sectionIndex;
+
+    syncTrackedPosition(position);
   };
 
   const renderer = createBookRenderer({
@@ -171,7 +245,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   });
 
   const closeActiveSession = async (): Promise<void> => {
-    lastSectionIndex = null;
+    resetTrackedPosition();
     if (activeSession) {
       const session = activeSession;
       activeSession = null;
@@ -238,7 +312,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
     if (nextPosition) {
       readerView.updateSectionControls(session, nextPosition);
-      lastSectionIndex = nextPosition.sectionIndex;
+      syncTrackedPosition(nextPosition);
       if (activeBookId) {
         void positionStore.savePosition(activeBookId, nextPosition);
       }
@@ -255,7 +329,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const showReaderView = (session: BookSession): void => {
-    lastSectionIndex = session.currentPosition().sectionIndex;
+    syncTrackedPosition(session.currentPosition());
     libraryView.setHidden(true);
     skipLink.setAttribute('href', '#reader-viewport');
     const title = session.metadata.title;

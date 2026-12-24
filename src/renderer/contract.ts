@@ -35,6 +35,9 @@ export interface BookPosition {
   readonly sectionIndex: number;
   readonly characterOffset: number;
   readonly cfi?: string;
+  readonly atStart?: boolean;
+  readonly atEnd?: boolean;
+  readonly sectionFraction?: number;
 }
 
 /** Metadata describing a single linear or non-linear section in the book spine. */

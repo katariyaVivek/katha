@@ -89,7 +89,9 @@ export interface MountFoliateViewOptions {
   readonly initialPosition?: BookPosition;
   readonly styles: ReaderStylesManager;
   readonly scroll: ScrollController;
-  readonly onRelocate: (detail: { index?: number; range?: Range | null } | undefined) => void;
+  readonly onRelocate: (
+    detail: { index?: number; range?: Range | null; fraction?: number } | undefined,
+  ) => void;
   readonly setRendererEl: (el: Paginator | FixedLayout | null) => void;
   readonly getRendererEl: () => Paginator | FixedLayout | null;
 }
@@ -159,7 +161,9 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     });
 
     rendererEl.addEventListener('relocate', (event) => {
-      const detail = (event as CustomEvent<{ index?: number; range?: Range | null }>).detail;
+      const detail = (
+        event as CustomEvent<{ index?: number; range?: Range | null; fraction?: number }>
+      ).detail;
       onRelocate(detail);
     });
 
