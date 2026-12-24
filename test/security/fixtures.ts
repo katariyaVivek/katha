@@ -1147,6 +1147,26 @@ export function createUnclosedCssAndSvgAttrEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-01 / SEC-02 fixture: structurally valid XHTML EPUB chapter that omits a top-level
+ * XHTML `<head>` and includes an SVG-namespaced `<head>` to attempt dropping Layer 3 CSP.
+ */
+export function createSvgHeadCspBypassEpub(): Buffer {
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <body>
+    <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+      <head/>
+    </svg>
+    <h1>Chapter 1</h1>
+    <p style="color: navy">SVG-namespaced head CSP bypass attempt.</p>
+    <script>window.__kathaPwned = true;</script>
+  </body>
+</html>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1438,5 +1458,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Unclosed EOF CSS tokens (@import, url(), image-set(), src()) and URL-bearing SVG presentation attributes',
     expectArchiveValid: true,
     build: createUnclosedCssAndSvgAttrEpub,
+  },
+  {
+    id: 'svg-head-csp-bypass',
+    invariantId: 'SEC-02',
+    threatCategory: 'XHTML chapter omitting top-level <head> with SVG-namespaced <head> attempting to drop Layer 3 CSP',
+    expectArchiveValid: true,
+    build: createSvgHeadCspBypassEpub,
   },
 ];

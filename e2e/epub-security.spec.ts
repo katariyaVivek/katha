@@ -23,6 +23,7 @@ import {
   createRemoteResourceEpub,
   createStandaloneSvgSpineHostileEpub,
   createStyleImportMxssHtmlCharsetEpub,
+  createSvgHeadCspBypassEpub,
   createTemplateBypassEpub,
   createTextXmlSpineEpub,
   createUnclosedCssAndSvgAttrEpub,
@@ -204,6 +205,12 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       name: 'createUnclosedCssAndSvgAttrEpub (unclosed EOF CSS tokens and URL-bearing SVG presentation attributes)',
       fileName: 'unclosed-css-and-svg-attrs.epub',
       build: createUnclosedCssAndSvgAttrEpub,
+    },
+    {
+      name: 'createSvgHeadCspBypassEpub (XHTML chapter without top-level head and with SVG-namespaced head)',
+      fileName: 'svg-head-csp-bypass.epub',
+      build: createSvgHeadCspBypassEpub,
+      verifyActiveCspFetchBlock: true,
     },
   ];
 

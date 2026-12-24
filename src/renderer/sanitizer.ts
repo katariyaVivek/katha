@@ -729,15 +729,18 @@ function ensureHeadElement(doc: Document): Element | null {
   const root = doc.documentElement;
   if (!root) return null;
 
-  let head: Element | null =
-    doc.head ??
-    doc.getElementsByTagNameNS(XHTML_NS, 'head')[0] ??
-    doc.querySelector('head');
-
-  if (!head) {
-    head = doc.createElementNS(XHTML_NS, 'head');
-    root.insertBefore(head, root.firstChild);
+  for (const child of Array.from(root.children)) {
+    const localName = child.localName.toLowerCase();
+    if (child.namespaceURI === XHTML_NS && localName === 'head') {
+      return child;
+    }
+    if (localName === 'body') {
+      break;
+    }
   }
+
+  const head = doc.createElementNS(XHTML_NS, 'head');
+  root.insertBefore(head, root.firstChild);
   return head;
 }
 
