@@ -3,6 +3,7 @@ import type { ReadingLayout } from '../renderer';
 export interface ReaderToolbarCallbacks {
   readonly onBackToLibrary: () => void;
   readonly onToggleToc: () => void;
+  readonly onToggleSettings?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
@@ -25,6 +26,9 @@ export interface ReaderToolbar {
   setLayoutDisabled(disabled: boolean): void;
   setTocExpanded(expanded: boolean): void;
   focusTocToggle(): void;
+  setSettingsExpanded(expanded: boolean): void;
+  setSettingsDisabled(disabled: boolean): void;
+  focusSettingsToggle(): void;
   updateNavigationState(state: ToolbarNavigationState): void;
 }
 
@@ -52,6 +56,14 @@ export function createReaderToolbar(
   tocToggleButton.setAttribute('aria-expanded', 'false');
   tocToggleButton.setAttribute('aria-controls', 'toc-panel');
   tocToggleButton.textContent = 'Table of contents';
+
+  const settingsToggleButton = document.createElement('button');
+  settingsToggleButton.id = 'typography-toggle';
+  settingsToggleButton.type = 'button';
+  settingsToggleButton.className = 'button';
+  settingsToggleButton.setAttribute('aria-expanded', 'false');
+  settingsToggleButton.setAttribute('aria-controls', 'typography-panel');
+  settingsToggleButton.textContent = 'Reading settings';
 
   const modeGroup = document.createElement('div');
   modeGroup.className = 'reader-mode-group';
@@ -104,10 +116,13 @@ export function createReaderToolbar(
   nextSectionButton.textContent = 'Next section';
 
   navGroup.append(prevSectionButton, sectionIndicator, nextSectionButton);
-  root.append(backToLibraryButton, tocToggleButton, modeGroup, navGroup);
+  root.append(backToLibraryButton, tocToggleButton, settingsToggleButton, modeGroup, navGroup);
 
   backToLibraryButton.addEventListener('click', callbacks.onBackToLibrary);
   tocToggleButton.addEventListener('click', callbacks.onToggleToc);
+  settingsToggleButton.addEventListener('click', () => {
+    callbacks.onToggleSettings?.();
+  });
   readingModeSelect.addEventListener('change', () => {
     const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
     callbacks.onLayoutChange(nextLayout);
@@ -137,6 +152,22 @@ export function createReaderToolbar(
     },
     focusTocToggle(): void {
       tocToggleButton.focus();
+    },
+    setSettingsExpanded(expanded: boolean): void {
+      settingsToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    },
+    setSettingsDisabled(disabled: boolean): void {
+      settingsToggleButton.disabled = disabled;
+      if (disabled) {
+        settingsToggleButton.title = 'Fixed-layout book: typography settings are unavailable.';
+        settingsToggleButton.setAttribute('aria-describedby', modeHint.id);
+      } else {
+        settingsToggleButton.removeAttribute('title');
+        settingsToggleButton.removeAttribute('aria-describedby');
+      }
+    },
+    focusSettingsToggle(): void {
+      settingsToggleButton.focus();
     },
     updateNavigationState(state: ToolbarNavigationState): void {
       sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;

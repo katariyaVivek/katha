@@ -1539,4 +1539,128 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
 
     await session.close();
   });
+
+  it('applies initial typography, updates loaded chapter stylesheet href and paginator margins live, and revokes replaced blob URLs', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:typo-test-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    try {
+      const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+      const renderer = new FoliateBookRenderer({ container });
+      const session = await renderer.open(createValidEpubBytes(), {
+        layout: 'paginated',
+        typography: { fontFamily: 'serif', fontSize: 120, lineHeight: 'relaxed', margins: 'wide' },
+      });
+
+      const paginator = createdElements[0]! as FakeRendererElement & {
+        getContents?: () => Array<{ index: number; doc: Document }>;
+      };
+
+      expect(session.supportsTypography).toBe(true);
+      expect(session.currentTypography()).toEqual({
+        fontFamily: 'serif',
+        fontSize: 120,
+        lineHeight: 'relaxed',
+        margins: 'wide',
+      });
+      expect(paginator.attributes.get('margin')).toBe('72px');
+      expect(paginator.attributes.get('max-inline-size')).toBe('560px');
+      expect(createdUrls).toEqual(['blob:typo-test-0']);
+
+      const linkAttrs = new Map<string, string>([
+        ['rel', 'stylesheet'],
+        ['href', 'blob:typo-test-0'],
+        ['data-katha-reader-styles', 'true'],
+      ]);
+      const fakeLink = {
+        getAttribute: (name: string) => linkAttrs.get(name.toLowerCase()) ?? null,
+        setAttribute: (name: string, value: string) => {
+          linkAttrs.set(name.toLowerCase(), value);
+        },
+      };
+      const fakeDoc = {
+        head: {
+          querySelector: (sel: string) => (sel === 'link[data-katha-reader-styles]' ? fakeLink : null),
+        },
+      } as unknown as Document;
+
+      paginator.getContents = () => [{ index: 0, doc: fakeDoc }];
+
+      const openCallsBefore = paginator.openCalls;
+      const goToCallsBefore = paginator.goToCalls;
+
+      // Live update changes font family and margins without reloading book
+      session.setTypography({ fontFamily: 'sans-serif', margins: 'narrow' });
+      expect(session.currentTypography()).toEqual({
+        fontFamily: 'sans-serif',
+        fontSize: 120,
+        lineHeight: 'relaxed',
+        margins: 'narrow',
+      });
+      expect(paginator.attributes.get('margin')).toBe('24px');
+      expect(paginator.attributes.get('max-inline-size')).toBe('840px');
+      expect(linkAttrs.get('href')).toBe('blob:typo-test-1');
+      expect(createdUrls).toEqual(['blob:typo-test-0', 'blob:typo-test-1']);
+      expect(revokedUrls).toEqual(['blob:typo-test-0']);
+      expect(paginator.openCalls).toBe(openCallsBefore);
+      expect(paginator.goToCalls).toBe(goToCallsBefore);
+
+      // No-op update with identical values does not create another blob URL
+      session.setTypography({ fontFamily: 'sans-serif', margins: 'narrow' });
+      expect(createdUrls).toEqual(['blob:typo-test-0', 'blob:typo-test-1']);
+
+      await session.close();
+      expect(revokedUrls).toEqual(['blob:typo-test-0', 'blob:typo-test-1']);
+      expect(() => session.currentTypography()).toThrow('BookSession is closed');
+      expect(() => session.setTypography({ fontSize: 130 })).toThrow('BookSession is closed');
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it('disables typography updates on fixed-layout books (supportsTypography=false)', async () => {
+    mockRenditionLayout = 'pre-paginated';
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes());
+
+    const fxl = createdElements[0]!;
+    expect(session.supportsTypography).toBe(false);
+    expect(fxl.attributes.has('margin')).toBe(false);
+    expect(fxl.attributes.has('max-inline-size')).toBe(false);
+
+    const before = session.currentTypography();
+    session.setTypography({ fontFamily: 'monospace', fontSize: 180, margins: 'wide' });
+    expect(session.currentTypography()).toEqual(before);
+    expect(fxl.attributes.has('margin')).toBe(false);
+
+    await session.close();
+  });
 });

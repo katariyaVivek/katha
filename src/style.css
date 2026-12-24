@@ -227,6 +227,10 @@ main#app:focus-visible {
   display: none;
 }
 
+.button[aria-expanded='true'] {
+  background: var(--surface-strong);
+}
+
 .button:hover:not(:disabled) {
   background: var(--surface-strong);
 }
@@ -462,6 +466,89 @@ main#app:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.typography-panel {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(100vh - 9rem);
+  max-height: calc(100dvh - 9rem);
+  padding: 0.875rem;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.typography-panel[hidden] {
+  display: none;
+}
+
+.typography-heading {
+  flex: 0 0 auto;
+  margin: 0 0 0.75rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.typography-controls {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  gap: 0.75rem;
+}
+
+.typography-field {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 0.3rem;
+}
+
+.typography-label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.typography-select {
+  width: 100%;
+}
+
+.typography-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.typography-stepper-button {
+  min-width: 2.75rem;
+  padding: 0.4rem 0.75rem;
+  font-size: 1.05rem;
+}
+
+.typography-stepper-value {
+  font-size: 0.95rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  min-width: 3.5rem;
+}
+
+.typography-footer {
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
+}
+
+.typography-reset-button {
+  width: 100%;
+}
+
 .reader-viewport {
   display: flex;
   flex-direction: column;
@@ -494,9 +581,50 @@ main#app:focus-visible {
     flex-direction: column;
   }
 
-  .toc-panel {
+  .toc-panel,
+  .typography-panel {
     max-height: min(20rem, 48dvh);
     padding: 0.5rem;
+  }
+
+  .typography-heading {
+    margin-bottom: 0.45rem;
+    padding-bottom: 0.35rem;
+    font-size: 0.925rem;
+  }
+
+  .typography-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.45rem 0.5rem;
+  }
+
+  .typography-field {
+    gap: 0.2rem;
+  }
+
+  .typography-label {
+    font-size: 0.8125rem;
+  }
+
+  .typography-stepper {
+    gap: 0.25rem;
+  }
+
+  .typography-stepper-button {
+    min-width: 2.35rem;
+    padding: 0.3rem 0.45rem;
+    font-size: 0.875rem;
+  }
+
+  .typography-stepper-value {
+    min-width: 2.6rem;
+    font-size: 0.875rem;
+  }
+
+  .typography-footer {
+    grid-column: 1 / -1;
+    padding-top: 0.4rem;
   }
 }
 
@@ -551,18 +679,64 @@ main#app:focus-visible {
 
   .reader-body.is-toc-open {
     display: grid;
-    grid-template-columns: minmax(11rem, 15rem) minmax(0, 1fr);
+    grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr);
     gap: 0.5rem;
   }
 
-  .toc-panel {
+  .toc-panel,
+  .typography-panel {
     max-height: 100%;
     padding: 0.5rem;
   }
 
-  .toc-heading {
-    margin-bottom: 0.375rem;
-    font-size: 0.9rem;
+  .toc-heading,
+  .typography-heading {
+    margin-bottom: 0.35rem;
+    font-size: 0.875rem;
+  }
+
+  .typography-heading {
+    padding-bottom: 0.25rem;
+  }
+
+  .typography-controls {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem 0.45rem;
+  }
+
+  .typography-field {
+    gap: 0.15rem;
+  }
+
+  .typography-label {
+    font-size: 0.75rem;
+  }
+
+  .typography-panel .select-control,
+  .typography-panel .button {
+    min-height: 2rem;
+    padding: 0.2rem 0.4rem;
+    font-size: 0.8rem;
+  }
+
+  .typography-stepper {
+    gap: 0.2rem;
+  }
+
+  .typography-stepper-button {
+    min-width: 2rem;
+    padding: 0.2rem 0.3rem;
+  }
+
+  .typography-stepper-value {
+    min-width: 2.4rem;
+    font-size: 0.8rem;
+  }
+
+  .typography-footer {
+    grid-column: 1 / -1;
+    padding-top: 0.3rem;
   }
 
   .toc-button {
@@ -662,6 +836,7 @@ main#app:focus-visible {
   .dropzone,
   .book-item,
   .toc-panel,
+  .typography-panel,
   .reader-viewport,
   .status-banner {
     background: Canvas;

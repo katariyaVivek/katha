@@ -6,6 +6,7 @@ import type {
   ContentKeydownHandler,
   OpenBookOptions,
   ReadingLayout,
+  ReadingTypography,
 } from './contract';
 import { closeFoliateSession, mountFoliateView } from './foliate-lifecycle';
 import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
@@ -13,9 +14,11 @@ import { createNavigationController } from './foliate-navigation';
 import { createPositionTracker } from './foliate-position';
 import { createScrollController } from './foliate-scroll';
 import {
+  buildReaderContentStyles,
   createReaderStylesManager,
   FIXED_LAYOUT_CONTENT_STYLES,
-  READER_CONTENT_STYLES,
+  getPaginatorMarginAttributes,
+  normalizeTypography,
 } from './foliate-styles';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
@@ -62,11 +65,13 @@ export class FoliateBookRenderer implements BookRenderer {
 
     const isFixedLayout = book.rendition?.layout === 'pre-paginated';
     const supportsLayoutSwitching = !isFixedLayout;
+    const supportsTypography = !isFixedLayout;
     let activeLayout: ReadingLayout = isFixedLayout
       ? 'paginated'
       : options?.layout === 'paginated'
         ? 'paginated'
         : 'scrolled';
+    let activeTypography: ReadingTypography = normalizeTypography(options?.typography);
 
     let closed = false;
     let rendererEl: Paginator | FixedLayout | null = null;
@@ -79,7 +84,7 @@ export class FoliateBookRenderer implements BookRenderer {
     };
 
     const styles = createReaderStylesManager(
-      isFixedLayout ? FIXED_LAYOUT_CONTENT_STYLES : READER_CONTENT_STYLES,
+      isFixedLayout ? FIXED_LAYOUT_CONTENT_STYLES : buildReaderContentStyles(activeTypography),
     );
 
     const scroll = createScrollController({
@@ -110,6 +115,7 @@ export class FoliateBookRenderer implements BookRenderer {
         sections,
         isFixedLayout,
         activeLayout,
+        initialMargins: activeTypography.margins,
         initialIndex,
         ...(options?.initialPosition !== undefined ? { initialPosition: options.initialPosition } : {}),
         styles,
@@ -141,6 +147,7 @@ export class FoliateBookRenderer implements BookRenderer {
       sections,
       toc,
       supportsLayoutSwitching,
+      supportsTypography,
       currentLayout(): ReadingLayout {
         assertOpen();
         return activeLayout;
@@ -156,6 +163,43 @@ export class FoliateBookRenderer implements BookRenderer {
         }
         if (layout === 'paginated') {
           positions.refreshBoundaries();
+        }
+      },
+      currentTypography(): ReadingTypography {
+        assertOpen();
+        return { ...activeTypography };
+      },
+      setTypography(update: Partial<ReadingTypography>): void {
+        assertOpen();
+        if (!supportsTypography) {
+          return;
+        }
+        const nextTypography = normalizeTypography(update, activeTypography);
+        const changed =
+          nextTypography.fontFamily !== activeTypography.fontFamily ||
+          nextTypography.fontSize !== activeTypography.fontSize ||
+          nextTypography.lineHeight !== activeTypography.lineHeight ||
+          nextTypography.margins !== activeTypography.margins;
+        if (!changed) {
+          return;
+        }
+        const marginsChanged = nextTypography.margins !== activeTypography.margins;
+        activeTypography = nextTypography;
+
+        const loadedDocs: Document[] = [];
+        if (rendererEl && 'getContents' in rendererEl && typeof rendererEl.getContents === 'function') {
+          for (const item of rendererEl.getContents()) {
+            if (item?.doc) {
+              loadedDocs.push(item.doc);
+            }
+          }
+        }
+        styles.updateStyles(buildReaderContentStyles(activeTypography), loadedDocs);
+
+        if (marginsChanged && rendererEl) {
+          const marginAttrs = getPaginatorMarginAttributes(activeTypography.margins);
+          rendererEl.setAttribute('margin', marginAttrs.margin);
+          rendererEl.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
         }
       },
       currentPosition(): BookPosition {

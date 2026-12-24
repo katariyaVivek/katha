@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BookSession, ReadingLayout } from '../renderer';
+import { DEFAULT_READING_TYPOGRAPHY, type BookSession, type ReadingLayout } from '../renderer';
 import { createReaderView } from './reader-view';
 
 interface StubElement {
@@ -161,8 +161,11 @@ function createFakeSession(layout: ReadingLayout, supportsLayoutSwitching = true
     ],
     toc: [],
     supportsLayoutSwitching,
+    supportsTypography: supportsLayoutSwitching,
     currentLayout: () => layout,
     setLayout: vi.fn(),
+    currentTypography: () => ({ ...DEFAULT_READING_TYPOGRAPHY }),
+    setTypography: vi.fn(),
     currentPosition: () => ({ sectionIndex: 0, characterOffset: 0 }),
     goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     goToHref: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
@@ -401,5 +404,46 @@ describe('ReaderView.handleContentKeydown', () => {
     readerView.handleContentKeydown(escapeEvt.event);
     expect(escapeEvt.isDefaultPrevented()).toBe(true);
     expect(readerView.isTocOpen()).toBe(false);
+  });
+
+  it('mutually excludes TOC and Reading settings panels and closes Reading settings on Escape with focus return', () => {
+    const dom = installStubDom();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('scrolled');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    // Open TOC, then open Reading settings -> TOC closes
+    readerView.setTocOpen(true);
+    expect(readerView.isTocOpen()).toBe(true);
+    expect(readerView.isSettingsOpen()).toBe(false);
+
+    readerView.setSettingsOpen(true);
+    expect(readerView.isSettingsOpen()).toBe(true);
+    expect(readerView.isTocOpen()).toBe(false);
+    expect(dom.elementsById.get('toc-toggle')?.attributes['aria-expanded']).toBe('false');
+    expect(dom.elementsById.get('typography-toggle')?.attributes['aria-expanded']).toBe('true');
+
+    // Open TOC again -> Reading settings closes
+    readerView.setTocOpen(true);
+    expect(readerView.isTocOpen()).toBe(true);
+    expect(readerView.isSettingsOpen()).toBe(false);
+    expect(dom.elementsById.get('typography-toggle')?.attributes['aria-expanded']).toBe('false');
+
+    // Re-open Reading settings and dismiss via Escape -> focus returns to #typography-toggle
+    readerView.setSettingsOpen(true);
+    const escapeEvt = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escapeEvt.event);
+    expect(escapeEvt.isDefaultPrevented()).toBe(true);
+    expect(readerView.isSettingsOpen()).toBe(false);
+    expect(dom.elementsById.get('typography-toggle')?.attributes['aria-expanded']).toBe('false');
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('typography-toggle'));
   });
 });

@@ -1,19 +1,126 @@
-export const READER_CONTENT_STYLES = `
+import {
+  DEFAULT_READING_TYPOGRAPHY,
+  FONT_SIZE_MAX,
+  FONT_SIZE_MIN,
+  type ReadingFontFamily,
+  type ReadingLineHeight,
+  type ReadingMargins,
+  type ReadingTypography,
+} from './contract';
+
+const FONT_FAMILY_STACKS: Readonly<Record<ReadingFontFamily, string>> = {
+  publisher: "Georgia, 'Iowan Old Style', serif",
+  serif: "Georgia, 'Iowan Old Style', 'Times New Roman', serif",
+  'sans-serif': "system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif",
+  monospace: "ui-monospace, 'SFMono-Regular', Menlo, Consolas, 'Liberation Mono', monospace",
+};
+
+const LINE_HEIGHT_VALUES: Readonly<Record<ReadingLineHeight, string>> = {
+  compact: '1.4',
+  normal: '1.65',
+  relaxed: '1.85',
+  wide: '2.1',
+};
+
+const SCROLLED_BODY_PADDING: Readonly<Record<ReadingMargins, string>> = {
+  narrow: '0.75rem 0.5rem 2rem',
+  normal: '0.75rem 1rem 2rem',
+  wide: '0.75rem clamp(1.5rem, 8vw, 3.5rem) 2rem',
+};
+
+export interface PaginatorMarginAttributes {
+  readonly margin: string;
+  readonly maxInlineSize: string;
+}
+
+const PAGINATOR_MARGIN_PRESETS: Readonly<Record<ReadingMargins, PaginatorMarginAttributes>> = {
+  narrow: { margin: '24px', maxInlineSize: '840px' },
+  normal: { margin: '48px', maxInlineSize: '720px' },
+  wide: { margin: '72px', maxInlineSize: '560px' },
+};
+
+export function getPaginatorMarginAttributes(margins: ReadingMargins): PaginatorMarginAttributes {
+  return PAGINATOR_MARGIN_PRESETS[margins] ?? PAGINATOR_MARGIN_PRESETS.normal;
+}
+
+export function normalizeTypography(
+  update?: Partial<ReadingTypography>,
+  base: ReadingTypography = DEFAULT_READING_TYPOGRAPHY,
+): ReadingTypography {
+  const fontFamily: ReadingFontFamily =
+    update?.fontFamily === 'publisher' ||
+    update?.fontFamily === 'serif' ||
+    update?.fontFamily === 'sans-serif' ||
+    update?.fontFamily === 'monospace'
+      ? update.fontFamily
+      : base.fontFamily;
+
+  const fontSize: number =
+    typeof update?.fontSize === 'number' &&
+    Number.isInteger(update.fontSize) &&
+    update.fontSize >= FONT_SIZE_MIN &&
+    update.fontSize <= FONT_SIZE_MAX
+      ? update.fontSize
+      : base.fontSize;
+
+  const lineHeight: ReadingLineHeight =
+    update?.lineHeight === 'compact' ||
+    update?.lineHeight === 'normal' ||
+    update?.lineHeight === 'relaxed' ||
+    update?.lineHeight === 'wide'
+      ? update.lineHeight
+      : base.lineHeight;
+
+  const margins: ReadingMargins =
+    update?.margins === 'narrow' || update?.margins === 'normal' || update?.margins === 'wide'
+      ? update.margins
+      : base.margins;
+
+  return {
+    fontFamily,
+    fontSize,
+    lineHeight,
+    margins,
+  };
+}
+
+export function buildReaderContentStyles(typography: ReadingTypography = DEFAULT_READING_TYPOGRAPHY): string {
+  const normalized = normalizeTypography(typography);
+  const fontStack = FONT_FAMILY_STACKS[normalized.fontFamily];
+  const lineHeightValue = LINE_HEIGHT_VALUES[normalized.lineHeight];
+  const bodyPadding = SCROLLED_BODY_PADDING[normalized.margins];
+
+  const htmlFontSizeRule =
+    normalized.fontSize !== DEFAULT_READING_TYPOGRAPHY.fontSize
+      ? `\nhtml {\n  font-size: ${normalized.fontSize}% !important;\n}`
+      : '';
+
+  const fontOverrideRule =
+    normalized.fontFamily !== 'publisher'
+      ? `\nbody, p, div, span, li, blockquote, dd, dt, h1, h2, h3, h4, h5, h6 {\n  font-family: ${fontStack} !important;\n}`
+      : '';
+
+  const lineHeightOverrideRule =
+    normalized.lineHeight !== 'normal'
+      ? `\nbody, p, div, li, blockquote, dd, dt {\n  line-height: ${lineHeightValue} !important;\n}`
+      : '';
+
+  return `
 :root {
   color-scheme: light dark;
 }
 html, body {
   margin: 0;
   padding: 0;
-}
+}${htmlFontSizeRule}
 body {
-  font-family: Georgia, 'Iowan Old Style', serif;
-  line-height: 1.65;
+  font-family: ${fontStack};
+  line-height: ${lineHeightValue};
   color: #1f1b16;
   background: transparent;
-  padding: 0.75rem 1rem 2rem;
+  padding: ${bodyPadding};
   overflow-wrap: anywhere;
-}
+}${fontOverrideRule}${lineHeightOverrideRule}
 img, svg, video {
   max-width: 100%;
   height: auto;
@@ -87,6 +194,9 @@ img, svg, video {
   }
 }
 `;
+}
+
+export const READER_CONTENT_STYLES = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
 
 export const FIXED_LAYOUT_CONTENT_STYLES = `
 :where(html) {
@@ -137,14 +247,29 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
 export interface ReaderStylesManager {
   createBlobUrl(): void;
   injectIntoDocument(doc: Document): void;
+  updateStyles(nextCss: string, docs?: readonly Document[]): void;
   revoke(): void;
 }
 
 export function createReaderStylesManager(css: string = READER_CONTENT_STYLES): ReaderStylesManager {
+  let currentCss = css;
   let readerStylesBlobUrl: string | null = null;
 
+  const revokeUrl = (url: string | null): void => {
+    if (!url) {
+      return;
+    }
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // Ignore already-revoked blob URL
+    }
+  };
+
   const createBlobUrl = (): void => {
-    readerStylesBlobUrl = URL.createObjectURL(new Blob([css], { type: 'text/css' }));
+    const previousUrl = readerStylesBlobUrl;
+    readerStylesBlobUrl = URL.createObjectURL(new Blob([currentCss], { type: 'text/css' }));
+    revokeUrl(previousUrl);
   };
 
   const injectIntoDocument = (doc: Document): void => {
@@ -174,20 +299,40 @@ export function createReaderStylesManager(css: string = READER_CONTENT_STYLES): 
     }
   };
 
-  const revoke = (): void => {
-    if (readerStylesBlobUrl) {
-      try {
-        URL.revokeObjectURL(readerStylesBlobUrl);
-      } catch {
-        // Ignore already-revoked blob URL
+  const updateStyles = (nextCss: string, docs: readonly Document[] = []): void => {
+    currentCss = nextCss;
+    const previousUrl = readerStylesBlobUrl;
+    const nextUrl = URL.createObjectURL(new Blob([currentCss], { type: 'text/css' }));
+    readerStylesBlobUrl = nextUrl;
+
+    for (const doc of docs) {
+      if (!doc || !doc.head) {
+        continue;
       }
-      readerStylesBlobUrl = null;
+      const existing =
+        typeof doc.head.querySelector === 'function'
+          ? doc.head.querySelector('link[data-katha-reader-styles]')
+          : null;
+      if (existing) {
+        existing.setAttribute('href', nextUrl);
+      } else {
+        injectIntoDocument(doc);
+      }
     }
+
+    revokeUrl(previousUrl);
+  };
+
+  const revoke = (): void => {
+    const url = readerStylesBlobUrl;
+    readerStylesBlobUrl = null;
+    revokeUrl(url);
   };
 
   return {
     createBlobUrl,
     injectIntoDocument,
+    updateStyles,
     revoke,
   };
 }

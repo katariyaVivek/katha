@@ -1,7 +1,15 @@
-import type { BookPosition, BookSession, ReadingLayout, TocItem } from '../renderer';
+import {
+  DEFAULT_READING_TYPOGRAPHY,
+  type BookPosition,
+  type BookSession,
+  type ReadingLayout,
+  type ReadingTypography,
+  type TocItem,
+} from '../renderer';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
 import { createTocPanel, findActiveTocHref, renderTocList, syncActiveTocItem, type TocPanel } from './toc-panel';
+import { createTypographyPanel, type TypographyPanel } from './typography-panel';
 
 function isNarrowViewport(): boolean {
   return typeof window.matchMedia === 'function'
@@ -33,6 +41,8 @@ export function isPaginatedNavigation(session: BookSession): boolean {
 export interface ReaderViewCallbacks {
   readonly onBackToLibrary: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
+  readonly onTypographyChange?: (update: Partial<ReadingTypography>) => void;
+  readonly onTypographyReset?: () => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
   readonly onSelectTocItem: (item: TocItem) => void;
@@ -42,12 +52,17 @@ export interface ReaderView {
   readonly root: HTMLElement;
   readonly toolbar: ReaderToolbar;
   readonly tocPanel: TocPanel;
+  readonly typographyPanel: TypographyPanel;
   readonly viewport: ReaderViewport;
   isHidden(): boolean;
   setHidden(hidden: boolean): void;
   isTocOpen(): boolean;
   setTocOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleToc(): void;
+  isSettingsOpen(): boolean;
+  setSettingsOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
+  toggleSettings(): void;
+  setTypographyValues(typography: ReadingTypography): void;
   setSelectedTocHref(href: string | null): void;
   syncTocLocation(session: BookSession, position: BookPosition): void;
   updateSectionControls(session: BookSession, position: BookPosition): void;
@@ -59,14 +74,17 @@ export interface ReaderView {
 }
 
 /**
- * Composes the reader section (`<section id="reader-view">`) from the toolbar, TOC panel, and viewport.
+ * Composes the reader section (`<section id="reader-view">`) from the toolbar,
+ * TOC panel, Reading settings panel, and viewport.
  */
 export function createReaderView(
   mainEl: HTMLElement,
   initialLayout: ReadingLayout,
   callbacks: ReaderViewCallbacks,
+  initialTypography: ReadingTypography = DEFAULT_READING_TYPOGRAPHY,
 ): ReaderView {
   let tocOpen = false;
+  let settingsOpen = false;
   let selectedTocHref: string | null = null;
 
   const root = document.createElement('section');
@@ -75,19 +93,54 @@ export function createReaderView(
   root.hidden = true;
 
   const tocPanel = createTocPanel();
+  const typographyPanel = createTypographyPanel(initialTypography, {
+    onChange: (update) => {
+      callbacks.onTypographyChange?.(update);
+    },
+    onReset: () => {
+      callbacks.onTypographyReset?.();
+    },
+  });
   const viewport = createReaderViewport();
 
   const readerBody = document.createElement('div');
   readerBody.id = 'reader-body';
   readerBody.className = 'reader-body';
-  readerBody.append(tocPanel.root, viewport.root);
+  readerBody.append(tocPanel.root, typographyPanel.root, viewport.root);
+
+  const syncPanelLayoutClasses = (): void => {
+    const anyPanelOpen = tocOpen || settingsOpen;
+    readerBody.classList.toggle('is-toc-open', anyPanelOpen);
+    readerBody.classList.toggle('is-panel-open', anyPanelOpen);
+    mainEl.classList.toggle('has-toc-open', anyPanelOpen);
+    mainEl.classList.toggle('has-panel-open', anyPanelOpen);
+  };
+
+  const setSettingsOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
+    if (open && tocOpen) {
+      tocOpen = false;
+      tocPanel.setHidden(true);
+      toolbar.setTocExpanded(false);
+    }
+    settingsOpen = open;
+    typographyPanel.setHidden(!open);
+    toolbar.setSettingsExpanded(open);
+    syncPanelLayoutClasses();
+    if (!open && options?.restoreFocus) {
+      toolbar.focusSettingsToggle();
+    }
+  };
 
   const setTocOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
+    if (open && settingsOpen) {
+      settingsOpen = false;
+      typographyPanel.setHidden(true);
+      toolbar.setSettingsExpanded(false);
+    }
     tocOpen = open;
     tocPanel.setHidden(!open);
     toolbar.setTocExpanded(open);
-    readerBody.classList.toggle('is-toc-open', open);
-    mainEl.classList.toggle('has-toc-open', open);
+    syncPanelLayoutClasses();
     if (!open && options?.restoreFocus) {
       toolbar.focusTocToggle();
     }
@@ -100,6 +153,12 @@ export function createReaderView(
         return;
       }
       setTocOpen(!tocOpen);
+    },
+    onToggleSettings: () => {
+      if (root.hidden) {
+        return;
+      }
+      setSettingsOpen(!settingsOpen);
     },
     onLayoutChange: callbacks.onLayoutChange,
     onNavigatePrevious: callbacks.onNavigatePrevious,
@@ -137,10 +196,14 @@ export function createReaderView(
   const showSession = (session: BookSession): void => {
     selectedTocHref = null;
     setTocOpen(false);
+    setSettingsOpen(false);
     mainEl.classList.add('is-reading');
     root.hidden = false;
     toolbar.setLayoutValue(session.currentLayout());
     toolbar.setLayoutDisabled(!session.supportsLayoutSwitching);
+    toolbar.setSettingsDisabled(!session.supportsTypography);
+    typographyPanel.setDisabled(!session.supportsTypography);
+    typographyPanel.setValues(session.currentTypography());
     renderTocList(tocPanel.list, session.toc, (item) => {
       callbacks.onSelectTocItem(item);
     });
@@ -151,6 +214,7 @@ export function createReaderView(
   const resetForLibrary = (): void => {
     selectedTocHref = null;
     setTocOpen(false);
+    setSettingsOpen(false);
     tocPanel.clear();
     mainEl.classList.remove('is-reading');
     root.hidden = true;
@@ -161,6 +225,11 @@ export function createReaderView(
   const handleContentKeydown = (event: KeyboardEvent): void => {
     const activeSession = getActiveSession?.() ?? null;
     if (!activeSession || root.hidden || event.defaultPrevented) {
+      return;
+    }
+    if (settingsOpen && event.key === 'Escape') {
+      event.preventDefault();
+      setSettingsOpen(false, { restoreFocus: true });
       return;
     }
     if (tocOpen && event.key === 'Escape') {
@@ -174,7 +243,11 @@ export function createReaderView(
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
       return;
     }
-    if (isFormControlTarget(event.target) || tocPanel.containsTarget(event.target)) {
+    if (
+      isFormControlTarget(event.target) ||
+      tocPanel.containsTarget(event.target) ||
+      typographyPanel.containsTarget(event.target)
+    ) {
       return;
     }
 
@@ -196,6 +269,7 @@ export function createReaderView(
     root,
     toolbar,
     tocPanel,
+    typographyPanel,
     viewport,
     isHidden: () => root.hidden,
     setHidden(hidden: boolean): void {
@@ -205,6 +279,14 @@ export function createReaderView(
     setTocOpen,
     toggleToc(): void {
       setTocOpen(!tocOpen);
+    },
+    isSettingsOpen: () => settingsOpen,
+    setSettingsOpen,
+    toggleSettings(): void {
+      setSettingsOpen(!settingsOpen);
+    },
+    setTypographyValues(typography: ReadingTypography): void {
+      typographyPanel.setValues(typography);
     },
     setSelectedTocHref(href: string | null): void {
       selectedTocHref = href;
