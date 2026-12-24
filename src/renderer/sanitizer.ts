@@ -51,6 +51,18 @@ const URI_ATTRIBUTES: ReadonlySet<string> = new Set([
   'xlink:href',
 ]);
 
+const SVG_URL_PRESENTATION_ATTRIBUTES: ReadonlySet<string> = new Set([
+  'fill',
+  'stroke',
+  'filter',
+  'clip-path',
+  'mask',
+  'marker-start',
+  'marker-mid',
+  'marker-end',
+  'cursor',
+]);
+
 const SAFE_RASTER_DATA_URI_REGEX = /^data:\s*image\/(?:png|jpeg|gif|webp)\s*[;,]/i;
 const SVG_DATA_URI_REGEX = /^data:\s*image\/svg\+xml((?:\s*;[^,]*)*)\s*,([\s\S]*)$/i;
 const DANGEROUS_OR_REMOTE_URI_REGEX = /^(?:javascript|vbscript|https?|wss?):|^\/\//i;
@@ -536,7 +548,7 @@ function splitTopLevelCommas(text: string): string[] {
 }
 
 function hasUnsafeCssStringOrUrl(fragment: string): boolean {
-  const urlRegex = /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)]*))\s*\)/gi;
+  const urlRegex = /url\(\s*(?:"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$)|([^)]*))\s*(?:\)|$)/gi;
   let urlMatch: RegExpExecArray | null;
   while ((urlMatch = urlRegex.exec(fragment)) !== null) {
     const target = decodeCssValue(urlMatch[1] ?? urlMatch[2] ?? urlMatch[3] ?? '').trim();
@@ -545,7 +557,7 @@ function hasUnsafeCssStringOrUrl(fragment: string): boolean {
     }
   }
 
-  const stringRegex = /"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'/g;
+  const stringRegex = /"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$)/g;
   let strMatch: RegExpExecArray | null;
   while ((strMatch = stringRegex.exec(fragment)) !== null) {
     const target = decodeCssValue(strMatch[1] ?? strMatch[2] ?? '').trim();
@@ -635,7 +647,7 @@ export function sanitizeCss(cssText: string): string {
 
   // 3. Replace unsafe/remote @import rules with /* stripped */ so deletion never merges tokens
   sanitized = sanitized.replace(
-    /@import\s*(?:url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)\s]+))\s*\)|"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')[^;]*;?/gi,
+    /@import\s*(?:url\(\s*(?:"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$)|([^)\s]+))\s*(?:\)|$)|"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$))[^;]*;?/gi,
     (match, u1?: string, u2?: string, u3?: string, s1?: string, s2?: string) => {
       const target = decodeCssValue(u1 ?? u2 ?? u3 ?? s1 ?? s2 ?? '').trim();
       return isUnsafeUri(target) ? '/* stripped */' : match;
@@ -647,7 +659,7 @@ export function sanitizeCss(cssText: string): string {
 
   // 5. Strip unsafe/remote url(...) references
   sanitized = sanitized.replace(
-    /url\(\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|([^)]*))\s*\)/gi,
+    /url\(\s*(?:"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$)|([^)]*))\s*(?:\)|$)/gi,
     (match, q1?: string, q2?: string, unq?: string) => {
       const target = decodeCssValue(q1 ?? q2 ?? unq ?? '').trim();
       return isUnsafeUri(target) ? 'none' : match;
@@ -968,6 +980,17 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
       // Sanitize srcset and imagesrcset candidate lists
       if (attrLocalLower === 'srcset' || attrLocalLower === 'imagesrcset') {
         const cleaned = sanitizeSrcset(attr.value);
+        if (cleaned.length === 0) {
+          element.removeAttributeNode(attr);
+        } else {
+          attr.value = cleaned;
+        }
+        continue;
+      }
+
+      // Sanitize SVG presentation attributes that accept CSS url() values
+      if (SVG_URL_PRESENTATION_ATTRIBUTES.has(attrLocalLower)) {
+        const cleaned = sanitizeCss(attr.value).trim();
         if (cleaned.length === 0) {
           element.removeAttributeNode(attr);
         } else {
