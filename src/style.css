@@ -563,6 +563,18 @@ main#app:focus-visible {
   gap: 0.75rem;
 }
 
+.typography-hint {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.typography-hint[hidden] {
+  display: none;
+}
+
 .typography-field {
   display: flex;
   flex-direction: column;
@@ -718,26 +730,37 @@ main#app:focus-visible {
     flex-direction: column;
   }
 
+  .reader-body.is-toc-open .reader-viewport {
+    min-height: 6rem;
+  }
+
   .toc-panel,
   .typography-panel {
-    max-height: min(20rem, 48dvh);
+    flex: 0 0 auto;
+    max-height: min(21rem, 52dvh);
     padding: 0.5rem;
   }
 
   .typography-heading {
-    margin-bottom: 0.45rem;
-    padding-bottom: 0.35rem;
+    margin-bottom: 0.35rem;
+    padding-bottom: 0.25rem;
     font-size: 0.925rem;
   }
 
   .typography-controls {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.45rem 0.5rem;
+    gap: 0.35rem 0.5rem;
+  }
+
+  .typography-hint {
+    grid-column: 1 / -1;
+    font-size: 0.8125rem;
+    line-height: 1.35;
   }
 
   .typography-field {
-    gap: 0.2rem;
+    gap: 0.15rem;
   }
 
   .typography-label {
@@ -760,8 +783,10 @@ main#app:focus-visible {
   }
 
   .typography-footer {
-    grid-column: 1 / -1;
-    padding-top: 0.4rem;
+    grid-column: auto;
+    align-self: end;
+    padding-top: 0;
+    border-top: 0;
   }
 }
 
@@ -867,6 +892,12 @@ main#app:focus-visible {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.35rem 0.45rem;
+  }
+
+  .typography-hint {
+    grid-column: 1 / -1;
+    font-size: 0.75rem;
+    line-height: 1.3;
   }
 
   .typography-field {
