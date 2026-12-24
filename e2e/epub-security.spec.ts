@@ -25,6 +25,7 @@ import {
   createStyleImportMxssHtmlCharsetEpub,
   createTemplateBypassEpub,
   createTextXmlSpineEpub,
+  createUnclosedCssAndSvgAttrEpub,
   createUnicodePathExtraFieldEpub,
   createValidSvgSpineAndEmbeddedSvgEpub,
   createXsltProcessingInstructionEpub,
@@ -199,6 +200,11 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       fileName: 'noscript-mxss.epub',
       build: createNoscriptMxssEpub,
     },
+    {
+      name: 'createUnclosedCssAndSvgAttrEpub (unclosed EOF CSS tokens and URL-bearing SVG presentation attributes)',
+      fileName: 'unclosed-css-and-svg-attrs.epub',
+      build: createUnclosedCssAndSvgAttrEpub,
+    },
   ];
 
   for (const fixture of hostileFixtures) {
@@ -283,6 +289,22 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
         const inlineHandlers: string[] = [];
         const pingAttrs: string[] = [];
         const remoteAttrs: string[] = [];
+        const svgDataAttrs: string[] = [];
+        const unsafeComputedStyles: string[] = [];
+        const unsafeStylesheetRules: string[] = [];
+        const urlStyleProps = [
+          'background-image',
+          'fill',
+          'stroke',
+          'filter',
+          'clip-path',
+          'mask',
+          'mask-image',
+          'marker-start',
+          'marker-mid',
+          'marker-end',
+          'cursor',
+        ];
         for (const el of Array.from(document.querySelectorAll('*'))) {
           for (const attr of Array.from(el.attributes)) {
             const local = attr.localName.toLowerCase();
@@ -295,6 +317,30 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
             if (/evil\.example/i.test(attr.value)) {
               remoteAttrs.push(`${el.tagName}[${attr.name}]=${attr.value}`);
             }
+            if (
+              /data:\s*image\/svg\+xml/i.test(attr.value) &&
+              !(el.localName.toLowerCase() === 'img' && local === 'src')
+            ) {
+              svgDataAttrs.push(`${el.tagName}[${attr.name}]=${attr.value}`);
+            }
+          }
+          const computed = window.getComputedStyle(el);
+          for (const prop of urlStyleProps) {
+            const val = computed.getPropertyValue(prop);
+            if (/evil\.example|data:\s*image\/svg\+xml/i.test(val)) {
+              unsafeComputedStyles.push(`${el.tagName}[${prop}]=${val}`);
+            }
+          }
+        }
+        for (const sheet of Array.from(document.styleSheets)) {
+          try {
+            for (const rule of Array.from(sheet.cssRules)) {
+              if (/evil\.example|data:\s*image\/svg\+xml/i.test(rule.cssText)) {
+                unsafeStylesheetRules.push(rule.cssText);
+              }
+            }
+          } catch {
+            // Cross-origin stylesheet (none expected for EPUB blob: stylesheets)
           }
         }
         const remoteCssDirectives = Array.from(document.querySelectorAll('style'))
@@ -324,6 +370,9 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
           inlineHandlers,
           pingAttrs,
           remoteAttrs,
+          svgDataAttrs,
+          unsafeComputedStyles,
+          unsafeStylesheetRules,
           remoteCssDirectives,
           xsltProcessingInstructions,
           cspContent: cspMeta?.getAttribute('content') ?? null,
@@ -340,6 +389,9 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       expect(frameCheck.inlineHandlers).toEqual([]);
       expect(frameCheck.pingAttrs).toEqual([]);
       expect(frameCheck.remoteAttrs).toEqual([]);
+      expect(frameCheck.svgDataAttrs).toEqual([]);
+      expect(frameCheck.unsafeComputedStyles).toEqual([]);
+      expect(frameCheck.unsafeStylesheetRules).toEqual([]);
       expect(frameCheck.remoteCssDirectives).toEqual([]);
       expect(frameCheck.xsltProcessingInstructions).toEqual([]);
       if (fixture.expectLocalStylesheet) {
