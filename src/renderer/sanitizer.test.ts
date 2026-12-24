@@ -1409,6 +1409,137 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     }
   });
 
+  it('inserts STRICT_EPUB_CSP into a leading direct XHTML <head> for SVG-head, nested-head, and trailing-head XHTML/XML chapters', () => {
+    const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const mediaTypes = ['application/xhtml+xml', 'application/xml', 'text/xml'] as const;
+
+    const blobUrls: string[] = [];
+    const originalCreateObjectURL = URL.createObjectURL;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:http://localhost:4173/head-test-${blobUrls.length}`;
+      blobUrls.push(url);
+      return url;
+    });
+
+    try {
+      for (const mediaType of mediaTypes) {
+        // Case 1: Direct SVG-namespaced <head> child before <body>, plus <svg><head/></svg> inside <body>
+        {
+          const svgDirectHead = new FakeElement('head', {}, { namespaceURI: SVG_NS });
+          const svgNestedHead = new FakeElement('head', {}, { namespaceURI: SVG_NS });
+          const svg = new FakeElement('svg', {}, { namespaceURI: SVG_NS });
+          svg.appendChild(svgNestedHead);
+          const body = new FakeElement('body');
+          body.appendChild(svg);
+          body.appendChild(new FakeElement('p', { style: 'color: navy' }, { textContent: 'SVG head chapter' }));
+          const root = new FakeElement('html');
+          root.appendChild(svgDirectHead);
+          root.appendChild(body);
+          const fakeDoc = new FakeDocument(root, null);
+          // Even if querySelector('head') would return the SVG head, ensureHeadElement must ignore it
+          vi.spyOn(fakeDoc, 'querySelector').mockImplementation((sel) => (sel === 'head' ? svgDirectHead : null));
+
+          vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+          vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+          const result = sanitizeMarkupDocument('<html/>', mediaType);
+          expect(result.mediaType).toBe('application/xhtml+xml');
+          const createdHead = root.children[0]!;
+          expect(createdHead).not.toBe(svgDirectHead);
+          expect(createdHead.namespaceURI).toBe(XHTML_NS);
+          expect(createdHead.localName).toBe('head');
+          expect(root.children.indexOf(createdHead)).toBeLessThan(root.children.indexOf(body));
+          expect(createdHead.children[0]?.localName).toBe('meta');
+          expect(createdHead.children[0]?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+          expect(createdHead.children[0]?.getAttribute('content')).toBe(STRICT_EPUB_CSP);
+          expect(createdHead.children.some((c) => c.localName === 'link' && c.getAttribute('rel') === 'stylesheet')).toBe(true);
+          // Foreign-namespace heads are preserved untouched without receiving CSP or stylesheets
+          expect(root.children).toContain(svgDirectHead);
+          expect(svg.children).toContain(svgNestedHead);
+          expect(svgDirectHead.children).toHaveLength(0);
+          expect(svgNestedHead.children).toHaveLength(0);
+        }
+
+        // Case 2: XHTML <head> nested inside <body>
+        {
+          const nestedHead = new FakeElement('head');
+          const body = new FakeElement('body');
+          body.appendChild(nestedHead);
+          body.appendChild(new FakeElement('p', { style: 'color: green' }, { textContent: 'Nested head chapter' }));
+          const root = new FakeElement('html');
+          root.appendChild(body);
+          const fakeDoc = new FakeDocument(root, null);
+
+          vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+          vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+          const result = sanitizeMarkupDocument('<html/>', mediaType);
+          expect(result.mediaType).toBe('application/xhtml+xml');
+          const createdHead = root.children[0]!;
+          expect(createdHead).not.toBe(nestedHead);
+          expect(createdHead.namespaceURI).toBe(XHTML_NS);
+          expect(createdHead.localName).toBe('head');
+          expect(root.children.indexOf(createdHead)).toBeLessThan(root.children.indexOf(body));
+          expect(createdHead.children[0]?.localName).toBe('meta');
+          expect(createdHead.children[0]?.getAttribute('content')).toBe(STRICT_EPUB_CSP);
+          expect(createdHead.children.some((c) => c.localName === 'link' && c.getAttribute('rel') === 'stylesheet')).toBe(true);
+          expect(nestedHead.children).toHaveLength(0);
+        }
+
+        // Case 3: XHTML <head> placed after <body>
+        {
+          const trailingHead = new FakeElement('head');
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', { style: 'color: maroon' }, { textContent: 'Trailing head chapter' }));
+          const root = new FakeElement('html');
+          root.appendChild(body);
+          root.appendChild(trailingHead);
+          // Even if doc.head pointed to the trailing <head>, ensureHeadElement must insert a leading <head> before <body>
+          const fakeDoc = new FakeDocument(root, trailingHead);
+
+          vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+          vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+          const result = sanitizeMarkupDocument('<html/>', mediaType);
+          expect(result.mediaType).toBe('application/xhtml+xml');
+          const createdHead = root.children[0]!;
+          expect(createdHead).not.toBe(trailingHead);
+          expect(createdHead.namespaceURI).toBe(XHTML_NS);
+          expect(createdHead.localName).toBe('head');
+          expect(root.children.indexOf(createdHead)).toBeLessThan(root.children.indexOf(body));
+          expect(createdHead.children[0]?.localName).toBe('meta');
+          expect(createdHead.children[0]?.getAttribute('content')).toBe(STRICT_EPUB_CSP);
+          expect(createdHead.children.some((c) => c.localName === 'link' && c.getAttribute('rel') === 'stylesheet')).toBe(true);
+          expect(trailingHead.children).toHaveLength(0);
+        }
+
+        // Case 4: Valid leading direct XHTML <head> before <body> is reused without duplication
+        {
+          const existingHead = new FakeElement('head');
+          existingHead.appendChild(new FakeElement('title', {}, { textContent: 'Chapter' }));
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', {}, { textContent: 'Standard chapter' }));
+          const root = new FakeElement('html');
+          root.appendChild(existingHead);
+          root.appendChild(body);
+          const fakeDoc = new FakeDocument(root, existingHead);
+
+          vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+          vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+          sanitizeMarkupDocument('<html/>', mediaType);
+          expect(root.children).toHaveLength(2);
+          expect(root.children[0]).toBe(existingHead);
+          expect(existingHead.children[0]?.localName).toBe('meta');
+          expect(existingHead.children[0]?.getAttribute('content')).toBe(STRICT_EPUB_CSP);
+        }
+      }
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+    }
+  });
+
   it('enforces ADR 001 adapter isolation: no file outside src/renderer/ imports from vendor/foliate-js', () => {
     const srcRoot = resolve(process.cwd(), 'src');
     const rendererRoot = resolve(srcRoot, 'renderer');
