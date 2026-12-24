@@ -70,7 +70,7 @@ jobs:
       - run: npm run check:pdnc -- --require-corpus
       - run: npm run scores:clean
       - run: npm run e2e
-      - run: npm run scores:w3c
+      - run: npm run scores:w3c -- --skip-build
       - name: Fetch PR base branch
         if: github.event_name == 'pull_request'
         env:

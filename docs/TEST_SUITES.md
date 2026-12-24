@@ -65,9 +65,9 @@ Katha's pass rate next to theirs in [`docs/SCORES.md`](SCORES.md) whenever `w3c.
 
 ## Automated W3C EPUB 3 check inventory (`scripts/w3c-checks.mjs`)
 
-`npm run scores:w3c` (`scripts/w3c-run.mjs`) packages each covered test directory under `.suites/w3c-epub-tests/tests/<id>`
+`npm run scores:w3c` (`scripts/w3c-run.mjs`) rebuilds `dist/` before starting `vite preview` (pass `--skip-build` to reuse an existing `dist/index.html`, as CI does immediately after `npm run e2e`), packages each covered test directory under `.suites/w3c-epub-tests/tests/<id>`
 in memory (`mimetype` stored uncompressed first, remaining files deflated), opens it in Katha through headless Chromium with
-loopback-only networking, and evaluates the explicit per-test assertion registered in `scripts/w3c-checks.mjs`. The three
+loopback-only networking (blocking service workers and non-loopback HTTP/WebSocket traffic, and failing any check that triggers blocked outbound requests), and evaluates the explicit per-test assertion registered in `scripts/w3c-checks.mjs`. The three
 `xx-*` template directories (`xx-epub-template`, `xx-lay-pp-template`, `xx-lay-roll-template`) are excluded from the total
 denominator, leaving **206** non-template W3C tests at pinned commit `a5cbe27869c1dcf5c93f28852d89f735a38e14c7`. Every
 non-template test not listed below is recorded as `not_covered` and never counted as passed.

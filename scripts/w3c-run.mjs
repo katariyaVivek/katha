@@ -62,11 +62,36 @@ function findFreePort() {
   });
 }
 
-function ensureDistBuilt(cwd) {
-  if (existsSync(join(cwd, 'dist', 'index.html'))) {
-    return;
+export function parseW3cRunArgs(argv = process.argv.slice(2)) {
+  let skipBuild = false;
+
+  for (const arg of argv) {
+    if (arg === '--skip-build') {
+      skipBuild = true;
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
   }
-  console.log('dist/index.html not found; running vite build...');
+
+  return { skipBuild };
+}
+
+export function ensureDistBuilt(cwd, options = {}) {
+  const { skipBuild = false, runBuild } = options;
+  const distIndexPath = join(cwd, 'dist', 'index.html');
+  if (skipBuild) {
+    if (!existsSync(distIndexPath)) {
+      throw new Error(
+        `Missing "${distIndexPath}" with --skip-build. Run "npm run build" or omit --skip-build.`,
+      );
+    }
+    return false;
+  }
+  if (runBuild) {
+    runBuild(cwd);
+    return true;
+  }
+  console.log('Running vite build before W3C checks...');
   const res = spawnSync(process.execPath, [join(cwd, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], {
     cwd,
     stdio: 'inherit',
@@ -74,6 +99,7 @@ function ensureDistBuilt(cwd) {
   if (res.status !== 0) {
     throw new Error(`vite build failed with exit code ${res.status ?? 'unknown'}`);
   }
+  return true;
 }
 
 async function waitForServerReady(url, timeoutMs = 30_000) {
@@ -135,7 +161,7 @@ async function startPreviewServer(cwd, port) {
   };
 }
 
-function isAllowedRequestUrl(rawUrl, allowedOrigin) {
+export function isAllowedRequestUrl(rawUrl, allowedOrigin) {
   try {
     const parsed = new URL(rawUrl);
     if (ALLOWED_PROTOCOLS.has(parsed.protocol)) return true;
@@ -145,10 +171,31 @@ function isAllowedRequestUrl(rawUrl, allowedOrigin) {
   }
 }
 
+export function isAllowedWebSocketUrl(rawUrl, allowedOrigin) {
+  try {
+    const parsed = new URL(rawUrl);
+    const allowed = new URL(allowedOrigin);
+    return parsed.protocol === 'ws:' && parsed.host === allowed.host;
+  } catch {
+    return false;
+  }
+}
+
+export function finalizeCheckOutcome(outcome, blockedUrls) {
+  if (outcome.pass && blockedUrls.length > 0) {
+    return {
+      pass: false,
+      detail: `Blocked outbound network request(s): ${blockedUrls.join(', ')}`,
+    };
+  }
+  return outcome;
+}
+
 export async function runW3cSuite(options = {}) {
   const cwd = options.cwd ?? process.cwd();
   const testsDir = resolve(cwd, options.testsDir ?? DEFAULT_SUITE_TESTS_DIR);
   const scoreFile = resolve(cwd, options.scoreFile ?? DEFAULT_SCORE_FILE);
+  const skipBuild = options.skipBuild ?? false;
 
   // Always withhold/delete score output until a full run completes cleanly.
   removeStaleScoreFile(scoreFile);
@@ -162,7 +209,7 @@ export async function runW3cSuite(options = {}) {
     }
   }
 
-  ensureDistBuilt(cwd);
+  ensureDistBuilt(cwd, { skipBuild });
   const port = await findFreePort();
   const preview = await startPreviewServer(cwd, port);
 
@@ -187,6 +234,7 @@ export async function runW3cSuite(options = {}) {
       const context = await browser.newContext({
         baseURL: preview.baseUrl,
         viewport: { width: 1280, height: 800 },
+        serviceWorkers: 'block',
       });
 
       await context.route('**/*', async (route) => {
@@ -197,6 +245,16 @@ export async function runW3cSuite(options = {}) {
         }
         blockedUrls.push(reqUrl);
         await route.abort('blockedbyclient');
+      });
+
+      await context.routeWebSocket('**/*', (ws) => {
+        const wsUrl = ws.url();
+        if (isAllowedWebSocketUrl(wsUrl, preview.baseUrl)) {
+          ws.connectToServer();
+          return;
+        }
+        blockedUrls.push(wsUrl);
+        void ws.close({ code: 1008, reason: 'Blocked by W3C runner isolation' });
       });
 
       let outcome;
@@ -236,6 +294,8 @@ export async function runW3cSuite(options = {}) {
       } finally {
         await context.close();
       }
+
+      outcome = finalizeCheckOutcome(outcome, blockedUrls);
 
       const status = outcome.pass ? 'pass' : 'fail';
       if (outcome.pass) passed += 1;
@@ -284,9 +344,14 @@ export async function runW3cSuite(options = {}) {
 
 const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
-  runW3cSuite().catch((err) => {
-    removeStaleScoreFile(resolve(process.cwd(), DEFAULT_SCORE_FILE));
-    console.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  });
+  Promise.resolve()
+    .then(() => {
+      const { skipBuild } = parseW3cRunArgs(process.argv.slice(2));
+      return runW3cSuite({ skipBuild });
+    })
+    .catch((err) => {
+      removeStaleScoreFile(resolve(process.cwd(), DEFAULT_SCORE_FILE));
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    });
 }
