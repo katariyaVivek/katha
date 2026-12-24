@@ -71,9 +71,15 @@ export function createReaderToolbar(
   paginatedOption.value = 'paginated';
   paginatedOption.textContent = 'Paginated';
 
+  const modeHint = document.createElement('span');
+  modeHint.id = 'reading-mode-hint';
+  modeHint.className = 'reader-mode-hint';
+  modeHint.textContent = 'Fixed layout';
+  modeHint.hidden = true;
+
   readingModeSelect.append(scrolledOption, paginatedOption);
   readingModeSelect.value = initialLayout;
-  modeGroup.append(modeLabel, readingModeSelect);
+  modeGroup.append(modeLabel, readingModeSelect, modeHint);
 
   const navGroup = document.createElement('div');
   navGroup.className = 'reader-nav-group';
@@ -114,6 +120,15 @@ export function createReaderToolbar(
     },
     setLayoutDisabled(disabled: boolean): void {
       readingModeSelect.disabled = disabled;
+      if (disabled) {
+        readingModeSelect.title = 'Fixed-layout book: layout switching is unavailable.';
+        readingModeSelect.setAttribute('aria-describedby', modeHint.id);
+        modeHint.hidden = false;
+      } else {
+        readingModeSelect.removeAttribute('title');
+        readingModeSelect.removeAttribute('aria-describedby');
+        modeHint.hidden = true;
+      }
     },
     setTocExpanded(expanded: boolean): void {
       tocToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');

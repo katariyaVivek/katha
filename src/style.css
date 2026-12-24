@@ -315,6 +315,7 @@ main#app:focus-visible {
 
 .reader-mode-group {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }
@@ -347,6 +348,7 @@ main#app:focus-visible {
   cursor: not-allowed;
 }
 
+.reader-mode-hint,
 .section-indicator {
   font-size: 0.9rem;
   color: var(--muted);
@@ -535,6 +537,7 @@ main#app:focus-visible {
   }
 
   .reader-mode-label,
+  .reader-mode-hint,
   .section-indicator {
     font-size: 0.8125rem;
   }
@@ -654,6 +657,7 @@ main#app:focus-visible {
   .select-control:disabled {
     color: GrayText;
     border-color: GrayText;
+    opacity: 1;
   }
   .dropzone,
   .book-item,
