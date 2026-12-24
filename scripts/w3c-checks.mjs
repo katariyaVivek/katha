@@ -208,6 +208,122 @@ async function readLibraryCardMetadata(page) {
   });
 }
 
+async function openTocAndInspect(page) {
+  const tocPanel = page.locator('#toc-panel');
+  const alreadyVisible = await tocPanel.isVisible().catch(() => false);
+  if (!alreadyVisible) {
+    await page.getByRole('button', { name: 'Table of contents' }).click({ timeout: 4000 });
+    await tocPanel.waitFor({ state: 'visible', timeout: 5000 });
+  }
+  return page.evaluate(() => {
+    const list = document.querySelector('#toc-list');
+    if (!list) return null;
+    const buttons = [...list.querySelectorAll('button[data-toc-href]')];
+    const items = buttons.map((btn) => {
+      const style = getComputedStyle(btn);
+      const rect = btn.getBoundingClientRect();
+      return {
+        label: (btn.textContent ?? '').replace(/\s+/g, ' ').trim(),
+        href: btn.dataset.tocHref ?? '',
+        visible:
+          style.display !== 'none' &&
+          style.visibility !== 'hidden' &&
+          rect.width > 0 &&
+          rect.height > 0,
+      };
+    });
+    const listStyleTypes = [
+      getComputedStyle(list).listStyleType,
+      ...[...list.querySelectorAll('ol, li')].map((el) => getComputedStyle(el).listStyleType),
+    ];
+    return { items, listStyleTypes };
+  });
+}
+
+async function checkTocLabels(ctx, expectedLabels) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+  const toc = await openTocAndInspect(ctx.page);
+  if (!toc) {
+    return { pass: false, detail: 'TOC list (#toc-list) not found after opening #toc-panel' };
+  }
+  const visibleItems = toc.items.filter((item) => item.visible);
+  const actualLabels = visibleItems.map((item) => item.label);
+  const matches =
+    actualLabels.length === expectedLabels.length &&
+    expectedLabels.every((label, idx) => actualLabels[idx] === label);
+  if (!matches) {
+    return {
+      pass: false,
+      detail: `Expected visible TOC labels ${JSON.stringify(expectedLabels)}, got ${JSON.stringify(actualLabels)}`,
+    };
+  }
+  return { pass: true, detail: `Rendered visible TOC labels ${JSON.stringify(actualLabels)}`, toc };
+}
+
+async function checkNavHiddenInSpine(ctx, requireHiddenAttr) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+  const spineState = await settled.frame.evaluate(() => {
+    const items = [...document.querySelectorAll('nav ol li')];
+    const first = items[0];
+    const second = items[1];
+    if (!first || !second) return null;
+    return {
+      firstDisplay: getComputedStyle(first).display,
+      secondDisplay: getComputedStyle(second).display,
+      secondHiddenAttr: second.hasAttribute('hidden'),
+    };
+  });
+  if (
+    !spineState ||
+    spineState.firstDisplay === 'none' ||
+    spineState.secondDisplay !== 'none' ||
+    (requireHiddenAttr && !spineState.secondHiddenAttr)
+  ) {
+    return {
+      pass: false,
+      detail: `Spine nav document did not hide second item as expected (${JSON.stringify(spineState)})`,
+    };
+  }
+  const tocRes = await checkTocLabels(ctx, ['The first link', 'The second link']);
+  if (!tocRes.pass) return tocRes;
+  return {
+    pass: true,
+    detail: 'Second nav item hidden in spine document while both links remain visible in #toc-list',
+  };
+}
+
+async function checkNavImageLabelAndNavigate(ctx) {
+  const tocRes = await checkTocLabels(ctx, [
+    'Start page',
+    'Description of the Abbey of Sénanque',
+  ]);
+  if (!tocRes.pass) return tocRes;
+  await ctx.page
+    .getByRole('button', { name: 'Description of the Abbey of Sénanque', exact: true })
+    .click({ timeout: 4000 });
+  const targetFrame = await waitForChapterFrameWithText(
+    ctx.page,
+    'This is the placeholder of a more detailed description of the Abbey of Sénanque, in France.',
+    5000,
+  );
+  if (!targetFrame) {
+    return {
+      pass: false,
+      detail: 'Clicking image-alt TOC link did not navigate to senanque.xhtml',
+    };
+  }
+  return {
+    pass: true,
+    detail: 'Extracted image alt label "Description of the Abbey of Sénanque" and navigated to senanque.xhtml',
+  };
+}
+
 /**
  * Ordered registry of automated W3C EPUB 3 checks.
  * Every entry here must also be documented in `docs/TEST_SUITES.md`.
@@ -853,6 +969,125 @@ export const W3C_CHECKS = [
       }
 
       return { pass: true, detail: 'Applied -epub-writing-mode (horizontal-tb, vertical-rl, vertical-lr)' };
+    },
+  },
+
+  // --- Navigation Documents (nav) ---
+  {
+    id: 'nav-access',
+    group: 'nav',
+    description: 'Verifies opening `#toc-panel` exposes the single TOC link (`Test passes if you can see this link`).',
+    run: (ctx) => checkTocLabels(ctx, ['Test passes if you can see this link']),
+  },
+  {
+    id: 'nav-activation',
+    group: 'nav',
+    description: 'Verifies clicking `Click to access 2nd content document` in `#toc-list` navigates to `content_002.xhtml`.',
+    run: async (ctx) => {
+      const tocRes = await checkTocLabels(ctx, [
+        '1st content document',
+        'Click to access 2nd content document',
+      ]);
+      if (!tocRes.pass) return tocRes;
+      await ctx.page
+        .getByRole('button', { name: 'Click to access 2nd content document', exact: true })
+        .click({ timeout: 4000 });
+      const frame = await waitForChapterFrameWithText(
+        ctx.page,
+        'Test passes if the navigation link leads here.',
+        5000,
+      );
+      if (!frame) {
+        return { pass: false, detail: 'Clicking TOC link did not navigate to content_002.xhtml' };
+      }
+      return { pass: true, detail: 'Activated TOC link and navigated to content_002.xhtml' };
+    },
+  },
+  {
+    id: 'nav-non-text_img',
+    group: 'nav',
+    description: 'Verifies an image-only TOC link uses its `<img>` `alt` text (`Description of the Abbey of Sénanque`) instead of raw `href` and navigates to `senanque.xhtml`.',
+    run: (ctx) => checkNavImageLabelAndNavigate(ctx),
+  },
+  {
+    id: 'nav-non-text_img_title',
+    group: 'nav',
+    description: 'Verifies an image-only TOC link prefers `<img>` `alt` (`Description of the Abbey of Sénanque`) over `title` (`Image of the Abbey`) and navigates to `senanque.xhtml`.',
+    run: (ctx) => checkNavImageLabelAndNavigate(ctx),
+  },
+  {
+    id: 'nav-spine_in-spine',
+    group: 'nav',
+    description: 'Verifies both TOC links are accessible in `#toc-list` when the navigation document is included in the spine.',
+    run: (ctx) =>
+      checkTocLabels(ctx, [
+        'Test passes if you can see two links (first link)',
+        'Test passes if you can see two links (second link)',
+      ]),
+  },
+  {
+    id: 'nav-spine_in-spine-hidden-toc-css',
+    group: 'nav',
+    description: 'Verifies a `display: none` TOC item is hidden in the spine nav document while both links remain visible in `#toc-list`.',
+    run: (ctx) => checkNavHiddenInSpine(ctx, false),
+  },
+  {
+    id: 'nav-spine_in-spine-hidden-toc-html',
+    group: 'nav',
+    description: 'Verifies a `hidden` TOC item is hidden in the spine nav document while both links remain visible in `#toc-list`.',
+    run: (ctx) => checkNavHiddenInSpine(ctx, true),
+  },
+  {
+    id: 'nav-spine_in-spine-no-list-style',
+    group: 'nav',
+    description: 'Verifies spine nav `<ol>` renders `list-style-type: lower-greek` while `#toc-list` disregards it (`list-style-type: none`).',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const spineListStyle = await settled.frame.evaluate(() => {
+        const ol = document.querySelector('nav ol');
+        return ol ? getComputedStyle(ol).listStyleType : null;
+      });
+      if (spineListStyle !== 'lower-greek') {
+        return {
+          pass: false,
+          detail: `Expected spine nav <ol> list-style-type "lower-greek", got "${spineListStyle}"`,
+        };
+      }
+      const tocRes = await checkTocLabels(ctx, [
+        'Test passes if you can see two links: the first link',
+        'the second link',
+      ]);
+      if (!tocRes.pass) return tocRes;
+      const styles = tocRes.toc?.listStyleTypes ?? [];
+      if (styles.length === 0 || styles.some((val) => val !== 'none')) {
+        return {
+          pass: false,
+          detail: `Expected #toc-list list-style-type "none", got ${JSON.stringify(styles)}`,
+        };
+      }
+      return {
+        pass: true,
+        detail: 'Spine nav used lower-greek while #toc-list rendered with list-style-type: none',
+      };
+    },
+  },
+  {
+    id: 'nav-spine_not-in-spine',
+    group: 'nav',
+    description: 'Verifies `content_001.xhtml` opens and both TOC links remain accessible in `#toc-list` when the navigation document is omitted from the spine.',
+    run: async (ctx) => {
+      const openRes = await checkOpensWithExpectedText(
+        ctx,
+        'Test passes if you can access the two links in the navigation document, which is not in the spine.',
+      );
+      if (!openRes.pass) return openRes;
+      return checkTocLabels(ctx, [
+        'Test passes if you can see two links (first link)',
+        'Test passes if you can see two links (second link)',
+      ]);
     },
   },
 

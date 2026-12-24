@@ -95,6 +95,15 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `css-epub-text-underline-position` | `css` | Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) across spine sections applies computed `text-underline-position`. |
 | `css-epub-word-break` | `css` | Verifies inline `-epub-word-break` (`normal`, `keep-all`, `break-all`) applies computed `word-break` styles. |
 | `css-epub-writing-mode` | `css` | Verifies inline `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) across spine sections applies computed `writing-mode`. |
+| `nav-access` | `nav` | Verifies opening `#toc-panel` exposes the single TOC link (`Test passes if you can see this link`). |
+| `nav-activation` | `nav` | Verifies clicking `Click to access 2nd content document` in `#toc-list` navigates to `content_002.xhtml`. |
+| `nav-non-text_img` | `nav` | Verifies an image-only TOC link uses its `<img>` `alt` text (`Description of the Abbey of Sénanque`) instead of raw `href` and navigates to `senanque.xhtml`. |
+| `nav-non-text_img_title` | `nav` | Verifies an image-only TOC link prefers `<img>` `alt` (`Description of the Abbey of Sénanque`) over `title` (`Image of the Abbey`) and navigates to `senanque.xhtml`. |
+| `nav-spine_in-spine` | `nav` | Verifies both TOC links are accessible in `#toc-list` when the navigation document is included in the spine. |
+| `nav-spine_in-spine-hidden-toc-css` | `nav` | Verifies a `display: none` TOC item is hidden in the spine nav document while both links remain visible in `#toc-list`. |
+| `nav-spine_in-spine-hidden-toc-html` | `nav` | Verifies a `hidden` TOC item is hidden in the spine nav document while both links remain visible in `#toc-list`. |
+| `nav-spine_in-spine-no-list-style` | `nav` | Verifies spine nav `<ol>` renders `list-style-type: lower-greek` while `#toc-list` disregards it (`list-style-type: none`). |
+| `nav-spine_not-in-spine` | `nav` | Verifies `content_001.xhtml` opens and both TOC links remain accessible in `#toc-list` when the navigation document is omitted from the spine. |
 | `ocf-package_arbitrary` | `ocf` | Verifies `META-INF/container.xml` selects the package in `FOO/BAR/package.opf` rather than `EPUB/` or `OEBPS/`. |
 | `ocf-package_multiple` | `ocf` | Verifies the reading system uses the first `<rootfile>` entry in `META-INF/container.xml`. |
 | `ocf-metainf-inc` | `ocf` | Verifies an extra non-reserved file in `META-INF/` is ignored without error. |

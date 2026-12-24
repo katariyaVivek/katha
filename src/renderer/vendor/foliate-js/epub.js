@@ -370,15 +370,67 @@ const getMetadata = opf => {
     return { metadata, rendition, media }
 }
 
-const parseNav = (doc, resolve = f => f) => {
+const hasNavMediaDescendant = el => {
+    if (!el?.children) return false
+    for (const child of el.children) {
+        const tag = (child.localName ?? child.tagName ?? '').toLowerCase()
+        if (tag === 'img' || tag === 'svg' || hasNavMediaDescendant(child)) return true
+    }
+    return false
+}
+
+const getSvgAccessibleLabel = svg => {
+    const directTitle = [...(svg.children ?? [])]
+        .find(child => (child.localName ?? child.tagName ?? '').toLowerCase() === 'title')
+    const titleEl = directTitle ?? svg.getElementsByTagName?.('title')?.[0]
+    return normalizeWhitespace(titleEl?.textContent)
+        || normalizeWhitespace(svg.getAttribute?.('aria-label'))
+        || getElementText(svg)
+}
+
+const collectNavNodeText = (node, parts) => {
+    const children = node.childNodes
+    if (!children || children.length === 0) {
+        if (node.textContent) parts.push(node.textContent)
+        return
+    }
+    for (const child of children) {
+        if (child.nodeType === 3) {
+            parts.push(child.nodeValue ?? child.textContent ?? '')
+        } else if (child.nodeType === 1) {
+            const tag = (child.localName ?? child.tagName ?? '').toLowerCase()
+            if (tag === 'img') {
+                const imgLabel = normalizeWhitespace(child.getAttribute('alt'))
+                    || normalizeWhitespace(child.getAttribute('title'))
+                if (imgLabel) parts.push(' ', imgLabel, ' ')
+            } else if (tag === 'svg') {
+                const svgLabel = getSvgAccessibleLabel(child)
+                if (svgLabel) parts.push(' ', svgLabel, ' ')
+            } else {
+                collectNavNodeText(child, parts)
+            }
+        }
+    }
+}
+
+const getNavLabel = $a => {
+    if (!$a) return ''
+    if (!hasNavMediaDescendant($a)) {
+        return getElementText($a) || normalizeWhitespace($a.getAttribute('title'))
+    }
+    const parts = []
+    collectNavNodeText($a, parts)
+    return normalizeWhitespace(parts.join('')) || normalizeWhitespace($a.getAttribute('title'))
+}
+
+export const parseNav = (doc, resolve = f => f) => {
     const { $, $$, $$$ } = childGetter(doc, NS.XHTML)
     const resolveHref = href => href ? decodeURI(resolve(href)) : null
     const parseLI = getType => $li => {
         const $a = $($li, 'a') ?? $($li, 'span')
         const $ol = $($li, 'ol')
         const href = resolveHref($a?.getAttribute('href'))
-        const label = getElementText($a) || $a?.getAttribute('title')
-        // TODO: get and concat alt/title texts in content
+        const label = getNavLabel($a)
         const result = { label, href, subitems: parseOL($ol) }
         if (getType) result.type = $a?.getAttributeNS(NS.EPUB, 'type')?.split(/\s/)
         return result

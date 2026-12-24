@@ -34,6 +34,15 @@ export interface FoliateTocItem {
   subitems?: FoliateTocItem[] | null;
 }
 
+export interface FoliateNavResult {
+  toc: FoliateTocItem[] | null;
+  pageList: FoliateTocItem[] | null;
+  landmarks: FoliateTocItem[] | null;
+  others: Array<{ label: string; type: string[]; list: FoliateTocItem[] | null }>;
+}
+
+export function parseNav(doc: Document, resolve?: (href: string) => string): FoliateNavResult;
+
 export class EPUB {
   constructor(loader: FoliateLoader);
   init(): Promise<EPUB>;

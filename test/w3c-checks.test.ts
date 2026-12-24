@@ -33,6 +33,11 @@ interface LibraryCardMeta {
   spans: Array<{ tag: string; cls: string; text: string }>;
 }
 
+interface TocInspectResult {
+  items: Array<{ label: string; href: string; visible: boolean }>;
+  listStyleTypes: string[];
+}
+
 interface MockPageOptions {
   errorVisible?: boolean;
   errorText?: string;
@@ -40,7 +45,9 @@ interface MockPageOptions {
   frames?: MockFrame[];
   pageHeading?: string;
   libraryMeta?: LibraryCardMeta | null;
+  tocResult?: TocInspectResult | null;
   onNextSection?: () => void;
+  onRoleButtonClick?: (name: string) => void;
 }
 
 async function loadChecksModule(): Promise<W3cChecksModule> {
@@ -80,8 +87,11 @@ function createMockPage(options: MockPageOptions = {}) {
     frames = [],
     pageHeading = '',
     libraryMeta = null,
+    tocResult = null,
     onNextSection,
+    onRoleButtonClick,
   } = options;
+  let tocPanelVisible = false;
 
   return {
     locator: (selector: string) => ({
@@ -89,6 +99,7 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#error-region') return errorVisible;
         if (selector === '#reader-view') return readerVisible;
         if (selector === '#book-list') return true;
+        if (selector === '#toc-panel') return tocPanelVisible;
         return false;
       },
       textContent: async () => {
@@ -103,11 +114,23 @@ function createMockPage(options: MockPageOptions = {}) {
         }
       },
     }),
-    getByRole: () => ({
-      click: async () => undefined,
+    getByRole: (_role: string, opts?: { name?: string }) => ({
+      click: async () => {
+        if (opts?.name === 'Table of contents') {
+          tocPanelVisible = true;
+        }
+        if (opts?.name) {
+          onRoleButtonClick?.(opts.name);
+        }
+      },
     }),
     frames: () => frames,
-    evaluate: async () => libraryMeta,
+    evaluate: async (fn: unknown) => {
+      if (String(fn).includes('#toc-list')) {
+        return tocResult;
+      }
+      return libraryMeta;
+    },
     waitForTimeout: async () => undefined,
     url: () => 'http://127.0.0.1:4173/',
   };
@@ -684,5 +707,247 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       ]);
       expect((await check.run(createCtx(failPage))).pass).toBe(false);
     });
+  });
+
+  describe('nav-* TOC checks', () => {
+    function makeToc(labels: string[], listStyleTypes = ['none', 'none']): TocInspectResult {
+      return {
+        items: labels.map((label, idx) => ({
+          label,
+          href: `EPUB/content_00${idx + 1}.xhtml`,
+          visible: true,
+        })),
+        listStyleTypes,
+      };
+    }
+
+    it('nav-access passes when the single TOC link is visible and fails otherwise', async () => {
+      const check = await getCheck('nav-access');
+      const frame = createMockFrame(() => '');
+
+      const passPage = createMockPage({
+        frames: [frame],
+        tocResult: makeToc(['Test passes if you can see this link']),
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      const failPage = createMockPage({
+        frames: [frame],
+        tocResult: makeToc([]),
+      });
+      expect((await check.run(createCtx(failPage))).pass).toBe(false);
+    });
+
+    it(
+      'nav-activation passes when clicking the second TOC link navigates to content_002.xhtml',
+      async () => {
+        const check = await getCheck('nav-activation');
+        let currentText =
+          'Test passes if you can use the navigation document to reach the linked content document.';
+        const frame = createMockFrame(() => currentText);
+
+        const passPage = createMockPage({
+          frames: [frame],
+          tocResult: makeToc(['1st content document', 'Click to access 2nd content document']),
+          onRoleButtonClick: (name) => {
+            if (name === 'Click to access 2nd content document') {
+              currentText = 'Test passes if the navigation link leads here.';
+            }
+          },
+        });
+        expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+        const failPage = createMockPage({
+          frames: [createMockFrame(() => 'wrong page')],
+          tocResult: makeToc(['1st content document', 'Click to access 2nd content document']),
+        });
+        expect((await check.run(createCtx(failPage))).pass).toBe(false);
+      },
+      10_000,
+    );
+
+    for (const testId of ['nav-non-text_img', 'nav-non-text_img_title'] as const) {
+      it(`${testId} passes on alt label + navigation and fails on raw href or title fallback`, async () => {
+        const check = await getCheck(testId);
+        let currentText = 'Start page';
+        const frame = createMockFrame(() => currentText);
+
+        const passPage = createMockPage({
+          frames: [frame],
+          tocResult: makeToc(['Start page', 'Description of the Abbey of Sénanque']),
+          onRoleButtonClick: (name) => {
+            if (name === 'Description of the Abbey of Sénanque') {
+              currentText =
+                'This is the placeholder of a more detailed description of the Abbey of Sénanque, in France.';
+            }
+          },
+        });
+        expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+        const rawHrefPage = createMockPage({
+          frames: [createMockFrame(() => 'Start page')],
+          tocResult: makeToc(['Start page', 'EPUB/senanque.xhtml']),
+        });
+        expect((await check.run(createCtx(rawHrefPage))).pass).toBe(false);
+
+        const titleFallbackPage = createMockPage({
+          frames: [createMockFrame(() => 'Start page')],
+          tocResult: makeToc(['Start page', 'Image of the Abbey']),
+        });
+        expect((await check.run(createCtx(titleFallbackPage))).pass).toBe(false);
+      });
+    }
+
+    it('nav-spine_in-spine passes when both links are visible in #toc-list and fails otherwise', async () => {
+      const check = await getCheck('nav-spine_in-spine');
+      const frame = createMockFrame(() => '');
+
+      const passPage = createMockPage({
+        frames: [frame],
+        tocResult: makeToc([
+          'Test passes if you can see two links (first link)',
+          'Test passes if you can see two links (second link)',
+        ]),
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      const failPage = createMockPage({
+        frames: [frame],
+        tocResult: makeToc(['Test passes if you can see two links (first link)']),
+      });
+      expect((await check.run(createCtx(failPage))).pass).toBe(false);
+    });
+
+    it('nav-spine_in-spine-hidden-toc-css passes when second item is display:none in spine but visible in TOC', async () => {
+      const check = await getCheck('nav-spine_in-spine-hidden-toc-css');
+
+      const passFrame = createMockFrame(() => ({
+        firstDisplay: 'list-item',
+        secondDisplay: 'none',
+        secondHiddenAttr: false,
+      }));
+      const passPage = createMockPage({
+        frames: [passFrame],
+        tocResult: makeToc(['The first link', 'The second link']),
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      const visibleInSpineFrame = createMockFrame(() => ({
+        firstDisplay: 'list-item',
+        secondDisplay: 'list-item',
+        secondHiddenAttr: false,
+      }));
+      expect(
+        (
+          await check.run(
+            createCtx(
+              createMockPage({
+                frames: [visibleInSpineFrame],
+                tocResult: makeToc(['The first link', 'The second link']),
+              }),
+            ),
+          )
+        ).pass,
+      ).toBe(false);
+
+      const missingInTocPage = createMockPage({
+        frames: [passFrame],
+        tocResult: makeToc(['The first link']),
+      });
+      expect((await check.run(createCtx(missingInTocPage))).pass).toBe(false);
+    });
+
+    it('nav-spine_in-spine-hidden-toc-html passes when second item is hidden in spine but visible in TOC', async () => {
+      const check = await getCheck('nav-spine_in-spine-hidden-toc-html');
+
+      const passFrame = createMockFrame(() => ({
+        firstDisplay: 'list-item',
+        secondDisplay: 'none',
+        secondHiddenAttr: true,
+      }));
+      const passPage = createMockPage({
+        frames: [passFrame],
+        tocResult: makeToc(['The first link', 'The second link']),
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      const missingAttrFrame = createMockFrame(() => ({
+        firstDisplay: 'list-item',
+        secondDisplay: 'none',
+        secondHiddenAttr: false,
+      }));
+      expect(
+        (
+          await check.run(
+            createCtx(
+              createMockPage({
+                frames: [missingAttrFrame],
+                tocResult: makeToc(['The first link', 'The second link']),
+              }),
+            ),
+          )
+        ).pass,
+      ).toBe(false);
+    });
+
+    it('nav-spine_in-spine-no-list-style passes when spine uses lower-greek and #toc-list uses none', async () => {
+      const check = await getCheck('nav-spine_in-spine-no-list-style');
+      const passFrame = createMockFrame(() => 'lower-greek');
+
+      const passPage = createMockPage({
+        frames: [passFrame],
+        tocResult: makeToc(
+          ['Test passes if you can see two links: the first link', 'the second link'],
+          ['none', 'none', 'none'],
+        ),
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      const numberedTocPage = createMockPage({
+        frames: [passFrame],
+        tocResult: makeToc(
+          ['Test passes if you can see two links: the first link', 'the second link'],
+          ['lower-greek', 'lower-greek'],
+        ),
+      });
+      expect((await check.run(createCtx(numberedTocPage))).pass).toBe(false);
+    });
+
+    it(
+      'nav-spine_not-in-spine passes when content_001 opens and both TOC links are visible',
+      async () => {
+        const check = await getCheck('nav-spine_not-in-spine');
+        const frame = createMockFrame(
+          () => 'Test passes if you can access the two links in the navigation document, which is not in the spine.',
+        );
+
+        const passPage = createMockPage({
+          frames: [frame],
+          tocResult: makeToc([
+            'Test passes if you can see two links (first link)',
+            'Test passes if you can see two links (second link)',
+          ]),
+        });
+        expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+        const wrongFrame = createMockFrame(() => 'Unexpected content');
+        expect(
+          (
+            await check.run(
+              createCtx(
+                createMockPage({
+                  frames: [wrongFrame],
+                  tocResult: makeToc([
+                    'Test passes if you can see two links (first link)',
+                    'Test passes if you can see two links (second link)',
+                  ]),
+                }),
+              ),
+            )
+          ).pass,
+        ).toBe(false);
+      },
+      10_000,
+    );
   });
 });
