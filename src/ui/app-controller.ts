@@ -1,12 +1,14 @@
 import { appTitle } from '../app';
 import {
   createBookRenderer,
+  DEFAULT_READING_TYPOGRAPHY,
   EPUB_ARCHIVE_LIMITS,
   MalformedXhtmlError,
   UnsafeEpubArchiveError,
   type BookPosition,
   type BookSession,
   type ReadingLayout,
+  type ReadingTypography,
   type TocItem,
 } from '../renderer';
 import {
@@ -90,7 +92,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let lastCharacterOffset: number | null = null;
   let lastStatusMessage = '';
   let openRequestToken = 0;
-  let preferredLayout: ReadingLayout = loadReadingPreferences().layout;
+  const initialPrefs = loadReadingPreferences();
+  let preferredLayout: ReadingLayout = initialPrefs.layout;
+  let preferredTypography: ReadingTypography = {
+    fontFamily: initialPrefs.fontFamily,
+    fontSize: initialPrefs.fontSize,
+    lineHeight: initialPrefs.lineHeight,
+    margins: initialPrefs.margins,
+  };
   let currentBooks: StoredBookMetadata[] = [];
   let pendingUndo: {
     readonly record: StoredBookRecord;
@@ -147,42 +156,102 @@ export function initKathaApp(options?: AppControllerOptions): void {
     },
   });
 
-  const readerView = createReaderView(mainEl, preferredLayout, {
-    onBackToLibrary: () => {
-      const previousId = activeBookId ?? undefined;
-      const flushTime = Date.now();
-      const savePromise = flushActivePosition(flushTime);
-      activeBookId = null;
-      // Synchronously clear activeBookId in localStorage, then persist to IDB after position flush
-      void savePromise.then(() => positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1)));
-      void positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1));
-      void showLibraryView(previousId).then((shown) => {
-        if (shown) {
-          announceStatus('Returned to library.');
+  const applyTypographyUpdate = (update: Partial<ReadingTypography>, announcement: string): void => {
+    const saved = saveReadingPreferences(update);
+    preferredTypography = {
+      fontFamily: saved.fontFamily,
+      fontSize: saved.fontSize,
+      lineHeight: saved.lineHeight,
+      margins: saved.margins,
+    };
+    readerView.setTypographyValues(preferredTypography);
+    if (!activeSession || !activeSession.supportsTypography) {
+      return;
+    }
+    activeSession.setTypography(preferredTypography);
+    announceStatus(announcement);
+  };
+
+  const formatTypographyAnnouncement = (update: Partial<ReadingTypography>): string => {
+    if (update.fontFamily !== undefined) {
+      const labels: Record<ReadingTypography['fontFamily'], string> = {
+        publisher: 'Publisher',
+        serif: 'Serif',
+        'sans-serif': 'Sans-serif',
+        monospace: 'Monospace',
+      };
+      return `Font set to ${labels[update.fontFamily]}.`;
+    }
+    if (update.fontSize !== undefined) {
+      return `Font size set to ${update.fontSize}%.`;
+    }
+    if (update.lineHeight !== undefined) {
+      const labels: Record<ReadingTypography['lineHeight'], string> = {
+        compact: 'Compact',
+        normal: 'Normal',
+        relaxed: 'Relaxed',
+        wide: 'Wide',
+      };
+      return `Line spacing set to ${labels[update.lineHeight]}.`;
+    }
+    if (update.margins !== undefined) {
+      const labels: Record<ReadingTypography['margins'], string> = {
+        narrow: 'Narrow',
+        normal: 'Normal',
+        wide: 'Wide',
+      };
+      return `Margins set to ${labels[update.margins]}.`;
+    }
+    return 'Updated reading settings.';
+  };
+
+  const readerView = createReaderView(
+    mainEl,
+    preferredLayout,
+    {
+      onBackToLibrary: () => {
+        const previousId = activeBookId ?? undefined;
+        const flushTime = Date.now();
+        const savePromise = flushActivePosition(flushTime);
+        activeBookId = null;
+        // Synchronously clear activeBookId in localStorage, then persist to IDB after position flush
+        void savePromise.then(() => positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1)));
+        void positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1));
+        void showLibraryView(previousId).then((shown) => {
+          if (shown) {
+            announceStatus('Returned to library.');
+          }
+        });
+      },
+      onLayoutChange: (nextLayout) => {
+        preferredLayout = saveReadingPreferences({ layout: nextLayout }).layout;
+        if (!activeSession || !activeSession.supportsLayoutSwitching) {
+          return;
         }
-      });
+        activeSession.setLayout(preferredLayout);
+        const position = activeSession.currentPosition();
+        readerView.updateSectionControls(activeSession, position);
+        syncTrackedPosition(position);
+        announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
+      },
+      onTypographyChange: (update) => {
+        applyTypographyUpdate(update, formatTypographyAnnouncement(update));
+      },
+      onTypographyReset: () => {
+        applyTypographyUpdate(DEFAULT_READING_TYPOGRAPHY, 'Reset reading settings to defaults.');
+      },
+      onNavigatePrevious: () => {
+        navigatePrevious();
+      },
+      onNavigateNext: () => {
+        navigateNext();
+      },
+      onSelectTocItem: (item) => {
+        void handleSelectTocItem(item);
+      },
     },
-    onLayoutChange: (nextLayout) => {
-      preferredLayout = saveReadingPreferences({ layout: nextLayout }).layout;
-      if (!activeSession || !activeSession.supportsLayoutSwitching) {
-        return;
-      }
-      activeSession.setLayout(preferredLayout);
-      const position = activeSession.currentPosition();
-      readerView.updateSectionControls(activeSession, position);
-      syncTrackedPosition(position);
-      announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
-    },
-    onNavigatePrevious: () => {
-      navigatePrevious();
-    },
-    onNavigateNext: () => {
-      navigateNext();
-    },
-    onSelectTocItem: (item) => {
-      void handleSelectTocItem(item);
-    },
-  });
+    preferredTypography,
+  );
 
   mainEl.replaceChildren(...status.elements, libraryView.root, readerView.root);
 
@@ -381,6 +450,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
       const session = await renderer.open(record.data, {
         layout: preferredLayout,
+        typography: preferredTypography,
         ...(initialPosition !== undefined ? { initialPosition } : {}),
       });
       if (requestToken !== openRequestToken) {
@@ -398,7 +468,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       showReaderView(session);
       const fixedLayoutNote = session.supportsLayoutSwitching
         ? ''
-        : ' Fixed-layout book: layout switching is unavailable.';
+        : ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.';
       announceStatus(`Opened "${session.metadata.title}".${fixedLayoutNote}`);
     } catch (err) {
       if (requestToken !== openRequestToken) {
@@ -490,7 +560,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
       // Open through the concrete foliate-js adapter (runs Layer 1 ZIP pre-validation,
       // Layer 2 DOM/CSS sanitization, and Layer 3 per-document CSP injection).
-      const session = await renderer.open(buffer, { layout: preferredLayout });
+      const session = await renderer.open(buffer, {
+        layout: preferredLayout,
+        typography: preferredTypography,
+      });
       if (requestToken !== openRequestToken) {
         await session.close().catch(() => {});
         return;
@@ -524,7 +597,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       showReaderView(session);
       const fixedLayoutNote = session.supportsLayoutSwitching
         ? ''
-        : ' Fixed-layout book: layout switching is unavailable.';
+        : ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.';
       if (storageWarning) {
         announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
       } else {

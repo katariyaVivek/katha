@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { BookRenderer, BookSession } from '../renderer/contract';
+import { DEFAULT_READING_TYPOGRAPHY, type BookRenderer, type BookSession } from '../renderer/contract';
 import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
 import { LibraryStorageError } from '../storage/library-db';
@@ -41,10 +41,12 @@ let shownSessions: BookSession[] = [];
 let libraryHiddenStates: boolean[] = [];
 
 vi.mock('../renderer', async () => {
+  const { DEFAULT_READING_TYPOGRAPHY: DefaultTypography } = await import('../renderer/contract');
   const { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError: ZipUnsafeError } = await import('../renderer/zip-validator');
   const { MalformedXhtmlError: SanitizerMalformedXhtmlError } = await import('../renderer/sanitizer');
   return {
     createBookRenderer: createBookRendererMock,
+    DEFAULT_READING_TYPOGRAPHY: DefaultTypography,
     EPUB_ARCHIVE_LIMITS,
     MalformedXhtmlError: SanitizerMalformedXhtmlError,
     UnsafeEpubArchiveError: ZipUnsafeError,
@@ -94,6 +96,7 @@ vi.mock('./reader-view', () => ({
       },
       resetForLibrary: vi.fn(),
       updateSectionControls: vi.fn(),
+      setTypographyValues: vi.fn(),
       setSelectedTocHref: vi.fn(),
       syncTocLocation: vi.fn(),
       closeTocIfNarrow: vi.fn(),
@@ -345,8 +348,11 @@ function createFakeSession(title: string): BookSession & { closeSpy: ReturnType<
     sections: [{ index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true }],
     toc: [],
     supportsLayoutSwitching: true,
+    supportsTypography: true,
     currentLayout: () => 'scrolled',
     setLayout: vi.fn(),
+    currentTypography: () => ({ ...DEFAULT_READING_TYPOGRAPHY }),
+    setTypography: vi.fn(),
     currentPosition: () => ({ sectionIndex: 0, characterOffset: 0 }),
     goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     goToHref: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
@@ -629,10 +635,13 @@ describe('initKathaApp open sequence concurrency guards', () => {
       ],
       toc: [{ label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] }],
       supportsLayoutSwitching: true,
+      supportsTypography: true,
       currentLayout: () => currentLayout,
       setLayout: vi.fn((layout) => {
         currentLayout = layout;
       }),
+      currentTypography: () => ({ ...DEFAULT_READING_TYPOGRAPHY }),
+      setTypography: vi.fn(),
       currentPosition: () => currentPos,
       goToSection: vi.fn(async () => currentPos),
       goToHref: vi.fn(async () => {

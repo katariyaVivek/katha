@@ -1,7 +1,14 @@
-import type { BookMetadata, BookPosition, ContentKeydownHandler, ReadingLayout, SectionInfo } from './contract';
+import type {
+  BookMetadata,
+  BookPosition,
+  ContentKeydownHandler,
+  ReadingLayout,
+  ReadingMargins,
+  SectionInfo,
+} from './contract';
 import { resolveInitialTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
-import type { ReaderStylesManager } from './foliate-styles';
+import { getPaginatorMarginAttributes, type ReaderStylesManager } from './foliate-styles';
 import { isUnsafeUri } from './sanitizer';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
@@ -115,6 +122,7 @@ export interface MountFoliateViewOptions {
   readonly sections: readonly SectionInfo[];
   readonly isFixedLayout: boolean;
   readonly activeLayout: ReadingLayout;
+  readonly initialMargins: ReadingMargins;
   readonly initialIndex: number;
   readonly initialPosition?: BookPosition;
   readonly styles: ReaderStylesManager;
@@ -141,6 +149,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     sections,
     isFixedLayout,
     activeLayout,
+    initialMargins,
     initialIndex,
     initialPosition,
     styles,
@@ -164,6 +173,9 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
       await import('./vendor/foliate-js/paginator.js');
       const paginator = document.createElement('foliate-paginator') as Paginator;
       paginator.setAttribute('flow', activeLayout);
+      const marginAttrs = getPaginatorMarginAttributes(initialMargins);
+      paginator.setAttribute('margin', marginAttrs.margin);
+      paginator.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
       paginator.setFrameTitle(metadata.title);
       rendererEl = paginator;
     }

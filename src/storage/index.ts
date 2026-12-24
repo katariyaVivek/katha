@@ -30,4 +30,5 @@ export {
   saveReadingPreferences,
   type PreferencesStorageLike,
   type ReadingPreferences,
+  type ReadingPreferencesUpdate,
 } from './reading-preferences';

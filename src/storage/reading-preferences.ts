@@ -1,9 +1,18 @@
-import type { ReadingLayout } from '../renderer/contract';
+import {
+  DEFAULT_READING_TYPOGRAPHY,
+  FONT_SIZE_MAX,
+  FONT_SIZE_MIN,
+  type ReadingFontFamily,
+  type ReadingLayout,
+  type ReadingLineHeight,
+  type ReadingMargins,
+  type ReadingTypography,
+} from '../renderer/contract';
 
 /** Schema version for persisted reading preferences. */
 export const READING_PREFERENCES_VERSION = 1 as const;
 
-/** Single localStorage key reserved for reading preferences (layout, and later typography/themes). */
+/** Single localStorage key reserved for reading preferences (layout, typography, and later themes). */
 export const READING_PREFERENCES_STORAGE_KEY = 'katha:reading-preferences';
 
 /** Minimal Storage subset needed to read and write preferences. */
@@ -13,18 +22,38 @@ export interface PreferencesStorageLike {
 }
 
 /** Versioned reading preferences persisted in browser localStorage. */
-export interface ReadingPreferences {
+export interface ReadingPreferences extends ReadingTypography {
   readonly version: typeof READING_PREFERENCES_VERSION;
   readonly layout: ReadingLayout;
 }
 
+/** Partial update accepted by `saveReadingPreferences`. */
+export type ReadingPreferencesUpdate = Partial<Omit<ReadingPreferences, 'version'>>;
+
 export const DEFAULT_READING_PREFERENCES: ReadingPreferences = {
   version: READING_PREFERENCES_VERSION,
   layout: 'scrolled',
+  ...DEFAULT_READING_TYPOGRAPHY,
 };
 
 function isReadingLayout(value: unknown): value is ReadingLayout {
   return value === 'scrolled' || value === 'paginated';
+}
+
+export function isReadingFontFamily(value: unknown): value is ReadingFontFamily {
+  return value === 'publisher' || value === 'serif' || value === 'sans-serif' || value === 'monospace';
+}
+
+export function isReadingFontSize(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= FONT_SIZE_MIN && value <= FONT_SIZE_MAX;
+}
+
+export function isReadingLineHeight(value: unknown): value is ReadingLineHeight {
+  return value === 'compact' || value === 'normal' || value === 'relaxed' || value === 'wide';
+}
+
+export function isReadingMargins(value: unknown): value is ReadingMargins {
+  return value === 'narrow' || value === 'normal' || value === 'wide';
 }
 
 function resolveStorage(storage?: PreferencesStorageLike | null): PreferencesStorageLike | null {
@@ -41,6 +70,9 @@ function resolveStorage(storage?: PreferencesStorageLike | null): PreferencesSto
 /**
  * Loads reading preferences from localStorage, falling back cleanly to defaults
  * when storage is unavailable, throws, or contains invalid/unknown data.
+ *
+ * Legacy v1 records containing only `{ version: 1, layout }` load with default
+ * typography values, and invalid individual fields fall back independently.
  */
 export function loadReadingPreferences(storage?: PreferencesStorageLike | null): ReadingPreferences {
   const target = resolveStorage(storage);
@@ -70,13 +102,13 @@ export function loadReadingPreferences(storage?: PreferencesStorageLike | null):
       return { ...DEFAULT_READING_PREFERENCES };
     }
 
-    if (!isReadingLayout(record.layout)) {
-      return { ...DEFAULT_READING_PREFERENCES };
-    }
-
     return {
       version: READING_PREFERENCES_VERSION,
-      layout: record.layout,
+      layout: isReadingLayout(record.layout) ? record.layout : DEFAULT_READING_PREFERENCES.layout,
+      fontFamily: isReadingFontFamily(record.fontFamily) ? record.fontFamily : DEFAULT_READING_PREFERENCES.fontFamily,
+      fontSize: isReadingFontSize(record.fontSize) ? record.fontSize : DEFAULT_READING_PREFERENCES.fontSize,
+      lineHeight: isReadingLineHeight(record.lineHeight) ? record.lineHeight : DEFAULT_READING_PREFERENCES.lineHeight,
+      margins: isReadingMargins(record.margins) ? record.margins : DEFAULT_READING_PREFERENCES.margins,
     };
   } catch {
     return { ...DEFAULT_READING_PREFERENCES };
@@ -88,14 +120,17 @@ export function loadReadingPreferences(storage?: PreferencesStorageLike | null):
  * Falls back gracefully without throwing when storage is unavailable or blocked.
  */
 export function saveReadingPreferences(
-  update: Partial<Pick<ReadingPreferences, 'layout'>>,
+  update: ReadingPreferencesUpdate,
   storage?: PreferencesStorageLike | null,
 ): ReadingPreferences {
   const current = loadReadingPreferences(storage);
-  const nextLayout: ReadingLayout = isReadingLayout(update.layout) ? update.layout : current.layout;
   const next: ReadingPreferences = {
     version: READING_PREFERENCES_VERSION,
-    layout: nextLayout,
+    layout: isReadingLayout(update.layout) ? update.layout : current.layout,
+    fontFamily: isReadingFontFamily(update.fontFamily) ? update.fontFamily : current.fontFamily,
+    fontSize: isReadingFontSize(update.fontSize) ? update.fontSize : current.fontSize,
+    lineHeight: isReadingLineHeight(update.lineHeight) ? update.lineHeight : current.lineHeight,
+    margins: isReadingMargins(update.margins) ? update.margins : current.margins,
   };
 
   const target = resolveStorage(storage);

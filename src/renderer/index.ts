@@ -14,14 +14,24 @@ export type {
   ContentKeydownHandler,
   OpenBookOptions,
   PrefixText,
+  ReadingFontFamily,
   ReadingLayout,
+  ReadingLineHeight,
+  ReadingMargins,
+  ReadingTypography,
   ScrollDirection,
   ScrollEdge,
   ScrollOptions,
   SectionInfo,
   TocItem,
 } from './contract';
-export { extractPrefixText } from './contract';
+export {
+  DEFAULT_READING_TYPOGRAPHY,
+  extractPrefixText,
+  FONT_SIZE_MAX,
+  FONT_SIZE_MIN,
+  FONT_SIZE_STEP,
+} from './contract';
 export { FoliateBookRenderer, inspectEpubMetadata, type FoliateRendererOptions } from './foliate-adapter';
 export { METADATA_LIMITS } from './foliate-loader';
 export {

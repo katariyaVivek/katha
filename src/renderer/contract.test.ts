@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_READING_TYPOGRAPHY,
   extractPrefixText,
   type BookMetadata,
   type BookPosition,
@@ -9,6 +10,7 @@ import {
   type OpenBookOptions,
   type PrefixText,
   type ReadingLayout,
+  type ReadingTypography,
   type SectionInfo,
   type TocItem,
 } from './contract';
@@ -41,6 +43,7 @@ class InMemoryBookRenderer implements BookRenderer {
       characterOffset: 0,
     };
     let layout: ReadingLayout = options?.layout ?? 'scrolled';
+    let typography: ReadingTypography = { ...DEFAULT_READING_TYPOGRAPHY, ...options?.typography };
     let closed = false;
 
     const assertOpen = (): void => {
@@ -75,6 +78,7 @@ class InMemoryBookRenderer implements BookRenderer {
       sections,
       toc,
       supportsLayoutSwitching: true,
+      supportsTypography: true,
       currentLayout(): ReadingLayout {
         assertOpen();
         return layout;
@@ -82,6 +86,14 @@ class InMemoryBookRenderer implements BookRenderer {
       setLayout(nextLayout: ReadingLayout): void {
         assertOpen();
         layout = nextLayout;
+      },
+      currentTypography(): ReadingTypography {
+        assertOpen();
+        return { ...typography };
+      },
+      setTypography(update: Partial<ReadingTypography>): void {
+        assertOpen();
+        typography = { ...typography, ...update };
       },
       currentPosition(): BookPosition {
         assertOpen();

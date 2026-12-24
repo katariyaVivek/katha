@@ -12,6 +12,40 @@ export type BookSource = Blob | ArrayBuffer | Uint8Array;
 /** Supported reading flow modes. */
 export type ReadingLayout = 'paginated' | 'scrolled';
 
+/** Supported reader font family presets. */
+export type ReadingFontFamily = 'publisher' | 'serif' | 'sans-serif' | 'monospace';
+
+/** Supported reader line-height presets. */
+export type ReadingLineHeight = 'compact' | 'normal' | 'relaxed' | 'wide';
+
+/** Supported reader margin presets. */
+export type ReadingMargins = 'narrow' | 'normal' | 'wide';
+
+/** Minimum supported font size percentage. */
+export const FONT_SIZE_MIN = 80;
+
+/** Maximum supported font size percentage. */
+export const FONT_SIZE_MAX = 200;
+
+/** Increment/decrement step for font size percentage controls. */
+export const FONT_SIZE_STEP = 10;
+
+/** Live typography settings applied to reflowable books. */
+export interface ReadingTypography {
+  readonly fontFamily: ReadingFontFamily;
+  readonly fontSize: number;
+  readonly lineHeight: ReadingLineHeight;
+  readonly margins: ReadingMargins;
+}
+
+/** Default typography settings matching Katha's baseline reader styles. */
+export const DEFAULT_READING_TYPOGRAPHY: ReadingTypography = {
+  fontFamily: 'publisher',
+  fontSize: 100,
+  lineHeight: 'normal',
+  margins: 'normal',
+};
+
 /** Direction for relative page scrolling within a scrollable section. */
 export type ScrollDirection = 'forward' | 'backward';
 
@@ -77,6 +111,7 @@ export interface PrefixText {
 export interface OpenBookOptions {
   readonly layout?: ReadingLayout;
   readonly initialPosition?: BookPosition;
+  readonly typography?: Partial<ReadingTypography>;
 }
 
 /** Active reading session returned when a book is opened. */
@@ -85,8 +120,11 @@ export interface BookSession {
   readonly sections: readonly SectionInfo[];
   readonly toc: readonly TocItem[];
   readonly supportsLayoutSwitching: boolean;
+  readonly supportsTypography: boolean;
   currentLayout(): ReadingLayout;
   setLayout(layout: ReadingLayout): void;
+  currentTypography(): ReadingTypography;
+  setTypography(typography: Partial<ReadingTypography>): void;
   currentPosition(): BookPosition;
   goToSection(sectionIndex: number): Promise<BookPosition>;
   goToHref(href: string): Promise<BookPosition | null>;
