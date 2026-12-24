@@ -125,6 +125,81 @@ function createFixedLayoutEpub(): Buffer {
   ]);
 }
 
+function createFixedLayoutContrastEpub(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:88888888-9999-4aaa-8bbb-cccccccccccc</dc:identifier>
+    <dc:title>Contrast Atlas</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="rendition:layout">pre-paginated</meta>
+  </metadata>
+  <manifest>
+    <item id="p1" href="page1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p2" href="page2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="dark-css" href="dark-plate.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="p1"/>
+    <itemref idref="p2"/>
+  </spine>
+</package>`;
+
+  const page1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Daylight Plate</title>
+    <meta name="viewport" content="width=600, height=800"/>
+  </head>
+  <body>
+    <h1>Daylight Plate</h1>
+    <p>Unstyled fixed-layout plate.</p>
+    <p><a href="page2.xhtml">Jump to night plate</a></p>
+  </body>
+</html>`;
+
+  const darkCss = `html {
+  background-color: #10141c;
+  color: #f4f6fa;
+}
+a {
+  color: #9cc2ff;
+}
+`;
+
+  const page2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Night Plate</title>
+    <meta name="viewport" content="width=600, height=800"/>
+    <link rel="stylesheet" href="dark-plate.css"/>
+  </head>
+  <body>
+    <h1>Night Plate</h1>
+    <p>Author-styled night plate.</p>
+    <p><a href="page1.xhtml">Return to daylight plate</a></p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page1.xhtml', data: page1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page2.xhtml', data: page2, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/dark-plate.css', data: darkCss, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 async function waitForChapterFrameWithText(page: Page, expectedText: string): Promise<Frame> {
   let matchedFrame: Frame | null = null;
   await expect
@@ -468,6 +543,134 @@ test.describe('reading mode select and adaptive page navigation', () => {
       await expect(layoutHint).toBeHidden();
       expect(await layoutSelect.getAttribute('title')).toBeNull();
       expect(await layoutSelect.getAttribute('aria-describedby')).toBeNull();
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('gives unstyled fixed-layout pages WCAG AA contrast in dark and dark high-contrast modes while preserving author dark backgrounds', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      colorScheme: 'dark',
+    });
+    const guard = await installOfflineGuard(context);
+
+    const measureFrameContrast = async (frame: Frame) =>
+      frame.evaluate(() => {
+        const parseRgba = (color: string): [number, number, number, number] => {
+          const match = color.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
+          if (!match) {
+            throw new Error(`Unexpected CSS color format: ${color}`);
+          }
+          return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] !== undefined ? Number(match[4]) : 1];
+        };
+
+        const relativeLuminance = (r: number, g: number, b: number): number => {
+          const channel = (v: number): number => {
+            const srgb = v / 255;
+            return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+          };
+          return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+        };
+
+        const contrastRatio = (fg: [number, number, number, number], bg: [number, number, number, number]): number => {
+          const l1 = relativeLuminance(fg[0], fg[1], fg[2]);
+          const l2 = relativeLuminance(bg[0], bg[1], bg[2]);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        };
+
+        const resolveOpaqueBackground = (el: Element): { color: string; rgba: [number, number, number, number] } => {
+          let current: Element | null = el;
+          while (current) {
+            const bgStr = getComputedStyle(current).backgroundColor;
+            const rgba = parseRgba(bgStr);
+            if (rgba[3] > 0) {
+              return { color: bgStr, rgba };
+            }
+            current = current.parentElement;
+          }
+          return { color: 'rgba(0, 0, 0, 0)', rgba: [0, 0, 0, 0] };
+        };
+
+        const htmlStyle = getComputedStyle(document.documentElement);
+        const paragraph = document.querySelector('p');
+        const link = document.querySelector('a');
+        if (!paragraph || !link) {
+          throw new Error('Expected paragraph and link in fixed-layout frame');
+        }
+
+        const textBg = resolveOpaqueBackground(paragraph);
+        const linkBg = resolveOpaqueBackground(link);
+        const textFg = parseRgba(getComputedStyle(paragraph).color);
+        const linkFg = parseRgba(getComputedStyle(link).color);
+
+        return {
+          hasInjectedStylesheet: document.head.querySelector('link[data-katha-reader-styles]') !== null,
+          htmlColorScheme: htmlStyle.colorScheme,
+          htmlBackgroundColor: htmlStyle.backgroundColor,
+          textBgAlpha: textBg.rgba[3],
+          linkBgAlpha: linkBg.rgba[3],
+          textContrast: contrastRatio(textFg, textBg.rgba),
+          linkContrast: contrastRatio(linkFg, linkBg.rgba),
+        };
+      });
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'contrast-atlas.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createFixedLayoutContrastEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'Contrast Atlas' })).toBeVisible();
+      await expect(page.locator('foliate-fxl')).toBeVisible();
+
+      const unstyledFrame = await waitForChapterFrameWithText(page, 'Unstyled fixed-layout plate.');
+
+      for (const mode of [
+        { label: 'dark mode', contrast: 'no-preference' as const },
+        { label: 'dark prefers-contrast: more', contrast: 'more' as const },
+      ]) {
+        await page.emulateMedia({ colorScheme: 'dark', contrast: mode.contrast, forcedColors: 'none' });
+        const metrics = await measureFrameContrast(unstyledFrame);
+
+        expect(metrics.hasInjectedStylesheet, `Expected base paper stylesheet in ${mode.label}`).toBe(true);
+        expect(metrics.htmlColorScheme, `Expected light color-scheme in ${mode.label}`).toBe('light');
+        expect(metrics.htmlBackgroundColor, `Expected opaque white paper background in ${mode.label}`).toBe(
+          'rgb(255, 255, 255)',
+        );
+        expect(metrics.textBgAlpha, `Expected opaque text background in ${mode.label}`).toBe(1);
+        expect(metrics.linkBgAlpha, `Expected opaque link background in ${mode.label}`).toBe(1);
+        expect(metrics.textContrast, `Expected >= 4.5:1 text contrast in ${mode.label}`).toBeGreaterThanOrEqual(4.5);
+        expect(metrics.linkContrast, `Expected >= 4.5:1 link contrast in ${mode.label}`).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // Advance to the author-styled dark fixed-layout page and verify author styles override the default paper color
+      await page.getByRole('button', { name: 'Next page' }).click();
+      const authorDarkFrame = await waitForChapterFrameWithText(page, 'Author-styled night plate.');
+
+      for (const mode of [
+        { label: 'author dark plate in dark mode', contrast: 'no-preference' as const },
+        { label: 'author dark plate in dark prefers-contrast: more', contrast: 'more' as const },
+      ]) {
+        await page.emulateMedia({ colorScheme: 'dark', contrast: mode.contrast, forcedColors: 'none' });
+        const metrics = await measureFrameContrast(authorDarkFrame);
+
+        expect(metrics.hasInjectedStylesheet, `Expected base stylesheet injected on ${mode.label}`).toBe(true);
+        expect(metrics.htmlBackgroundColor, `Expected author dark background to override default paper in ${mode.label}`).toBe(
+          'rgb(16, 20, 28)',
+        );
+        expect(metrics.textContrast, `Expected >= 4.5:1 text contrast on ${mode.label}`).toBeGreaterThanOrEqual(4.5);
+        expect(metrics.linkContrast, `Expected >= 4.5:1 link contrast on ${mode.label}`).toBeGreaterThanOrEqual(4.5);
+      }
 
       guard.assertNoBlockedRequests();
     } finally {

@@ -11,7 +11,11 @@ import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
 import { createNavigationController } from './foliate-navigation';
 import { createPositionTracker } from './foliate-position';
 import { createScrollController } from './foliate-scroll';
-import { createReaderStylesManager } from './foliate-styles';
+import {
+  createReaderStylesManager,
+  FIXED_LAYOUT_CONTENT_STYLES,
+  READER_CONTENT_STYLES,
+} from './foliate-styles';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
 
@@ -69,7 +73,9 @@ export class FoliateBookRenderer implements BookRenderer {
       }
     };
 
-    const styles = createReaderStylesManager();
+    const styles = createReaderStylesManager(
+      isFixedLayout ? FIXED_LAYOUT_CONTENT_STYLES : READER_CONTENT_STYLES,
+    );
 
     const scroll = createScrollController({
       getRendererEl: () => rendererEl,
