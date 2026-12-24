@@ -642,10 +642,264 @@ function sanitizeCssExpressions(cssText: string): string {
   return out;
 }
 
+const EPUB_CSS_PROPERTY_MAP: Readonly<Record<string, string>> = {
+  '-epub-hyphens': 'hyphens',
+  '-epub-line-break': 'line-break',
+  '-epub-text-align-last': 'text-align-last',
+  '-epub-text-emphasis': 'text-emphasis',
+  '-epub-text-emphasis-style': 'text-emphasis-style',
+  '-epub-text-emphasis-color': 'text-emphasis-color',
+  '-epub-text-emphasis-position': 'text-emphasis-position',
+  '-epub-text-orientation': 'text-orientation',
+  '-epub-text-transform': 'text-transform',
+  '-epub-text-underline-position': 'text-underline-position',
+  '-epub-word-break': 'word-break',
+  '-epub-writing-mode': 'writing-mode',
+  '-epub-text-combine-horizontal': 'text-combine-upright',
+  '-epub-text-combine': 'text-combine-upright',
+};
+
+function isCssIdentChar(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (
+    (code >= 48 && code <= 57) || // 0-9
+    (code >= 65 && code <= 90) || // A-Z
+    (code >= 97 && code <= 122) || // a-z
+    ch === '-' ||
+    ch === '_'
+  );
+}
+
+function skipCssString(css: string, start: number): number {
+  const quote = css[start]!;
+  let i = start + 1;
+  while (i < css.length) {
+    const ch = css[i]!;
+    if (ch === '\\' && i + 1 < css.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
+      return ch === quote ? i + 1 : i;
+    }
+    i += 1;
+  }
+  return css.length;
+}
+
+function skipCssComment(css: string, start: number): number {
+  const closeIdx = css.indexOf('*/', start + 2);
+  return closeIdx === -1 ? css.length : closeIdx + 2;
+}
+
+function skipCssUrlToken(css: string, start: number): number {
+  const openParen = start + 3;
+  const closeParen = findMatchingParen(css, openParen);
+  return closeParen < css.length ? closeParen + 1 : css.length;
+}
+
+function isUrlFunctionAt(css: string, idx: number): boolean {
+  if (idx + 3 >= css.length) return false;
+  if (idx > 0 && isCssIdentChar(css[idx - 1]!)) return false;
+  return css.slice(idx, idx + 4).toLowerCase() === 'url(';
+}
+
+function replaceUnquotedCssKeyword(value: string, targetLower: string, replacement: string): string {
+  let out = '';
+  let i = 0;
+  const targetLen = targetLower.length;
+
+  while (i < value.length) {
+    const ch = value[i]!;
+    if (ch === '"' || ch === "'") {
+      const end = skipCssString(value, i);
+      out += value.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (ch === '/' && value[i + 1] === '*') {
+      const end = skipCssComment(value, i);
+      out += value.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (isUrlFunctionAt(value, i)) {
+      const end = skipCssUrlToken(value, i);
+      out += value.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (
+      i + targetLen <= value.length &&
+      value.slice(i, i + targetLen).toLowerCase() === targetLower &&
+      (i === 0 || !isCssIdentChar(value[i - 1]!)) &&
+      (i + targetLen === value.length || !isCssIdentChar(value[i + targetLen]!))
+    ) {
+      out += replacement;
+      i += targetLen;
+      continue;
+    }
+    out += ch;
+    i += 1;
+  }
+
+  return out;
+}
+
+function normalizeEpubDeclarationValue(propLower: string, value: string): string {
+  if (propLower === '-epub-text-combine') {
+    return replaceUnquotedCssKeyword(value, 'horizontal', 'all');
+  }
+  if (propLower === 'text-transform' || propLower === '-epub-text-transform') {
+    return replaceUnquotedCssKeyword(value, '-epub-fullwidth', 'full-width');
+  }
+  if (propLower === 'text-orientation' || propLower === '-epub-text-orientation') {
+    return replaceUnquotedCssKeyword(value, 'sideways-right', 'sideways');
+  }
+  return value;
+}
+
+/**
+ * Normalizes EPUB 3 `-epub-*` CSS properties and legacy EPUB 3.0 properties/values
+ * into standard CSS equivalents supported by Chromium. Only rewrites property
+ * declarations (at start of string, after `{`, or after `;`) and never touches
+ * quoted strings, comments, `url(...)` tokens, or selectors.
+ */
+function normalizeEpubCss(cssText: string): string {
+  let out = '';
+  let i = 0;
+  let atDeclStart = true;
+
+  while (i < cssText.length) {
+    const ch = cssText[i]!;
+
+    if (ch === '"' || ch === "'") {
+      const end = skipCssString(cssText, i);
+      out += cssText.slice(i, end);
+      i = end;
+      atDeclStart = false;
+      continue;
+    }
+
+    if (ch === '/' && cssText[i + 1] === '*') {
+      const end = skipCssComment(cssText, i);
+      out += cssText.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (isUrlFunctionAt(cssText, i)) {
+      const end = skipCssUrlToken(cssText, i);
+      out += cssText.slice(i, end);
+      i = end;
+      atDeclStart = false;
+      continue;
+    }
+
+    if (atDeclStart) {
+      if (isCssWhitespace(ch)) {
+        out += ch;
+        i += 1;
+        continue;
+      }
+
+      if (isCssIdentChar(ch)) {
+        let propEnd = i;
+        while (propEnd < cssText.length && isCssIdentChar(cssText[propEnd]!)) {
+          propEnd += 1;
+        }
+        const propName = cssText.slice(i, propEnd);
+        const propLower = propName.toLowerCase();
+        const mappedProp = EPUB_CSS_PROPERTY_MAP[propLower];
+        const needsValueNormalization =
+          propLower === '-epub-text-combine' ||
+          propLower === 'text-transform' ||
+          propLower === '-epub-text-transform' ||
+          propLower === 'text-orientation' ||
+          propLower === '-epub-text-orientation';
+
+        if (mappedProp !== undefined || needsValueNormalization) {
+          let colonIdx = propEnd;
+          while (colonIdx < cssText.length && isCssWhitespace(cssText[colonIdx]!)) {
+            colonIdx += 1;
+          }
+          if (cssText[colonIdx] === ':' && cssText[colonIdx + 1] !== ':') {
+            // Scan declaration value until unquoted `;`, `}`, `{`, or EOF
+            let valEnd = colonIdx + 1;
+            let parenDepth = 0;
+            while (valEnd < cssText.length) {
+              const vch = cssText[valEnd]!;
+              if (vch === '"' || vch === "'") {
+                valEnd = skipCssString(cssText, valEnd);
+                continue;
+              }
+              if (vch === '/' && cssText[valEnd + 1] === '*') {
+                valEnd = skipCssComment(cssText, valEnd);
+                continue;
+              }
+              if (isUrlFunctionAt(cssText, valEnd)) {
+                valEnd = skipCssUrlToken(cssText, valEnd);
+                continue;
+              }
+              if (vch === '(') {
+                parenDepth += 1;
+              } else if (vch === ')' && parenDepth > 0) {
+                parenDepth -= 1;
+              } else if (parenDepth === 0 && (vch === ';' || vch === '}' || vch === '{')) {
+                break;
+              }
+              valEnd += 1;
+            }
+
+            // Only rewrite if this is actually a declaration (not a selector ending in `{`)
+            if (cssText[valEnd] !== '{') {
+              const rawValue = cssText.slice(colonIdx + 1, valEnd);
+              const normalizedProp = mappedProp ?? propName;
+              const normalizedValue = needsValueNormalization
+                ? normalizeEpubDeclarationValue(propLower, rawValue)
+                : rawValue;
+              out += normalizedProp + cssText.slice(propEnd, colonIdx + 1) + normalizedValue;
+              i = valEnd;
+              atDeclStart = false;
+              continue;
+            }
+          }
+        }
+
+        out += propName;
+        i = propEnd;
+        atDeclStart = false;
+        continue;
+      }
+
+      if (ch === '{' || ch === ';') {
+        out += ch;
+        i += 1;
+        atDeclStart = true;
+        continue;
+      }
+
+      out += ch;
+      i += 1;
+      atDeclStart = false;
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+    if (ch === '{' || ch === ';') {
+      atDeclStart = true;
+    }
+  }
+
+  return out;
+}
+
 /**
  * Sanitizes CSS text (standalone stylesheets, <style> elements, and style="" attributes)
  * by stripping comments, decoding escapes, removing remote/dangerous @import rules,
- * unsafe url(...)/image-set(...)/src(...) values, and legacy expression(...).
+ * unsafe url(...)/image-set(...)/src(...) values, legacy expression(...), and normalizing
+ * EPUB 3 prefixed properties and legacy values.
  */
 export function sanitizeCss(cssText: string): string {
   // 1. Replace CSS comments (including unclosed trailing comments) with a single space
@@ -677,6 +931,9 @@ export function sanitizeCss(cssText: string): string {
 
   // 6. Neutralize legacy IE CSS expressions
   sanitized = sanitizeCssExpressions(sanitized);
+
+  // 7. Normalize EPUB 3 prefixed properties and legacy EPUB 3.0 values
+  sanitized = normalizeEpubCss(sanitized);
 
   return sanitized;
 }
