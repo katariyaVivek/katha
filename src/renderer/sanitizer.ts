@@ -6,6 +6,7 @@
  */
 
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /**
  * Mandatory per-document Content-Security-Policy injected into every rendered
@@ -991,6 +992,26 @@ function createStylesheetLink(
   return link;
 }
 
+function createInlineSvgStyle(
+  doc: Document,
+  cssText: string,
+  media?: string | null,
+  title?: string | null,
+): Element {
+  const style = doc.createElementNS(SVG_NS, 'style');
+  style.setAttribute('type', 'text/css');
+  const trimmedMedia = media?.trim();
+  if (trimmedMedia) {
+    style.setAttribute('media', trimmedMedia);
+  }
+  const trimmedTitle = title?.trim();
+  if (trimmedTitle) {
+    style.setAttribute('title', trimmedTitle);
+  }
+  style.textContent = cssText;
+  return style;
+}
+
 function ensureHeadElement(doc: Document): Element | null {
   const root = doc.documentElement;
   if (!root) return null;
@@ -1113,7 +1134,6 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
   if (!root) return;
 
   const inlineStyleRules: string[] = [];
-  const svgStyleLinks: Element[] = [];
   let inlineStyleCounter = 0;
 
   const walk = (element: Element, insideSvg: boolean): void => {
@@ -1160,7 +1180,8 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
       }
     }
 
-    // Rewrite <style> elements into blob: <link rel="stylesheet"> in document order
+    // Rewrite <style> elements into blob: <link rel="stylesheet"> in document order,
+    // except in non-spine SVG documents (which cannot load external blob: subresources inside <img>)
     if (localName === 'style') {
       const rawCss = element.textContent ?? '';
       const cleanedCss = sanitizeCss(rawCss);
@@ -1173,15 +1194,21 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
         return;
       }
 
+      if (options.isSvg && !options.externalStyleLinks) {
+        if (parent) {
+          const inlineStyle = createInlineSvgStyle(doc, cleanedCss, media, title);
+          parent.insertBefore(inlineStyle, element);
+          parent.removeChild(element);
+        }
+        return;
+      }
+
       const blobUrl = createCssBlobUrl(cleanedCss, options.createdBlobUrls);
       const link = createStylesheetLink(doc, blobUrl, media, title);
 
       if (options.externalStyleLinks) {
         parent?.removeChild(element);
         options.externalStyleLinks.push(link);
-      } else if (options.isSvg) {
-        parent?.removeChild(element);
-        svgStyleLinks.push(link);
       } else if (options.isHtml && insideSvg) {
         // In text/html, <link> inside <svg> breaks out of foreign content on re-parse
         parent?.removeChild(element);
@@ -1320,12 +1347,7 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
 
   if (options.isSvg) {
     if (inlineStyleRules.length > 0) {
-      const inlineBlobUrl = createCssBlobUrl(inlineStyleRules.join('\n'), options.createdBlobUrls);
-      svgStyleLinks.push(createStylesheetLink(doc, inlineBlobUrl));
-    }
-    const anchor = root.firstChild;
-    for (const link of svgStyleLinks) {
-      root.insertBefore(link, anchor);
+      root.appendChild(createInlineSvgStyle(doc, inlineStyleRules.join('\n')));
     }
     return;
   }

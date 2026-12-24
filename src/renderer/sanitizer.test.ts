@@ -809,16 +809,12 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(inlineCss).not.toMatch(/\}\s*body\s*\{/);
   });
 
-  it('rewrites <style> and inline style attributes in standalone SVG documents and revokes tracked blob URLs', async () => {
+  it('keeps sanitized <style> and extracted inline styles inline in non-spine SVG documents without creating blob URLs', async () => {
     const createdUrls: string[] = [];
-    const revokedUrls: string[] = [];
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
       const url = `blob:svg-style-${createdUrls.length}`;
       createdUrls.push(url);
       return url;
-    });
-    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
-      revokedUrls.push(url);
     });
 
     vi.stubGlobal(
@@ -834,8 +830,18 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
           defs.appendChild(
             new FakeElement(
               'style',
-              { media: 'all' },
-              { textContent: '.fil0 { fill: url(#star); stroke: green; }', namespaceURI: 'http://www.w3.org/2000/svg' },
+              { media: 'all', title: 'Main SVG styles', onload: 'alert(1)', id: 'unsafe-id' },
+              {
+                textContent: '.fil0 { fill: url(#star); stroke: green; }',
+                namespaceURI: 'http://www.w3.org/2000/svg',
+              },
+            ),
+          );
+          defs.appendChild(
+            new FakeElement(
+              'style',
+              {},
+              { textContent: '/* comment-only style block */', namespaceURI: 'http://www.w3.org/2000/svg' },
             ),
           );
           svg.appendChild(defs);
@@ -853,7 +859,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     );
 
     const target = new EventTarget();
-    const handle = attachSecurityTransforms(target);
+    attachSecurityTransforms(target);
 
     const detail: { data: string | Promise<string>; type: string | Promise<string> } = {
       data: '<svg xmlns="http://www.w3.org/2000/svg"/>',
@@ -863,19 +869,148 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     const serialized = await detail.data;
     expect(await detail.type).toBe('image/svg+xml');
     expect(serialized).not.toContain('http-equiv="Content-Security-Policy"');
-    expect(serialized).toContain('href="blob:svg-style-0"');
-    expect(serialized).toContain('href="blob:svg-style-1"');
-    expect(serialized).toContain('data-katha-style="s0"');
-    expect(serialized).not.toContain('<style');
+    expect(serialized).not.toContain('<link');
+    expect(serialized).not.toContain('blob:');
+    expect(serialized).not.toContain('onload');
+    expect(serialized).not.toContain('unsafe-id');
+    expect(serialized).not.toContain('comment-only');
     expect(serialized).not.toContain('style="fill-rule');
-    expect(createdUrls).toEqual(['blob:svg-style-0', 'blob:svg-style-1']);
+    expect(serialized).toContain(
+      '<style type="text/css" media="all" title="Main SVG styles">.fil0 { fill: url(#star); stroke: green; }</style>',
+    );
+    expect(serialized).toContain('data-katha-style="s0"');
+    expect(serialized).toContain(
+      '<style type="text/css">[data-katha-style="s0"]:not(#__katha_s0):not(#__katha_s1) { fill-rule: evenodd }</style>',
+    );
+    expect(createdUrls).toEqual([]);
+
+    createSpy.mockRestore();
+  });
+
+  it('preserves cnt-svg-css-reference styles inline while stripping hostile @import, external url(), and expression() in non-spine SVGs', () => {
+    const createdUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:unexpected-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          const svg = new FakeElement(
+            'svg',
+            { viewBox: '0 0 46296.26 40689.13' },
+            { namespaceURI: 'http://www.w3.org/2000/svg' },
+          );
+          const defs = new FakeElement('defs', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
+          defs.appendChild(
+            new FakeElement(
+              'style',
+              { type: 'text/css' },
+              {
+                textContent:
+                  '@import "https://evil.example/leak.css"; .fil0 { fill: green; background: url("https://evil.example/bg.png"); width: expression(alert(1)); }',
+                namespaceURI: 'http://www.w3.org/2000/svg',
+              },
+            ),
+          );
+          svg.appendChild(defs);
+          svg.appendChild(new FakeElement('path', { class: 'fil0', d: 'M0 0h10v10z' }, { namespaceURI: 'http://www.w3.org/2000/svg' }));
+          return new FakeDocument(svg, null);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.documentElement.outerHTML;
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<svg xmlns="http://www.w3.org/2000/svg"/>', 'image/svg+xml');
+    expect(result.mediaType).toBe('image/svg+xml');
+    expect(result.createdBlobUrls).toEqual([]);
+    expect(createdUrls).toEqual([]);
+    expect(result.content).toContain('<style type="text/css">');
+    expect(result.content).toContain('.fil0 { fill: green;');
+    expect(result.content).not.toContain('evil.example');
+    expect(result.content).not.toContain('expression(');
+    expect(result.content).not.toContain('<link');
+
+    createSpy.mockRestore();
+  });
+
+  it('externalizes styles to blob: links and revokes tracked blob URLs on wrapped spine SVGs', async () => {
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:spine-svg-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          const svg = new FakeElement(
+            'svg',
+            { viewBox: '0 0 200 100', style: 'fill-rule: evenodd' },
+            { namespaceURI: 'http://www.w3.org/2000/svg' },
+          );
+          const defs = new FakeElement('defs', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
+          defs.appendChild(
+            new FakeElement(
+              'style',
+              { media: 'all' },
+              { textContent: '.fil0 { fill: red; }', namespaceURI: 'http://www.w3.org/2000/svg' },
+            ),
+          );
+          svg.appendChild(defs);
+          return new FakeDocument(svg, null);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const target = new EventTarget();
+    const handle = attachSecurityTransforms(target, { spineHrefs: new Set(['EPUB/content_001.svg']) });
+
+    const detail: { data: string | Promise<string>; type: string | Promise<string>; name: string } = {
+      data: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      type: 'image/svg+xml',
+      name: 'EPUB/content_001.svg',
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail }));
+    const serialized = await detail.data;
+    expect(await detail.type).toBe('application/xhtml+xml');
+    expect(serialized).toContain('http-equiv="Content-Security-Policy"');
+    expect(serialized).toContain('href="blob:spine-svg-0"');
+    expect(serialized).toContain('href="blob:spine-svg-1"');
+    expect(serialized).toContain('href="blob:spine-svg-2"');
+    expect(serialized).not.toContain('<style');
+    expect(createdUrls).toEqual(['blob:spine-svg-0', 'blob:spine-svg-1', 'blob:spine-svg-2']);
 
     handle.revokeBlobUrls();
-    expect(revokedUrls).toEqual(['blob:svg-style-0', 'blob:svg-style-1']);
+    expect(revokedUrls).toEqual(['blob:spine-svg-0', 'blob:spine-svg-1', 'blob:spine-svg-2']);
 
     // Subsequent revoke is a safe no-op
     handle.revokeBlobUrls();
-    expect(revokedUrls).toEqual(['blob:svg-style-0', 'blob:svg-style-1']);
+    expect(revokedUrls).toEqual(['blob:spine-svg-0', 'blob:spine-svg-1', 'blob:spine-svg-2']);
 
     createSpy.mockRestore();
     revokeSpy.mockRestore();

@@ -1048,4 +1048,108 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await check.run(createCtx(renderedPage))).pass).toBe(false);
     });
   });
+
+  describe('cnt-svg-support', () => {
+    function createDomEvalFrame(fakeDoc: unknown): MockFrame {
+      return {
+        url: () => 'blob:http://127.0.0.1/svg-spine',
+        evaluate: async (fn: unknown) => {
+          const fnSource = String(fn);
+          if (fnSource.includes('document.readyState')) {
+            return true;
+          }
+          const prevDoc = (globalThis as Record<string, unknown>).document;
+          (globalThis as Record<string, unknown>).document = fakeDoc;
+          try {
+            return (fn as () => unknown)();
+          } finally {
+            if (prevDoc === undefined) {
+              delete (globalThis as Record<string, unknown>).document;
+            } else {
+              (globalThis as Record<string, unknown>).document = prevDoc;
+            }
+          }
+        },
+      };
+    }
+
+    function createFakeSvgElement(options: { width: number; height: number; hasGraphics: boolean }) {
+      return {
+        tagName: 'svg',
+        querySelector: () => (options.hasGraphics ? { tagName: 'path' } : null),
+        getBoundingClientRect: () => ({ width: options.width, height: options.height }),
+      };
+    }
+
+    function createWrappedXhtmlDoc(options: {
+      hasCspMeta: boolean;
+      bodyChildren: Array<{ tagName: string; querySelector?: () => unknown; getBoundingClientRect?: () => unknown }>;
+    }) {
+      const metas = options.hasCspMeta
+        ? [{ getAttribute: (name: string) => (name === 'http-equiv' ? 'Content-Security-Policy' : null) }]
+        : [];
+      return {
+        documentElement: { tagName: 'html' },
+        head: { querySelectorAll: () => metas },
+        body: { children: options.bodyChildren },
+      };
+    }
+
+    it('passes for a bare <svg> root with graphics and positive dimensions', async () => {
+      const check = await getCheck('cnt-svg-support');
+      const svg = createFakeSvgElement({ width: 400, height: 300, hasGraphics: true });
+      const frame = createDomEvalFrame({ documentElement: svg, head: null, body: null });
+      const res = await check.run(createCtx(createMockPage({ frames: [frame] })));
+      expect(res.pass).toBe(true);
+      expect(res.detail).toContain('400x300px');
+    });
+
+    it('passes for a SEC-02 XHTML-wrapped spine <svg> with CSP meta, single <svg> body child, graphics, and positive dimensions', async () => {
+      const check = await getCheck('cnt-svg-support');
+      const svg = createFakeSvgElement({ width: 640, height: 480, hasGraphics: true });
+      const frame = createDomEvalFrame(createWrappedXhtmlDoc({ hasCspMeta: true, bodyChildren: [svg] }));
+      const res = await check.run(createCtx(createMockPage({ frames: [frame] })));
+      expect(res.pass).toBe(true);
+      expect(res.detail).toContain('XHTML-wrapped');
+      expect(res.detail).toContain('640x480px');
+    });
+
+    it('fails for zero-size <svg> (both bare and wrapped)', async () => {
+      const check = await getCheck('cnt-svg-support');
+      const zeroBareSvg = createFakeSvgElement({ width: 0, height: 300, hasGraphics: true });
+      const bareFrame = createDomEvalFrame({ documentElement: zeroBareSvg, head: null, body: null });
+      expect((await check.run(createCtx(createMockPage({ frames: [bareFrame] })))).pass).toBe(false);
+
+      const zeroWrappedSvg = createFakeSvgElement({ width: 400, height: 0, hasGraphics: true });
+      const wrappedFrame = createDomEvalFrame(createWrappedXhtmlDoc({ hasCspMeta: true, bodyChildren: [zeroWrappedSvg] }));
+      expect((await check.run(createCtx(createMockPage({ frames: [wrappedFrame] })))).pass).toBe(false);
+    });
+
+    it('fails for an empty <svg> without graphics elements', async () => {
+      const check = await getCheck('cnt-svg-support');
+      const emptySvg = createFakeSvgElement({ width: 400, height: 300, hasGraphics: false });
+      const frame = createDomEvalFrame(createWrappedXhtmlDoc({ hasCspMeta: true, bodyChildren: [emptySvg] }));
+      const res = await check.run(createCtx(createMockPage({ frames: [frame] })));
+      expect(res.pass).toBe(false);
+      expect(res.detail).toContain('"hasGraphics":false');
+    });
+
+    it('fails for non-wrapper XHTML documents (missing CSP meta, non-SVG body, or multiple body children)', async () => {
+      const check = await getCheck('cnt-svg-support');
+      const validSvg = createFakeSvgElement({ width: 400, height: 300, hasGraphics: true });
+
+      const noCspFrame = createDomEvalFrame(createWrappedXhtmlDoc({ hasCspMeta: false, bodyChildren: [validSvg] }));
+      expect((await check.run(createCtx(createMockPage({ frames: [noCspFrame] })))).pass).toBe(false);
+
+      const htmlErrorPageFrame = createDomEvalFrame(
+        createWrappedXhtmlDoc({ hasCspMeta: true, bodyChildren: [{ tagName: 'p' }] }),
+      );
+      expect((await check.run(createCtx(createMockPage({ frames: [htmlErrorPageFrame] })))).pass).toBe(false);
+
+      const multiChildFrame = createDomEvalFrame(
+        createWrappedXhtmlDoc({ hasCspMeta: true, bodyChildren: [validSvg, { tagName: 'p' }] }),
+      );
+      expect((await check.run(createCtx(createMockPage({ frames: [multiChildFrame] })))).pass).toBe(false);
+    });
+  });
 });
