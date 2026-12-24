@@ -108,12 +108,13 @@ function findPlaywrightOfflineGuardViolations(source: string, filePath: string):
       { pattern: /\bfirefox\.launch\s*\(/, label: 'firefox.launch()' },
       { pattern: /\bwebkit\.launch\s*\(/, label: 'webkit.launch()' },
       { pattern: /\blaunchPersistentContext\s*\(/, label: 'launchPersistentContext()' },
+      { pattern: /\brequest\.newContext\s*\(/, label: 'request.newContext()' },
     ];
 
   for (const { pattern, label } of forbiddenBrowserCalls) {
     if (pattern.test(codeWithoutStrings)) {
       violations.push(
-        `${filePath}: calls ${label}, which creates an unguarded browser or page bypassing offlineGuard`,
+        `${filePath}: calls ${label}, which creates an unguarded browser, page, or API context bypassing offlineGuard`,
       );
     }
   }
@@ -122,10 +123,19 @@ function findPlaywrightOfflineGuardViolations(source: string, filePath: string):
   const installGuardCount = Array.from(
     codeWithoutStrings.matchAll(/(?<!function\s+)\binstallOfflineGuard\s*\(/g),
   ).length;
+  const assertNoBlockedCount = Array.from(
+    codeWithoutStrings.matchAll(/(?<!function\s+)\bassertNoBlockedRequests\s*\(/g),
+  ).length;
 
   if (newContextCount > 0 && installGuardCount < newContextCount) {
     violations.push(
       `${filePath}: calls browser.newContext() ${String(newContextCount)} time(s) but calls installOfflineGuard() only ${String(installGuardCount)} time(s)`,
+    );
+  }
+
+  if (newContextCount > 0 && assertNoBlockedCount < newContextCount) {
+    violations.push(
+      `${filePath}: calls browser.newContext() ${String(newContextCount)} time(s) but calls assertNoBlockedRequests() only ${String(assertNoBlockedCount)} time(s)`,
     );
   }
 
@@ -484,26 +494,81 @@ describe('Playwright E2E offline guard static checks (recursive e2e/**/*.ts)', (
         "import { expect, test } from './fixtures';\nconst ctx = await browser.newContext();",
         'e2e/bad-context.spec.ts',
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
 
     expect(
       findPlaywrightOfflineGuardViolations(
         "import { expect, test } from './fixtures';\n// installOfflineGuard(ctx)\nconst ctx = await browser.newContext();",
         'e2e/commented-guard.spec.ts',
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
 
     expect(
       findPlaywrightOfflineGuardViolations(
         [
           "import { expect, installOfflineGuard, test } from './fixtures';",
           'const ctx1 = await browser.newContext();',
-          'await installOfflineGuard(ctx1);',
+          'const guard1 = await installOfflineGuard(ctx1);',
+          'guard1.assertNoBlockedRequests();',
           'const ctx2 = await browser.newContext();',
         ].join('\n'),
         'e2e/mismatched-context-count.spec.ts',
       ),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
+
+    expect(
+      findPlaywrightOfflineGuardViolations(
+        "import { request } from '@playwright/test';\nconst api = await request.newContext();",
+        'e2e/bad-request-context.spec.ts',
+      ),
+    ).toEqual([
+      expect.stringContaining('e2e/bad-request-context.spec.ts: calls request.newContext()'),
+    ]);
+
+    expect(
+      findPlaywrightOfflineGuardViolations(
+        "import { test } from './fixtures';\nconst api = await playwright.request.newContext();",
+        'e2e/bad-playwright-request-context.spec.ts',
+      ),
+    ).toEqual([
+      expect.stringContaining(
+        'e2e/bad-playwright-request-context.spec.ts: calls request.newContext()',
+      ),
+    ]);
+
+    expect(
+      findPlaywrightOfflineGuardViolations(
+        [
+          "import { expect, installOfflineGuard, test } from './fixtures';",
+          'const ctx = await browser.newContext();',
+          'await installOfflineGuard(ctx);',
+        ].join('\n'),
+        'e2e/missing-assert-no-blocked.spec.ts',
+      ),
+    ).toEqual([
+      expect.stringContaining(
+        'e2e/missing-assert-no-blocked.spec.ts: calls browser.newContext() 1 time(s) but calls assertNoBlockedRequests() only 0 time(s)',
+      ),
+    ]);
+
+    expect(
+      findPlaywrightOfflineGuardViolations(
+        [
+          "import { expect, installOfflineGuard, test } from './fixtures';",
+          'const ctx1 = await browser.newContext();',
+          'const guard1 = await installOfflineGuard(ctx1);',
+          'guard1.assertNoBlockedRequests();',
+          'const ctx2 = await browser.newContext();',
+          'const guard2 = await installOfflineGuard(ctx2);',
+          '// guard2.assertNoBlockedRequests();',
+        ].join('\n'),
+        'e2e/mismatched-assert-count.spec.ts',
+      ),
+    ).toEqual([
+      expect.stringContaining(
+        'e2e/mismatched-assert-count.spec.ts: calls browser.newContext() 2 time(s) but calls assertNoBlockedRequests() only 1 time(s)',
+      ),
+    ]);
 
     expect(
       findPlaywrightOfflineGuardViolations(
@@ -556,9 +621,11 @@ describe('Playwright E2E offline guard static checks (recursive e2e/**/*.ts)', (
           "import type { BrowserContext, test } from '@playwright/test';",
           "import { expect, installOfflineGuard, test } from './fixtures';",
           'const ctx1 = await browser.newContext();',
-          'await installOfflineGuard(ctx1);',
+          'const guard1 = await installOfflineGuard(ctx1);',
+          'guard1.assertNoBlockedRequests();',
           'const ctx2 = await browser.newContext();',
-          'await installOfflineGuard(ctx2);',
+          'const guard2 = await installOfflineGuard(ctx2);',
+          'guard2.assertNoBlockedRequests();',
         ].join('\n'),
         'e2e/nested/valid.spec.ts',
       ),
