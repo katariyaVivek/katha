@@ -1,4 +1,4 @@
-import type { BookMetadata, BookSource, SectionInfo, TocItem } from './contract';
+import type { BookMetadata, BookSource, SectionInfo, TextDirection, TocItem } from './contract';
 import { buildFallbackSpineToc, flattenTocLabels, normalizeTocTree, stripHrefFragment } from './foliate-toc';
 import { attachSecurityTransforms } from './sanitizer';
 import {
@@ -73,6 +73,17 @@ function formatLanguageMap(value: string | Record<string, string> | undefined): 
   return undefined;
 }
 
+function normalizeDirection(value: unknown): TextDirection | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const lower = value.trim().toLowerCase();
+  if (lower === 'ltr' || lower === 'rtl' || lower === 'auto') {
+    return lower;
+  }
+  return undefined;
+}
+
 function normalizeContributorName(item: string | FoliateContributor): string | undefined {
   if (typeof item === 'string') {
     const trimmed = item.trim();
@@ -85,6 +96,7 @@ export function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadat
   const rawTitle = formatLanguageMap(raw?.title);
   const clampedTitle = rawTitle !== undefined ? clampString(rawTitle, METADATA_LIMITS.maxTitleLength) : '';
   const title = clampedTitle.length > 0 ? clampedTitle : 'Untitled Book';
+  const titleDir = clampedTitle.length > 0 ? normalizeDirection(raw?.titleDir) : undefined;
 
   const rawAuthors = raw?.author;
   const authorList = Array.isArray(rawAuthors)
@@ -93,6 +105,7 @@ export function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadat
       ? [rawAuthors]
       : [];
   const authors: string[] = [];
+  const authorDirs: Array<TextDirection | undefined> = [];
   for (const item of authorList) {
     if (authors.length >= METADATA_LIMITS.maxAuthors) {
       break;
@@ -102,9 +115,12 @@ export function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadat
       const clampedName = clampString(name, METADATA_LIMITS.maxAuthorLength);
       if (clampedName.length > 0) {
         authors.push(clampedName);
+        const dir = typeof item === 'object' && item !== null ? normalizeDirection(item.dir) : undefined;
+        authorDirs.push(dir);
       }
     }
   }
+  const hasAuthorDirs = authorDirs.some((dir) => dir !== undefined);
 
   const rawLang = raw?.language;
   const rawLanguage = Array.isArray(rawLang)
@@ -118,7 +134,9 @@ export function normalizeMetadata(raw: FoliateMetadata | undefined): BookMetadat
 
   return {
     title,
+    ...(titleDir !== undefined ? { titleDir } : {}),
     authors,
+    ...(hasAuthorDirs ? { authorDirs } : {}),
     ...(language !== undefined ? { language } : {}),
   };
 }

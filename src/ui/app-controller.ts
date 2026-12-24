@@ -524,7 +524,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     libraryView.setHidden(true);
     skipLink.setAttribute('href', '#reader-viewport');
     const title = session.metadata.title;
-    status.setHeading(title);
+    status.setHeading(title, session.metadata.titleDir);
     document.title = `${title} — ${appTitle()}`;
     readerView.showSession(session);
   };
@@ -639,7 +639,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const restored = await store.saveBook({
         id: metadata.id,
         title: metadata.title,
+        ...(metadata.titleDir !== undefined ? { titleDir: metadata.titleDir } : {}),
         authors: metadata.authors,
+        ...(metadata.authorDirs !== undefined ? { authorDirs: metadata.authorDirs } : {}),
         ...(metadata.language !== undefined ? { language: metadata.language } : {}),
         fileName: metadata.fileName,
         data,
@@ -693,7 +695,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       try {
         const saved = await store.saveBook({
           title: session.metadata.title,
+          ...(session.metadata.titleDir !== undefined ? { titleDir: session.metadata.titleDir } : {}),
           authors: session.metadata.authors,
+          ...(session.metadata.authorDirs !== undefined ? { authorDirs: session.metadata.authorDirs } : {}),
           ...(session.metadata.language !== undefined ? { language: session.metadata.language } : {}),
           fileName: file.name || `${session.metadata.title}.epub`,
           data: buffer,

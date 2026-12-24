@@ -122,10 +122,18 @@ export interface TocItem {
   readonly subitems: readonly TocItem[];
 }
 
+/** Text base direction extracted from EPUB package metadata. */
+export type TextDirection = 'ltr' | 'rtl' | 'auto';
+
+/** Spine page progression direction for a publication. */
+export type PageProgressionDirection = 'ltr' | 'rtl';
+
 /** Core publication metadata exposed by the renderer adapter. */
 export interface BookMetadata {
   readonly title: string;
+  readonly titleDir?: TextDirection;
   readonly authors: readonly string[];
+  readonly authorDirs?: readonly (TextDirection | undefined)[];
   readonly language?: string;
 }
 
@@ -149,6 +157,7 @@ export interface BookSession {
   readonly metadata: BookMetadata;
   readonly sections: readonly SectionInfo[];
   readonly toc: readonly TocItem[];
+  readonly pageProgressionDirection: PageProgressionDirection;
   readonly supportsLayoutSwitching: boolean;
   readonly supportsTypography: boolean;
   currentLayout(): ReadingLayout;

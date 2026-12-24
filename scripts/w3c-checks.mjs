@@ -188,6 +188,133 @@ async function checkXmlErrorReported(ctx) {
   return { pass: false, detail: 'Malformed XML rendered without any reader error or parsererror' };
 }
 
+async function checkTitleDirection(ctx, { expectedTitle, expectedDirAttr, expectedComputedDir }) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+  const heading = await ctx.page.evaluate(() => {
+    const el = document.querySelector('#page-heading');
+    if (!el) return null;
+    return {
+      text: (el.textContent ?? '').trim(),
+      dirAttr: el.getAttribute('dir'),
+      computedDir: getComputedStyle(el).direction,
+    };
+  });
+  if (!heading) {
+    return { pass: false, detail: 'Missing #page-heading element' };
+  }
+  if (
+    heading.text !== expectedTitle ||
+    heading.dirAttr !== expectedDirAttr ||
+    heading.computedDir !== expectedComputedDir
+  ) {
+    return {
+      pass: false,
+      detail: `Heading mismatch: expected title=${JSON.stringify(expectedTitle)}, dir=${JSON.stringify(expectedDirAttr)}, computed=${JSON.stringify(expectedComputedDir)}; got ${JSON.stringify(heading)}`,
+    };
+  }
+
+  await ctx.page.getByRole('button', { name: 'Back to library' }).click();
+  await ctx.page.locator('#book-list').waitFor({ state: 'visible', timeout: 5000 });
+  const cardTitle = await ctx.page.evaluate(() => {
+    const el = document.querySelector('#book-list li .book-title');
+    if (!el) return null;
+    return {
+      text: (el.textContent ?? '').trim(),
+      dirAttr: el.getAttribute('dir'),
+      computedDir: getComputedStyle(el).direction,
+    };
+  });
+  if (!cardTitle) {
+    return { pass: false, detail: 'Missing .book-title element in library card' };
+  }
+  if (
+    cardTitle.text !== expectedTitle ||
+    cardTitle.dirAttr !== expectedDirAttr ||
+    cardTitle.computedDir !== expectedComputedDir
+  ) {
+    return {
+      pass: false,
+      detail: `Library card title mismatch: expected dir=${JSON.stringify(expectedDirAttr)}, computed=${JSON.stringify(expectedComputedDir)}; got ${JSON.stringify(cardTitle)}`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `Title "${heading.text}" rendered with dir=${JSON.stringify(heading.dirAttr)} (computed ${heading.computedDir}) in reader and library`,
+  };
+}
+
+async function checkReflowableSpineProgression(ctx, expectedDir) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+
+  await ctx.page.locator('#reading-mode').selectOption('paginated');
+  const paginatorDir = await pollUntil(async () => {
+    const dir = await ctx.page.evaluate(() => {
+      const paginator = document.querySelector('foliate-paginator');
+      return paginator?.getAttribute('dir') ?? null;
+    });
+    return dir === expectedDir ? dir : null;
+  }, 4000);
+
+  if (!paginatorDir) {
+    const actualDir = await ctx.page.evaluate(
+      () => document.querySelector('foliate-paginator')?.getAttribute('dir') ?? null,
+    );
+    return {
+      pass: false,
+      detail: `Expected <foliate-paginator dir="${expectedDir}">, got dir=${JSON.stringify(actualDir)}`,
+    };
+  }
+
+  const expectedPages = [
+    'This page must appear first.',
+    'This page must appear second',
+    'This page must appear third',
+    'This page must appear last',
+  ];
+
+  const firstFrame = await waitForChapterFrameWithText(ctx.page, expectedPages[0], 4000);
+  if (!firstFrame) {
+    return { pass: false, detail: `Initial page did not display "${expectedPages[0]}"` };
+  }
+
+  const forwardKey = expectedDir === 'rtl' ? 'ArrowLeft' : 'ArrowRight';
+  const backwardKey = expectedDir === 'rtl' ? 'ArrowRight' : 'ArrowLeft';
+
+  await ctx.page.locator('#reader-viewport').focus();
+  for (let i = 1; i < expectedPages.length; i += 1) {
+    await ctx.page.waitForTimeout(150);
+    await ctx.page.keyboard.press(forwardKey);
+    const frame = await waitForChapterFrameWithText(ctx.page, expectedPages[i], 4000);
+    if (!frame) {
+      return {
+        pass: false,
+        detail: `Pressing ${forwardKey} did not advance to page ${i + 1} ("${expectedPages[i]}")`,
+      };
+    }
+  }
+
+  await ctx.page.waitForTimeout(150);
+  await ctx.page.keyboard.press(backwardKey);
+  const backFrame = await waitForChapterFrameWithText(ctx.page, expectedPages[2], 4000);
+  if (!backFrame) {
+    return {
+      pass: false,
+      detail: `Pressing ${backwardKey} did not return to page 3 ("${expectedPages[2]}")`,
+    };
+  }
+
+  return {
+    pass: true,
+    detail: `Reflowable paginator used dir="${expectedDir}" and navigated all 4 pages via ${forwardKey}/${backwardKey}`,
+  };
+}
+
 async function readLibraryCardMetadata(page) {
   await page.getByRole('button', { name: 'Back to library' }).click();
   await page.locator('#book-list').waitFor({ state: 'visible', timeout: 5000 });
@@ -1399,6 +1526,291 @@ export const W3C_CHECKS = [
         return { pass: false, detail: `Content inherited RTL direction (${JSON.stringify(info)})` };
       }
       return { pass: true, detail: 'Content kept LTR direction (did not inherit package dir="rtl")' };
+    },
+  },
+  {
+    id: 'pkg-dir-auto_root-rtl',
+    group: 'pkg',
+    description: 'Verifies explicit `dir="auto"` on `<dc:title>` overrides `<package dir="rtl">` in `#page-heading` and the library card.',
+    run: (ctx) =>
+      checkTitleDirection(ctx, {
+        expectedTitle: 'CSS: مغامرة جديدة!',
+        expectedDirAttr: 'auto',
+        expectedComputedDir: 'ltr',
+      }),
+  },
+  {
+    id: 'pkg-dir-auto_root-unset',
+    group: 'pkg',
+    description: 'Verifies explicit `dir="auto"` on `<dc:title>` applies `dir="auto"` to `#page-heading` and the library card.',
+    run: (ctx) =>
+      checkTitleDirection(ctx, {
+        expectedTitle: 'CSS: הרפתקה חדשה!',
+        expectedDirAttr: 'auto',
+        expectedComputedDir: 'ltr',
+      }),
+  },
+  {
+    id: 'pkg-dir_creator-rtl',
+    group: 'pkg',
+    description: 'Verifies `<dc:creator dir="rtl">` renders the creator span with `dir="rtl"` and computed `rtl` direction in the library card.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      await ctx.page.getByRole('button', { name: 'Back to library' }).click();
+      await ctx.page.locator('#book-list').waitFor({ state: 'visible', timeout: 5000 });
+      const creator = await ctx.page.evaluate(() => {
+        const authors = [...document.querySelectorAll('#book-list li .book-author')];
+        const match = authors.find((el) => (el.textContent ?? '').trim() === 'Dave Cramer');
+        if (!match) return null;
+        return {
+          text: (match.textContent ?? '').trim(),
+          dirAttr: match.getAttribute('dir'),
+          computedDir: getComputedStyle(match).direction,
+        };
+      });
+      if (!creator) {
+        return { pass: false, detail: 'Creator "Dave Cramer" .book-author span not found in library card' };
+      }
+      if (creator.dirAttr !== 'rtl' || creator.computedDir !== 'rtl') {
+        return { pass: false, detail: `Expected creator dir="rtl" (computed rtl), got ${JSON.stringify(creator)}` };
+      }
+      return { pass: true, detail: 'Library card creator "Dave Cramer" rendered with dir="rtl" (computed rtl)' };
+    },
+  },
+  {
+    id: 'pkg-dir_rtl-root-ltr',
+    group: 'pkg',
+    description: 'Verifies `<dc:title dir="rtl">` overrides `<package dir="ltr">` with `dir="rtl"` and computed `rtl` direction.',
+    run: (ctx) =>
+      checkTitleDirection(ctx, {
+        expectedTitle: 'CSS: הרפתקה חדשה!',
+        expectedDirAttr: 'rtl',
+        expectedComputedDir: 'rtl',
+      }),
+  },
+  {
+    id: 'pkg-dir_rtl-root-unset',
+    group: 'pkg',
+    description: 'Verifies `<dc:title dir="rtl">` with unset root `dir` applies `dir="rtl"` and computed `rtl` direction.',
+    run: (ctx) =>
+      checkTitleDirection(ctx, {
+        expectedTitle: 'CSS: הרפתקה חדשה!',
+        expectedDirAttr: 'rtl',
+        expectedComputedDir: 'rtl',
+      }),
+  },
+  {
+    id: 'pkg-dir_unset-root-rtl',
+    group: 'pkg',
+    description: 'Verifies `<dc:title>` without `dir` inherits `dir="rtl"` from `<package dir="rtl">`.',
+    run: (ctx) =>
+      checkTitleDirection(ctx, {
+        expectedTitle: 'CSS: مغامرة جديدة!',
+        expectedDirAttr: 'rtl',
+        expectedComputedDir: 'rtl',
+      }),
+  },
+  {
+    id: 'pkg-dir_unset-root-unset',
+    group: 'pkg',
+    description: 'Verifies `<dc:title>` without `dir` or ancestor `dir` omits the `dir` attribute and keeps default `ltr` direction.',
+    run: (ctx) =>
+      checkTitleDirection(ctx, {
+        expectedTitle: 'CSS: مغامرة جديدة!',
+        expectedDirAttr: null,
+        expectedComputedDir: 'ltr',
+      }),
+  },
+  {
+    id: 'pkg-spine-progression-default',
+    group: 'pkg',
+    description: 'Verifies omitted `page-progression-direction` with `dc:language="ar"` infers RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation.',
+    run: (ctx) => checkReflowableSpineProgression(ctx, 'rtl'),
+  },
+  {
+    id: 'pkg-spine-progression-pre-paginated',
+    group: 'pkg',
+    description: 'Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content paginates left-to-right via `ArrowRight`/`ArrowLeft`.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const hasFxl = await ctx.page.evaluate(() => Boolean(document.querySelector('foliate-fxl')));
+      if (!hasFxl) {
+        return { pass: false, detail: 'Expected fixed-layout <foliate-fxl> element for pre-paginated book' };
+      }
+      const page1Frame = await waitForChapterFrameWithText(
+        ctx.page,
+        'Test passes if document paginates left-to-right (page 1)',
+        4000,
+      );
+      if (!page1Frame) {
+        return { pass: false, detail: 'Initial fixed-layout view did not display page 1' };
+      }
+
+      await ctx.page.locator('#reader-viewport').focus();
+      let reachedPage4 = false;
+      for (let step = 0; step < 4; step += 1) {
+        await ctx.page.keyboard.press('ArrowRight');
+        const page4Frame = await waitForChapterFrameWithText(
+          ctx.page,
+          'Test passes if document paginates left-to-right (page 4)',
+          1500,
+        );
+        if (page4Frame) {
+          reachedPage4 = true;
+          break;
+        }
+      }
+      if (!reachedPage4) {
+        return { pass: false, detail: 'Pressing ArrowRight did not advance left-to-right to page 4' };
+      }
+
+      await ctx.page.keyboard.press('ArrowLeft');
+      const wentBack = await pollUntil(async () => {
+        const texts = [];
+        for (const frame of ctx.page.frames()) {
+          if (!frame.url().startsWith('blob:')) continue;
+          const t = await frame.evaluate(() => document.documentElement?.textContent ?? '').catch(() => '');
+          texts.push(t);
+        }
+        const combined = texts.join('\n');
+        return (
+          (combined.includes('(page 2)') || combined.includes('(page 3)') || combined.includes('(page 1)')) &&
+          !combined.includes('(page 4)')
+        );
+      }, 4000);
+      if (!wentBack) {
+        return { pass: false, detail: 'Pressing ArrowLeft did not move back from page 4' };
+      }
+      return { pass: true, detail: 'Pre-paginated book paginated left-to-right via ArrowRight/ArrowLeft' };
+    },
+  },
+  {
+    id: 'pkg-spine-progression_ltr',
+    group: 'pkg',
+    description: 'Verifies explicit `page-progression-direction="ltr"` uses LTR reflowable pagination and `ArrowRight`/`ArrowLeft` navigation.',
+    run: (ctx) => checkReflowableSpineProgression(ctx, 'ltr'),
+  },
+  {
+    id: 'pkg-spine-progression_rtl',
+    group: 'pkg',
+    description: 'Verifies explicit `page-progression-direction="rtl"` uses RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation.',
+    run: (ctx) => checkReflowableSpineProgression(ctx, 'rtl'),
+  },
+  {
+    id: 'pkg-linked-records',
+    group: 'pkg',
+    description: 'Verifies package metadata title (`Package metadata title!`) and creator (`Matthew Chan`) are processed when a linked ONIX record is present.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const heading = (await ctx.page.locator('#page-heading').textContent())?.trim() ?? '';
+      if (heading !== 'Package metadata title!') {
+        return { pass: false, detail: `Expected heading "Package metadata title!", got "${heading}"` };
+      }
+      const meta = await readLibraryCardMetadata(ctx.page);
+      if (!meta) return { pass: false, detail: 'No book entry found in library list' };
+      if (meta.titleText.trim() !== 'Package metadata title!' || !meta.fullText.includes('Matthew Chan')) {
+        return {
+          pass: false,
+          detail: `Expected title "Package metadata title!" and creator "Matthew Chan", got ${JSON.stringify(meta)}`,
+        };
+      }
+      return { pass: true, detail: 'Displayed package title "Package metadata title!" and creator "Matthew Chan"' };
+    },
+  },
+  {
+    id: 'pkg-spine-duplicate-item-hyperlink',
+    group: 'pkg',
+    description: 'Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`).',
+    run: async (ctx) => {
+      const first = await checkOpensWithExpectedText(ctx, 'navigates to the first of three duplicate');
+      if (!first.pass) return first;
+      const frame = await waitForChapterFrameWithText(ctx.page, 'navigates to the first of three duplicate', 4000);
+      if (!frame) return { pass: false, detail: 'Could not locate initial chapter frame' };
+      await frame.locator('a[href="content_002.xhtml"]').click({ timeout: 4000 });
+      const reached = await pollUntil(async () => {
+        const indicator = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+        if (indicator !== 'Section 2 of 4') return null;
+        const targetFrame = await waitForChapterFrameWithText(
+          ctx.page,
+          'This document occurs three times in the spine.',
+          500,
+        );
+        return targetFrame ? indicator : null;
+      }, 4000);
+      if (!reached) {
+        const actual = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+        return { pass: false, detail: `Expected "Section 2 of 4" after clicking link, got "${actual}"` };
+      }
+      return { pass: true, detail: 'Hyperlink navigated to first duplicate spine item (Section 2 of 4)' };
+    },
+  },
+  {
+    id: 'pkg-spine-nonlinear-activation',
+    group: 'pkg',
+    description: 'Verifies clicking an XHTML link to a `linear="no"` spine item opens the non-linear document.',
+    run: async (ctx) => {
+      const first = await checkOpensWithExpectedText(ctx, 'leads you to the next document.');
+      if (!first.pass) return first;
+      const frame = await waitForChapterFrameWithText(ctx.page, 'leads you to the next document.', 4000);
+      if (!frame) return { pass: false, detail: 'Could not locate initial chapter frame' };
+      await frame.locator('a[href="content_002.xhtml"]').click({ timeout: 4000 });
+      const targetFrame = await waitForChapterFrameWithText(
+        ctx.page,
+        'Test passes if following the link opens this page.',
+        4000,
+      );
+      if (!targetFrame) {
+        return { pass: false, detail: 'Clicking link did not navigate to non-linear spine document' };
+      }
+      return { pass: true, detail: 'Clicking link opened non-linear spine document' };
+    },
+  },
+  {
+    id: 'pkg-unique-id',
+    group: 'pkg',
+    description: 'Verifies two publications sharing the same `dc:identifier` (`pkg-unique-id` and `pkg-unique-id_duplicate`) are stored and displayed independently in the library.',
+    run: async (ctx) => {
+      const first = await checkOpensWithExpectedText(ctx, 'Unique identifier not unique');
+      if (!first.pass) return first;
+      if (typeof ctx.loadEpub !== 'function') {
+        return { pass: false, detail: 'Runner context is missing loadEpub helper' };
+      }
+      await ctx.page.getByRole('button', { name: 'Back to library' }).click();
+      await ctx.page.locator('#book-list').waitFor({ state: 'visible', timeout: 5000 });
+
+      await ctx.loadEpub('pkg-unique-id_duplicate');
+      const second = await checkOpensWithExpectedText(ctx, 'Unique identifier reused');
+      if (!second.pass) return second;
+
+      await ctx.page.getByRole('button', { name: 'Back to library' }).click();
+      await ctx.page.locator('#book-list').waitFor({ state: 'visible', timeout: 5000 });
+      const titles = await pollUntil(async () => {
+        const list = await ctx.page.evaluate(() =>
+          [...document.querySelectorAll('#book-list li .book-title')].map((el) => (el.textContent ?? '').trim()),
+        );
+        return list.length === 2 && list.includes('pkg-unique-id') && list.includes('pkg-unique-id_duplicate')
+          ? list
+          : null;
+      }, 4000);
+      if (!titles) {
+        const actual = await ctx.page.evaluate(() =>
+          [...document.querySelectorAll('#book-list li .book-title')].map((el) => (el.textContent ?? '').trim()),
+        );
+        return {
+          pass: false,
+          detail: `Expected 2 independent library entries ("pkg-unique-id", "pkg-unique-id_duplicate"), got ${JSON.stringify(actual)}`,
+        };
+      }
+      return { pass: true, detail: 'Both publications with shared dc:identifier displayed independently in library' };
     },
   },
   {

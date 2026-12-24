@@ -5,10 +5,14 @@
  * across reloads and restarts with zero server dependency.
  */
 
+import type { TextDirection } from '../renderer/contract';
+
 export interface StoredBookMetadata {
   readonly id: string;
   readonly title: string;
+  readonly titleDir?: TextDirection;
   readonly authors: readonly string[];
+  readonly authorDirs?: readonly (TextDirection | undefined)[];
   readonly language?: string;
   readonly byteSize: number;
   readonly fileName: string;
@@ -38,7 +42,9 @@ export const LIBRARY_METADATA_LIMITS = {
 export interface SaveBookInput {
   readonly id?: string;
   readonly title: string;
+  readonly titleDir?: TextDirection;
   readonly authors: readonly string[];
+  readonly authorDirs?: readonly (TextDirection | undefined)[];
   readonly language?: string;
   readonly fileName: string;
   readonly data: ArrayBuffer | Uint8Array;
@@ -125,25 +131,43 @@ function clampMetadataString(value: string, maxLength: number): string {
   return trimmed.slice(0, end).trimEnd();
 }
 
+function normalizeMetadataDirection(value: unknown): TextDirection | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const lower = value.trim().toLowerCase();
+  if (lower === 'ltr' || lower === 'rtl' || lower === 'auto') {
+    return lower;
+  }
+  return undefined;
+}
+
 function clampSaveMetadata(input: SaveBookInput): {
   readonly title: string;
+  readonly titleDir?: TextDirection;
   readonly authors: readonly string[];
+  readonly authorDirs?: readonly (TextDirection | undefined)[];
   readonly language?: string;
   readonly fileName: string;
 } {
   const clampedTitle = clampMetadataString(input.title, LIBRARY_METADATA_LIMITS.maxTitleLength);
   const title = clampedTitle.length > 0 ? clampedTitle : 'Untitled Book';
+  const titleDir = clampedTitle.length > 0 ? normalizeMetadataDirection(input.titleDir) : undefined;
 
   const authors: string[] = [];
-  for (const author of input.authors) {
+  const authorDirs: Array<TextDirection | undefined> = [];
+  for (let i = 0; i < input.authors.length; i++) {
+    const author = input.authors[i]!;
     if (authors.length >= LIBRARY_METADATA_LIMITS.maxAuthors) {
       break;
     }
     const clampedAuthor = clampMetadataString(author, LIBRARY_METADATA_LIMITS.maxAuthorLength);
     if (clampedAuthor.length > 0) {
       authors.push(clampedAuthor);
+      authorDirs.push(normalizeMetadataDirection(input.authorDirs?.[i]));
     }
   }
+  const hasAuthorDirs = authorDirs.some((dir) => dir !== undefined);
 
   const clampedLanguage =
     input.language !== undefined
@@ -156,7 +180,9 @@ function clampSaveMetadata(input: SaveBookInput): {
 
   return {
     title,
+    ...(titleDir !== undefined ? { titleDir } : {}),
     authors,
+    ...(hasAuthorDirs ? { authorDirs } : {}),
     ...(language !== undefined ? { language } : {}),
     fileName,
   };
@@ -352,7 +378,9 @@ export function createIndexedDbLibraryStore(
           const metadata: StoredBookMetadata = {
             id: existing ? existing.id : (input.id ?? createBookId()),
             title: clamped.title,
+            ...(clamped.titleDir !== undefined ? { titleDir: clamped.titleDir } : {}),
             authors: clamped.authors,
+            ...(clamped.authorDirs !== undefined ? { authorDirs: clamped.authorDirs } : {}),
             ...(clamped.language !== undefined ? { language: clamped.language } : {}),
             byteSize: buffer.byteLength,
             fileName: clamped.fileName,

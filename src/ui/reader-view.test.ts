@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_READING_TYPOGRAPHY, type BookSession, type ReadingLayout } from '../renderer';
+import {
+  DEFAULT_READING_TYPOGRAPHY,
+  type BookSession,
+  type PageProgressionDirection,
+  type ReadingLayout,
+} from '../renderer';
 import { createReaderView } from './reader-view';
 
 interface StubElement {
@@ -155,7 +160,11 @@ function installStubDom(): {
   };
 }
 
-function createFakeSession(layout: ReadingLayout, supportsLayoutSwitching = true): BookSession {
+function createFakeSession(
+  layout: ReadingLayout,
+  supportsLayoutSwitching = true,
+  pageProgressionDirection: PageProgressionDirection = 'ltr',
+): BookSession {
   return {
     metadata: { title: 'The Lantern Harbor', authors: ['Mira Solis'], language: 'en' },
     sections: [
@@ -163,6 +172,7 @@ function createFakeSession(layout: ReadingLayout, supportsLayoutSwitching = true
       { index: 1, id: 'ch2', href: 'ch2.xhtml', title: 'Chapter 2', linear: true },
     ],
     toc: [],
+    pageProgressionDirection,
     supportsLayoutSwitching,
     supportsTypography: supportsLayoutSwitching,
     currentLayout: () => layout,
@@ -409,6 +419,57 @@ describe('ReaderView.handleContentKeydown', () => {
     readerView.handleContentKeydown(escapeEvt.event);
     expect(escapeEvt.isDefaultPrevented()).toBe(true);
     expect(readerView.isTocOpen()).toBe(false);
+  });
+
+  it('flips ArrowLeft and ArrowRight in paginated RTL mode while keeping PageDown/PageUp and scrolled mode unchanged', () => {
+    const dom = installStubDom();
+    const onNavigatePrevious = vi.fn();
+    const onNavigateNext = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious,
+      onNavigateNext,
+      onSelectTocItem: vi.fn(),
+    });
+
+    let activeSession: BookSession = createFakeSession('paginated', true, 'rtl');
+    readerView.bindKeyboardShortcuts(() => activeSession);
+    readerView.showSession(activeSession);
+
+    // ArrowLeft advances forward in RTL paginated mode
+    const arrowLeft = makeKeyEvent({ key: 'ArrowLeft' });
+    readerView.handleContentKeydown(arrowLeft.event);
+    expect(arrowLeft.isDefaultPrevented()).toBe(true);
+    expect(onNavigateNext).toHaveBeenCalledTimes(1);
+    expect(onNavigatePrevious).toHaveBeenCalledTimes(0);
+
+    // ArrowRight moves backward in RTL paginated mode
+    const arrowRight = makeKeyEvent({ key: 'ArrowRight' });
+    readerView.handleContentKeydown(arrowRight.event);
+    expect(arrowRight.isDefaultPrevented()).toBe(true);
+    expect(onNavigateNext).toHaveBeenCalledTimes(1);
+    expect(onNavigatePrevious).toHaveBeenCalledTimes(1);
+
+    // PageDown and PageUp keep logical semantics (next and previous)
+    const pageDown = makeKeyEvent({ key: 'PageDown' });
+    readerView.handleContentKeydown(pageDown.event);
+    expect(pageDown.isDefaultPrevented()).toBe(true);
+    expect(onNavigateNext).toHaveBeenCalledTimes(2);
+
+    const pageUp = makeKeyEvent({ key: 'PageUp' });
+    readerView.handleContentKeydown(pageUp.event);
+    expect(pageUp.isDefaultPrevented()).toBe(true);
+    expect(onNavigatePrevious).toHaveBeenCalledTimes(2);
+
+    // Scrolled RTL mode does not intercept arrow keys
+    activeSession = createFakeSession('scrolled', true, 'rtl');
+    readerView.showSession(activeSession);
+    const scrolledLeft = makeKeyEvent({ key: 'ArrowLeft' });
+    readerView.handleContentKeydown(scrolledLeft.event);
+    expect(scrolledLeft.isDefaultPrevented()).toBe(false);
+    expect(onNavigateNext).toHaveBeenCalledTimes(2);
+    expect(onNavigatePrevious).toHaveBeenCalledTimes(2);
   });
 
   it('mutually excludes TOC and Reading settings panels and closes Reading settings on Escape with focus return', () => {

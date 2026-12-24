@@ -5,13 +5,17 @@ export interface FoliateLoader {
   sha1?: (data: Uint8Array) => Promise<Uint8Array>;
 }
 
+export type FoliateTextDirection = 'ltr' | 'rtl' | 'auto';
+
 export interface FoliateContributor {
   name?: string | Record<string, string>;
+  dir?: FoliateTextDirection;
   role?: string | string[];
 }
 
 export interface FoliateMetadata {
   title?: string | Record<string, string>;
+  titleDir?: FoliateTextDirection;
   author?: string | FoliateContributor | Array<string | FoliateContributor>;
   language?: string | string[];
   identifier?: string;

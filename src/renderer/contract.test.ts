@@ -79,6 +79,7 @@ class InMemoryBookRenderer implements BookRenderer {
       metadata,
       sections,
       toc,
+      pageProgressionDirection: 'ltr',
       supportsLayoutSwitching: true,
       supportsTypography: true,
       currentLayout(): ReadingLayout {

@@ -1,4 +1,5 @@
 import { appTitle } from '../app';
+import type { TextDirection } from '../renderer';
 
 export interface StatusUndoAction {
   readonly ariaLabel: string;
@@ -16,7 +17,7 @@ export interface StatusRegionView {
   readonly statusRegion: HTMLParagraphElement;
   readonly undoButton: HTMLButtonElement;
   readonly errorRegion: HTMLParagraphElement;
-  setHeading(text: string): void;
+  setHeading(text: string, dir?: TextDirection): void;
   announceStatus(message: string, undoAction?: StatusUndoAction): void;
   announceError(message: string): void;
   hideUndoAction(): void;
@@ -62,8 +63,13 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
   errorRegion.setAttribute('aria-atomic', 'true');
   errorRegion.hidden = true;
 
-  const setHeading = (text: string): void => {
+  const setHeading = (text: string, dir?: TextDirection): void => {
     pageHeading.textContent = text;
+    if (dir !== undefined) {
+      pageHeading.setAttribute('dir', dir);
+    } else {
+      pageHeading.removeAttribute('dir');
+    }
   };
 
   const hideUndoAction = (): void => {

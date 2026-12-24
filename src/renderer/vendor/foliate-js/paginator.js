@@ -692,7 +692,8 @@ export class Paginator extends HTMLElement {
     }
     #beforeRender({ vertical, rtl, background }) {
         this.#vertical = vertical
-        this.#rtl = rtl
+        const effectiveRtl = rtl || (!vertical && this.bookDir === 'rtl')
+        this.#rtl = effectiveRtl
         this.#top.classList.toggle('vertical', vertical)
 
         // set background to `doc` background
@@ -745,7 +746,7 @@ export class Paginator extends HTMLElement {
 
         const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
         const columnWidth = (size / divisor) - gap
-        this.setAttribute('dir', rtl ? 'rtl' : 'ltr')
+        this.setAttribute('dir', effectiveRtl ? 'rtl' : 'ltr')
 
         const marginalDivisor = vertical
             ? Math.min(2, Math.ceil(width / maxInlineSize))
