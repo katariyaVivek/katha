@@ -534,4 +534,203 @@ test.describe('reading themes', () => {
       await context.close();
     }
   });
+
+  test('maintains >= 4.5:1 contrast on author-styled callouts, blockquotes, tables, code, figures, and marks in Dark and High contrast themes', async ({
+    page,
+    offlineGuard,
+  }, testInfo) => {
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-2222-4333-8444-dddddddddddd</dc:identifier>
+    <dc:title>Author Styled Compendium</dc:title>
+    <dc:creator>Clara North</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Styled Elements</title>
+    <style>
+      .callout { background-color: #f4f4f4; color: #111111; padding: 8px; border: 1px solid #cccccc; }
+      blockquote { background-color: #eef2f7; color: #222222; padding: 8px; margin: 8px 0; }
+      table { background-color: #ffffff; border-collapse: collapse; }
+      caption { color: #222222; background-color: #f0f0f0; }
+      th, td { background-color: #fafafa; color: #1a1a1a; padding: 4px 8px; border: 1px solid #cccccc; }
+      pre { background-color: #f5f5f5; color: #1f1f1f; padding: 6px; }
+      code { background-color: #eeeeee; color: #1f1f1f; }
+      figcaption { background-color: #f8f8f8; color: #222222; }
+      mark { background-color: #fff59d; color: #111111; }
+      details, summary { background-color: #f3f3f3; color: #1a1a1a; }
+    </style>
+  </head>
+  <body>
+    <h1>Author Styled Compendium</h1>
+    <div id="callout-box" class="callout">
+      <p id="callout-p">Callout note with light publisher background.</p>
+    </div>
+    <blockquote id="styled-bq">
+      <p id="bq-p">Blockquote with light publisher background.</p>
+    </blockquote>
+    <table>
+      <caption id="tbl-caption">Compass Bearings</caption>
+      <thead><tr><th id="tbl-th">Point</th></tr></thead>
+      <tbody><tr><td id="tbl-td">North-East</td></tr></tbody>
+    </table>
+    <pre><code id="styled-code">heading = 045</code></pre>
+    <figure>
+      <svg id="inline-svg" xmlns="http://www.w3.org/2000/svg" width="40" height="20" viewBox="0 0 40 20" role="img" aria-label="Beacon diagram">
+        <rect id="svg-rect" width="40" height="20" fill="#2e7d32"/>
+      </svg>
+      <figcaption id="fig-cap">Figure 1: Harbor beacon schematic.</figcaption>
+    </figure>
+    <p>Highlighted <mark id="styled-mark">reef marker</mark> and <a id="styled-link" href="#callout-box"><em id="styled-link-em">styled link text</em></a>.</p>
+    <details open="open">
+      <summary id="styled-summary">Chart legend</summary>
+      <p id="details-p">Depths in fathoms.</p>
+    </details>
+  </body>
+</html>`;
+
+    const styledEpub = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'author-styled-compendium.epub',
+      mimeType: 'application/epub+zip',
+      buffer: styledEpub,
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Author Styled Compendium' })).toBeVisible();
+    const chapterFrame = await waitForChapterFrameWithText(
+      page,
+      'Callout note with light publisher background.',
+    );
+
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+    await expect(settingsPanel).toBeVisible();
+    const themeSelect = settingsPanel.getByLabel('Theme', { exact: true });
+
+    const targets = [
+      'callout-p',
+      'bq-p',
+      'tbl-caption',
+      'tbl-th',
+      'tbl-td',
+      'styled-code',
+      'fig-cap',
+      'styled-mark',
+      'styled-summary',
+    ];
+
+    for (const theme of ['dark', 'high-contrast'] as const) {
+      await themeSelect.selectOption(theme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+
+      const expectedBodyBg = theme === 'dark' ? 'rgb(23, 20, 15)' : 'rgb(0, 0, 0)';
+      await expect
+        .poll(async () => chapterFrame.evaluate(() => getComputedStyle(document.body).backgroundColor))
+        .toBe(expectedBodyBg);
+
+      const audit = await chapterFrame.evaluate((ids) => {
+        function parseRgba(cssColor: string): [number, number, number, number] {
+          const match = cssColor.match(/rgba?\(\s*([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\s*\)/);
+          if (!match) return [0, 0, 0, 1];
+          return [
+            Number(match[1]),
+            Number(match[2]),
+            Number(match[3]),
+            match[4] === undefined ? 1 : Number(match[4]),
+          ];
+        }
+
+        function effectiveBg(el: Element): [number, number, number] {
+          const layers: Array<[number, number, number, number]> = [];
+          let cur: Element | null = el;
+          while (cur) {
+            const bg = parseRgba(getComputedStyle(cur).backgroundColor);
+            if (bg[3] > 0) {
+              layers.unshift(bg);
+            }
+            cur = cur.parentElement;
+          }
+          let r = 255;
+          let g = 255;
+          let b = 255;
+          for (const [lr, lg, lb, la] of layers) {
+            r = lr * la + r * (1 - la);
+            g = lg * la + g * (1 - la);
+            b = lb * la + b * (1 - la);
+          }
+          return [r, g, b];
+        }
+
+        function luminance([r, g, b]: [number, number, number]): number {
+          const toLinear = (c: number) => {
+            const s = c / 255;
+            return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+          };
+          return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+        }
+
+        function contrastRatio(fg: [number, number, number], bg: [number, number, number]): number {
+          const l1 = luminance(fg);
+          const l2 = luminance(bg);
+          return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+        }
+
+        const ratios: Record<string, number> = {};
+        for (const id of ids) {
+          const el = document.getElementById(id)!;
+          const fg = parseRgba(getComputedStyle(el).color);
+          const bg = effectiveBg(el);
+          ratios[id] = Number(contrastRatio([fg[0], fg[1], fg[2]], bg).toFixed(2));
+        }
+
+        const svgRectFill = getComputedStyle(document.getElementById('svg-rect')!).fill;
+        const linkEmColor = getComputedStyle(document.getElementById('styled-link-em')!).color;
+        const linkColor = getComputedStyle(document.getElementById('styled-link')!).color;
+
+        return { ratios, svgRectFill, linkEmColor, linkColor };
+      }, targets);
+
+      for (const id of targets) {
+        expect(
+          audit.ratios[id],
+          `expected >= 4.5:1 contrast on #${id} in ${theme} theme (got ${audit.ratios[id]}:1)`,
+        ).toBeGreaterThanOrEqual(4.5);
+      }
+
+      // Inline SVG fill remains intact and inline elements inside links retain link color
+      expect(audit.svgRectFill).toBe('rgb(46, 125, 50)');
+      expect(audit.linkEmColor).toBe(audit.linkColor);
+      expect(audit.linkEmColor).toBe('rgb(156, 194, 255)');
+
+      await runAxeScan(page, testInfo, `author-styled epub theme=${theme}`);
+    }
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });

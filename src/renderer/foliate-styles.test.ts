@@ -200,4 +200,74 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
       expect(css).toContain('background-color: Canvas !important;');
     }
   });
+
+  it('overrides nested backgrounds and text on tables, code, figures, and callouts without targeting media elements', () => {
+    const requiredSelectors = [
+      'td',
+      'th',
+      'caption',
+      'figcaption',
+      'code',
+      'pre',
+      'blockquote',
+      'mark',
+      'summary',
+      'details',
+    ];
+    const excludedElements = ['img', 'svg', 'canvas'];
+
+    const expectedThemes = [
+      { theme: 'light' as const, fg: '#1f1b16', link: '#0b4f8c' },
+      { theme: 'sepia' as const, fg: '#2c2115', link: '#0b4f8c' },
+      { theme: 'dark' as const, fg: '#ece6dc', link: '#9cc2ff' },
+      { theme: 'high-contrast' as const, fg: '#ffffff', link: '#9cc2ff' },
+    ];
+
+    for (const { theme, fg, link } of expectedThemes) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, theme);
+      const forcedColorsIdx = css.indexOf('@media (forced-colors: active)');
+      expect(forcedColorsIdx).toBeGreaterThan(-1);
+
+      const explicitSection = css.slice(0, forcedColorsIdx);
+      const forcedColorsSection = css.slice(forcedColorsIdx);
+
+      // Extract the shared element rule block in explicit theme section (rule with background-color: transparent !important and palette color)
+      const explicitBlockMatch = explicitSection.match(
+        /([^{}]+)\{\s*color:\s*([^;]+);\s*background-color:\s*transparent\s*!important;\s*\}/,
+      );
+      expect(explicitBlockMatch, `missing shared theme override block for ${theme}`).not.toBeNull();
+      const explicitSelectors = explicitBlockMatch![1]!.split(',').map((s) => s.trim());
+      expect(explicitBlockMatch![2]!.trim()).toBe(`${fg} !important`);
+
+      for (const tag of requiredSelectors) {
+        expect(explicitSelectors, `expected ${tag} in explicit ${theme} selector list`).toContain(tag);
+      }
+      for (const excluded of excludedElements) {
+        expect(explicitSelectors, `expected ${excluded} excluded from explicit ${theme} selector list`).not.toContain(
+          excluded,
+        );
+      }
+
+      // Link rule must appear after the shared element rule and cover inline descendants
+      const sharedRuleIdx = explicitSection.indexOf(explicitBlockMatch![0]!);
+      const linkRuleIdx = explicitSection.indexOf(`color: ${link} !important;`);
+      expect(linkRuleIdx).toBeGreaterThan(sharedRuleIdx);
+      expect(explicitSection).toMatch(/a:any-link[\s\S]*background-color:\s*transparent\s*!important;/);
+
+      // Forced-colors block must apply CanvasText and transparent background to the same elements
+      const forcedBlockMatch = forcedColorsSection.match(
+        /([^{}]+)\{\s*color:\s*CanvasText\s*!important;\s*background-color:\s*transparent\s*!important;\s*\}/,
+      );
+      expect(forcedBlockMatch, `missing forced-colors shared override block for ${theme}`).not.toBeNull();
+      const forcedSelectors = forcedBlockMatch![1]!.split(',').map((s) => s.trim());
+      for (const tag of requiredSelectors) {
+        expect(forcedSelectors, `expected ${tag} in forced-colors selector list for ${theme}`).toContain(tag);
+      }
+      for (const excluded of excludedElements) {
+        expect(forcedSelectors, `expected ${excluded} excluded from forced-colors selector list`).not.toContain(
+          excluded,
+        );
+      }
+    }
+  });
 });
