@@ -12,6 +12,9 @@ export type BookSource = Blob | ArrayBuffer | Uint8Array;
 /** Supported reading flow modes. */
 export type ReadingLayout = 'paginated' | 'scrolled';
 
+/** Supported user-selectable reading themes. */
+export type ReadingTheme = 'light' | 'sepia' | 'dark' | 'high-contrast';
+
 /** Supported reader font family presets. */
 export type ReadingFontFamily = 'publisher' | 'serif' | 'sans-serif' | 'monospace';
 
@@ -138,6 +141,7 @@ export interface OpenBookOptions {
   readonly layout?: ReadingLayout;
   readonly initialPosition?: BookPosition;
   readonly typography?: Partial<ReadingTypography>;
+  readonly theme?: ReadingTheme;
 }
 
 /** Active reading session returned when a book is opened. */
@@ -151,6 +155,8 @@ export interface BookSession {
   setLayout(layout: ReadingLayout): void;
   currentTypography(): ReadingTypography;
   setTypography(typography: Partial<ReadingTypography>): void;
+  currentTheme(): ReadingTheme | undefined;
+  setTheme(theme: ReadingTheme | undefined): void;
   currentPosition(): BookPosition;
   goToSection(sectionIndex: number): Promise<BookPosition>;
   goToHref(href: string): Promise<BookPosition | null>;

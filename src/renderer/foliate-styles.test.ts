@@ -173,4 +173,31 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
       revokeSpy.mockRestore();
     }
   });
+
+  it('generates explicit theme CSS for light, sepia, dark, and high-contrast while keeping forced-colors: active after theme rules', () => {
+    const defaultCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+    expect(defaultCss).toContain('@media (prefers-color-scheme: dark)');
+    expect(defaultCss).toContain('@media (prefers-contrast: more)');
+
+    const expectedThemes = [
+      { theme: 'light' as const, bg: '#fbf7f0', fg: '#1f1b16', scheme: 'color-scheme: light;' },
+      { theme: 'sepia' as const, bg: '#f4ecd8', fg: '#2c2115', scheme: 'color-scheme: light;' },
+      { theme: 'dark' as const, bg: '#17140f', fg: '#ece6dc', scheme: 'color-scheme: dark;' },
+      { theme: 'high-contrast' as const, bg: '#000000', fg: '#ffffff', scheme: 'color-scheme: dark;' },
+    ];
+
+    for (const { theme, bg, fg, scheme } of expectedThemes) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, theme);
+      expect(css).toContain(scheme);
+      expect(css).toContain(`background-color: ${bg} !important;`);
+      expect(css).toContain(`color: ${fg} !important;`);
+      expect(css).not.toContain('@media (prefers-color-scheme: dark)');
+      expect(css).not.toContain('@media (prefers-contrast: more)');
+      const themeIndex = css.indexOf(`background-color: ${bg} !important;`);
+      const forcedColorsIndex = css.indexOf('@media (forced-colors: active)');
+      expect(forcedColorsIndex).toBeGreaterThan(themeIndex);
+      expect(css).toContain('color: CanvasText !important;');
+      expect(css).toContain('background-color: Canvas !important;');
+    }
+  });
 });

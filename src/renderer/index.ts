@@ -22,6 +22,7 @@ export type {
   ReadingLayout,
   ReadingLineHeight,
   ReadingMargins,
+  ReadingTheme,
   ReadingTypography,
   ScrollDirection,
   ScrollEdge,

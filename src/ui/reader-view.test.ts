@@ -169,6 +169,8 @@ function createFakeSession(layout: ReadingLayout, supportsLayoutSwitching = true
     setLayout: vi.fn(),
     currentTypography: () => ({ ...DEFAULT_READING_TYPOGRAPHY }),
     setTypography: vi.fn(),
+    currentTheme: () => undefined,
+    setTheme: vi.fn(),
     currentPosition: () => ({ sectionIndex: 0, characterOffset: 0 }),
     goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     goToHref: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
@@ -511,5 +513,37 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(readerView.isFootnoteOpen()).toBe(true);
     readerView.resetForLibrary();
     expect(readerView.isFootnoteOpen()).toBe(false);
+  });
+
+  it('keeps Reading settings toggle and Theme select enabled on fixed-layout books while disabling typography controls', () => {
+    const dom = installStubDom();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const fixedSession = createFakeSession('paginated', false);
+    readerView.showSession(fixedSession);
+
+    expect(dom.elementsById.get('typography-toggle')?.disabled).toBe(false);
+    expect(dom.elementsById.get('typography-theme')?.disabled).toBe(false);
+    expect(dom.elementsById.get('typography-reset')?.disabled).toBe(false);
+    expect(dom.elementsById.get('typography-font')?.disabled).toBe(true);
+    expect(dom.elementsById.get('typography-font-size-decrease')?.disabled).toBe(true);
+    expect(dom.elementsById.get('typography-font-size-increase')?.disabled).toBe(true);
+    expect(dom.elementsById.get('typography-line-height')?.disabled).toBe(true);
+    expect(dom.elementsById.get('typography-margins')?.disabled).toBe(true);
+
+    const reflowSession = createFakeSession('scrolled', true);
+    readerView.showSession(reflowSession);
+
+    expect(dom.elementsById.get('typography-toggle')?.disabled).toBe(false);
+    expect(dom.elementsById.get('typography-theme')?.disabled).toBe(false);
+    expect(dom.elementsById.get('typography-font')?.disabled).toBe(false);
+    expect(dom.elementsById.get('typography-line-height')?.disabled).toBe(false);
+    expect(dom.elementsById.get('typography-margins')?.disabled).toBe(false);
   });
 });

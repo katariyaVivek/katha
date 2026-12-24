@@ -204,6 +204,7 @@ test.describe('typography settings disclosure panel', () => {
 
     // Verify native labelled controls in the accessibility tree
     const panelSnapshot = await settingsPanel.ariaSnapshot();
+    expect(panelSnapshot).toContain('combobox "Theme"');
     expect(panelSnapshot).toContain('combobox "Font"');
     expect(panelSnapshot).toContain('button "Decrease font size"');
     expect(panelSnapshot).toContain('button "Increase font size"');
@@ -346,7 +347,7 @@ test.describe('typography settings disclosure panel', () => {
     await expect(settingsPanel.getByLabel('Margins')).toHaveValue('normal');
   });
 
-  test('disables Reading settings on fixed-layout books, announces unavailability, and re-enables for reflowable books', async ({
+  test('keeps Reading settings and Theme enabled on fixed-layout books while disabling typography controls, and re-enables typography for reflowable books', async ({
     page,
   }) => {
     await page.goto('/');
@@ -360,12 +361,23 @@ test.describe('typography settings disclosure panel', () => {
     await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
 
     const settingsToggle = page.getByRole('button', { name: 'Reading settings' });
-    await expect(settingsToggle).toBeDisabled();
-    await expect(settingsToggle).toHaveAttribute('aria-describedby', 'reading-mode-hint');
+    const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+    await expect(settingsToggle).toBeEnabled();
+    expect(await settingsToggle.getAttribute('aria-describedby')).toBeNull();
     await expect(page.getByRole('status')).toContainText('Typography settings are unavailable.');
-    await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeHidden();
+    await expect(settingsPanel).toBeHidden();
 
-    // Return to library and open a reflowable book -> Reading settings re-enables
+    await settingsToggle.click();
+    await expect(settingsPanel).toBeVisible();
+    await expect(settingsPanel.getByLabel('Theme', { exact: true })).toBeEnabled();
+    await expect(settingsPanel.getByRole('button', { name: 'Reset defaults' })).toBeEnabled();
+    await expect(settingsPanel.getByLabel('Font', { exact: true })).toBeDisabled();
+    await expect(settingsPanel.getByRole('button', { name: 'Decrease font size' })).toBeDisabled();
+    await expect(settingsPanel.getByRole('button', { name: 'Increase font size' })).toBeDisabled();
+    await expect(settingsPanel.getByLabel('Line spacing')).toBeDisabled();
+    await expect(settingsPanel.getByLabel('Margins')).toBeDisabled();
+
+    // Return to library and open a reflowable book -> typography controls re-enable
     await page.getByRole('button', { name: 'Back to library' }).click();
     await expect(page.locator('#library-view')).toBeVisible();
 
@@ -378,7 +390,12 @@ test.describe('typography settings disclosure panel', () => {
     await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk');
 
     await expect(settingsToggle).toBeEnabled();
-    expect(await settingsToggle.getAttribute('aria-describedby')).toBeNull();
+    await settingsToggle.click();
+    await expect(settingsPanel).toBeVisible();
+    await expect(settingsPanel.getByLabel('Theme', { exact: true })).toBeEnabled();
+    await expect(settingsPanel.getByLabel('Font', { exact: true })).toBeEnabled();
+    await expect(settingsPanel.getByLabel('Line spacing')).toBeEnabled();
+    await expect(settingsPanel.getByLabel('Margins')).toBeEnabled();
   });
 
   for (const mode of A11Y_MODES) {

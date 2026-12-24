@@ -8,6 +8,7 @@ import {
   type BookPosition,
   type BookSession,
   type ReadingLayout,
+  type ReadingTheme,
   type ReadingTypography,
   type TocItem,
 } from '../renderer';
@@ -41,6 +42,40 @@ export interface AppControllerOptions {
 }
 
 export type PageTurnDirection = 'next' | 'previous';
+
+const THEME_LABELS: Readonly<Record<ReadingTheme, string>> = {
+  light: 'Light',
+  sepia: 'Sepia',
+  dark: 'Dark',
+  'high-contrast': 'High contrast',
+};
+
+export function resolveEffectiveTheme(explicitTheme?: ReadingTheme): ReadingTheme {
+  if (explicitTheme !== undefined) {
+    return explicitTheme;
+  }
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    if (window.matchMedia('(prefers-contrast: more)').matches) {
+      return 'high-contrast';
+    }
+    if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
+      return 'dark';
+    }
+  }
+  return 'light';
+}
+
+function applyShellTheme(theme: ReadingTheme | undefined): void {
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!root) {
+    return;
+  }
+  if (theme !== undefined) {
+    root.setAttribute('data-theme', theme);
+  } else {
+    root.removeAttribute('data-theme');
+  }
+}
 
 export function formatSectionAnnouncement(
   session: Pick<BookSession, 'sections'>,
@@ -100,6 +135,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     lineHeight: initialPrefs.lineHeight,
     margins: initialPrefs.margins,
   };
+  let preferredTheme: ReadingTheme | undefined = initialPrefs.theme;
+  applyShellTheme(preferredTheme);
   let currentBooks: StoredBookMetadata[] = [];
   let pendingUndo: {
     readonly record: StoredBookRecord;
@@ -205,6 +242,39 @@ export function initKathaApp(options?: AppControllerOptions): void {
     return 'Updated reading settings.';
   };
 
+  const applyThemeUpdate = (theme: ReadingTheme): void => {
+    const saved = saveReadingPreferences({ theme });
+    preferredTheme = saved.theme;
+    applyShellTheme(preferredTheme);
+    readerView.setThemeValue(resolveEffectiveTheme(preferredTheme));
+    activeSession?.setTheme(preferredTheme);
+    announceStatus(`Theme set to ${THEME_LABELS[theme]}.`);
+  };
+
+  const resetReadingSettings = (): void => {
+    const saved = saveReadingPreferences({
+      ...DEFAULT_READING_TYPOGRAPHY,
+      theme: undefined,
+    });
+    preferredTypography = {
+      fontFamily: saved.fontFamily,
+      fontSize: saved.fontSize,
+      lineHeight: saved.lineHeight,
+      margins: saved.margins,
+    };
+    preferredTheme = saved.theme;
+    applyShellTheme(preferredTheme);
+    readerView.setTypographyValues(preferredTypography);
+    readerView.setThemeValue(resolveEffectiveTheme(preferredTheme));
+    if (activeSession) {
+      if (activeSession.supportsTypography) {
+        activeSession.setTypography(preferredTypography);
+      }
+      activeSession.setTheme(preferredTheme);
+      announceStatus('Reset reading settings to defaults.');
+    }
+  };
+
   const readerView = createReaderView(
     mainEl,
     preferredLayout,
@@ -237,8 +307,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onTypographyChange: (update) => {
         applyTypographyUpdate(update, formatTypographyAnnouncement(update));
       },
+      onThemeChange: (theme) => {
+        applyThemeUpdate(theme);
+      },
       onTypographyReset: () => {
-        applyTypographyUpdate(DEFAULT_READING_TYPOGRAPHY, 'Reset reading settings to defaults.');
+        resetReadingSettings();
       },
       onNavigatePrevious: () => {
         navigatePrevious();
@@ -254,6 +327,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
     },
     preferredTypography,
+    resolveEffectiveTheme(preferredTheme),
   );
 
   mainEl.replaceChildren(...status.elements, libraryView.root, readerView.root);
@@ -494,6 +568,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const session = await renderer.open(record.data, {
         layout: preferredLayout,
         typography: preferredTypography,
+        ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
         ...(initialPosition !== undefined ? { initialPosition } : {}),
       });
       if (requestToken !== openRequestToken) {
@@ -606,6 +681,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const session = await renderer.open(buffer, {
         layout: preferredLayout,
         typography: preferredTypography,
+        ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
       });
       if (requestToken !== openRequestToken) {
         await session.close().catch(() => {});

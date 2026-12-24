@@ -4,6 +4,7 @@ import {
   type BookSession,
   type FootnoteContent,
   type ReadingLayout,
+  type ReadingTheme,
   type ReadingTypography,
   type TocItem,
 } from '../renderer';
@@ -44,6 +45,7 @@ export interface ReaderViewCallbacks {
   readonly onBackToLibrary: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onTypographyChange?: (update: Partial<ReadingTypography>) => void;
+  readonly onThemeChange?: (theme: ReadingTheme) => void;
   readonly onTypographyReset?: () => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
@@ -70,6 +72,7 @@ export interface ReaderView {
   showFootnote(footnote: FootnoteContent): void;
   closeFootnote(options?: { readonly restoreFocus?: boolean }): void;
   setTypographyValues(typography: ReadingTypography): void;
+  setThemeValue(theme: ReadingTheme): void;
   setSelectedTocHref(href: string | null): void;
   syncTocLocation(session: BookSession, position: BookPosition): void;
   updateSectionControls(session: BookSession, position: BookPosition): void;
@@ -89,6 +92,7 @@ export function createReaderView(
   initialLayout: ReadingLayout,
   callbacks: ReaderViewCallbacks,
   initialTypography: ReadingTypography = DEFAULT_READING_TYPOGRAPHY,
+  initialTheme: ReadingTheme = 'light',
 ): ReaderView {
   let tocOpen = false;
   let settingsOpen = false;
@@ -102,14 +106,21 @@ export function createReaderView(
   root.hidden = true;
 
   const tocPanel = createTocPanel();
-  const typographyPanel = createTypographyPanel(initialTypography, {
-    onChange: (update) => {
-      callbacks.onTypographyChange?.(update);
+  const typographyPanel = createTypographyPanel(
+    initialTypography,
+    {
+      onChange: (update) => {
+        callbacks.onTypographyChange?.(update);
+      },
+      onThemeChange: (theme) => {
+        callbacks.onThemeChange?.(theme);
+      },
+      onReset: () => {
+        callbacks.onTypographyReset?.();
+      },
     },
-    onReset: () => {
-      callbacks.onTypographyReset?.();
-    },
-  });
+    initialTheme,
+  );
   const viewport = createReaderViewport();
 
   const readerBody = document.createElement('div');
@@ -252,8 +263,8 @@ export function createReaderView(
     root.hidden = false;
     toolbar.setLayoutValue(session.currentLayout());
     toolbar.setLayoutDisabled(!session.supportsLayoutSwitching);
-    toolbar.setSettingsDisabled(!session.supportsTypography);
-    typographyPanel.setDisabled(!session.supportsTypography);
+    toolbar.setSettingsDisabled(false);
+    typographyPanel.setTypographyDisabled(!session.supportsTypography);
     typographyPanel.setValues(session.currentTypography());
     renderTocList(tocPanel.list, session.toc, (item) => {
       callbacks.onSelectTocItem(item);
@@ -349,6 +360,9 @@ export function createReaderView(
     closeFootnote,
     setTypographyValues(typography: ReadingTypography): void {
       typographyPanel.setValues(typography);
+    },
+    setThemeValue(theme: ReadingTheme): void {
+      typographyPanel.setThemeValue(theme);
     },
     setSelectedTocHref(href: string | null): void {
       selectedTocHref = href;
