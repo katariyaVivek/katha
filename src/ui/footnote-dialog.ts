@@ -88,6 +88,9 @@ export function createFootnoteDialog(callbacks: FootnoteDialogCallbacks): Footno
   const body = document.createElement('div');
   body.id = 'footnote-dialog-body';
   body.className = 'footnote-dialog-body';
+  body.setAttribute('role', 'region');
+  body.setAttribute('aria-labelledby', 'footnote-dialog-heading');
+  body.tabIndex = 0;
 
   root.append(header, body);
 
@@ -111,10 +114,12 @@ export function createFootnoteDialog(callbacks: FootnoteDialogCallbacks): Footno
       body.replaceChildren(...paragraphElements);
       goToButton.hidden = !(footnote.isCrossChapter && Boolean(footnote.targetHref));
       root.hidden = false;
+      body.scrollTop = 0;
     },
     hide(): void {
       root.hidden = true;
       body.replaceChildren();
+      body.scrollTop = 0;
       goToButton.hidden = true;
     },
     isHidden: () => root.hidden,
