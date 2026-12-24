@@ -134,10 +134,11 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
       await import('./vendor/foliate-js/paginator.js');
       const paginator = document.createElement('foliate-paginator') as Paginator;
       paginator.setAttribute('flow', activeLayout);
-      styles.createBlobUrl();
       paginator.setFrameTitle(metadata.title);
       rendererEl = paginator;
     }
+
+    styles.createBlobUrl();
 
     setRendererEl(rendererEl);
     rendererEl.classList.add('katha-foliate-view');
@@ -147,9 +148,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
       const doc = detail?.doc;
       if (!doc) return;
 
-      if (!isFixedLayout) {
-        styles.injectIntoDocument(doc);
-      }
+      styles.injectIntoDocument(doc);
 
       const currentRenderer = getRendererEl();
       if (currentRenderer && 'setFrameTitle' in currentRenderer) {

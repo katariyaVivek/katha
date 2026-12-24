@@ -83,7 +83,7 @@ vi.mock('./vendor/foliate-js/fixed-layout.js', () => ({}));
 
 import { FoliateBookRenderer } from './foliate-adapter';
 import { METADATA_LIMITS, normalizeMetadata } from './foliate-loader';
-import { READER_CONTENT_STYLES } from './foliate-styles';
+import { FIXED_LAYOUT_CONTENT_STYLES, READER_CONTENT_STYLES } from './foliate-styles';
 import { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError } from './zip-validator';
 
 function createValidEpubBytes(): Uint8Array {
@@ -957,6 +957,159 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     expect(READER_CONTENT_STYLES).toContain('@media (prefers-reduced-motion: reduce)');
     expect(READER_CONTENT_STYLES).toContain('animation-duration: 0.01ms !important;');
     expect(READER_CONTENT_STYLES).toContain('scroll-behavior: auto !important;');
+  });
+
+  it('defines zero-specificity paper defaults without layout overrides in FIXED_LAYOUT_CONTENT_STYLES and injects them into fixed-layout documents', async () => {
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain(':where(html)');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color-scheme: light;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('background-color: #ffffff;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color: #1f1b16;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain(':focus-visible');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('outline: 2px solid currentColor;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('@media (forced-colors: active)');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color-scheme: light dark;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('Canvas');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('CanvasText');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color: LinkText;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color: VisitedText;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('outline: 2px solid Highlight;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('@media (prefers-reduced-motion: reduce)');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('animation-duration: 0.01ms !important;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('scroll-behavior: auto !important;');
+
+    // Must not alter fixed-layout typography, spacing, or media sizing
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('font-family');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('line-height');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('margin:');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('padding:');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('max-width:');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('height:');
+
+    mockRenditionLayout = 'pre-paginated';
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const createdBlobs: Blob[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) {
+        createdBlobs.push(obj);
+      }
+      return `blob:fxl-style-${createdBlobs.length - 1}`;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    try {
+      const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+      const renderer = new FoliateBookRenderer({ container });
+      const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+      const fxl = createdElements[0]!;
+      expect(fxl.tagName).toBe('foliate-fxl');
+
+      expect(createdBlobs).toHaveLength(1);
+      expect(createdBlobs[0]!.type).toBe('text/css');
+      expect(await createdBlobs[0]!.text()).toBe(FIXED_LAYOUT_CONTENT_STYLES);
+
+      type FakeNode = {
+        nodeType: number;
+        localName: string;
+        attrs: Map<string, string>;
+        nextSibling: FakeNode | null;
+        getAttribute(name: string): string | null;
+        setAttribute(name: string, value: string): void;
+      };
+      const headChildren: FakeNode[] = [];
+      const cspMeta: FakeNode = {
+        nodeType: 1,
+        localName: 'meta',
+        attrs: new Map([['http-equiv', 'Content-Security-Policy']]),
+        nextSibling: null,
+        getAttribute(name: string) {
+          return this.attrs.get(name.toLowerCase()) ?? null;
+        },
+        setAttribute(name: string, value: string) {
+          this.attrs.set(name.toLowerCase(), value);
+        },
+      };
+      const authorLink: FakeNode = {
+        nodeType: 1,
+        localName: 'link',
+        attrs: new Map([
+          ['rel', 'stylesheet'],
+          ['href', 'blob:author-fxl-css'],
+        ]),
+        nextSibling: null,
+        getAttribute(name: string) {
+          return this.attrs.get(name.toLowerCase()) ?? null;
+        },
+        setAttribute(name: string, value: string) {
+          this.attrs.set(name.toLowerCase(), value);
+        },
+      };
+      cspMeta.nextSibling = authorLink;
+      headChildren.push(cspMeta, authorLink);
+
+      const fakeDoc = {
+        title: 'Plate 1',
+        head: {
+          get firstChild() {
+            return headChildren[0] ?? null;
+          },
+          querySelector(sel: string) {
+            if (sel === 'link[data-katha-reader-styles]') {
+              return headChildren.find((c) => c.attrs.has('data-katha-reader-styles')) ?? null;
+            }
+            return null;
+          },
+          insertBefore(node: FakeNode, ref: FakeNode | null) {
+            const idx = ref ? headChildren.indexOf(ref) : -1;
+            if (idx === -1) headChildren.push(node);
+            else headChildren.splice(idx, 0, node);
+            return node;
+          },
+        },
+        createElementNS(_ns: string, tagName: string): FakeNode {
+          const attrs = new Map<string, string>();
+          return {
+            nodeType: 1,
+            localName: tagName,
+            attrs,
+            nextSibling: null,
+            getAttribute(name: string) {
+              return attrs.get(name.toLowerCase()) ?? null;
+            },
+            setAttribute(name: string, value: string) {
+              attrs.set(name.toLowerCase(), value);
+            },
+          };
+        },
+        addEventListener: () => {},
+      } as unknown as Document;
+
+      fxl.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+
+      expect(headChildren).toHaveLength(3);
+      expect(headChildren[0]).toBe(cspMeta);
+      expect(headChildren[1]!.localName).toBe('link');
+      expect(headChildren[1]!.getAttribute('rel')).toBe('stylesheet');
+      expect(headChildren[1]!.getAttribute('href')).toBe('blob:fxl-style-0');
+      expect(headChildren[1]!.getAttribute('data-katha-reader-styles')).toBe('true');
+      expect(headChildren[2]).toBe(authorLink);
+
+      await session.close();
+      expect(revokedUrls).toEqual(['blob:fxl-style-0']);
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   });
 
   it('intercepts cross-realm element and text-node clicks on chapter links, blocking external links and routing internal links', async () => {
