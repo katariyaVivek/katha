@@ -137,6 +137,7 @@ import {
   formatPageTurnAnnouncement,
   formatSectionAnnouncement,
   initKathaApp,
+  resolveEffectiveTheme,
 } from './app-controller';
 
 describe('describeError', () => {
@@ -779,5 +780,73 @@ describe('initKathaApp open sequence concurrency guards', () => {
     // Changing section auto-closes footnote
     capturedRendererOptions!.onPositionChange?.({ sectionIndex: 1, characterOffset: 0, sectionFraction: 0 });
     expect(closeFootnoteCalls).toBe(1);
+  });
+});
+
+describe('resolveEffectiveTheme', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubMatchMedia(queries: Readonly<Record<string, boolean>>): void {
+    vi.stubGlobal('window', {
+      matchMedia: (query: string) => ({ matches: queries[query] ?? false }),
+    });
+  }
+
+  it('returns explicit theme overrides regardless of OS media queries', () => {
+    stubMatchMedia({
+      '(prefers-color-scheme: dark)': true,
+      '(prefers-contrast: more)': true,
+    });
+
+    expect(resolveEffectiveTheme('light')).toBe('light');
+    expect(resolveEffectiveTheme('sepia')).toBe('sepia');
+    expect(resolveEffectiveTheme('dark')).toBe('dark');
+    expect(resolveEffectiveTheme('high-contrast')).toBe('high-contrast');
+  });
+
+  it('returns high-contrast when both prefers-color-scheme: dark and prefers-contrast: more match', () => {
+    stubMatchMedia({
+      '(prefers-color-scheme: dark)': true,
+      '(prefers-contrast: more)': true,
+    });
+
+    expect(resolveEffectiveTheme()).toBe('high-contrast');
+  });
+
+  it('returns dark when prefers-color-scheme: dark matches without prefers-contrast: more', () => {
+    stubMatchMedia({
+      '(prefers-color-scheme: dark)': true,
+      '(prefers-contrast: more)': false,
+    });
+
+    expect(resolveEffectiveTheme()).toBe('dark');
+  });
+
+  it('returns light when prefers-contrast: more matches under light OS color scheme', () => {
+    stubMatchMedia({
+      '(prefers-color-scheme: dark)': false,
+      '(prefers-contrast: more)': true,
+    });
+
+    expect(resolveEffectiveTheme()).toBe('light');
+  });
+
+  it('returns light when neither dark mode nor high contrast matches', () => {
+    stubMatchMedia({
+      '(prefers-color-scheme: dark)': false,
+      '(prefers-contrast: more)': false,
+    });
+
+    expect(resolveEffectiveTheme()).toBe('light');
+  });
+
+  it('falls back to light when window or window.matchMedia is unavailable', () => {
+    vi.stubGlobal('window', undefined);
+    expect(resolveEffectiveTheme()).toBe('light');
+
+    vi.stubGlobal('window', {});
+    expect(resolveEffectiveTheme()).toBe('light');
   });
 });

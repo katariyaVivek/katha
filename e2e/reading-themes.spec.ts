@@ -733,4 +733,107 @@ test.describe('reading themes', () => {
 
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('reports light under OS light prefers-contrast: more and allows direct switch to High contrast and Reset defaults', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      contrast: 'more',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'amber-compass-light-hc.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableThemeEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
+      const chapterFrame = await waitForChapterFrameWithText(
+        page,
+        'Warm lantern light spilled across the cobblestones',
+      );
+
+      // Fresh load under OS light + prefers-contrast: more leaves data-theme unset and renders black on white
+      await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+      const initialShell = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        return { bg: style.backgroundColor, fg: style.color };
+      });
+      expect(initialShell).toEqual({ bg: 'rgb(255, 255, 255)', fg: 'rgb(0, 0, 0)' });
+
+      await expect
+        .poll(async () =>
+          chapterFrame.evaluate(() => {
+            const style = getComputedStyle(document.body);
+            return { bg: style.backgroundColor, fg: style.color };
+          }),
+        )
+        .toEqual({ bg: 'rgb(255, 255, 255)', fg: 'rgb(0, 0, 0)' });
+
+      await page.getByRole('button', { name: 'Reading settings' }).click();
+      const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+      await expect(settingsPanel).toBeVisible();
+
+      const themeSelect = settingsPanel.locator('#typography-theme');
+      await expect(themeSelect).toHaveValue('light');
+      await runAxeScan(page, testInfo, 'os light prefers-contrast: more default');
+
+      // Reader can directly select High contrast in one step
+      await themeSelect.selectOption('high-contrast');
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'high-contrast');
+      await expect(themeSelect).toHaveValue('high-contrast');
+      await expect(page.getByRole('status')).toHaveText('Theme set to High contrast.');
+
+      const darkHcShell = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        return { bg: style.backgroundColor, fg: style.color };
+      });
+      expect(darkHcShell).toEqual({ bg: 'rgb(0, 0, 0)', fg: 'rgb(255, 255, 255)' });
+
+      await expect
+        .poll(async () =>
+          chapterFrame.evaluate(() => {
+            const style = getComputedStyle(document.body);
+            return { bg: style.backgroundColor, fg: style.color };
+          }),
+        )
+        .toEqual({ bg: 'rgb(0, 0, 0)', fg: 'rgb(255, 255, 255)' });
+
+      await runAxeScan(page, testInfo, 'os light prefers-contrast: more explicit high-contrast');
+
+      // Reset defaults clears data-theme, restores black-on-white OS contrast, and resets select to light
+      await settingsPanel.getByRole('button', { name: 'Reset defaults' }).click();
+      await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+      await expect(themeSelect).toHaveValue('light');
+
+      const resetShell = await page.evaluate(() => {
+        const style = getComputedStyle(document.documentElement);
+        return { bg: style.backgroundColor, fg: style.color };
+      });
+      expect(resetShell).toEqual({ bg: 'rgb(255, 255, 255)', fg: 'rgb(0, 0, 0)' });
+
+      await expect
+        .poll(async () =>
+          chapterFrame.evaluate(() => {
+            const style = getComputedStyle(document.body);
+            return { bg: style.backgroundColor, fg: style.color };
+          }),
+        )
+        .toEqual({ bg: 'rgb(255, 255, 255)', fg: 'rgb(0, 0, 0)' });
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });
