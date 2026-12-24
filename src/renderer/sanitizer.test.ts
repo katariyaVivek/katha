@@ -1142,6 +1142,15 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(await safeDetail.type).toBe('image/png');
     expect(await safeDetail.data).toBe(pngBlob);
 
+    const jxlBlob = new Blob([new Uint8Array([0xff, 0x0a, 0x00, 0x01])], { type: 'image/jxl' });
+    const jxlDetail: { data: string | Blob | Promise<string | Blob>; type: string | Promise<string> } = {
+      data: jxlBlob,
+      type: 'IMAGE/JXL; charset=binary',
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: jxlDetail }));
+    expect(await jxlDetail.type).toBe('image/jxl');
+    expect(await jxlDetail.data).toBe(jxlBlob);
+
     // Unknown, active, or XSLT MIME types fail closed to empty text/plain
     for (const blockedMime of [
       'application/octet-stream',

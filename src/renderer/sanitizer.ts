@@ -99,6 +99,7 @@ const SAFE_PASSTHROUGH_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/gif',
   'image/webp',
   'image/avif',
+  'image/jxl',
   'image/bmp',
   'image/x-icon',
   'image/vnd.microsoft.icon',

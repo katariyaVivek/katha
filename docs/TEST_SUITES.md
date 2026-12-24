@@ -149,17 +149,24 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pub-cmt-avif` | `pub` | Verifies an AVIF image (`img/001.avif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-gif` | `pub` | Verifies a GIF image (`img/001.gif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-jpeg` | `pub` | Verifies a JPEG image (`img/001.jpg`) loads and decodes with non-zero natural dimensions. |
+| `pub-cmt-jxl` | `pub` | Verifies a JPEG XL image (`img/001.jxl`) loads and decodes with non-zero natural dimensions. |
+| `pub-cmt-mp3` | `pub` | Verifies an MP3 `<audio>` element (`aud/001.mp3`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
+| `pub-cmt-mp4` | `pub` | Verifies an MP4/AAC `<audio>` element (`aud/001.m4a`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
+| `pub-cmt-opus` | `pub` | Verifies an Opus `<audio>` element (`aud/001.opus`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
 | `pub-cmt-png` | `pub` | Verifies a PNG image (`img/001.png`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-svg` | `pub` | Verifies a referenced SVG image (`img/001.svg`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-webp` | `pub` | Verifies a WebP image (`img/001.webp`) loads and decodes with non-zero natural dimensions. |
 | `pub-data-urls_browsing-context` | `pub` | Verifies a `data:` URL `<img>` renders inline inside the chapter frame without navigating the top-level browsing context. |
+| `pub-data-urls_top-level-content` | `pub` | Verifies a `data:` URL SVG `<img>` renders inline inside page 1 of a fixed-layout document rather than opening as a top-level content document. |
 | `pub-file-urls` | `pub` | Verifies `file://` URL iframes in content do not load any local filesystem content. |
 | `pub-xml-non-validating_comment` | `pub` | Verifies a commented-out `<itemref idref="nav"/>` in the OPF spine is ignored (`Section 1 of 2`, starting at `content_001.xhtml`). |
 | `pub-xml-non-validating_unclosed` | `pub` | Verifies an XHTML document with an unclosed `<p>` tag produces an XML `parsererror` or the `MalformedXhtmlError` reader alert. |
 | `pub-xml-names` | `pub` | Verifies an XHTML document with an invalid element name (`<p::p>`) produces an XML `parsererror` or the `MalformedXhtmlError` reader alert. |
+| `pub-xml-external-id` | `pub` | Verifies an XHTML document referencing an external XML entity (`&xxe;`) renders without resolving the external entity failure text. |
 | `pub-foreign_image` | `pub` | Verifies a manifest fallback from an unsupported PSD image (`p009-star.psd`) to `Snowflake.png` displays the fallback image. |
 | `pub-foreign_json-spine` | `pub` | Verifies a manifest fallback for a JSON spine item displays the fallback XHTML content. |
 | `pub-foreign_xml-spine` | `pub` | Verifies a manifest fallback for an `application/xml` spine item displays the fallback XHTML content. |
+| `pub-foreign_xml-suffix-spine` | `pub` | Verifies a manifest fallback for an `application/dtc+xml` spine item displays the fallback XHTML content. |
 | `scr-support` | `scr` | Verifies whether spine-level inline JavaScript executes and updates `#scripting_support` to the pass message. |
 | `scr-support-fallback` | `scr` | Verifies that when scripting is unsupported, the reading system displays the scripted content fallback document. |
 | `scr-readingsystem-support` | `scr` | Verifies whether `navigator.epubReadingSystem` is exposed to spine-level scripts. |

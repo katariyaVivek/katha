@@ -134,6 +134,54 @@ async function checkImageLoads(ctx, selector = 'img') {
   return { pass: true, detail: `Loaded image ${info.naturalWidth}x${info.naturalHeight}` };
 }
 
+async function checkAudioLoads(ctx, selector = 'audio') {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+  const info = await pollUntil(async () => {
+    try {
+      const res = await settled.frame.evaluate((sel) => {
+        const audio = document.querySelector(sel);
+        if (!audio) {
+          return { found: false, src: '', readyState: 0, duration: NaN, error: null };
+        }
+        return {
+          found: true,
+          src: audio.currentSrc || audio.getAttribute('src') || '',
+          readyState: audio.readyState,
+          duration: audio.duration,
+          error: audio.error ? { code: audio.error.code, message: audio.error.message || '' } : null,
+        };
+      }, selector);
+      return res.found &&
+        res.src.startsWith('blob:') &&
+        res.readyState >= 1 &&
+        Number.isFinite(res.duration) &&
+        res.duration > 0 &&
+        res.error === null
+        ? res
+        : null;
+    } catch {
+      return null;
+    }
+  }, 4000);
+
+  if (!info) {
+    const fallback = await settled.frame
+      .evaluate((sel) => {
+        const audio = document.querySelector(sel);
+        if (!audio) return 'no <audio> element';
+        const src = audio.currentSrc || audio.getAttribute('src') || '';
+        const err = audio.error ? `code=${audio.error.code}` : 'null';
+        return `src=${src || '(empty)'}, readyState=${audio.readyState}, duration=${audio.duration}, error=${err}`;
+      }, selector)
+      .catch(() => 'frame evaluation failed');
+    return { pass: false, detail: `Audio did not load (${fallback})` };
+  }
+  return { pass: true, detail: `Loaded audio (duration=${info.duration.toFixed(2)}s, readyState=${info.readyState})` };
+}
+
 async function checkFontFaceLoads(ctx, expectedFamily, targetSelector) {
   const settled = await waitForReaderSettled(ctx.page);
   if (!settled || settled.kind !== 'frame') {
@@ -1977,6 +2025,30 @@ export const W3C_CHECKS = [
     run: (ctx) => checkImageLoads(ctx, 'img'),
   },
   {
+    id: 'pub-cmt-jxl',
+    group: 'pub',
+    description: 'Verifies a JPEG XL image (`img/001.jxl`) loads and decodes with non-zero natural dimensions.',
+    run: (ctx) => checkImageLoads(ctx, 'img'),
+  },
+  {
+    id: 'pub-cmt-mp3',
+    group: 'pub',
+    description: 'Verifies an MP3 `<audio>` element (`aud/001.mp3`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`.',
+    run: (ctx) => checkAudioLoads(ctx, 'audio'),
+  },
+  {
+    id: 'pub-cmt-mp4',
+    group: 'pub',
+    description: 'Verifies an MP4/AAC `<audio>` element (`aud/001.m4a`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`.',
+    run: (ctx) => checkAudioLoads(ctx, 'audio'),
+  },
+  {
+    id: 'pub-cmt-opus',
+    group: 'pub',
+    description: 'Verifies an Opus `<audio>` element (`aud/001.opus`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`.',
+    run: (ctx) => checkAudioLoads(ctx, 'audio'),
+  },
+  {
     id: 'pub-cmt-png',
     group: 'pub',
     description: 'Verifies a PNG image (`img/001.png`) loads and decodes with non-zero natural dimensions.',
@@ -2005,6 +2077,45 @@ export const W3C_CHECKS = [
         return { pass: false, detail: `Top-level page navigated away to ${ctx.page.url()}` };
       }
       return { pass: true, detail: `${imgRes.detail} inside reader context` };
+    },
+  },
+  {
+    id: 'pub-data-urls_top-level-content',
+    group: 'pub',
+    description: 'Verifies a `data:` URL SVG `<img>` renders inline inside page 1 of a fixed-layout document rather than opening as a top-level content document.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+      const frame = await waitForChapterFrameWithText(ctx.page, 'Test passes if you can see the SVG below', 4000);
+      if (!frame) {
+        return { pass: false, detail: 'Page 1 content for pub-data-urls_top-level-content did not render' };
+      }
+      const info = await pollUntil(async () => {
+        try {
+          const res = await frame.evaluate(() => {
+            const img = document.querySelector('img[src^="data:"]');
+            if (!img) return { found: false, complete: false, naturalWidth: 0, naturalHeight: 0 };
+            return {
+              found: true,
+              complete: img.complete,
+              naturalWidth: img.naturalWidth,
+              naturalHeight: img.naturalHeight,
+            };
+          });
+          return res.found && res.complete && res.naturalWidth > 0 && res.naturalHeight > 0 ? res : null;
+        } catch {
+          return null;
+        }
+      }, 4000);
+      if (!info) {
+        return { pass: false, detail: 'Inline data: URL <img> did not load inside page 1 frame' };
+      }
+      if (!ctx.page.url().startsWith(ctx.baseUrl)) {
+        return { pass: false, detail: `Top-level page navigated away to ${ctx.page.url()}` };
+      }
+      return { pass: true, detail: `Loaded inline data: image ${info.naturalWidth}x${info.naturalHeight} in page 1` };
     },
   },
   {
@@ -2077,6 +2188,17 @@ export const W3C_CHECKS = [
     run: (ctx) => checkXmlErrorReported(ctx),
   },
   {
+    id: 'pub-xml-external-id',
+    group: 'pub',
+    description: 'Verifies an XHTML document referencing an external XML entity (`&xxe;`) renders without resolving the external entity failure text.',
+    run: (ctx) =>
+      checkOpensWithExpectedText(
+        ctx,
+        'Test passes unless a failure statement follows this paragraph.',
+        'The test fails.',
+      ),
+  },
+  {
     id: 'pub-foreign_image',
     group: 'pub',
     description: 'Verifies a manifest fallback from an unsupported PSD image (`p009-star.psd`) to `Snowflake.png` displays the fallback image.',
@@ -2092,6 +2214,12 @@ export const W3C_CHECKS = [
     id: 'pub-foreign_xml-spine',
     group: 'pub',
     description: 'Verifies a manifest fallback for an `application/xml` spine item displays the fallback XHTML content.',
+    run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if you see this text.'),
+  },
+  {
+    id: 'pub-foreign_xml-suffix-spine',
+    group: 'pub',
+    description: 'Verifies a manifest fallback for an `application/dtc+xml` spine item displays the fallback XHTML content.',
     run: (ctx) => checkOpensWithExpectedText(ctx, 'Test passes if you see this text.'),
   },
 
