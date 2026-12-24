@@ -1144,6 +1144,70 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(anchorSvg.getAttribute('href')).toBeNull();
   });
 
+  it('strips noscript, noembed, noframes, xmp, and plaintext in text/html and downgraded namespace-less application/xhtml+xml chapters', () => {
+    const buildHostileHtmlDoc = (rootNamespaceURI: string | null): FakeDocument => {
+      const head = new FakeElement('head', {}, { namespaceURI: rootNamespaceURI });
+      const body = new FakeElement('body', {}, { namespaceURI: rootNamespaceURI });
+      body.appendChild(new FakeElement('p', {}, { textContent: 'Safe chapter text', namespaceURI: rootNamespaceURI }));
+
+      const noscript = new FakeElement('noscript', {}, { namespaceURI: rootNamespaceURI });
+      noscript.appendChild(
+        new FakeElement(
+          'p',
+          { title: '</noscript><script>window.__kathaPwned = true;</script>' },
+          { textContent: 'Fallback', namespaceURI: rootNamespaceURI },
+        ),
+      );
+      body.appendChild(noscript);
+      body.appendChild(new FakeElement('NOSCRIPT', {}, { textContent: 'Uppercase noscript', namespaceURI: rootNamespaceURI }));
+      body.appendChild(new FakeElement('noembed', {}, { textContent: '<script>1</script>', namespaceURI: rootNamespaceURI }));
+      body.appendChild(new FakeElement('noframes', {}, { textContent: '<script>2</script>', namespaceURI: rootNamespaceURI }));
+      body.appendChild(new FakeElement('xmp', {}, { textContent: '<script>3</script>', namespaceURI: rootNamespaceURI }));
+      body.appendChild(new FakeElement('plaintext', {}, { textContent: '<script>4</script>', namespaceURI: rootNamespaceURI }));
+
+      const root = new FakeElement('html', {}, { namespaceURI: rootNamespaceURI });
+      root.appendChild(head);
+      root.appendChild(body);
+      return new FakeDocument(root, head);
+    };
+
+    const parsedTypes: string[] = [];
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, type: string): FakeDocument {
+          parsedTypes.push(type);
+          if (type === 'application/xhtml+xml') {
+            // Simulate a namespace-less XHTML document that triggers downgrade to text/html
+            return buildHostileHtmlDoc(null);
+          }
+          if (type === 'text/html') {
+            return buildHostileHtmlDoc('http://www.w3.org/1999/xhtml');
+          }
+          throw new Error(`Unexpected parseFromString type: ${type}`);
+        }
+      },
+    );
+
+    const htmlResult = sanitizeMarkupDocument('<!doctype html><html><body></body></html>', 'text/html; charset=utf-8');
+    expect(htmlResult.mediaType).toBe('text/html');
+    expect(htmlResult.content).toContain('Safe chapter text');
+    expect(htmlResult.content).toContain(STRICT_EPUB_CSP);
+    for (const forbidden of ['<noscript', '<NOSCRIPT', '<noembed', '<noframes', '<xmp', '<plaintext', '__kathaPwned']) {
+      expect(htmlResult.content).not.toContain(forbidden);
+    }
+
+    parsedTypes.length = 0;
+    const downgradedResult = sanitizeMarkupDocument('<html><body></body></html>', 'application/xhtml+xml');
+    expect(parsedTypes).toEqual(['application/xhtml+xml', 'text/html']);
+    expect(downgradedResult.mediaType).toBe('text/html');
+    expect(downgradedResult.content).toContain('Safe chapter text');
+    expect(downgradedResult.content).toContain(STRICT_EPUB_CSP);
+    for (const forbidden of ['<noscript', '<NOSCRIPT', '<noembed', '<noframes', '<xmp', '<plaintext', '__kathaPwned']) {
+      expect(downgradedResult.content).not.toContain(forbidden);
+    }
+  });
+
   it('enforces ADR 001 adapter isolation: no file outside src/renderer/ imports from vendor/foliate-js', () => {
     const srcRoot = resolve(process.cwd(), 'src');
     const rendererRoot = resolve(srcRoot, 'renderer');

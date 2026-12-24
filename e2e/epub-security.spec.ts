@@ -14,6 +14,7 @@ import {
   createLinkPreloadImagesrcsetEpub,
   createMathMlXmlSpineEpub,
   createMultipleEocdEpub,
+  createNoscriptMxssEpub,
   createNumericXmlEntityTraversalEpub,
   createObfuscatedCssUrlEpub,
   createOverlappingRangeEpub,
@@ -193,6 +194,11 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       build: createXsltProcessingInstructionEpub,
       verifyActiveCspFetchBlock: true,
     },
+    {
+      name: 'createNoscriptMxssEpub (text/html <noscript> parser-differential mXSS payload)',
+      fileName: 'noscript-mxss.epub',
+      build: createNoscriptMxssEpub,
+    },
   ];
 
   for (const fixture of hostileFixtures) {
@@ -261,7 +267,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       const frameCheck = await chapterFrame.evaluate(() => {
         const scripts = document.querySelectorAll('script').length;
         const forbiddenElements = document.querySelectorAll(
-          'template, frame, frameset, meta[http-equiv="refresh" i]',
+          'template, frame, frameset, noscript, noembed, noframes, xmp, plaintext, meta[http-equiv="refresh" i]',
         ).length;
         const disallowedLinks = Array.from(document.querySelectorAll('link')).filter((link) => {
           const relTokens = (link.getAttribute('rel') ?? '')
