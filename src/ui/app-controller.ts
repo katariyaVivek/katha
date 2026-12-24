@@ -168,6 +168,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
         }
       }
     },
+    onContentKeydown: (event) => {
+      if (activeSession) {
+        readerView.handleContentKeydown(event);
+      }
+    },
   });
 
   const closeActiveSession = async (): Promise<void> => {

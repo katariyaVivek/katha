@@ -1,4 +1,4 @@
-import type { BookMetadata, BookPosition, ReadingLayout, SectionInfo } from './contract';
+import type { BookMetadata, BookPosition, ContentKeydownHandler, ReadingLayout, SectionInfo } from './contract';
 import { resolveInitialTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
 import type { ReaderStylesManager } from './foliate-styles';
@@ -89,6 +89,7 @@ export interface MountFoliateViewOptions {
   readonly initialPosition?: BookPosition;
   readonly styles: ReaderStylesManager;
   readonly scroll: ScrollController;
+  readonly onContentKeydown?: ContentKeydownHandler;
   readonly onRelocate: (detail: { index?: number; range?: Range | null } | undefined) => void;
   readonly setRendererEl: (el: Paginator | FixedLayout | null) => void;
   readonly getRendererEl: () => Paginator | FixedLayout | null;
@@ -112,6 +113,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     initialPosition,
     styles,
     scroll,
+    onContentKeydown,
     onRelocate,
     setRendererEl,
     getRendererEl,
@@ -152,8 +154,13 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
         currentRenderer.setFrameTitle(resolveFrameTitle(detail.index, doc, sections, metadata));
       }
 
-      // Route vertical/flow scroll keys from inside the chapter iframe through the adapter
-      doc.addEventListener('keydown', scroll.handleScrollKeydown);
+      // Route vertical/flow scroll keys first, then forward unhandled shortcuts through the adapter
+      doc.addEventListener('keydown', (keyEvent) => {
+        scroll.handleScrollKeydown(keyEvent);
+        if (!keyEvent.defaultPrevented && getRendererEl() !== null) {
+          onContentKeydown?.(keyEvent);
+        }
+      });
 
       attachChapterLinkHandler(doc, book, detail.index, getRendererEl);
     });

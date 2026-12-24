@@ -1,0 +1,405 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BookSession, ReadingLayout } from '../renderer';
+import { createReaderView } from './reader-view';
+
+interface StubElement {
+  readonly nodeType: 1;
+  readonly tagName: string;
+  id: string;
+  type: string;
+  className: string;
+  textContent: string;
+  value: string;
+  htmlFor: string;
+  disabled: boolean;
+  hidden: boolean;
+  tabIndex: number;
+  readonly dataset: Record<string, string>;
+  readonly children: StubElement[];
+  readonly attributes: Record<string, string>;
+  readonly classes: Set<string>;
+  readonly classList: {
+    add(cls: string): void;
+    remove(cls: string): void;
+    toggle(cls: string, force?: boolean): boolean;
+  };
+  setAttribute(name: string, value: string): void;
+  removeAttribute(name: string): void;
+  append(...nodes: StubElement[]): void;
+  replaceChildren(...nodes: StubElement[]): void;
+  addEventListener(event: string, listener: (...args: unknown[]) => void): void;
+  querySelectorAll(): StubElement[];
+  contains(node: unknown): boolean;
+  focus(): void;
+}
+
+function installStubDom(): {
+  readonly mainEl: StubElement;
+  readonly elementsById: Map<string, StubElement>;
+  getActiveElement(): StubElement | null;
+  dispatchDocumentKeydown(event: KeyboardEvent): void;
+} {
+  const elementsById = new Map<string, StubElement>();
+  const docKeydownListeners: Array<(event: KeyboardEvent) => void> = [];
+  let activeElement: StubElement | null = null;
+
+  const createStubElement = (tag: string): StubElement => {
+    let id = '';
+    const classes = new Set<string>();
+    const el: StubElement = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      get id(): string {
+        return id;
+      },
+      set id(nextId: string) {
+        id = nextId;
+        if (nextId) {
+          elementsById.set(nextId, el);
+        }
+      },
+      type: '',
+      className: '',
+      textContent: '',
+      value: '',
+      htmlFor: '',
+      disabled: false,
+      hidden: false,
+      tabIndex: 0,
+      dataset: {},
+      children: [],
+      attributes: {},
+      classes,
+      classList: {
+        add(cls: string) {
+          classes.add(cls);
+        },
+        remove(cls: string) {
+          classes.delete(cls);
+        },
+        toggle(cls: string, force?: boolean) {
+          if (force === undefined) {
+            if (classes.has(cls)) {
+              classes.delete(cls);
+              return false;
+            }
+            classes.add(cls);
+            return true;
+          }
+          if (force) {
+            classes.add(cls);
+            return true;
+          }
+          classes.delete(cls);
+          return false;
+        },
+      },
+      setAttribute(name: string, value: string) {
+        el.attributes[name] = value;
+      },
+      removeAttribute(name: string) {
+        delete el.attributes[name];
+      },
+      append(...nodes: StubElement[]) {
+        el.children.push(...nodes);
+      },
+      replaceChildren(...nodes: StubElement[]) {
+        el.children.length = 0;
+        el.children.push(...nodes);
+      },
+      addEventListener() {},
+      querySelectorAll() {
+        return [];
+      },
+      contains(node: unknown) {
+        if (node === el) return true;
+        return el.children.some((child) => child.contains(node));
+      },
+      focus() {
+        activeElement = el;
+      },
+    };
+    return el;
+  };
+
+  vi.stubGlobal('document', {
+    get activeElement(): StubElement | null {
+      return activeElement;
+    },
+    createElement: createStubElement,
+    addEventListener(type: string, listener: (event: KeyboardEvent) => void) {
+      if (type === 'keydown') {
+        docKeydownListeners.push(listener);
+      }
+    },
+  });
+
+  vi.stubGlobal('window', {
+    innerWidth: 1280,
+    matchMedia: () => ({ matches: false }),
+  });
+
+  const mainEl = createStubElement('main');
+  return {
+    mainEl,
+    elementsById,
+    getActiveElement: () => activeElement,
+    dispatchDocumentKeydown(event: KeyboardEvent) {
+      for (const listener of docKeydownListeners) {
+        listener(event);
+      }
+    },
+  };
+}
+
+function createFakeSession(layout: ReadingLayout, supportsLayoutSwitching = true): BookSession {
+  return {
+    metadata: { title: 'The Lantern Harbor', authors: ['Mira Solis'], language: 'en' },
+    sections: [
+      { index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true },
+      { index: 1, id: 'ch2', href: 'ch2.xhtml', title: 'Chapter 2', linear: true },
+    ],
+    toc: [],
+    supportsLayoutSwitching,
+    currentLayout: () => layout,
+    setLayout: vi.fn(),
+    currentPosition: () => ({ sectionIndex: 0, characterOffset: 0 }),
+    goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
+    goToHref: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
+    nextSection: vi.fn(async () => null),
+    previousSection: vi.fn(async () => null),
+    nextPage: vi.fn(async () => null),
+    previousPage: vi.fn(async () => null),
+    scrollBy: vi.fn(() => false),
+    scrollPage: vi.fn(() => false),
+    scrollToEdge: vi.fn(() => false),
+    readPrefixText: vi.fn(async () => ({ text: '', position: { sectionIndex: 0, characterOffset: 0 }, sections: [] })),
+    close: vi.fn(async () => {}),
+  };
+}
+
+function makeKeyEvent(init: {
+  key: string;
+  altKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  defaultPrevented?: boolean;
+  target?: unknown;
+}): { event: KeyboardEvent; isDefaultPrevented: () => boolean } {
+  let prevented = init.defaultPrevented ?? false;
+  const event = {
+    key: init.key,
+    altKey: init.altKey ?? false,
+    ctrlKey: init.ctrlKey ?? false,
+    metaKey: init.metaKey ?? false,
+    shiftKey: init.shiftKey ?? false,
+    target: init.target ?? null,
+    get defaultPrevented(): boolean {
+      return prevented;
+    },
+    preventDefault(): void {
+      prevented = true;
+    },
+  } as unknown as KeyboardEvent;
+  return { event, isDefaultPrevented: () => prevented };
+}
+
+describe('ReaderView.handleContentKeydown', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('dismisses #toc-panel on Escape and restores focus to the Table of contents toggle button', () => {
+    const dom = installStubDom();
+    const onNavigateNext = vi.fn();
+    const onNavigatePrevious = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious,
+      onNavigateNext,
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+    readerView.setTocOpen(true);
+
+    expect(readerView.isTocOpen()).toBe(true);
+
+    // Simulate Escape originating from a cross-realm iframe link element
+    const iframeLink = { nodeType: 1, tagName: 'A', isContentEditable: false };
+    const { event, isDefaultPrevented } = makeKeyEvent({ key: 'Escape', target: iframeLink });
+    readerView.handleContentKeydown(event);
+
+    expect(isDefaultPrevented()).toBe(true);
+    expect(readerView.isTocOpen()).toBe(false);
+    expect(dom.elementsById.get('toc-toggle')?.attributes['aria-expanded']).toBe('false');
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('toc-toggle'));
+    expect(onNavigateNext).not.toHaveBeenCalled();
+    expect(onNavigatePrevious).not.toHaveBeenCalled();
+  });
+
+  it('handles paginated ArrowRight, ArrowLeft, PageDown, and PageUp from chapter iframe targets', () => {
+    const dom = installStubDom();
+    const onNavigateNext = vi.fn();
+    const onNavigatePrevious = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious,
+      onNavigateNext,
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    const iframeLink = { nodeType: 1, tagName: 'A', isContentEditable: false };
+
+    const arrowRight = makeKeyEvent({ key: 'ArrowRight', target: iframeLink });
+    readerView.handleContentKeydown(arrowRight.event);
+    expect(arrowRight.isDefaultPrevented()).toBe(true);
+    expect(onNavigateNext).toHaveBeenCalledTimes(1);
+
+    const pageDown = makeKeyEvent({ key: 'PageDown', target: iframeLink });
+    readerView.handleContentKeydown(pageDown.event);
+    expect(pageDown.isDefaultPrevented()).toBe(true);
+    expect(onNavigateNext).toHaveBeenCalledTimes(2);
+
+    const arrowLeft = makeKeyEvent({ key: 'ArrowLeft', target: iframeLink });
+    readerView.handleContentKeydown(arrowLeft.event);
+    expect(arrowLeft.isDefaultPrevented()).toBe(true);
+    expect(onNavigatePrevious).toHaveBeenCalledTimes(1);
+
+    const pageUp = makeKeyEvent({ key: 'PageUp', target: iframeLink });
+    readerView.handleContentKeydown(pageUp.event);
+    expect(pageUp.isDefaultPrevented()).toBe(true);
+    expect(onNavigatePrevious).toHaveBeenCalledTimes(2);
+  });
+
+  it('ignores modified shortcuts (altKey, ctrlKey, metaKey, shiftKey) for paginated navigation', () => {
+    const dom = installStubDom();
+    const onNavigateNext = vi.fn();
+    const onNavigatePrevious = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious,
+      onNavigateNext,
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    const iframeLink = { nodeType: 1, tagName: 'A', isContentEditable: false };
+    const modifiers = [
+      { altKey: true },
+      { ctrlKey: true },
+      { metaKey: true },
+      { shiftKey: true },
+    ] as const;
+
+    for (const mod of modifiers) {
+      const nextEvt = makeKeyEvent({ key: 'ArrowRight', target: iframeLink, ...mod });
+      const prevEvt = makeKeyEvent({ key: 'ArrowLeft', target: iframeLink, ...mod });
+      readerView.handleContentKeydown(nextEvt.event);
+      readerView.handleContentKeydown(prevEvt.event);
+      expect(nextEvt.isDefaultPrevented()).toBe(false);
+      expect(prevEvt.isDefaultPrevented()).toBe(false);
+    }
+
+    expect(onNavigateNext).not.toHaveBeenCalled();
+    expect(onNavigatePrevious).not.toHaveBeenCalled();
+  });
+
+  it('ignores cross-realm iframe form controls and contenteditable elements', () => {
+    const dom = installStubDom();
+    const onNavigateNext = vi.fn();
+    const onNavigatePrevious = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious,
+      onNavigateNext,
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    // Cross-realm iframe elements (plain objects not instanceof parent HTMLElement), including lowercase XHTML tags
+    const formTargets = [
+      { nodeType: 1, tagName: 'INPUT', isContentEditable: false },
+      { nodeType: 1, tagName: 'input', isContentEditable: false },
+      { nodeType: 1, tagName: 'TEXTAREA', isContentEditable: false },
+      { nodeType: 1, tagName: 'textarea', isContentEditable: false },
+      { nodeType: 1, tagName: 'SELECT', isContentEditable: false },
+      { nodeType: 1, tagName: 'select', isContentEditable: false },
+      { nodeType: 1, tagName: 'DIV', isContentEditable: true },
+    ];
+
+    for (const target of formTargets) {
+      const nextEvt = makeKeyEvent({ key: 'ArrowRight', target });
+      const prevEvt = makeKeyEvent({ key: 'PageUp', target });
+      readerView.handleContentKeydown(nextEvt.event);
+      readerView.handleContentKeydown(prevEvt.event);
+      expect(nextEvt.isDefaultPrevented()).toBe(false);
+      expect(prevEvt.isDefaultPrevented()).toBe(false);
+    }
+
+    expect(onNavigateNext).not.toHaveBeenCalled();
+    expect(onNavigatePrevious).not.toHaveBeenCalled();
+  });
+
+  it('stays inactive when hidden, when no session is active, when already defaultPrevented, or for non-Escape keys in scrolled mode', () => {
+    const dom = installStubDom();
+    const onNavigateNext = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext,
+      onSelectTocItem: vi.fn(),
+    });
+
+    let activeSession: BookSession | null = null;
+    readerView.bindKeyboardShortcuts(() => activeSession);
+
+    // 1. No active session
+    readerView.handleContentKeydown(makeKeyEvent({ key: 'ArrowRight' }).event);
+    expect(onNavigateNext).not.toHaveBeenCalled();
+
+    // 2. Active session, but readerView is hidden
+    activeSession = createFakeSession('paginated');
+    readerView.setHidden(true);
+    readerView.handleContentKeydown(makeKeyEvent({ key: 'ArrowRight' }).event);
+    expect(onNavigateNext).not.toHaveBeenCalled();
+
+    // 3. Visible session, but event is already defaultPrevented
+    readerView.showSession(activeSession);
+    readerView.handleContentKeydown(makeKeyEvent({ key: 'ArrowRight', defaultPrevented: true }).event);
+    expect(onNavigateNext).not.toHaveBeenCalled();
+
+    // 4. Scrolled mode ignores ArrowRight/PageDown but still closes TOC on Escape
+    activeSession = createFakeSession('scrolled', true);
+    readerView.showSession(activeSession);
+    readerView.setTocOpen(true);
+
+    const arrowRight = makeKeyEvent({ key: 'ArrowRight' });
+    readerView.handleContentKeydown(arrowRight.event);
+    expect(arrowRight.isDefaultPrevented()).toBe(false);
+    expect(onNavigateNext).not.toHaveBeenCalled();
+
+    const escapeEvt = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escapeEvt.event);
+    expect(escapeEvt.isDefaultPrevented()).toBe(true);
+    expect(readerView.isTocOpen()).toBe(false);
+  });
+});
