@@ -551,7 +551,8 @@ export const W3C_CHECKS = [
   {
     id: 'cnt-svg-support',
     group: 'cnt',
-    description: 'Verifies a standalone SVG spine content document (`content_001.svg`) renders an `<svg>` root with non-zero dimensions.',
+    description:
+      'Verifies a standalone SVG spine content document (`content_001.svg`) renders an `<svg>` (either as document root or inside a SEC-02 CSP XHTML wrapper) with graphics elements and non-zero dimensions.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -559,16 +560,39 @@ export const W3C_CHECKS = [
       }
       const info = await settled.frame.evaluate(() => {
         const root = document.documentElement;
-        if (!root || root.tagName.toLowerCase() !== 'svg') {
-          return { isSvg: false, width: 0, height: 0 };
+        if (!root) {
+          return { isSvg: false, wrapped: false, hasGraphics: false, width: 0, height: 0 };
         }
-        const r = root.getBoundingClientRect();
-        return { isSvg: true, width: r.width, height: r.height };
+        let svg = null;
+        let wrapped = false;
+        const rootTag = root.tagName.toLowerCase();
+        if (rootTag === 'svg') {
+          svg = root;
+        } else if (rootTag === 'html') {
+          const headMetas = document.head ? Array.from(document.head.querySelectorAll('meta[http-equiv]')) : [];
+          const hasCspMeta = headMetas.some(
+            (meta) => (meta.getAttribute('http-equiv') ?? '').trim().toLowerCase() === 'content-security-policy',
+          );
+          const bodyChildren = document.body ? Array.from(document.body.children) : [];
+          if (hasCspMeta && bodyChildren.length === 1 && bodyChildren[0].tagName.toLowerCase() === 'svg') {
+            svg = bodyChildren[0];
+            wrapped = true;
+          }
+        }
+        if (!svg) {
+          return { isSvg: false, wrapped, hasGraphics: false, width: 0, height: 0 };
+        }
+        const hasGraphics = Boolean(
+          svg.querySelector('path, rect, circle, ellipse, line, polyline, polygon, text, image, use'),
+        );
+        const r = svg.getBoundingClientRect();
+        return { isSvg: true, wrapped, hasGraphics, width: r.width, height: r.height };
       });
-      if (!info.isSvg || info.width <= 0 || info.height <= 0) {
+      if (!info.isSvg || !info.hasGraphics || info.width <= 0 || info.height <= 0) {
         return { pass: false, detail: `Standalone SVG spine document did not render (${JSON.stringify(info)})` };
       }
-      return { pass: true, detail: `Standalone SVG rendered (${Math.round(info.width)}x${Math.round(info.height)}px)` };
+      const prefix = info.wrapped ? 'XHTML-wrapped standalone SVG' : 'Standalone SVG';
+      return { pass: true, detail: `${prefix} rendered (${Math.round(info.width)}x${Math.round(info.height)}px)` };
     },
   },
   {
