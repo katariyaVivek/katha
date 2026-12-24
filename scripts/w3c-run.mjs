@@ -176,10 +176,12 @@ export async function runW3cSuite(options = {}) {
   let passed = 0;
   let failed = 0;
 
+  const checkById = new Map(W3C_CHECKS.map((check) => [check.id, check]));
+
   try {
     for (const check of W3C_CHECKS) {
       const testDir = join(testsDir, check.id);
-      const epubBuffer = packageEpubDirectory(testDir);
+      const epubBuffer = packageEpubDirectory(testDir, check.packageOptions);
       const blockedUrls = [];
 
       const context = await browser.newContext({
@@ -205,7 +207,8 @@ export async function runW3cSuite(options = {}) {
           if (!allTestSet.has(targetTestId)) {
             throw new Error(`W3C test "${targetTestId}" not found in ${testsDir}`);
           }
-          const targetBuffer = packageEpubDirectory(join(testsDir, targetTestId));
+          const targetCheck = checkById.get(targetTestId);
+          const targetBuffer = packageEpubDirectory(join(testsDir, targetTestId), targetCheck?.packageOptions);
           await page.locator('#epub-file-input').setInputFiles({
             name: `${targetTestId}.epub`,
             mimeType: 'application/epub+zip',

@@ -67,6 +67,35 @@ describe('scripts/w3c-zip.mjs', () => {
       expect(inflated.ok).toBe(true);
     }
   });
+
+  it('supports non-Deflate compressionMethod and multiDisk EOCD packaging options', async () => {
+    const dir = createTempDir();
+    writeFileSync(join(dir, 'mimetype'), 'application/epub+zip');
+    mkdirSync(join(dir, 'META-INF'), { recursive: true });
+    writeFileSync(join(dir, 'META-INF', 'container.xml'), '<container/>');
+    mkdirSync(join(dir, 'EPUB'), { recursive: true });
+    writeFileSync(join(dir, 'EPUB', 'content.xhtml'), '<html/>');
+
+    const mod = (await import(ZIP_MODULE)) as {
+      packageEpubDirectory: (dir: string, options?: { compressionMethod?: number; multiDisk?: boolean }) => Buffer;
+      ZIP_METHOD_STORE: number;
+      ZIP_METHOD_BZIP2: number;
+    };
+
+    const nonDeflateBuf = mod.packageEpubDirectory(dir, { compressionMethod: mod.ZIP_METHOD_BZIP2 });
+    const parsedNonDeflate = parseZipEntries(nonDeflateBuf);
+    expect(parsedNonDeflate.ok).toBe(true);
+    if (parsedNonDeflate.ok) {
+      expect(parsedNonDeflate.entries[0]?.method).toBe(mod.ZIP_METHOD_STORE);
+      for (const entry of parsedNonDeflate.entries.slice(1)) {
+        expect(entry.method).toBe(mod.ZIP_METHOD_BZIP2);
+      }
+    }
+
+    const multiDiskBuf = mod.packageEpubDirectory(dir, { multiDisk: true });
+    expect(multiDiskBuf.readUInt32LE(multiDiskBuf.length - 22)).toBe(0x06054b50);
+    expect(multiDiskBuf.readUInt16LE(multiDiskBuf.length - 22 + 4)).toBe(1);
+  });
 });
 
 describe('scripts/w3c-run.mjs', () => {

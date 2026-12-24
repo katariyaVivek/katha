@@ -13,11 +13,14 @@ interface W3cCheck {
   id: string;
   group: string;
   description: string;
+  packageOptions?: Record<string, unknown>;
   run: (ctx: Record<string, unknown>) => Promise<CheckResult>;
 }
 
 interface W3cChecksModule {
   MALFORMED_XHTML_ERROR_MESSAGE: string;
+  UNSUPPORTED_COMPRESSION_ERROR_MESSAGE: string;
+  MALFORMED_ARCHIVE_ERROR_MESSAGE: string;
   W3C_CHECKS: W3cCheck[];
 }
 
@@ -949,5 +952,100 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       },
       10_000,
     );
+  });
+
+  describe('ocf-* font obfuscation and invalid ZIP container checks', () => {
+    it('ocf-font_obfuscation passes when Lobster loads and applies on .font-truetype and fails otherwise', async () => {
+      const check = await getCheck('ocf-font_obfuscation');
+      const passFrame = createMockFrame(() => ({
+        loaded: true,
+        applied: true,
+        loadedFaces: ['Lobster'],
+        computedFamily: '"Lobster"',
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      const unloadedFrame = createMockFrame(() => ({
+        loaded: false,
+        applied: true,
+        loadedFaces: [],
+        computedFamily: '"Lobster"',
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [unloadedFrame] })))).pass).toBe(false);
+    });
+
+    it('ocf-font_obfuscation_bis passes when .font-truetype exists and Lobster does not load, and fails when Lobster loads or element is missing', async () => {
+      const check = await getCheck('ocf-font_obfuscation_bis');
+      const passFrame = createMockFrame(() => ({
+        found: true,
+        loaded: false,
+        loadedFaces: [],
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      const loadedFrame = createMockFrame(() => ({
+        found: true,
+        loaded: true,
+        loadedFaces: ['Lobster'],
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [loadedFrame] })))).pass).toBe(false);
+
+      const missingElFrame = createMockFrame(() => ({
+        found: false,
+        loaded: false,
+        loadedFaces: [],
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [missingElFrame] })))).pass).toBe(false);
+    });
+
+    it('ocf-zip-comp configures BZIP2 packaging and requires the unsupported compression rejection alert', async () => {
+      const { UNSUPPORTED_COMPRESSION_ERROR_MESSAGE, MALFORMED_ARCHIVE_ERROR_MESSAGE } = await loadChecksModule();
+      const check = await getCheck('ocf-zip-comp');
+      expect(check.packageOptions).toEqual({ compressionMethod: 12 });
+
+      const passPage = createMockPage({
+        errorVisible: true,
+        errorText: UNSUPPORTED_COMPRESSION_ERROR_MESSAGE,
+        readerVisible: false,
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      const wrongErrorPage = createMockPage({
+        errorVisible: true,
+        errorText: MALFORMED_ARCHIVE_ERROR_MESSAGE,
+        readerVisible: false,
+      });
+      expect((await check.run(createCtx(wrongErrorPage))).pass).toBe(false);
+
+      const renderedPage = createMockPage({
+        frames: [createMockFrame(() => 'rendered')],
+      });
+      expect((await check.run(createCtx(renderedPage))).pass).toBe(false);
+    });
+
+    it('ocf-zip-mult configures multiDisk packaging and requires the malformed archive rejection alert', async () => {
+      const { UNSUPPORTED_COMPRESSION_ERROR_MESSAGE, MALFORMED_ARCHIVE_ERROR_MESSAGE } = await loadChecksModule();
+      const check = await getCheck('ocf-zip-mult');
+      expect(check.packageOptions).toEqual({ multiDisk: true });
+
+      const passPage = createMockPage({
+        errorVisible: true,
+        errorText: MALFORMED_ARCHIVE_ERROR_MESSAGE,
+        readerVisible: false,
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      const wrongErrorPage = createMockPage({
+        errorVisible: true,
+        errorText: UNSUPPORTED_COMPRESSION_ERROR_MESSAGE,
+        readerVisible: false,
+      });
+      expect((await check.run(createCtx(wrongErrorPage))).pass).toBe(false);
+
+      const renderedPage = createMockPage({
+        frames: [createMockFrame(() => 'rendered')],
+      });
+      expect((await check.run(createCtx(renderedPage))).pass).toBe(false);
+    });
   });
 });

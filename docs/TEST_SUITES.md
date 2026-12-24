@@ -113,6 +113,10 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `ocf-url_link-relative` | `ocf` | Verifies a relative `../media/imgs/monastery.jpg` image link resolves and loads. |
 | `ocf-url_link-path-absolute` | `ocf` | Verifies a container-root path-absolute `/media/imgs/monastery.jpg` image link resolves and loads. |
 | `ocf-url_link-leaking-relative` | `ocf` | Verifies a relative link with excess `../` segments (`../../../../media/imgs/monastery.jpg`) resolves to the container root and loads. |
+| `ocf-font_obfuscation` | `ocf` | Verifies an obfuscated TrueType font (`Lobster.ttf`) de-obfuscates, loads via `document.fonts`, and applies to `.font-truetype`. |
+| `ocf-font_obfuscation_bis` | `ocf` | Verifies an obfuscated TrueType font using a mismatched publication identifier does not load via `document.fonts` on `.font-truetype`. |
+| `ocf-zip-comp` | `ocf` | Verifies an OCF ZIP container using non-Deflate compression (BZIP2) is rejected with an explicit unsupported compression error alert. |
+| `ocf-zip-mult` | `ocf` | Verifies a multi-disk OCF ZIP container (non-zero EOCD disk number) is rejected with an explicit malformed archive error alert. |
 | `pkg-spine-order` | `pkg` | Steps through all 4 spine items and verifies exact spine order (`first`, `second`, `third`, `last`) rather than filename or manifest order. |
 | `pkg-spine-order-svg` | `pkg` | Steps through all 4 SVG spine items and verifies exact order (`Page 1` through `Page 4`). |
 | `pkg-spine-duplicate-item-rendering` | `pkg` | Verifies duplicate `<itemref>` entries in the spine are not skipped (`Section 1 of 4` through `Section 4 of 4`). |
