@@ -7,10 +7,38 @@ import {
 } from './contract';
 import { buildSentencePosition } from './sentence-anchor';
 import type { EPUB } from './vendor/foliate-js/epub.js';
+import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
+import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export interface ResolvedNavigationTarget {
   readonly index: number;
   readonly anchor?: (doc: Document) => Element | Range | number;
+}
+
+export interface RelocateDetail {
+  readonly index?: number;
+  readonly range?: Range | null;
+  readonly fraction?: number;
+}
+
+function clampSectionFraction(fraction: unknown): number | undefined {
+  if (typeof fraction !== 'number' || !Number.isFinite(fraction)) {
+    return undefined;
+  }
+  return Math.min(1, Math.max(0, fraction));
+}
+
+function resolveBookBoundaries(
+  sectionIndex: number,
+  sections: readonly SectionInfo[],
+  rendererEl: Paginator | FixedLayout | null,
+): { readonly atStart: boolean; readonly atEnd: boolean } {
+  const candidate = rendererEl as { readonly atStart?: unknown; readonly atEnd?: unknown } | null;
+  const atStart =
+    typeof candidate?.atStart === 'boolean' ? candidate.atStart : sectionIndex <= 0;
+  const atEnd =
+    typeof candidate?.atEnd === 'boolean' ? candidate.atEnd : sectionIndex >= sections.length - 1;
+  return { atStart, atEnd };
 }
 
 export function resolveInitialTarget(
@@ -50,6 +78,7 @@ export interface PositionTrackerOptions {
   readonly sections: readonly SectionInfo[];
   readonly metadata: BookMetadata;
   readonly initialPosition: BookPosition;
+  readonly getRendererEl?: () => Paginator | FixedLayout | null;
   readonly onPositionChange?: (position: BookPosition) => void;
   readonly isClosed: () => boolean;
   readonly assertOpen: () => void;
@@ -58,12 +87,13 @@ export interface PositionTrackerOptions {
 export interface PositionTracker {
   getPosition(): BookPosition;
   setPosition(next: BookPosition, notify?: boolean): BookPosition;
-  handleRelocate(detail: { index?: number; range?: Range | null } | undefined): void;
+  refreshBoundaries(): BookPosition;
+  handleRelocate(detail: RelocateDetail | undefined): void;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
 }
 
 export function createPositionTracker(options: PositionTrackerOptions): PositionTracker {
-  const { book, sections, metadata, onPositionChange, isClosed, assertOpen } = options;
+  const { book, sections, metadata, getRendererEl, onPositionChange, isClosed, assertOpen } = options;
   let position: BookPosition = options.initialPosition;
   const sectionTextCache = new Map<number, string>();
 
@@ -94,15 +124,41 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
     return position;
   };
 
-  const handleRelocate = (detail: { index?: number; range?: Range | null } | undefined): void => {
+  const refreshBoundaries = (): BookPosition => {
+    const { atStart, atEnd } = resolveBookBoundaries(
+      position.sectionIndex,
+      sections,
+      getRendererEl?.() ?? null,
+    );
+    position = {
+      ...position,
+      atStart,
+      atEnd,
+    };
+    return position;
+  };
+
+  const handleRelocate = (detail: RelocateDetail | undefined): void => {
     if (isClosed()) return;
     if (typeof detail?.index === 'number' && detail.index >= 0 && detail.index < sections.length) {
-      position = buildSentencePosition(
+      const basePosition = buildSentencePosition(
         detail.index,
         book.sections[detail.index]?.cfi,
         detail.range,
         metadata.language,
       );
+      const { atStart, atEnd } = resolveBookBoundaries(
+        detail.index,
+        sections,
+        getRendererEl?.() ?? null,
+      );
+      const sectionFraction = clampSectionFraction(detail.fraction);
+      position = {
+        ...basePosition,
+        atStart,
+        atEnd,
+        ...(sectionFraction !== undefined ? { sectionFraction } : {}),
+      };
       onPositionChange?.(position);
     }
   };
@@ -129,6 +185,7 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
   return {
     getPosition,
     setPosition,
+    refreshBoundaries,
     handleRelocate,
     readPrefixText,
   };

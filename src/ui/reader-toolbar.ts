@@ -15,6 +15,8 @@ export interface ToolbarNavigationState {
   readonly paginated: boolean;
   readonly atFirstSection: boolean;
   readonly atLastSection: boolean;
+  readonly atStart?: boolean;
+  readonly atEnd?: boolean;
 }
 
 export interface ReaderToolbar {
@@ -138,8 +140,8 @@ export function createReaderToolbar(
     },
     updateNavigationState(state: ToolbarNavigationState): void {
       sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;
-      const nextPrevDisabled = state.paginated ? false : state.atFirstSection;
-      const nextNextDisabled = state.paginated ? false : state.atLastSection;
+      const nextPrevDisabled = state.paginated ? (state.atStart ?? false) : state.atFirstSection;
+      const nextNextDisabled = state.paginated ? (state.atEnd ?? false) : state.atLastSection;
 
       if (state.paginated) {
         prevSectionButton.textContent = 'Previous page';
