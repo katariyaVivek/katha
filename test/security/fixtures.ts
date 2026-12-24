@@ -1106,6 +1106,47 @@ export function createNoscriptMxssEpub(): Buffer {
   ]);
 }
 
+/**
+ * SEC-02 fixture: structurally valid EPUB containing unclosed EOF CSS tokens
+ * (`@import`, `url()`, `image-set()`, `-webkit-image-set()`, `src()`, and trailing lone
+ * backslash at EOF) plus SVG presentation attributes (`fill`, `stroke`, `filter`,
+ * `clip-path`, `mask`, `marker-start`, `marker-mid`, `marker-end`, `cursor`) carrying
+ * remote URLs and unsanitized `data:image/svg+xml` URIs.
+ */
+export function createUnclosedCssAndSvgAttrEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    `<style>@import "https://evil.example/eof-import.css</style>
+    <style>@import url(https://evil.example/eof-import-url.css</style>
+    <style>.eof-url { background-image: url("https://evil.example/eof-bg.png</style>
+    <style>.eof-svg-data { background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxyZWN0IHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIvPjwvc3ZnPg==</style>
+    <style>.eof-imageset { background-image: image-set("https://evil.example/eof-is.png\\</style>
+    <style>.eof-webkit-imageset { background-image: -webkit-image-set('data:image/svg+xml;base64,PHN2Zz4=</style>
+    <style>.eof-src { background-image: src("https://evil.example/eof-src.png</style>`,
+    `<h1>Chapter 1</h1>
+    <p class="eof-url eof-svg-data eof-imageset eof-webkit-imageset eof-src">Unclosed EOF CSS and SVG presentation attributes.</p>
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+      <defs>
+        <linearGradient id="safe-grad">
+          <stop offset="0%" stop-color="#1e3a8a" />
+          <stop offset="100%" stop-color="#3b82f6" />
+        </linearGradient>
+      </defs>
+      <rect id="hostile-svg-rect" width="60" height="40"
+        fill="url(https://evil.example/paint.svg#a) red"
+        stroke="url(data:image/svg+xml;base64,PHN2Zz4=)"
+        filter="url(https://evil.example/filter.svg#f"
+        clip-path="url(https://evil.example/clip.svg#c)"
+        mask="url(data:image/svg+xml,%3Csvg%2F%3E)"
+        marker-start="url(https://evil.example/m1.svg#s)"
+        marker-mid="url(https://evil.example/m2.svg#m)"
+        marker-end="url(https://evil.example/m3.svg#e)"
+        cursor="url(https://evil.example/cursor.png), auto" />
+      <rect id="safe-svg-rect" x="60" width="60" height="40" fill="url(#safe-grad)" />
+    </svg>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1390,5 +1431,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Parser-differential <noscript> mXSS smuggling script, onerror, remote img, and meta refresh in text/html chapter',
     expectArchiveValid: true,
     build: createNoscriptMxssEpub,
+  },
+  {
+    id: 'unclosed-css-and-svg-attrs',
+    invariantId: 'SEC-02',
+    threatCategory: 'Unclosed EOF CSS tokens (@import, url(), image-set(), src()) and URL-bearing SVG presentation attributes',
+    expectArchiveValid: true,
+    build: createUnclosedCssAndSvgAttrEpub,
   },
 ];

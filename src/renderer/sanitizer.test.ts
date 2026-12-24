@@ -375,6 +375,207 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(sanitizeCss(validStrings)).toBe(validStrings);
   });
 
+  it('neutralizes unclosed EOF CSS tokens (@import, url(), image-set(), -webkit-image-set(), src()) including trailing backslashes', () => {
+    const eofVectors: ReadonlyArray<{ name: string; input: string; expected: string }> = [
+      {
+        name: 'unclosed double-quoted @import at EOF',
+        input: '@import "https://evil.example/eof-dq.css',
+        expected: '/* stripped */',
+      },
+      {
+        name: 'unclosed single-quoted @import at EOF',
+        input: "@import 'https://evil.example/eof-sq.css",
+        expected: '/* stripped */',
+      },
+      {
+        name: 'unclosed @import with trailing lone backslash at EOF',
+        input: '@import "https://evil.example/eof-bs.css\\',
+        expected: '/* stripped */',
+      },
+      {
+        name: 'unclosed @import url("...") at EOF',
+        input: '@import url("https://evil.example/eof-url-dq.css',
+        expected: '/* stripped */',
+      },
+      {
+        name: "unclosed @import url('...') with trailing backslash at EOF",
+        input: "@import url('https://evil.example/eof-url-sq.css\\",
+        expected: '/* stripped */',
+      },
+      {
+        name: 'unclosed unquoted @import url(...) at EOF',
+        input: '@import url(https://evil.example/eof-url-unq.css',
+        expected: '/* stripped */',
+      },
+      {
+        name: 'unclosed @import with data:image/svg+xml at EOF',
+        input: '@import url("data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\'/>',
+        expected: '/* stripped */',
+      },
+      {
+        name: 'unclosed double-quoted url() at EOF',
+        input: '.a { background: url("https://evil.example/eof-bg.png',
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed single-quoted url() with trailing backslash at EOF',
+        input: ".a { background: url('https://evil.example/eof-bg-bs.png\\",
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed unquoted url() at EOF',
+        input: '.a { background: url(https://evil.example/eof-unq.png',
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed url() with data:image/svg+xml at EOF',
+        input: '.a { background: url("data:image/svg+xml;base64,PHN2Zz4=',
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed image-set() with unclosed double-quoted remote URL at EOF',
+        input: '.a { background: image-set("https://evil.example/eof-is.png',
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed image-set() with trailing lone backslash at EOF',
+        input: '.a { background: image-set("https://evil.example/eof-is-bs.png\\',
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed image-set() with unquoted url() at EOF',
+        input: '.a { background: image-set(url(https://evil.example/eof-is-url.png',
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed -webkit-image-set() with data:image/svg+xml at EOF',
+        input: ".a { background: -webkit-image-set('data:image/svg+xml,<svg/>",
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed src() with unclosed remote string at EOF',
+        input: '.a { background: src("https://evil.example/eof-src.png',
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed src() with trailing lone backslash at EOF',
+        input: '.a { background: src("https://evil.example/eof-src-bs.png\\',
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed src() with data:image/svg+xml at EOF',
+        input: ".a { background: src('data:image/svg+xml;base64,PHN2Zz4=",
+        expected: '.a { background: none',
+      },
+    ];
+
+    for (const vector of eofVectors) {
+      const cleaned = sanitizeCss(vector.input);
+      expect(cleaned, `Failed EOF vector: ${vector.name}`).toBe(vector.expected);
+      expect(cleaned, `Residual threat in: ${vector.name}`).not.toMatch(/evil\.example|image\/svg\+xml/i);
+    }
+
+    // Mixed image-set keeps safe local candidate while dropping unclosed EOF remote candidate
+    expect(
+      sanitizeCss('.a { background: image-set("local.png" 1x, "https://evil.example/eof.png\\'),
+    ).toBe('.a { background: image-set("local.png" 1x)');
+  });
+
+  it('sanitizes SVG presentation attributes that accept CSS url() values while preserving local fragment references', () => {
+    const svg = new FakeElement('svg', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
+    const hostileRect = new FakeElement(
+      'rect',
+      {
+        fill: 'url(https://evil.example/p.svg#a) red',
+        stroke: 'url("data:image/svg+xml;base64,PHN2Zz4=")',
+        filter: 'url(https://evil.example/f.svg#blur',
+        'clip-path': 'url("https://evil.example/c.svg#clip")',
+        mask: "url('data:image/svg+xml,<svg/>')",
+        'marker-start': 'url(https://evil.example/m1.svg#s)',
+        'marker-mid': 'url(https://evil.example/m2.svg#m)',
+        'marker-end': 'url(https://evil.example/m3.svg#e)',
+        cursor: 'url("https://evil.example/cur.png"), auto',
+      },
+      { namespaceURI: 'http://www.w3.org/2000/svg' },
+    );
+    const commentOnlyRect = new FakeElement(
+      'rect',
+      { filter: '/* comment only */' },
+      { namespaceURI: 'http://www.w3.org/2000/svg' },
+    );
+    const safeRect = new FakeElement(
+      'rect',
+      {
+        fill: 'url(#grad1)',
+        stroke: '#1e3a8a',
+        'clip-path': 'url(#clip)',
+        filter: 'url(#local-blur)',
+        mask: 'url(#local-mask)',
+        'marker-start': 'url(#arrow-start)',
+        'marker-mid': 'url(#arrow-mid)',
+        'marker-end': 'url(#arrow-end)',
+        cursor: 'pointer',
+      },
+      { namespaceURI: 'http://www.w3.org/2000/svg' },
+    );
+    svg.appendChild(hostileRect);
+    svg.appendChild(commentOnlyRect);
+    svg.appendChild(safeRect);
+
+    const head = new FakeElement('head');
+    const body = new FakeElement('body');
+    body.appendChild(svg);
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const fakeDoc = new FakeDocument(root, head);
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          return fakeDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    expect(result.content).not.toMatch(/evil\.example|image\/svg\+xml/i);
+
+    // Hostile SVG presentation attributes have remote / SVG data URLs neutralized
+    expect(hostileRect.getAttribute('fill')).toBe('none red');
+    expect(hostileRect.getAttribute('stroke')).toBe('none');
+    expect(hostileRect.getAttribute('filter')).toBe('none');
+    expect(hostileRect.getAttribute('clip-path')).toBe('none');
+    expect(hostileRect.getAttribute('mask')).toBe('none');
+    expect(hostileRect.getAttribute('marker-start')).toBe('none');
+    expect(hostileRect.getAttribute('marker-mid')).toBe('none');
+    expect(hostileRect.getAttribute('marker-end')).toBe('none');
+    expect(hostileRect.getAttribute('cursor')).toBe('none, auto');
+
+    // Empty-after-sanitization attribute is removed
+    expect(commentOnlyRect.getAttribute('filter')).toBeNull();
+
+    // Safe local fragment references and plain values are preserved unchanged
+    expect(safeRect.getAttribute('fill')).toBe('url(#grad1)');
+    expect(safeRect.getAttribute('stroke')).toBe('#1e3a8a');
+    expect(safeRect.getAttribute('clip-path')).toBe('url(#clip)');
+    expect(safeRect.getAttribute('filter')).toBe('url(#local-blur)');
+    expect(safeRect.getAttribute('mask')).toBe('url(#local-mask)');
+    expect(safeRect.getAttribute('marker-start')).toBe('url(#arrow-start)');
+    expect(safeRect.getAttribute('marker-mid')).toBe('url(#arrow-mid)');
+    expect(safeRect.getAttribute('marker-end')).toBe('url(#arrow-end)');
+    expect(safeRect.getAttribute('cursor')).toBe('pointer');
+  });
+
   it('strips <template>, <frame>, <frameset>, ping, disallowed <link rel>, unsafe imagesrcset, and prevents </style breakout', async () => {
     const head = new FakeElement('head');
     head.appendChild(new FakeElement('link', { rel: 'preload', as: 'image', imagesrcset: 'https://evil.example/a.png 1x' }));
