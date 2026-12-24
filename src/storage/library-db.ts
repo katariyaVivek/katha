@@ -257,7 +257,6 @@ export function createIndexedDbLibraryStore(
     maxBookCount: limits?.maxBookCount ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookCount,
   };
   let dbPromise: Promise<IDBDatabase> | null = null;
-  let saveQueue: Promise<void> = Promise.resolve();
 
   const openDb = (): Promise<IDBDatabase> => {
     if (!idbFactory) {
@@ -326,20 +325,18 @@ export function createIndexedDbLibraryStore(
     },
 
     async saveBook(input: SaveBookInput): Promise<StoredBookMetadata> {
-      const runSave = async (): Promise<StoredBookMetadata> => {
-        try {
-          const db = await openDb();
-          const now = Date.now();
-          const buffer = toArrayBuffer(input.data);
-          const contentHash = await computeContentHash(buffer);
-          const clamped = clampSaveMetadata(input);
+      try {
+        const db = await openDb();
+        const buffer = toArrayBuffer(input.data);
+        const contentHash = await computeContentHash(buffer);
+        const clamped = clampSaveMetadata(input);
 
-          const readTx = db.transaction(STORE_BOOKS, 'readonly');
-          const readDone = transactionComplete(readTx);
-          const existingBooks = await requestToPromise<StoredBookMetadata[]>(
-            readTx.objectStore(STORE_BOOKS).getAll(),
-          );
-          await readDone;
+        const tx = db.transaction([STORE_BOOKS, STORE_BLOBS], 'readwrite');
+        const done = transactionComplete(tx);
+        try {
+          const booksStore = tx.objectStore(STORE_BOOKS);
+          const existingBooks = await requestToPromise<StoredBookMetadata[]>(booksStore.getAll());
+          const now = Date.now();
 
           const existingById =
             input.id !== undefined ? existingBooks.find((book) => book.id === input.id) : undefined;
@@ -404,25 +401,26 @@ export function createIndexedDbLibraryStore(
             lastOpenedAt: now,
           };
 
-          const tx = db.transaction([STORE_BOOKS, STORE_BLOBS], 'readwrite');
-          const done = transactionComplete(tx);
-          tx.objectStore(STORE_BOOKS).put(metadata);
+          booksStore.put(metadata);
           if (!isSameContentHash) {
             tx.objectStore(STORE_BLOBS).put({ id: metadata.id, data: buffer });
           }
           await done;
           return metadata;
         } catch (err) {
-          throw classifyStorageError(err, 'Could not save the book to browser storage.');
+          done.catch(() => undefined);
+          if (typeof tx.abort === 'function') {
+            try {
+              tx.abort();
+            } catch {
+              // Ignore InvalidStateError if the transaction already finished or aborted.
+            }
+          }
+          throw err;
         }
-      };
-
-      const resultPromise = saveQueue.then(runSave, runSave);
-      saveQueue = resultPromise.then(
-        () => undefined,
-        () => undefined,
-      );
-      return resultPromise;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save the book to browser storage.');
+      }
     },
 
     async getBook(id: string): Promise<StoredBookRecord | null> {

@@ -12,14 +12,69 @@ interface MockStoreState {
   records: Map<string, unknown>;
 }
 
+interface MockTransactionState {
+  scope: Set<string>;
+  mode: IDBTransactionMode;
+  started: boolean;
+  finished: boolean;
+  start: () => void;
+}
+
 interface MockDbState {
   version: number;
   stores: Map<string, MockStoreState>;
+  activeTransactions: Set<MockTransactionState>;
+  waitingTransactions: MockTransactionState[];
+}
+
+function transactionsConflict(a: MockTransactionState, b: MockTransactionState): boolean {
+  if (a.mode === 'readonly' && b.mode === 'readonly') {
+    return false;
+  }
+  for (const storeName of a.scope) {
+    if (b.scope.has(storeName)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scheduleTransactions(dbState: MockDbState): void {
+  const remaining: MockTransactionState[] = [];
+  for (const candidate of dbState.waitingTransactions) {
+    if (candidate.finished) {
+      continue;
+    }
+    let blocked = false;
+    for (const active of dbState.activeTransactions) {
+      if (transactionsConflict(active, candidate)) {
+        blocked = true;
+        break;
+      }
+    }
+    if (!blocked) {
+      for (const earlier of remaining) {
+        if (transactionsConflict(earlier, candidate)) {
+          blocked = true;
+          break;
+        }
+      }
+    }
+    if (blocked) {
+      remaining.push(candidate);
+    } else {
+      candidate.started = true;
+      dbState.activeTransactions.add(candidate);
+      candidate.start();
+    }
+  }
+  dbState.waitingTransactions = remaining;
 }
 
 function createMockIdbFactory(options?: {
   failPutWithQuota?: boolean;
   onBlobPut?: () => void;
+  onBooksGetAll?: () => void;
   seedV1Db?: { name: string; books: Array<Record<string, unknown>>; blobs: Array<Record<string, unknown>> };
 }): IDBFactory {
   const databases = new Map<string, MockDbState>();
@@ -39,37 +94,22 @@ function createMockIdbFactory(options?: {
         ['books', { keyPath: 'id', records: booksMap }],
         ['blobs', { keyPath: 'id', records: blobsMap }],
       ]),
+      activeTransactions: new Set(),
+      waitingTransactions: [],
     });
   }
-
-  const makeRequest = <T>(executor: () => T): IDBRequest<T> => {
-    const req = {
-      result: undefined as unknown as T,
-      error: null as DOMException | null,
-      onsuccess: null as ((ev: Event) => void) | null,
-      onerror: null as ((ev: Event) => void) | null,
-    } as unknown as IDBRequest<T>;
-
-    queueMicrotask(() => {
-      try {
-        (req as unknown as { result: T }).result = executor();
-        req.onsuccess?.(new Event('success'));
-      } catch (err) {
-        (req as unknown as { error: DOMException }).error =
-          err instanceof DOMException ? err : new DOMException(String(err), 'UnknownError');
-        req.onerror?.(new Event('error'));
-      }
-    });
-
-    return req;
-  };
 
   return {
     open(name: string, requestedVersion = 1): IDBOpenDBRequest {
       let state = databases.get(name);
       const needsUpgrade = !state || requestedVersion > state.version;
       if (!state) {
-        state = { version: 0, stores: new Map() };
+        state = {
+          version: 0,
+          stores: new Map(),
+          activeTransactions: new Set(),
+          waitingTransactions: [],
+        };
         databases.set(name, state);
       }
 
@@ -85,51 +125,150 @@ function createMockIdbFactory(options?: {
           state.stores.set(storeName, { keyPath, records: new Map() });
           return {} as IDBObjectStore;
         },
-        transaction: (_storeNames: string | string[]) => {
+        transaction: (storeNames: string | string[], mode: IDBTransactionMode = 'readonly') => {
+          const scope = new Set(Array.isArray(storeNames) ? storeNames : [storeNames]);
           let txError: DOMException | null = null;
+          const pendingRequests: Array<() => void> = [];
+          let pumpScheduled = false;
+
+          const finishTx = (outcome: 'complete' | 'error' | 'abort'): void => {
+            if (txState.finished) {
+              return;
+            }
+            txState.finished = true;
+            pendingRequests.length = 0;
+            state.activeTransactions.delete(txState);
+            scheduleTransactions(state);
+
+            if (outcome === 'error') {
+              (tx as unknown as { error: DOMException | null }).error = txError;
+              tx.onerror?.(new Event('error'));
+            } else if (outcome === 'abort') {
+              (tx as unknown as { error: DOMException | null }).error =
+                txError ?? new DOMException('Transaction aborted', 'AbortError');
+              queueMicrotask(() => {
+                tx.onabort?.(new Event('abort'));
+              });
+            } else {
+              tx.oncomplete?.(new Event('complete'));
+            }
+          };
+
+          const schedulePump = (): void => {
+            if (pumpScheduled || !txState.started || txState.finished) {
+              return;
+            }
+            pumpScheduled = true;
+            queueMicrotask(() => {
+              pumpScheduled = false;
+              if (txState.finished) {
+                return;
+              }
+              if (pendingRequests.length > 0) {
+                const next = pendingRequests.shift()!;
+                next();
+                if (!txState.finished) {
+                  schedulePump();
+                }
+                return;
+              }
+              finishTx(txError ? 'error' : 'complete');
+            });
+          };
+
+          const txState: MockTransactionState = {
+            scope,
+            mode,
+            started: false,
+            finished: false,
+            start: () => {
+              schedulePump();
+            },
+          };
+
+          const makeRequest = <T>(executor: () => T): IDBRequest<T> => {
+            const req = {
+              result: undefined as unknown as T,
+              error: null as DOMException | null,
+              onsuccess: null as ((ev: Event) => void) | null,
+              onerror: null as ((ev: Event) => void) | null,
+            } as unknown as IDBRequest<T>;
+
+            pendingRequests.push(() => {
+              try {
+                (req as unknown as { result: T }).result = executor();
+                req.onsuccess?.(new Event('success'));
+              } catch (err) {
+                const domErr =
+                  err instanceof DOMException ? err : new DOMException(String(err), 'UnknownError');
+                (req as unknown as { error: DOMException }).error = domErr;
+                txError = txError ?? domErr;
+                req.onerror?.(new Event('error'));
+              }
+            });
+
+            if (txState.started && !txState.finished) {
+              schedulePump();
+            }
+
+            return req;
+          };
+
           const tx = {
             error: null as DOMException | null,
             oncomplete: null as ((ev: Event) => void) | null,
             onerror: null as ((ev: Event) => void) | null,
             onabort: null as ((ev: Event) => void) | null,
+            abort: () => {
+              finishTx('abort');
+            },
             objectStore: (storeName: string) => {
+              if (!scope.has(storeName)) {
+                throw new DOMException(`Store ${storeName} is not in transaction scope`, 'NotFoundError');
+              }
               const storeState = state.stores.get(storeName);
               if (!storeState) {
                 throw new Error(`Missing store ${storeName}`);
               }
               return {
-                getAll: () => makeRequest(() => Array.from(storeState.records.values())),
+                getAll: () =>
+                  makeRequest(() => {
+                    if (storeName === 'books') {
+                      options?.onBooksGetAll?.();
+                    }
+                    return Array.from(storeState.records.values());
+                  }),
                 get: (key: string) => makeRequest(() => storeState.records.get(key)),
-                put: (value: Record<string, unknown>) => {
-                  if (options?.failPutWithQuota) {
-                    txError = new DOMException('Quota exceeded', 'QuotaExceededError');
-                  } else {
+                put: (value: Record<string, unknown>) =>
+                  makeRequest(() => {
+                    if (options?.failPutWithQuota) {
+                      txError = new DOMException('Quota exceeded', 'QuotaExceededError');
+                      return undefined;
+                    }
+                    if (txError) {
+                      return undefined;
+                    }
                     if (storeName === 'blobs') {
                       options?.onBlobPut?.();
                     }
                     const key = String(value[storeState.keyPath]);
                     storeState.records.set(key, value);
-                  }
-                  return {} as IDBRequest;
-                },
-                delete: (key: string) => {
-                  storeState.records.delete(key);
-                  return {} as IDBRequest;
-                },
+                    return key;
+                  }),
+                delete: (key: string) =>
+                  makeRequest(() => {
+                    if (txError) {
+                      return undefined;
+                    }
+                    storeState.records.delete(key);
+                    return undefined;
+                  }),
               } as unknown as IDBObjectStore;
             },
           } as unknown as IDBTransaction;
 
-          queueMicrotask(() => {
-            queueMicrotask(() => {
-              if (txError) {
-                (tx as unknown as { error: DOMException }).error = txError;
-                tx.onerror?.(new Event('error'));
-              } else {
-                tx.oncomplete?.(new Event('complete'));
-              }
-            });
-          });
+          state.waitingTransactions.push(txState);
+          scheduleTransactions(state);
 
           return tx;
         },
@@ -565,5 +704,197 @@ describe('IndexedDB library storage', () => {
       cfi: exactLimit,
       updatedAt: 3000,
     });
+  });
+
+  it('enforces deduplication and quotas atomically across concurrent multi-instance saveBook calls', async () => {
+    let blobPutCount = 0;
+    const dedupeFactory = createMockIdbFactory({
+      onBlobPut: () => {
+        blobPutCount += 1;
+      },
+    });
+    const limits = { maxBookCount: 1, maxTotalBytes: 10 };
+    const tabA = createIndexedDbLibraryStore('katha-concurrent-dedupe-db', dedupeFactory, limits);
+    const tabB = createIndexedDbLibraryStore('katha-concurrent-dedupe-db', dedupeFactory, limits);
+
+    const payload = new Uint8Array([1, 2, 3, 4, 5, 6]);
+    const nowSpy = vi.spyOn(Date, 'now');
+    let tick = 1_000;
+    nowSpy.mockImplementation(() => {
+      tick += 100;
+      return tick;
+    });
+    try {
+      const [first, second] = await Promise.all([
+        tabA.saveBook({
+          title: 'Shared Book (Tab A)',
+          authors: ['Author A'],
+          fileName: 'shared-a.epub',
+          data: payload,
+        }),
+        tabB.saveBook({
+          title: 'Shared Book (Tab B)',
+          authors: ['Author A'],
+          fileName: 'shared-b.epub',
+          data: new Uint8Array(payload),
+        }),
+      ]);
+
+      expect(first.id).toBe(second.id);
+      expect(first.contentHash).toBe(second.contentHash);
+      expect(second.addedAt).toBe(first.addedAt);
+      expect(second.lastOpenedAt).toBeGreaterThan(first.lastOpenedAt);
+      expect(blobPutCount).toBe(1);
+
+      const books = await tabA.listBooks();
+      expect(books).toHaveLength(1);
+      const loaded = await tabB.getBook(first.id);
+      expect(loaded).not.toBeNull();
+      expect(Array.from(new Uint8Array(loaded!.data))).toEqual([1, 2, 3, 4, 5, 6]);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Concurrent distinct saves across two instances enforce maxBookCount
+    const countFactory = createMockIdbFactory();
+    const countTabA = createIndexedDbLibraryStore('katha-concurrent-count-db', countFactory, {
+      maxBookCount: 1,
+      maxTotalBytes: 100,
+    });
+    const countTabB = createIndexedDbLibraryStore('katha-concurrent-count-db', countFactory, {
+      maxBookCount: 1,
+      maxTotalBytes: 100,
+    });
+
+    const countResults = await Promise.allSettled([
+      countTabA.saveBook({
+        title: 'Book One',
+        authors: [],
+        fileName: 'one.epub',
+        data: new Uint8Array([1, 2, 3, 4, 5, 6]),
+      }),
+      countTabB.saveBook({
+        title: 'Book Two',
+        authors: [],
+        fileName: 'two.epub',
+        data: new Uint8Array([7, 8, 9, 10, 11, 12]),
+      }),
+    ]);
+
+    const countFulfilled = countResults.filter((r) => r.status === 'fulfilled');
+    const countRejected = countResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(countFulfilled).toHaveLength(1);
+    expect(countRejected).toHaveLength(1);
+    expect(countRejected[0]!.reason).toBeInstanceOf(LibraryStorageError);
+    expect((countRejected[0]!.reason as LibraryStorageError).code).toBe('QUOTA_EXCEEDED');
+    expect(await countTabA.listBooks()).toHaveLength(1);
+
+    // Concurrent distinct saves across two instances enforce maxTotalBytes
+    const byteFactory = createMockIdbFactory();
+    const byteTabA = createIndexedDbLibraryStore('katha-concurrent-bytes-db', byteFactory, {
+      maxBookCount: 5,
+      maxTotalBytes: 10,
+    });
+    const byteTabB = createIndexedDbLibraryStore('katha-concurrent-bytes-db', byteFactory, {
+      maxBookCount: 5,
+      maxTotalBytes: 10,
+    });
+
+    const byteResults = await Promise.allSettled([
+      byteTabA.saveBook({
+        title: 'Six Bytes A',
+        authors: [],
+        fileName: 'a.epub',
+        data: new Uint8Array([1, 2, 3, 4, 5, 6]),
+      }),
+      byteTabB.saveBook({
+        title: 'Six Bytes B',
+        authors: [],
+        fileName: 'b.epub',
+        data: new Uint8Array([11, 12, 13, 14, 15, 16]),
+      }),
+    ]);
+
+    const byteFulfilled = byteResults.filter((r) => r.status === 'fulfilled');
+    const byteRejected = byteResults.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(byteFulfilled).toHaveLength(1);
+    expect(byteRejected).toHaveLength(1);
+    expect(byteRejected[0]!.reason).toBeInstanceOf(LibraryStorageError);
+    expect((byteRejected[0]!.reason as LibraryStorageError).code).toBe('QUOTA_EXCEEDED');
+    const savedByteBooks = await byteTabA.listBooks();
+    expect(savedByteBooks).toHaveLength(1);
+    expect(savedByteBooks[0]?.byteSize).toBe(6);
+  });
+
+  it('prevents orphaned metadata when deleteBook interleaves with a deduplicated saveBook', async () => {
+    const payload = new Uint8Array([42, 43, 44, 45]);
+
+    // Case 1: deleteBook is triggered while a deduplicated saveBook holds the readwrite transaction
+    let triggerDeleteDuringSave: (() => void) | null = null;
+    const factory1 = createMockIdbFactory({
+      onBooksGetAll: () => {
+        triggerDeleteDuringSave?.();
+      },
+    });
+    const tab1A = createIndexedDbLibraryStore('katha-interleave-1-db', factory1);
+    const tab1B = createIndexedDbLibraryStore('katha-interleave-1-db', factory1);
+
+    const initial1 = await tab1A.saveBook({
+      title: 'Original Book',
+      authors: ['Author'],
+      fileName: 'orig.epub',
+      data: payload,
+    });
+    // Warm tab1B's DB connection so deleteBook opens its transaction immediately when triggered
+    await tab1B.listBooks();
+
+    let deletePromise: Promise<void> | null = null;
+    triggerDeleteDuringSave = () => {
+      triggerDeleteDuringSave = null;
+      deletePromise = tab1B.deleteBook(initial1.id);
+    };
+
+    await tab1A.saveBook({
+      title: 'Original Book (Re-opened)',
+      authors: ['Author'],
+      fileName: 'orig-2.epub',
+      data: new Uint8Array(payload),
+    });
+    expect(deletePromise).not.toBeNull();
+    await deletePromise!;
+
+    // saveBook committed first, then deleteBook removed both metadata and blob cleanly
+    expect(await tab1A.listBooks()).toEqual([]);
+    expect(await tab1A.getBook(initial1.id)).toBeNull();
+
+    // Case 2: deleteBook starts first while another tab concurrently runs a deduplicated saveBook
+    const factory2 = createMockIdbFactory();
+    const tab2A = createIndexedDbLibraryStore('katha-interleave-2-db', factory2);
+    const tab2B = createIndexedDbLibraryStore('katha-interleave-2-db', factory2);
+
+    const initial2 = await tab2A.saveBook({
+      title: 'Original Book 2',
+      authors: ['Author'],
+      fileName: 'orig2.epub',
+      data: payload,
+    });
+    await tab2B.listBooks();
+
+    const [, savedAfterDelete] = await Promise.all([
+      tab2B.deleteBook(initial2.id),
+      tab2A.saveBook({
+        title: 'Original Book 2 (Re-saved)',
+        authors: ['Author'],
+        fileName: 'orig2-resaved.epub',
+        data: new Uint8Array(payload),
+      }),
+    ]);
+
+    // deleteBook ran first, so saveBook saw no existing book and persisted both metadata and blob
+    const booksAfter = await tab2A.listBooks();
+    expect(booksAfter).toHaveLength(1);
+    const loadedAfter = await tab2A.getBook(savedAfterDelete.id);
+    expect(loadedAfter).not.toBeNull();
+    expect(Array.from(new Uint8Array(loadedAfter!.data))).toEqual([42, 43, 44, 45]);
   });
 });
