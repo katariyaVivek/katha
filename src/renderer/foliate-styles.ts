@@ -48,6 +48,68 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
   },
 };
 
+const THEME_CONTENT_ELEMENTS = [
+  'p',
+  'div',
+  'span',
+  'li',
+  'ul',
+  'ol',
+  'dl',
+  'dd',
+  'dt',
+  'blockquote',
+  'pre',
+  'code',
+  'kbd',
+  'samp',
+  'var',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'th',
+  'td',
+  'caption',
+  'figure',
+  'figcaption',
+  'aside',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'nav',
+  'main',
+  'address',
+  'details',
+  'summary',
+  'mark',
+  'small',
+  'sub',
+  'sup',
+  'em',
+  'strong',
+  'b',
+  'i',
+  'u',
+  's',
+  'abbr',
+  'cite',
+  'q',
+  'dfn',
+  'time',
+  'label',
+] as const;
+
+const THEME_CONTENT_SELECTOR = THEME_CONTENT_ELEMENTS.join(', ');
+
 export function normalizeTheme(theme?: unknown): ReadingTheme | undefined {
   return theme === 'light' || theme === 'sepia' || theme === 'dark' || theme === 'high-contrast'
     ? theme
@@ -163,13 +225,17 @@ export function buildReaderContentStyles(
   color: ${palette.color} !important;
   background-color: ${palette.background} !important;
 }
-body, p, div, span, li, blockquote, dd, dt, h1, h2, h3, h4, h5, h6 {
+${THEME_CONTENT_SELECTOR} {
   color: ${palette.color} !important;
+  background-color: transparent !important;
 }
-a:any-link {
+a:any-link,
+a:any-link :is(${THEME_CONTENT_SELECTOR}) {
   color: ${palette.link} !important;
+  background-color: transparent !important;
 }
-a:visited {
+a:visited,
+a:visited :is(${THEME_CONTENT_SELECTOR}) {
   color: ${palette.visited} !important;
 }`
     : `@media (prefers-color-scheme: dark) {
@@ -215,13 +281,17 @@ a:visited {
     color: CanvasText !important;
     background-color: Canvas !important;
   }
-  body, p, div, span, li, blockquote, dd, dt, h1, h2, h3, h4, h5, h6 {
+  ${THEME_CONTENT_SELECTOR} {
     color: CanvasText !important;
+    background-color: transparent !important;
   }
-  a:any-link {
+  a:any-link,
+  a:any-link :is(${THEME_CONTENT_SELECTOR}) {
     color: LinkText !important;
+    background-color: transparent !important;
   }
-  a:visited {
+  a:visited,
+  a:visited :is(${THEME_CONTENT_SELECTOR}) {
     color: VisitedText !important;
   }
   :focus-visible {
