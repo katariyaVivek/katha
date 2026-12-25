@@ -82,6 +82,9 @@ interface MockPageOptions {
   onRoleButtonClick?: (name: string) => void;
   onSetViewportSize?: (size: { width: number; height: number }) => void;
   onKeyPress?: (key: string) => void;
+  isFootnoteDialogVisible?: () => boolean;
+  getFootnoteDialogBody?: () => string;
+  onFootnoteClose?: () => void;
 }
 
 async function loadChecksModule(): Promise<W3cChecksModule> {
@@ -160,6 +163,9 @@ function createMockPage(options: MockPageOptions = {}) {
     onRoleButtonClick,
     onSetViewportSize,
     onKeyPress,
+    isFootnoteDialogVisible,
+    getFootnoteDialogBody,
+    onFootnoteClose,
   } = options;
   let tocPanelVisible = false;
   let currentViewport = { width: 1280, height: 800 };
@@ -171,6 +177,7 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#reader-view') return readerVisible;
         if (selector === '#book-list') return true;
         if (selector === '#toc-panel') return tocPanelVisible;
+        if (selector === '#footnote-dialog') return isFootnoteDialogVisible?.() ?? false;
         return false;
       },
       isDisabled: async () => {
@@ -181,6 +188,7 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#error-region') return errorText;
         if (selector === '#page-heading') return pageHeading;
         if (selector === '#section-indicator') return getSectionIndicator?.() ?? '';
+        if (selector === '#footnote-dialog-body') return getFootnoteDialogBody?.() ?? '';
         return '';
       },
       waitFor: async () => undefined,
@@ -188,6 +196,8 @@ function createMockPage(options: MockPageOptions = {}) {
       click: async () => {
         if (selector === '#next-section') {
           onNextSection?.();
+        } else if (selector === '#footnote-close-button') {
+          onFootnoteClose?.();
         }
       },
     }),
@@ -2157,5 +2167,90 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await svgCheck.run(createCtx(makeEmbeddedPage('svg', true)))).pass).toBe(true);
       expect((await svgCheck.run(createCtx(makeEmbeddedPage('svg', false)))).pass).toBe(false);
     }, 15_000);
+  });
+
+  describe('pss-support and pss-support_ignore-title', () => {
+    it('pss-support passes when clicking #the_note opens #footnote-dialog with expected text and fails otherwise', async () => {
+      const check = await getCheck('pss-support');
+
+      const makePage = (mode: 'pass' | 'no-dialog' | 'wrong-text') => {
+        let dialogOpen = false;
+        let dialogBody = '';
+        const frame = createMockFrame(
+          () => 'This Reading System supports structural semantics if a text appears as a footnote.',
+          'blob:http://127.0.0.1/content_001.xhtml',
+          {
+            onLinkClick: (selector) => {
+              if (selector === 'a[href="#the_note"]' && mode !== 'no-dialog') {
+                dialogOpen = true;
+                dialogBody =
+                  mode === 'pass'
+                    ? 'This text is meant to appear as a footnote.'
+                    : 'Unexpected footnote body.';
+              }
+            },
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          isFootnoteDialogVisible: () => dialogOpen,
+          getFootnoteDialogBody: () => dialogBody,
+        });
+      };
+
+      expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('wrong-text')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('no-dialog')))).pass).toBe(false);
+    }, 10_000);
+
+    it('pss-support_ignore-title passes when page 1 opens footnote and page 2 stays hidden, and fails if page 2 leaks title', async () => {
+      const check = await getCheck('pss-support_ignore-title');
+
+      const makePage = (mode: 'pass' | 'page1-missing' | 'page2-leaks-title') => {
+        let pageIdx = 0;
+        let dialogOpen = false;
+        let dialogBody = '';
+        const frame1 = createMockFrame(
+          () =>
+            'This Reading System supports structural semantics if a text appears as a footnote when clicking on this link.',
+          'blob:http://127.0.0.1/content_001.xhtml',
+          {
+            onLinkClick: (selector) => {
+              if (selector === 'a[href="#the_note"]' && mode !== 'page1-missing') {
+                dialogOpen = true;
+                dialogBody = 'This text is meant to appear as a footnote.';
+              }
+            },
+          },
+        );
+        const frame2 = createMockFrame(
+          () => 'The test passes if no footnote appears on this page when clicking on this link.',
+          'blob:http://127.0.0.1/content_002.xhtml',
+          {
+            onLinkClick: (selector) => {
+              if (selector === 'a[href="#the_note"]' && mode === 'page2-leaks-title') {
+                dialogOpen = true;
+                dialogBody = 'Ignore structural semantics on title — title set as a footnote';
+              }
+            },
+          },
+        );
+        return createMockPage({
+          getFrames: () => [pageIdx === 0 ? frame1 : frame2],
+          isFootnoteDialogVisible: () => dialogOpen,
+          getFootnoteDialogBody: () => dialogBody,
+          onFootnoteClose: () => {
+            dialogOpen = false;
+          },
+          onNextSection: () => {
+            pageIdx = 1;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('page2-leaks-title')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('page1-missing')))).pass).toBe(false);
+    }, 10_000);
   });
 });

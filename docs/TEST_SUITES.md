@@ -148,6 +148,8 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pkg-spine-nonlinear-activation` | `pkg` | Verifies clicking an XHTML link to a `linear="no"` spine item opens the non-linear document. |
 | `pkg-unique-id` | `pkg` | Verifies two publications sharing the same `dc:identifier` (`pkg-unique-id` and `pkg-unique-id_duplicate`) are stored and displayed independently in the library. |
 | `pkg-manifest-unlisted-resource` | `pkg` | Verifies chapter content and `<img>` render while an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed. |
+| `pss-support` | `pss` | Verifies clicking `a[href="#the_note"]` (`epub:type="noteref"`) opens `#footnote-dialog` with the expected `<aside epub:type="footnote">` text. |
+| `pss-support_ignore-title` | `pss` | Verifies page 1 opens `#footnote-dialog` for `<aside epub:type="footnote">` while page 2 ignores `<title epub:type="footnote">` and keeps `#footnote-dialog` hidden. |
 | `pub-cmt-avif` | `pub` | Verifies an AVIF image (`img/001.avif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-gif` | `pub` | Verifies a GIF image (`img/001.gif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-jpeg` | `pub` | Verifies a JPEG image (`img/001.jpg`) loads and decodes with non-zero natural dimensions. |

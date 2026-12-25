@@ -3610,6 +3610,113 @@ export const W3C_CHECKS = [
     },
   },
 
+  // --- Structural Semantics (pss) ---
+  {
+    id: 'pss-support',
+    group: 'pss',
+    description:
+      'Verifies clicking `a[href="#the_note"]` (`epub:type="noteref"`) opens `#footnote-dialog` with the expected `<aside epub:type="footnote">` text.',
+    run: async (ctx) => {
+      const first = await checkOpensWithExpectedText(ctx, 'This Reading System supports structural semantics');
+      if (!first.pass) return first;
+      const frame = await waitForChapterFrameWithText(
+        ctx.page,
+        'This Reading System supports structural semantics',
+        4000,
+      );
+      if (!frame) return { pass: false, detail: 'Could not locate pss-support chapter frame' };
+
+      await frame.locator('a[href="#the_note"]').click({ timeout: 4000 });
+      const opened = await pollUntil(
+        async () => ((await ctx.page.locator('#footnote-dialog').isVisible().catch(() => false)) ? true : null),
+        4000,
+      );
+      if (!opened) {
+        return { pass: false, detail: 'Clicking a[href="#the_note"] did not open #footnote-dialog' };
+      }
+      const bodyText = ((await ctx.page.locator('#footnote-dialog-body').textContent().catch(() => '')) ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const expected = 'This text is meant to appear as a footnote.';
+      if (!bodyText.includes(expected)) {
+        return {
+          pass: false,
+          detail: `Expected #footnote-dialog-body to contain "${expected}", got "${bodyText}"`,
+        };
+      }
+      return { pass: true, detail: `Opened #footnote-dialog with "${bodyText}"` };
+    },
+  },
+  {
+    id: 'pss-support_ignore-title',
+    group: 'pss',
+    description:
+      'Verifies page 1 opens `#footnote-dialog` for `<aside epub:type="footnote">` while page 2 ignores `<title epub:type="footnote">` and keeps `#footnote-dialog` hidden.',
+    run: async (ctx) => {
+      const first = await checkOpensWithExpectedText(ctx, 'This Reading System supports structural semantics');
+      if (!first.pass) return first;
+      const frame1 = await waitForChapterFrameWithText(
+        ctx.page,
+        'This Reading System supports structural semantics',
+        4000,
+      );
+      if (!frame1) return { pass: false, detail: 'Could not locate page 1 chapter frame' };
+
+      await frame1.locator('a[href="#the_note"]').click({ timeout: 4000 });
+      const openedPage1 = await pollUntil(
+        async () => ((await ctx.page.locator('#footnote-dialog').isVisible().catch(() => false)) ? true : null),
+        4000,
+      );
+      if (!openedPage1) {
+        return { pass: false, detail: 'Page 1 click on a[href="#the_note"] did not open #footnote-dialog' };
+      }
+      const page1Body = ((await ctx.page.locator('#footnote-dialog-body').textContent().catch(() => '')) ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const expected = 'This text is meant to appear as a footnote.';
+      if (!page1Body.includes(expected)) {
+        return {
+          pass: false,
+          detail: `Expected page 1 #footnote-dialog-body to contain "${expected}", got "${page1Body}"`,
+        };
+      }
+
+      await ctx.page.locator('#footnote-close-button').click({ timeout: 4000 });
+      const closed = await pollUntil(
+        async () => (!(await ctx.page.locator('#footnote-dialog').isVisible().catch(() => false)) ? true : null),
+        4000,
+      );
+      if (!closed) {
+        return { pass: false, detail: 'Clicking #footnote-close-button did not hide #footnote-dialog' };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame2 = await waitForChapterFrameWithText(ctx.page, 'no footnote appears on this page', 4000);
+      if (!frame2) {
+        return { pass: false, detail: 'Advancing to page 2 did not render content_002.xhtml' };
+      }
+
+      await frame2.locator('a[href="#the_note"]').click({ timeout: 4000 });
+      const openedPage2 = await pollUntil(
+        async () => ((await ctx.page.locator('#footnote-dialog').isVisible().catch(() => false)) ? true : null),
+        500,
+      );
+      if (openedPage2) {
+        const leakedBody = ((await ctx.page.locator('#footnote-dialog-body').textContent().catch(() => '')) ?? '')
+          .replace(/\s+/g, ' ')
+          .trim();
+        return {
+          pass: false,
+          detail: `Page 2 unexpectedly opened #footnote-dialog for <title epub:type="footnote"> with "${leakedBody}"`,
+        };
+      }
+      return {
+        pass: true,
+        detail: 'Page 1 opened #footnote-dialog with expected footnote and page 2 kept #footnote-dialog hidden for <title>',
+      };
+    },
+  },
+
   // --- Publication Resources (pub) ---
   {
     id: 'pub-cmt-avif',
