@@ -727,7 +727,7 @@ export const W3C_CHECKS = [
       }
       const painted = await screenshotDiffsWhenStyleOverridden(
         settled.frame,
-        'svg',
+        'body',
         'svg',
         'visibility',
         'hidden',
