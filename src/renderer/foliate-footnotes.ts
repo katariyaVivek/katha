@@ -132,10 +132,24 @@ export function isNoterefLink(linkEl: Element): boolean {
   return getRoleTokens(linkEl).some((token) => NOTEREF_ROLES.has(token));
 }
 
+function isDisallowedFootnoteElement(el: Element): boolean {
+  let current: Element | null = el;
+  while (current) {
+    if (SKIPPED_TAGS.has(getLocalTagName(current))) {
+      return true;
+    }
+    current = current.parentElement ?? null;
+  }
+  return false;
+}
+
 /**
  * Returns true if the target element carries footnote/endnote/aside semantics.
  */
 export function isFootnoteTarget(targetEl: Element): boolean {
+  if (isDisallowedFootnoteElement(targetEl)) {
+    return false;
+  }
   if (getLocalTagName(targetEl) === 'aside') {
     return true;
   }
@@ -293,6 +307,9 @@ export function extractFootnoteParagraphs(
   targetEl: Element,
   backlinkTargetIds: ReadonlySet<string> = new Set(),
 ): readonly (readonly FootnoteInlineNode[])[] {
+  if (isDisallowedFootnoteElement(targetEl)) {
+    return [];
+  }
   const paragraphs: FootnoteInlineNode[][] = [];
   let currentInline: FootnoteInlineNode[] = [];
 
@@ -527,11 +544,14 @@ export async function resolveFootnoteFromLink(
   }
 
   const rawTarget = findTargetElementInDocument(targetDoc, fragmentId, navTarget.anchor);
-  if (!rawTarget) {
+  if (!rawTarget || isDisallowedFootnoteElement(rawTarget)) {
     return null;
   }
 
   const effectiveTarget = resolveEffectiveNoteContainer(rawTarget);
+  if (isDisallowedFootnoteElement(effectiveTarget)) {
+    return null;
+  }
   if (!linkIsNoteref && !isFootnoteTarget(rawTarget) && !isFootnoteTarget(effectiveTarget)) {
     return null;
   }

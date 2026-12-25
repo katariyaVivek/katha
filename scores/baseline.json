@@ -7,6 +7,14 @@
     "value": 138,
     "better": "higher"
   },
+  "w3c.passRate": {
+    "value": 0.978261,
+    "better": "higher"
+  },
+  "w3c.covered": {
+    "value": 0.669903,
+    "better": "higher"
+  },
   "pdnc.speakerAccuracy": {
     "value": 0,
     "better": "higher"
@@ -141,14 +149,6 @@
   },
   "pdnc.speakerAccuracy.WinnieThePooh": {
     "value": 0,
-    "better": "higher"
-  },
-  "w3c.passRate": {
-    "value": 0.977941,
-    "better": "higher"
-  },
-  "w3c.covered": {
-    "value": 0.660194,
     "better": "higher"
   }
 }
