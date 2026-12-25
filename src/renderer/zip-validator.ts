@@ -617,8 +617,6 @@ function validateXmlReferencePath(
   const hashIndex = rawRef.indexOf('#');
   const rawWithoutFragment = hashIndex === -1 ? rawRef : rawRef.slice(0, hashIndex);
   const decoded = decodePercentEncodedPath(rawWithoutFragment);
-  const rawTrimmed = rawWithoutFragment.trimStart();
-  const decodedTrimmed = decoded.trimStart();
 
   for (const candidate of [rawRef, decoded]) {
     let hasControl = false;
@@ -637,29 +635,43 @@ function validateXmlReferencePath(
     if (hasControl) break;
   }
 
-  if (rawWithoutFragment.includes('\\') || decoded.includes('\\')) {
+  const rawTrimmed = rawWithoutFragment.trim();
+  const decodedTrimmed = decoded.trim();
+
+  if (rawTrimmed.length === 0 || decodedTrimmed.length === 0) {
+    if (violations.length === 0) {
+      violations.push({
+        code: 'INVALID_ENTRY_NAME',
+        entry: sourceEntry,
+        message: `${sourceEntry} ${attributeLabel} reference must not be empty.`,
+      });
+    }
+    return { resolved: null, rawResolved: null, violations };
+  }
+
+  if (rawTrimmed.includes('\\') || decodedTrimmed.includes('\\')) {
     violations.push({
-      code: decoded.includes('..') || rawWithoutFragment.includes('..') ? 'PATH_TRAVERSAL' : 'INVALID_ENTRY_NAME',
+      code: decodedTrimmed.includes('..') || rawTrimmed.includes('..') ? 'PATH_TRAVERSAL' : 'INVALID_ENTRY_NAME',
       entry: sourceEntry,
       message: `${sourceEntry} ${attributeLabel} "${rawRef}" contains a backslash separator.`,
     });
   }
 
-  const hasPercentEncodedDotOrSlash = PERCENT_ENCODED_DOT_OR_SLASH_REGEX.test(rawWithoutFragment);
+  const hasPercentEncodedDotOrSlash = PERCENT_ENCODED_DOT_OR_SLASH_REGEX.test(rawTrimmed);
   const isProtocolRelativeOrDriveOrBackslash =
-    decoded.startsWith('\\') ||
+    decodedTrimmed.startsWith('\\') ||
     decodedTrimmed.startsWith('//') ||
-    /^[A-Za-z]:[\\/]/.test(decoded) ||
-    rawWithoutFragment.startsWith('\\') ||
+    /^[A-Za-z]:[\\/]/.test(decodedTrimmed) ||
+    rawTrimmed.startsWith('\\') ||
     rawTrimmed.startsWith('//') ||
-    /^[A-Za-z]:[\\/]/.test(rawWithoutFragment);
-  const hasLeadingSlash = decoded.startsWith('/') || rawWithoutFragment.startsWith('/');
+    /^[A-Za-z]:[\\/]/.test(rawTrimmed);
+  const hasLeadingSlash = decodedTrimmed.startsWith('/') || rawTrimmed.startsWith('/');
   const isClampableLeadingSlash =
     allowClamp &&
     !hasPercentEncodedDotOrSlash &&
     !isProtocolRelativeOrDriveOrBackslash &&
-    rawWithoutFragment.startsWith('/') &&
-    decoded.startsWith('/');
+    rawTrimmed.startsWith('/') &&
+    decodedTrimmed.startsWith('/');
 
   if (isProtocolRelativeOrDriveOrBackslash || (hasLeadingSlash && !isClampableLeadingSlash)) {
     violations.push({
@@ -676,13 +688,13 @@ function validateXmlReferencePath(
   }
 
   const effectiveBaseDir = isClampableLeadingSlash ? [] : baseDirSegments;
-  const decodedResolution = resolveRelativeSegments(decoded, effectiveBaseDir);
-  const rawResolution = resolveRelativeSegments(rawWithoutFragment, effectiveBaseDir);
+  const decodedResolution = resolveRelativeSegments(decodedTrimmed, effectiveBaseDir);
+  const rawResolution = resolveRelativeSegments(rawTrimmed, effectiveBaseDir);
   const escapedRoot = decodedResolution.escapedRoot || rawResolution.escapedRoot;
 
   if (allowClamp && hasPercentEncodedDotOrSlash && violations.length === 0) {
     violations.push({
-      code: escapedRoot || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decoded) ? 'PATH_TRAVERSAL' : 'INVALID_ENTRY_NAME',
+      code: escapedRoot || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(decodedTrimmed) ? 'PATH_TRAVERSAL' : 'INVALID_ENTRY_NAME',
       entry: sourceEntry,
       message: `${sourceEntry} ${attributeLabel} "${rawRef}" contains percent-encoded path separators or dot segments.`,
     });
@@ -692,6 +704,7 @@ function validateXmlReferencePath(
     allowClamp &&
     validatedEntries !== undefined &&
     !hasPercentEncodedDotOrSlash &&
+    !(decodedResolution.escapedRoot && !rawResolution.escapedRoot) &&
     violations.length === 0 &&
     ((decodedResolution.resolved !== null && validatedEntries.has(decodedResolution.resolved)) ||
       (rawResolution.resolved !== null && validatedEntries.has(rawResolution.resolved)));
