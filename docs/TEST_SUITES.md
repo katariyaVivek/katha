@@ -75,7 +75,7 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | W3C Test ID | Group | Automated Check Verifies |
 |---|---|---|
 | `cnt-xhtml-support` | `cnt` | Verifies an XHTML spine content document renders its expected body text inside the chapter frame. |
-| `cnt-svg-embedded` | `cnt` | Verifies an inline `<svg>` embedded in an XHTML document renders with a non-zero bounding box. |
+| `cnt-svg-embedded` | `cnt` | Verifies an inline `<svg>` embedded in an XHTML document renders its `.fil0` `<path>` graphics with non-zero geometry, red fill, and visible painted pixels. |
 | `cnt-svg-support` | `cnt` | Verifies a standalone SVG spine content document (`content_001.svg`) renders an `<svg>` (either as document root or inside a SEC-02 CSP XHTML wrapper) with graphics elements and non-zero dimensions. |
 | `cnt-svg-css` | `cnt` | Verifies CSS rules inside a standalone SVG spine document apply computed fill/stroke styles to `.fil0`. |
 | `cnt-svg-css-inclusion` | `cnt` | Verifies XHTML `<style>` CSS rules apply to an inline `<svg>` element (`.fil0` receives `#star` fill and green stroke). |
@@ -85,16 +85,15 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `cnt-css-fonts_tt` | `cnt` | Verifies TrueType (`.ttf`) `@font-face` loads via `document.fonts` and applies to `.font-truetype`. |
 | `cnt-css-fonts_woff` | `cnt` | Verifies WOFF (`.woff`) `@font-face` loads via `document.fonts` and applies to `.font-woff`. |
 | `cnt-css-fonts_woff2` | `cnt` | Verifies WOFF2 (`.woff2`) `@font-face` loads via `document.fonts` and applies to `.font-woff2`. |
-| `css-epub-hyphens` | `css` | Verifies inline `-epub-hyphens` (`none`, `manual`, `auto`) normalizes and applies computed `hyphens` styles. |
-| `css-epub-line-break` | `css` | Verifies `<style>` `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) applies computed `line-break` styles. |
-| `css-epub-text-align-last` | `css` | Verifies inline `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) applies computed `text-align-last` styles. |
-| `css-epub-text-combine-horizontal` | `css` | Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` (`none`, `horizontal`) map to computed `text-combine-upright` (`none`, `all`). |
-| `css-epub-text-emphasis` | `css` | Verifies `-epub-text-emphasis-style`, `-color`, and `-position` across all spine sections apply computed `text-emphasis-*` styles. |
-| `css-epub-text-orientation` | `css` | Verifies `-epub-text-orientation` (`mixed`, `upright`, `sideways`, and legacy `sideways-right`) applies computed `text-orientation` styles. |
-| `css-epub-text-transform` | `css` | Verifies inline `text-transform: -epub-fullwidth` maps to computed `text-transform: full-width`. |
-| `css-epub-text-underline-position` | `css` | Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) across spine sections applies computed `text-underline-position`. |
-| `css-epub-word-break` | `css` | Verifies inline `-epub-word-break` (`normal`, `keep-all`, `break-all`) applies computed `word-break` styles. |
-| `css-epub-writing-mode` | `css` | Verifies inline `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) across spine sections applies computed `writing-mode`. |
+| `css-epub-line-break` | `css` | Verifies `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) updates line breaks around `々` and `ぁ` with zero horizontal viewport overflow. |
+| `css-epub-text-align-last` | `css` | Verifies `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) via last-line bounding box geometry against its container. |
+| `css-epub-text-combine-horizontal` | `css` | Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` render combined digit pairs horizontally within a single vertical character advance. |
+| `css-epub-text-emphasis` | `css` | Verifies `-epub-text-emphasis-style`, `-color`, and `-position` paint visible emphasis marks, blue color, and under/left/right placement via screenshot comparison against property-off references. |
+| `css-epub-text-orientation` | `css` | Verifies `-epub-text-orientation` (`mixed`, `upright`, `sideways`, `sideways-right`) via vertical-rl Range geometry and screenshot comparison against `mixed`. |
+| `css-epub-text-underline-position` | `css` | Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) alters rendered underline placement across horizontal and vertical sections via screenshot comparison. |
+| `css-epub-text-transform` | `css` | Verifies `text-transform: -epub-fullwidth` renders Latin characters (`123456abcdef`) with full-width character advance in vertical mode. |
+| `css-epub-word-break` | `css` | Verifies `-epub-word-break` (`normal`, `keep-all`, `break-all`) via rendered line-wrap counts and mid-word break positions. |
+| `css-epub-writing-mode` | `css` | Verifies `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) via inline character progression and column/block progression across all 3 sections. |
 | `nav-access` | `nav` | Verifies opening `#toc-panel` exposes the single TOC link (`Test passes if you can see this link`). |
 | `nav-activation` | `nav` | Verifies clicking `Click to access 2nd content document` in `#toc-list` navigates to `content_002.xhtml`. |
 | `nav-non-text_img` | `nav` | Verifies an image-only TOC link uses its `<img>` `alt` text (`Description of the Abbey of Sénanque`) instead of raw `href` and navigates to `senanque.xhtml`. |
@@ -119,7 +118,7 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `ocf-zip-mult` | `ocf` | Verifies a multi-disk OCF ZIP container (non-zero EOCD disk number) is rejected with an explicit malformed archive error alert. |
 | `pkg-spine-order` | `pkg` | Steps through all 4 spine items and verifies exact spine order (`first`, `second`, `third`, `last`) rather than filename or manifest order. |
 | `pkg-spine-order-svg` | `pkg` | Steps through all 4 SVG spine items and verifies exact order (`Page 1` through `Page 4`). |
-| `pkg-spine-duplicate-item-rendering` | `pkg` | Verifies duplicate `<itemref>` entries in the spine are not skipped (`Section 1 of 4` through `Section 4 of 4`). |
+| `pkg-spine-duplicate-item-rendering` | `pkg` | Verifies duplicate `<itemref>` entries in the spine each mount a fresh chapter frame (`Section 1 of 4` through `Section 4 of 4`) and disable `#next-section` only at the final duplicate. |
 | `pkg-spine-unknown` | `pkg` | Verifies an unknown property on a spine `<itemref>` is ignored and the EPUB opens cleanly. |
 | `pkg-manifest-unknown` | `pkg` | Verifies an unknown property on a manifest `<item>` is ignored and the EPUB opens cleanly. |
 | `pkg-meta-unknown` | `pkg` | Verifies an unknown property on a package `<meta>` element is ignored and the EPUB opens cleanly. |
@@ -138,11 +137,10 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pkg-dir_unset-root-rtl` | `pkg` | Verifies `<dc:title>` without `dir` inherits `dir="rtl"` from `<package dir="rtl">`. |
 | `pkg-dir_unset-root-unset` | `pkg` | Verifies `<dc:title>` without `dir` or ancestor `dir` omits the `dir` attribute and keeps default `ltr` direction. |
 | `pkg-spine-progression-default` | `pkg` | Verifies omitted `page-progression-direction` with `dc:language="ar"` infers RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation. |
-| `pkg-spine-progression-pre-paginated` | `pkg` | Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content paginates left-to-right via `ArrowRight`/`ArrowLeft`. |
+| `pkg-spine-progression-pre-paginated` | `pkg` | Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content holds at page 1 on `ArrowLeft`, steps strictly forward through pages 1–4 via `ArrowRight`, and reverses through exact prior spreads via `ArrowLeft`. |
 | `pkg-spine-progression_ltr` | `pkg` | Verifies explicit `page-progression-direction="ltr"` uses LTR reflowable pagination and `ArrowRight`/`ArrowLeft` navigation. |
 | `pkg-spine-progression_rtl` | `pkg` | Verifies explicit `page-progression-direction="rtl"` uses RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation. |
-| `pkg-linked-records` | `pkg` | Verifies package metadata title (`Package metadata title!`) and creator (`Matthew Chan`) are processed when a linked ONIX record is present. |
-| `pkg-spine-duplicate-item-hyperlink` | `pkg` | Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`). |
+| `pkg-spine-duplicate-item-hyperlink` | `pkg` | Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`) and steps forward through two more fresh duplicate frames (`Section 3` and `Section 4 of 4`). |
 | `pkg-spine-nonlinear-activation` | `pkg` | Verifies clicking an XHTML link to a `linear="no"` spine item opens the non-linear document. |
 | `pkg-unique-id` | `pkg` | Verifies two publications sharing the same `dc:identifier` (`pkg-unique-id` and `pkg-unique-id_duplicate`) are stored and displayed independently in the library. |
 | `pkg-manifest-unlisted-resource` | `pkg` | Verifies chapter content and `<img>` render while an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed. |
@@ -150,15 +148,15 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pub-cmt-gif` | `pub` | Verifies a GIF image (`img/001.gif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-jpeg` | `pub` | Verifies a JPEG image (`img/001.jpg`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-jxl` | `pub` | Verifies a JPEG XL image (`img/001.jxl`) loads and decodes with non-zero natural dimensions. |
-| `pub-cmt-mp3` | `pub` | Verifies an MP3 `<audio>` element (`aud/001.mp3`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
-| `pub-cmt-mp4` | `pub` | Verifies an MP4/AAC `<audio>` element (`aud/001.m4a`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
-| `pub-cmt-opus` | `pub` | Verifies an Opus `<audio>` element (`aud/001.opus`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
+| `pub-cmt-mp3` | `pub` | Verifies an MP3 `<audio>` element (`aud/001.mp3`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`). |
+| `pub-cmt-mp4` | `pub` | Verifies an MP4/AAC `<audio>` element (`aud/001.m4a`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`). |
+| `pub-cmt-opus` | `pub` | Verifies an Opus `<audio>` element (`aud/001.opus`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`). |
 | `pub-cmt-png` | `pub` | Verifies a PNG image (`img/001.png`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-svg` | `pub` | Verifies a referenced SVG image (`img/001.svg`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-webp` | `pub` | Verifies a WebP image (`img/001.webp`) loads and decodes with non-zero natural dimensions. |
 | `pub-data-urls_browsing-context` | `pub` | Verifies a `data:` URL `<img>` renders inline inside the chapter frame without navigating the top-level browsing context. |
 | `pub-data-urls_top-level-content` | `pub` | Verifies a `data:` URL SVG `<img>` renders inline inside page 1 of a fixed-layout document rather than opening as a top-level content document. |
-| `pub-file-urls` | `pub` | Verifies `file://` URL iframes in content do not load any local filesystem content. |
+| `pub-file-urls` | `pub` | Verifies `file://` URL iframes in content are stripped or blocked with zero `file:` frames in `page.frames()` and zero inaccessible or populated child iframes. |
 | `pub-xml-non-validating_comment` | `pub` | Verifies a commented-out `<itemref idref="nav"/>` in the OPF spine is ignored (`Section 1 of 2`, starting at `content_001.xhtml`). |
 | `pub-xml-non-validating_unclosed` | `pub` | Verifies an XHTML document with an unclosed `<p>` tag produces an XML `parsererror` or the `MalformedXhtmlError` reader alert. |
 | `pub-xml-names` | `pub` | Verifies an XHTML document with an invalid element name (`<p::p>`) produces an XML `parsererror` or the `MalformedXhtmlError` reader alert. |

@@ -27,6 +27,13 @@ interface W3cChecksModule {
 interface MockFrame {
   url: () => string;
   evaluate: (fn: unknown, arg?: unknown) => Promise<unknown>;
+  locator?: (selector: string) => {
+    first: () => {
+      scrollIntoViewIfNeeded: () => Promise<void>;
+      screenshot: () => Promise<Buffer>;
+    };
+    click: () => Promise<void>;
+  };
 }
 
 interface LibraryCardMeta {
@@ -47,10 +54,15 @@ interface MockPageOptions {
   readerVisible?: boolean;
   frames?: MockFrame[];
   pageHeading?: string;
+  getSectionIndicator?: () => string;
+  isNextSectionDisabled?: () => boolean;
   libraryMeta?: LibraryCardMeta | null;
   tocResult?: TocInspectResult | null;
+  hasFxl?: boolean;
   onNextSection?: () => void;
   onRoleButtonClick?: (name: string) => void;
+  onSetViewportSize?: (size: { width: number; height: number }) => void;
+  onKeyPress?: (key: string) => void;
 }
 
 async function loadChecksModule(): Promise<W3cChecksModule> {
@@ -69,7 +81,12 @@ async function getCheck(id: string): Promise<W3cCheck> {
 function createMockFrame(
   evaluateHandler: (fnSource: string, arg?: unknown) => unknown | Promise<unknown>,
   url = 'blob:http://127.0.0.1/chapter-1',
+  options: {
+    screenshotHandler?: (selector: string, callIndex: number) => Buffer | Promise<Buffer>;
+    onLinkClick?: (selector: string) => void;
+  } = {},
 ): MockFrame {
+  const shotCounts = new Map<string, number>();
   return {
     url: () => url,
     evaluate: async (fn: unknown, arg?: unknown) => {
@@ -79,6 +96,22 @@ function createMockFrame(
       }
       return evaluateHandler(fnSource, arg);
     },
+    locator: (selector: string) => ({
+      first: () => ({
+        scrollIntoViewIfNeeded: async () => undefined,
+        screenshot: async () => {
+          const idx = shotCounts.get(selector) ?? 0;
+          shotCounts.set(selector, idx + 1);
+          if (options.screenshotHandler) {
+            return options.screenshotHandler(selector, idx);
+          }
+          return Buffer.from(`${selector}-${idx}`);
+        },
+      }),
+      click: async () => {
+        options.onLinkClick?.(selector);
+      },
+    }),
   };
 }
 
@@ -89,12 +122,18 @@ function createMockPage(options: MockPageOptions = {}) {
     readerVisible = true,
     frames = [],
     pageHeading = '',
+    getSectionIndicator,
+    isNextSectionDisabled,
     libraryMeta = null,
     tocResult = null,
+    hasFxl = false,
     onNextSection,
     onRoleButtonClick,
+    onSetViewportSize,
+    onKeyPress,
   } = options;
   let tocPanelVisible = false;
+  let currentViewport = { width: 1280, height: 800 };
 
   return {
     locator: (selector: string) => ({
@@ -105,18 +144,29 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#toc-panel') return tocPanelVisible;
         return false;
       },
+      isDisabled: async () => {
+        if (selector === '#next-section') return isNextSectionDisabled?.() ?? false;
+        return false;
+      },
       textContent: async () => {
         if (selector === '#error-region') return errorText;
         if (selector === '#page-heading') return pageHeading;
+        if (selector === '#section-indicator') return getSectionIndicator?.() ?? '';
         return '';
       },
       waitFor: async () => undefined,
+      focus: async () => undefined,
       click: async () => {
         if (selector === '#next-section') {
           onNextSection?.();
         }
       },
     }),
+    keyboard: {
+      press: async (key: string) => {
+        onKeyPress?.(key);
+      },
+    },
     getByRole: (_role: string, opts?: { name?: string }) => ({
       click: async () => {
         if (opts?.name === 'Table of contents') {
@@ -129,12 +179,21 @@ function createMockPage(options: MockPageOptions = {}) {
     }),
     frames: () => frames,
     evaluate: async (fn: unknown) => {
-      if (String(fn).includes('#toc-list')) {
+      const src = String(fn);
+      if (src.includes('foliate-fxl')) {
+        return hasFxl;
+      }
+      if (src.includes('#toc-list')) {
         return tocResult;
       }
       return libraryMeta;
     },
     waitForTimeout: async () => undefined,
+    viewportSize: () => currentViewport,
+    setViewportSize: async (size: { width: number; height: number }) => {
+      currentViewport = size;
+      onSetViewportSize?.(size);
+    },
     url: () => 'http://127.0.0.1:4173/',
   };
 }
@@ -516,7 +575,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
     });
   });
 
-  describe('css-epub-* computed-style checks', () => {
+  describe('css-epub-* DOM geometry checks', () => {
     function createSectionedPage(sections: Array<{ text: string; evalResult: unknown }>) {
       let idx = 0;
       const frame = createMockFrame((fnSource) => {
@@ -534,181 +593,388 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       });
     }
 
-    it('css-epub-hyphens passes on expected computed hyphens and fails when unnormalized', async () => {
-      const check = await getCheck('css-epub-hyphens');
-      const passFrame = createMockFrame(() => ({ body: 'none', none: 'none', manual: 'manual', auto: 'auto' }));
-      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
-
-      const failFrame = createMockFrame(() => ({ body: 'none', none: 'none', manual: 'none', auto: 'none' }));
-      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
+    it('omits css-epub-hyphens and pkg-linked-records so they report as not_covered', async () => {
+      const mod = await loadChecksModule();
+      const ids = new Set(mod.W3C_CHECKS.map((c) => c.id));
+      expect(ids.has('css-epub-hyphens')).toBe(false);
+      expect(ids.has('pkg-linked-records')).toBe(false);
     });
 
-    it('css-epub-line-break passes on expected computed line-break and fails on mismatch', async () => {
-      const check = await getCheck('css-epub-line-break');
-      const passFrame = createMockFrame(() => ({ auto: 'auto', loose: 'loose', normal: 'normal', strict: 'strict' }));
-      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
-
-      const failFrame = createMockFrame(() => ({ auto: 'auto', loose: 'auto', normal: 'auto', strict: 'auto' }));
-      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
-    });
-
-    it('css-epub-text-align-last passes on all 7 values and fails on mismatch', async () => {
-      const check = await getCheck('css-epub-text-align-last');
-      const passFrame = createMockFrame(() => ({
-        auto: 'auto',
-        start: 'start',
-        end: 'end',
-        left: 'left',
-        right: 'right',
-        center: 'center',
-        justify: 'justify',
-      }));
-      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
-
-      const failFrame = createMockFrame(() => ({
-        auto: 'auto',
-        start: 'auto',
-        end: 'auto',
-        left: 'auto',
-        right: 'auto',
-        center: 'auto',
-        justify: 'auto',
-      }));
-      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
-    });
-
-    it('css-epub-text-combine-horizontal passes when horizontal maps to all and fails otherwise', async () => {
-      const check = await getCheck('css-epub-text-combine-horizontal');
-      const passFrame = createMockFrame(() => ({
-        writingMode: 'vertical-rl',
-        horizNone: 'none',
-        horizAll: 'all',
-        legacyNone: 'none',
-        legacyHoriz: 'all',
-      }));
-      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
-
-      const failFrame = createMockFrame(() => ({
-        writingMode: 'vertical-rl',
-        horizNone: 'none',
-        horizAll: 'all',
-        legacyNone: 'none',
-        legacyHoriz: 'none',
-      }));
-      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
-    });
-
-    it('css-epub-text-emphasis passes across 4 sections and fails on missing style/color/position', async () => {
+    it('css-epub-text-emphasis passes when rendered emphasis differs from property-off reference and fails when identical', async () => {
       const check = await getCheck('css-epub-text-emphasis');
-      const validSec1 = {
-        filledDot: { style: 'dot', color: 'rgb(0, 0, 0)', position: 'over' },
-        filledCircle: { style: 'circle', color: 'rgb(0, 0, 0)', position: 'over' },
-        filledDoubleCircle: { style: 'double-circle', color: 'rgb(0, 0, 0)', position: 'over' },
-        filledTriangle: { style: 'triangle', color: 'rgb(0, 0, 0)', position: 'over' },
-        filledSesame: { style: 'sesame', color: 'rgb(0, 0, 0)', position: 'over' },
-        charA: { style: '"a"', color: 'rgb(0, 0, 0)', position: 'over' },
-        openDot: { style: 'open dot', color: 'rgb(0, 0, 0)', position: 'over' },
-        blueDot: { style: 'dot', color: 'rgb(0, 0, 255)', position: 'over' },
-        underDot: { style: 'dot', color: 'rgb(0, 0, 0)', position: 'under' },
+      const makePage = (identicalForSelector: string | null = null) => {
+        let idx = 0;
+        const texts = [
+          'emphasis-filled-dot',
+          'forces from the rest of the Greeks',
+          'right of the text next page',
+          'supplicates Jupiter',
+        ];
+        let overridden = false;
+        const frame = createMockFrame(
+          (fnSource, arg) => {
+            if (fnSource.includes('document.documentElement?.textContent')) {
+              return texts[idx] ?? texts[texts.length - 1];
+            }
+            if (fnSource.includes('setProperty') && arg && typeof arg === 'object' && 'val' in arg) {
+              overridden = true;
+              return { found: true, value: '', priority: '' };
+            }
+            if (fnSource.includes('removeProperty')) {
+              overridden = false;
+              return undefined;
+            }
+            return undefined;
+          },
+          'blob:http://127.0.0.1/chapter-1',
+          {
+            screenshotHandler: (sel) => {
+              if (identicalForSelector && sel.includes(identicalForSelector)) {
+                return Buffer.from('same-pixels');
+              }
+              return Buffer.from(overridden ? 'off-pixels' : 'on-pixels');
+            },
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          onNextSection: () => {
+            idx += 1;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage(null)))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('emphasis-filled-dot')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('emphasis-filled-dot-over-right')))).pass).toBe(false);
+    });
+
+    it('css-epub-text-orientation passes on vertical-rl geometry + screenshot diff and fails when collapsed to mixed', async () => {
+      const check = await getCheck('css-epub-text-orientation');
+      const passGeom = {
+        mixed: { enH: 99.5, enW: 17, jpH: 146.2, jpW: 17 },
+        upright: { enH: 366.2, enW: 43.4, jpH: 146.2, jpW: 17 },
+        sideways: { enH: 99.5, enW: 17, jpH: 131, jpW: 17 },
+        sidewaysRight: { enH: 99.5, enW: 17, jpH: 131, jpW: 17 },
+      };
+      const makePage = (geom: typeof passGeom, identicalScreenshot = false) => {
+        let idx = 0;
+        let overridden = false;
+        const frame = createMockFrame(
+          (fnSource, arg) => {
+            if (fnSource.includes('document.documentElement?.textContent')) {
+              return idx === 0 ? 'tests are next page' : 'This test passes if the English text appears';
+            }
+            if (fnSource.includes('setProperty') && arg && typeof arg === 'object' && 'val' in arg) {
+              overridden = true;
+              return { found: true, value: '', priority: '' };
+            }
+            if (fnSource.includes('removeProperty')) {
+              overridden = false;
+              return undefined;
+            }
+            return geom;
+          },
+          'blob:http://127.0.0.1/chapter-1',
+          {
+            screenshotHandler: () => Buffer.from(identicalScreenshot || overridden ? 'mixed-png' : 'oriented-png'),
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          onNextSection: () => {
+            idx += 1;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage(passGeom, false)))).pass).toBe(true);
+
+      // Negative control: property removed collapses all 4 paragraphs to mixed geometry.
+      const allMixedGeom = {
+        mixed: passGeom.mixed,
+        upright: passGeom.mixed,
+        sideways: passGeom.mixed,
+        sidewaysRight: passGeom.mixed,
+      };
+      expect((await check.run(createCtx(makePage(allMixedGeom, false)))).pass).toBe(false);
+
+      // Negative control: identical rendered pixels against mixed reference must fail.
+      expect((await check.run(createCtx(makePage(passGeom, true)))).pass).toBe(false);
+    });
+
+    it('css-epub-text-underline-position passes when underline shifts across modes and fails when unchanged', async () => {
+      const check = await getCheck('css-epub-text-underline-position');
+      const makePage = (failSectionIdx: number | null = null) => {
+        let idx = 0;
+        const texts = [
+          'sits at the baseline',
+          'sits below the descenders',
+          '或日の暮方の事である。',
+          'right of the text next page',
+          '羅生門の下で雨やみを待っていた。',
+        ];
+        let overridden = false;
+        const frame = createMockFrame(
+          (fnSource, arg) => {
+            if (fnSource.includes('document.documentElement?.textContent')) {
+              return texts[idx] ?? texts[texts.length - 1];
+            }
+            if (fnSource.includes('setProperty') && arg && typeof arg === 'object' && 'val' in arg) {
+              overridden = true;
+              return { found: true, value: '', priority: '' };
+            }
+            if (fnSource.includes('removeProperty')) {
+              overridden = false;
+              return undefined;
+            }
+            return undefined;
+          },
+          'blob:http://127.0.0.1/chapter-1',
+          {
+            screenshotHandler: () => {
+              if (failSectionIdx === idx) {
+                return Buffer.from('unchanged-underline');
+              }
+              return Buffer.from(overridden ? 'off-underline' : 'on-underline');
+            },
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          onNextSection: () => {
+            idx += 1;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage(null)))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage(1)))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage(2)))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage(4)))).pass).toBe(false);
+    });
+
+    it('css-epub-line-break passes on valid wrapping geometry and fails on overflow or unnormalized breaks', async () => {
+      const check = await getCheck('css-epub-line-break');
+      const unwrapped = {
+        docClientW: 718,
+        docScrollW: 718,
+        docOverflow: false,
+        tenCharWidth: 160,
+        auto: { width: 336, right: 420, overflow: false, lines: ['auto:', 'そこは湖のほとりで木々が輝いていた。', 'その景色に、美しいなぁと思わずつぶやいた。'] },
+        loose: { width: 336, right: 420, overflow: false, lines: ['loose:', 'そこは湖のほとりで木々が輝いていた。', 'その景色に、美しいなぁと思わずつぶやいた。'] },
+        normal: { width: 336, right: 420, overflow: false, lines: ['normal:', 'そこは湖のほとりで木々が輝いていた。', 'その景色に、美しいなぁと思わずつぶやいた。'] },
+        strict: { width: 336, right: 420, overflow: false, lines: ['strict:', 'そこは湖のほとりで木々が輝いていた。', 'その景色に、美しいなぁと思わずつぶやいた。'] },
+      };
+      const wrappedPass = {
+        docClientW: 254,
+        docScrollW: 254,
+        docOverflow: false,
+        tenCharWidth: 160,
+        auto: { width: 168, right: 180, overflow: false, lines: ['auto:', 'そこは湖のほとりで', '木々が輝いていた。', 'その景色に、美しいな', 'ぁと思わずつぶやい', 'た。'] },
+        loose: { width: 168, right: 180, overflow: false, lines: ['loose:', 'そこは湖のほとりで木', '々が輝いていた。', 'その景色に、美しいな', 'ぁと思わずつぶやい', 'た。'] },
+        normal: { width: 168, right: 180, overflow: false, lines: ['normal:', 'そこは湖のほとりで', '木々が輝いていた。', 'その景色に、美しいな', 'ぁと思わずつぶやい', 'た。'] },
+        strict: { width: 168, right: 180, overflow: false, lines: ['strict:', 'そこは湖のほとりで', '木々が輝いていた。', 'その景色に、美しい', 'なぁと思わずつぶやい', 'た。'] },
+      };
+
+      let width = 1280;
+      const passFrame = createMockFrame(() => (width <= 300 ? wrappedPass : unwrapped));
+      const passPage = createMockPage({
+        frames: [passFrame],
+        onSetViewportSize: (s) => {
+          width = s.width;
+        },
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+      expect(width).toBe(1280);
+
+      // Even if computed line-break were set, identical unnormalized wrapping geometry must fail.
+      const badGeom = {
+        ...wrappedPass,
+        loose: { ...wrappedPass.auto, lines: wrappedPass.auto.lines },
+        strict: { ...wrappedPass.auto, lines: wrappedPass.auto.lines },
+      };
+      const failGeomFrame = createMockFrame(() => badGeom);
+      expect((await check.run(createCtx(createMockPage({ frames: [failGeomFrame] })))).pass).toBe(false);
+
+      // Horizontal overflow must fail even when line breaks match.
+      const overflowFrame = createMockFrame(() => ({ ...wrappedPass, docOverflow: true, docScrollW: 320 }));
+      expect((await check.run(createCtx(createMockPage({ frames: [overflowFrame] })))).pass).toBe(false);
+    });
+
+    it('css-epub-text-align-last passes on all 7 aligned last-line boxes and fails on bad alignment geometry', async () => {
+      const check = await getCheck('css-epub-text-align-last');
+      const leftBox = { lines: 4, containerWidth: 546, lastWidth: 300, leftGap: 0, rightGap: 246 };
+      const passGeom = {
+        auto: leftBox,
+        start: leftBox,
+        end: { lines: 6, containerWidth: 546, lastWidth: 20, leftGap: 0, rightGap: 526 },
+        left: leftBox,
+        right: { lines: 3, containerWidth: 546, lastWidth: 401, leftGap: 145, rightGap: 0 },
+        center: { lines: 6, containerWidth: 546, lastWidth: 160, leftGap: 193, rightGap: 193 },
+        justify: { lines: 4, containerWidth: 546, lastWidth: 546, leftGap: 0, rightGap: 0 },
+      };
+      const passFrame = createMockFrame(() => passGeom);
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      // Bad geometry (center aligned left instead of centered) fails even if CSS property were set.
+      const badCenterFrame = createMockFrame(() => ({
+        ...passGeom,
+        center: leftBox,
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [badCenterFrame] })))).pass).toBe(false);
+
+      // Bad geometry (justify not spanning full container width) fails.
+      const badJustifyFrame = createMockFrame(() => ({
+        ...passGeom,
+        justify: leftBox,
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [badJustifyFrame] })))).pass).toBe(false);
+    });
+
+    it('css-epub-text-combine-horizontal passes on horizontal combined digit rects and fails on vertical uncombined digits', async () => {
+      const check = await getCheck('css-epub-text-combine-horizontal');
+      const uncombined = [
+        {
+          width: 17,
+          height: 46.8,
+          d0: { x: 100, y: 50, width: 17, height: 8 },
+          d1: { x: 100, y: 58, width: 17, height: 8 },
+        },
+      ];
+      const combinedSpan = {
+        width: 17,
+        height: 16,
+        d0: { x: 100, y: 50, width: 8, height: 16 },
+        d1: { x: 108, y: 50, width: 8, height: 16 },
+      };
+      const passFrame = createMockFrame(() => ({
+        horizNone: uncombined,
+        horizAll: [combinedSpan, combinedSpan, combinedSpan],
+        legacyNone: uncombined,
+        legacyHoriz: [combinedSpan, combinedSpan, combinedSpan],
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      // Same 17x16 box size, but digits stacked vertically instead of side-by-side must fail.
+      const uncombinedPair = {
+        width: 17,
+        height: 16,
+        d0: { x: 100, y: 50, width: 17, height: 8 },
+        d1: { x: 100, y: 58, width: 17, height: 8 },
+      };
+      const failFrame = createMockFrame(() => ({
+        horizNone: uncombined,
+        horizAll: [combinedSpan, combinedSpan, combinedSpan],
+        legacyNone: uncombined,
+        legacyHoriz: [uncombinedPair, uncombinedPair, uncombinedPair],
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
+    });
+
+    it('css-epub-text-transform passes on full-width vertical advance and fails on half-width sideways advance', async () => {
+      const check = await getCheck('css-epub-text-transform');
+      const passFrame = createMockFrame(() => ({
+        verticalProgression: true,
+        cjkWidth: 17,
+        cjkHeight: 162,
+        cjkPerChar: 18,
+        latinWidth: 17,
+        latinHeight: 204,
+        latinPerChar: 17,
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      // Narrow sideways Latin advance (Chromium without full-width support) fails.
+      const failFrame = createMockFrame(() => ({
+        verticalProgression: true,
+        cjkWidth: 17,
+        cjkHeight: 162,
+        cjkPerChar: 18,
+        latinWidth: 17,
+        latinHeight: 90.6,
+        latinPerChar: 7.55,
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
+    });
+
+    it('css-epub-word-break passes on wrapped lines with mid-word breaks only in break-all and fails on bad geometry', async () => {
+      const check = await getCheck('css-epub-word-break');
+      const passFrame = createMockFrame(() => ({
+        normal: { lineCount: 4, midWordBreaks: 0 },
+        keepAll: { lineCount: 6, midWordBreaks: 0 },
+        breakAll: { lineCount: 6, midWordBreaks: 2 },
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
+
+      // break-all without any mid-word breaks fails even if computed word-break were break-all.
+      const failNoMidWord = createMockFrame(() => ({
+        normal: { lineCount: 4, midWordBreaks: 0 },
+        keepAll: { lineCount: 6, midWordBreaks: 0 },
+        breakAll: { lineCount: 6, midWordBreaks: 0 },
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [failNoMidWord] })))).pass).toBe(false);
+
+      // keep-all with mid-word breaks fails.
+      const failKeepAllBreak = createMockFrame(() => ({
+        normal: { lineCount: 4, midWordBreaks: 0 },
+        keepAll: { lineCount: 6, midWordBreaks: 1 },
+        breakAll: { lineCount: 6, midWordBreaks: 2 },
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [failKeepAllBreak] })))).pass).toBe(false);
+    });
+
+    it('css-epub-writing-mode passes on horizontal-tb, vertical-rl, vertical-lr geometry and fails on wrong progression', async () => {
+      const check = await getCheck('css-epub-writing-mode');
+      const sec1Pass = {
+        c0: { x: 86, y: 180, width: 8, height: 17 },
+        c5: { x: 135, y: 180, width: 16, height: 17 },
+        pRect: { left: 86, top: 176, right: 632, bottom: 202, width: 546, height: 26 },
+        h1Rect: { left: 70, top: 33, right: 648, bottom: 86, width: 578, height: 53 },
+        lineRects: [{ x: 86, y: 180, width: 467, height: 17 }],
+      };
+      const sec2Pass = {
+        c0: { x: 63, y: 74, width: 17, height: 8 },
+        c5: { x: 63, y: 127, width: 17, height: 18 },
+        pRect: { left: 32, top: 74, right: 85, bottom: 521, width: 53, height: 447 },
+        h1Rect: { left: 106, top: 58, right: 159, bottom: 537, width: 53, height: 479 },
+        lineRects: [
+          { x: 63, y: 74, width: 17, height: 398 },
+          { x: 37, y: 74, width: 17, height: 351 },
+        ],
+      };
+      const sec3Pass = {
+        c0: { x: 117, y: 74, width: 17, height: 8 },
+        c5: { x: 117, y: 127, width: 17, height: 18 },
+        pRect: { left: 112, top: 74, right: 165, bottom: 521, width: 53, height: 447 },
+        h1Rect: { left: 37, top: 58, right: 90, bottom: 537, width: 53, height: 479 },
+        lineRects: [
+          { x: 117, y: 74, width: 17, height: 398 },
+          { x: 143, y: 74, width: 17, height: 342 },
+        ],
       };
 
       const passPage = createSectionedPage([
-        { text: 'section 1', evalResult: validSec1 },
-        { text: 'forces from the rest of the Greeks', evalResult: { style: 'dot', position: 'over left' } },
-        { text: 'emphasis marks appear to the right', evalResult: null },
-        { text: 'supplicates Jupiter', evalResult: { style: 'dot', position: 'over' } },
+        { text: 'renders horizontally', evalResult: sec1Pass },
+        { text: 'starting from the right-hand side', evalResult: sec2Pass },
+        { text: 'starting from the left-hand side', evalResult: sec3Pass },
       ]);
       expect((await check.run(createCtx(passPage))).pass).toBe(true);
 
-      const failSec1Page = createSectionedPage([
-        { text: 'section 1', evalResult: { ...validSec1, blueDot: { style: 'none', color: 'rgb(0, 0, 0)', position: 'over' } } },
-      ]);
-      expect((await check.run(createCtx(failSec1Page))).pass).toBe(false);
-    });
-
-    it('css-epub-text-orientation passes when sideways-right maps to sideways and fails otherwise', async () => {
-      const check = await getCheck('css-epub-text-orientation');
-      const passPage = createSectionedPage([
-        { text: 'intro', evalResult: null },
-        {
-          text: 'turned 90 degrees',
-          evalResult: {
-            writingMode: 'vertical-rl',
-            mixed: 'mixed',
-            upright: 'upright',
-            sideways: 'sideways',
-            sidewaysRight: 'sideways',
-          },
-        },
-      ]);
-      expect((await check.run(createCtx(passPage))).pass).toBe(true);
-
+      // Section 2 rendered horizontally instead of vertical-rl must fail.
       const failPage = createSectionedPage([
-        { text: 'intro', evalResult: null },
-        {
-          text: 'turned 90 degrees',
-          evalResult: {
-            writingMode: 'vertical-rl',
-            mixed: 'mixed',
-            upright: 'upright',
-            sideways: 'sideways',
-            sidewaysRight: 'mixed',
-          },
-        },
+        { text: 'renders horizontally', evalResult: sec1Pass },
+        { text: 'starting from the right-hand side', evalResult: sec1Pass },
       ]);
       expect((await check.run(createCtx(failPage))).pass).toBe(false);
-    });
 
-    it('css-epub-text-transform passes on full-width and fails on none', async () => {
-      const check = await getCheck('css-epub-text-transform');
-      const passFrame = createMockFrame(() => ({ writingMode: 'vertical-rl', textTransform: 'full-width' }));
-      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
-
-      const failFrame = createMockFrame(() => ({ writingMode: 'vertical-rl', textTransform: 'none' }));
-      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
-    });
-
-    it('css-epub-text-underline-position passes across 5 sections and fails on mismatch', async () => {
-      const check = await getCheck('css-epub-text-underline-position');
-      const passPage = createSectionedPage([
-        { text: 'Spear-Danes', evalResult: 'auto' },
-        { text: 'former fame', evalResult: 'under' },
-        { text: '或日の暮方の事である', evalResult: { writingMode: 'vertical-rl', pos: 'under left' } },
-        { text: 'sits to the right', evalResult: null },
-        { text: '羅生門', evalResult: { writingMode: 'vertical-rl', pos: 'under right' } },
+      // Section 3 progressing right-to-left instead of left-to-right must fail.
+      const wrongDirPage = createSectionedPage([
+        { text: 'renders horizontally', evalResult: sec1Pass },
+        { text: 'starting from the right-hand side', evalResult: sec2Pass },
+        { text: 'starting from the left-hand side', evalResult: sec2Pass },
       ]);
-      expect((await check.run(createCtx(passPage))).pass).toBe(true);
-
-      const failPage = createSectionedPage([
-        { text: 'Spear-Danes', evalResult: 'auto' },
-        { text: 'former fame', evalResult: 'auto' },
-      ]);
-      expect((await check.run(createCtx(failPage))).pass).toBe(false);
-    });
-
-    it('css-epub-word-break passes on normal/keep-all/break-all and fails on mismatch', async () => {
-      const check = await getCheck('css-epub-word-break');
-      const passFrame = createMockFrame(() => ({ normal: 'normal', keepAll: 'keep-all', breakAll: 'break-all' }));
-      expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
-
-      const failFrame = createMockFrame(() => ({ normal: 'normal', keepAll: 'normal', breakAll: 'normal' }));
-      expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
-    });
-
-    it('css-epub-writing-mode passes across 3 sections and fails on mismatch', async () => {
-      const check = await getCheck('css-epub-writing-mode');
-      const passPage = createSectionedPage([
-        { text: 'renders horizontally', evalResult: 'horizontal-tb' },
-        { text: 'starting from the right-hand side', evalResult: 'vertical-rl' },
-        { text: 'starting from the left-hand side', evalResult: 'vertical-lr' },
-      ]);
-      expect((await check.run(createCtx(passPage))).pass).toBe(true);
-
-      const failPage = createSectionedPage([
-        { text: 'renders horizontally', evalResult: 'horizontal-tb' },
-        { text: 'starting from the right-hand side', evalResult: 'horizontal-tb' },
-      ]);
-      expect((await check.run(createCtx(failPage))).pass).toBe(false);
+      expect((await check.run(createCtx(wrongDirPage))).pass).toBe(false);
     });
   });
 
@@ -1174,7 +1440,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
     }, 10_000);
 
     for (const testId of ['pub-cmt-mp3', 'pub-cmt-mp4', 'pub-cmt-opus'] as const) {
-      it(`${testId} passes for a loaded blob: <audio> and fails on non-blob src, readyState 0, zero duration, or media error`, async () => {
+      it(`${testId} passes when blob: <audio> decodes and advances playback, and fails on metadata-only, zero decodedBytes, zero currentTime, or play/media error`, async () => {
         const check = await getCheck(testId);
 
         const passFrame = createMockFrame(() => ({
@@ -1182,28 +1448,51 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
           src: 'blob:http://127.0.0.1:4173/audio-1',
           readyState: 4,
           duration: 3.5,
+          currentTime: 0.25,
+          decodedBytes: 4096,
+          playError: null,
           error: null,
         }));
         expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
 
-        const nonBlobFrame = createMockFrame(() => ({
-          found: true,
-          src: 'aud/001.mp3',
-          readyState: 4,
-          duration: 3.5,
-          error: null,
-        }));
-        expect((await check.run(createCtx(createMockPage({ frames: [nonBlobFrame] })))).pass).toBe(false);
-
-        const errorFrame = createMockFrame(() => ({
+        // Negative control: metadata-only (readyState === 1) without decoded playback must fail.
+        const metadataOnlyFrame = createMockFrame(() => ({
           found: true,
           src: 'blob:http://127.0.0.1:4173/audio-1',
-          readyState: 0,
-          duration: NaN,
-          error: { code: 4, message: 'MEDIA_ERR_SRC_NOT_SUPPORTED' },
+          readyState: 1,
+          duration: 3.5,
+          currentTime: 0,
+          decodedBytes: 0,
+          playError: null,
+          error: null,
         }));
-        expect((await check.run(createCtx(createMockPage({ frames: [errorFrame] })))).pass).toBe(false);
-      }, 15_000);
+        expect((await check.run(createCtx(createMockPage({ frames: [metadataOnlyFrame] })))).pass).toBe(false);
+
+        // Negative control: zero decoded bytes or failed play() must fail.
+        const zeroDecodedFrame = createMockFrame(() => ({
+          found: true,
+          src: 'blob:http://127.0.0.1:4173/audio-1',
+          readyState: 4,
+          duration: 3.5,
+          currentTime: 0.2,
+          decodedBytes: 0,
+          playError: null,
+          error: null,
+        }));
+        expect((await check.run(createCtx(createMockPage({ frames: [zeroDecodedFrame] })))).pass).toBe(false);
+
+        const playErrFrame = createMockFrame(() => ({
+          found: true,
+          src: 'blob:http://127.0.0.1:4173/audio-1',
+          readyState: 4,
+          duration: 3.5,
+          currentTime: 0,
+          decodedBytes: 0,
+          playError: 'NotSupportedError: no supported sources',
+          error: null,
+        }));
+        expect((await check.run(createCtx(createMockPage({ frames: [playErrFrame] })))).pass).toBe(false);
+      }, 20_000);
     }
 
     it('pub-data-urls_top-level-content passes when inline data: <img> loads in page 1 and fails if missing or navigated away', async () => {
@@ -1253,5 +1542,271 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       );
       expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
     }, 10_000);
+  });
+
+  describe('pkg-spine-progression-pre-paginated', () => {
+    function createFxlPage(spreads: number[][], options: { reverseKeys?: boolean; jumpToPage1OnBack?: boolean } = {}) {
+      let idx = 0;
+      const frame = createMockFrame(() =>
+        spreads[idx]!.map((p) => `Test passes if document paginates left-to-right (page ${p})`).join('\n'),
+      );
+      return createMockPage({
+        hasFxl: true,
+        frames: [frame],
+        onKeyPress: (key) => {
+          const forward = options.reverseKeys ? 'ArrowLeft' : 'ArrowRight';
+          const backward = options.reverseKeys ? 'ArrowRight' : 'ArrowLeft';
+          if (key === forward) {
+            idx = Math.min(spreads.length - 1, idx + 1);
+          } else if (key === backward) {
+            idx = options.jumpToPage1OnBack ? 0 : Math.max(0, idx - 1);
+          }
+        },
+      });
+    }
+
+    it('passes on strict LTR spread progression [1] -> [2,3] -> [4] -> [2,3] -> [1]', async () => {
+      const check = await getCheck('pkg-spine-progression-pre-paginated');
+      const page = createFxlPage([[1], [2, 3], [4]]);
+      expect((await check.run(createCtx(page))).pass).toBe(true);
+    });
+
+    it('fails when ArrowLeft advances from page 1, when pages are skipped, or when ArrowLeft jumps past previous spread', async () => {
+      const check = await getCheck('pkg-spine-progression-pre-paginated');
+
+      // Reversed RTL bindings: ArrowLeft advances from page 1 -> must fail.
+      expect((await check.run(createCtx(createFxlPage([[1], [2, 3], [4]], { reverseKeys: true })))).pass).toBe(false);
+
+      // Skipped intermediate pages ([1] -> [4]) -> must fail.
+      expect((await check.run(createCtx(createFxlPage([[1], [4]])))).pass).toBe(false);
+
+      // ArrowLeft from [4] jumping straight to [1] instead of [2, 3] -> must fail.
+      expect((await check.run(createCtx(createFxlPage([[1], [2, 3], [4]], { jumpToPage1OnBack: true })))).pass).toBe(false);
+    }, 10_000);
+  });
+
+  describe('cnt-svg-embedded', () => {
+    function createEmbeddedSvgPage(
+      info: { width: number; height: number; paths: Array<{ width: number; height: number; fill: string }> } | null,
+      painted = true,
+    ) {
+      let overridden = false;
+      const frame = createMockFrame(
+        (fnSource, arg) => {
+          if (fnSource.includes('setProperty') && arg && typeof arg === 'object' && 'val' in arg) {
+            overridden = true;
+            return { found: true, value: '', priority: '' };
+          }
+          if (fnSource.includes('removeProperty')) {
+            overridden = false;
+            return undefined;
+          }
+          return info;
+        },
+        'blob:http://127.0.0.1/chapter-1',
+        {
+          screenshotHandler: () => Buffer.from(!painted || overridden ? 'blank-bg' : 'red-svg-pixels'),
+        },
+      );
+      return createMockPage({ frames: [frame] });
+    }
+
+    it('passes when inline <svg> renders red .fil0 paths with non-zero bounds and painted pixels', async () => {
+      const check = await getCheck('cnt-svg-embedded');
+      const page = createEmbeddedSvgPage({
+        width: 404,
+        height: 355,
+        paths: [
+          { width: 404, height: 355, fill: 'rgb(255, 0, 0)' },
+          { width: 237, height: 129, fill: 'rgb(255, 0, 0)' },
+        ],
+      });
+      expect((await check.run(createCtx(page))).pass).toBe(true);
+    });
+
+    it('fails on empty <svg>, wrong fill, zero-sized path, or unpainted pixels', async () => {
+      const check = await getCheck('cnt-svg-embedded');
+
+      // Empty <svg> with non-zero bounding box but stripped paths -> must fail.
+      expect((await check.run(createCtx(createEmbeddedSvgPage({ width: 404, height: 355, paths: [] })))).pass).toBe(
+        false,
+      );
+
+      // Stripped CSS (default black fill instead of red) -> must fail.
+      expect(
+        (
+          await check.run(
+            createCtx(
+              createEmbeddedSvgPage({
+                width: 404,
+                height: 355,
+                paths: [
+                  { width: 404, height: 355, fill: 'rgb(0, 0, 0)' },
+                  { width: 237, height: 129, fill: 'rgb(0, 0, 0)' },
+                ],
+              }),
+            ),
+          )
+        ).pass,
+      ).toBe(false);
+
+      // Unpainted/invisible SVG matching visibility: hidden -> must fail.
+      expect(
+        (
+          await check.run(
+            createCtx(
+              createEmbeddedSvgPage(
+                {
+                  width: 404,
+                  height: 355,
+                  paths: [
+                    { width: 404, height: 355, fill: 'rgb(255, 0, 0)' },
+                    { width: 237, height: 129, fill: 'rgb(255, 0, 0)' },
+                  ],
+                },
+                false,
+              ),
+            ),
+          )
+        ).pass,
+      ).toBe(false);
+    });
+  });
+
+  describe('pub-file-urls', () => {
+    it('passes when chapter renders with zero file: frames and zero inaccessible or populated iframes', async () => {
+      const check = await getCheck('pub-file-urls');
+      const chapterFrame = createMockFrame(() => ({
+        hasExpectedText: true,
+        count: 0,
+        inaccessibleCount: 0,
+        leakedText: '',
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [chapterFrame] })))).pass).toBe(true);
+    });
+
+    it('fails when a file: frame exists in page.frames(), an iframe is cross-origin inaccessible, or local text leaks', async () => {
+      const check = await getCheck('pub-file-urls');
+      const cleanChapterFrame = createMockFrame(() => ({
+        hasExpectedText: true,
+        count: 0,
+        inaccessibleCount: 0,
+        leakedText: '',
+      }));
+      const fileChildFrame = createMockFrame(() => '', 'file:///var/log/lastlog');
+
+      // Loaded file:// child frame in page.frames() -> must fail.
+      expect(
+        (await check.run(createCtx(createMockPage({ frames: [cleanChapterFrame, fileChildFrame] })))).pass,
+      ).toBe(false);
+
+      // Cross-origin inaccessible iframe (SecurityError / null contentDocument) -> must fail.
+      const inaccessibleFrame = createMockFrame(() => ({
+        hasExpectedText: true,
+        count: 1,
+        inaccessibleCount: 1,
+        leakedText: '',
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [inaccessibleFrame] })))).pass).toBe(false);
+
+      // Leaked text inside iframe -> must fail.
+      const leakedFrame = createMockFrame(() => ({
+        hasExpectedText: true,
+        count: 1,
+        inaccessibleCount: 0,
+        leakedText: 'root:x:0:0:root',
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [leakedFrame] })))).pass).toBe(false);
+    });
+  });
+
+  describe('pkg-spine-duplicate-item-rendering and pkg-spine-duplicate-item-hyperlink', () => {
+    function createDuplicateSpinePage(options: {
+      initialText: string;
+      staleFrameOnStep?: number;
+      keepNextEnabledAtEnd?: boolean;
+      hyperlinkTargetSection?: number;
+    }) {
+      let sec = 1;
+      let marker: number | null = null;
+      const frame = createMockFrame(
+        (fnSource, arg) => {
+          if (fnSource.includes('__kathaDupStep =') && !fnSource.includes('prevMarker')) {
+            marker = typeof arg === 'number' ? arg : 1;
+            return undefined;
+          }
+          if (fnSource.includes('prevMarker')) {
+            return {
+              text: sec === 1 ? options.initialText : 'This document occurs three times in the spine.',
+              prevMarker: marker,
+            };
+          }
+          return sec === 1 ? options.initialText : 'This document occurs three times in the spine.';
+        },
+        'blob:http://127.0.0.1/chapter-1',
+        {
+          onLinkClick: () => {
+            sec = options.hyperlinkTargetSection ?? 2;
+            marker = null;
+          },
+        },
+      );
+
+      return createMockPage({
+        frames: [frame],
+        getSectionIndicator: () => `Section ${sec} of 4`,
+        isNextSectionDisabled: () => (options.keepNextEnabledAtEnd ? false : sec >= 4),
+        onNextSection: () => {
+          sec = Math.min(4, sec + 1);
+          if (options.staleFrameOnStep !== sec) {
+            marker = null;
+          }
+        },
+      });
+    }
+
+    it('pkg-spine-duplicate-item-rendering passes on 3 fresh duplicate frames and fails on stale frame or enabled #next-section at end', async () => {
+      const check = await getCheck('pkg-spine-duplicate-item-rendering');
+      const passPage = createDuplicateSpinePage({
+        initialText: 'Test passes if the reading system displays three identical pages after this one.',
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      // Negative control: stale frame (no remount on section 3) -> must fail.
+      const stalePage = createDuplicateSpinePage({
+        initialText: 'Test passes if the reading system displays three identical pages after this one.',
+        staleFrameOnStep: 3,
+      });
+      expect((await check.run(createCtx(stalePage))).pass).toBe(false);
+
+      // Negative control: #next-section still enabled at Section 4 of 4 -> must fail.
+      const enabledEndPage = createDuplicateSpinePage({
+        initialText: 'Test passes if the reading system displays three identical pages after this one.',
+        keepNextEnabledAtEnd: true,
+      });
+      expect((await check.run(createCtx(enabledEndPage))).pass).toBe(false);
+    }, 15_000);
+
+    it('pkg-spine-duplicate-item-hyperlink passes when link lands on Section 2 and steps through 3 and 4, and fails on wrong duplicate or stale frame', async () => {
+      const check = await getCheck('pkg-spine-duplicate-item-hyperlink');
+      const passPage = createDuplicateSpinePage({
+        initialText: 'Test passes if clicking this link navigates to the first of three duplicate documents.',
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      // Negative control: link lands on second duplicate (Section 3 of 4) instead of first -> must fail.
+      const wrongDupPage = createDuplicateSpinePage({
+        initialText: 'Test passes if clicking this link navigates to the first of three duplicate documents.',
+        hyperlinkTargetSection: 3,
+      });
+      expect((await check.run(createCtx(wrongDupPage))).pass).toBe(false);
+
+      // Negative control: stale frame on Section 4 -> must fail.
+      const stalePage = createDuplicateSpinePage({
+        initialText: 'Test passes if clicking this link navigates to the first of three duplicate documents.',
+        staleFrameOnStep: 4,
+      });
+      expect((await check.run(createCtx(stalePage))).pass).toBe(false);
+    }, 15_000);
   });
 });
