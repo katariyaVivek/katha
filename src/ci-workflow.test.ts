@@ -152,16 +152,34 @@ describe('CI workflow score enforcement and summary gate (.github/workflows/ci.y
 
     const cleanIndex = steps.findIndex((step) => /^\s*-\s+run:\s*npm run scores:clean\s*$/m.test(step));
     const e2eIndex = steps.findIndex((step) => /^\s*-\s+run:\s*npm run e2e\s*$/m.test(step));
+    const w3cIndex = steps.findIndex((step) =>
+      /^\s*-\s+run:\s*npm run scores:w3c -- --skip-build\s*$/m.test(step),
+    );
+    const pdncScoreIndex = steps.findIndex((step) =>
+      /^\s*-\s+run:\s*npm run scores:pdnc\s*$/m.test(step),
+    );
+    const mergeScoresIndex = steps.findIndex((step) => /^\s*-\s+run:\s*npm run scores\s*$/m.test(step));
     const pdncIndex = steps.findIndex((step) =>
       /^\s*-\s+run:\s*npm run check:pdnc -- --require-corpus\s*$/m.test(step),
     );
 
     expect(cleanIndex, 'scores job must run npm run scores:clean').toBeGreaterThanOrEqual(0);
     expect(e2eIndex, 'scores job must run npm run e2e').toBeGreaterThanOrEqual(0);
+    expect(w3cIndex, 'scores job must run npm run scores:w3c -- --skip-build').toBeGreaterThanOrEqual(0);
+    expect(pdncScoreIndex, 'scores job must run npm run scores:pdnc').toBeGreaterThanOrEqual(0);
+    expect(mergeScoresIndex, 'scores job must run npm run scores').toBeGreaterThanOrEqual(0);
     expect(
       cleanIndex,
       'scores job must run npm run scores:clean before npm run e2e',
     ).toBeLessThan(e2eIndex);
+    expect(
+      w3cIndex,
+      'scores job must run npm run scores:w3c -- --skip-build before npm run scores:pdnc',
+    ).toBeLessThan(pdncScoreIndex);
+    expect(
+      pdncScoreIndex,
+      'scores job must run npm run scores:pdnc before npm run scores',
+    ).toBeLessThan(mergeScoresIndex);
     expect(
       pdncIndex,
       'scores job must run npm run check:pdnc -- --require-corpus',

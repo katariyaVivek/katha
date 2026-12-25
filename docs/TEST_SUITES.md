@@ -175,11 +175,54 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `sec-untrusted-consent_network` | `sec` | Verifies chapter content renders while remote CSS/JS resources in an untrusted EPUB are not fetched or applied without reader consent. |
 | `sec-untrusted-consent_scripting` | `sec` | Verifies inline, external, and iframe scripts in an untrusted EPUB do not execute without reader consent. |
 
+## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
+
+`npm run scores:pdnc` (`scripts/pdnc-run.mjs`) imports Katha's pure TypeScript analysis entry point
+(`src/analysis/index.ts`) directly in Node 22 via native type-stripping (zero extra build step, zero network calls,
+zero AI models). It evaluates all **28** pinned PDNC novels under `.suites/pdnc/data/` at commit
+`e507a27b89a85c1e9710a897ad0b3f5a9ad73dc4` (**37,131** quotations and **1,228** characters total), resolves ground-truth
+and predicted speakers against each novel's `character_info.csv` (`Main Name` and `Aliases`), validates the output with
+`scripts/score-schema.mjs`, and writes `.scores/pdnc.json`. Any stale `.scores/pdnc.json` is deleted before scoring
+begins, and the file is written only if all 28 novels complete cleanly.
+
+### Metrics (`better: "higher"`)
+
+- **`pdnc.speakerAccuracy`**, **`pdnc.speakerAccuracy.dev`**, **`pdnc.speakerAccuracy.heldOut`**: micro-averaged
+  quotation speaker accuracy across all 28 novels, the 25 development novels, and the 3 held-out novels.
+- **`pdnc.speakerAccuracy.<NovelSlug>`**: per-novel quotation speaker accuracy for each of the 28 PDNC novels.
+- **`pdnc.characterRecall`**, **`pdnc.characterRecall.dev`**, **`pdnc.characterRecall.heldOut`**: micro-averaged
+  character recall against `character_info.csv` (`Main Name` or any listed alias matched by a discovered character)
+  across all 28 novels, the 25 development novels, and the 3 held-out novels.
+
+### Development vs. held-out split
+
+- **Development novels (25 novels; 34,025 quotations, 1,006 characters)** — used for local evaluation and rule tuning:
+  `AHandfulOfDust`, `APassageToIndia`, `ARoomWithAView`, `AlicesAdventuresInWonderland`, `DaisyMiller`, `Emma`,
+  `HardTimes`, `HowardsEnd`, `MansfieldPark`, `NightAndDay`, `NorthangerAbbey`, `OliverTwist`, `Persuasion`,
+  `SenseAndSensibility`, `TheAgeOfInnocence`, `TheAwakening`, `TheGambler`, `TheInvisibleMan`, `TheManWhoWasThursday`,
+  `TheMysteriousAffairAtStyles`, `ThePictureOfDorianGray`, `TheSportOfTheGods`, `TheSunAlsoRises`,
+  `WhereAngelsFearToTread`, `WinnieThePooh`.
+- **Held-out novels (3 novels; 3,106 quotations, 222 characters)** — evaluated only by the score runner and never used
+  for tuning:
+  `AnneOfGreenGables`, `PrideAndPrejudice`, `TheSignOfTheFour`.
+
+### Split reporting and tuning rules
+
+- Tune rules and heuristics exclusively against the **25 development novels** (`pdnc.speakerAccuracy.dev` and
+  `pdnc.characterRecall.dev`).
+- Never inspect or tune on held-out novel annotations (`AnneOfGreenGables`, `PrideAndPrejudice`, `TheSignOfTheFour`);
+  only the score runner reads them to report `pdnc.speakerAccuracy.heldOut`, `pdnc.characterRecall.heldOut`, and
+  overall scores.
+- `npm run check:pdnc -- --require-corpus` enforces zero leakage of PDNC novel slugs, titles, `.suites/pdnc` paths, or
+  distinctive character names into application code (`src/`, `public/`, `index.html`, `test/` outside `test/scores/`,
+  and `e2e/` outside `e2e/scores/`).
+
 ## Rules
 
 - A check must test what the suite's test describes, not a shortcut that passes it. A test the harness cannot check
   automatically is counted as not covered, never as passed.
 - PDNC is used for measuring, never for building: no speaker, name or alias from PDNC may be written into Katha's code
-  or data, and no tuning may look at a novel's answers more than once per change. Keep three PDNC novels as a held-out
-  set (`AnneOfGreenGables`, `PrideAndPrejudice`, `TheSignOfTheFour`) that only the score job reads.
+  or data, and no tuning may look at a novel's answers more than once per change. Tuning uses the 25 development novels
+  only; keep the three held-out novels (`AnneOfGreenGables`, `PrideAndPrejudice`, `TheSignOfTheFour`) read only by the
+  score runner.
 - Credit: PDNC (Vishnubhotla, Hammond and Hirst, LREC 2022) and LitBank (Bamman et al.) are cited in `README.md`.

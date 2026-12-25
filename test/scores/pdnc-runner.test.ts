@@ -1,0 +1,397 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { analyzeStory } from '../../src/analysis/index.ts';
+import { HELD_OUT_NOVEL_SLUGS } from '../../scripts/check-pdnc-leakage.mjs';
+import {
+  DEFAULT_CORPUS_DIR,
+  DEFAULT_SCORE_FILE,
+  isHeldOutNovel,
+  normalizeEntityName,
+  parseCharacterInfoCsv,
+  parsePdncRunArgs,
+  parseQuotationInfoCsv,
+  parseQuoteByteSpans,
+  roundScore,
+  runPdncScoring,
+  scoreNovel,
+} from '../../scripts/pdnc-run.mjs';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
+const RUN_SCRIPT = join(REPO_ROOT, 'scripts', 'pdnc-run.mjs');
+
+const tempDirs: string[] = [];
+
+function createTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'katha-pdnc-runner-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function writeSyntheticNovel(
+  corpusDir: string,
+  slug: string,
+  options: {
+    text: string;
+    characterRows: string[];
+    quotationRows: string[];
+  },
+): void {
+  const novelDir = join(corpusDir, slug);
+  mkdirSync(novelDir, { recursive: true });
+  writeFileSync(join(novelDir, 'novel_text.txt'), options.text);
+  writeFileSync(
+    join(novelDir, 'character_info.csv'),
+    ['Character ID,Main Name,Aliases,Gender,Category', ...options.characterRows].join('\n') + '\n',
+  );
+  writeFileSync(
+    join(novelDir, 'quotation_info.csv'),
+    [
+      'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+      ...options.quotationRows,
+    ].join('\n') + '\n',
+  );
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('src/analysis/index.ts baseline contract', () => {
+  it('returns deterministic empty characters and unattributed quotations offline', () => {
+    const input = {
+      text: '"Hold fast," said Captain Orlov. "We sail at dawn."',
+      quotations: [
+        { id: 'Q0', text: 'Hold fast,', spans: [{ start: 1, end: 11 }] },
+        { id: 'Q1', text: 'We sail at dawn.', spans: [{ start: 33, end: 49 }] },
+      ],
+    };
+
+    const first = analyzeStory(input);
+    const second = analyzeStory(input);
+
+    expect(first).toEqual({
+      characters: [],
+      quotations: [
+        { quoteId: 'Q0', speaker: null, characterId: null },
+        { quoteId: 'Q1', speaker: null, characterId: null },
+      ],
+    });
+    expect(second).toEqual(first);
+  });
+
+  it('handles omitted quotations gracefully', () => {
+    expect(analyzeStory({ text: 'A quiet harbor at twilight.' })).toEqual({
+      characters: [],
+      quotations: [],
+    });
+  });
+});
+
+describe('scripts/pdnc-run.mjs argument parsing and split classification', () => {
+  it('parses default and custom CLI arguments and rejects invalid flags', () => {
+    expect(parsePdncRunArgs([])).toEqual({
+      corpusDir: DEFAULT_CORPUS_DIR,
+      scoreFile: DEFAULT_SCORE_FILE,
+    });
+    expect(
+      parsePdncRunArgs(['--corpus-dir', '/tmp/corpus', '--score-file', '/tmp/out.json']),
+    ).toEqual({
+      corpusDir: '/tmp/corpus',
+      scoreFile: '/tmp/out.json',
+    });
+    expect(
+      parsePdncRunArgs(['--corpus-dir=/tmp/corpus-a', '--score-file=/tmp/out-a.json']),
+    ).toEqual({
+      corpusDir: '/tmp/corpus-a',
+      scoreFile: '/tmp/out-a.json',
+    });
+
+    expect(() => parsePdncRunArgs(['--corpus-dir'])).toThrow(/requires a directory path/);
+    expect(() => parsePdncRunArgs(['--corpus-dir='])).toThrow(/requires a directory path/);
+    expect(() => parsePdncRunArgs(['--score-file'])).toThrow(/requires a file path/);
+    expect(() => parsePdncRunArgs(['--score-file='])).toThrow(/requires a file path/);
+    expect(() => parsePdncRunArgs(['--unknown'])).toThrow(/Unknown argument/);
+  });
+
+  it('classifies held-out vs development novels using HELD_OUT_NOVEL_SLUGS', () => {
+    for (const heldOutSlug of HELD_OUT_NOVEL_SLUGS) {
+      expect(isHeldOutNovel(heldOutSlug)).toBe(true);
+    }
+    expect(isHeldOutNovel('SyntheticDevNovel')).toBe(false);
+    expect(isHeldOutNovel('ClockworkHarbor')).toBe(false);
+  });
+});
+
+describe('scripts/pdnc-run.mjs CSV parsing and alias-aware scoring', () => {
+  it('parses character_info.csv and quotation_info.csv with alias resolution', () => {
+    const charCsv = [
+      'Character ID,Main Name,Aliases,Gender,Category',
+      `0,Captain Orlov,"{'Captain Orlov', 'Orlov', 'The Captain'}",M,major`,
+      `1,Clara Vane,"['Clara Vane', 'Miss Vane']",F,major`,
+    ].join('\n');
+
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(charCsv);
+    expect(characters).toHaveLength(2);
+    expect(aliasToCanonicalId.get(normalizeEntityName('Captain Orlov'))).toBe('0');
+    expect(aliasToCanonicalId.get(normalizeEntityName('The Captain'))).toBe('0');
+    expect(aliasToCanonicalId.get(normalizeEntityName('Miss Vane'))).toBe('1');
+
+    const quoteCsv = [
+      'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+      `Q0,"All hands on deck.","['All hands on deck.']","[[1, 19]]",The Captain,"['Clara Vane']",Explicit,said the Captain,[[]],[[]],[[]]`,
+      `Q1,"Aye, sir.","['Aye, sir.']","[[25, 34]]",Miss Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+    ].join('\n');
+
+    const quotations = parseQuotationInfoCsv(quoteCsv, aliasToCanonicalId);
+    expect(quotations).toHaveLength(2);
+    expect(quotations[0]?.canonicalSpeakerId).toBe('0');
+    expect(quotations[0]?.spans).toEqual([{ start: 1, end: 19 }]);
+    expect(quotations[1]?.canonicalSpeakerId).toBe('1');
+  });
+
+  it('scores speaker accuracy and character recall via Main Name and Aliases', () => {
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"['Clara Vane', 'Miss Vane']",F,major`,
+        `2,Doctor Corvus,"{'Doctor Corvus', 'Corvus'}",M,minor`,
+      ].join('\n'),
+    );
+
+    const quotations = parseQuotationInfoCsv(
+      [
+        'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+        `Q0,"Ready.","['Ready.']","[[0, 6]]",Captain Orlov,"['Clara Vane']",Explicit,said Orlov,[[]],[[]],[[]]`,
+        `Q1,"Confirmed.","['Confirmed.']","[[10, 20]]",Miss Vane,"['Captain Orlov']",Explicit,said Clara,[[]],[[]],[[]]`,
+        `Q2,"Wait.","['Wait.']","[[25, 30]]",Doctor Corvus,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+      ].join('\n'),
+      aliasToCanonicalId,
+    );
+
+    const result = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'Ready. Confirmed. Wait.',
+      characters,
+      aliasToCanonicalId,
+      quotations,
+      analyze: () => ({
+        characters: [
+          {
+            id: 'c0',
+            mainName: 'orlov',
+            aliases: ['Captain Orlov'],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 5,
+            mentionCount: 1,
+          },
+          {
+            id: 'c1',
+            mainName: 'Miss Vane',
+            aliases: [],
+            firstAppearanceOffset: 10,
+            lastAppearanceOffset: 15,
+            mentionCount: 1,
+          },
+        ],
+        quotations: [
+          // Matches via alias ("Orlov" -> canonical ID "0")
+          { quoteId: 'Q0', speaker: '  orlov  ', characterId: 'c0' },
+          // Matches via Main Name ("Clara Vane" -> canonical ID "1", ground truth was "Miss Vane")
+          { quoteId: 'Q1', speaker: 'Clara Vane', characterId: 'c1' },
+          // Unattributed -> incorrect
+          { quoteId: 'Q2', speaker: null, characterId: null },
+        ],
+      }),
+    });
+
+    expect(result.split).toBe('dev');
+    expect(result.correctSpeakers).toBe(2);
+    expect(result.totalQuotations).toBe(3);
+    expect(result.speakerAccuracy).toBe(roundScore(2, 3));
+    expect(result.recalledCharacters).toBe(2);
+    expect(result.totalCharacters).toBe(3);
+    expect(result.characterRecall).toBe(roundScore(2, 3));
+  });
+
+  it('rejects malformed quoteByteSpans and invalid score ratios', () => {
+    expect(() => parseQuoteByteSpans('not-json', 'test')).toThrow(/invalid quoteByteSpans JSON/);
+    expect(() => parseQuoteByteSpans('{}', 'test')).toThrow(/must be a JSON array/);
+    expect(() => parseQuoteByteSpans('[[10, 5]]', 'test')).toThrow(/invalid span/);
+    expect(roundScore(0, 0)).toBe(0);
+    expect(() => roundScore(1, -1)).toThrow(/Invalid score ratio/);
+  });
+});
+
+describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI execution', () => {
+  it('removes stale .scores/pdnc.json and exits non-zero when corpus directory is missing', () => {
+    const dir = createTempDir();
+    mkdirSync(join(dir, '.scores'), { recursive: true });
+    const staleScorePath = join(dir, '.scores', 'pdnc.json');
+    writeFileSync(
+      staleScorePath,
+      JSON.stringify({ 'pdnc.speakerAccuracy': { value: 0.99, better: 'higher' } }),
+    );
+
+    const res = spawnSync(process.execPath, [RUN_SCRIPT], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Missing PDNC corpus');
+    expect(existsSync(staleScorePath)).toBe(false);
+  });
+
+  it('fails clearly and does not write a score file when a novel is missing required files', () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const scoreFile = join(dir, '.scores', 'pdnc.json');
+    mkdirSync(join(corpusDir, 'BrokenNovel'), { recursive: true });
+    writeFileSync(join(corpusDir, 'BrokenNovel', 'novel_text.txt'), 'Hello.');
+
+    expect(() => runPdncScoring({ corpusDir, scoreFile, quiet: true })).toThrow(
+      /Missing required PDNC file/,
+    );
+    expect(existsSync(scoreFile)).toBe(false);
+  });
+
+  it('aggregates dev and held-out splits separately and writes valid score JSON', () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const scoreFile = join(dir, '.scores', 'pdnc.json');
+    const heldOutSlug = HELD_OUT_NOVEL_SLUGS[0]!;
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text: '"Set sail." "Yes."',
+      characterRows: [
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane'}",F,major`,
+      ],
+      quotationRows: [
+        `Q0,"Set sail.","['Set sail.']","[[1, 10]]",Captain Orlov,"['Clara Vane']",Explicit,said Orlov,[[]],[[]],[[]]`,
+        `Q1,"Yes.","['Yes.']","[[13, 17]]",Clara Vane,"['Captain Orlov']",Explicit,said Clara,[[]],[[]],[[]]`,
+      ],
+    });
+
+    writeSyntheticNovel(corpusDir, heldOutSlug, {
+      text: '"Welcome."',
+      characterRows: [`0,Doctor Corvus,"{'Doctor Corvus'}",M,major`],
+      quotationRows: [
+        `Q0,"Welcome.","['Welcome.']","[[1, 9]]",Doctor Corvus,"[]",Explicit,said Corvus,[[]],[[]],[[]]`,
+      ],
+    });
+
+    const { scores } = runPdncScoring({
+      corpusDir,
+      scoreFile,
+      quiet: true,
+      analyze: ({ quotations }) => {
+        const isHeldOut = (quotations?.length ?? 0) === 1;
+        if (isHeldOut) {
+          return {
+            characters: [
+              {
+                id: 'h0',
+                mainName: 'Doctor Corvus',
+                aliases: [],
+                firstAppearanceOffset: 0,
+                lastAppearanceOffset: 5,
+                mentionCount: 1,
+              },
+            ],
+            quotations: [{ quoteId: 'Q0', speaker: 'Doctor Corvus', characterId: 'h0' }],
+          };
+        }
+        return {
+          characters: [
+            {
+              id: 'd0',
+              mainName: 'Orlov',
+              aliases: [],
+              firstAppearanceOffset: 0,
+              lastAppearanceOffset: 5,
+              mentionCount: 1,
+            },
+          ],
+          quotations: [
+            { quoteId: 'Q0', speaker: 'Orlov', characterId: 'd0' },
+            { quoteId: 'Q1', speaker: null, characterId: null },
+          ],
+        };
+      },
+    });
+
+    expect(scores['pdnc.speakerAccuracy.dev']).toEqual({ value: 0.5, better: 'higher' });
+    expect(scores['pdnc.speakerAccuracy.heldOut']).toEqual({ value: 1, better: 'higher' });
+    expect(scores['pdnc.speakerAccuracy']).toEqual({
+      value: roundScore(2, 3),
+      better: 'higher',
+    });
+    expect(scores['pdnc.speakerAccuracy.ClockworkHarbor']).toEqual({
+      value: 0.5,
+      better: 'higher',
+    });
+    expect(scores[`pdnc.speakerAccuracy.${heldOutSlug}`]).toEqual({
+      value: 1,
+      better: 'higher',
+    });
+    expect(scores['pdnc.characterRecall.dev']).toEqual({ value: 0.5, better: 'higher' });
+    expect(scores['pdnc.characterRecall.heldOut']).toEqual({ value: 1, better: 'higher' });
+    expect(scores['pdnc.characterRecall']).toEqual({
+      value: roundScore(2, 3),
+      better: 'higher',
+    });
+  });
+
+  it('runs directly via Node 22 CLI against synthetic corpus and produces deterministic output', () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const scoreFileA = join(dir, '.scores', 'pdnc-a.json');
+    const scoreFileB = join(dir, '.scores', 'pdnc-b.json');
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text: '"Set sail," said Captain Orlov.',
+      characterRows: [`0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`],
+      quotationRows: [
+        `Q0,"Set sail,","['Set sail,']","[[1, 10]]",Captain Orlov,"[]",Explicit,said Captain Orlov,[[]],[[]],[[]]`,
+      ],
+    });
+
+    const runA = spawnSync(
+      process.execPath,
+      [RUN_SCRIPT, '--corpus-dir', corpusDir, '--score-file', scoreFileA],
+      { cwd: dir, encoding: 'utf8' },
+    );
+    const runB = spawnSync(
+      process.execPath,
+      [RUN_SCRIPT, '--corpus-dir', corpusDir, '--score-file', scoreFileB],
+      { cwd: dir, encoding: 'utf8' },
+    );
+
+    expect(runA.status, runA.stderr).toBe(0);
+    expect(runB.status, runB.stderr).toBe(0);
+    expect(runA.stdout).toContain('PDNC overall');
+    expect(runA.stdout).toContain('PDNC dev');
+    expect(runA.stdout).toContain('PDNC heldOut');
+
+    const rawA = readFileSync(scoreFileA, 'utf8');
+    const rawB = readFileSync(scoreFileB, 'utf8');
+    expect(rawA).toBe(rawB);
+
+    const parsed = JSON.parse(rawA) as Record<string, { value: number; better: string }>;
+    expect(parsed['pdnc.speakerAccuracy']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.speakerAccuracy.dev']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.speakerAccuracy.heldOut']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.speakerAccuracy.ClockworkHarbor']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterRecall']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterRecall.dev']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterRecall.heldOut']).toEqual({ value: 0, better: 'higher' });
+  });
+});
