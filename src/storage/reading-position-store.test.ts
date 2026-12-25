@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_LIBRARY_STORAGE_LIMITS,
   MAX_CFI_LENGTH,
@@ -49,6 +49,18 @@ function createQuotaMemoryStorage(
       }
       data.set(key, value);
     },
+  };
+}
+
+function createStoredBook(id: string): StoredBookMetadata {
+  return {
+    id,
+    title: `Book ${id}`,
+    authors: ['Author'],
+    byteSize: 128,
+    fileName: `${id}.epub`,
+    addedAt: 100,
+    lastOpenedAt: 200,
   };
 }
 
@@ -128,7 +140,7 @@ describe('dual-layer ReadingPositionStore', () => {
   });
 
   it('reconciles on startup so newer localStorage crash journal wins and mirrors back to IndexedDB', async () => {
-    const idb = createFakeLibraryStore();
+    const idb = createFakeLibraryStore([createStoredBook('book-1')]);
     const storage = createMemoryStorage();
 
     // Older state committed to IndexedDB
@@ -179,7 +191,7 @@ describe('dual-layer ReadingPositionStore', () => {
   });
 
   it('reconciles so newer IndexedDB state wins when localStorage is stale or empty', async () => {
-    const idb = createFakeLibraryStore();
+    const idb = createFakeLibraryStore([createStoredBook('book-2')]);
     const storage = createMemoryStorage();
 
     await idb.saveReadingPosition({
@@ -203,7 +215,7 @@ describe('dual-layer ReadingPositionStore', () => {
   });
 
   it('clears activeBookId on return to library without losing per-book positions and removes positions on delete', async () => {
-    const idb = createFakeLibraryStore();
+    const idb = createFakeLibraryStore([createStoredBook('book-a')]);
     const storage = createMemoryStorage();
     const store = createReadingPositionStore(idb, storage);
 
@@ -435,5 +447,90 @@ describe('dual-layer ReadingPositionStore', () => {
     const journalAfter = readPositionJournal(storage);
     expect(journalAfter.activeBookId).toBeNull();
     expect(Object.keys(journalAfter.positions)).toEqual(['book-kept']);
+  });
+
+  it('prunes orphaned journal entries and clears stale activeBookId on reconcileOnStartup when library is empty', async () => {
+    const idb = createFakeLibraryStore();
+    const saveReadingPositionSpy = vi.spyOn(idb, 'saveReadingPosition');
+    const storage = createMemoryStorage();
+
+    await idb.setActiveSession('book-last', 1000);
+    storage.setItem(
+      READING_POSITION_JOURNAL_KEY,
+      JSON.stringify({
+        version: 1,
+        activeBookId: 'book-last',
+        activeBookUpdatedAt: 2000,
+        positions: {
+          'book-last': {
+            bookId: 'book-last',
+            sectionIndex: 1,
+            characterOffset: 42,
+            cfi: 'epubcfi(/6/4!/4/2/1:0)',
+            updatedAt: 2000,
+          },
+          'book-orphan': {
+            bookId: 'book-orphan',
+            sectionIndex: 0,
+            characterOffset: 15,
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            updatedAt: 1500,
+          },
+        },
+      }),
+    );
+
+    const store = createReadingPositionStore(idb, storage);
+    const startup = await store.reconcileOnStartup();
+
+    expect(startup.activeBookId).toBeNull();
+    expect(startup.positions.size).toBe(0);
+    expect(idb.session?.activeBookId).toBeNull();
+    expect(idb.positions.size).toBe(0);
+    expect(saveReadingPositionSpy).not.toHaveBeenCalled();
+
+    const journalAfter = readPositionJournal(storage);
+    expect(journalAfter.activeBookId).toBeNull();
+    expect(journalAfter.positions).toEqual({});
+  });
+
+  it('preserves journal entries and activeBookId on reconcileOnStartup when listBooks rejects', async () => {
+    const idb = createFakeLibraryStore();
+    vi.spyOn(idb, 'listBooks').mockRejectedValue(new Error('IndexedDB unavailable'));
+    const storage = createMemoryStorage();
+
+    storage.setItem(
+      READING_POSITION_JOURNAL_KEY,
+      JSON.stringify({
+        version: 1,
+        activeBookId: 'book-1',
+        activeBookUpdatedAt: 2000,
+        positions: {
+          'book-1': {
+            bookId: 'book-1',
+            sectionIndex: 2,
+            characterOffset: 75,
+            cfi: 'epubcfi(/6/6!/4/2/1:0)',
+            updatedAt: 2000,
+          },
+        },
+      }),
+    );
+
+    const store = createReadingPositionStore(idb, storage);
+    const startup = await store.reconcileOnStartup();
+
+    expect(startup.activeBookId).toBe('book-1');
+    expect(startup.positions.get('book-1')).toEqual({
+      bookId: 'book-1',
+      sectionIndex: 2,
+      characterOffset: 75,
+      cfi: 'epubcfi(/6/6!/4/2/1:0)',
+      updatedAt: 2000,
+    });
+
+    const journalAfter = readPositionJournal(storage);
+    expect(journalAfter.activeBookId).toBe('book-1');
+    expect(Object.keys(journalAfter.positions)).toEqual(['book-1']);
   });
 });

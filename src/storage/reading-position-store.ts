@@ -334,9 +334,7 @@ export function createReadingPositionStore(
       let existingBookIds: Set<string> | null = null;
       try {
         const books = await libraryStore.listBooks();
-        if (books.length > 0) {
-          existingBookIds = new Set(books.map((book) => book.id));
-        }
+        existingBookIds = new Set(books.map((book) => book.id));
       } catch {
         existingBookIds = null;
       }
