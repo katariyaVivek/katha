@@ -4,7 +4,7 @@
     "better": "lower"
   },
   "axe.scans": {
-    "value": 167,
+    "value": 178,
     "better": "higher"
   },
   "w3c.passRate": {
@@ -37,6 +37,30 @@
   },
   "pdnc.characterRecall.heldOut": {
     "value": 0.626126,
+    "better": "higher"
+  },
+  "pdnc.characterPrecision": {
+    "value": 0.253978,
+    "better": "higher"
+  },
+  "pdnc.characterPrecision.dev": {
+    "value": 0.242171,
+    "better": "higher"
+  },
+  "pdnc.characterPrecision.heldOut": {
+    "value": 0.356495,
+    "better": "higher"
+  },
+  "pdnc.characterF1": {
+    "value": 0.367245,
+    "better": "higher"
+  },
+  "pdnc.characterF1.dev": {
+    "value": 0.355892,
+    "better": "higher"
+  },
+  "pdnc.characterF1.heldOut": {
+    "value": 0.454317,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {

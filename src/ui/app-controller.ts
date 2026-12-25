@@ -1,4 +1,11 @@
 import { appTitle } from '../app';
+import { createStoryAnalysisRunner } from '../analysis/analysis-runner';
+import {
+  buildWhosWhoCharacters,
+  findCharacterBySelectedName,
+  type CharacterAppearanceLocation,
+  type WhosWhoCharacter,
+} from '../analysis/whos-who';
 import {
   createBookRenderer,
   DEFAULT_READING_TYPOGRAPHY,
@@ -18,6 +25,7 @@ import {
   type TocItem,
 } from '../renderer';
 import {
+  ANALYSIS_CACHE_VERSION,
   createIndexedDbLibraryStore,
   createReadingPositionStore,
   DEFAULT_READ_ALOUD_RATE,
@@ -38,6 +46,7 @@ import { createReadAloudController } from '../speech/read-aloud';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
 import { createStatusRegion } from './status-region';
+import type { AppearanceKind } from './whos-who-panel';
 
 function getRequiredElement<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -163,6 +172,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let currentHighlights: StoredHighlight[] = [];
   let pendingHighlightSelection: HighlightSelection | null = null;
   let highlightMutationInFlight = false;
+  const analysisRunner = createStoryAnalysisRunner();
+  let currentWhosWhoCharacters: WhosWhoCharacter[] = [];
+  let lastWhosWhoPositionKey: string | null = null;
+  let whosWhoRequestToken = 0;
+  let whosWhoIdleCancel: (() => void) | null = null;
+  let inFlightWhosWhoPromise: Promise<readonly WhosWhoCharacter[]> | null = null;
+  let inFlightWhosWhoKey: string | null = null;
   let pendingUndo: {
     readonly record: StoredBookRecord;
     readonly savedPosition: StoredReadingPosition | null;
@@ -419,6 +435,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onRemoveHighlight: (highlight) => {
         void handleRemoveHighlight(highlight);
+      },
+      onWhosWhoOpen: () => {
+        handleWhosWhoOpen();
+      },
+      onSelectCharacterAppearance: (character, kind, location) => {
+        void handleSelectCharacterAppearance(character, kind, location);
       },
       onToggleReadAloud: () => {
         void handleToggleReadAloud();
@@ -798,6 +820,247 @@ export function initKathaApp(options?: AppControllerOptions): void {
     readerView.setHighlightSelection?.(selection);
   };
 
+  const cancelPendingWhosWhoIdle = (): void => {
+    if (whosWhoIdleCancel) {
+      whosWhoIdleCancel();
+      whosWhoIdleCancel = null;
+    }
+  };
+
+  const getWhosWhoCutoffOffset = (position: BookPosition): number => {
+    if (
+      typeof position.visibleEndOffset === 'number' &&
+      Number.isFinite(position.visibleEndOffset) &&
+      position.visibleEndOffset >= position.characterOffset
+    ) {
+      return Math.floor(position.visibleEndOffset);
+    }
+    return Math.max(0, Math.floor(position.characterOffset));
+  };
+
+  const computeWhosWhoForPosition = (
+    session: BookSession,
+    bookId: string | null,
+    position: BookPosition,
+  ): Promise<readonly WhosWhoCharacter[]> => {
+    const cutoffOffset = getWhosWhoCutoffOffset(position);
+    const positionKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${cutoffOffset}`;
+
+    if (lastWhosWhoPositionKey === positionKey && inFlightWhosWhoPromise === null) {
+      return Promise.resolve(currentWhosWhoCharacters);
+    }
+    if (inFlightWhosWhoPromise !== null && inFlightWhosWhoKey === positionKey) {
+      return inFlightWhosWhoPromise;
+    }
+
+    const token = ++whosWhoRequestToken;
+    if (readerView.isWhosWhoOpen?.() && currentWhosWhoCharacters.length === 0) {
+      readerView.whosWhoPanel?.setLoading(true);
+    }
+
+    const run = (async (): Promise<readonly WhosWhoCharacter[]> => {
+      if (typeof session.readPrefixText !== 'function') {
+        return [];
+      }
+      try {
+        const prefix = await session.readPrefixText({
+          sectionIndex: position.sectionIndex,
+          characterOffset: cutoffOffset,
+        });
+        if (activeSession !== session || token !== whosWhoRequestToken) {
+          return currentWhosWhoCharacters;
+        }
+
+        let characters: readonly WhosWhoCharacter[] | null = null;
+        if (bookId && typeof store.getStoryAnalysis === 'function') {
+          const cached = await store
+            .getStoryAnalysis(bookId, position.sectionIndex, cutoffOffset)
+            .catch(() => null);
+          if (activeSession !== session || token !== whosWhoRequestToken) {
+            return currentWhosWhoCharacters;
+          }
+          if (
+            cached &&
+            cached.analysisVersion === ANALYSIS_CACHE_VERSION &&
+            cached.textLength === prefix.text.length
+          ) {
+            characters = cached.characters;
+          }
+        }
+
+        if (!characters) {
+          const analysisResult = await analysisRunner.analyze(prefix.text);
+          if (activeSession !== session || token !== whosWhoRequestToken) {
+            return currentWhosWhoCharacters;
+          }
+          characters = buildWhosWhoCharacters(analysisResult, prefix.sections, session.sections);
+          if (bookId && typeof store.saveStoryAnalysis === 'function') {
+            void store
+              .saveStoryAnalysis({
+                bookId,
+                sectionIndex: position.sectionIndex,
+                characterOffset: cutoffOffset,
+                textLength: prefix.text.length,
+                analysisVersion: ANALYSIS_CACHE_VERSION,
+                characters,
+              })
+              .catch(() => {});
+          }
+        }
+
+        if (activeSession !== session || token !== whosWhoRequestToken) {
+          return currentWhosWhoCharacters;
+        }
+        currentWhosWhoCharacters = [...characters];
+        lastWhosWhoPositionKey = positionKey;
+        readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
+        return currentWhosWhoCharacters;
+      } catch {
+        if (activeSession === session && token === whosWhoRequestToken) {
+          readerView.whosWhoPanel?.setLoading(false);
+        }
+        return currentWhosWhoCharacters;
+      } finally {
+        if (inFlightWhosWhoKey === positionKey) {
+          inFlightWhosWhoPromise = null;
+          inFlightWhosWhoKey = null;
+        }
+      }
+    })();
+
+    inFlightWhosWhoKey = positionKey;
+    inFlightWhosWhoPromise = run;
+    return run;
+  };
+
+  const scheduleWhosWhoRefresh = (
+    session: BookSession,
+    bookId: string | null,
+    position: BookPosition,
+    immediate = false,
+  ): void => {
+    cancelPendingWhosWhoIdle();
+    if (immediate) {
+      void computeWhosWhoForPosition(session, bookId, position);
+      return;
+    }
+
+    if (!readerView.isWhosWhoOpen?.()) {
+      return;
+    }
+
+    const cutoffOffset = getWhosWhoCutoffOffset(position);
+    const positionKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${cutoffOffset}`;
+    if (lastWhosWhoPositionKey === positionKey && inFlightWhosWhoPromise === null) {
+      return;
+    }
+
+    const trigger = (): void => {
+      whosWhoIdleCancel = null;
+      if (activeSession !== session || activeBookId !== bookId) {
+        return;
+      }
+      void computeWhosWhoForPosition(session, bookId, position);
+    };
+
+    const g = globalThis as typeof globalThis & {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    };
+    if (typeof g.requestIdleCallback === 'function') {
+      const id = g.requestIdleCallback(trigger, { timeout: 250 });
+      whosWhoIdleCancel = () => {
+        g.cancelIdleCallback?.(id);
+      };
+    } else {
+      const id = setTimeout(trigger, 50);
+      whosWhoIdleCancel = () => {
+        clearTimeout(id);
+      };
+    }
+  };
+
+  const handleWhosWhoOpen = (): void => {
+    if (!activeSession) {
+      return;
+    }
+    scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+  };
+
+  const handleSelectCharacterAppearance = async (
+    character: WhosWhoCharacter,
+    kind: AppearanceKind,
+    location: CharacterAppearanceLocation,
+  ): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    stopReadAloud();
+    const session = activeSession;
+    let nextPosition: BookPosition | null;
+    try {
+      if (typeof session.goToCharacterOffset === 'function') {
+        nextPosition = await session.goToCharacterOffset(location.sectionIndex, location.characterOffset);
+      } else {
+        nextPosition = await session.goToSection(location.sectionIndex);
+      }
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+      return;
+    }
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      readerView.closeExternalLink();
+      readerView.closeFootnote();
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      readerView.whosWhoPanel?.setActiveCharacter(character.id);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
+      readerView.closeWhosWhoIfNarrow?.();
+      readerView.viewport.focus();
+      const total = session.sections.length;
+      const current = nextPosition.sectionIndex + 1;
+      const appearanceLabel = kind === 'first' ? 'first appearance' : 'last appearance so far';
+      announceStatus(
+        `Moved to ${appearanceLabel} of ${character.mainName} in ${location.sectionTitle}, Section ${current} of ${total}.`,
+      );
+    } else {
+      announceError(`Could not navigate to ${character.mainName} in ${location.sectionTitle}.`);
+    }
+  };
+
+  const handleSelectionForWhosWho = async (selection: HighlightSelection | null): Promise<void> => {
+    if (!selection || !activeSession) {
+      return;
+    }
+    const trimmed = selection.text.trim();
+    if (trimmed.length === 0 || trimmed.length > 80) {
+      return;
+    }
+    const session = activeSession;
+    const bookId = activeBookId;
+    const position = session.currentPosition();
+    const characters = await computeWhosWhoForPosition(session, bookId, position);
+    if (activeSession !== session) {
+      return;
+    }
+    const matched = findCharacterBySelectedName(characters, trimmed);
+    if (!matched) {
+      return;
+    }
+    readerView.setWhosWhoOpen?.(true);
+    readerView.whosWhoPanel?.focusCharacter(matched.id);
+    announceStatus(`Opened Who's who for ${matched.mainName}.`);
+  };
+
   const updateSectionControls = (session: BookSession, position: BookPosition): void => {
     readerView.updateSectionControls(session, position);
     syncActiveBookmarkState(position);
@@ -840,6 +1103,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
 
     syncTrackedPosition(position);
+    scheduleWhosWhoRefresh(session, activeBookId, position, false);
   };
 
   const renderer = createBookRenderer({
@@ -870,6 +1134,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     onTextSelectionChange: (selection) => {
       if (activeSession) {
         setPendingHighlightSelection(selection);
+        void handleSelectionForWhosWho(selection);
       }
     },
   });
@@ -910,6 +1175,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
     currentHighlights = [];
     pendingHighlightSelection = null;
     highlightMutationInFlight = false;
+    cancelPendingWhosWhoIdle();
+    whosWhoRequestToken += 1;
+    inFlightWhosWhoPromise = null;
+    inFlightWhosWhoKey = null;
+    currentWhosWhoCharacters = [];
+    lastWhosWhoPositionKey = null;
+    readerView.whosWhoPanel?.clear();
     readerView.setHighlightSelection?.(null);
     readerView.closeExternalLink();
     readerView.closeFootnote();
@@ -990,6 +1262,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeBookId) {
         void positionStore.savePosition(activeBookId, nextPosition);
       }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
       readerView.closeTocIfNarrow();
       readerView.viewport.focus();
       const total = session.sections.length;
@@ -1029,6 +1302,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeBookId) {
         void positionStore.savePosition(activeBookId, nextPosition);
       }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
       readerView.viewport.focus();
       announceStatus(formatSectionAnnouncement(session, nextPosition));
     } else {
@@ -1106,6 +1380,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeBookId) {
         void positionStore.savePosition(activeBookId, nextPosition);
       }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
       readerView.closeSearchIfNarrow();
       readerView.viewport.focus();
       const total = session.sections.length;
@@ -1227,6 +1502,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeBookId) {
         void positionStore.savePosition(activeBookId, nextPosition);
       }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
       readerView.closeBookmarksIfNarrow();
       readerView.viewport.focus();
       const total = session.sections.length;
@@ -1423,6 +1699,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeBookId) {
         void positionStore.savePosition(activeBookId, nextPosition);
       }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
       readerView.closeHighlightsIfNarrow?.();
       readerView.viewport.focus();
       const total = session.sections.length;
@@ -1586,6 +1863,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       showReaderView(session);
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
+      scheduleWhosWhoRefresh(session, id, session.currentPosition(), false);
       const layoutNote = session.supportsLayoutSwitching
         ? ''
         : session.currentLayout() === 'paginated'
@@ -1775,6 +2053,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       showReaderView(session);
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
+      scheduleWhosWhoRefresh(session, savedId, session.currentPosition(), false);
       const layoutNote = session.supportsLayoutSwitching
         ? ''
         : session.currentLayout() === 'paginated'

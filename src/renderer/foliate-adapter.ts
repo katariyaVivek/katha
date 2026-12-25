@@ -575,6 +575,7 @@ export class FoliateBookRenderer implements BookRenderer {
       goToSection: navigation.goToSection,
       goToHref: navigation.goToHref,
       goToCfi: navigation.goToCfi,
+      goToCharacterOffset: navigation.goToCharacterOffset,
       nextSection: navigation.nextSection,
       previousSection: navigation.previousSection,
       nextPage: navigation.nextPage,
