@@ -1017,14 +1017,9 @@ function ensureHeadElement(doc: Document): Element | null {
   const root = doc.documentElement;
   if (!root) return null;
 
-  for (const child of Array.from(root.children)) {
-    const localName = child.localName.toLowerCase();
-    if (child.namespaceURI === XHTML_NS && localName === 'head') {
-      return child;
-    }
-    if (localName === 'body') {
-      break;
-    }
+  const firstChildElement = root.children[0];
+  if (firstChildElement && firstChildElement.namespaceURI === XHTML_NS && firstChildElement.localName === 'head') {
+    return firstChildElement;
   }
 
   const head = doc.createElementNS(XHTML_NS, 'head');
@@ -1466,7 +1461,7 @@ export interface SanitizeMarkupOptions {
 }
 
 function isXhtmlHtmlRoot(root: Element | null): boolean {
-  return root !== null && root.namespaceURI === XHTML_NS && root.localName.toLowerCase() === 'html';
+  return root !== null && root.namespaceURI === XHTML_NS && root.localName === 'html';
 }
 
 /**

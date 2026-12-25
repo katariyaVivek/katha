@@ -1709,6 +1709,92 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
           expect(existingHead.children[0]?.localName).toBe('meta');
           expect(existingHead.children[0]?.getAttribute('content')).toBe(STRICT_EPUB_CSP);
         }
+
+        // Case 5: Uppercase <HTML> root in XHTML namespace must be wrapped in lowercase XHTML <html> with leading <head> CSP
+        {
+          const innerHead = new FakeElement('head');
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', { style: 'color: teal' }, { textContent: 'Uppercase HTML root' }));
+          const upperRoot = new FakeElement('HTML');
+          upperRoot.appendChild(innerHead);
+          upperRoot.appendChild(body);
+          const fakeDoc = new FakeDocument(upperRoot, innerHead);
+
+          vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+          vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+          const result = sanitizeMarkupDocument('<HTML/>', mediaType);
+          expect(result.mediaType).toBe('application/xhtml+xml');
+          expect(fakeDoc.documentElement).not.toBe(upperRoot);
+          expect(fakeDoc.documentElement.namespaceURI).toBe(XHTML_NS);
+          expect(fakeDoc.documentElement.localName).toBe('html');
+          const wrappedHead = fakeDoc.documentElement.children[0]!;
+          expect(wrappedHead.namespaceURI).toBe(XHTML_NS);
+          expect(wrappedHead.localName).toBe('head');
+          expect(wrappedHead.children[0]?.localName).toBe('meta');
+          expect(wrappedHead.children[0]?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+          expect(wrappedHead.children[0]?.getAttribute('content')).toBe(STRICT_EPUB_CSP);
+          expect(wrappedHead.children.some((c) => c.localName === 'link' && c.getAttribute('rel') === 'stylesheet')).toBe(true);
+          const wrappedBody = fakeDoc.documentElement.children[1]!;
+          expect(wrappedBody.localName).toBe('body');
+          expect(wrappedBody.children).toContain(upperRoot);
+        }
+
+        // Case 6: Uppercase <HEAD> direct child under lowercase <html> must be ignored in favor of a new leading lowercase <head>
+        {
+          const upperHead = new FakeElement('HEAD');
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', { style: 'color: purple' }, { textContent: 'Uppercase HEAD element' }));
+          const root = new FakeElement('html');
+          root.appendChild(upperHead);
+          root.appendChild(body);
+          const fakeDoc = new FakeDocument(root, upperHead);
+
+          vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+          vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+          const result = sanitizeMarkupDocument('<html/>', mediaType);
+          expect(result.mediaType).toBe('application/xhtml+xml');
+          const createdHead = root.children[0]!;
+          expect(createdHead).not.toBe(upperHead);
+          expect(createdHead.namespaceURI).toBe(XHTML_NS);
+          expect(createdHead.localName).toBe('head');
+          expect(root.children.indexOf(createdHead)).toBeLessThan(root.children.indexOf(upperHead));
+          expect(createdHead.children[0]?.localName).toBe('meta');
+          expect(createdHead.children[0]?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+          expect(createdHead.children[0]?.getAttribute('content')).toBe(STRICT_EPUB_CSP);
+          expect(createdHead.children.some((c) => c.localName === 'link' && c.getAttribute('rel') === 'stylesheet')).toBe(true);
+          expect(upperHead.children).toHaveLength(0);
+        }
+
+        // Case 7: Pre-head sibling element ahead of lowercase <head> must cause a new leading <head> at root.firstChild
+        {
+          const preHeadSibling = new FakeElement('div', { id: 'pre-head' }, { textContent: 'Pre-head sibling' });
+          const laterHead = new FakeElement('head');
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', { style: 'color: olive' }, { textContent: 'Pre-head sibling chapter' }));
+          const root = new FakeElement('html');
+          root.appendChild(preHeadSibling);
+          root.appendChild(laterHead);
+          root.appendChild(body);
+          const fakeDoc = new FakeDocument(root, laterHead);
+
+          vi.stubGlobal('DOMParser', class { parseFromString(): FakeDocument { return fakeDoc; } });
+          vi.stubGlobal('XMLSerializer', class { serializeToString(doc: FakeDocument): string { return doc.serialize(); } });
+
+          const result = sanitizeMarkupDocument('<html/>', mediaType);
+          expect(result.mediaType).toBe('application/xhtml+xml');
+          const createdHead = root.children[0]!;
+          expect(createdHead).not.toBe(laterHead);
+          expect(createdHead.namespaceURI).toBe(XHTML_NS);
+          expect(createdHead.localName).toBe('head');
+          expect(root.children.indexOf(createdHead)).toBeLessThan(root.children.indexOf(preHeadSibling));
+          expect(createdHead.children[0]?.localName).toBe('meta');
+          expect(createdHead.children[0]?.getAttribute('http-equiv')).toBe('Content-Security-Policy');
+          expect(createdHead.children[0]?.getAttribute('content')).toBe(STRICT_EPUB_CSP);
+          expect(createdHead.children.some((c) => c.localName === 'link' && c.getAttribute('rel') === 'stylesheet')).toBe(true);
+          expect(laterHead.children).toHaveLength(0);
+        }
       }
     } finally {
       URL.createObjectURL = originalCreateObjectURL;
