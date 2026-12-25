@@ -548,3 +548,150 @@ export function buildSentencePosition(
     ...(safeSectionCfi !== undefined ? { cfi: safeSectionCfi } : {}),
   };
 }
+
+function collectAllTextNodesInOrder(root: Node): Text[] {
+  const nodes: Text[] = [];
+  const visit = (node: Node): void => {
+    if (node.nodeType === NODE_TYPE_TEXT) {
+      nodes.push(node as Text);
+      return;
+    }
+    const children = node.childNodes;
+    if (!children) return;
+    for (let i = 0; i < children.length; i += 1) {
+      const child = children[i];
+      if (child) {
+        visit(child);
+      }
+    }
+  };
+  visit(root);
+  return nodes;
+}
+
+function createRangeFromRawOffsets(
+  doc: Document,
+  textNodes: readonly Text[],
+  rawStart: number,
+  rawEnd: number,
+): Range | null {
+  if (rawEnd <= rawStart || typeof doc.createRange !== 'function') {
+    return null;
+  }
+
+  let startNode: Text | null = null;
+  let startOffset = 0;
+  let endNode: Text | null = null;
+  let endOffset = 0;
+  let cursor = 0;
+
+  for (const node of textNodes) {
+    const len = (node.nodeValue ?? '').length;
+    const nodeStart = cursor;
+    const nodeEnd = cursor + len;
+
+    if (startNode === null && rawStart >= nodeStart && rawStart < nodeEnd) {
+      startNode = node;
+      startOffset = rawStart - nodeStart;
+    }
+    if (rawEnd > nodeStart && rawEnd <= nodeEnd) {
+      endNode = node;
+      endOffset = rawEnd - nodeStart;
+      break;
+    }
+    cursor = nodeEnd;
+  }
+
+  if (!startNode || !endNode) {
+    return null;
+  }
+
+  try {
+    const range = doc.createRange();
+    range.setStart(startNode, startOffset);
+    range.setEnd(endNode, endOffset);
+    return range;
+  } catch {
+    return null;
+  }
+}
+
+function findNearestSubstringOffset(
+  haystack: string,
+  needle: string,
+  preferredOffset: number,
+): number {
+  if (needle.length === 0) {
+    return -1;
+  }
+  let bestIndex = -1;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  let searchFrom = 0;
+  while (searchFrom <= haystack.length - needle.length) {
+    const idx = haystack.indexOf(needle, searchFrom);
+    if (idx === -1) {
+      break;
+    }
+    const distance = Math.abs(idx - preferredOffset);
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestIndex = idx;
+    }
+    searchFrom = idx + 1;
+  }
+  return bestIndex;
+}
+
+/**
+ * Resolves a `BookSentence` (anchored by `startOffset`/`endOffset` in the section's
+ * trimmed plain text) back to a live DOM `Range` in the rendered chapter `Document`.
+ *
+ * Uses exact character-offset mapping first (matching `computeSectionCharacterOffset`),
+ * and falls back to locating `sentence.text` nearest to the expected offset if DOM
+ * sanitization shifted text offsets slightly.
+ */
+export function resolveSentenceRangeInDocument(
+  doc: Document,
+  sentence: Pick<BookSentence, 'startOffset' | 'endOffset' | 'text'>,
+): Range | null {
+  const root = doc.body ?? doc.documentElement;
+  if (!root || typeof doc.createRange !== 'function') {
+    return null;
+  }
+
+  const expectedText = sentence.text.trim();
+  if (expectedText.length === 0) {
+    return null;
+  }
+
+  const rawText = root.textContent ?? '';
+  if (rawText.length === 0) {
+    return null;
+  }
+
+  const leadingTrim = rawText.length - rawText.trimStart().length;
+  const textNodes = collectAllTextNodesInOrder(root);
+  if (textNodes.length === 0) {
+    return null;
+  }
+
+  const clampedStart = Math.max(0, Math.min(leadingTrim + sentence.startOffset, rawText.length));
+  const clampedEnd = Math.max(clampedStart, Math.min(leadingTrim + sentence.endOffset, rawText.length));
+
+  if (clampedEnd > clampedStart) {
+    const directSlice = rawText.slice(clampedStart, clampedEnd).trim();
+    if (directSlice === expectedText) {
+      const range = createRangeFromRawOffsets(doc, textNodes, clampedStart, clampedEnd);
+      if (range) {
+        return range;
+      }
+    }
+  }
+
+  const nearestStart = findNearestSubstringOffset(rawText, expectedText, clampedStart);
+  if (nearestStart >= 0) {
+    return createRangeFromRawOffsets(doc, textNodes, nearestStart, nearestStart + expectedText.length);
+  }
+
+  return createRangeFromRawOffsets(doc, textNodes, clampedStart, clampedEnd);
+}

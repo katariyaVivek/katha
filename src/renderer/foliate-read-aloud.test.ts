@@ -1,0 +1,411 @@
+import { describe, expect, it, vi } from 'vitest';
+import { DEFAULT_READING_TYPOGRAPHY } from './contract';
+import {
+  applySentenceHighlightInDocument,
+  clearSentenceHighlightSpans,
+  createReadAloudHighlightController,
+  READ_ALOUD_HIGHLIGHT_ATTR,
+} from './foliate-read-aloud';
+import { buildReaderContentStyles, FIXED_LAYOUT_CONTENT_STYLES } from './foliate-styles';
+import { extractSectionSentences, resolveSentenceRangeInDocument } from './sentence-anchor';
+
+const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+
+interface FakeNode {
+  nodeType: number;
+  nodeName: string;
+  localName?: string;
+  namespaceURI?: string;
+  nodeValue: string | null;
+  parentNode: FakeElement | null;
+  childNodes: FakeNode[];
+  readonly textContent: string;
+}
+
+class FakeText implements FakeNode {
+  readonly nodeType = 3;
+  readonly nodeName = '#text';
+  parentNode: FakeElement | null = null;
+  readonly childNodes: FakeNode[] = [];
+  nodeValue: string;
+
+  constructor(value: string) {
+    this.nodeValue = value;
+  }
+
+  get textContent(): string {
+    return this.nodeValue;
+  }
+
+  splitText(offset: number): FakeText {
+    const rest = this.nodeValue.slice(offset);
+    this.nodeValue = this.nodeValue.slice(0, offset);
+    const next = new FakeText(rest);
+    if (this.parentNode) {
+      const idx = this.parentNode.childNodes.indexOf(this);
+      this.parentNode.insertChildAt(next, idx + 1);
+    }
+    return next;
+  }
+}
+
+class FakeElement implements FakeNode {
+  readonly nodeType = 1;
+  readonly nodeName: string;
+  readonly localName: string;
+  readonly namespaceURI: string;
+  readonly nodeValue = null;
+  parentNode: FakeElement | null = null;
+  childNodes: FakeNode[] = [];
+  readonly attributes = new Map<string, string>();
+  normalizeCalls = 0;
+
+  constructor(tagName: string, namespaceURI = XHTML_NS) {
+    this.localName = tagName.toLowerCase();
+    this.nodeName = tagName.toUpperCase();
+    this.namespaceURI = namespaceURI;
+  }
+
+  get firstChild(): FakeNode | null {
+    return this.childNodes[0] ?? null;
+  }
+
+  get textContent(): string {
+    return this.childNodes.map((child) => child.textContent).join('');
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  appendChild<T extends FakeNode>(child: T): T {
+    if (child.parentNode) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    this.childNodes.push(child);
+    return child;
+  }
+
+  insertChildAt<T extends FakeNode>(child: T, index: number): T {
+    if (child.parentNode) {
+      child.parentNode.removeChild(child);
+    }
+    child.parentNode = this;
+    this.childNodes.splice(index, 0, child);
+    return child;
+  }
+
+  insertBefore<T extends FakeNode>(newNode: T, refNode: FakeNode | null): T {
+    if (!refNode) {
+      return this.appendChild(newNode);
+    }
+    if (newNode.parentNode) {
+      newNode.parentNode.removeChild(newNode);
+    }
+    const idx = this.childNodes.indexOf(refNode);
+    newNode.parentNode = this;
+    if (idx === -1) {
+      this.childNodes.push(newNode);
+    } else {
+      this.childNodes.splice(idx, 0, newNode);
+    }
+    return newNode;
+  }
+
+  removeChild<T extends FakeNode>(child: T): T {
+    const idx = this.childNodes.indexOf(child);
+    if (idx !== -1) {
+      this.childNodes.splice(idx, 1);
+      child.parentNode = null;
+    }
+    return child;
+  }
+
+  normalize(): void {
+    this.normalizeCalls += 1;
+    const merged: FakeNode[] = [];
+    for (const child of this.childNodes) {
+      const prev = merged[merged.length - 1];
+      if (child.nodeType === 3 && prev && prev.nodeType === 3) {
+        (prev as FakeText).nodeValue += (child as FakeText).nodeValue;
+        child.parentNode = null;
+      } else {
+        merged.push(child);
+      }
+    }
+    this.childNodes = merged;
+  }
+}
+
+class FakeRange {
+  startContainer: FakeNode | null = null;
+  startOffset = 0;
+  endContainer: FakeNode | null = null;
+  endOffset = 0;
+
+  setStart(node: FakeNode, offset: number): void {
+    this.startContainer = node;
+    this.startOffset = offset;
+  }
+
+  setEnd(node: FakeNode, offset: number): void {
+    this.endContainer = node;
+    this.endOffset = offset;
+  }
+
+  setStartBefore(node: FakeNode): void {
+    const parent = node.parentNode;
+    if (!parent) return;
+    this.startContainer = parent;
+    this.startOffset = parent.childNodes.indexOf(node);
+  }
+
+  setEndAfter(node: FakeNode): void {
+    const parent = node.parentNode;
+    if (!parent) return;
+    this.endContainer = parent;
+    this.endOffset = parent.childNodes.indexOf(node) + 1;
+  }
+
+  get commonAncestorContainer(): FakeNode | null {
+    if (!this.startContainer || !this.endContainer) return null;
+    if (this.startContainer === this.endContainer) return this.startContainer;
+    const ancestors = new Set<FakeNode>();
+    let cur: FakeNode | null = this.startContainer;
+    while (cur) {
+      ancestors.add(cur);
+      cur = cur.parentNode;
+    }
+    cur = this.endContainer;
+    while (cur) {
+      if (ancestors.has(cur)) return cur;
+      cur = cur.parentNode;
+    }
+    return null;
+  }
+}
+
+function createFakeDocument(bodyChildren: FakeNode[]): {
+  readonly doc: Document;
+  readonly body: FakeElement;
+} {
+  const html = new FakeElement('html');
+  const body = new FakeElement('body');
+  for (const child of bodyChildren) {
+    body.appendChild(child);
+  }
+  html.appendChild(body);
+  const doc = {
+    documentElement: html,
+    body,
+    createRange: () => new FakeRange(),
+    createElementNS: (ns: string, tag: string) => new FakeElement(tag, ns),
+    createElement: (tag: string) => new FakeElement(tag, XHTML_NS),
+  } as unknown as Document;
+  return { doc, body };
+}
+
+function collectHighlightedSpans(root: FakeElement): FakeElement[] {
+  const result: FakeElement[] = [];
+  const visit = (node: FakeNode): void => {
+    if (node.nodeType === 1) {
+      const el = node as FakeElement;
+      if (el.getAttribute(READ_ALOUD_HIGHLIGHT_ATTR) === 'true') {
+        result.push(el);
+      }
+      for (const child of el.childNodes) {
+        visit(child);
+      }
+    }
+  };
+  visit(root);
+  return result;
+}
+
+describe('resolveSentenceRangeInDocument and highlight DOM wrapping', () => {
+  it('resolves and highlights a sentence across inline elements, then restores original text nodes on clear', () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('First sentence on the pier. '));
+    const em = new FakeElement('em');
+    em.appendChild(new FakeText('Second'));
+    p.appendChild(em);
+    p.appendChild(new FakeText(' sentence by the lighthouse! Third sentence.'));
+
+    const { doc, body } = createFakeDocument([new FakeText('   \n  '), p, new FakeText('  \n')]);
+    const sectionText = body.textContent.trim();
+    const sentences = extractSectionSentences(0, sectionText, 0, 'en');
+    expect(sentences.map((s) => s.text)).toEqual([
+      'First sentence on the pier.',
+      'Second sentence by the lighthouse!',
+      'Third sentence.',
+    ]);
+
+    const range = resolveSentenceRangeInDocument(doc, sentences[1]!);
+    expect(range).not.toBeNull();
+
+    const spans = applySentenceHighlightInDocument(doc, range!);
+    expect(spans).toHaveLength(2);
+    expect(spans.map((s) => s.textContent).join('')).toBe('Second sentence by the lighthouse!');
+
+    // Highlight spans must not add ARIA roles, live regions, or focusable tabindex
+    for (const span of spans as unknown as FakeElement[]) {
+      expect(span.getAttribute(READ_ALOUD_HIGHLIGHT_ATTR)).toBe('true');
+      expect(span.getAttribute('role')).toBeNull();
+      expect(span.getAttribute('aria-live')).toBeNull();
+      expect(span.getAttribute('tabindex')).toBeNull();
+    }
+
+    // Clearing unwraps spans and normalizes parents back to original text
+    clearSentenceHighlightSpans(spans);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    expect(body.textContent.trim()).toBe(sectionText);
+    expect(p.normalizeCalls).toBeGreaterThan(0);
+    expect(em.normalizeCalls).toBeGreaterThan(0);
+  });
+
+  it('falls back to nearest text match if rendered DOM offsets shifted slightly', () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('Alpha line. Beta target sentence. Gamma line.'));
+    const { doc } = createFakeDocument([p]);
+
+    // Deliberately shifted offsets (e.g. as if a sanitized node preceded the text)
+    const range = resolveSentenceRangeInDocument(doc, {
+      startOffset: 0,
+      endOffset: 5,
+      text: 'Beta target sentence.',
+    });
+    expect(range).not.toBeNull();
+
+    const spans = applySentenceHighlightInDocument(doc, range!);
+    expect(spans.map((s) => s.textContent).join('')).toBe('Beta target sentence.');
+  });
+
+  it('skips non-HTML namespace (SVG) text nodes gracefully', () => {
+    const svgText = new FakeElement('text', 'http://www.w3.org/2000/svg');
+    svgText.appendChild(new FakeText('Vector label.'));
+    const { doc } = createFakeDocument([svgText]);
+
+    const range = resolveSentenceRangeInDocument(doc, {
+      startOffset: 0,
+      endOffset: 13,
+      text: 'Vector label.',
+    });
+    expect(range).not.toBeNull();
+    const spans = applySentenceHighlightInDocument(doc, range!);
+    expect(spans).toHaveLength(0);
+  });
+});
+
+describe('createReadAloudHighlightController', () => {
+  it('highlights the active sentence, calls engine scrollRangeIntoView, and clears on pause/stop', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('One sentence. Two sentence.'));
+    const { doc, body } = createFakeDocument([p]);
+    const sentences = extractSectionSentences(0, body.textContent.trim(), 0, 'en');
+
+    const scrollRangeIntoView = vi.fn(async () => true);
+    const paginatorMock = {
+      getContents: () => [{ index: 0, doc }],
+      scrollRangeIntoView,
+    };
+
+    const controller = createReadAloudHighlightController({
+      getRendererEl: () => paginatorMock as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => false,
+    });
+
+    expect(await controller.highlightSentence(sentences[0]!)).toBe(true);
+    expect(collectHighlightedSpans(body).map((s) => s.textContent).join('')).toBe('One sentence.');
+    expect(scrollRangeIntoView).toHaveBeenCalledTimes(1);
+
+    // Advancing replaces the previous highlight
+    expect(await controller.highlightSentence(sentences[1]!)).toBe(true);
+    expect(collectHighlightedSpans(body).map((s) => s.textContent).join('')).toBe('Two sentence.');
+    expect(scrollRangeIntoView).toHaveBeenCalledTimes(2);
+
+    // Pause / stop clears all highlights
+    controller.clearHighlight();
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+  });
+
+  it('dispatches scrollRangeIntoView for roll and fixed-layout engines and cancels stale async highlights', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('Roll sentence.'));
+    const { doc, body } = createFakeDocument([p]);
+    const sentence = extractSectionSentences(2, body.textContent.trim(), 0, 'en')[0]!;
+
+    const rollScroll = vi.fn(() => true);
+    const rollController = createReadAloudHighlightController({
+      getRendererEl: () => ({ getContents: () => [{ index: 2, doc }], scrollRangeIntoView: rollScroll }) as never,
+      getCurrentEngine: () => 'roll',
+      isClosed: () => false,
+    });
+    expect(await rollController.highlightSentence(sentence)).toBe(true);
+    expect(rollScroll).toHaveBeenCalledWith(2, expect.anything());
+    rollController.destroy();
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+
+    // Fixed-layout dispatch
+    const fxlScroll = vi.fn(() => true);
+    const fxlController = createReadAloudHighlightController({
+      getRendererEl: () => ({ getContents: () => [{ index: 2, doc }], scrollRangeIntoView: fxlScroll }) as never,
+      getCurrentEngine: () => 'fxl',
+      isClosed: () => false,
+    });
+    expect(await fxlController.highlightSentence(sentence)).toBe(true);
+    expect(fxlScroll).toHaveBeenCalledWith(2, expect.anything());
+    fxlController.destroy();
+
+    // Stale async highlight cleared if clearHighlight() runs while scrollRangeIntoView is pending
+    let resolveScroll!: (value: boolean) => void;
+    const pendingPaginator = {
+      getContents: () => [{ index: 2, doc }],
+      scrollRangeIntoView: () =>
+        new Promise<boolean>((resolve) => {
+          resolveScroll = resolve;
+        }),
+    };
+    const asyncController = createReadAloudHighlightController({
+      getRendererEl: () => pendingPaginator as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => false,
+    });
+    const promise = asyncController.highlightSentence(sentence);
+    asyncController.clearHighlight();
+    resolveScroll(true);
+    expect(await promise).toBe(false);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+  });
+});
+
+describe('read-aloud highlight styles across themes, high-contrast, forced-colors, and fixed-layout', () => {
+  it('emits background, outline, and underline highlight rules for every theme and forced-colors', () => {
+    const themes = [undefined, 'light', 'sepia', 'dark', 'high-contrast'] as const;
+    for (const theme of themes) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, theme);
+      expect(css).toContain('span[data-katha-read-aloud="true"]');
+      expect(css).toContain('outline: 2px solid');
+      expect(css).toContain('text-decoration-line: underline !important;');
+
+      const forcedIdx = css.indexOf('@media (forced-colors: active)');
+      expect(forcedIdx).toBeGreaterThan(-1);
+      const forcedSection = css.slice(forcedIdx);
+      expect(forcedSection).toContain('span[data-katha-read-aloud="true"]');
+      expect(forcedSection).toContain('background-color: Highlight !important;');
+      expect(forcedSection).toContain('color: HighlightText !important;');
+      expect(forcedSection).toContain('outline: 2px solid Highlight !important;');
+      expect(forcedSection).toContain('text-decoration-line: underline !important;');
+    }
+
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('span[data-katha-read-aloud="true"]');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('outline: 2px solid');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('background-color: Highlight !important;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color: HighlightText !important;');
+  });
+});
