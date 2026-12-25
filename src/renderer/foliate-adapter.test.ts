@@ -4,6 +4,7 @@ import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../../test
 import type { FoliateLoader, FoliateTocItem } from './vendor/foliate-js/epub.js';
 
 let mockRenditionLayout: string | undefined;
+let mockRenditionOrientation: string | undefined;
 let mockMetadataTitle: string | undefined;
 let lastCapturedLoader: FoliateLoader | undefined;
 let epubConstructorCalls = 0;
@@ -51,7 +52,13 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
       lastCapturedLoader = loader;
     }
     get rendition() {
-      return mockRenditionLayout ? { layout: mockRenditionLayout } : undefined;
+      if (!mockRenditionLayout && !mockRenditionOrientation) {
+        return undefined;
+      }
+      return {
+        ...(mockRenditionLayout !== undefined ? { layout: mockRenditionLayout } : {}),
+        ...(mockRenditionOrientation !== undefined ? { orientation: mockRenditionOrientation } : {}),
+      };
     }
     isExternal(uri: string) {
       return /^https?:\/\//i.test(uri);
@@ -81,7 +88,7 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
 vi.mock('./vendor/foliate-js/paginator.js', () => ({}));
 vi.mock('./vendor/foliate-js/fixed-layout.js', () => ({}));
 
-import { FoliateBookRenderer } from './foliate-adapter';
+import { FoliateBookRenderer, normalizeFixedLayoutZoom, normalizeRenditionOrientation } from './foliate-adapter';
 import { METADATA_LIMITS, normalizeMetadata } from './foliate-loader';
 import { FIXED_LAYOUT_CONTENT_STYLES, READER_CONTENT_STYLES } from './foliate-styles';
 import { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError } from './zip-validator';
@@ -197,6 +204,7 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
 
 afterEach(() => {
   mockRenditionLayout = undefined;
+  mockRenditionOrientation = undefined;
   mockMetadataTitle = undefined;
   lastCapturedLoader = undefined;
   epubConstructorCalls = 0;
@@ -292,8 +300,11 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
 
     const fxl = createdElements[0]!;
     expect(fxl.tagName).toBe('foliate-fxl');
+    expect(fxl.attributes.get('zoom')).toBe('fit-page');
     expect(fxl.frameTitles).toEqual(['The Lantern Harbor']);
     expect(session.supportsLayoutSwitching).toBe(false);
+    expect(session.renditionOrientation).toBe('auto');
+    expect(session.getZoom()).toBe('fit-page');
     expect(session.currentLayout()).toBe('paginated');
 
     const makeFakeDoc = (title: string): Document =>
@@ -1762,5 +1773,89 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
 
     await session.close();
     await expect(session.readSectionSentences()).rejects.toThrow('BookSession is closed');
+  });
+
+  it('normalizes rendition:orientation and clamps fixed-layout zoom onto <foliate-fxl>', async () => {
+    expect(normalizeRenditionOrientation('landscape')).toBe('landscape');
+    expect(normalizeRenditionOrientation('  PORTRAIT  ')).toBe('portrait');
+    expect(normalizeRenditionOrientation('auto')).toBe('auto');
+    expect(normalizeRenditionOrientation(undefined)).toBe('auto');
+    expect(normalizeRenditionOrientation('unknown')).toBe('auto');
+
+    expect(normalizeFixedLayoutZoom('fit-page')).toBe('fit-page');
+    expect(normalizeFixedLayoutZoom('fit-width')).toBe('fit-width');
+    expect(normalizeFixedLayoutZoom(0.1)).toBe(0.5);
+    expect(normalizeFixedLayoutZoom(5.0)).toBe(3.0);
+    expect(normalizeFixedLayoutZoom(1.2500001)).toBe(1.25);
+    expect(normalizeFixedLayoutZoom(Number.NaN)).toBe('fit-page');
+
+    mockRenditionLayout = 'pre-paginated';
+    mockRenditionOrientation = 'landscape';
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes());
+
+    const fxl = createdElements[0]!;
+    expect(session.renditionOrientation).toBe('landscape');
+    expect(session.getZoom()).toBe('fit-page');
+    expect(fxl.attributes.get('zoom')).toBe('fit-page');
+
+    session.setZoom(1.5);
+    expect(session.getZoom()).toBe(1.5);
+    expect(fxl.attributes.get('zoom')).toBe('1.5');
+
+    // Clamps below 0.5 and above 3.0
+    session.setZoom(0.2);
+    expect(session.getZoom()).toBe(0.5);
+    expect(fxl.attributes.get('zoom')).toBe('0.5');
+
+    session.setZoom(4.5);
+    expect(session.getZoom()).toBe(3);
+    expect(fxl.attributes.get('zoom')).toBe('3');
+
+    session.setZoom('fit-width');
+    expect(session.getZoom()).toBe('fit-width');
+    expect(fxl.attributes.get('zoom')).toBe('fit-width');
+
+    session.setZoom('fit-page');
+    expect(session.getZoom()).toBe('fit-page');
+    expect(fxl.attributes.get('zoom')).toBe('fit-page');
+
+    await session.close();
+    expect(() => session.getZoom()).toThrow('BookSession is closed');
+    expect(() => session.setZoom(1.5)).toThrow('BookSession is closed');
+  });
+
+  it('ignores setZoom on reflowable sessions', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes());
+
+    const paginator = createdElements[0]!;
+    expect(session.renditionOrientation).toBe('auto');
+    expect(session.getZoom()).toBe('fit-page');
+    session.setZoom(2.0);
+    expect(session.getZoom()).toBe('fit-page');
+    expect(paginator.attributes.has('zoom')).toBe(false);
+
+    await session.close();
   });
 });

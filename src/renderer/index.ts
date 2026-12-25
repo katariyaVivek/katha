@@ -13,6 +13,7 @@ export type {
   BookSession,
   BookSource,
   ContentKeydownHandler,
+  FixedLayoutZoom,
   FootnoteActivateHandler,
   FootnoteContent,
   FootnoteInlineNode,
@@ -26,6 +27,7 @@ export type {
   ReadingMargins,
   ReadingTheme,
   ReadingTypography,
+  RenditionOrientation,
   ScrollDirection,
   ScrollEdge,
   ScrollOptions,
@@ -38,8 +40,12 @@ export type {
   TocItem,
 } from './contract';
 export {
+  DEFAULT_FIXED_LAYOUT_ZOOM,
   DEFAULT_READING_TYPOGRAPHY,
   extractPrefixText,
+  FIXED_LAYOUT_ZOOM_MAX,
+  FIXED_LAYOUT_ZOOM_MIN,
+  FIXED_LAYOUT_ZOOM_STEP,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   FONT_SIZE_STEP,

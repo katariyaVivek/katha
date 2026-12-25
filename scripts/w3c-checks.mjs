@@ -1619,6 +1619,200 @@ async function checkFxlEmbeddedImages(ctx, { mode }) {
   };
 }
 
+async function checkFxlOrientationDefault(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const landscapeBannerVisible = await ctx.page.locator('#orientation-hint-banner').isVisible();
+  if (landscapeBannerVisible) {
+    return { pass: false, detail: '#orientation-hint-banner was unexpectedly visible in landscape for default/auto orientation' };
+  }
+
+  await ctx.page.setViewportSize({ width: 600, height: 1000 });
+  const portraitFrames = await waitForFxlFrames(
+    ctx.page,
+    (frames) => frames.length >= 1 && frames[0].innerWidth === 900 && frames[0].innerHeight === 600,
+    4000,
+  );
+  if (!portraitFrames) {
+    return { pass: false, detail: 'Fixed-layout frame did not render in portrait (600x1000) for default/auto orientation' };
+  }
+
+  const portraitBannerVisible = await ctx.page.locator('#orientation-hint-banner').isVisible();
+  if (portraitBannerVisible) {
+    return { pass: false, detail: '#orientation-hint-banner was unexpectedly visible in portrait for default/auto orientation' };
+  }
+
+  return {
+    pass: true,
+    detail: 'Rendered default/auto fixed-layout book in landscape and portrait with no orientation hint banner',
+  };
+}
+
+async function checkFxlOrientationLandscape(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const initialBannerVisible = await ctx.page.locator('#orientation-hint-banner').isVisible();
+  if (initialBannerVisible) {
+    return { pass: false, detail: '#orientation-hint-banner was unexpectedly visible in landscape (1280x800)' };
+  }
+
+  // Switch to portrait viewport: orientation hint banner must appear and mention landscape
+  await ctx.page.setViewportSize({ width: 600, height: 1000 });
+  const shownInPortrait = await pollUntil(async () => {
+    const visible = await ctx.page.locator('#orientation-hint-banner').isVisible();
+    if (!visible) return null;
+    const text = (await ctx.page.locator('#orientation-hint-banner').textContent())?.trim() ?? '';
+    return /landscape/i.test(text) ? text : null;
+  }, 4000);
+  if (!shownInPortrait) {
+    return { pass: false, detail: 'Expected #orientation-hint-banner mentioning landscape in portrait viewport (600x1000)' };
+  }
+
+  // Rotate back to landscape viewport: orientation hint banner must disappear automatically
+  await ctx.page.setViewportSize({ width: 1280, height: 800 });
+  const hiddenInLandscape = await pollUntil(async () => {
+    const visible = await ctx.page.locator('#orientation-hint-banner').isVisible();
+    return visible ? null : true;
+  }, 4000);
+  if (!hiddenInLandscape) {
+    return { pass: false, detail: '#orientation-hint-banner remained visible after resizing to landscape (1280x800)' };
+  }
+
+  // Return to portrait and verify dismiss button hides the banner
+  await ctx.page.setViewportSize({ width: 600, height: 1000 });
+  const reshownInPortrait = await pollUntil(async () => {
+    const visible = await ctx.page.locator('#orientation-hint-banner').isVisible();
+    return visible ? true : null;
+  }, 4000);
+  if (!reshownInPortrait) {
+    return { pass: false, detail: '#orientation-hint-banner did not reappear when returning to portrait viewport' };
+  }
+
+  await ctx.page.locator('#orientation-hint-dismiss').click();
+  const hiddenAfterDismiss = await pollUntil(async () => {
+    const visible = await ctx.page.locator('#orientation-hint-banner').isVisible();
+    return visible ? null : true;
+  }, 4000);
+  if (!hiddenAfterDismiss) {
+    return { pass: false, detail: '#orientation-hint-banner remained visible after clicking #orientation-hint-dismiss' };
+  }
+
+  return {
+    pass: true,
+    detail: 'Orientation hint banner appeared in portrait, hid automatically in landscape, and hid on dismiss',
+  };
+}
+
+async function checkFxlViewportMetaProp(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const page1 = init.frames[0];
+  if (page1.innerWidth !== 900 || page1.innerHeight !== 600) {
+    return { pass: false, detail: `Page 1 expected 900x600 ICB, got ${page1.innerWidth}x${page1.innerHeight}` };
+  }
+  const baseWidth = page1.box.width;
+  const baseHeight = page1.box.height;
+
+  const verifySameScale = (frames, label) => {
+    for (const f of frames) {
+      if (f.innerWidth !== 900 || f.innerHeight !== 600) {
+        return `${label} expected 900x600 ICB, got ${f.innerWidth}x${f.innerHeight}`;
+      }
+      if (Math.abs(f.box.width - baseWidth) > 2 || Math.abs(f.box.height - baseHeight) > 2) {
+        return `${label} rendered at ${f.box.width.toFixed(1)}x${f.box.height.toFixed(1)}, expected ~${baseWidth.toFixed(1)}x${baseHeight.toFixed(1)}`;
+      }
+    }
+    return null;
+  };
+
+  // Spread 2: Page 2 (initial-scale=5) and Page 3 (user-scalable=no)
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length < 2) {
+    return { pass: false, detail: `Expected Page 2 + Page 3 spread, got ${spread2?.length ?? 0} frame(s)` };
+  }
+  const spread2Err = verifySameScale(spread2, 'Page 2/3');
+  if (spread2Err) return { pass: false, detail: spread2Err };
+
+  // Spread 3: Page 4 (maximum-scale=1.1)
+  const spread3 = await advanceFxlSpread(ctx.page, spread2);
+  if (!spread3 || spread3.length < 1) {
+    return { pass: false, detail: 'Expected Page 4 spread after advancing from Page 2/3' };
+  }
+  const spread3Err = verifySameScale(spread3, 'Page 4');
+  if (spread3Err) return { pass: false, detail: spread3Err };
+
+  const getZoomAttr = () => ctx.page.evaluate(() => document.querySelector('foliate-fxl')?.getAttribute('zoom') ?? null);
+
+  if ((await getZoomAttr()) !== 'fit-page') {
+    return { pass: false, detail: `Expected initial <foliate-fxl zoom="fit-page">, got "${await getZoomAttr()}"` };
+  }
+
+  // Click Zoom in -> zoom="1.25" (exceeding maximum-scale=1.1) and iframe visibly enlarges
+  await ctx.page.locator('#fxl-zoom-in').click();
+  const zoomedIn = await pollUntil(async () => {
+    const z = await getZoomAttr();
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (z === '1.25' && frames.length >= 1 && frames[0].box.width > baseWidth + 20) {
+      return { z, width: frames[0].box.width };
+    }
+    return null;
+  }, 4000);
+  if (!zoomedIn) {
+    const z = await getZoomAttr();
+    const frames = await getFxlVisibleFrames(ctx.page);
+    return {
+      pass: false,
+      detail: `Zoom in did not enlarge Page 4 (zoom="${z}", width=${frames[0]?.box.width.toFixed(1) ?? 'n/a'} vs base ${baseWidth.toFixed(1)})`,
+    };
+  }
+
+  // Click Zoom out -> zoom="1" and iframe visibly shrinks from zoomed-in size
+  await ctx.page.locator('#fxl-zoom-out').click();
+  const zoomedOut = await pollUntil(async () => {
+    const z = await getZoomAttr();
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (z === '1' && frames.length >= 1 && frames[0].box.width < zoomedIn.width - 20) {
+      return { z, width: frames[0].box.width };
+    }
+    return null;
+  }, 4000);
+  if (!zoomedOut) {
+    const z = await getZoomAttr();
+    const frames = await getFxlVisibleFrames(ctx.page);
+    return {
+      pass: false,
+      detail: `Zoom out did not shrink Page 4 (zoom="${z}", width=${frames[0]?.box.width.toFixed(1) ?? 'n/a'} vs zoomedIn ${zoomedIn.width.toFixed(1)})`,
+    };
+  }
+
+  // Click Fit page reset -> zoom="fit-page" and iframe returns to base fit-page width
+  await ctx.page.locator('#fxl-zoom-reset').click();
+  const resetZoom = await pollUntil(async () => {
+    const z = await getZoomAttr();
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (z === 'fit-page' && frames.length >= 1 && Math.abs(frames[0].box.width - baseWidth) <= 2) {
+      return { z, width: frames[0].box.width };
+    }
+    return null;
+  }, 4000);
+  if (!resetZoom) {
+    const z = await getZoomAttr();
+    const frames = await getFxlVisibleFrames(ctx.page);
+    return {
+      pass: false,
+      detail: `Reset zoom did not restore fit-page (zoom="${z}", width=${frames[0]?.box.width.toFixed(1) ?? 'n/a'} vs base ${baseWidth.toFixed(1)})`,
+    };
+  }
+
+  return {
+    pass: true,
+    detail: `All 4 pages rendered at uniform 900x600 (${baseWidth.toFixed(0)}px), and zoom in (${zoomedIn.width.toFixed(0)}px), zoom out (${zoomedOut.width.toFixed(0)}px), and fit-page reset (${resetZoom.width.toFixed(0)}px) scaled unobstructed`,
+  };
+}
+
 /**
  * Ordered registry of automated W3C EPUB 3 checks.
  * Every entry here must also be documented in `docs/TEST_SUITES.md`.
@@ -3967,6 +4161,27 @@ export const W3C_CHECKS = [
     description:
       'Verifies pre-paginated synthetic spreads display consecutive pages side-by-side with a flush 0px gap.',
     run: (ctx) => checkFxlSyntheticSpreadsFlush(ctx),
+  },
+  {
+    id: 'lay-fxl-orientation-default',
+    group: 'lay',
+    description:
+      'Verifies omitted `rendition:orientation` defaults to `auto` and renders in both landscape and portrait without showing an orientation hint banner.',
+    run: (ctx) => checkFxlOrientationDefault(ctx),
+  },
+  {
+    id: 'lay-fxl-orientation-landscape',
+    group: 'lay',
+    description:
+      'Verifies `rendition:orientation=landscape` shows the orientation hint banner in a portrait viewport, hides it in a landscape viewport, and hides it on dismiss.',
+    run: (ctx) => checkFxlOrientationLandscape(ctx),
+  },
+  {
+    id: 'lay-viewport-meta-prop',
+    group: 'lay',
+    description:
+      'Verifies all 4 pages ignore non-dimension viewport meta tokens (`initial-scale`, `user-scalable`, `maximum-scale`) and scale unobstructed via fixed-layout zoom controls.',
+    run: (ctx) => checkFxlViewportMetaProp(ctx),
   },
   {
     id: 'lay-fxl-spread-auto',

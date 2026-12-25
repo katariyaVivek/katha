@@ -80,8 +80,11 @@ class InMemoryBookRenderer implements BookRenderer {
       sections,
       toc,
       pageProgressionDirection: 'ltr',
+      renditionOrientation: 'auto',
       supportsLayoutSwitching: true,
       supportsTypography: true,
+      getZoom: () => 'fit-page',
+      setZoom: () => {},
       currentLayout(): ReadingLayout {
         assertOpen();
         return layout;

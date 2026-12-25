@@ -55,7 +55,7 @@ export class EPUB {
   sections: FoliateSection[];
   metadata: FoliateMetadata;
   toc?: FoliateTocItem[];
-  rendition?: { layout?: string };
+  rendition?: { layout?: string; orientation?: string };
   dir?: string;
   splitTOCHref?: (href: string) => [string, string | null];
   getTOCFragment?: (doc: Document, id: string) => Element | null;

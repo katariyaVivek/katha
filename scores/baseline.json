@@ -4,15 +4,7 @@
     "better": "lower"
   },
   "axe.scans": {
-    "value": 134,
-    "better": "higher"
-  },
-  "w3c.passRate": {
-    "value": 0.977444,
-    "better": "higher"
-  },
-  "w3c.covered": {
-    "value": 0.645631,
+    "value": 138,
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
@@ -149,6 +141,14 @@
   },
   "pdnc.speakerAccuracy.WinnieThePooh": {
     "value": 0,
+    "better": "higher"
+  },
+  "w3c.passRate": {
+    "value": 0.977941,
+    "better": "higher"
+  },
+  "w3c.covered": {
+    "value": 0.660194,
     "better": "higher"
   }
 }

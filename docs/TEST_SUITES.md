@@ -179,6 +179,9 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `lay-fxl-layout-default` | `lay` | Verifies omitted `rendition:layout` defaults to reflowable `<foliate-paginator>` and reflows text height on viewport resize. |
 | `lay-fxl-layout-pre-paginated` | `lay` | Verifies `rendition:layout=pre-paginated` displays all 4 spine items as fixed 900x600 pages in spine order. |
 | `lay-fxl-layout-pre-paginated-spreads` | `lay` | Verifies pre-paginated synthetic spreads display consecutive pages side-by-side with a flush 0px gap. |
+| `lay-fxl-orientation-default` | `lay` | Verifies omitted `rendition:orientation` defaults to `auto` and renders in both landscape and portrait without showing an orientation hint banner. |
+| `lay-fxl-orientation-landscape` | `lay` | Verifies `rendition:orientation=landscape` shows the orientation hint banner in a portrait viewport, hides it in a landscape viewport, and hides it on dismiss. |
+| `lay-viewport-meta-prop` | `lay` | Verifies all 4 pages ignore non-dimension viewport meta tokens (`initial-scale`, `user-scalable`, `maximum-scale`) and scale unobstructed via fixed-layout zoom controls. |
 | `lay-fxl-spread-auto` | `lay` | Verifies `rendition:spread=auto` displays flush 2-page synthetic spreads in landscape (1280x800) and single pages in portrait (600x1000). |
 | `lay-fxl-spread-default` | `lay` | Verifies omitted `rendition:spread` defaults to `auto`, displaying flush 2-page spreads in landscape and single pages in portrait. |
 | `lay-fxl-spread-both` | `lay` | Verifies `rendition:spread=both` maintains flush 2-page synthetic spreads in both landscape (1280x800) and portrait (600x1000). |

@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_READING_TYPOGRAPHY,
   type BookSession,
+  type FixedLayoutZoom,
   type PageProgressionDirection,
   type ReadingLayout,
+  type RenditionOrientation,
 } from '../renderer';
 import { createReaderView } from './reader-view';
 
@@ -22,6 +24,7 @@ interface StubElement {
   readonly dataset: Record<string, string>;
   readonly children: StubElement[];
   readonly attributes: Record<string, string>;
+  readonly listeners: Record<string, Array<(...args: unknown[]) => void>>;
   readonly classes: Set<string>;
   readonly classList: {
     add(cls: string): void;
@@ -38,15 +41,19 @@ interface StubElement {
   focus(): void;
 }
 
-function installStubDom(): {
+function installStubDom(viewport: { width?: number; height?: number } = {}): {
   readonly mainEl: StubElement;
   readonly elementsById: Map<string, StubElement>;
   getActiveElement(): StubElement | null;
   dispatchDocumentKeydown(event: KeyboardEvent): void;
+  resizeWindow(width: number, height: number): void;
 } {
   const elementsById = new Map<string, StubElement>();
   const docKeydownListeners: Array<(event: KeyboardEvent) => void> = [];
+  const windowResizeListeners: Array<() => void> = [];
   let activeElement: StubElement | null = null;
+  let winWidth = viewport.width ?? 1280;
+  let winHeight = viewport.height ?? 720;
 
   const createStubElement = (tag: string): StubElement => {
     let id = '';
@@ -74,6 +81,7 @@ function installStubDom(): {
       dataset: {},
       children: [],
       attributes: {},
+      listeners: {},
       classes,
       classList: {
         add(cls: string) {
@@ -112,7 +120,9 @@ function installStubDom(): {
         el.children.length = 0;
         el.children.push(...nodes);
       },
-      addEventListener() {},
+      addEventListener(event: string, listener: (...args: unknown[]) => void) {
+        (el.listeners[event] ??= []).push(listener);
+      },
       querySelectorAll() {
         return [];
       },
@@ -143,8 +153,18 @@ function installStubDom(): {
   });
 
   vi.stubGlobal('window', {
-    innerWidth: 1280,
-    matchMedia: () => ({ matches: false }),
+    get innerWidth() {
+      return winWidth;
+    },
+    get innerHeight() {
+      return winHeight;
+    },
+    matchMedia: () => ({ matches: winWidth < 768 }),
+    addEventListener(type: string, listener: () => void) {
+      if (type === 'resize') {
+        windowResizeListeners.push(listener);
+      }
+    },
   });
 
   const mainEl = createStubElement('main');
@@ -157,6 +177,13 @@ function installStubDom(): {
         listener(event);
       }
     },
+    resizeWindow(width: number, height: number) {
+      winWidth = width;
+      winHeight = height;
+      for (const listener of windowResizeListeners) {
+        listener();
+      }
+    },
   };
 }
 
@@ -164,7 +191,10 @@ function createFakeSession(
   layout: ReadingLayout,
   supportsLayoutSwitching = true,
   pageProgressionDirection: PageProgressionDirection = 'ltr',
+  renditionOrientation: RenditionOrientation = 'auto',
+  initialZoom: FixedLayoutZoom = 'fit-page',
 ): BookSession {
+  let zoom: FixedLayoutZoom = initialZoom;
   return {
     metadata: { title: 'The Lantern Harbor', authors: ['Mira Solis'], language: 'en' },
     sections: [
@@ -173,8 +203,13 @@ function createFakeSession(
     ],
     toc: [],
     pageProgressionDirection,
+    renditionOrientation,
     supportsLayoutSwitching,
     supportsTypography: supportsLayoutSwitching,
+    getZoom: () => zoom,
+    setZoom: vi.fn((next: FixedLayoutZoom) => {
+      zoom = next;
+    }),
     currentLayout: () => layout,
     setLayout: vi.fn(),
     currentTypography: () => ({ ...DEFAULT_READING_TYPOGRAPHY }),
@@ -737,5 +772,72 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(escape.isDefaultPrevented()).toBe(true);
     expect(readerView.isBookmarksOpen()).toBe(false);
     expect(dom.getActiveElement()).toBe(dom.elementsById.get('bookmarks-toggle'));
+  });
+
+  it('shows dismissible orientation hint banner for mismatched fixed-layout orientation and hides on resize, dismiss, auto, and resetForLibrary', () => {
+    const dom = installStubDom({ width: 600, height: 1000 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const banner = dom.elementsById.get('orientation-hint-banner')!;
+    const message = dom.elementsById.get('orientation-hint-message')!;
+    const dismissButton = dom.elementsById.get('orientation-hint-dismiss')!;
+    const viewport = dom.elementsById.get('reader-viewport')!;
+    const zoomGroup = dom.elementsById.get('fxl-zoom-group')!;
+
+    expect(banner.hidden).toBe(true);
+    expect(banner.attributes.role).toBe('status');
+    expect(banner.attributes['aria-live']).toBe('polite');
+    expect(dismissButton.attributes['aria-label']).toBe('Dismiss orientation hint');
+
+    // Landscape fixed-layout book in portrait viewport -> shows banner and zoom controls
+    readerView.showSession(createFakeSession('paginated', false, 'ltr', 'landscape'));
+    expect(banner.hidden).toBe(false);
+    expect(message.textContent).toMatch(/landscape/i);
+    expect(zoomGroup.hidden).toBe(false);
+
+    // Resizing to landscape hides banner automatically
+    dom.resizeWindow(1280, 800);
+    expect(banner.hidden).toBe(true);
+
+    // Resizing back to portrait re-shows banner when not dismissed
+    dom.resizeWindow(600, 1000);
+    expect(banner.hidden).toBe(false);
+
+    // Dismissing hides banner for the rest of the session and moves focus to viewport
+    dismissButton.focus();
+    dismissButton.listeners.click?.[0]?.();
+    expect(banner.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(viewport);
+
+    // Resizing after dismissal stays hidden for the same session
+    dom.resizeWindow(1280, 800);
+    dom.resizeWindow(600, 1000);
+    expect(banner.hidden).toBe(true);
+
+    // Opening a new session with auto orientation keeps banner hidden
+    readerView.showSession(createFakeSession('paginated', false, 'ltr', 'auto'));
+    expect(banner.hidden).toBe(true);
+
+    // Portrait fixed-layout book in landscape viewport -> shows portrait hint
+    dom.resizeWindow(1280, 800);
+    readerView.showSession(createFakeSession('paginated', false, 'ltr', 'portrait'));
+    expect(banner.hidden).toBe(false);
+    expect(message.textContent).toMatch(/portrait/i);
+
+    // resetForLibrary hides banner and zoom controls
+    readerView.resetForLibrary();
+    expect(banner.hidden).toBe(true);
+    expect(zoomGroup.hidden).toBe(true);
+
+    // Reflowable book keeps zoom controls and orientation banner hidden
+    readerView.showSession(createFakeSession('scrolled', true, 'ltr', 'landscape'));
+    expect(banner.hidden).toBe(true);
+    expect(zoomGroup.hidden).toBe(true);
   });
 });

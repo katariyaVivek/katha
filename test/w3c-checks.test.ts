@@ -82,6 +82,11 @@ interface MockPageOptions {
   onRoleButtonClick?: (name: string) => void;
   onSetViewportSize?: (size: { width: number; height: number }) => void;
   onKeyPress?: (key: string) => void;
+  getOrientationBannerVisible?: () => boolean;
+  getOrientationBannerText?: () => string;
+  onOrientationDismiss?: () => void;
+  getFxlZoomAttr?: () => string | null;
+  onZoomClick?: (selector: string) => void;
 }
 
 async function loadChecksModule(): Promise<W3cChecksModule> {
@@ -160,6 +165,11 @@ function createMockPage(options: MockPageOptions = {}) {
     onRoleButtonClick,
     onSetViewportSize,
     onKeyPress,
+    getOrientationBannerVisible,
+    getOrientationBannerText,
+    onOrientationDismiss,
+    getFxlZoomAttr,
+    onZoomClick,
   } = options;
   let tocPanelVisible = false;
   let currentViewport = { width: 1280, height: 800 };
@@ -171,6 +181,7 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#reader-view') return readerVisible;
         if (selector === '#book-list') return true;
         if (selector === '#toc-panel') return tocPanelVisible;
+        if (selector === '#orientation-hint-banner') return getOrientationBannerVisible?.() ?? false;
         return false;
       },
       isDisabled: async () => {
@@ -181,6 +192,7 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#error-region') return errorText;
         if (selector === '#page-heading') return pageHeading;
         if (selector === '#section-indicator') return getSectionIndicator?.() ?? '';
+        if (selector === '#orientation-hint-banner') return getOrientationBannerText?.() ?? '';
         return '';
       },
       waitFor: async () => undefined,
@@ -188,6 +200,10 @@ function createMockPage(options: MockPageOptions = {}) {
       click: async () => {
         if (selector === '#next-section') {
           onNextSection?.();
+        } else if (selector === '#orientation-hint-dismiss') {
+          onOrientationDismiss?.();
+        } else if (selector === '#fxl-zoom-in' || selector === '#fxl-zoom-out' || selector === '#fxl-zoom-reset') {
+          onZoomClick?.(selector);
         }
       },
     }),
@@ -211,6 +227,9 @@ function createMockPage(options: MockPageOptions = {}) {
       const src = String(fn);
       if (src.includes('hasPaginator')) {
         return { hasPaginator, hasFxl };
+      }
+      if (src.includes('foliate-fxl') && src.includes("getAttribute('zoom')")) {
+        return getFxlZoomAttr ? getFxlZoomAttr() : 'fit-page';
       }
       if (src.includes('foliate-fxl') && src.includes('getBoundingClientRect')) {
         return getFxlHostBox ? getFxlHostBox() : fxlHostBox;
@@ -2157,5 +2176,114 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await svgCheck.run(createCtx(makeEmbeddedPage('svg', true)))).pass).toBe(true);
       expect((await svgCheck.run(createCtx(makeEmbeddedPage('svg', false)))).pass).toBe(false);
     }, 15_000);
+
+    it('lay-fxl-orientation-default passes when banner stays hidden and fails if banner appears', async () => {
+      const check = await getCheck('lay-fxl-orientation-default');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+      const frame = createFxlFrame({
+        url: 'blob:p1',
+        box: { x: 300, y: 200, width: 600, height: 400 },
+        text: 'Page 1',
+        innerWidth: 900,
+        innerHeight: 600,
+      });
+
+      const passPage = createMockPage({
+        hasFxl: true,
+        fxlHostBox: hostBox,
+        getFrames: () => [frame],
+        getOrientationBannerVisible: () => false,
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      const failPage = createMockPage({
+        hasFxl: true,
+        fxlHostBox: hostBox,
+        getFrames: () => [frame],
+        getOrientationBannerVisible: () => true,
+      });
+      expect((await check.run(createCtx(failPage))).pass).toBe(false);
+    });
+
+    it('lay-fxl-orientation-landscape passes on portrait show, landscape hide, and dismiss, and fails if banner never shows', async () => {
+      const check = await getCheck('lay-fxl-orientation-landscape');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+      const frame = createFxlFrame({
+        url: 'blob:p1',
+        box: { x: 300, y: 200, width: 600, height: 400 },
+        text: 'Page 1',
+        innerWidth: 900,
+        innerHeight: 600,
+      });
+
+      const makePage = (workingBanner: boolean) => {
+        let portrait = false;
+        let dismissed = false;
+        return createMockPage({
+          hasFxl: true,
+          fxlHostBox: hostBox,
+          getFrames: () => [frame],
+          onSetViewportSize: (size) => {
+            portrait = size.height > size.width;
+          },
+          getOrientationBannerVisible: () => workingBanner && portrait && !dismissed,
+          getOrientationBannerText: () => 'This fixed-layout book is intended for landscape orientation.',
+          onOrientationDismiss: () => {
+            dismissed = true;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage(true)))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage(false)))).pass).toBe(false);
+    }, 10_000);
+
+    it('lay-viewport-meta-prop passes on uniform 4 pages with working zoom controls and fails when zoom is blocked', async () => {
+      const check = await getCheck('lay-viewport-meta-prop');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+
+      const makePage = (workingZoom: boolean) => {
+        let spreadIdx = 0;
+        let zoomAttr = 'fit-page';
+        const getScaleWidth = () => {
+          if (!workingZoom) return 360;
+          if (zoomAttr === '1.25') return 1125;
+          if (zoomAttr === '1') return 900;
+          return 360;
+        };
+        const getSpread = () => {
+          const w = getScaleWidth();
+          const h = Math.round((w * 2) / 3);
+          if (spreadIdx === 0) {
+            return [createFxlFrame({ url: 'blob:p1', box: { x: 640, y: 200, width: w, height: h }, text: 'Page 1', innerWidth: 900, innerHeight: 600 })];
+          }
+          if (spreadIdx === 1) {
+            return [
+              createFxlFrame({ url: 'blob:p2', box: { x: 280, y: 200, width: w, height: h }, text: 'Page 2', innerWidth: 900, innerHeight: 600 }),
+              createFxlFrame({ url: 'blob:p3', box: { x: 640, y: 200, width: w, height: h }, text: 'Page 3', innerWidth: 900, innerHeight: 600 }),
+            ];
+          }
+          return [createFxlFrame({ url: 'blob:p4', box: { x: 280, y: 200, width: w, height: h }, text: 'Page 4', innerWidth: 900, innerHeight: 600 })];
+        };
+        return createMockPage({
+          hasFxl: true,
+          fxlHostBox: hostBox,
+          getFrames: getSpread,
+          onKeyPress: (key) => {
+            if (key === 'ArrowRight' && spreadIdx < 2) spreadIdx += 1;
+          },
+          getFxlZoomAttr: () => zoomAttr,
+          onZoomClick: (selector) => {
+            if (!workingZoom) return;
+            if (selector === '#fxl-zoom-in') zoomAttr = '1.25';
+            else if (selector === '#fxl-zoom-out') zoomAttr = '1';
+            else if (selector === '#fxl-zoom-reset') zoomAttr = 'fit-page';
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage(true)))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage(false)))).pass).toBe(false);
+    }, 10_000);
   });
 });

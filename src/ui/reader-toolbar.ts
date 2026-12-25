@@ -1,4 +1,11 @@
-import type { ReadingLayout } from '../renderer';
+import {
+  DEFAULT_FIXED_LAYOUT_ZOOM,
+  FIXED_LAYOUT_ZOOM_MAX,
+  FIXED_LAYOUT_ZOOM_MIN,
+  FIXED_LAYOUT_ZOOM_STEP,
+  type FixedLayoutZoom,
+  type ReadingLayout,
+} from '../renderer';
 import type { ReadAloudState } from '../speech/read-aloud';
 
 export interface ReaderToolbarCallbacks {
@@ -10,6 +17,7 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleBookmarks?: () => void;
   readonly onToggleReadAloud?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
+  readonly onZoomChange?: (zoom: FixedLayoutZoom) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
   readonly onNavigationFocusFallback?: () => void;
@@ -29,6 +37,8 @@ export interface ReaderToolbar {
   readonly root: HTMLElement;
   setLayoutValue(layout: ReadingLayout): void;
   setLayoutDisabled(disabled: boolean): void;
+  setZoomVisible(visible: boolean): void;
+  setZoomValue(zoom: FixedLayoutZoom): void;
   setTocExpanded(expanded: boolean): void;
   focusTocToggle(): void;
   setSettingsExpanded(expanded: boolean): void;
@@ -138,6 +148,100 @@ export function createReaderToolbar(
   readingModeSelect.value = initialLayout;
   modeGroup.append(modeLabel, readingModeSelect, modeHint);
 
+  let zoomVisible = false;
+  let currentZoom: FixedLayoutZoom = DEFAULT_FIXED_LAYOUT_ZOOM;
+
+  const zoomGroup = document.createElement('div');
+  zoomGroup.id = 'fxl-zoom-group';
+  zoomGroup.className = 'reader-zoom-group';
+  zoomGroup.setAttribute('role', 'group');
+  zoomGroup.setAttribute('aria-label', 'Page zoom');
+  zoomGroup.hidden = true;
+
+  const zoomOutButton = document.createElement('button');
+  zoomOutButton.id = 'fxl-zoom-out';
+  zoomOutButton.type = 'button';
+  zoomOutButton.className = 'button reader-zoom-button';
+  zoomOutButton.textContent = 'Zoom out';
+
+  const zoomResetButton = document.createElement('button');
+  zoomResetButton.id = 'fxl-zoom-reset';
+  zoomResetButton.type = 'button';
+  zoomResetButton.className = 'button reader-zoom-button';
+  zoomResetButton.setAttribute('aria-pressed', 'true');
+  zoomResetButton.textContent = 'Fit page';
+
+  const zoomFitWidthButton = document.createElement('button');
+  zoomFitWidthButton.id = 'fxl-zoom-fit-width';
+  zoomFitWidthButton.type = 'button';
+  zoomFitWidthButton.className = 'button reader-zoom-button';
+  zoomFitWidthButton.setAttribute('aria-pressed', 'false');
+  zoomFitWidthButton.textContent = 'Fit width';
+
+  const zoomInButton = document.createElement('button');
+  zoomInButton.id = 'fxl-zoom-in';
+  zoomInButton.type = 'button';
+  zoomInButton.className = 'button reader-zoom-button';
+  zoomInButton.textContent = 'Zoom in';
+
+  const zoomValue = document.createElement('span');
+  zoomValue.id = 'fxl-zoom-value';
+  zoomValue.className = 'reader-zoom-value';
+  zoomValue.textContent = 'Fit page';
+
+  zoomGroup.append(zoomOutButton, zoomResetButton, zoomFitWidthButton, zoomInButton, zoomValue);
+
+  const stepZoom = (delta: number): number => {
+    const base = typeof currentZoom === 'number' ? currentZoom : 1;
+    const stepped = Math.round((base + delta) * 100) / 100;
+    return Math.min(FIXED_LAYOUT_ZOOM_MAX, Math.max(FIXED_LAYOUT_ZOOM_MIN, stepped));
+  };
+
+  const syncZoomControls = (): void => {
+    zoomGroup.hidden = !zoomVisible;
+    if (zoomVisible) {
+      if (zoomGroup.parentNode !== root) {
+        if (typeof root.insertBefore === 'function' && navGroup.parentNode === root) {
+          root.insertBefore(zoomGroup, navGroup);
+        } else {
+          root.append(zoomGroup);
+        }
+      }
+    } else if (zoomGroup.parentNode === root && typeof zoomGroup.remove === 'function') {
+      zoomGroup.remove();
+    }
+    zoomResetButton.disabled = !zoomVisible;
+    zoomFitWidthButton.disabled = !zoomVisible;
+    zoomResetButton.setAttribute('aria-pressed', currentZoom === 'fit-page' ? 'true' : 'false');
+    zoomFitWidthButton.setAttribute('aria-pressed', currentZoom === 'fit-width' ? 'true' : 'false');
+    zoomValue.textContent =
+      currentZoom === 'fit-page'
+        ? 'Fit page'
+        : currentZoom === 'fit-width'
+          ? 'Fit width'
+          : `${Math.round(currentZoom * 100)}%`;
+
+    const nextOutDisabled = !zoomVisible || (typeof currentZoom === 'number' && currentZoom <= FIXED_LAYOUT_ZOOM_MIN);
+    const nextInDisabled = !zoomVisible || (typeof currentZoom === 'number' && currentZoom >= FIXED_LAYOUT_ZOOM_MAX);
+
+    const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
+    if (zoomVisible && activeElement === zoomOutButton && nextOutDisabled) {
+      zoomInButton.disabled = nextInDisabled;
+      if (!nextInDisabled) {
+        zoomInButton.focus();
+      }
+      zoomOutButton.disabled = true;
+    } else if (zoomVisible && activeElement === zoomInButton && nextInDisabled) {
+      zoomOutButton.disabled = nextOutDisabled;
+      if (!nextOutDisabled) {
+        zoomOutButton.focus();
+      }
+      zoomInButton.disabled = true;
+    } else {
+      zoomOutButton.disabled = nextOutDisabled;
+      zoomInButton.disabled = nextInDisabled;
+    }
+  };
   const navGroup = document.createElement('div');
   navGroup.className = 'reader-nav-group';
 
@@ -170,6 +274,7 @@ export function createReaderToolbar(
     modeGroup,
     navGroup,
   );
+  syncZoomControls();
 
   backToLibraryButton.addEventListener('click', callbacks.onBackToLibrary);
   tocToggleButton.addEventListener('click', callbacks.onToggleToc);
@@ -192,6 +297,24 @@ export function createReaderToolbar(
     const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
     callbacks.onLayoutChange(nextLayout);
   });
+  zoomOutButton.addEventListener('click', () => {
+    const nextZoom = stepZoom(-FIXED_LAYOUT_ZOOM_STEP);
+    if (nextZoom !== currentZoom) {
+      callbacks.onZoomChange?.(nextZoom);
+    }
+  });
+  zoomResetButton.addEventListener('click', () => {
+    callbacks.onZoomChange?.('fit-page');
+  });
+  zoomFitWidthButton.addEventListener('click', () => {
+    callbacks.onZoomChange?.('fit-width');
+  });
+  zoomInButton.addEventListener('click', () => {
+    const nextZoom = stepZoom(FIXED_LAYOUT_ZOOM_STEP);
+    if (nextZoom !== currentZoom) {
+      callbacks.onZoomChange?.(nextZoom);
+    }
+  });
   prevSectionButton.addEventListener('click', callbacks.onNavigatePrevious);
   nextSectionButton.addEventListener('click', callbacks.onNavigateNext);
 
@@ -211,6 +334,14 @@ export function createReaderToolbar(
         readingModeSelect.removeAttribute('aria-describedby');
         modeHint.hidden = true;
       }
+    },
+    setZoomVisible(visible: boolean): void {
+      zoomVisible = visible;
+      syncZoomControls();
+    },
+    setZoomValue(zoom: FixedLayoutZoom): void {
+      currentZoom = zoom;
+      syncZoomControls();
     },
     setTocExpanded(expanded: boolean): void {
       tocToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
