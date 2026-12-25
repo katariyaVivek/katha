@@ -1,0 +1,1438 @@
+// Offline, deterministic, rule-based quotation extraction and speaker attribution.
+// Pure erasable TypeScript (Node 22 native type-stripping compatible).
+// Strictly causal left-to-right processing ensures the no-spoiler property by construction:
+// attributing a quotation depends only on text up to the end of that quotation's sentence.
+import type {
+  CharacterAnalysisPass,
+  CharacterMentionRecord,
+  ClusterCausalInfo,
+} from './characters.ts';
+import {
+  ADDRESSEE_PREPOSITIONS,
+  ADDRESSEE_SPEECH_VERBS,
+  NON_TERMINAL_ABBREVIATIONS,
+  PERSON_SIGNAL_VERBS,
+  PHRASAL_SPEECH_VERBS,
+  PREPOSITIONS_BLOCKING_SUBJECT,
+  SPEECH_VERBS,
+  VOCATIVE_LEAD_INS,
+  type InferredGender,
+} from './resources.ts';
+import type {
+  AnalysisQuotationInput,
+  QuotationAttribution,
+  TextSpan,
+} from './types.ts';
+
+interface CausalCharacterState {
+  readonly clusterIndex: number;
+  readonly id: string;
+  readonly speakerName: string;
+  readonly gender: InferredGender;
+}
+
+type ClauseItem =
+  | {
+      readonly kind: 'mention';
+      readonly clusterIndex: number;
+      readonly isPossessive: boolean;
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'pronoun';
+      readonly pronoun: 'he' | 'she' | 'i';
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'speechVerb';
+      readonly verb: string;
+      readonly isAddresseeVerb: boolean;
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'actionVerb';
+      readonly verb: string;
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'prep';
+      readonly prep: string;
+      readonly isAddresseePrep: boolean;
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'punct';
+      readonly raw: string;
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'word';
+      readonly lower: string;
+      readonly start: number;
+      readonly end: number;
+    };
+
+interface ExplicitTagMatch {
+  readonly speakerClusterIndex: number | null;
+  readonly speakerPronoun: 'he' | 'she' | 'i' | null;
+  readonly addresseeClusterIndex: number | null;
+}
+
+const WORD_CHAR_RE = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/;
+const SCENE_BREAK_RE =
+  /(?:^|\n)[ \t]*(?:CHAPTER|BOOK|PART|SECTION|ACT|SCENE)\b|(?:^|\n)[ \t]*(?:\*\s*\*\s*\*|-\s*-\s*-|_\s*_\s*_)|\n[ \t]*\n[ \t]*\n/;
+
+const ADVERB_SKIP_WORDS: ReadonlySet<string> = new Set([
+  'again', 'also', 'already', 'always', 'angrily', 'anxiously', 'calmly', 'coldly',
+  'dryly', 'drily', 'eagerly', 'earnestly', 'faintly', 'fiercely', 'firmly', 'gently',
+  'gravely', 'grimly', 'happily', 'hastily', 'hoarsely', 'hotly', 'impatiently',
+  'indignantly', 'instantly', 'lightly', 'loudly', 'mildly', 'nervously', 'now',
+  'once', 'patiently', 'pleasantly', 'politely', 'presently', 'promptly', 'quickly',
+  'quietly', 'rapidly', 'rather', 'sadly', 'sharply', 'shortly', 'shyly', 'simply',
+  'slowly', 'smilingly', 'soberly', 'softly', 'solemnly', 'sternly', 'stiffly',
+  'still', 'suddenly', 'sweetly', 'tenderly', 'then', 'thoughtfully', 'timidly',
+  'too', 'uneasily', 'urgently', 'very', 'warmly', 'wearily', 'wildly', 'wisely',
+  'wistfully', 'not', 'never', 'only', 'just', 'almost', 'nearly', 'half', 'quite',
+  'on', 'out', 'in', 'up', 'back', 'down', 'away', 'forth', 'further',
+]);
+
+function isWordChar(ch: string): boolean {
+  return WORD_CHAR_RE.test(ch);
+}
+
+/**
+ * Binary search: returns index of first mention with `start >= offset`.
+ */
+function lowerBoundMentions(
+  mentions: readonly CharacterMentionRecord[],
+  offset: number,
+): number {
+  let lo = 0;
+  let hi = mentions.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (mentions[mid]!.start < offset) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/**
+ * Resolves a cluster's strictly causal state at `windowEnd`.
+ * Returns `null` if the cluster has not yet been promoted by `windowEnd`.
+ */
+function getCausalClusterState(
+  clusters: readonly ClusterCausalInfo[],
+  clusterIndex: number,
+  windowEnd: number,
+): CausalCharacterState | null {
+  const cluster = clusters[clusterIndex];
+  if (!cluster || cluster.id === null || cluster.promotedAtOffset > windowEnd) {
+    return null;
+  }
+  const snaps = cluster.snapshots;
+  if (snaps.length === 0) return null;
+
+  let lo = 0;
+  let hi = snaps.length - 1;
+  let bestIdx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (snaps[mid]!.offset <= windowEnd) {
+      bestIdx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  if (bestIdx < 0) return null;
+  const snap = snaps[bestIdx]!;
+  return {
+    clusterIndex,
+    id: cluster.id,
+    speakerName: snap.speakerName,
+    gender: snap.gender,
+  };
+}
+
+/**
+ * Precomputes paragraph start offsets for fast paragraph-index lookup.
+ */
+function buildParagraphStarts(text: string): number[] {
+  const starts: number[] = [0];
+  const re = /\r?\n[ \t]*\r?\n+/g;
+  let match: RegExpExecArray | null = re.exec(text);
+  while (match !== null) {
+    starts.push(match.index + match[0].length);
+    match = re.exec(text);
+  }
+  return starts;
+}
+
+function getParagraphIndex(paragraphStarts: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = paragraphStarts.length - 1;
+  let ans = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (paragraphStarts[mid]! <= offset) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
+function getParagraphEnd(
+  text: string,
+  paragraphStarts: readonly number[],
+  paragraphIdx: number,
+): number {
+  if (paragraphIdx + 1 < paragraphStarts.length) {
+    return paragraphStarts[paragraphIdx + 1]!;
+  }
+  return text.length;
+}
+
+/**
+ * Checks whether a short narration gap between two quoted spans contains a speech verb
+ * (used when auto-extracting split quotations like `"Hello," said Clara, "how are you?"`).
+ */
+function gapContainsSpeechVerb(gap: string): boolean {
+  const words = gap.toLowerCase().match(/[a-z]+/g);
+  if (!words || words.length === 0 || words.length > 22) return false;
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i]!;
+    if (SPEECH_VERBS.has(w)) return true;
+    const particles = PHRASAL_SPEECH_VERBS.get(w);
+    if (particles && i + 1 < words.length && particles.has(words[i + 1]!)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extracts quotations from plain text in a single deterministic left-to-right pass.
+ * Supports straight double quotes (`"..."`) and curly double quotes (`“...”`),
+ * multi-paragraph continuation quotes, and merges split quotations separated by
+ * an intra-paragraph speech-verb tag.
+ */
+export function extractQuotations(text: string): AnalysisQuotationInput[] {
+  if (!text) return [];
+
+  const rawSpans: TextSpan[] = [];
+  const len = text.length;
+  let i = 0;
+
+  while (i < len) {
+    const ch = text[i]!;
+    const isOpenCurly = ch === '\u201C';
+    const isStraight = ch === '"';
+
+    if (!isOpenCurly && !isStraight) {
+      i += 1;
+      continue;
+    }
+
+    const contentStart = i + 1;
+    let j = contentStart;
+    let closedAt = -1;
+
+    while (j < len) {
+      const cur = text[j]!;
+      if ((isOpenCurly && cur === '\u201D') || (isStraight && cur === '"')) {
+        closedAt = j;
+        break;
+      }
+
+      // Paragraph break inside an open quote: continue if next paragraph re-opens with quote,
+      // otherwise close at paragraph end to avoid runaway unclosed quotes.
+      if (cur === '\n' || cur === '\r') {
+        let k = j;
+        let newlines = 0;
+        while (k < len && (text[k] === '\n' || text[k] === '\r' || text[k] === ' ' || text[k] === '\t')) {
+          if (text[k] === '\n') newlines += 1;
+          else if (text[k] === '\r' && text[k + 1] !== '\n') newlines += 1;
+          k += 1;
+        }
+        if (newlines >= 2) {
+          const nextCh = text[k];
+          if (nextCh === '"' || nextCh === '\u201C') {
+            j = k + 1;
+            continue;
+          }
+          closedAt = j;
+          break;
+        }
+      }
+
+      j += 1;
+    }
+
+    if (closedAt > contentStart) {
+      const slice = text.slice(contentStart, closedAt);
+      if (slice.trim().length > 0) {
+        rawSpans.push({ start: contentStart, end: closedAt });
+      }
+      i = closedAt + 1;
+    } else if (closedAt === contentStart) {
+      i = closedAt + 1;
+    } else {
+      i = contentStart;
+    }
+  }
+
+  if (rawSpans.length === 0) return [];
+
+  // Merge split quotations separated by an intra-paragraph speech-verb tag
+  const grouped: TextSpan[][] = [];
+  for (const span of rawSpans) {
+    const prevGroup = grouped[grouped.length - 1];
+    if (prevGroup) {
+      const prevSpan = prevGroup[prevGroup.length - 1]!;
+      const gapStart = Math.min(len, prevSpan.end + 1);
+      const gapEnd = Math.max(gapStart, span.start - 1);
+      const gap = text.slice(gapStart, gapEnd);
+      const hasParagraphBreak = /\r?\n[ \t]*\r?\n/.test(gap);
+      const prevContent = text.slice(prevSpan.start, prevSpan.end).trimEnd();
+      const prevEndedWithCommaOrDash =
+        prevContent.endsWith(',') ||
+        prevContent.endsWith('--') ||
+        prevContent.endsWith('\u2014') ||
+        prevContent.endsWith(';') ||
+        prevContent.endsWith('?') ||
+        prevContent.endsWith('!');
+      const gapHasSentenceStop = /[.!?]\s+[A-Z]/.test(gap);
+
+      if (
+        !hasParagraphBreak &&
+        gap.length > 0 &&
+        gap.length <= 140 &&
+        prevEndedWithCommaOrDash &&
+        !gapHasSentenceStop &&
+        gapContainsSpeechVerb(gap)
+      ) {
+        prevGroup.push(span);
+        continue;
+      }
+    }
+    grouped.push([span]);
+  }
+
+  return grouped.map((spans, idx) => ({
+    id: `quote-${idx + 1}`,
+    text: spans.map((s) => text.slice(s.start, s.end)).join(' '),
+    spans,
+  }));
+}
+
+/**
+ * Finds the end of the sentence/clause immediately following a quotation's closing mark,
+ * bounded by the next quotation's start and the end of the current paragraph.
+ * Strictly causal: never crosses into subsequent sentences or paragraphs.
+ */
+function findPostQuoteWindowEnd(
+  text: string,
+  afterQuoteOffset: number,
+  maxOffset: number,
+): number {
+  const limit = Math.min(text.length, maxOffset, afterQuoteOffset + 220);
+  let i = afterQuoteOffset;
+
+  // Skip closing quotation mark and spaces
+  while (i < limit && (text[i] === '"' || text[i] === '\u201D' || text[i] === ' ' || text[i] === '\t')) {
+    i += 1;
+  }
+
+  let wordStart = -1;
+  while (i < limit) {
+    const ch = text[i]!;
+    if (ch === '\n' || ch === '\r') {
+      // Check for paragraph break
+      let k = i;
+      let newlines = 0;
+      while (k < limit && (text[k] === '\n' || text[k] === '\r' || text[k] === ' ' || text[k] === '\t')) {
+        if (text[k] === '\n') newlines += 1;
+        else if (text[k] === '\r' && text[k + 1] !== '\n') newlines += 1;
+        k += 1;
+      }
+      if (newlines >= 2) {
+        return i;
+      }
+      wordStart = -1;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"' || ch === '\u201C') {
+      return i;
+    }
+
+    if (isWordChar(ch)) {
+      if (wordStart < 0) wordStart = i;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '.' || ch === '!' || ch === '?') {
+      if (ch === '.' && wordStart >= 0) {
+        const prevWord = text.slice(wordStart, i).toLowerCase();
+        if (NON_TERMINAL_ABBREVIATIONS.has(prevWord) || (i - wordStart === 1 && /^[A-Z]$/.test(text[wordStart]!))) {
+          wordStart = -1;
+          i += 1;
+          continue;
+        }
+      }
+      return i + 1;
+    }
+
+    wordStart = -1;
+    i += 1;
+  }
+
+  return limit;
+}
+
+/**
+ * Tokenizes a short narration window `[sliceStart, sliceEnd)` into `ClauseItem`s,
+ * aligning character mentions from `mentions` as atomic items.
+ */
+function tokenizeClause(
+  text: string,
+  sliceStart: number,
+  sliceEnd: number,
+  mentions: readonly CharacterMentionRecord[],
+): ClauseItem[] {
+  if (sliceEnd <= sliceStart) return [];
+
+  // Collect mentions fully inside [sliceStart, sliceEnd)
+  const localMentions: CharacterMentionRecord[] = [];
+  let mIdx = lowerBoundMentions(mentions, sliceStart);
+  while (mIdx < mentions.length) {
+    const m = mentions[mIdx]!;
+    if (m.start >= sliceEnd) break;
+    if (m.end <= sliceEnd) {
+      localMentions.push(m);
+    }
+    mIdx += 1;
+  }
+
+  const items: ClauseItem[] = [];
+  let lmCursor = 0;
+  let i = sliceStart;
+
+  while (i < sliceEnd) {
+    // Advance past any overlapping mention
+    while (lmCursor < localMentions.length && localMentions[lmCursor]!.end <= i) {
+      lmCursor += 1;
+    }
+    const curMention = localMentions[lmCursor];
+    if (curMention && i >= curMention.start && i < curMention.end) {
+      items.push({
+        kind: 'mention',
+        clusterIndex: curMention.clusterIndex,
+        isPossessive: curMention.isPossessive,
+        start: curMention.start,
+        end: curMention.end,
+      });
+      i = curMention.end;
+      // Skip possessive suffix `'s` / `’s` if present immediately after mention.end
+      if (
+        curMention.isPossessive &&
+        i + 1 < sliceEnd &&
+        (text[i] === "'" || text[i] === '\u2019') &&
+        (text[i + 1] === 's' || text[i + 1] === 'S')
+      ) {
+        i += 2;
+      }
+      lmCursor += 1;
+      continue;
+    }
+
+    const ch = text[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\u00A0') {
+      i += 1;
+      continue;
+    }
+
+    if (isWordChar(ch)) {
+      const start = i;
+      i += 1;
+      while (i < sliceEnd) {
+        const cur = text[i]!;
+        if (isWordChar(cur)) {
+          i += 1;
+        } else if (
+          (cur === '-' || cur === "'" || cur === '\u2019') &&
+          i + 1 < sliceEnd &&
+          isWordChar(text[i + 1]!)
+        ) {
+          i += 2;
+        } else {
+          break;
+        }
+      }
+
+      const raw = text.slice(start, i);
+      const lower = raw.toLowerCase();
+
+      if (lower === 'he' || lower === 'she' || lower === 'i') {
+        items.push({ kind: 'pronoun', pronoun: lower, start, end: i });
+      } else if (SPEECH_VERBS.has(lower)) {
+        items.push({
+          kind: 'speechVerb',
+          verb: lower,
+          isAddresseeVerb: ADDRESSEE_SPEECH_VERBS.has(lower),
+          start,
+          end: i,
+        });
+      } else if (PREPOSITIONS_BLOCKING_SUBJECT.has(lower)) {
+        items.push({
+          kind: 'prep',
+          prep: lower,
+          isAddresseePrep: ADDRESSEE_PREPOSITIONS.has(lower),
+          start,
+          end: i,
+        });
+      } else if (PERSON_SIGNAL_VERBS.has(lower)) {
+        items.push({ kind: 'actionVerb', verb: lower, start, end: i });
+      } else {
+        items.push({ kind: 'word', lower, start, end: i });
+      }
+      continue;
+    }
+
+    items.push({ kind: 'punct', raw: ch, start: i, end: i + 1 });
+    i += 1;
+  }
+
+  // Upgrade phrasal speech verbs ("went on", "broke in", "cried out", "put in", etc.)
+  const upgraded: ClauseItem[] = [];
+  for (let idx = 0; idx < items.length; idx += 1) {
+    const item = items[idx]!;
+    const next = items[idx + 1];
+    if (
+      (item.kind === 'word' || item.kind === 'actionVerb' || item.kind === 'speechVerb') &&
+      next !== undefined &&
+      (next.kind === 'word' || next.kind === 'prep')
+    ) {
+      const verbWord = item.kind === 'word' ? item.lower : item.verb;
+      const particleWord = next.kind === 'word' ? next.lower : next.prep;
+      const allowedParticles = PHRASAL_SPEECH_VERBS.get(verbWord);
+      if (allowedParticles && allowedParticles.has(particleWord)) {
+        upgraded.push({
+          kind: 'speechVerb',
+          verb: `${verbWord} ${particleWord}`,
+          isAddresseeVerb: false,
+          start: item.start,
+          end: next.end,
+        });
+        idx += 1;
+        continue;
+      }
+    }
+    upgraded.push(item);
+  }
+
+  return upgraded;
+}
+
+function isPrecededByBlockingPrep(items: readonly ClauseItem[], index: number): boolean {
+  let j = index - 1;
+  let skipped = 0;
+  while (j >= 0 && skipped < 3) {
+    const prev = items[j]!;
+    if (prev.kind === 'prep') return true;
+    if (prev.kind === 'punct' || prev.kind === 'speechVerb' || prev.kind === 'actionVerb') {
+      return false;
+    }
+    if (prev.kind === 'word' && (prev.lower === 'the' || prev.lower === 'a' || prev.lower === 'an' || prev.lower === 'his' || prev.lower === 'her' || prev.lower === 'my' || prev.lower === 'dear' || prev.lower === 'old' || prev.lower === 'poor' || prev.lower === 'young')) {
+      j -= 1;
+      skipped += 1;
+      continue;
+    }
+    return false;
+  }
+  return false;
+}
+
+function isSubjectEligibleMention(
+  item: ClauseItem,
+  index: number,
+  items: readonly ClauseItem[],
+  clusters: readonly ClusterCausalInfo[],
+  windowEnd: number,
+): boolean {
+  if (item.kind !== 'mention' || item.isPossessive) return false;
+  if (isPrecededByBlockingPrep(items, index)) return false;
+  return getCausalClusterState(clusters, item.clusterIndex, windowEnd) !== null;
+}
+
+function extractAddresseeFromClause(
+  items: readonly ClauseItem[],
+  verbIndex: number,
+  speakerClusterIndex: number | null,
+  clusters: readonly ClusterCausalInfo[],
+  windowEnd: number,
+): number | null {
+  const verbItem = items[verbIndex];
+  // 1. Direct object of an addressee speech verb ("Clara told Julian", "Clara asked Mr. Novak")
+  if (verbItem && verbItem.kind === 'speechVerb' && verbItem.isAddresseeVerb) {
+    for (let j = verbIndex + 1; j < Math.min(items.length, verbIndex + 4); j += 1) {
+      const cur = items[j]!;
+      if (cur.kind === 'punct' && (cur.raw === '.' || cur.raw === ';' || cur.raw === '!' || cur.raw === '?')) {
+        break;
+      }
+      if (cur.kind === 'mention' && !cur.isPossessive && cur.clusterIndex !== speakerClusterIndex) {
+        if (getCausalClusterState(clusters, cur.clusterIndex, windowEnd) !== null) {
+          return cur.clusterIndex;
+        }
+      }
+      if (cur.kind === 'prep') break;
+    }
+  }
+
+  // 2. Prepositional addressee ("said to Julian", "turning to Miss Vance", "looked at Julian and said")
+  for (let j = 0; j < items.length - 1; j += 1) {
+    const cur = items[j]!;
+    if (cur.kind === 'prep' && cur.isAddresseePrep) {
+      for (let k = j + 1; k < Math.min(items.length, j + 4); k += 1) {
+        const target = items[k]!;
+        if (target.kind === 'mention' && !target.isPossessive && target.clusterIndex !== speakerClusterIndex) {
+          if (getCausalClusterState(clusters, target.clusterIndex, windowEnd) !== null) {
+            return target.clusterIndex;
+          }
+        }
+        if (target.kind === 'punct' || target.kind === 'speechVerb' || target.kind === 'actionVerb') {
+          break;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Parses an explicit speech-verb tag from a tokenized clause.
+ * Handles both normal (`SUBJECT VERB`) and inverted (`VERB SUBJECT`) orders,
+ * with non-inverted taking precedence when a valid subject precedes the verb.
+ */
+function parseExplicitTagFromItems(
+  items: readonly ClauseItem[],
+  preferLastVerb: boolean,
+  clusters: readonly ClusterCausalInfo[],
+  windowEnd: number,
+): ExplicitTagMatch | null {
+  if (items.length === 0) return null;
+
+  const verbIndices: number[] = [];
+  for (let i = 0; i < items.length; i += 1) {
+    if (items[i]!.kind === 'speechVerb') {
+      verbIndices.push(i);
+    }
+  }
+  if (verbIndices.length === 0) return null;
+
+  if (preferLastVerb) {
+    verbIndices.reverse();
+  }
+
+  for (const vIdx of verbIndices) {
+    // Pass 1: Non-inverted SUBJECT ... VERB (search backward from vIdx within the same clause)
+    let subjMention: number | null = null;
+    let subjPronoun: 'he' | 'she' | 'i' | null = null;
+    let commaDepth = 0;
+
+    for (let j = vIdx - 1; j >= 0; j -= 1) {
+      const cur = items[j]!;
+      if (cur.kind === 'punct') {
+        if (cur.raw === '.' || cur.raw === '!' || cur.raw === '?' || cur.raw === ';') {
+          break;
+        }
+        if (cur.raw === ',') {
+          commaDepth += 1;
+          if (commaDepth > 2) break;
+        }
+        continue;
+      }
+      if (cur.kind === 'speechVerb') {
+        break;
+      }
+      if (isSubjectEligibleMention(cur, j, items, clusters, windowEnd)) {
+        subjMention = (cur as Extract<ClauseItem, { kind: 'mention' }>).clusterIndex;
+        break;
+      }
+      if (cur.kind === 'pronoun' && !isPrecededByBlockingPrep(items, j)) {
+        subjPronoun = cur.pronoun;
+        break;
+      }
+    }
+
+    if (subjMention !== null || subjPronoun !== null) {
+      const addressee = extractAddresseeFromClause(items, vIdx, subjMention, clusters, windowEnd);
+      return {
+        speakerClusterIndex: subjMention,
+        speakerPronoun: subjPronoun,
+        addresseeClusterIndex: addressee,
+      };
+    }
+
+    // Pass 2: Inverted VERB [adverbs] SUBJECT (e.g. "said Clara", "replied the Captain", "said he")
+    let skippedAdverbs = 0;
+    for (let j = vIdx + 1; j < items.length; j += 1) {
+      const cur = items[j]!;
+      if (cur.kind === 'punct') {
+        if (cur.raw === ',' && skippedAdverbs === 0) {
+          continue;
+        }
+        break;
+      }
+      if (cur.kind === 'prep') {
+        // e.g. "said with a smile Miss Vance" is rare; usually "said to Julian" is an addressee, not speaker
+        break;
+      }
+      if (cur.kind === 'mention' && !cur.isPossessive) {
+        if (getCausalClusterState(clusters, cur.clusterIndex, windowEnd) !== null) {
+          const addressee = extractAddresseeFromClause(items, vIdx, cur.clusterIndex, clusters, windowEnd);
+          return {
+            speakerClusterIndex: cur.clusterIndex,
+            speakerPronoun: null,
+            addresseeClusterIndex: addressee,
+          };
+        }
+        break;
+      }
+      if (cur.kind === 'pronoun') {
+        const addressee = extractAddresseeFromClause(items, vIdx, null, clusters, windowEnd);
+        return {
+          speakerClusterIndex: null,
+          speakerPronoun: cur.pronoun,
+          addresseeClusterIndex: addressee,
+        };
+      }
+      if (
+        cur.kind === 'word' &&
+        (ADVERB_SKIP_WORDS.has(cur.lower) ||
+          VOCATIVE_LEAD_INS.has(cur.lower) ||
+          cur.lower.endsWith('ly')) &&
+        skippedAdverbs < 3
+      ) {
+        skippedAdverbs += 1;
+        continue;
+      }
+      break;
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Extracts vocative addressee cluster indices from inside a quotation's spans.
+ * A non-possessive promoted mention is treated as a vocative when delimited by
+ * initial, medial, or final address punctuation inside the quote.
+ */
+function extractVocatives(
+  text: string,
+  spans: readonly TextSpan[],
+  mentions: readonly CharacterMentionRecord[],
+  clusters: readonly ClusterCausalInfo[],
+  windowEnd: number,
+): number[] {
+  const vocatives: number[] = [];
+  const seen = new Set<number>();
+
+  for (const span of spans) {
+    let mIdx = lowerBoundMentions(mentions, span.start);
+    while (mIdx < mentions.length) {
+      const m = mentions[mIdx]!;
+      if (m.start >= span.end) break;
+      mIdx += 1;
+
+      if (m.end > span.end || m.isPossessive) continue;
+      if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) === null) continue;
+      if (seen.has(m.clusterIndex)) continue;
+
+      const beforeRaw = text.slice(span.start, m.start);
+      const afterRaw = text.slice(m.end, span.end);
+      const beforeTrim = beforeRaw.trimEnd();
+      const afterTrim = afterRaw.trimStart();
+
+      const afterIsDelim =
+        afterTrim.length === 0 ||
+        afterTrim[0] === ',' ||
+        afterTrim[0] === '!' ||
+        afterTrim[0] === '?' ||
+        afterTrim[0] === '.' ||
+        afterTrim[0] === ';' ||
+        afterTrim[0] === ':' ||
+        afterTrim[0] === '\u2014' ||
+        afterTrim.startsWith('--');
+
+      if (!afterIsDelim) continue;
+
+      // 1. Initial vocative: start of quote or preceded only by generic vocative lead-in words
+      const beforeWords = beforeTrim
+        .toLowerCase()
+        .replace(/[,!?;:\u2014-]+/g, ' ')
+        .trim()
+        .split(/\s+/)
+        .filter(Boolean);
+      const isInitial =
+        beforeWords.length === 0 ||
+        (beforeWords.length <= 3 && beforeWords.every((w) => VOCATIVE_LEAD_INS.has(w)));
+
+      // 2. Final or medial vocative: preceded by comma / dash (optionally followed by lead-in words like "my dear")
+      let isDelimitedBefore = false;
+      if (!isInitial && beforeTrim.length > 0) {
+        const lastCommaIdx = Math.max(
+          beforeTrim.lastIndexOf(','),
+          beforeTrim.lastIndexOf('!'),
+          beforeTrim.lastIndexOf('?'),
+          beforeTrim.lastIndexOf('\u2014'),
+          beforeTrim.lastIndexOf('--'),
+        );
+        if (lastCommaIdx >= 0) {
+          const between = beforeTrim
+            .slice(lastCommaIdx + 1)
+            .toLowerCase()
+            .replace(/[-]+/g, ' ')
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean);
+          if (between.length <= 2 && between.every((w) => VOCATIVE_LEAD_INS.has(w))) {
+            isDelimitedBefore = true;
+          }
+        }
+      }
+
+      if (isInitial || isDelimitedBefore) {
+        seen.add(m.clusterIndex);
+        vocatives.push(m.clusterIndex);
+      }
+    }
+  }
+
+  return vocatives;
+}
+
+function trimClosingQuoteMark(text: string, offset: number, limit: number): number {
+  let i = offset;
+  while (i < limit && (text[i] === '"' || text[i] === '\u201D' || text[i] === "'" || text[i] === '\u2019')) {
+    i += 1;
+  }
+  return i;
+}
+
+function trimOpeningQuoteMark(text: string, offset: number, minOffset: number): number {
+  let i = offset;
+  while (i > minOffset && (text[i - 1] === '"' || text[i - 1] === '\u201C' || text[i - 1] === "'" || text[i - 1] === '\u2018')) {
+    i -= 1;
+  }
+  return i;
+}
+
+/**
+ * Extracts a single narrative action-beat subject (character mention or pronoun, plus optional addressee)
+ * from a short narration window in the same paragraph as an untagged quotation.
+ */
+function parseActionBeat(
+  items: readonly ClauseItem[],
+  preferLastSentence: boolean,
+  vocativeSet: ReadonlySet<number>,
+  clusters: readonly ClusterCausalInfo[],
+  windowEnd: number,
+): {
+  speakerClusterIndex: number | null;
+  speakerPronoun: 'he' | 'she' | null;
+  addresseeClusterIndex: number | null;
+} | null {
+  if (items.length === 0) return null;
+
+  // Split into sentences on `.`, `!`, `?`
+  const sentences: ClauseItem[][] = [];
+  let current: ClauseItem[] = [];
+  for (const item of items) {
+    current.push(item);
+    if (item.kind === 'punct' && (item.raw === '.' || item.raw === '!' || item.raw === '?')) {
+      sentences.push(current);
+      current = [];
+    }
+  }
+  if (current.length > 0) {
+    sentences.push(current);
+  }
+
+  const targetSentence = preferLastSentence
+    ? sentences[sentences.length - 1]
+    : sentences[0];
+  if (!targetSentence || targetSentence.length === 0 || targetSentence.length > 30) {
+    return null;
+  }
+
+  // Must contain at least one verb (action or speech) to be a narrative beat
+  let hasVerb = false;
+  let subjectCluster: number | null = null;
+  let subjectPronoun: 'he' | 'she' | null = null;
+  let addresseeCluster: number | null = null;
+
+  for (let i = 0; i < targetSentence.length; i += 1) {
+    const cur = targetSentence[i]!;
+    if (cur.kind === 'actionVerb' || cur.kind === 'speechVerb') {
+      hasVerb = true;
+    }
+    if (subjectCluster === null && subjectPronoun === null) {
+      if (isSubjectEligibleMention(cur, i, targetSentence, clusters, windowEnd)) {
+        const cIdx = (cur as Extract<ClauseItem, { kind: 'mention' }>).clusterIndex;
+        if (!vocativeSet.has(cIdx)) {
+          subjectCluster = cIdx;
+        }
+      } else if (
+        cur.kind === 'pronoun' &&
+        (cur.pronoun === 'he' || cur.pronoun === 'she') &&
+        !isPrecededByBlockingPrep(targetSentence, i)
+      ) {
+        subjectPronoun = cur.pronoun;
+      }
+    }
+    if (cur.kind === 'prep' && cur.isAddresseePrep && i + 1 < targetSentence.length) {
+      const next = targetSentence[i + 1]!;
+      if (
+        next.kind === 'mention' &&
+        !next.isPossessive &&
+        next.clusterIndex !== subjectCluster &&
+        getCausalClusterState(clusters, next.clusterIndex, windowEnd) !== null
+      ) {
+        addresseeCluster = next.clusterIndex;
+      }
+    }
+  }
+
+  if (hasVerb && (subjectCluster !== null || subjectPronoun !== null)) {
+    return {
+      speakerClusterIndex: subjectCluster,
+      speakerPronoun: subjectPronoun,
+      addresseeClusterIndex: addresseeCluster,
+    };
+  }
+  return null;
+}
+
+/**
+ * Resolves a pronoun speaker (`he` / `she`) to the nearest fitting promoted character,
+ * respecting gender compatibility, two-person turn-taking, and anti-vocative exclusions.
+ */
+function resolveThirdPersonPronoun(
+  text: string,
+  pronoun: 'he' | 'she',
+  quoteStart: number,
+  prevQuoteEnd: number,
+  sameParagraphAsPrev: boolean,
+  closeToPrev: boolean,
+  lastSpeaker: number | null,
+  lastAddressee: number | null,
+  activePair: readonly [number, number] | null,
+  vocativeSet: ReadonlySet<number>,
+  mentions: readonly CharacterMentionRecord[],
+  clusters: readonly ClusterCausalInfo[],
+  windowEnd: number,
+): number | null {
+  const desiredGender: InferredGender = pronoun === 'he' ? 'male' : 'female';
+
+  function fitsGender(cIdx: number): 'exact' | 'unknown' | 'mismatch' {
+    const state = getCausalClusterState(clusters, cIdx, windowEnd);
+    if (!state) return 'mismatch';
+    if (state.gender === desiredGender) return 'exact';
+    if (state.gender === 'unknown') return 'unknown';
+    return 'mismatch';
+  }
+
+  // 1. Check narrative mentions between prevQuoteEnd and quoteStart (immediate pre-quote context),
+  //    preferring grammatical subject mentions (not preceded by a blocking preposition)
+  if (quoteStart > prevQuoteEnd) {
+    const preSliceStart = Math.max(0, prevQuoteEnd, quoteStart - 300);
+    const preItems = tokenizeClause(text, preSliceStart, quoteStart, mentions);
+    let subjectExact: number | null = null;
+    let anyExact: number | null = null;
+    let subjectUnknown: number | null = null;
+
+    for (let i = 0; i < preItems.length; i += 1) {
+      const item = preItems[i]!;
+      if (item.kind !== 'mention' || item.isPossessive || vocativeSet.has(item.clusterIndex)) {
+        continue;
+      }
+      const fit = fitsGender(item.clusterIndex);
+      const isSubj = !isPrecededByBlockingPrep(preItems, i);
+      if (fit === 'exact') {
+        anyExact = item.clusterIndex;
+        if (isSubj) subjectExact = item.clusterIndex;
+      } else if (fit === 'unknown' && isSubj) {
+        subjectUnknown = item.clusterIndex;
+      }
+    }
+    if (subjectExact !== null) return subjectExact;
+    if (anyExact !== null) return anyExact;
+    if (subjectUnknown !== null && sameParagraphAsPrev) return subjectUnknown;
+  }
+
+  // 2. If starting a new paragraph closely after previous quote, prefer the turn-taking partner
+  //    when their gender matches the pronoun
+  if (!sameParagraphAsPrev && closeToPrev) {
+    if (
+      lastAddressee !== null &&
+      lastAddressee !== lastSpeaker &&
+      !vocativeSet.has(lastAddressee) &&
+      fitsGender(lastAddressee) === 'exact'
+    ) {
+      return lastAddressee;
+    }
+    if (activePair !== null && lastSpeaker !== null) {
+      const other =
+        activePair[0] === lastSpeaker
+          ? activePair[1]
+          : activePair[1] === lastSpeaker
+            ? activePair[0]
+            : null;
+      if (other !== null && !vocativeSet.has(other) && fitsGender(other) === 'exact') {
+        return other;
+      }
+    }
+  }
+
+  // 3. Same paragraph continuation: if lastSpeaker fits gender and is not a vocative, prefer lastSpeaker
+  if (
+    sameParagraphAsPrev &&
+    lastSpeaker !== null &&
+    !vocativeSet.has(lastSpeaker) &&
+    fitsGender(lastSpeaker) === 'exact'
+  ) {
+    return lastSpeaker;
+  }
+
+  // 4. General recency search backward from quoteStart:
+  //    strictly prefer narrative mentions (!insideQuotes) with exact gender match over dialogue-internal mentions
+  const searchEndIdx = lowerBoundMentions(mentions, quoteStart);
+  const maxExactWindow = 2500;
+  const maxUnknownWindow = 600;
+  let fallbackQuoteExact: number | null = null;
+  let fallbackUnknown: number | null = null;
+
+  for (let i = searchEndIdx - 1; i >= 0; i -= 1) {
+    const m = mentions[i]!;
+    const dist = quoteStart - m.end;
+    if (dist > maxExactWindow) break;
+    if (vocativeSet.has(m.clusterIndex)) continue;
+
+    const fit = fitsGender(m.clusterIndex);
+    if (fit === 'exact') {
+      if (m.insideQuotes) {
+        if (fallbackQuoteExact === null && dist <= 800) {
+          fallbackQuoteExact = m.clusterIndex;
+        }
+        continue;
+      }
+      if (!sameParagraphAsPrev && closeToPrev && m.clusterIndex === lastSpeaker) {
+        let alternateExact: number | null = null;
+        for (let k = i - 1; k >= 0; k -= 1) {
+          const prevM = mentions[k]!;
+          if (quoteStart - prevM.end > 800) break;
+          if (prevM.insideQuotes || prevM.clusterIndex === lastSpeaker || vocativeSet.has(prevM.clusterIndex)) {
+            continue;
+          }
+          if (fitsGender(prevM.clusterIndex) === 'exact') {
+            alternateExact = prevM.clusterIndex;
+            break;
+          }
+        }
+        return alternateExact ?? m.clusterIndex;
+      }
+      return m.clusterIndex;
+    }
+
+    if (fit === 'unknown' && fallbackUnknown === null && dist <= maxUnknownWindow && !m.insideQuotes) {
+      fallbackUnknown = m.clusterIndex;
+    }
+  }
+
+  return fallbackQuoteExact ?? fallbackUnknown;
+}
+
+/**
+ * Attributes each quotation in `quotations` to a discovered character using strictly causal,
+ * offline, deterministic rules. Leaves `speaker` and `characterId` as `null` when unsure.
+ */
+export function attributeQuotations(
+  text: string,
+  quotations: readonly AnalysisQuotationInput[],
+  characterPass: CharacterAnalysisPass,
+): QuotationAttribution[] {
+  if (quotations.length === 0) return [];
+
+  const { mentions, clusters } = characterPass;
+  const paragraphStarts = buildParagraphStarts(text);
+
+  // Order quotations by their first span start while preserving original order for output
+  const indexed = quotations.map((q, origIdx) => {
+    const sortedSpans = [...q.spans].sort((a, b) => a.start - b.start);
+    const firstStart = sortedSpans[0]?.start ?? 0;
+    const lastEnd = sortedSpans[sortedSpans.length - 1]?.end ?? firstStart;
+    return { q, origIdx, spans: sortedSpans, firstStart, lastEnd };
+  });
+  indexed.sort((a, b) => a.firstStart - b.firstStart || a.origIdx - b.origIdx);
+
+  const results = new Array<QuotationAttribution>(quotations.length);
+
+  // Causal conversation state
+  let lastSpeaker: number | null = null;
+  let lastAddressee: number | null = null;
+  let activePair: [number, number] | null = null;
+  let lastQuoteEnd = 0;
+  let lastAttributionEnd = 0;
+  let lastParagraphIdx = -1;
+
+  // Causal first-person narrator tracker (from vocatives in turns immediately preceding `"I" said`)
+  const firstPersonVotes = new Map<number, number>();
+  let totalFirstPersonVotes = 0;
+
+  function getFirstPersonNarrator(windowEnd: number): number | null {
+    if (totalFirstPersonVotes < 2) return null;
+    let bestCluster: number | null = null;
+    let bestVotes = 0;
+    let secondVotes = 0;
+    for (const [cIdx, votes] of firstPersonVotes) {
+      if (getCausalClusterState(clusters, cIdx, windowEnd) === null) continue;
+      if (votes > bestVotes) {
+        secondVotes = bestVotes;
+        bestVotes = votes;
+        bestCluster = cIdx;
+      } else if (votes > secondVotes) {
+        secondVotes = votes;
+      }
+    }
+    if (bestCluster !== null && bestVotes >= 2 && bestVotes >= secondVotes * 2) {
+      return bestCluster;
+    }
+    return null;
+  }
+
+  for (let idx = 0; idx < indexed.length; idx += 1) {
+    const entry = indexed[idx]!;
+    const { q, origIdx, spans, firstStart, lastEnd } = entry;
+
+    if (spans.length === 0) {
+      results[origIdx] = { quoteId: q.id, speaker: null, characterId: null };
+      continue;
+    }
+
+    const startParaIdx = getParagraphIndex(paragraphStarts, firstStart);
+    const endParaIdx = getParagraphIndex(paragraphStarts, lastEnd);
+    const endParaEnd = getParagraphEnd(text, paragraphStarts, endParaIdx);
+    const nextQuoteStart = idx + 1 < indexed.length ? indexed[idx + 1]!.firstStart : text.length;
+    const postMaxOffset = Math.min(endParaEnd, nextQuoteStart);
+    const windowEnd = findPostQuoteWindowEnd(text, lastEnd, postMaxOffset);
+
+    // Check for scene/chapter break since the previous quotation
+    const gapSincePrev = idx > 0 ? firstStart - lastQuoteEnd : Number.POSITIVE_INFINITY;
+    const sceneBreak =
+      idx === 0 ||
+      gapSincePrev > 1200 ||
+      (gapSincePrev > 0 && SCENE_BREAK_RE.test(text.slice(lastQuoteEnd, firstStart)));
+
+    if (sceneBreak) {
+      lastSpeaker = null;
+      lastAddressee = null;
+      activePair = null;
+    }
+
+    const sameParagraphAsPrev = !sceneBreak && idx > 0 && startParaIdx === lastParagraphIdx;
+    const closeToPrev =
+      !sceneBreak &&
+      idx > 0 &&
+      gapSincePrev <= 450 &&
+      startParaIdx - lastParagraphIdx <= 2;
+
+    // Extract vocatives inside this quotation (addressee cue + anti-vocative exclusion)
+    const vocatives = extractVocatives(text, spans, mentions, clusters, windowEnd);
+    const vocativeSet = new Set<number>(vocatives);
+
+    let attributedCluster: number | null = null;
+    let detectedAddressee: number | null = vocatives[0] ?? null;
+    let explicitPronoun: 'he' | 'she' | 'i' | null = null;
+
+    // 1. Inter-span (mid-quote) explicit speech-verb tag
+    if (spans.length > 1) {
+      for (let s = 0; s < spans.length - 1; s += 1) {
+        const interStart = trimClosingQuoteMark(text, spans[s]!.end, spans[s + 1]!.start);
+        const interEnd = trimOpeningQuoteMark(text, spans[s + 1]!.start, interStart);
+        if (interEnd > interStart && interEnd - interStart <= 200) {
+          const interItems = tokenizeClause(text, interStart, interEnd, mentions);
+          const tag = parseExplicitTagFromItems(interItems, false, clusters, windowEnd);
+          if (tag) {
+            if (tag.speakerClusterIndex !== null) {
+              attributedCluster = tag.speakerClusterIndex;
+            } else if (tag.speakerPronoun !== null) {
+              explicitPronoun = tag.speakerPronoun;
+            }
+            if (tag.addresseeClusterIndex !== null) {
+              detectedAddressee = tag.addresseeClusterIndex;
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    // 2. Immediate post-quote explicit speech-verb tag
+    const postStart = trimClosingQuoteMark(text, lastEnd, windowEnd);
+    if (attributedCluster === null && explicitPronoun === null && windowEnd > postStart) {
+      const postItems = tokenizeClause(text, postStart, windowEnd, mentions);
+      const tag = parseExplicitTagFromItems(postItems, false, clusters, windowEnd);
+      if (tag) {
+        if (tag.speakerClusterIndex !== null) {
+          attributedCluster = tag.speakerClusterIndex;
+        } else if (tag.speakerPronoun !== null) {
+          explicitPronoun = tag.speakerPronoun;
+        }
+        if (tag.addresseeClusterIndex !== null && detectedAddressee === null) {
+          detectedAddressee = tag.addresseeClusterIndex;
+        }
+      }
+    }
+
+    // 3. Immediate pre-quote explicit speech-verb tag (same paragraph, or previous paragraph ending in `:` / `,`)
+    const paraStart = paragraphStarts[startParaIdx] ?? 0;
+    const minPrevQuoteBoundary = idx > 0 ? Math.max(trimClosingQuoteMark(text, lastQuoteEnd, firstStart), lastAttributionEnd) : 0;
+    let preStart = Math.max(paraStart, minPrevQuoteBoundary, firstStart - 240);
+    const preEnd = trimOpeningQuoteMark(text, firstStart, Math.max(minPrevQuoteBoundary, firstStart - 240));
+    if (preEnd <= paraStart && startParaIdx > 0) {
+      const prevParaStart = paragraphStarts[startParaIdx - 1] ?? 0;
+      const beforeQuoteTrim = text.slice(Math.max(prevParaStart, minPrevQuoteBoundary), preEnd).trimEnd();
+      if (beforeQuoteTrim.endsWith(':') || beforeQuoteTrim.endsWith(',')) {
+        preStart = Math.max(prevParaStart, minPrevQuoteBoundary, preEnd - 180);
+      }
+    }
+
+    if (attributedCluster === null && explicitPronoun === null && preEnd > preStart) {
+      const preItems = tokenizeClause(text, preStart, preEnd, mentions);
+      const tag = parseExplicitTagFromItems(preItems, true, clusters, windowEnd);
+      if (tag) {
+        if (tag.speakerClusterIndex !== null) {
+          attributedCluster = tag.speakerClusterIndex;
+        } else if (tag.speakerPronoun !== null) {
+          explicitPronoun = tag.speakerPronoun;
+        }
+        if (tag.addresseeClusterIndex !== null && detectedAddressee === null) {
+          detectedAddressee = tag.addresseeClusterIndex;
+        }
+      }
+    }
+
+    // 4. Resolve explicit pronoun speaker (`he`, `she`, or `I`)
+    if (attributedCluster === null && explicitPronoun !== null) {
+      if (explicitPronoun === 'i') {
+        // Record causal evidence if previous turn addressed a specific character right before "I" replied
+        if (!sameParagraphAsPrev && closeToPrev && lastAddressee !== null && lastAddressee !== lastSpeaker) {
+          firstPersonVotes.set(lastAddressee, (firstPersonVotes.get(lastAddressee) ?? 0) + 1);
+          totalFirstPersonVotes += 1;
+        }
+        attributedCluster = getFirstPersonNarrator(windowEnd);
+      } else {
+        attributedCluster = resolveThirdPersonPronoun(
+          text,
+          explicitPronoun,
+          firstStart,
+          minPrevQuoteBoundary,
+          sameParagraphAsPrev,
+          closeToPrev,
+          lastSpeaker,
+          lastAddressee,
+          activePair,
+          vocativeSet,
+          mentions,
+          clusters,
+          windowEnd,
+        );
+      }
+    }
+
+    // 5. Same-paragraph action beat (before or after quote) when no explicit speech verb was found
+    if (attributedCluster === null && explicitPronoun === null) {
+      let beatPronoun: 'he' | 'she' | null = null;
+      if (preEnd > preStart) {
+        const preItems = tokenizeClause(text, preStart, preEnd, mentions);
+        const beat = parseActionBeat(preItems, true, vocativeSet, clusters, windowEnd);
+        if (beat) {
+          if (beat.speakerClusterIndex !== null) {
+            attributedCluster = beat.speakerClusterIndex;
+          } else if (beat.speakerPronoun !== null) {
+            beatPronoun = beat.speakerPronoun;
+          }
+          if (beat.addresseeClusterIndex !== null && detectedAddressee === null) {
+            detectedAddressee = beat.addresseeClusterIndex;
+          }
+        }
+      }
+      if (attributedCluster === null && beatPronoun === null && windowEnd > postStart) {
+        const postItems = tokenizeClause(text, postStart, windowEnd, mentions);
+        const beat = parseActionBeat(postItems, false, vocativeSet, clusters, windowEnd);
+        if (beat) {
+          if (beat.speakerClusterIndex !== null) {
+            attributedCluster = beat.speakerClusterIndex;
+          } else if (beat.speakerPronoun !== null) {
+            beatPronoun = beat.speakerPronoun;
+          }
+          if (beat.addresseeClusterIndex !== null && detectedAddressee === null) {
+            detectedAddressee = beat.addresseeClusterIndex;
+          }
+        }
+      }
+      if (attributedCluster === null && beatPronoun !== null) {
+        attributedCluster = resolveThirdPersonPronoun(
+          text,
+          beatPronoun,
+          firstStart,
+          minPrevQuoteBoundary,
+          sameParagraphAsPrev,
+          closeToPrev,
+          lastSpeaker,
+          lastAddressee,
+          activePair,
+          vocativeSet,
+          mentions,
+          clusters,
+          windowEnd,
+        );
+      }
+    }
+
+    // 6. Turn-taking in two-person exchanges and same-paragraph continuation
+    if (attributedCluster === null && explicitPronoun === null) {
+      if (sameParagraphAsPrev && lastSpeaker !== null && !vocativeSet.has(lastSpeaker)) {
+        // Same paragraph continuation: retain last speaker unless another promoted character appeared between quotes
+        let interveningOther = false;
+        const mStart = lowerBoundMentions(mentions, lastQuoteEnd);
+        for (let k = mStart; k < mentions.length; k += 1) {
+          const m = mentions[k]!;
+          if (m.start >= firstStart) break;
+          if (!m.insideQuotes && m.clusterIndex !== lastSpeaker) {
+            if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) !== null) {
+              interveningOther = true;
+              break;
+            }
+          }
+        }
+        if (!interveningOther) {
+          attributedCluster = lastSpeaker;
+        }
+      } else if (!sameParagraphAsPrev && closeToPrev) {
+        // 6a. Previous turn explicitly addressed someone (vocative or `said to X`)
+        if (
+          lastAddressee !== null &&
+          lastAddressee !== lastSpeaker &&
+          !vocativeSet.has(lastAddressee) &&
+          getCausalClusterState(clusters, lastAddressee, windowEnd) !== null
+        ) {
+          attributedCluster = lastAddressee;
+        }
+        // 6b. Active two-person exchange alternation
+        else if (activePair !== null && lastSpeaker !== null) {
+          const other: number | null =
+            activePair[0] === lastSpeaker
+              ? activePair[1]
+              : activePair[1] === lastSpeaker
+                ? activePair[0]
+                : null;
+          if (
+            other !== null &&
+            !vocativeSet.has(other) &&
+            getCausalClusterState(clusters, other, windowEnd) !== null
+          ) {
+            attributedCluster = other;
+          }
+        }
+        // 6c. Bootstrap two-person exchange from a unique other character present in the immediate scene
+        else if (lastSpeaker !== null) {
+          for (const windowSize of [250, 500]) {
+            const recentOthers = new Set<number>();
+            const lookbackStart = Math.max(0, firstStart - windowSize);
+            let k = lowerBoundMentions(mentions, lookbackStart);
+            while (k < mentions.length) {
+              const m = mentions[k]!;
+              if (m.start >= firstStart) break;
+              k += 1;
+              if (m.insideQuotes || m.clusterIndex === lastSpeaker) continue;
+              if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) !== null) {
+                recentOthers.add(m.clusterIndex);
+              }
+            }
+            if (recentOthers.size === 1) {
+              const [soleOther] = recentOthers;
+              if (soleOther !== undefined && !vocativeSet.has(soleOther)) {
+                attributedCluster = soleOther;
+              }
+              break;
+            }
+            if (recentOthers.size > 1) {
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Resolve final causal character state
+    const resolvedState: CausalCharacterState | null =
+      attributedCluster !== null
+        ? getCausalClusterState(clusters, attributedCluster, windowEnd)
+        : null;
+
+    if (resolvedState !== null) {
+      results[origIdx] = {
+        quoteId: q.id,
+        speaker: resolvedState.speakerName,
+        characterId: resolvedState.id,
+      };
+
+      // Update active two-person conversation pair
+      if (lastSpeaker !== null && lastSpeaker !== resolvedState.clusterIndex && !sceneBreak) {
+        activePair = [lastSpeaker, resolvedState.clusterIndex];
+      } else if (
+        detectedAddressee !== null &&
+        detectedAddressee !== resolvedState.clusterIndex
+      ) {
+        activePair = [resolvedState.clusterIndex, detectedAddressee];
+      }
+      lastSpeaker = resolvedState.clusterIndex;
+    } else {
+      results[origIdx] = {
+        quoteId: q.id,
+        speaker: null,
+        characterId: null,
+      };
+      if (explicitPronoun === 'i') {
+        // First-person turn breaks third-person lastSpeaker alternation
+        lastSpeaker = null;
+      }
+    }
+
+    lastAddressee = detectedAddressee;
+    lastQuoteEnd = lastEnd;
+    lastAttributionEnd = windowEnd;
+    lastParagraphIdx = endParaIdx;
+  }
+
+  return results;
+}
