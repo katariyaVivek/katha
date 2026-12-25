@@ -6,11 +6,13 @@ import {
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
+  type SearchMatch,
   type TocItem,
 } from '../renderer';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
+import { createSearchPanel, type SearchPanel } from './search-panel';
 import { createTocPanel, findActiveTocHref, renderTocList, syncActiveTocItem, type TocPanel } from './toc-panel';
 import { createTypographyPanel, type TypographyPanel } from './typography-panel';
 
@@ -51,6 +53,10 @@ export interface ReaderViewCallbacks {
   readonly onNavigateNext: () => void;
   readonly onSelectTocItem: (item: TocItem) => void;
   readonly onGoToFootnote?: (href: string) => void;
+  readonly onSearchSubmit?: (query: string) => void;
+  readonly onSearchClear?: () => void;
+  readonly onSelectSearchMatch?: (match: SearchMatch) => void;
+  readonly onSearchClose?: () => void;
 }
 
 export interface ReaderView {
@@ -58,6 +64,7 @@ export interface ReaderView {
   readonly toolbar: ReaderToolbar;
   readonly tocPanel: TocPanel;
   readonly typographyPanel: TypographyPanel;
+  readonly searchPanel: SearchPanel;
   readonly viewport: ReaderViewport;
   readonly footnoteDialog: FootnoteDialog;
   isHidden(): boolean;
@@ -68,6 +75,9 @@ export interface ReaderView {
   isSettingsOpen(): boolean;
   setSettingsOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleSettings(): void;
+  isSearchOpen(): boolean;
+  setSearchOpen(open: boolean, options?: { readonly restoreFocus?: boolean; readonly preserveHighlights?: boolean }): void;
+  toggleSearch(): void;
   isFootnoteOpen(): boolean;
   showFootnote(footnote: FootnoteContent): void;
   closeFootnote(options?: { readonly restoreFocus?: boolean }): void;
@@ -79,6 +89,7 @@ export interface ReaderView {
   showSession(session: BookSession): void;
   resetForLibrary(): void;
   closeTocIfNarrow(): void;
+  closeSearchIfNarrow(): void;
   handleContentKeydown(event: KeyboardEvent): void;
   bindKeyboardShortcuts(getActiveSession: () => BookSession | null): void;
 }
@@ -96,6 +107,7 @@ export function createReaderView(
 ): ReaderView {
   let tocOpen = false;
   let settingsOpen = false;
+  let searchOpen = false;
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
   let selectedTocHref: string | null = null;
@@ -121,19 +133,59 @@ export function createReaderView(
     },
     initialTheme,
   );
+  const searchPanel = createSearchPanel({
+    onSubmit: (query) => {
+      callbacks.onSearchSubmit?.(query);
+    },
+    onClear: () => {
+      callbacks.onSearchClear?.();
+    },
+    onSelectMatch: (match) => {
+      callbacks.onSelectSearchMatch?.(match);
+    },
+  });
   const viewport = createReaderViewport();
 
   const readerBody = document.createElement('div');
   readerBody.id = 'reader-body';
   readerBody.className = 'reader-body';
-  readerBody.append(tocPanel.root, typographyPanel.root, viewport.root);
+  readerBody.append(tocPanel.root, typographyPanel.root, searchPanel.root, viewport.root);
 
   const syncPanelLayoutClasses = (): void => {
-    const anyPanelOpen = tocOpen || settingsOpen;
+    const anyPanelOpen = tocOpen || settingsOpen || searchOpen;
     readerBody.classList.toggle('is-toc-open', anyPanelOpen);
     readerBody.classList.toggle('is-panel-open', anyPanelOpen);
     mainEl.classList.toggle('has-toc-open', anyPanelOpen);
     mainEl.classList.toggle('has-panel-open', anyPanelOpen);
+  };
+
+  const setSearchOpen = (
+    open: boolean,
+    options?: { readonly restoreFocus?: boolean; readonly preserveHighlights?: boolean },
+  ): void => {
+    const wasOpen = searchOpen;
+    if (open && tocOpen) {
+      tocOpen = false;
+      tocPanel.setHidden(true);
+      toolbar.setTocExpanded(false);
+    }
+    if (open && settingsOpen) {
+      settingsOpen = false;
+      typographyPanel.setHidden(true);
+      toolbar.setSettingsExpanded(false);
+    }
+    searchOpen = open;
+    searchPanel.setHidden(!open);
+    toolbar.setSearchExpanded(open);
+    syncPanelLayoutClasses();
+    if (open) {
+      searchPanel.focusInput();
+    } else if (wasOpen && !options?.preserveHighlights) {
+      callbacks.onSearchClose?.();
+    }
+    if (!open && options?.restoreFocus) {
+      toolbar.focusSearchToggle();
+    }
   };
 
   const setSettingsOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
@@ -141,6 +193,12 @@ export function createReaderView(
       tocOpen = false;
       tocPanel.setHidden(true);
       toolbar.setTocExpanded(false);
+    }
+    if (open && searchOpen) {
+      searchOpen = false;
+      searchPanel.setHidden(true);
+      toolbar.setSearchExpanded(false);
+      callbacks.onSearchClose?.();
     }
     settingsOpen = open;
     typographyPanel.setHidden(!open);
@@ -156,6 +214,12 @@ export function createReaderView(
       settingsOpen = false;
       typographyPanel.setHidden(true);
       toolbar.setSettingsExpanded(false);
+    }
+    if (open && searchOpen) {
+      searchOpen = false;
+      searchPanel.setHidden(true);
+      toolbar.setSearchExpanded(false);
+      callbacks.onSearchClose?.();
     }
     tocOpen = open;
     tocPanel.setHidden(!open);
@@ -179,6 +243,12 @@ export function createReaderView(
         return;
       }
       setSettingsOpen(!settingsOpen);
+    },
+    onToggleSearch: () => {
+      if (root.hidden) {
+        return;
+      }
+      setSearchOpen(!searchOpen);
     },
     onLayoutChange: callbacks.onLayoutChange,
     onNavigatePrevious: callbacks.onNavigatePrevious,
@@ -259,6 +329,8 @@ export function createReaderView(
     closeFootnote();
     setTocOpen(false);
     setSettingsOpen(false);
+    setSearchOpen(false);
+    searchPanel.clear();
     mainEl.classList.add('is-reading');
     root.hidden = false;
     toolbar.setLayoutValue(session.currentLayout());
@@ -278,6 +350,8 @@ export function createReaderView(
     closeFootnote();
     setTocOpen(false);
     setSettingsOpen(false);
+    setSearchOpen(false);
+    searchPanel.clear();
     tocPanel.clear();
     mainEl.classList.remove('is-reading');
     root.hidden = true;
@@ -295,6 +369,11 @@ export function createReaderView(
       closeFootnote({ restoreFocus: true });
       return;
     }
+    if (searchOpen && event.key === 'Escape') {
+      event.preventDefault();
+      setSearchOpen(false, { restoreFocus: true });
+      return;
+    }
     if (settingsOpen && event.key === 'Escape') {
       event.preventDefault();
       setSettingsOpen(false, { restoreFocus: true });
@@ -303,6 +382,11 @@ export function createReaderView(
     if (tocOpen && event.key === 'Escape') {
       event.preventDefault();
       setTocOpen(false, { restoreFocus: true });
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
+      event.preventDefault();
+      setSearchOpen(true);
       return;
     }
     if (!isPaginatedNavigation(activeSession)) {
@@ -315,6 +399,7 @@ export function createReaderView(
       isFormControlTarget(event.target) ||
       tocPanel.containsTarget(event.target) ||
       typographyPanel.containsTarget(event.target) ||
+      searchPanel.containsTarget(event.target) ||
       footnoteDialog.containsTarget(event.target)
     ) {
       return;
@@ -340,6 +425,7 @@ export function createReaderView(
     toolbar,
     tocPanel,
     typographyPanel,
+    searchPanel,
     viewport,
     footnoteDialog,
     isHidden: () => root.hidden,
@@ -355,6 +441,11 @@ export function createReaderView(
     setSettingsOpen,
     toggleSettings(): void {
       setSettingsOpen(!settingsOpen);
+    },
+    isSearchOpen: () => searchOpen,
+    setSearchOpen,
+    toggleSearch(): void {
+      setSearchOpen(!searchOpen);
     },
     isFootnoteOpen: () => footnoteOpen,
     showFootnote,
@@ -375,6 +466,11 @@ export function createReaderView(
     closeTocIfNarrow(): void {
       if (isNarrowViewport()) {
         setTocOpen(false);
+      }
+    },
+    closeSearchIfNarrow(): void {
+      if (isNarrowViewport()) {
+        setSearchOpen(false, { preserveHighlights: true });
       }
     },
     handleContentKeydown,

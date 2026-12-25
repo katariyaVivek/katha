@@ -192,6 +192,9 @@ function createFakeSession(
     scrollPage: vi.fn(() => false),
     scrollToEdge: vi.fn(() => false),
     readPrefixText: vi.fn(async () => ({ text: '', position: { sectionIndex: 0, characterOffset: 0 }, sections: [] })),
+    search: vi.fn(async (query: string) => ({ query, matches: [], truncated: false })),
+    goToSearchMatch: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
+    clearSearchHighlights: vi.fn(),
     close: vi.fn(async () => {}),
   };
 }
@@ -606,5 +609,58 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(dom.elementsById.get('typography-font')?.disabled).toBe(false);
     expect(dom.elementsById.get('typography-line-height')?.disabled).toBe(false);
     expect(dom.elementsById.get('typography-margins')?.disabled).toBe(false);
+  });
+
+  it('manages search panel mutual exclusion, Escape focus restoration, Ctrl+F shortcut, and arrow-key guard', () => {
+    const dom = installStubDom();
+    const onNavigateNext = vi.fn();
+    const onNavigatePrevious = vi.fn();
+    const onSearchClose = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious,
+      onNavigateNext,
+      onSelectTocItem: vi.fn(),
+      onSearchClose,
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    // Ctrl+F opens search panel and focuses #search-input
+    const ctrlF = makeKeyEvent({ key: 'f', ctrlKey: true });
+    readerView.handleContentKeydown(ctrlF.event);
+    expect(ctrlF.isDefaultPrevented()).toBe(true);
+    expect(readerView.isSearchOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('search-input'));
+    expect(dom.elementsById.get('search-toggle')?.attributes['aria-expanded']).toBe('true');
+
+    // Arrow keys originating inside #search-panel do not trigger page turns
+    const searchInput = dom.elementsById.get('search-input')!;
+    const arrowRight = makeKeyEvent({ key: 'ArrowRight', target: searchInput });
+    readerView.handleContentKeydown(arrowRight.event);
+    expect(arrowRight.isDefaultPrevented()).toBe(false);
+    expect(onNavigateNext).not.toHaveBeenCalled();
+
+    // Opening TOC closes Search and triggers onSearchClose
+    readerView.setTocOpen(true);
+    expect(readerView.isTocOpen()).toBe(true);
+    expect(readerView.isSearchOpen()).toBe(false);
+    expect(onSearchClose).toHaveBeenCalledTimes(1);
+
+    // Opening Search closes TOC
+    readerView.setSearchOpen(true);
+    expect(readerView.isSearchOpen()).toBe(true);
+    expect(readerView.isTocOpen()).toBe(false);
+
+    // Pressing Escape closes Search, triggers onSearchClose, and restores focus to #search-toggle
+    const escape = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escape.event);
+    expect(escape.isDefaultPrevented()).toBe(true);
+    expect(readerView.isSearchOpen()).toBe(false);
+    expect(onSearchClose).toHaveBeenCalledTimes(2);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('search-toggle'));
   });
 });

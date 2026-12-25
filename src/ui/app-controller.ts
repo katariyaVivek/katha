@@ -10,6 +10,7 @@ import {
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
+  type SearchMatch,
   type TocItem,
 } from '../renderer';
 import {
@@ -129,6 +130,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let lastCharacterOffset: number | null = null;
   let lastStatusMessage = '';
   let openRequestToken = 0;
+  let searchRequestToken = 0;
+  let activeSearchAbort: AbortController | null = null;
   const initialPrefs = loadReadingPreferences();
   let preferredLayout: ReadingLayout = initialPrefs.layout;
   let preferredTypography: ReadingTypography = {
@@ -327,6 +330,20 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onGoToFootnote: (href) => {
         void handleGoToFootnote(href);
       },
+      onSearchSubmit: (query) => {
+        void handleSearchSubmit(query);
+      },
+      onSearchClear: () => {
+        cancelInFlightSearch();
+        activeSession?.clearSearchHighlights();
+      },
+      onSearchClose: () => {
+        cancelInFlightSearch();
+        activeSession?.clearSearchHighlights();
+      },
+      onSelectSearchMatch: (match) => {
+        void handleSelectSearchMatch(match);
+      },
     },
     preferredTypography,
     resolveEffectiveTheme(preferredTheme),
@@ -403,12 +420,22 @@ export function initKathaApp(options?: AppControllerOptions): void {
     },
   });
 
+  const cancelInFlightSearch = (): void => {
+    searchRequestToken += 1;
+    if (activeSearchAbort) {
+      activeSearchAbort.abort();
+      activeSearchAbort = null;
+    }
+  };
+
   const closeActiveSession = async (): Promise<void> => {
+    cancelInFlightSearch();
     resetTrackedPosition();
     readerView.closeFootnote();
     if (activeSession) {
       const session = activeSession;
       activeSession = null;
+      session.clearSearchHighlights();
       await session.close().catch(() => {});
     }
     readerView.viewport.clear();
@@ -518,6 +545,84 @@ export function initKathaApp(options?: AppControllerOptions): void {
       announceStatus(formatSectionAnnouncement(session, nextPosition));
     } else {
       announceError('Could not navigate to that note.');
+    }
+  };
+
+  const handleSearchSubmit = async (rawQuery: string): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    const session = activeSession;
+    cancelInFlightSearch();
+    const trimmed = rawQuery.trim();
+    if (trimmed.length === 0) {
+      session.clearSearchHighlights();
+      readerView.searchPanel.setResults({ query: '', matches: [], truncated: false });
+      return;
+    }
+
+    const requestToken = ++searchRequestToken;
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    activeSearchAbort = controller;
+    readerView.searchPanel.setSearching(trimmed);
+
+    try {
+      const result = await session.search(trimmed, {
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+      if (activeSession !== session || requestToken !== searchRequestToken) {
+        return;
+      }
+      if (activeSearchAbort === controller) {
+        activeSearchAbort = null;
+      }
+      readerView.searchPanel.setResults(result);
+    } catch (err) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        return;
+      }
+      if (activeSession === session && requestToken === searchRequestToken) {
+        if (activeSearchAbort === controller) {
+          activeSearchAbort = null;
+        }
+        readerView.searchPanel.setError(describeError(err));
+      }
+    }
+  };
+
+  const handleSelectSearchMatch = async (match: SearchMatch): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    const session = activeSession;
+    let nextPosition: BookPosition | null;
+    try {
+      nextPosition = await session.goToSearchMatch(match);
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+      return;
+    }
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      readerView.closeFootnote();
+      readerView.searchPanel.setActiveMatch(match.cfi);
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      readerView.closeSearchIfNarrow();
+      readerView.viewport.focus();
+      const total = session.sections.length;
+      const current = nextPosition.sectionIndex + 1;
+      announceStatus(`Moved to match in ${match.sectionTitle}, Section ${current} of ${total}.`);
+    } else {
+      announceError('Could not navigate to that search match.');
     }
   };
 

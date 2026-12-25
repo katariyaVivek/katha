@@ -16,6 +16,7 @@ import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
 import { createNavigationController } from './foliate-navigation';
 import { createPositionTracker } from './foliate-position';
 import { createScrollController } from './foliate-scroll';
+import { createSearchController } from './foliate-search';
 import {
   buildReaderContentStyles,
   createReaderStylesManager,
@@ -128,6 +129,17 @@ export class FoliateBookRenderer implements BookRenderer {
       assertOpen,
     });
 
+    const searchController = createSearchController({
+      book,
+      sections,
+      getRendererEl: () => rendererEl,
+      isFixedLayout,
+      getPosition: positions.getPosition,
+      setPosition: positions.setPosition,
+      isClosed: () => closed,
+      assertOpen,
+    });
+
     if (this.container) {
       const mounted = await mountFoliateView({
         container: this.container,
@@ -144,6 +156,7 @@ export class FoliateBookRenderer implements BookRenderer {
         scroll,
         ...(this.onContentKeydown !== undefined ? { onContentKeydown: this.onContentKeydown } : {}),
         ...(this.onFootnoteActivate !== undefined ? { onFootnoteActivate: this.onFootnoteActivate } : {}),
+        onCreateOverlayer: searchController.handleCreateOverlayer,
         onRelocate: positions.handleRelocate,
         setRendererEl: (el) => {
           rendererEl = el;
@@ -248,9 +261,17 @@ export class FoliateBookRenderer implements BookRenderer {
       scrollPage: scroll.scrollPage,
       scrollToEdge: scroll.scrollToEdge,
       readPrefixText: positions.readPrefixText,
+      search: searchController.search,
+      goToSearchMatch: searchController.goToSearchMatch,
+      clearSearchHighlights: () => {
+        if (!closed) {
+          searchController.clearSearchHighlights();
+        }
+      },
       async close(): Promise<void> {
         if (closed) return;
         closed = true;
+        searchController.destroy();
         await closeFoliateSession({
           getRendererEl: () => rendererEl,
           setRendererEl: (el) => {
