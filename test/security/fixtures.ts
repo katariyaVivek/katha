@@ -1390,6 +1390,41 @@ export function createUnsafeSchemeLinksEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-02 fixture: structurally valid EPUB containing backslash protocol-relative URLs
+ * (`\\`, `/\`, `\/`) in HTML attributes and CSS `url()`, SVG `marker` shorthand presentation
+ * attribute with remote URLs alongside a safe local `#safe-marker` reference, and both
+ * URL-valued and bare `attributionsrc` attributes.
+ */
+export function createBackslashUrlMarkerAttributionsrcEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    `<style>
+      .backslash-bg { background-image: url("\\\\\\\\evil.example/bg1.png"); }
+      .mixed-bg1 { background-image: url("/\\\\evil.example/bg2.png"); }
+      .mixed-bg2 { background-image: url("\\\\/evil.example/bg3.png"); }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p class="backslash-bg mixed-bg1 mixed-bg2">
+      <a id="bs-link" href="\\\\evil.example/escape" attributionsrc="https://evil.example/attr-link">Backslash link</a>
+      <a id="mixed-link-1" href="/\\evil.example/escape1" attributionsrc="">Mixed slash link 1</a>
+      <a id="mixed-link-2" href="\\/evil.example/escape2">Mixed slash link 2</a>
+    </p>
+    <img id="bs-img" src="\\\\evil.example/pixel.png" srcset="data:image/gif;base64,R0lGODlhAQABAAAAACw= 1x, /\\evil.example/pixel-2x.png 2x" attributionsrc="https://evil.example/attr-img" alt="tracking" />
+    <img id="bare-attr-img" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" attributionsrc="" alt="bare attribution" />
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+      <defs>
+        <marker id="safe-marker" viewBox="0 0 10 10" refX="5" refY="5" markerWidth="6" markerHeight="6">
+          <circle cx="5" cy="5" r="4" fill="#1e3a8a" />
+        </marker>
+      </defs>
+      <path id="hostile-marker-path" d="M10 10 L50 10" stroke="#000" marker="url(https://evil.example/marker.svg#m)" />
+      <path id="hostile-bs-marker-path" d="M10 30 L50 30" stroke="#000" marker="url(\\\\/evil.example/marker2.svg#m)" />
+      <path id="safe-marker-path" d="M10 50 L50 50" stroke="#000" marker="url(#safe-marker)" />
+    </svg>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1737,5 +1772,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Unquoted CSS hex-escape and backslash-newline comment synthesis in @import and url()',
     expectArchiveValid: true,
     build: createCssHexEscapeCommentEpub,
+  },
+  {
+    id: 'backslash-url-marker-attributionsrc',
+    invariantId: 'SEC-02',
+    threatCategory: 'Backslash protocol-relative URLs (\\\\, /\\, \\/), SVG marker shorthand URLs, and attributionsrc attributes',
+    expectArchiveValid: true,
+    build: createBackslashUrlMarkerAttributionsrcEpub,
   },
 ];

@@ -255,6 +255,10 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(isUnsafeUri('https://evil.example/tracker.png')).toBe(true);
     expect(isUnsafeUri('http://evil.example/style.css')).toBe(true);
     expect(isUnsafeUri('//evil.example/font.woff2')).toBe(true);
+    expect(isUnsafeUri('\\\\evil.example/font.woff2')).toBe(true);
+    expect(isUnsafeUri('/\\evil.example/font.woff2')).toBe(true);
+    expect(isUnsafeUri('\\/evil.example/font.woff2')).toBe(true);
+    expect(isUnsafeUri('  /\\evil.example/tracker.png')).toBe(true);
     expect(isUnsafeUri('ws://evil.example/socket')).toBe(true);
     expect(isUnsafeUri('wss://evil.example/socket')).toBe(true);
     expect(isUnsafeUri('data:text/html,<script>alert(1)</script>')).toBe(true);
@@ -271,6 +275,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(isUnsafeUri('app.v2+custom://open')).toBe(true);
 
     expect(isUnsafeUri('chapter2.xhtml#sec1')).toBe(false);
+    expect(isUnsafeUri('/chapter2.xhtml#sec1')).toBe(false);
     expect(isUnsafeUri('../images/cover.png')).toBe(false);
     expect(isUnsafeUri('./notes:appendix.xhtml')).toBe(false);
     expect(isUnsafeUri('chapters/part:1.xhtml')).toBe(false);
@@ -286,6 +291,9 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
   it('sanitizes srcset candidate lists by stripping remote, non-allowlisted scheme, and executable data: candidates', () => {
     expect(sanitizeSrcset('cover-1x.webp 1x, https://evil.example/cover-2x.webp 2x')).toBe('cover-1x.webp 1x');
     expect(sanitizeSrcset('https://evil.example/a.png 1x, //evil.example/b.png 2x')).toBe('');
+    expect(
+      sanitizeSrcset('cover-1x.png 1x, \\\\evil.example/a.png 2x, /\\evil.example/b.png 3x, \\/evil.example/c.png 4x'),
+    ).toBe('cover-1x.png 1x');
     expect(
       sanitizeSrcset(
         'data:image/png;base64,iVBORw0KGgo= 1x, data:image/svg+xml;base64,PHN2Zz4= 2x',
@@ -585,6 +593,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
         filter: 'url(https://evil.example/f.svg#blur',
         'clip-path': 'url("https://evil.example/c.svg#clip")',
         mask: "url('data:image/svg+xml,<svg/>')",
+        marker: 'url(https://evil.example/m0.svg#all)',
         'marker-start': 'url(https://evil.example/m1.svg#s)',
         'marker-mid': 'url(https://evil.example/m2.svg#m)',
         'marker-end': 'url(https://evil.example/m3.svg#e)',
@@ -605,6 +614,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
         'clip-path': 'url(#clip)',
         filter: 'url(#local-blur)',
         mask: 'url(#local-mask)',
+        marker: 'url(#arrow-all)',
         'marker-start': 'url(#arrow-start)',
         'marker-mid': 'url(#arrow-mid)',
         'marker-end': 'url(#arrow-end)',
@@ -650,6 +660,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(hostileRect.getAttribute('filter')).toBe('none');
     expect(hostileRect.getAttribute('clip-path')).toBe('none');
     expect(hostileRect.getAttribute('mask')).toBe('none');
+    expect(hostileRect.getAttribute('marker')).toBe('none');
     expect(hostileRect.getAttribute('marker-start')).toBe('none');
     expect(hostileRect.getAttribute('marker-mid')).toBe('none');
     expect(hostileRect.getAttribute('marker-end')).toBe('none');
@@ -664,6 +675,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(safeRect.getAttribute('clip-path')).toBe('url(#clip)');
     expect(safeRect.getAttribute('filter')).toBe('url(#local-blur)');
     expect(safeRect.getAttribute('mask')).toBe('url(#local-mask)');
+    expect(safeRect.getAttribute('marker')).toBe('url(#arrow-all)');
     expect(safeRect.getAttribute('marker-start')).toBe('url(#arrow-start)');
     expect(safeRect.getAttribute('marker-mid')).toBe('url(#arrow-mid)');
     expect(safeRect.getAttribute('marker-end')).toBe('url(#arrow-end)');
@@ -700,8 +712,17 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     body.appendChild(frameset);
     body.appendChild(new FakeElement('frame', { src: 'https://evil.example/solo.html' }));
 
-    const anchor = new FakeElement('a', { href: '#ch2', ping: 'https://evil.example/ping' });
+    const anchor = new FakeElement('a', {
+      href: '#ch2',
+      ping: 'https://evil.example/ping',
+      attributionsrc: 'https://evil.example/attribution',
+    });
     body.appendChild(anchor);
+    const bareAttributionImg = new FakeElement('img', {
+      src: 'local.png',
+      attributionsrc: '',
+    });
+    body.appendChild(bareAttributionImg);
 
     const imgWithImageSrcset = new FakeElement('img', {
       src: 'local.png',
@@ -768,9 +789,12 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     // <template>, <frameset>, and <frame> removed outright
     expect(body.children.some((el) => ['template', 'frame', 'frameset'].includes(el.localName))).toBe(false);
 
-    // ping stripped while safe href kept
+    // ping and attributionsrc (both URL-valued and bare) stripped while safe attributes kept
     expect(anchor.getAttribute('ping')).toBeNull();
+    expect(anchor.getAttribute('attributionsrc')).toBeNull();
     expect(anchor.getAttribute('href')).toBe('#ch2');
+    expect(bareAttributionImg.getAttribute('attributionsrc')).toBeNull();
+    expect(bareAttributionImg.getAttribute('src')).toBe('local.png');
 
     // imagesrcset sanitized or removed when empty
     expect(imgWithImageSrcset.getAttribute('imagesrcset')).toBe('local-1x.png 1x');
@@ -2028,6 +2052,19 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(sanitizeCss('p { text-transform: -epub-fullwidth-extra; }')).toBe(
       'p { text-transform: -epub-fullwidth-extra; }',
     );
+  });
+
+  it('ignores Object.prototype property names like constructor and __proto__ during EPUB CSS normalization', () => {
+    const css = 'p { constructor: 1; __proto__: foo; toString: bar; valueOf: baz; -epub-hyphens: auto; }';
+    expect(sanitizeCss(css)).toBe(
+      'p { constructor: 1; __proto__: foo; toString: bar; valueOf: baz; hyphens: auto; }',
+    );
+  });
+
+  it('neutralizes backslash protocol-relative URLs in CSS url()', () => {
+    expect(sanitizeCss('a { background: url("\\\\\\\\evil.example/a.png"); }')).toBe('a { background: none; }');
+    expect(sanitizeCss('a { background: url("/\\\\evil.example/b.png"); }')).toBe('a { background: none; }');
+    expect(sanitizeCss('a { background: url("\\\\/evil.example/c.png"); }')).toBe('a { background: none; }');
   });
 
   it('normalizes -epub-* CSS across <style> blocks, inline style attributes, and external text/css resources while preserving security sanitization', async () => {

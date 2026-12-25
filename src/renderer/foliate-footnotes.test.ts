@@ -188,6 +188,31 @@ describe('extractFootnoteParagraphs', () => {
 
     expect(extractFootnoteParagraphs(emptyNote as unknown as Element, new Set(['ref1']))).toEqual([]);
   });
+
+  it('unwraps Object.prototype-named elements (constructor, __proto__, toString) as plain text', () => {
+    const protoNote = el('aside', { id: 'fn-proto' }, [
+      el('p', {}, [
+        'Before ',
+        el('constructor', {}, ['ctor']),
+        ' ',
+        el('__proto__', {}, ['proto']),
+        ' ',
+        el('toString', {}, ['str']),
+        ' ',
+        el('em', {}, ['kept']),
+        '.',
+      ]),
+    ]);
+
+    const paragraphs = extractFootnoteParagraphs(protoNote as unknown as Element);
+    expect(paragraphs).toEqual([
+      [
+        { type: 'text', text: 'Before ctor proto str ' },
+        { type: 'element', tag: 'em', children: [{ type: 'text', text: 'kept' }] },
+        { type: 'text', text: '.' },
+      ],
+    ]);
+  });
 });
 
 describe('formatFootnoteLabel and createRestoreFocus', () => {

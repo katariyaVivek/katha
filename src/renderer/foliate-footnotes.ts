@@ -12,13 +12,13 @@ const FOOTNOTE_TARGET_ROLES = new Set(['doc-footnote', 'doc-endnote', 'note']);
 const BACKLINK_EPUB_TYPES = new Set(['backlink']);
 const BACKLINK_ROLES = new Set(['doc-backlink']);
 
-const ALLOWLISTED_INLINE_TAGS: Readonly<Record<string, FootnoteInlineTag>> = {
-  em: 'em',
-  strong: 'strong',
-  sup: 'sup',
-  sub: 'sub',
-  code: 'code',
-};
+const ALLOWLISTED_INLINE_TAGS: ReadonlyMap<string, FootnoteInlineTag> = new Map<string, FootnoteInlineTag>([
+  ['em', 'em'],
+  ['strong', 'strong'],
+  ['sup', 'sup'],
+  ['sub', 'sub'],
+  ['code', 'code'],
+]);
 
 const BLOCK_TAGS = new Set([
   'address',
@@ -326,7 +326,7 @@ export function extractFootnoteParagraphs(
       return;
     }
 
-    const allowlistedTag = ALLOWLISTED_INLINE_TAGS[tag];
+    const allowlistedTag = ALLOWLISTED_INLINE_TAGS.get(tag);
     if (allowlistedTag) {
       const children: FootnoteInlineNode[] = [];
       for (const child of Array.from(el.childNodes)) {

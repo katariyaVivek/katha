@@ -5,6 +5,7 @@ import {
   createAbsolutePathEpub,
   createActiveSvgEpub,
   createBackslashTraversalEpub,
+  createBackslashUrlMarkerAttributionsrcEpub,
   createContainerPathTraversalEpub,
   createCorruptedCrc32Epub,
   createDuplicateEntryEpub,
@@ -111,6 +112,16 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(validateZipArchive(svgEpub).ok).toBe(true);
     const svgThreats = scanEpubContentForThreats(readEntryText(svgEpub, 'OEBPS/chapter1.xhtml'));
     expect(svgThreats.filter((t) => t.kind === 'SVG_ACTIVE_ELEMENT').length).toBeGreaterThanOrEqual(5);
+
+    const hardenedVectorsEpub = createBackslashUrlMarkerAttributionsrcEpub();
+    expect(validateZipArchive(hardenedVectorsEpub).ok).toBe(true);
+    const hardenedChapter = readEntryText(hardenedVectorsEpub, 'OEBPS/chapter1.xhtml');
+    expect(hardenedChapter).toContain('href="\\\\evil.example/escape"');
+    expect(hardenedChapter).toContain('href="/\\evil.example/escape1"');
+    expect(hardenedChapter).toContain('href="\\/evil.example/escape2"');
+    expect(hardenedChapter).toContain('marker="url(https://evil.example/marker.svg#m)"');
+    expect(hardenedChapter).toContain('attributionsrc="https://evil.example/attr-link"');
+    expect(hardenedChapter).toContain('attributionsrc=""');
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {
