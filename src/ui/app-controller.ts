@@ -25,6 +25,7 @@ import {
   type StoredBookRecord,
   type StoredReadingPosition,
 } from '../storage';
+import { createReadAloudController } from '../speech/read-aloud';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
 import { createStatusRegion } from './status-region';
@@ -131,6 +132,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let lastStatusMessage = '';
   let openRequestToken = 0;
   let searchRequestToken = 0;
+  let readAloudRequestToken = 0;
   let activeSearchAbort: AbortController | null = null;
   const initialPrefs = loadReadingPreferences();
   let preferredLayout: ReadingLayout = initialPrefs.layout;
@@ -285,6 +287,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     preferredLayout,
     {
       onBackToLibrary: () => {
+        stopReadAloud();
         const previousId = activeBookId ?? undefined;
         const flushTime = Date.now();
         const savePromise = flushActivePosition(flushTime);
@@ -299,6 +302,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         });
       },
       onLayoutChange: (nextLayout) => {
+        stopReadAloud();
         preferredLayout = saveReadingPreferences({ layout: nextLayout }).layout;
         if (!activeSession || !activeSession.supportsLayoutSwitching) {
           return;
@@ -344,12 +348,69 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onSelectSearchMatch: (match) => {
         void handleSelectSearchMatch(match);
       },
+      onToggleReadAloud: () => {
+        void handleToggleReadAloud();
+      },
     },
     preferredTypography,
     resolveEffectiveTheme(preferredTheme),
   );
 
   mainEl.replaceChildren(...status.elements, libraryView.root, readerView.root);
+
+  const readAloud = createReadAloudController({
+    onStateChange: (snapshot) => {
+      readerView.setReadAloudState(snapshot.state);
+      status.setPoliteAnnouncementsSuppressed(snapshot.state === 'playing');
+    },
+    onComplete: () => {
+      status.setPoliteAnnouncementsSuppressed(false);
+      announceStatus('Finished reading section.');
+    },
+    onError: (message) => {
+      status.setPoliteAnnouncementsSuppressed(false);
+      announceError(message);
+    },
+  });
+
+  const stopReadAloud = (): void => {
+    readAloudRequestToken += 1;
+    readAloud.stop();
+  };
+
+  const handleToggleReadAloud = async (): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    const currentState = readAloud.getState();
+    if (currentState === 'playing') {
+      readAloud.pause();
+      announceStatus('Read aloud paused.');
+      return;
+    }
+    if (currentState === 'paused') {
+      readAloud.resume();
+      return;
+    }
+    if (!readAloud.isSupported) {
+      announceError('Read aloud is not supported in this browser.');
+      return;
+    }
+
+    const session = activeSession;
+    const token = ++readAloudRequestToken;
+    try {
+      const sentences = await session.readSectionSentences();
+      if (activeSession !== session || token !== readAloudRequestToken) {
+        return;
+      }
+      readAloud.play(sentences);
+    } catch {
+      if (activeSession === session && token === readAloudRequestToken) {
+        announceError('Could not start read aloud for this section.');
+      }
+    }
+  };
 
   const flushActivePosition = (updatedAt?: number): Promise<void> => {
     if (!activeSession || !activeBookId) {
@@ -370,6 +431,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         : null;
 
     if (lastSectionIndex !== null && lastSectionIndex !== position.sectionIndex) {
+      stopReadAloud();
       readerView.closeFootnote();
       announceStatus(formatSectionAnnouncement(session, position));
     } else if (lastSectionIndex !== null && isPaginatedNavigation(session)) {
@@ -429,6 +491,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const closeActiveSession = async (): Promise<void> => {
+    stopReadAloud();
     cancelInFlightSearch();
     resetTrackedPosition();
     readerView.closeFootnote();
@@ -480,6 +543,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession || item.href === null) {
       return;
     }
+    stopReadAloud();
     const session = activeSession;
     readerView.setSelectedTocHref(item.href);
     let nextPosition: BookPosition | null;
@@ -520,6 +584,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) {
       return;
     }
+    stopReadAloud();
     const session = activeSession;
     let nextPosition: BookPosition | null;
     try {
@@ -594,6 +659,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) {
       return;
     }
+    stopReadAloud();
     const session = activeSession;
     let nextPosition: BookPosition | null;
     try {
@@ -844,6 +910,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const navigatePrevious = (): void => {
     if (!activeSession) return;
+    stopReadAloud();
     const session = activeSession;
     const action = isPaginatedNavigation(session) ? session.previousPage() : session.previousSection();
     void action
@@ -861,6 +928,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const navigateNext = (): void => {
     if (!activeSession) return;
+    stopReadAloud();
     const session = activeSession;
     const action = isPaginatedNavigation(session) ? session.nextPage() : session.nextSection();
     void action
@@ -878,8 +946,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   readerView.bindKeyboardShortcuts(() => activeSession);
 
-  // Flush reading position on pagehide and tab backgrounding
+  // Flush reading position and stop active speech on pagehide and tab backgrounding
   window.addEventListener('pagehide', () => {
+    stopReadAloud();
     void flushActivePosition();
   });
 

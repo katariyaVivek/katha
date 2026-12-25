@@ -339,7 +339,7 @@ test.describe('Keyboard scrolling and focusable reader viewport', () => {
         // nor land on an unstyled shadow host (foliate-paginator)
         await page.getByRole('button', { name: 'Back to library' }).focus();
         const visited: string[] = [];
-        for (let step = 0; step < 6; step += 1) {
+        for (let step = 0; step < 8; step += 1) {
           await page.keyboard.press('Tab');
           const activeTag = await page.evaluate(() => {
             const el = document.activeElement;

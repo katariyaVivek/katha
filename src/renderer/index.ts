@@ -9,6 +9,7 @@ export type {
   BookMetadata,
   BookPosition,
   BookRenderer,
+  BookSentence,
   BookSession,
   BookSource,
   ContentKeydownHandler,

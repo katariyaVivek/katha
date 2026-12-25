@@ -4,6 +4,7 @@ import { extractPrefixText } from './contract';
 import {
   buildSentencePosition,
   computeSectionCharacterOffset,
+  extractSectionSentences,
   findSentenceStartOffset,
   snapRangeToSentenceStart,
 } from './sentence-anchor';
@@ -269,5 +270,50 @@ describe('sentence-anchor', () => {
     const overByOneCfi = `${prefix}${'b'.repeat(exactIdLen + 1)}${suffix}`;
     expect(overByOneCfi.length).toBe(MAX_CFI_LENGTH + 1);
     expect(buildSentencePosition(0, overByOneCfi, null, 'en').cfi).toBeUndefined();
+  });
+
+  it('extracts ordered section sentences from arbitrary characterOffset values', () => {
+    const text = 'First sentence. Second sentence! Third sentence?';
+    const secondStart = text.indexOf('Second');
+    const thirdStart = text.indexOf('Third');
+
+    // From offset 0 -> all three sentences with exact offsets and language
+    const all = extractSectionSentences(1, text, 0, 'en');
+    expect(all).toEqual([
+      { sectionIndex: 1, startOffset: 0, endOffset: 15, text: 'First sentence.', language: 'en' },
+      { sectionIndex: 1, startOffset: secondStart, endOffset: secondStart + 16, text: 'Second sentence!', language: 'en' },
+      { sectionIndex: 1, startOffset: thirdStart, endOffset: text.length, text: 'Third sentence?', language: 'en' },
+    ]);
+
+    // Mid-sentence inside sentence 2 -> starts at sentence 2 boundary
+    const fromMidSecond = extractSectionSentences(1, text, secondStart + 5, 'en');
+    expect(fromMidSecond.map((s) => s.text)).toEqual(['Second sentence!', 'Third sentence?']);
+    expect(fromMidSecond[0]?.startOffset).toBe(secondStart);
+
+    // Inter-sentence whitespace before sentence 3 -> starts at sentence 3
+    const fromWhitespace = extractSectionSentences(1, text, thirdStart - 1, 'en');
+    expect(fromWhitespace.map((s) => s.text)).toEqual(['Third sentence?']);
+
+    // At or past text length -> starts at last sentence
+    const fromEnd = extractSectionSentences(1, text, text.length + 50, 'en');
+    expect(fromEnd.map((s) => s.text)).toEqual(['Third sentence?']);
+
+    // Empty / whitespace-only text -> empty array
+    expect(extractSectionSentences(0, '   \n\t  ', 0, 'en')).toEqual([]);
+  });
+
+  it('falls back to deterministic regex segmentation when Intl.Segmenter is unavailable', () => {
+    const originalSegmenter = Intl.Segmenter;
+    try {
+      Reflect.set(Intl, 'Segmenter', undefined);
+      const text = 'Alpha one. "Beta two!" Gamma three?';
+      const betaStart = text.indexOf('"Beta');
+      const sentences = extractSectionSentences(0, text, betaStart + 3);
+      expect(sentences.map((s) => s.text)).toEqual(['"Beta two!"', 'Gamma three?']);
+      expect(sentences[0]?.startOffset).toBe(betaStart);
+      expect(sentences[0]?.language).toBeUndefined();
+    } finally {
+      Reflect.set(Intl, 'Segmenter', originalSegmenter);
+    }
   });
 });
