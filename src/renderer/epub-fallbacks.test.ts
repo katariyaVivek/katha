@@ -542,14 +542,14 @@ describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
     <item id="pdf-to-chain" href="ch2.pdf" media-type="application/pdf" fallback="scripted-svg-hop"/>
     <item id="scripted-svg-hop" href="hop.svg" media-type="image/svg+xml" properties="scripted" fallback="clean-xhtml"/>
     <item id="clean-xhtml" href="clean.xhtml" media-type="application/xhtml+xml"/>
-    <item id="pdf-to-png" href="ch3.pdf" media-type="application/pdf" fallback="img-png"/>
-    <item id="img-png" href="photo.png" media-type="image/png"/>
+    <item id="pdf-to-audio" href="ch3.pdf" media-type="application/pdf" fallback="audio-mp3"/>
+    <item id="audio-mp3" href="track.mp3" media-type="audio/mpeg"/>
     <item id="diagram-svg" href="diagram.svg" media-type="image/svg+xml"/>
   </manifest>
   <spine>
     <itemref idref="pdf-to-scripted-svg"/>
     <itemref idref="pdf-to-chain"/>
-    <itemref idref="pdf-to-png"/>
+    <itemref idref="pdf-to-audio"/>
   </spine>
 </package>`;
 
@@ -564,7 +564,7 @@ describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
         'OEBPS/hop.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
         'OEBPS/clean.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="diagram.svg"/></body></html>',
         'OEBPS/ch3.pdf': '%PDF-1.4',
-        'OEBPS/photo.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+        'OEBPS/track.mp3': new Uint8Array([0x49, 0x44, 0x33, 0x03]),
         'OEBPS/diagram.svg': '<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/></svg>',
       }),
     ).init();
@@ -574,7 +574,7 @@ describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
     expect(book.sections[0]!.id).toBe('OEBPS/fallback.svg');
     // Pass 1 still prefers non-scripted XHTML when available later in the fallback chain
     expect(book.sections[1]!.id).toBe('OEBPS/clean.xhtml');
-    // Unsupported spine item whose fallback is only a resource MIME (image/png) stays on rawItem
+    // Unsupported spine item whose fallback is only a resource MIME (audio/mpeg) stays on rawItem
     expect(book.sections[2]!.id).toBe('OEBPS/ch3.pdf');
 
     const dataEvents: Array<{ name: string; type: unknown; isTopLevel: unknown; writable: boolean | undefined }> = [];
@@ -618,7 +618,7 @@ describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
       },
     ]);
 
-    // Loading section 2 does NOT fall back to image/png inside Loader.loadItem for top-level spine load
+    // Loading section 2 does NOT fall back to audio/mpeg inside Loader.loadItem for top-level spine load
     dataEvents.length = 0;
     await book.sections[2]!.load();
     expect(dataEvents).toEqual([
@@ -629,6 +629,84 @@ describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
         writable: false,
       },
     ]);
+
+    book.destroy();
+  });
+
+  it('retains supported raster image spine items instead of resolving text fallbacks and guards loadDocument', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:raster-spine-1</dc:identifier>
+    <dc:title>Raster Spine Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="fb-xhtml" href="fallback.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img-png" href="p1.png" media-type="image/png" fallback="fb-xhtml"/>
+    <item id="img-jpeg" href="p2.jpeg" media-type="image/jpeg" fallback="fb-xhtml"/>
+    <item id="img-jpg" href="p3.jpg" media-type="image/jpg" fallback="fb-xhtml"/>
+    <item id="img-gif" href="p4.gif" media-type="image/gif" fallback="fb-xhtml"/>
+    <item id="img-webp" href="p5.webp" media-type="image/webp" fallback="fb-xhtml"/>
+    <item id="img-avif" href="p6.avif" media-type="image/avif" fallback="fb-xhtml"/>
+    <item id="img-jxl" href="p7.jxl" media-type="image/jxl" fallback="fb-xhtml"/>
+    <item id="foreign-psd" href="p8.psd" media-type="image/vnd.adobe.photoshop" fallback="fb-xhtml"/>
+  </manifest>
+  <spine>
+    <itemref idref="img-png"/>
+    <itemref idref="img-jpeg"/>
+    <itemref idref="img-jpg"/>
+    <itemref idref="img-gif"/>
+    <itemref idref="img-webp"/>
+    <itemref idref="img-avif"/>
+    <itemref idref="img-jxl"/>
+    <itemref idref="foreign-psd"/>
+  </spine>
+</package>`;
+
+    const loadTextCalls: string[] = [];
+    const baseLoader = createMemoryEpubLoader({
+      'META-INF/container.xml': CONTAINER_XML,
+      'OEBPS/content.opf': opf,
+      'OEBPS/fallback.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Fallback text</p></body></html>',
+      'OEBPS/p1.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      'OEBPS/p2.jpeg': new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      'OEBPS/p3.jpg': new Uint8Array([0xff, 0xd8, 0xff, 0xe1]),
+      'OEBPS/p4.gif': new Uint8Array([0x47, 0x49, 0x46, 0x38]),
+      'OEBPS/p5.webp': new Uint8Array([0x52, 0x49, 0x46, 0x46]),
+      'OEBPS/p6.avif': new Uint8Array([0x00, 0x00, 0x00, 0x20]),
+      'OEBPS/p7.jxl': new Uint8Array([0xff, 0x0a, 0x00, 0x01]),
+    });
+
+    const book = await new EPUB({
+      ...baseLoader,
+      loadText: async (name: string) => {
+        loadTextCalls.push(name);
+        return baseLoader.loadText(name);
+      },
+    }).init();
+
+    // All 7 raster spine MIME types are retained; unsupported PSD still resolves to fallback.xhtml
+    expect(book.sections.map((s) => s.id)).toEqual([
+      'OEBPS/p1.png',
+      'OEBPS/p2.jpeg',
+      'OEBPS/p3.jpg',
+      'OEBPS/p4.gif',
+      'OEBPS/p5.webp',
+      'OEBPS/p6.avif',
+      'OEBPS/p7.jxl',
+      'OEBPS/fallback.xhtml',
+    ]);
+
+    // Calling createDocument() / loadDocument() on a raster spine item returns an empty XHTML doc
+    // without reading binary bytes via loadText()
+    loadTextCalls.length = 0;
+    const doc = await book.sections[0]!.createDocument();
+    expect(loadTextCalls).toEqual([]);
+    expect(doc.documentElement.localName).toBe('html');
+    expect(doc.documentElement.namespaceURI).toBe('http://www.w3.org/1999/xhtml');
+    expect(doc.querySelector('parsererror')).toBeNull();
 
     book.destroy();
   });

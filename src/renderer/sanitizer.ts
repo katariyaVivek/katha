@@ -88,12 +88,11 @@ const XSL_MIME_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Fail-closed allowlist of non-markup, non-CSS MIME types permitted to pass through
- * `attachSecurityTransforms()` as raw bytes (safe raster images, fonts, audio/video media,
- * and plain text). All unknown or active MIME types are blocked/coerced.
+ * Raster image MIME types permitted as raw binary subresources and wrapped in a
+ * `STRICT_EPUB_CSP` XHTML host document when loaded directly as a spine or top-level item.
+ * (`image/svg+xml` is intentionally excluded and routed through DOM sanitization.)
  */
-const SAFE_PASSTHROUGH_MIME_TYPES: ReadonlySet<string> = new Set([
-  // Raster images (image/svg+xml is intentionally excluded and routed through DOM sanitization)
+const SAFE_RASTER_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/png',
   'image/jpeg',
   'image/jpg',
@@ -104,6 +103,15 @@ const SAFE_PASSTHROUGH_MIME_TYPES: ReadonlySet<string> = new Set([
   'image/bmp',
   'image/x-icon',
   'image/vnd.microsoft.icon',
+]);
+
+/**
+ * Fail-closed allowlist of non-markup, non-CSS MIME types permitted to pass through
+ * `attachSecurityTransforms()` as raw bytes (safe raster images, fonts, audio/video media,
+ * and plain text). All unknown or active MIME types are blocked/coerced.
+ */
+const SAFE_PASSTHROUGH_MIME_TYPES: ReadonlySet<string> = new Set([
+  ...SAFE_RASTER_IMAGE_MIME_TYPES,
   // Fonts
   'font/woff',
   'font/woff2',
@@ -150,6 +158,59 @@ body > svg {
   height: 100%;
   max-width: 100%;
 }`;
+
+const RASTER_SPINE_WRAPPER_RESET_CSS = `html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+}
+body {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+body > img {
+  display: block;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+}`;
+
+function escapeXmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function wrapRasterImageInXhtml(
+  rawData: string | Blob,
+  mime: string,
+): SanitizedMarkupResult {
+  const createdBlobUrls: string[] = [];
+  const imageBlob = new Blob([rawData], { type: mime });
+  const imageBlobUrl = URL.createObjectURL(imageBlob);
+  createdBlobUrls.push(imageBlobUrl);
+
+  const resetBlobUrl = createCssBlobUrl(RASTER_SPINE_WRAPPER_RESET_CSS, createdBlobUrls);
+  const content =
+    `<html xmlns="${XHTML_NS}">` +
+    `<head>` +
+    `<meta http-equiv="Content-Security-Policy" content="${STRICT_EPUB_CSP}"/>` +
+    `<link rel="stylesheet" type="text/css" href="${escapeXmlAttr(resetBlobUrl)}"/>` +
+    `</head>` +
+    `<body><img src="${escapeXmlAttr(imageBlobUrl)}" alt=""/></body>` +
+    `</html>`;
+
+  return {
+    content,
+    mediaType: 'application/xhtml+xml',
+    createdBlobUrls,
+  };
+}
 
 function isXmlFamilyMime(mime: string): boolean {
   return mime === 'application/xml' || mime === 'text/xml' || mime.endsWith('+xml');
@@ -1705,6 +1766,17 @@ export function attachSecurityTransforms(
         }
 
         if (SAFE_PASSTHROUGH_MIME_TYPES.has(mime)) {
+          if (SAFE_RASTER_IMAGE_MIME_TYPES.has(mime) && (isSpineItem || isTopLevel)) {
+            const wrapped = wrapRasterImageInXhtml(rawData, mime);
+            for (const url of wrapped.createdBlobUrls) {
+              if (revoked) {
+                revokeUrlSafely(url);
+              } else {
+                trackedBlobUrls.add(url);
+              }
+            }
+            return { data: wrapped.content, type: wrapped.mediaType };
+          }
           return { data: rawData, type: mime };
         }
 

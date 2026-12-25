@@ -216,6 +216,8 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `lay-pp-xhtml-icb_units` | `lay` | Verifies length units (`px`, `mm`) in viewport declarations are ignored as pixels, matching Page 1 at 1000x600 with identical geometry and red band. |
 | `lay-pp-embedded-images` | `lay` | Verifies a pre-paginated XHTML book renders its centered Title image and flush 2-page embedded-image spreads with valid natural dimensions. |
 | `lay-pp-embedded-images-svg` | `lay` | Verifies a pre-paginated SVG-wrapped image book renders its centered Title image and flush 2-page SVG `<image>` spreads with painted pixels. |
+| `lay-pp-images-in-spine` | `lay` | Verifies direct raster PNG spine items render inside `STRICT_EPUB_CSP` XHTML wrappers with natural fixed-layout dimensions and painted pixels instead of text fallbacks. |
+| `lay-pp-images-mixed` | `lay` | Verifies a mixed pre-paginated spine renders XHTML pages (Title, A+B, E+F) and direct spine PNG pages (C+D) in order with `STRICT_EPUB_CSP` and valid dimensions. |
 
 ## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
 
