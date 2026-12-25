@@ -5,6 +5,8 @@
  * Enforces SEC-01 and SEC-02 from docs/SECURITY.md and ADR 001 (docs/DECISIONS.md).
  */
 
+import type { ExternalLinkKind } from './contract';
+
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -285,6 +287,46 @@ export function isUnsafeUri(rawValue: string): boolean {
     return !SAFE_RASTER_DATA_URI_REGEX.test(rawValue.trim());
   }
   return true;
+}
+
+export interface ValidatedExternalAnchorUri {
+  readonly url: string;
+  readonly kind: ExternalLinkKind;
+}
+
+const ASCII_CONTROL_CHAR_REGEX = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Validates whether a raw URI string is an allowed consent-gated external anchor
+ * destination (`http:`, `https:`, or `mailto:`).
+ *
+ * Rejects empty values, ASCII control characters (preventing obfuscated schemes such
+ * as `m\tailto:` or `ht\ttp:`), protocol-relative URLs, relative archive paths, and
+ * all other URI schemes.
+ */
+export function parseAllowedExternalAnchorUri(rawValue: string): ValidatedExternalAnchorUri | null {
+  const trimmed = rawValue.trim();
+  if (trimmed.length === 0 || ASCII_CONTROL_CHAR_REGEX.test(trimmed)) {
+    return null;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && parsed.hostname.length > 0) {
+        return { url: trimmed, kind: 'web' };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (/^mailto:/i.test(trimmed)) {
+    if (trimmed.slice(7).trim().length === 0) {
+      return null;
+    }
+    return { url: trimmed, kind: 'email' };
+  }
+  return null;
 }
 
 /**
@@ -1328,7 +1370,8 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
         continue;
       }
 
-      // Strip unsafe URI attributes (with sanitized SVG data URI support exclusively on <img src>)
+      // Strip unsafe URI attributes (with sanitized SVG data URI support exclusively on <img src>,
+      // and consent-gated http:/https:/mailto: external links exclusively on <a href>, <a xlink:href>, and <area href>)
       if (URI_ATTRIBUTES.has(attrNameLower) || URI_ATTRIBUTES.has(attrLocalLower)) {
         if (
           localName === 'img' &&
@@ -1342,6 +1385,12 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
           } else {
             element.removeAttributeNode(attr);
           }
+          continue;
+        }
+        const isExternalAnchorAttr =
+          (localName === 'a' && (attrLocalLower === 'href' || attrNameLower === 'xlink:href')) ||
+          (localName === 'area' && attrLocalLower === 'href');
+        if (isExternalAnchorAttr && parseAllowedExternalAnchorUri(attr.value) !== null) {
           continue;
         }
         if (isUnsafeUri(attr.value)) {

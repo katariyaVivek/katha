@@ -6,6 +6,7 @@ import {
   attachSecurityTransforms,
   isUnsafeUri,
   MalformedXhtmlError,
+  parseAllowedExternalAnchorUri,
   sanitizeCss,
   sanitizeMarkupDocument,
   sanitizeSrcset,
@@ -286,6 +287,45 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(isUnsafeUri('data:image/jpeg;base64,/9j/4AAQ=')).toBe(false);
     expect(isUnsafeUri('data:image/gif;base64,R0lGODlhAQABAAAAACw=')).toBe(false);
     expect(isUnsafeUri('data:image/webp;base64,UklGRh4=')).toBe(false);
+  });
+
+  it('validates allowed external anchor URIs strictly for http:, https:, and mailto:', () => {
+    expect(parseAllowedExternalAnchorUri('https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links')).toEqual({
+      url: 'https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links',
+      kind: 'web',
+    });
+    expect(parseAllowedExternalAnchorUri('  http://example.org/docs  ')).toEqual({
+      url: 'http://example.org/docs',
+      kind: 'web',
+    });
+    expect(parseAllowedExternalAnchorUri('mailto:public-epub-wg@w3.org')).toEqual({
+      url: 'mailto:public-epub-wg@w3.org',
+      kind: 'email',
+    });
+    expect(parseAllowedExternalAnchorUri('MAILTO:author@example.org?subject=Hello')).toEqual({
+      url: 'MAILTO:author@example.org?subject=Hello',
+      kind: 'email',
+    });
+
+    // Rejects obfuscated schemes, empty mailto, malformed URLs, protocol-relative URLs, relative paths, and disallowed schemes
+    expect(parseAllowedExternalAnchorUri('')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('mailto:')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('mailto:   ')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('m\tailto:obf@evil.example')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('ht\ttps://evil.example')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('https://')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('https:example.org')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('//evil.example/page')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('javascript:alert(1)')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('vbscript:msgbox(1)')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('ftp://evil.example/file.zip')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('file:///etc/passwd')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('tel:+15551234567')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('ms-msdt:/id%20PCWDiagnostic')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('custom-app://open?id=1')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('chapter2.xhtml#sec1')).toBeNull();
+    expect(parseAllowedExternalAnchorUri('#footnote-1')).toBeNull();
   });
 
   it('sanitizes srcset candidate lists by stripping remote, non-allowlisted scheme, and executable data: candidates', () => {
@@ -1908,12 +1948,11 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     }
   });
 
-  it('strips non-allowlisted URI schemes in sanitizeMarkupDocument() while preserving relative, fragment, blob:, and safe raster data: URIs', () => {
+  it('preserves http:, https:, and mailto: exclusively on anchors while stripping disallowed schemes and remote subresources', () => {
     const head = new FakeElement('head');
     const body = new FakeElement('body');
 
     const unsafeLinks = [
-      new FakeElement('a', { id: 'mailto', href: 'mailto:reader@evil.example' }, { textContent: 'Mail' }),
       new FakeElement('a', { id: 'tel', href: 'tel:+15551234567' }, { textContent: 'Call' }),
       new FakeElement('area', { id: 'ftp', href: 'ftp://evil.example/file.zip' }),
       new FakeElement('a', { id: 'file', href: 'file:///etc/passwd' }, { textContent: 'File' }),
@@ -1921,8 +1960,31 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
       new FakeElement('a', { id: 'vs', href: 'view-source:https://evil.example/' }, { textContent: 'Source' }),
       new FakeElement('a', { id: 'custom', href: 'custom-app://open?id=1' }, { textContent: 'App' }),
       new FakeElement('a', { id: 'obf', href: 'm\tailto:obf@evil.example' }, { textContent: 'Obf' }),
+      new FakeElement('a', { id: 'proto-rel', href: '//evil.example/page' }, { textContent: 'ProtoRel' }),
+      new FakeElement('a', { id: 'js', href: 'javascript:alert(1)' }, { textContent: 'JS' }),
+      new FakeElement('a', { id: 'data-html', href: 'data:text/html,<script>alert(1)</script>' }, { textContent: 'Data' }),
     ];
     for (const el of unsafeLinks) {
+      body.appendChild(el);
+    }
+
+    const allowedExternalLinks = [
+      new FakeElement('a', { id: 'https', href: 'https://www.w3.org/TR/epub-rs-33/' }, { textContent: 'W3C' }),
+      new FakeElement('a', { id: 'http', href: 'http://example.org/docs' }, { textContent: 'HTTP' }),
+      new FakeElement('a', { id: 'mailto', href: 'mailto:public-epub-wg@w3.org' }, { textContent: 'Mail' }),
+      new FakeElement('area', { id: 'area-https', href: 'https://example.org/map' }),
+    ];
+    for (const el of allowedExternalLinks) {
+      body.appendChild(el);
+    }
+
+    const remoteSubresources = [
+      new FakeElement('img', { id: 'remote-img', src: 'https://evil.example/tracker.png' }),
+      new FakeElement('source', { id: 'remote-source', src: 'http://evil.example/audio.mp3' }),
+      new FakeElement('link', { id: 'remote-link', rel: 'stylesheet', href: 'https://evil.example/style.css' }),
+      new FakeElement('img', { id: 'mailto-img', src: 'mailto:tracker@evil.example' }),
+    ];
+    for (const el of remoteSubresources) {
       body.appendChild(el);
     }
 
@@ -1932,7 +1994,19 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
       { id: 'svg-msdt', 'xlink:href': 'ms-msdt:/id%20PCWDiagnostic' },
       { namespaceURI: 'http://www.w3.org/2000/svg' },
     );
+    const svgAllowedLink = new FakeElement(
+      'a',
+      { id: 'svg-https', 'xlink:href': 'https://example.org/svg-ref' },
+      { namespaceURI: 'http://www.w3.org/2000/svg' },
+    );
+    const svgRemoteUse = new FakeElement(
+      'use',
+      { id: 'svg-remote-use', 'xlink:href': 'https://evil.example/sprite.svg#icon' },
+      { namespaceURI: 'http://www.w3.org/2000/svg' },
+    );
     svg.appendChild(svgUnsafeLink);
+    svg.appendChild(svgAllowedLink);
+    svg.appendChild(svgRemoteUse);
     body.appendChild(svg);
 
     const safeRelative = new FakeElement('a', { id: 'safe-rel', href: 'chapter2.xhtml#sec1' }, { textContent: 'Ch 2' });
@@ -1958,6 +2032,17 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
       expect(el.getAttribute('href'), `Expected href stripped on #${el.getAttribute('id')}`).toBeNull();
     }
     expect(svgUnsafeLink.getAttribute('xlink:href')).toBeNull();
+    expect(svgRemoteUse.parentNode).toBeNull();
+    expect(remoteSubresources[0]!.getAttribute('src')).toBeNull();
+    expect(remoteSubresources[1]!.getAttribute('src')).toBeNull();
+    expect(remoteSubresources[2]!.parentNode).toBeNull();
+    expect(remoteSubresources[3]!.getAttribute('src')).toBeNull();
+
+    expect(allowedExternalLinks[0]!.getAttribute('href')).toBe('https://www.w3.org/TR/epub-rs-33/');
+    expect(allowedExternalLinks[1]!.getAttribute('href')).toBe('http://example.org/docs');
+    expect(allowedExternalLinks[2]!.getAttribute('href')).toBe('mailto:public-epub-wg@w3.org');
+    expect(allowedExternalLinks[3]!.getAttribute('href')).toBe('https://example.org/map');
+    expect(svgAllowedLink.getAttribute('xlink:href')).toBe('https://example.org/svg-ref');
 
     expect(safeRelative.getAttribute('href')).toBe('chapter2.xhtml#sec1');
     expect(safeFragment.getAttribute('href')).toBe('#fn1');

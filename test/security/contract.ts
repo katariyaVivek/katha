@@ -373,10 +373,16 @@ export function scanEpubContentForThreats(content: string): ContentThreat[] {
       kind: 'JAVASCRIPT_URI',
       regex: /(?:^|\s)(?:href|src|action|formaction|xlink:href)\s*=\s*(?:"\s*(?:javascript|vbscript):[^"]*"|'\s*(?:javascript|vbscript):[^']*'|(?:javascript|vbscript):[^\s>]+)/gi,
     },
-    // Remote URLs in quoted or unquoted resource-loading HTML/SVG attributes (excluding xmlns)
+    // Remote URLs in quoted or unquoted resource-loading HTML/SVG attributes (excluding xmlns).
+    // Consent-gated http:/https: links on <a> and <area> href/xlink:href are permitted by SEC-01,
+    // while ws:/wss:/protocol-relative // and all non-anchor http:/https: attributes remain forbidden.
     {
       kind: 'REMOTE_RESOURCE',
-      regex: /(?:^|\s)(?:src|href|poster|data|action|formaction|xlink:href|background)\s*=\s*(?:"\s*(?:https?:|wss?:|\/\/)[^"]*"|'\s*(?:https?:|wss?:|\/\/)[^']*'|(?:https?:|wss?:|\/\/)[^\s>]+)/gi,
+      regex: /(?:^|\s)(?:src|poster|data|action|formaction|background)\s*=\s*(?:"\s*(?:https?:|wss?:|\/\/)[^"]*"|'\s*(?:https?:|wss?:|\/\/)[^']*'|(?:https?:|wss?:|\/\/)[^\s>]+)/gi,
+    },
+    {
+      kind: 'REMOTE_RESOURCE',
+      regex: /(?:^|\s)(?:href|xlink:href)\s*=\s*(?:"\s*(?:wss?:|\/\/)[^"]*"|'\s*(?:wss?:|\/\/)[^']*'|(?:wss?:|\/\/)[^\s>]+)/gi,
     },
     // Remote URLs in CSS @import or url(...)
     {
@@ -406,6 +412,18 @@ export function scanEpubContentForThreats(content: string): ContentThreat[] {
     let m: RegExpExecArray | null;
     while ((m = regex.exec(content)) !== null) {
       threats.push({ kind, match: m[0].trim() });
+    }
+  }
+
+  // Remote http:/https: href or xlink:href on non-anchor elements (e.g. <link>, <use>, <base>)
+  const tagWithRemoteHrefRegex =
+    /<\s*([a-zA-Z][\w:-]*)\b[^>]*\s((?:xlink:)?href\s*=\s*(?:"\s*https?:[^"]*"|'\s*https?:[^']*'|https?:[^\s>]+))/gi;
+  let remoteHrefMatch: RegExpExecArray | null;
+  while ((remoteHrefMatch = tagWithRemoteHrefRegex.exec(content)) !== null) {
+    const rawTagName = (remoteHrefMatch[1] ?? '').toLowerCase();
+    const localTagName = rawTagName.includes(':') ? rawTagName.slice(rawTagName.indexOf(':') + 1) : rawTagName;
+    if (localTagName !== 'a' && localTagName !== 'area') {
+      threats.push({ kind: 'REMOTE_RESOURCE', match: (remoteHrefMatch[2] ?? remoteHrefMatch[0]).trim() });
     }
   }
 

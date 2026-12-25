@@ -1362,9 +1362,9 @@ export function createPreHeadSiblingCspBypassEpub(): Buffer {
 }
 
 /**
- * SEC-01 / SEC-02 fixture: structurally valid EPUB containing non-allowlisted URI scheme links
- * across HTML `<a href="mailto:...">`, SVG `<a xlink:href="ms-msdt:...">`, HTML `<area href="ftp://...">`,
- * and `<a href="custom-app://...">`, alongside a safe internal fragment link.
+ * SEC-01 / SEC-02 fixture: structurally valid EPUB containing a consent-gated HTML `<a href="mailto:...">`
+ * link alongside disallowed URI scheme links — SVG `<a xlink:href="ms-msdt:...">`, HTML `<area href="ftp://...">`,
+ * and `<a href="custom-app://...">` — plus a safe internal fragment link.
  */
 export function createUnsafeSchemeLinksEpub(): Buffer {
   const chapter = wrapChapterXhtml(

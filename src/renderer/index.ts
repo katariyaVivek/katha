@@ -13,6 +13,9 @@ export type {
   BookSession,
   BookSource,
   ContentKeydownHandler,
+  ExternalLinkActivateHandler,
+  ExternalLinkActivation,
+  ExternalLinkKind,
   FixedLayoutZoom,
   FootnoteActivateHandler,
   FootnoteContent,
@@ -62,7 +65,12 @@ export {
   type ZipViolation,
   type ZipViolationCode,
 } from './zip-validator';
-export { MalformedXhtmlError, STRICT_EPUB_CSP } from './sanitizer';
+export {
+  MalformedXhtmlError,
+  parseAllowedExternalAnchorUri,
+  STRICT_EPUB_CSP,
+  type ValidatedExternalAnchorUri,
+} from './sanitizer';
 
 import type { BookRenderer } from './contract';
 import { FoliateBookRenderer, type FoliateRendererOptions } from './foliate-adapter';

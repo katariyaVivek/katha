@@ -2,19 +2,20 @@ import type {
   BookMetadata,
   BookPosition,
   ContentKeydownHandler,
+  ExternalLinkActivateHandler,
   FixedLayoutZoom,
   FootnoteActivateHandler,
   ReadingLayout,
   ReadingMargins,
   SectionInfo,
 } from './contract';
-import { resolveFootnoteFromLink } from './foliate-footnotes';
+import { createRestoreFocus, resolveFootnoteFromLink } from './foliate-footnotes';
 import { resolveInitialTarget, type ResolvedNavigationTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
 import type { CreateOverlayerDetail } from './foliate-search';
 import { getPaginatorMarginAttributes, type ReaderStylesManager } from './foliate-styles';
 import type { FoliateRoll, FoliateRollMode } from './foliate-roll';
-import { isUnsafeUri } from './sanitizer';
+import { isUnsafeUri, parseAllowedExternalAnchorUri } from './sanitizer';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
@@ -128,6 +129,7 @@ function attachChapterLinkHandler(
   sectionIndex: number | undefined,
   getRendererEl: () => FoliateRendererElement | null,
   onFootnoteActivate?: FootnoteActivateHandler,
+  onExternalLinkActivate?: ExternalLinkActivateHandler,
   onNavigateTarget?: (target: ResolvedNavigationTarget) => Promise<void>,
 ): void {
   let linkRequestToken = 0;
@@ -154,7 +156,21 @@ function attachChapterLinkHandler(
       return;
     }
     const rawHref = getLinkHref(linkEl).trim();
-    if (rawHref.length === 0 || isUnsafeUri(rawHref) || book.isExternal?.(rawHref)) {
+    if (rawHref.length === 0) {
+      return;
+    }
+    const externalLink = parseAllowedExternalAnchorUri(rawHref);
+    if (externalLink !== null) {
+      if (getRendererEl() !== null) {
+        onExternalLinkActivate?.({
+          url: externalLink.url,
+          kind: externalLink.kind,
+          restoreFocus: createRestoreFocus(linkEl),
+        });
+      }
+      return;
+    }
+    if (isUnsafeUri(rawHref) || book.isExternal?.(rawHref)) {
       return;
     }
     const section = sectionIndex !== undefined ? book.sections[sectionIndex] : undefined;
@@ -222,6 +238,7 @@ export interface MountFoliateViewOptions {
   readonly scroll: ScrollController;
   readonly onContentKeydown?: ContentKeydownHandler;
   readonly onFootnoteActivate?: FootnoteActivateHandler;
+  readonly onExternalLinkActivate?: ExternalLinkActivateHandler;
   readonly onNavigateTarget?: (target: ResolvedNavigationTarget) => Promise<void>;
   readonly onCreateOverlayer?: (detail: CreateOverlayerDetail) => void;
   readonly onRelocate: (
@@ -271,6 +288,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     scroll,
     onContentKeydown,
     onFootnoteActivate,
+    onExternalLinkActivate,
     onNavigateTarget,
     onCreateOverlayer,
     onRelocate,
@@ -338,7 +356,15 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
         }
       });
 
-      attachChapterLinkHandler(doc, book, detail.index, getRendererEl, onFootnoteActivate, onNavigateTarget);
+      attachChapterLinkHandler(
+        doc,
+        book,
+        detail.index,
+        getRendererEl,
+        onFootnoteActivate,
+        onExternalLinkActivate,
+        onNavigateTarget,
+      );
     });
 
     if (!isFixedLayout && onCreateOverlayer) {

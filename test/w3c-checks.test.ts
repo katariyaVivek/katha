@@ -90,6 +90,12 @@ interface MockPageOptions {
   isFootnoteDialogVisible?: () => boolean;
   getFootnoteDialogBody?: () => string;
   onFootnoteClose?: () => void;
+  isExternalLinkDialogVisible?: () => boolean;
+  getExternalLinkDialogUrl?: () => string;
+  onExternalLinkConfirm?: () => void;
+  onExternalLinkCancel?: () => void;
+  getExternalOpens?: () => Array<{ url: string; target: string; features: string }>;
+  getMailtoClicks?: () => Array<{ href: string; connected: boolean }>;
 }
 
 async function loadChecksModule(): Promise<W3cChecksModule> {
@@ -176,6 +182,12 @@ function createMockPage(options: MockPageOptions = {}) {
     isFootnoteDialogVisible,
     getFootnoteDialogBody,
     onFootnoteClose,
+    isExternalLinkDialogVisible,
+    getExternalLinkDialogUrl,
+    onExternalLinkConfirm,
+    onExternalLinkCancel,
+    getExternalOpens,
+    getMailtoClicks,
   } = options;
   let tocPanelVisible = false;
   let currentViewport = { width: 1280, height: 800 };
@@ -189,6 +201,7 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#toc-panel') return tocPanelVisible;
         if (selector === '#orientation-hint-banner') return getOrientationBannerVisible?.() ?? false;
         if (selector === '#footnote-dialog') return isFootnoteDialogVisible?.() ?? false;
+        if (selector === '#external-link-dialog') return isExternalLinkDialogVisible?.() ?? false;
         return false;
       },
       isDisabled: async () => {
@@ -201,6 +214,7 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#section-indicator') return getSectionIndicator?.() ?? '';
         if (selector === '#orientation-hint-banner') return getOrientationBannerText?.() ?? '';
         if (selector === '#footnote-dialog-body') return getFootnoteDialogBody?.() ?? '';
+        if (selector === '#external-link-dialog-url') return getExternalLinkDialogUrl?.() ?? '';
         return '';
       },
       waitFor: async () => undefined,
@@ -214,6 +228,10 @@ function createMockPage(options: MockPageOptions = {}) {
           onZoomClick?.(selector);
         } else if (selector === '#footnote-close-button') {
           onFootnoteClose?.();
+        } else if (selector === '#external-link-confirm-button') {
+          onExternalLinkConfirm?.();
+        } else if (selector === '#external-link-cancel-button') {
+          onExternalLinkCancel?.();
         }
       },
     }),
@@ -246,6 +264,18 @@ function createMockPage(options: MockPageOptions = {}) {
       }
       if (src.includes('foliate-fxl')) {
         return hasFxl;
+      }
+      if (src.includes('__w3cExternalOpens')) {
+        if (src.includes('delete') || src.includes('window.open =')) {
+          return undefined;
+        }
+        return getExternalOpens ? getExternalOpens() : [];
+      }
+      if (src.includes('__w3cMailtoClicks')) {
+        if (src.includes('delete') || src.includes('HTMLAnchorElement.prototype.click =')) {
+          return undefined;
+        }
+        return getMailtoClicks ? getMailtoClicks() : [];
       }
       if (src.includes('#toc-list')) {
         return tocResult;
@@ -2597,6 +2627,103 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
       expect((await check.run(createCtx(makePage('page2-leaks-title')))).pass).toBe(false);
       expect((await check.run(createCtx(makePage('page1-missing')))).pass).toBe(false);
+    }, 10_000);
+  });
+
+  describe('pub-external-links and pub-external-links_consent', () => {
+    it('pub-external-links passes when clicking the https:// link gates window.open behind confirmation and fails on early open or missing dialog', async () => {
+      const check = await getCheck('pub-external-links');
+      const expectedUrl = 'https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links';
+
+      const makePage = (mode: 'pass' | 'no-dialog' | 'early-open' | 'missing-noopener') => {
+        let dialogOpen = false;
+        let dialogUrl = '';
+        const opens: Array<{ url: string; target: string; features: string }> = [];
+        const frame = createMockFrame(
+          () => 'Test passes if the following link opens in a new browser instance after asking the reader consent.',
+          'blob:http://127.0.0.1/content_001.xhtml',
+          {
+            onLinkClick: (selector) => {
+              if (selector === `a[href="${expectedUrl}"]` && mode !== 'no-dialog') {
+                dialogOpen = true;
+                dialogUrl = expectedUrl;
+                if (mode === 'early-open') {
+                  opens.push({ url: expectedUrl, target: '_blank', features: 'noopener,noreferrer' });
+                }
+              }
+            },
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          isExternalLinkDialogVisible: () => dialogOpen,
+          getExternalLinkDialogUrl: () => dialogUrl,
+          onExternalLinkCancel: () => {
+            dialogOpen = false;
+          },
+          onExternalLinkConfirm: () => {
+            dialogOpen = false;
+            opens.push({
+              url: expectedUrl,
+              target: '_blank',
+              features: mode === 'missing-noopener' ? '' : 'noopener,noreferrer',
+            });
+          },
+          getExternalOpens: () => opens,
+        });
+      };
+
+      expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('early-open')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('missing-noopener')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('no-dialog')))).pass).toBe(false);
+    }, 10_000);
+
+    it('pub-external-links_consent passes when clicking the mailto: link gates detached anchor click behind confirmation and fails on early click or missing dialog', async () => {
+      const check = await getCheck('pub-external-links_consent');
+      const expectedHref = 'mailto:public-epub-wg@w3.org';
+
+      const makePage = (mode: 'pass' | 'no-dialog' | 'early-click' | 'connected-anchor') => {
+        let dialogOpen = false;
+        let dialogUrl = '';
+        const clicks: Array<{ href: string; connected: boolean }> = [];
+        const frame = createMockFrame(
+          () => 'Test passes if following the link below asks for the reader consent before opening email.',
+          'blob:http://127.0.0.1/content_001.xhtml',
+          {
+            onLinkClick: (selector) => {
+              if (selector === `a[href="${expectedHref}"]` && mode !== 'no-dialog') {
+                dialogOpen = true;
+                dialogUrl = expectedHref;
+                if (mode === 'early-click') {
+                  clicks.push({ href: expectedHref, connected: false });
+                }
+              }
+            },
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          isExternalLinkDialogVisible: () => dialogOpen,
+          getExternalLinkDialogUrl: () => dialogUrl,
+          onExternalLinkCancel: () => {
+            dialogOpen = false;
+          },
+          onExternalLinkConfirm: () => {
+            dialogOpen = false;
+            clicks.push({
+              href: expectedHref,
+              connected: mode === 'connected-anchor',
+            });
+          },
+          getMailtoClicks: () => clicks,
+        });
+      };
+
+      expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('early-click')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('connected-anchor')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('no-dialog')))).pass).toBe(false);
     }, 10_000);
   });
 });

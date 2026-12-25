@@ -22,6 +22,7 @@ let capturedReaderHandlers:
       onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
       onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
       onGoToFootnote?: (href: string) => void;
+      onConfirmExternalLink?: (link: { url: string; kind: 'web' | 'email'; restoreFocus: () => boolean }) => void;
       onSearchSubmit?: (query: string) => void;
       onSearchClear?: () => void;
       onSearchClose?: () => void;
@@ -66,10 +67,13 @@ let capturedRendererOptions:
         sectionFraction?: number;
       }) => void;
       onFootnoteActivate?: (footnote: unknown) => void;
+      onExternalLinkActivate?: (link: unknown) => void;
     }
   | undefined;
 let showFootnoteCalls: unknown[] = [];
 let closeFootnoteCalls = 0;
+let showExternalLinkCalls: unknown[] = [];
+let closeExternalLinkCalls = 0;
 let searchPanelMock = {
   setSearching: vi.fn(),
   setResults: vi.fn(),
@@ -95,12 +99,16 @@ let libraryHiddenStates: boolean[] = [];
 vi.mock('../renderer', async () => {
   const { DEFAULT_READING_TYPOGRAPHY: DefaultTypography } = await import('../renderer/contract');
   const { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError: ZipUnsafeError } = await import('../renderer/zip-validator');
-  const { MalformedXhtmlError: SanitizerMalformedXhtmlError } = await import('../renderer/sanitizer');
+  const {
+    MalformedXhtmlError: SanitizerMalformedXhtmlError,
+    parseAllowedExternalAnchorUri: SanitizerParseAllowedExternalAnchorUri,
+  } = await import('../renderer/sanitizer');
   return {
     createBookRenderer: createBookRendererMock,
     DEFAULT_READING_TYPOGRAPHY: DefaultTypography,
     EPUB_ARCHIVE_LIMITS,
     MalformedXhtmlError: SanitizerMalformedXhtmlError,
+    parseAllowedExternalAnchorUri: SanitizerParseAllowedExternalAnchorUri,
     UnsafeEpubArchiveError: ZipUnsafeError,
   };
 });
@@ -133,6 +141,7 @@ vi.mock('./reader-view', () => ({
       onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
       onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
       onGoToFootnote?: (href: string) => void;
+      onConfirmExternalLink?: (link: { url: string; kind: 'web' | 'email'; restoreFocus: () => boolean }) => void;
       onSearchSubmit?: (query: string) => void;
       onSearchClear?: () => void;
       onSearchClose?: () => void;
@@ -184,6 +193,12 @@ vi.mock('./reader-view', () => ({
       },
       closeFootnote: () => {
         closeFootnoteCalls += 1;
+      },
+      showExternalLink: (link: unknown) => {
+        showExternalLinkCalls.push(link);
+      },
+      closeExternalLink: () => {
+        closeExternalLinkCalls += 1;
       },
       isBookmarksOpen: () => bookmarksOpenState,
       setBookmarked: (bookmarked: boolean) => {
@@ -892,9 +907,81 @@ describe('initKathaApp open sequence concurrency guards', () => {
     capturedRendererOptions!.onPositionChange?.({ sectionIndex: 0, characterOffset: 10, sectionFraction: 0.05 });
     expect(closeFootnoteCalls).toBe(0);
 
-    // Changing section auto-closes footnote
+    // Changing section auto-closes footnote and external link dialog
+    closeExternalLinkCalls = 0;
+    showExternalLinkCalls = [];
+    const sampleExternalLink = {
+      url: 'https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links',
+      kind: 'web' as const,
+      restoreFocus: () => true,
+    };
+    capturedRendererOptions!.onExternalLinkActivate?.(sampleExternalLink);
+    expect(showExternalLinkCalls).toEqual([sampleExternalLink]);
+
     capturedRendererOptions!.onPositionChange?.({ sectionIndex: 1, characterOffset: 0, sectionFraction: 0 });
     expect(closeFootnoteCalls).toBe(1);
+    expect(closeExternalLinkCalls).toBe(1);
+
+    // Confirming a web link calls window.open with noopener,noreferrer; confirming mailto: clicks a detached anchor
+    const openSpy = vi.fn();
+    vi.stubGlobal('window', { ...(globalThis.window ?? {}), open: openSpy });
+    capturedReaderHandlers!.onConfirmExternalLink?.(sampleExternalLink);
+    expect(openSpy).toHaveBeenCalledWith(
+      'https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links',
+      '_blank',
+      'noopener,noreferrer',
+    );
+
+    const createdAnchors: Array<{ href: string; rel: string; clicked: boolean }> = [];
+    const docRecord = document as unknown as Record<string, unknown>;
+    const previousCreateElement = docRecord['createElement'];
+    docRecord['createElement'] = (tag: string) => {
+      if (tag.toLowerCase() === 'a') {
+        const record = { href: '', rel: '', clicked: false };
+        createdAnchors.push(record);
+        return {
+          set href(value: string) {
+            record.href = value;
+          },
+          get href() {
+            return record.href;
+          },
+          set rel(value: string) {
+            record.rel = value;
+          },
+          get rel() {
+            return record.rel;
+          },
+          click() {
+            record.clicked = true;
+          },
+        } as unknown as HTMLAnchorElement;
+      }
+      return {};
+    };
+    try {
+      capturedReaderHandlers!.onConfirmExternalLink?.({
+        url: 'mailto:public-epub-wg@w3.org',
+        kind: 'email',
+        restoreFocus: () => true,
+      });
+      expect(createdAnchors).toEqual([
+        { href: 'mailto:public-epub-wg@w3.org', rel: 'noopener noreferrer', clicked: true },
+      ]);
+
+      // Disallowed URLs passed to onConfirmExternalLink are ignored by defense-in-depth re-validation
+      openSpy.mockClear();
+      createdAnchors.length = 0;
+      capturedReaderHandlers!.onConfirmExternalLink?.({
+        url: 'javascript:alert(1)',
+        kind: 'web',
+        restoreFocus: () => true,
+      });
+      expect(openSpy).not.toHaveBeenCalled();
+      expect(createdAnchors).toHaveLength(0);
+    } finally {
+      docRecord['createElement'] = previousCreateElement;
+    }
   });
 });
 
