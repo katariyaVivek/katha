@@ -106,6 +106,13 @@ function createFakeLibraryStore(initialBooks: StoredBookMetadata[] = []): Librar
     async setActiveSession(activeBookId: string | null, updatedAt = Date.now()) {
       fake.session = { key: 'active', activeBookId, updatedAt };
     },
+    async listBookmarks() {
+      return [];
+    },
+    async saveBookmark() {
+      throw new Error('not used');
+    },
+    async deleteBookmark() {},
   };
   return fake;
 }

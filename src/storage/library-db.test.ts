@@ -10,6 +10,7 @@ import {
 interface MockStoreState {
   keyPath: string;
   records: Map<string, unknown>;
+  indexes: Map<string, string>;
 }
 
 interface MockTransactionState {
@@ -76,6 +77,13 @@ function createMockIdbFactory(options?: {
   onBlobPut?: () => void;
   onBooksGetAll?: () => void;
   seedV1Db?: { name: string; books: Array<Record<string, unknown>>; blobs: Array<Record<string, unknown>> };
+  seedV2Db?: {
+    name: string;
+    books: Array<Record<string, unknown>>;
+    blobs: Array<Record<string, unknown>>;
+    positions?: Array<Record<string, unknown>>;
+    session?: Array<Record<string, unknown>>;
+  };
 }): IDBFactory {
   const databases = new Map<string, MockDbState>();
 
@@ -91,8 +99,38 @@ function createMockIdbFactory(options?: {
     databases.set(options.seedV1Db.name, {
       version: 1,
       stores: new Map([
-        ['books', { keyPath: 'id', records: booksMap }],
-        ['blobs', { keyPath: 'id', records: blobsMap }],
+        ['books', { keyPath: 'id', records: booksMap, indexes: new Map() }],
+        ['blobs', { keyPath: 'id', records: blobsMap, indexes: new Map() }],
+      ]),
+      activeTransactions: new Set(),
+      waitingTransactions: [],
+    });
+  }
+
+  if (options?.seedV2Db) {
+    const booksMap = new Map<string, unknown>();
+    for (const book of options.seedV2Db.books) {
+      booksMap.set(String(book.id), book);
+    }
+    const blobsMap = new Map<string, unknown>();
+    for (const blob of options.seedV2Db.blobs) {
+      blobsMap.set(String(blob.id), blob);
+    }
+    const positionsMap = new Map<string, unknown>();
+    for (const pos of options.seedV2Db.positions ?? []) {
+      positionsMap.set(String(pos.bookId), pos);
+    }
+    const sessionMap = new Map<string, unknown>();
+    for (const sess of options.seedV2Db.session ?? []) {
+      sessionMap.set(String(sess.key), sess);
+    }
+    databases.set(options.seedV2Db.name, {
+      version: 2,
+      stores: new Map([
+        ['books', { keyPath: 'id', records: booksMap, indexes: new Map() }],
+        ['blobs', { keyPath: 'id', records: blobsMap, indexes: new Map() }],
+        ['positions', { keyPath: 'bookId', records: positionsMap, indexes: new Map() }],
+        ['session', { keyPath: 'key', records: sessionMap, indexes: new Map() }],
       ]),
       activeTransactions: new Set(),
       waitingTransactions: [],
@@ -122,8 +160,18 @@ function createMockIdbFactory(options?: {
         },
         createObjectStore: (storeName: string, opts?: IDBObjectStoreParameters) => {
           const keyPath = typeof opts?.keyPath === 'string' ? opts.keyPath : 'id';
-          state.stores.set(storeName, { keyPath, records: new Map() });
-          return {} as IDBObjectStore;
+          const storeState: MockStoreState = { keyPath, records: new Map(), indexes: new Map() };
+          state.stores.set(storeName, storeState);
+          return {
+            indexNames: {
+              contains: (indexName: string) => storeState.indexes.has(indexName),
+            },
+            createIndex: (indexName: string, indexKeyPath: string | string[]) => {
+              const path = typeof indexKeyPath === 'string' ? indexKeyPath : indexKeyPath[0] ?? '';
+              storeState.indexes.set(indexName, path);
+              return {} as IDBIndex;
+            },
+          } as unknown as IDBObjectStore;
         },
         transaction: (storeNames: string | string[], mode: IDBTransactionMode = 'readonly') => {
           const scope = new Set(Array.isArray(storeNames) ? storeNames : [storeNames]);
@@ -263,6 +311,42 @@ function createMockIdbFactory(options?: {
                     storeState.records.delete(key);
                     return undefined;
                   }),
+                index: (indexName: string) => {
+                  const indexKeyPath = storeState.indexes.get(indexName);
+                  if (!indexKeyPath) {
+                    throw new DOMException(`Missing index ${indexName}`, 'NotFoundError');
+                  }
+                  return {
+                    getAll: (query?: unknown) =>
+                      makeRequest(() => {
+                        const values = Array.from(storeState.records.values());
+                        if (query === undefined) {
+                          return values;
+                        }
+                        return values.filter(
+                          (item) =>
+                            item !== null &&
+                            typeof item === 'object' &&
+                            (item as Record<string, unknown>)[indexKeyPath] === query,
+                        );
+                      }),
+                    getAllKeys: (query?: unknown) =>
+                      makeRequest(() => {
+                        const keys: string[] = [];
+                        for (const [k, item] of storeState.records.entries()) {
+                          if (
+                            query === undefined ||
+                            (item !== null &&
+                              typeof item === 'object' &&
+                              (item as Record<string, unknown>)[indexKeyPath] === query)
+                          ) {
+                            keys.push(k);
+                          }
+                        }
+                        return keys;
+                      }),
+                  } as unknown as IDBIndex;
+                },
               } as unknown as IDBObjectStore;
             },
           } as unknown as IDBTransaction;
@@ -896,5 +980,127 @@ describe('IndexedDB library storage', () => {
     const loadedAfter = await tab2A.getBook(savedAfterDelete.id);
     expect(loadedAfter).not.toBeNull();
     expect(Array.from(new Uint8Array(loadedAfter!.data))).toEqual([42, 43, 44, 45]);
+  });
+
+  it('upgrades a v2 database to v3 with the bookmarks store and by_bookId index while preserving existing data', async () => {
+    const legacyBook = {
+      id: 'v2-book-1',
+      title: 'Legacy V2 Book',
+      authors: ['Ada'],
+      byteSize: 4,
+      fileName: 'legacy-v2.epub',
+      addedAt: 100,
+      lastOpenedAt: 200,
+    };
+    const factory = createMockIdbFactory({
+      seedV2Db: {
+        name: 'katha-v2-upgrade-db',
+        books: [legacyBook],
+        blobs: [{ id: 'v2-book-1', data: new Uint8Array([1, 2, 3, 4]).buffer }],
+        positions: [{ bookId: 'v2-book-1', sectionIndex: 1, characterOffset: 42, updatedAt: 300 }],
+        session: [{ key: 'active', activeBookId: 'v2-book-1', updatedAt: 300 }],
+      },
+    });
+
+    const store = createIndexedDbLibraryStore('katha-v2-upgrade-db', factory);
+    expect((await store.listBooks()).map((b) => b.id)).toEqual(['v2-book-1']);
+    expect((await store.getReadingPosition('v2-book-1'))?.characterOffset).toBe(42);
+    expect((await store.getActiveSession())?.activeBookId).toBe('v2-book-1');
+    expect(await store.listBookmarks('v2-book-1')).toEqual([]);
+
+    const saved = await store.saveBookmark({
+      bookId: 'v2-book-1',
+      cfi: 'epubcfi(/6/4!/4/2/1:0)',
+      sectionIndex: 1,
+      characterOffset: 42,
+      sectionTitle: 'Chapter 2',
+      snippet: 'Call me Ishmael.',
+      createdAt: 400,
+    });
+    expect(saved.bookId).toBe('v2-book-1');
+    expect(await store.listBookmarks('v2-book-1')).toEqual([saved]);
+  });
+
+  it('supports bookmark CRUD, validates CFIs strictly, orders by reading location, and cascades deletion in deleteBook', async () => {
+    const store = createIndexedDbLibraryStore('katha-bookmarks-db', createMockIdbFactory());
+    const bookA = await store.saveBook({
+      title: 'Book A',
+      authors: ['Author A'],
+      fileName: 'a.epub',
+      data: new Uint8Array([10, 20]),
+    });
+    const bookB = await store.saveBook({
+      title: 'Book B',
+      authors: ['Author B'],
+      fileName: 'b.epub',
+      data: new Uint8Array([30, 40]),
+    });
+
+    // Rejects empty or oversized CFIs instead of truncating them
+    await expect(
+      store.saveBookmark({
+        bookId: bookA.id,
+        cfi: '   ',
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Chapter 1',
+        snippet: 'Text',
+      }),
+    ).rejects.toThrow(LibraryStorageError);
+
+    await expect(
+      store.saveBookmark({
+        bookId: bookA.id,
+        cfi: `epubcfi(/6/2!/${'a'.repeat(MAX_CFI_LENGTH)})`,
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Chapter 1',
+        snippet: 'Text',
+      }),
+    ).rejects.toThrow(LibraryStorageError);
+
+    const bmLate = await store.saveBookmark({
+      bookId: bookA.id,
+      cfi: 'epubcfi(/6/6!/4/2/1:0)',
+      sectionIndex: 2,
+      characterOffset: 10,
+      sectionTitle: 'Chapter 3',
+      snippet: 'Third chapter   excerpt\nwith whitespace',
+      createdAt: 100,
+    });
+    const bmEarly = await store.saveBookmark({
+      bookId: bookA.id,
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      sectionIndex: 0,
+      characterOffset: 5,
+      sectionTitle: '  ',
+      snippet: 'First chapter excerpt',
+      createdAt: 200,
+    });
+    const bmOtherBook = await store.saveBookmark({
+      bookId: bookB.id,
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Book B Ch 1',
+      snippet: 'Other book excerpt',
+      createdAt: 300,
+    });
+
+    expect(bmLate.snippet).toBe('Third chapter excerpt with whitespace');
+    expect(bmEarly.sectionTitle).toBe('Section 1');
+
+    // Ordered by reading location (sectionIndex, characterOffset)
+    const listA = await store.listBookmarks(bookA.id);
+    expect(listA.map((b) => b.id)).toEqual([bmEarly.id, bmLate.id]);
+
+    // Delete single bookmark
+    await store.deleteBookmark(bmEarly.id);
+    expect((await store.listBookmarks(bookA.id)).map((b) => b.id)).toEqual([bmLate.id]);
+
+    // Deleting bookA atomically removes its remaining bookmarks without touching bookB's bookmarks
+    await store.deleteBook(bookA.id);
+    expect(await store.listBookmarks(bookA.id)).toEqual([]);
+    expect((await store.listBookmarks(bookB.id)).map((b) => b.id)).toEqual([bmOtherBook.id]);
   });
 });

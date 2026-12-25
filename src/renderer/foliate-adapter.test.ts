@@ -815,6 +815,60 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     await expect(session.goToHref('ch1')).rejects.toThrow('BookSession is closed');
   });
 
+  it('navigates via goToCfi with safe anchor wrapping, section fallback, and rejects invalid CFIs without fallback', async () => {
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const sentinelRange = { collapsed: true } as unknown as Range;
+    mockResolveCfiImpl = (cfi) => {
+      if (cfi === 'epubcfi(/6/6[ch2]!/4/2/1:0)') {
+        return {
+          index: 1,
+          anchor: (doc) => {
+            if (!doc) throw new Error('broken doc');
+            return sentinelRange;
+          },
+        };
+      }
+      throw new Error('Malformed CFI');
+    };
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes());
+    const paginator = createdElements[0]!;
+
+    const pos = await session.goToCfi('  epubcfi(/6/6[ch2]!/4/2/1:0)  ');
+    expect(pos?.sectionIndex).toBe(1);
+    const lastTarget = paginator.goToTargets.at(-1)!;
+    expect(lastTarget.index).toBe(1);
+    expect(typeof lastTarget.anchor).toBe('function');
+    const anchorFn = lastTarget.anchor as (doc: Document) => unknown;
+    expect(anchorFn({} as Document)).toBe(sentinelRange);
+    expect(anchorFn(null as unknown as Document)).toBe(0);
+
+    // Malformed CFI falls back to fallbackSectionIndex when valid
+    const fallbackPos = await session.goToCfi('epubcfi(/invalid)', 0);
+    expect(fallbackPos?.sectionIndex).toBe(0);
+
+    // Malformed or blank CFI without valid fallback returns null
+    expect(await session.goToCfi('epubcfi(/invalid)')).toBeNull();
+    expect(await session.goToCfi('   ')).toBeNull();
+
+    // readSnippetAt extracts plain text from the section
+    const snippet = await session.readSnippetAt?.({ sectionIndex: 0, characterOffset: 0 });
+    expect(typeof snippet).toBe('string');
+
+    await session.close();
+    await expect(session.goToCfi('epubcfi(/6/6[ch2]!/4/2/1:0)')).rejects.toThrow('BookSession is closed');
+  });
+
   it('delegates BookSession scroll controls and routes keyboard scroll keys on container and chapter documents', async () => {
     const createdElements: FakeRendererElement[] = [];
     vi.stubGlobal('document', {

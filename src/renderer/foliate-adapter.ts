@@ -253,6 +253,7 @@ export class FoliateBookRenderer implements BookRenderer {
       },
       goToSection: navigation.goToSection,
       goToHref: navigation.goToHref,
+      goToCfi: navigation.goToCfi,
       nextSection: navigation.nextSection,
       previousSection: navigation.previousSection,
       nextPage: navigation.nextPage,
@@ -261,6 +262,7 @@ export class FoliateBookRenderer implements BookRenderer {
       scrollPage: scroll.scrollPage,
       scrollToEdge: scroll.scrollToEdge,
       readPrefixText: positions.readPrefixText,
+      readSnippetAt: positions.readSnippetAt,
       search: searchController.search,
       goToSearchMatch: searchController.goToSearchMatch,
       clearSearchHighlights: () => {

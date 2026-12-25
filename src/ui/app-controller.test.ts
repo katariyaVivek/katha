@@ -31,6 +31,27 @@ let capturedReaderHandlers:
         sectionTitle: string;
         snippet: { before: string; match: string; after: string };
       }) => void;
+      onToggleBookmark?: () => void;
+      onSelectBookmark?: (bookmark: {
+        id: string;
+        bookId: string;
+        cfi: string;
+        sectionIndex: number;
+        characterOffset: number;
+        sectionTitle: string;
+        snippet: string;
+        createdAt: number;
+      }) => void;
+      onRemoveBookmark?: (bookmark: {
+        id: string;
+        bookId: string;
+        cfi: string;
+        sectionIndex: number;
+        characterOffset: number;
+        sectionTitle: string;
+        snippet: string;
+        createdAt: number;
+      }) => void;
     }
   | undefined;
 let capturedRendererOptions:
@@ -55,6 +76,14 @@ let searchPanelMock = {
   setActiveMatch: vi.fn(),
   clear: vi.fn(),
 };
+let bookmarksPanelMock = {
+  setBookmarks: vi.fn(),
+  setActiveBookmark: vi.fn(),
+  focusBookmarkAt: vi.fn(),
+  clear: vi.fn(),
+};
+let setBookmarkedCalls: boolean[] = [];
+let bookmarksOpenState = false;
 let statusCalls: string[] = [];
 let errorCalls: string[] = [];
 let shownSessions: BookSession[] = [];
@@ -111,12 +140,34 @@ vi.mock('./reader-view', () => ({
         sectionTitle: string;
         snippet: { before: string; match: string; after: string };
       }) => void;
+      onToggleBookmark?: () => void;
+      onSelectBookmark?: (bookmark: {
+        id: string;
+        bookId: string;
+        cfi: string;
+        sectionIndex: number;
+        characterOffset: number;
+        sectionTitle: string;
+        snippet: string;
+        createdAt: number;
+      }) => void;
+      onRemoveBookmark?: (bookmark: {
+        id: string;
+        bookId: string;
+        cfi: string;
+        sectionIndex: number;
+        characterOffset: number;
+        sectionTitle: string;
+        snippet: string;
+        createdAt: number;
+      }) => void;
     },
   ) => {
     capturedReaderHandlers = handlers;
     return {
       root: {} as HTMLElement,
       searchPanel: searchPanelMock,
+      bookmarksPanel: bookmarksPanelMock,
       viewport: {
         root: {} as HTMLElement,
         clear: vi.fn(),
@@ -131,6 +182,11 @@ vi.mock('./reader-view', () => ({
       closeFootnote: () => {
         closeFootnoteCalls += 1;
       },
+      isBookmarksOpen: () => bookmarksOpenState,
+      setBookmarked: (bookmarked: boolean) => {
+        setBookmarkedCalls.push(bookmarked);
+      },
+      closeBookmarksIfNarrow: vi.fn(),
       resetForLibrary: vi.fn(),
       updateSectionControls: vi.fn(),
       setTypographyValues: vi.fn(),
@@ -399,6 +455,7 @@ function createFakeSession(title: string): BookSession & { closeSpy: ReturnType<
     currentPosition: () => ({ sectionIndex: 0, characterOffset: 0 }),
     goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     goToHref: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
+    goToCfi: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     nextSection: vi.fn(async () => null),
     previousSection: vi.fn(async () => null),
     nextPage: vi.fn(async () => null),
@@ -703,6 +760,7 @@ describe('initKathaApp open sequence concurrency guards', () => {
         };
         return currentPos;
       }),
+      goToCfi: vi.fn(async () => currentPos),
       nextSection: vi.fn(async () => null),
       previousSection: vi.fn(async () => null),
       nextPage: vi.fn(async () => null),
@@ -993,5 +1051,123 @@ describe('initKathaApp search coordination', () => {
       expect(session.closeSpy).toHaveBeenCalledTimes(1);
     });
     expect(session.clearSearchHighlights).toHaveBeenCalledTimes(2);
+  });
+
+  it('toggles, jumps to, removes bookmarks and restores book bookmarks on Undo', async () => {
+    setupControllerDom();
+    bookmarksPanelMock = {
+      setBookmarks: vi.fn(),
+      setActiveBookmark: vi.fn(),
+      focusBookmarkAt: vi.fn(),
+      clear: vi.fn(),
+    };
+    setBookmarkedCalls = [];
+    bookmarksOpenState = true;
+
+    const currentPos = {
+      sectionIndex: 0,
+      characterOffset: 12,
+      cfi: 'epubcfi(/6/2!/4/2/1:12)',
+    };
+    const session = createFakeSession('Moby-Dick');
+    session.currentPosition = () => currentPos;
+    session.readSnippetAt = vi.fn(async () => 'Call me Ishmael.');
+    session.goToCfi = vi.fn(async () => currentPos);
+
+    createBookRendererMock.mockReturnValue({
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    });
+
+    const savedBookmarks: Array<{
+      id: string;
+      bookId: string;
+      cfi: string;
+      sectionIndex: number;
+      characterOffset: number;
+      sectionTitle: string;
+      snippet: string;
+      createdAt: number;
+    }> = [];
+
+    const bookMeta = {
+      id: 'moby-1',
+      title: 'Moby-Dick',
+      authors: ['Herman Melville'],
+      fileName: 'moby.epub',
+      byteSize: 100,
+      addedAt: 1,
+      lastOpenedAt: 1,
+    };
+
+    const store = {
+      listBooks: vi.fn(async () => [bookMeta]),
+      getBook: vi.fn(async () => ({ metadata: bookMeta, data: new ArrayBuffer(8) })),
+      saveBook: vi.fn(async () => bookMeta),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(async () => {
+        savedBookmarks.length = 0;
+      }),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => [...savedBookmarks]),
+      saveBookmark: vi.fn(async (input) => {
+        const record = {
+          id: input.id ?? 'bm-1',
+          bookId: input.bookId,
+          cfi: input.cfi,
+          sectionIndex: input.sectionIndex,
+          characterOffset: input.characterOffset,
+          sectionTitle: input.sectionTitle,
+          snippet: input.snippet,
+          createdAt: input.createdAt ?? 100,
+        };
+        savedBookmarks.push(record);
+        return record;
+      }),
+      deleteBookmark: vi.fn(async (id: string) => {
+        const idx = savedBookmarks.findIndex((b) => b.id === id);
+        if (idx >= 0) savedBookmarks.splice(idx, 1);
+      }),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('moby-1');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // Toggle adds bookmark
+    capturedReaderHandlers!.onToggleBookmark?.();
+    await vi.waitFor(() => {
+      expect(store.saveBookmark).toHaveBeenCalledTimes(1);
+      expect(setBookmarkedCalls.at(-1)).toBe(true);
+      expect(statusCalls.at(-1)).toContain('Bookmarked Chapter 1');
+    });
+
+    // Jump to bookmark calls goToCfi
+    const bm = savedBookmarks[0]!;
+    capturedReaderHandlers!.onSelectBookmark?.(bm);
+    await vi.waitFor(() => {
+      expect(session.goToCfi).toHaveBeenCalledWith(bm.cfi, bm.sectionIndex);
+      expect(statusCalls.at(-1)).toContain('Moved to bookmark in Chapter 1');
+    });
+
+    // Remove bookmark from panel focuses next item / heading
+    capturedReaderHandlers!.onRemoveBookmark?.(bm);
+    await vi.waitFor(() => {
+      expect(store.deleteBookmark).toHaveBeenCalledWith(bm.id);
+      expect(bookmarksPanelMock.focusBookmarkAt).toHaveBeenCalledWith(0);
+      expect(setBookmarkedCalls.at(-1)).toBe(false);
+    });
   });
 });

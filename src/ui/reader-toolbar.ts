@@ -5,6 +5,8 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleToc: () => void;
   readonly onToggleSettings?: () => void;
   readonly onToggleSearch?: () => void;
+  readonly onToggleBookmark?: () => void;
+  readonly onToggleBookmarks?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
@@ -32,6 +34,10 @@ export interface ReaderToolbar {
   focusSettingsToggle(): void;
   setSearchExpanded(expanded: boolean): void;
   focusSearchToggle(): void;
+  setBookmarked(bookmarked: boolean): void;
+  focusBookmarkToggle(): void;
+  setBookmarksExpanded(expanded: boolean): void;
+  focusBookmarksToggle(): void;
   updateNavigationState(state: ToolbarNavigationState): void;
 }
 
@@ -75,6 +81,21 @@ export function createReaderToolbar(
   searchToggleButton.setAttribute('aria-expanded', 'false');
   searchToggleButton.setAttribute('aria-controls', 'search-panel');
   searchToggleButton.textContent = 'Search';
+
+  const bookmarkToggleButton = document.createElement('button');
+  bookmarkToggleButton.id = 'bookmark-toggle';
+  bookmarkToggleButton.type = 'button';
+  bookmarkToggleButton.className = 'button bookmark-toggle-button';
+  bookmarkToggleButton.setAttribute('aria-pressed', 'false');
+  bookmarkToggleButton.textContent = 'Bookmark';
+
+  const bookmarksToggleButton = document.createElement('button');
+  bookmarksToggleButton.id = 'bookmarks-toggle';
+  bookmarksToggleButton.type = 'button';
+  bookmarksToggleButton.className = 'button';
+  bookmarksToggleButton.setAttribute('aria-expanded', 'false');
+  bookmarksToggleButton.setAttribute('aria-controls', 'bookmarks-panel');
+  bookmarksToggleButton.textContent = 'Bookmarks';
 
   const modeGroup = document.createElement('div');
   modeGroup.className = 'reader-mode-group';
@@ -127,7 +148,16 @@ export function createReaderToolbar(
   nextSectionButton.textContent = 'Next section';
 
   navGroup.append(prevSectionButton, sectionIndicator, nextSectionButton);
-  root.append(backToLibraryButton, tocToggleButton, settingsToggleButton, searchToggleButton, modeGroup, navGroup);
+  root.append(
+    backToLibraryButton,
+    tocToggleButton,
+    settingsToggleButton,
+    searchToggleButton,
+    bookmarkToggleButton,
+    bookmarksToggleButton,
+    modeGroup,
+    navGroup,
+  );
 
   backToLibraryButton.addEventListener('click', callbacks.onBackToLibrary);
   tocToggleButton.addEventListener('click', callbacks.onToggleToc);
@@ -136,6 +166,12 @@ export function createReaderToolbar(
   });
   searchToggleButton.addEventListener('click', () => {
     callbacks.onToggleSearch?.();
+  });
+  bookmarkToggleButton.addEventListener('click', () => {
+    callbacks.onToggleBookmark?.();
+  });
+  bookmarksToggleButton.addEventListener('click', () => {
+    callbacks.onToggleBookmarks?.();
   });
   readingModeSelect.addEventListener('change', () => {
     const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
@@ -185,6 +221,18 @@ export function createReaderToolbar(
     },
     focusSearchToggle(): void {
       searchToggleButton.focus();
+    },
+    setBookmarked(bookmarked: boolean): void {
+      bookmarkToggleButton.setAttribute('aria-pressed', bookmarked ? 'true' : 'false');
+    },
+    focusBookmarkToggle(): void {
+      bookmarkToggleButton.focus();
+    },
+    setBookmarksExpanded(expanded: boolean): void {
+      bookmarksToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    },
+    focusBookmarksToggle(): void {
+      bookmarksToggleButton.focus();
     },
     updateNavigationState(state: ToolbarNavigationState): void {
       sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;

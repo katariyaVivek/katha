@@ -198,6 +198,7 @@ export interface BookSession {
   currentPosition(): BookPosition;
   goToSection(sectionIndex: number): Promise<BookPosition>;
   goToHref(href: string): Promise<BookPosition | null>;
+  goToCfi(cfi: string, fallbackSectionIndex?: number): Promise<BookPosition | null>;
   nextSection(): Promise<BookPosition | null>;
   previousSection(): Promise<BookPosition | null>;
   nextPage(): Promise<BookPosition | null>;
@@ -206,6 +207,7 @@ export interface BookSession {
   scrollPage(direction: ScrollDirection, options?: ScrollOptions): boolean;
   scrollToEdge(edge: ScrollEdge, options?: ScrollOptions): boolean;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
+  readSnippetAt?(position?: BookPosition, maxChars?: number): Promise<string>;
   search(query: string, options?: SearchOptions): Promise<SearchResult>;
   goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;
   clearSearchHighlights(): void;

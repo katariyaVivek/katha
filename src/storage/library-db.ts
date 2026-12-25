@@ -39,6 +39,11 @@ export const LIBRARY_METADATA_LIMITS = {
   maxFileNameLength: 255,
 } as const;
 
+export const BOOKMARK_LIMITS = {
+  maxSectionTitleLength: 256,
+  maxSnippetLength: 240,
+} as const;
+
 /** Maximum allowed length (in UTF-16 code units) for persisted reading-position CFI strings. */
 export const MAX_CFI_LENGTH = 2048;
 
@@ -78,6 +83,28 @@ export interface StoredReadingPosition {
   readonly updatedAt: number;
 }
 
+export interface StoredBookmark {
+  readonly id: string;
+  readonly bookId: string;
+  readonly cfi: string;
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly sectionTitle: string;
+  readonly snippet: string;
+  readonly createdAt: number;
+}
+
+export interface SaveBookmarkInput {
+  readonly id?: string;
+  readonly bookId: string;
+  readonly cfi: string;
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly sectionTitle: string;
+  readonly snippet: string;
+  readonly createdAt?: number;
+}
+
 export interface ActiveSessionState {
   readonly key: 'active';
   readonly activeBookId: string | null;
@@ -95,11 +122,13 @@ export class LibraryStorageError extends Error {
 }
 
 const DEFAULT_DB_NAME = 'katha-library';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE_BOOKS = 'books';
 const STORE_BLOBS = 'blobs';
 const STORE_POSITIONS = 'positions';
 const STORE_SESSION = 'session';
+const STORE_BOOKMARKS = 'bookmarks';
+const BOOKMARKS_BY_BOOK_INDEX = 'by_bookId';
 const ACTIVE_SESSION_KEY = 'active' as const;
 
 function classifyStorageError(err: unknown, fallbackMessage: string): LibraryStorageError {
@@ -131,6 +160,79 @@ function createBookId(): string {
     return globalThis.crypto.randomUUID();
   }
   return `book-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function createBookmarkId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `bookmark-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizeBookmarkSnippet(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const collapsed = value.replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) {
+    return '';
+  }
+  return clampMetadataString(collapsed, BOOKMARK_LIMITS.maxSnippetLength);
+}
+
+function validateAndNormalizeBookmarkInput(input: SaveBookmarkInput): StoredBookmark {
+  const bookId = typeof input.bookId === 'string' ? input.bookId.trim() : '';
+  if (bookId.length === 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save bookmark: missing book identifier.');
+  }
+
+  const trimmedCfi = typeof input.cfi === 'string' ? input.cfi.trim() : '';
+  const safeCfi = normalizeReadingPositionCfi(trimmedCfi);
+  if (safeCfi === undefined) {
+    throw new LibraryStorageError(
+      'STORAGE_ERROR',
+      'Could not save bookmark: reading location identifier is invalid or too long.',
+    );
+  }
+
+  if (!Number.isInteger(input.sectionIndex) || input.sectionIndex < 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save bookmark: invalid section index.');
+  }
+  if (!Number.isInteger(input.characterOffset) || input.characterOffset < 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save bookmark: invalid character offset.');
+  }
+
+  const rawId = typeof input.id === 'string' ? input.id.trim() : '';
+  const id = rawId.length > 0 ? rawId : createBookmarkId();
+  const clampedTitle =
+    typeof input.sectionTitle === 'string'
+      ? clampMetadataString(input.sectionTitle, BOOKMARK_LIMITS.maxSectionTitleLength)
+      : '';
+  const sectionTitle = clampedTitle.length > 0 ? clampedTitle : `Section ${input.sectionIndex + 1}`;
+  const snippet = normalizeBookmarkSnippet(input.snippet);
+  const createdAt =
+    typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) ? input.createdAt : Date.now();
+
+  return {
+    id,
+    bookId,
+    cfi: safeCfi,
+    sectionIndex: input.sectionIndex,
+    characterOffset: input.characterOffset,
+    sectionTitle,
+    snippet,
+    createdAt,
+  };
+}
+
+function sortBookmarks(bookmarks: readonly StoredBookmark[]): StoredBookmark[] {
+  return [...bookmarks].sort(
+    (a, b) =>
+      a.sectionIndex - b.sectionIndex ||
+      a.characterOffset - b.characterOffset ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
+  );
 }
 
 function clampMetadataString(value: string, maxLength: number): string {
@@ -242,6 +344,9 @@ export interface LibraryStore {
   deleteReadingPosition(bookId: string): Promise<void>;
   getActiveSession(): Promise<ActiveSessionState | null>;
   setActiveSession(activeBookId: string | null, updatedAt?: number): Promise<void>;
+  listBookmarks(bookId: string): Promise<StoredBookmark[]>;
+  saveBookmark(input: SaveBookmarkInput): Promise<StoredBookmark>;
+  deleteBookmark(id: string): Promise<void>;
 }
 
 /**
@@ -288,6 +393,15 @@ export function createIndexedDbLibraryStore(
         }
         if (!db.objectStoreNames.contains(STORE_SESSION)) {
           db.createObjectStore(STORE_SESSION, { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains(STORE_BOOKMARKS)) {
+          const bookmarkStore = db.createObjectStore(STORE_BOOKMARKS, { keyPath: 'id' });
+          bookmarkStore.createIndex(BOOKMARKS_BY_BOOK_INDEX, 'bookId', { unique: false });
+        } else {
+          const bookmarkStore = request.transaction?.objectStore(STORE_BOOKMARKS);
+          if (bookmarkStore && !bookmarkStore.indexNames.contains(BOOKMARKS_BY_BOOK_INDEX)) {
+            bookmarkStore.createIndex(BOOKMARKS_BY_BOOK_INDEX, 'bookId', { unique: false });
+          }
         }
       };
 
@@ -466,11 +580,21 @@ export function createIndexedDbLibraryStore(
     async deleteBook(id: string): Promise<void> {
       try {
         const db = await openDb();
-        const tx = db.transaction([STORE_BOOKS, STORE_BLOBS, STORE_POSITIONS, STORE_SESSION], 'readwrite');
+        const tx = db.transaction(
+          [STORE_BOOKS, STORE_BLOBS, STORE_POSITIONS, STORE_SESSION, STORE_BOOKMARKS],
+          'readwrite',
+        );
         const done = transactionComplete(tx);
         tx.objectStore(STORE_BOOKS).delete(id);
         tx.objectStore(STORE_BLOBS).delete(id);
         tx.objectStore(STORE_POSITIONS).delete(id);
+        const bookmarksStore = tx.objectStore(STORE_BOOKMARKS);
+        const bookmarkKeys = await requestToPromise<IDBValidKey[]>(
+          bookmarksStore.index(BOOKMARKS_BY_BOOK_INDEX).getAllKeys(id),
+        );
+        for (const key of bookmarkKeys) {
+          bookmarksStore.delete(key);
+        }
         const sessionStore = tx.objectStore(STORE_SESSION);
         const currentSession = await requestToPromise<ActiveSessionState | undefined>(
           sessionStore.get(ACTIVE_SESSION_KEY) as IDBRequest<ActiveSessionState | undefined>,
@@ -575,6 +699,59 @@ export function createIndexedDbLibraryStore(
         await done;
       } catch (err) {
         throw classifyStorageError(err, 'Could not save active session to browser storage.');
+      }
+    },
+
+    async listBookmarks(bookId: string): Promise<StoredBookmark[]> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_BOOKMARKS, 'readonly');
+        const done = transactionComplete(tx);
+        const store = tx.objectStore(STORE_BOOKMARKS);
+        const records = await requestToPromise<StoredBookmark[]>(
+          store.index(BOOKMARKS_BY_BOOK_INDEX).getAll(bookId),
+        );
+        await done;
+        const valid: StoredBookmark[] = [];
+        for (const record of records) {
+          if (!record || typeof record !== 'object') {
+            continue;
+          }
+          const safeCfi = normalizeReadingPositionCfi(record.cfi);
+          if (safeCfi === undefined) {
+            continue;
+          }
+          valid.push(record.cfi === safeCfi ? record : { ...record, cfi: safeCfi });
+        }
+        return sortBookmarks(valid);
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read saved bookmarks from browser storage.');
+      }
+    },
+
+    async saveBookmark(input: SaveBookmarkInput): Promise<StoredBookmark> {
+      try {
+        const record = validateAndNormalizeBookmarkInput(input);
+        const db = await openDb();
+        const tx = db.transaction(STORE_BOOKMARKS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_BOOKMARKS).put(record);
+        await done;
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save bookmark to browser storage.');
+      }
+    },
+
+    async deleteBookmark(id: string): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_BOOKMARKS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_BOOKMARKS).delete(id);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not remove bookmark from browser storage.');
       }
     },
   };
