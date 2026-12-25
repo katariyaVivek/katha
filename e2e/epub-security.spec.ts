@@ -20,6 +20,7 @@ import {
   createOverlappingRangeEpub,
   createPercentEncodedOpfPathEpub,
   createPingAndFramesEpub,
+  createPreHeadSiblingCspBypassEpub,
   createQuotedGtXmlAttributeEpub,
   createRemoteResourceEpub,
   createStandaloneSvgSpineHostileEpub,
@@ -30,6 +31,8 @@ import {
   createUnclosedCssAndSvgAttrEpub,
   createUnicodePathExtraFieldEpub,
   createUnsafeSchemeLinksEpub,
+  createUppercaseHeadCspBypassEpub,
+  createUppercaseHtmlRootCspBypassEpub,
   createValidSvgSpineAndEmbeddedSvgEpub,
   createXsltProcessingInstructionEpub,
   createZip64SentinelEpub,
@@ -215,6 +218,24 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       verifyActiveCspFetchBlock: true,
     },
     {
+      name: 'createUppercaseHtmlRootCspBypassEpub (XHTML chapter with uppercase <HTML> root)',
+      fileName: 'uppercase-html-root-csp-bypass.epub',
+      build: createUppercaseHtmlRootCspBypassEpub,
+      verifyActiveCspFetchBlock: true,
+    },
+    {
+      name: 'createUppercaseHeadCspBypassEpub (XHTML chapter with uppercase <HEAD> element)',
+      fileName: 'uppercase-head-csp-bypass.epub',
+      build: createUppercaseHeadCspBypassEpub,
+      verifyActiveCspFetchBlock: true,
+    },
+    {
+      name: 'createPreHeadSiblingCspBypassEpub (XHTML chapter with pre-head sibling element before <head>)',
+      fileName: 'pre-head-sibling-csp-bypass.epub',
+      build: createPreHeadSiblingCspBypassEpub,
+      verifyActiveCspFetchBlock: true,
+    },
+    {
       name: 'createUnsafeSchemeLinksEpub (mailto:, ms-msdt: SVG xlink:href, ftp:// area, custom-app:// links)',
       fileName: 'unsafe-scheme-links.epub',
       build: createUnsafeSchemeLinksEpub,
@@ -361,7 +382,18 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
         const remoteCssDirectives = Array.from(document.querySelectorAll('style'))
           .map((styleEl) => styleEl.textContent ?? '')
           .filter((css) => /(?:@import|url\s*\(|image-set\s*\(|src\s*\()[^;)}]*evil\.example/i.test(css));
-        const cspMeta = document.querySelector('head > meta[http-equiv="Content-Security-Policy"]');
+        const root = document.documentElement;
+        const leadingChild = root?.children[0] ?? null;
+        const leadingHeadCspMeta =
+          root?.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+          root.localName === 'html' &&
+          leadingChild?.namespaceURI === 'http://www.w3.org/1999/xhtml' &&
+          leadingChild.localName === 'head' &&
+          leadingChild.firstElementChild?.localName === 'meta' &&
+          leadingChild.firstElementChild.getAttribute('http-equiv') === 'Content-Security-Policy'
+            ? leadingChild.firstElementChild
+            : null;
+        const cspMeta = leadingHeadCspMeta ?? document.querySelector('head > meta[http-equiv="Content-Security-Policy"]');
         const xsltProcessingInstructions: string[] = [];
         let topNode: ChildNode | null = document.firstChild;
         while (topNode) {
@@ -390,6 +422,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
           unsafeStylesheetRules,
           remoteCssDirectives,
           xsltProcessingInstructions,
+          hasLeadingXhtmlHeadCsp: leadingHeadCspMeta !== null,
           cspContent: cspMeta?.getAttribute('content') ?? null,
           serializedDom,
         };
@@ -415,6 +448,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       expect(dialogs).toEqual([]);
 
       // 2. Assert strict per-document CSP inside <head>, zero CSP-outside-head warnings, and safe iframe sandbox (SEC-01, SEC-02)
+      expect(frameCheck.hasLeadingXhtmlHeadCsp).toBe(true);
       expect(frameCheck.cspContent).not.toBeNull();
       assertStrictEpubCsp(frameCheck.cspContent!);
       expect(
