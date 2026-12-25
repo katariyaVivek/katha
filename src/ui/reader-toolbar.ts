@@ -15,6 +15,7 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleSearch?: () => void;
   readonly onToggleBookmark?: () => void;
   readonly onToggleBookmarks?: () => void;
+  readonly onToggleHighlights?: () => void;
   readonly onToggleReadAloud?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onZoomChange?: (zoom: FixedLayoutZoom) => void;
@@ -50,6 +51,8 @@ export interface ReaderToolbar {
   focusBookmarkToggle(): void;
   setBookmarksExpanded(expanded: boolean): void;
   focusBookmarksToggle(): void;
+  setHighlightsExpanded(expanded: boolean): void;
+  focusHighlightsToggle(): void;
   setReadAloudState(state: ReadAloudState): void;
   focusReadAloudToggle(): void;
   updateNavigationState(state: ToolbarNavigationState): void;
@@ -110,6 +113,14 @@ export function createReaderToolbar(
   bookmarksToggleButton.setAttribute('aria-expanded', 'false');
   bookmarksToggleButton.setAttribute('aria-controls', 'bookmarks-panel');
   bookmarksToggleButton.textContent = 'Bookmarks';
+
+  const highlightsToggleButton = document.createElement('button');
+  highlightsToggleButton.id = 'highlights-toggle';
+  highlightsToggleButton.type = 'button';
+  highlightsToggleButton.className = 'button';
+  highlightsToggleButton.setAttribute('aria-expanded', 'false');
+  highlightsToggleButton.setAttribute('aria-controls', 'highlights-panel');
+  highlightsToggleButton.textContent = 'Highlights';
 
   const readAloudButton = document.createElement('button');
   readAloudButton.id = 'read-aloud-toggle';
@@ -270,6 +281,7 @@ export function createReaderToolbar(
     searchToggleButton,
     bookmarkToggleButton,
     bookmarksToggleButton,
+    highlightsToggleButton,
     readAloudButton,
     modeGroup,
     navGroup,
@@ -289,6 +301,9 @@ export function createReaderToolbar(
   });
   bookmarksToggleButton.addEventListener('click', () => {
     callbacks.onToggleBookmarks?.();
+  });
+  highlightsToggleButton.addEventListener('click', () => {
+    callbacks.onToggleHighlights?.();
   });
   readAloudButton.addEventListener('click', () => {
     callbacks.onToggleReadAloud?.();
@@ -379,6 +394,12 @@ export function createReaderToolbar(
     },
     focusBookmarksToggle(): void {
       bookmarksToggleButton.focus();
+    },
+    setHighlightsExpanded(expanded: boolean): void {
+      highlightsToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    },
+    focusHighlightsToggle(): void {
+      highlightsToggleButton.focus();
     },
     setReadAloudState(state: ReadAloudState): void {
       if (state === 'playing') {

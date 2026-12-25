@@ -548,3 +548,136 @@ export function buildSentencePosition(
     ...(safeSectionCfi !== undefined ? { cfi: safeSectionCfi } : {}),
   };
 }
+
+export interface DocumentSentenceRange {
+  readonly range: Range;
+  readonly text: string;
+  readonly characterOffset: number;
+  readonly index: number;
+  readonly total: number;
+}
+
+function mapFlatOffsetToTextNode(
+  nodes: readonly Text[],
+  flatOffset: number,
+  isEnd: boolean,
+): { readonly node: Text; readonly offset: number } | null {
+  if (nodes.length === 0) {
+    return null;
+  }
+  let remaining = Math.max(0, flatOffset);
+  for (let i = 0; i < nodes.length; i += 1) {
+    const node = nodes[i]!;
+    const len = (node.nodeValue ?? '').length;
+    const within = isEnd ? remaining <= len : remaining < len;
+    if (within || i === nodes.length - 1) {
+      return { node, offset: Math.min(remaining, len) };
+    }
+    remaining -= len;
+  }
+  return null;
+}
+
+/**
+ * Collects ordered, non-empty sentence DOM Ranges across a chapter document by
+ * grouping text nodes per containing block and segmenting each block via
+ * `segmentTextIntoSentences`.
+ */
+export function collectDocumentSentenceRanges(
+  doc: Document,
+  language?: string,
+): DocumentSentenceRange[] {
+  const root = doc.body ?? doc.documentElement;
+  if (!root || typeof doc.createRange !== 'function') {
+    return [];
+  }
+
+  const allTextNodes = collectTextNodes(root, false);
+  if (allTextNodes.length === 0) {
+    return [];
+  }
+
+  const blockGroups: Text[][] = [];
+  let currentBlock: Node | null = null;
+  let currentGroup: Text[] = [];
+
+  for (const textNode of allTextNodes) {
+    const block = findContainingBlock(textNode, doc);
+    if (block !== currentBlock) {
+      if (currentGroup.length > 0) {
+        blockGroups.push(currentGroup);
+      }
+      currentBlock = block;
+      currentGroup = [textNode];
+    } else {
+      currentGroup.push(textNode);
+    }
+  }
+  if (currentGroup.length > 0) {
+    blockGroups.push(currentGroup);
+  }
+
+  const rawEntries: Array<{
+    readonly range: Range;
+    readonly text: string;
+    readonly characterOffset: number;
+  }> = [];
+
+  for (const group of blockGroups) {
+    let blockText = '';
+    for (const node of group) {
+      blockText += node.nodeValue ?? '';
+    }
+    if (blockText.trim().length === 0) {
+      continue;
+    }
+
+    const spans = segmentTextIntoSentences(blockText, language);
+    for (const span of spans) {
+      const startPos = mapFlatOffsetToTextNode(group, span.startOffset, false);
+      const endPos = mapFlatOffsetToTextNode(group, span.endOffset, true);
+      if (!startPos || !endPos) {
+        continue;
+      }
+      const range = doc.createRange();
+      range.setStart(startPos.node, startPos.offset);
+      range.setEnd(endPos.node, endPos.offset);
+      const normalizedText = span.text.replace(/\s+/g, ' ').trim();
+      if (normalizedText.length === 0) {
+        continue;
+      }
+      const characterOffset = computeSectionCharacterOffset(doc, startPos.node, startPos.offset);
+      rawEntries.push({
+        range,
+        text: normalizedText,
+        characterOffset,
+      });
+    }
+  }
+
+  const total = rawEntries.length;
+  return rawEntries.map((entry, index) => ({
+    ...entry,
+    index,
+    total,
+  }));
+}
+
+/**
+ * Serializes a DOM Range within a chapter document into a validated EPUB CFI range string.
+ */
+export function buildRangeCfi(sectionCfi: string | undefined, range: Range): string | undefined {
+  const safeSectionCfi = normalizeReadingPositionCfi(sectionCfi);
+  if (!safeSectionCfi) {
+    return undefined;
+  }
+  try {
+    const rangeCfi = fromRange(range);
+    if (!rangeCfi) {
+      return undefined;
+    }
+    return normalizeReadingPositionCfi(joinIndir(safeSectionCfi, rangeCfi));
+  } catch {
+    return undefined;
+  }
+}

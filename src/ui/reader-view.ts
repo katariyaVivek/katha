@@ -6,6 +6,8 @@ import {
   type ExternalLinkActivation,
   type FixedLayoutZoom,
   type FootnoteContent,
+  type HighlightSelection,
+  type HighlightSentenceStep,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
@@ -14,10 +16,11 @@ import {
   type TocItem,
 } from '../renderer';
 import type { ReadAloudState } from '../speech/read-aloud';
-import type { StoredBookmark } from '../storage';
+import type { StoredBookmark, StoredHighlight } from '../storage';
 import { createBookmarksPanel, type BookmarksPanel } from './bookmarks-panel';
 import { createExternalLinkDialog, type ExternalLinkDialog } from './external-link-dialog';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
+import { createHighlightsPanel, type HighlightsPanel } from './highlights-panel';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
 import { createSearchPanel, type SearchPanel } from './search-panel';
@@ -85,6 +88,14 @@ export interface ReaderViewCallbacks {
   readonly onToggleBookmark?: () => void;
   readonly onSelectBookmark?: (bookmark: StoredBookmark) => void;
   readonly onRemoveBookmark?: (bookmark: StoredBookmark) => void;
+  readonly onQuickHighlight?: () => void;
+  readonly onOpenHighlightNoteComposer?: () => void;
+  readonly onSelectHighlightSentence?: (step: HighlightSentenceStep, extend: boolean) => void;
+  readonly onClearHighlightSelection?: () => void;
+  readonly onSaveNewHighlight?: (note: string) => void;
+  readonly onSelectHighlight?: (highlight: StoredHighlight) => void;
+  readonly onSaveHighlightNote?: (highlight: StoredHighlight, note: string) => void;
+  readonly onRemoveHighlight?: (highlight: StoredHighlight) => void;
   readonly onToggleReadAloud?: () => void;
 }
 
@@ -95,6 +106,7 @@ export interface ReaderView {
   readonly typographyPanel: TypographyPanel;
   readonly searchPanel: SearchPanel;
   readonly bookmarksPanel: BookmarksPanel;
+  readonly highlightsPanel: HighlightsPanel;
   readonly viewport: ReaderViewport;
   readonly footnoteDialog: FootnoteDialog;
   readonly externalLinkDialog: ExternalLinkDialog;
@@ -113,6 +125,10 @@ export interface ReaderView {
   setBookmarksOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleBookmarks(): void;
   setBookmarked(bookmarked: boolean): void;
+  isHighlightsOpen(): boolean;
+  setHighlightsOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
+  toggleHighlights(): void;
+  setHighlightSelection(selection: HighlightSelection | null, options?: { readonly focusNote?: boolean }): void;
   isFootnoteOpen(): boolean;
   showFootnote(footnote: FootnoteContent): void;
   closeFootnote(options?: { readonly restoreFocus?: boolean }): void;
@@ -131,6 +147,7 @@ export interface ReaderView {
   closeTocIfNarrow(): void;
   closeSearchIfNarrow(): void;
   closeBookmarksIfNarrow(): void;
+  closeHighlightsIfNarrow(): void;
   handleContentKeydown(event: KeyboardEvent): void;
   bindKeyboardShortcuts(getActiveSession: () => BookSession | null): void;
 }
@@ -150,6 +167,7 @@ export function createReaderView(
   let settingsOpen = false;
   let searchOpen = false;
   let bookmarksOpen = false;
+  let highlightsOpen = false;
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
   let externalLinkOpen = false;
@@ -199,6 +217,26 @@ export function createReaderView(
       callbacks.onRemoveBookmark?.(bookmark);
     },
   });
+  const highlightsPanel = createHighlightsPanel({
+    onSelectSentence: (step, extend) => {
+      callbacks.onSelectHighlightSentence?.(step, extend);
+    },
+    onClearSelection: () => {
+      callbacks.onClearHighlightSelection?.();
+    },
+    onSaveNewHighlight: (note) => {
+      callbacks.onSaveNewHighlight?.(note);
+    },
+    onSelectHighlight: (highlight) => {
+      callbacks.onSelectHighlight?.(highlight);
+    },
+    onSaveHighlightNote: (highlight, note) => {
+      callbacks.onSaveHighlightNote?.(highlight, note);
+    },
+    onRemoveHighlight: (highlight) => {
+      callbacks.onRemoveHighlight?.(highlight);
+    },
+  });
   const viewport = createReaderViewport();
 
   const readerBody = document.createElement('div');
@@ -209,15 +247,47 @@ export function createReaderView(
     typographyPanel.root,
     searchPanel.root,
     bookmarksPanel.root,
+    highlightsPanel.root,
     viewport.root,
   );
 
   const syncPanelLayoutClasses = (): void => {
-    const anyPanelOpen = tocOpen || settingsOpen || searchOpen || bookmarksOpen;
+    const anyPanelOpen = tocOpen || settingsOpen || searchOpen || bookmarksOpen || highlightsOpen;
     readerBody.classList.toggle('is-toc-open', anyPanelOpen);
     readerBody.classList.toggle('is-panel-open', anyPanelOpen);
     mainEl.classList.toggle('has-toc-open', anyPanelOpen);
     mainEl.classList.toggle('has-panel-open', anyPanelOpen);
+  };
+
+  const setHighlightsOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
+    if (open && tocOpen) {
+      tocOpen = false;
+      tocPanel.setHidden(true);
+      toolbar.setTocExpanded(false);
+    }
+    if (open && settingsOpen) {
+      settingsOpen = false;
+      typographyPanel.setHidden(true);
+      toolbar.setSettingsExpanded(false);
+    }
+    if (open && searchOpen) {
+      searchOpen = false;
+      searchPanel.setHidden(true);
+      toolbar.setSearchExpanded(false);
+      callbacks.onSearchClose?.();
+    }
+    if (open && bookmarksOpen) {
+      bookmarksOpen = false;
+      bookmarksPanel.setHidden(true);
+      toolbar.setBookmarksExpanded(false);
+    }
+    highlightsOpen = open;
+    highlightsPanel.setHidden(!open);
+    toolbar.setHighlightsExpanded(open);
+    syncPanelLayoutClasses();
+    if (!open && options?.restoreFocus) {
+      toolbar.focusHighlightsToggle();
+    }
   };
 
   const setBookmarksOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
@@ -236,6 +306,11 @@ export function createReaderView(
       searchPanel.setHidden(true);
       toolbar.setSearchExpanded(false);
       callbacks.onSearchClose?.();
+    }
+    if (open && highlightsOpen) {
+      highlightsOpen = false;
+      highlightsPanel.setHidden(true);
+      toolbar.setHighlightsExpanded(false);
     }
     bookmarksOpen = open;
     bookmarksPanel.setHidden(!open);
@@ -265,6 +340,11 @@ export function createReaderView(
       bookmarksOpen = false;
       bookmarksPanel.setHidden(true);
       toolbar.setBookmarksExpanded(false);
+    }
+    if (open && highlightsOpen) {
+      highlightsOpen = false;
+      highlightsPanel.setHidden(true);
+      toolbar.setHighlightsExpanded(false);
     }
     searchOpen = open;
     searchPanel.setHidden(!open);
@@ -297,6 +377,11 @@ export function createReaderView(
       bookmarksPanel.setHidden(true);
       toolbar.setBookmarksExpanded(false);
     }
+    if (open && highlightsOpen) {
+      highlightsOpen = false;
+      highlightsPanel.setHidden(true);
+      toolbar.setHighlightsExpanded(false);
+    }
     settingsOpen = open;
     typographyPanel.setHidden(!open);
     toolbar.setSettingsExpanded(open);
@@ -322,6 +407,11 @@ export function createReaderView(
       bookmarksOpen = false;
       bookmarksPanel.setHidden(true);
       toolbar.setBookmarksExpanded(false);
+    }
+    if (open && highlightsOpen) {
+      highlightsOpen = false;
+      highlightsPanel.setHidden(true);
+      toolbar.setHighlightsExpanded(false);
     }
     tocOpen = open;
     tocPanel.setHidden(!open);
@@ -363,6 +453,12 @@ export function createReaderView(
         return;
       }
       setBookmarksOpen(!bookmarksOpen);
+    },
+    onToggleHighlights: () => {
+      if (root.hidden) {
+        return;
+      }
+      setHighlightsOpen(!highlightsOpen);
     },
     onToggleReadAloud: () => {
       if (root.hidden) {
@@ -512,7 +608,75 @@ export function createReaderView(
     window.addEventListener('resize', syncOrientationHint);
   }
 
-  root.append(toolbar.root, orientationBanner, readerBody, footnoteDialog.root, externalLinkDialog.root);
+  const selectionBar = document.createElement('div');
+  selectionBar.id = 'highlight-selection-bar';
+  selectionBar.className = 'highlight-selection-bar';
+  selectionBar.setAttribute('role', 'region');
+  selectionBar.setAttribute('aria-label', 'Highlight selection');
+  selectionBar.hidden = true;
+
+  const selectionBarText = document.createElement('p');
+  selectionBarText.id = 'highlight-selection-bar-text';
+  selectionBarText.className = 'highlight-selection-bar-text';
+
+  const selectionBarActions = document.createElement('div');
+  selectionBarActions.className = 'highlight-selection-bar-actions';
+
+  const selectionSaveBtn = document.createElement('button');
+  selectionSaveBtn.id = 'highlight-selection-save';
+  selectionSaveBtn.type = 'button';
+  selectionSaveBtn.className = 'button highlight-selection-bar-button';
+  selectionSaveBtn.textContent = 'Highlight';
+
+  const selectionNoteBtn = document.createElement('button');
+  selectionNoteBtn.id = 'highlight-selection-note';
+  selectionNoteBtn.type = 'button';
+  selectionNoteBtn.className = 'button highlight-selection-bar-button';
+  selectionNoteBtn.textContent = 'Add note';
+
+  const selectionDismissBtn = document.createElement('button');
+  selectionDismissBtn.id = 'highlight-selection-dismiss';
+  selectionDismissBtn.type = 'button';
+  selectionDismissBtn.className = 'button highlight-selection-bar-button';
+  selectionDismissBtn.textContent = 'Dismiss';
+
+  selectionSaveBtn.addEventListener('click', () => {
+    callbacks.onQuickHighlight?.();
+  });
+  selectionNoteBtn.addEventListener('click', () => {
+    callbacks.onOpenHighlightNoteComposer?.();
+  });
+  selectionDismissBtn.addEventListener('click', () => {
+    callbacks.onClearHighlightSelection?.();
+  });
+
+  selectionBarActions.append(selectionSaveBtn, selectionNoteBtn, selectionDismissBtn);
+  selectionBar.append(selectionBarText, selectionBarActions);
+
+  const setHighlightSelection = (
+    selection: HighlightSelection | null,
+    options?: { readonly focusNote?: boolean },
+  ): void => {
+    highlightsPanel.setSelection(selection, options);
+    if (!selection || root.hidden) {
+      selectionBar.hidden = true;
+      selectionBarText.textContent = '';
+      return;
+    }
+    const preview =
+      selection.text.length > 100 ? `${selection.text.slice(0, 97).trimEnd()}…` : selection.text;
+    selectionBarText.textContent = `Selected: “${preview}”`;
+    selectionBar.hidden = false;
+  };
+
+  root.append(
+    toolbar.root,
+    orientationBanner,
+    selectionBar,
+    readerBody,
+    footnoteDialog.root,
+    externalLinkDialog.root,
+  );
 
   const syncTocLocation = (session: BookSession, position: BookPosition): void => {
     const activeHref = findActiveTocHref(session.toc, session.sections, position, selectedTocHref);
@@ -545,6 +709,8 @@ export function createReaderView(
     setSettingsOpen(false);
     setSearchOpen(false);
     setBookmarksOpen(false);
+    setHighlightsOpen(false);
+    setHighlightSelection(null);
     searchPanel.clear();
     mainEl.classList.add('is-reading');
     root.hidden = false;
@@ -580,8 +746,11 @@ export function createReaderView(
     setSettingsOpen(false);
     setSearchOpen(false);
     setBookmarksOpen(false);
+    setHighlightsOpen(false);
+    setHighlightSelection(null);
     searchPanel.clear();
     bookmarksPanel.clear();
+    highlightsPanel.clear();
     toolbar.setBookmarked(false);
     toolbar.setZoomVisible(false);
     toolbar.setZoomValue(DEFAULT_FIXED_LAYOUT_ZOOM);
@@ -606,6 +775,20 @@ export function createReaderView(
     if (footnoteOpen && event.key === 'Escape') {
       event.preventDefault();
       closeFootnote({ restoreFocus: true });
+      return;
+    }
+    if (highlightsOpen && event.key === 'Escape') {
+      event.preventDefault();
+      if (highlightsPanel.isEditingNote()) {
+        highlightsPanel.cancelEditing({ restoreFocus: true });
+      } else {
+        setHighlightsOpen(false, { restoreFocus: true });
+      }
+      return;
+    }
+    if (!selectionBar.hidden && event.key === 'Escape') {
+      event.preventDefault();
+      callbacks.onClearHighlightSelection?.();
       return;
     }
     if (bookmarksOpen && event.key === 'Escape') {
@@ -648,6 +831,24 @@ export function createReaderView(
       }
       return;
     }
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.code === 'KeyH' &&
+      !isFormControlTarget(event.target)
+    ) {
+      event.preventDefault();
+      if (event.shiftKey) {
+        setHighlightsOpen(!highlightsOpen);
+        if (highlightsOpen) {
+          highlightsPanel.focusHeading();
+        }
+      } else {
+        callbacks.onQuickHighlight?.();
+      }
+      return;
+    }
     if (!isPaginatedNavigation(activeSession)) {
       return;
     }
@@ -660,6 +861,7 @@ export function createReaderView(
       typographyPanel.containsTarget(event.target) ||
       searchPanel.containsTarget(event.target) ||
       bookmarksPanel.containsTarget(event.target) ||
+      highlightsPanel.containsTarget(event.target) ||
       footnoteDialog.containsTarget(event.target) ||
       externalLinkDialog.containsTarget(event.target)
     ) {
@@ -688,6 +890,7 @@ export function createReaderView(
     typographyPanel,
     searchPanel,
     bookmarksPanel,
+    highlightsPanel,
     viewport,
     footnoteDialog,
     externalLinkDialog,
@@ -718,6 +921,12 @@ export function createReaderView(
     setBookmarked(bookmarked: boolean): void {
       toolbar.setBookmarked(bookmarked);
     },
+    isHighlightsOpen: () => highlightsOpen,
+    setHighlightsOpen,
+    toggleHighlights(): void {
+      setHighlightsOpen(!highlightsOpen);
+    },
+    setHighlightSelection,
     isFootnoteOpen: () => footnoteOpen,
     showFootnote,
     closeFootnote,
@@ -756,6 +965,11 @@ export function createReaderView(
     closeBookmarksIfNarrow(): void {
       if (isNarrowViewport()) {
         setBookmarksOpen(false);
+      }
+    },
+    closeHighlightsIfNarrow(): void {
+      if (isNarrowViewport()) {
+        setHighlightsOpen(false);
       }
     },
     handleContentKeydown,

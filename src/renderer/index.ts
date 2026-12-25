@@ -21,6 +21,9 @@ export type {
   FootnoteContent,
   FootnoteInlineNode,
   FootnoteInlineTag,
+  HighlightAnnotation,
+  HighlightSelection,
+  HighlightSentenceStep,
   OpenBookOptions,
   PageProgressionDirection,
   PrefixText,
@@ -40,6 +43,7 @@ export type {
   SearchSnippet,
   SectionInfo,
   TextDirection,
+  TextSelectionChangeHandler,
   TocItem,
 } from './contract';
 export {

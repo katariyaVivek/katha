@@ -3,7 +3,7 @@ import { defineConfig, devices } from '@playwright/test';
 // Set PW_CHROMIUM_PATH to use a Chromium that is already installed instead of Playwright's own.
 const executablePath = process.env.PW_CHROMIUM_PATH;
 
-const axeReporter: [string, { minScans: number }] = ['./e2e/axe-score-reporter.ts', { minScans: 134 }];
+const axeReporter: [string, { minScans: number }] = ['./e2e/axe-score-reporter.ts', { minScans: 156 }];
 
 export default defineConfig({
   testDir: 'e2e',

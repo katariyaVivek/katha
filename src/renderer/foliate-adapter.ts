@@ -16,7 +16,9 @@ import {
   type ReadingTheme,
   type ReadingTypography,
   type RenditionOrientation,
+  type TextSelectionChangeHandler,
 } from './contract';
+import { createHighlightsController } from './foliate-highlights';
 import {
   analyzeBookLayouts,
   closeFoliateSession,
@@ -31,7 +33,8 @@ import { createNavigationController } from './foliate-navigation';
 import { createPositionTracker, type ResolvedNavigationTarget } from './foliate-position';
 import type { FoliateRollMode } from './foliate-roll';
 import { createScrollController } from './foliate-scroll';
-import { createSearchController } from './foliate-search';
+import { createSearchController, type CreateOverlayerDetail } from './foliate-search';
+import { Overlayer } from './vendor/foliate-js/overlayer.js';
 import {
   buildReaderContentStyles,
   createReaderStylesManager,
@@ -87,6 +90,8 @@ export interface FoliateRendererOptions {
   readonly onFootnoteActivate?: FootnoteActivateHandler;
   /** Optional callback invoked when an allowed external link (`http:`, `https:`, or `mailto:`) is activated inside chapter content. */
   readonly onExternalLinkActivate?: ExternalLinkActivateHandler;
+  /** Optional callback invoked when the active text selection inside chapter content changes. */
+  readonly onTextSelectionChange?: TextSelectionChangeHandler;
 }
 
 /**
@@ -99,6 +104,7 @@ export class FoliateBookRenderer implements BookRenderer {
   private readonly onContentKeydown: ContentKeydownHandler | undefined;
   private readonly onFootnoteActivate: FootnoteActivateHandler | undefined;
   private readonly onExternalLinkActivate: ExternalLinkActivateHandler | undefined;
+  private readonly onTextSelectionChange: TextSelectionChangeHandler | undefined;
 
   constructor(options?: FoliateRendererOptions) {
     this.container = options?.container;
@@ -106,6 +112,7 @@ export class FoliateBookRenderer implements BookRenderer {
     this.onContentKeydown = options?.onContentKeydown;
     this.onFootnoteActivate = options?.onFootnoteActivate;
     this.onExternalLinkActivate = options?.onExternalLinkActivate;
+    this.onTextSelectionChange = options?.onTextSelectionChange;
   }
 
   async open(source: BookSource, options?: OpenBookOptions): Promise<BookSession> {
@@ -175,6 +182,7 @@ export class FoliateBookRenderer implements BookRenderer {
     const onContentKeydown = this.onContentKeydown;
     const onFootnoteActivate = this.onFootnoteActivate;
     const onExternalLinkActivate = this.onExternalLinkActivate;
+    const onTextSelectionChange = this.onTextSelectionChange;
     let closed = false;
     let rendererEl: FoliateRendererElement | null = null;
     let currentEngine: FoliateEngineKind | null = null;
@@ -249,6 +257,29 @@ export class FoliateBookRenderer implements BookRenderer {
       assertOpen,
     });
 
+    const highlightsController = createHighlightsController({
+      book,
+      sections,
+      metadata,
+      getRendererEl: () => rendererEl,
+      isFixedLayout: isSectionFixed,
+      getPosition: positions.getPosition,
+      getTheme: () => activeTheme,
+      ...(onTextSelectionChange !== undefined ? { onTextSelectionChange } : {}),
+      isClosed: () => closed,
+      assertOpen,
+    });
+
+    const handleCreateOverlayer = (detail: CreateOverlayerDetail): void => {
+      if (isSectionFixed(detail.index) || closed) {
+        return;
+      }
+      const overlayer = new Overlayer();
+      detail.attach(overlayer);
+      searchController.attachOverlayer(detail.index, detail.doc, overlayer);
+      highlightsController.attachOverlayer(detail.index, detail.doc, overlayer);
+    };
+
     if (isMixedLayout) {
       const switchToTarget = async (target: ResolvedNavigationTarget): Promise<void> => {
         if (closed || !container) {
@@ -279,6 +310,7 @@ export class FoliateBookRenderer implements BookRenderer {
         detachContainerKeydown = null;
         currentEngine = null;
         searchController.clearAttachedOverlayers();
+        highlightsController.clearAttachedOverlayers();
 
         styles.updateStyles(
           targetIsFixed || isRollLayout
@@ -306,7 +338,8 @@ export class FoliateBookRenderer implements BookRenderer {
           ...(onFootnoteActivate !== undefined ? { onFootnoteActivate } : {}),
           ...(onExternalLinkActivate !== undefined ? { onExternalLinkActivate } : {}),
           onNavigateTarget: switchToTarget,
-          onCreateOverlayer: searchController.handleCreateOverlayer,
+          onCreateOverlayer: handleCreateOverlayer,
+          onDocumentLoaded: highlightsController.handleDocumentLoaded,
           onRelocate: positions.handleRelocate,
           setRendererEl: (el) => {
             if (!closed && switchToken === layoutSwitchToken) {
@@ -354,7 +387,8 @@ export class FoliateBookRenderer implements BookRenderer {
         ...(this.onFootnoteActivate !== undefined ? { onFootnoteActivate: this.onFootnoteActivate } : {}),
         ...(this.onExternalLinkActivate !== undefined ? { onExternalLinkActivate: this.onExternalLinkActivate } : {}),
         ...(navigateToTarget !== undefined ? { onNavigateTarget: navigateToTarget } : {}),
-        onCreateOverlayer: searchController.handleCreateOverlayer,
+        onCreateOverlayer: handleCreateOverlayer,
+        onDocumentLoaded: highlightsController.handleDocumentLoaded,
         onRelocate: positions.handleRelocate,
         setRendererEl: (el) => {
           rendererEl = el;
@@ -445,7 +479,8 @@ export class FoliateBookRenderer implements BookRenderer {
             scroll,
             ...(onContentKeydown !== undefined ? { onContentKeydown } : {}),
             ...(onFootnoteActivate !== undefined ? { onFootnoteActivate } : {}),
-            onCreateOverlayer: searchController.handleCreateOverlayer,
+            onCreateOverlayer: handleCreateOverlayer,
+            onDocumentLoaded: highlightsController.handleDocumentLoaded,
             onRelocate: positions.handleRelocate,
             setRendererEl: (el) => {
               if (!closed && switchToken === layoutSwitchToken) {
@@ -475,6 +510,7 @@ export class FoliateBookRenderer implements BookRenderer {
         if (layout === 'paginated' && currentEngine === 'paginator') {
           positions.refreshBoundaries();
         }
+        highlightsController.redraw(activeTheme);
       },
       currentTypography(): ReadingTypography {
         assertOpen();
@@ -505,6 +541,7 @@ export class FoliateBookRenderer implements BookRenderer {
             rendererEl.setAttribute('margin', marginAttrs.margin);
             rendererEl.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
           }
+          highlightsController.redraw(activeTheme);
         }
       },
       currentTheme(): ReadingTheme | undefined {
@@ -522,6 +559,7 @@ export class FoliateBookRenderer implements BookRenderer {
           return;
         }
         styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());
+        highlightsController.redraw(activeTheme);
       },
       currentPosition(): BookPosition {
         assertOpen();
@@ -547,10 +585,23 @@ export class FoliateBookRenderer implements BookRenderer {
           searchController.clearSearchHighlights();
         }
       },
+      getSelectedTextRange: highlightsController.getSelectedTextRange,
+      selectSentenceForHighlight: highlightsController.selectSentenceForHighlight,
+      clearHighlightSelection: () => {
+        if (!closed) {
+          highlightsController.clearHighlightSelection();
+        }
+      },
+      setHighlights: (highlights) => {
+        if (!closed) {
+          highlightsController.setHighlights(highlights);
+        }
+      },
       async close(): Promise<void> {
         if (closed) return;
         closed = true;
         searchController.destroy();
+        highlightsController.destroy();
         await closeFoliateSession({
           getRendererEl: () => rendererEl,
           setRendererEl: (el) => {

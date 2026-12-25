@@ -241,6 +241,7 @@ export interface MountFoliateViewOptions {
   readonly onExternalLinkActivate?: ExternalLinkActivateHandler;
   readonly onNavigateTarget?: (target: ResolvedNavigationTarget) => Promise<void>;
   readonly onCreateOverlayer?: (detail: CreateOverlayerDetail) => void;
+  readonly onDocumentLoaded?: (doc: Document, sectionIndex: number | undefined) => void;
   readonly onRelocate: (
     detail: { index?: number; range?: Range | null; fraction?: number } | undefined,
   ) => void;
@@ -291,6 +292,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     onExternalLinkActivate,
     onNavigateTarget,
     onCreateOverlayer,
+    onDocumentLoaded,
     onRelocate,
     setRendererEl,
     getRendererEl,
@@ -365,6 +367,8 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
         onExternalLinkActivate,
         onNavigateTarget,
       );
+
+      onDocumentLoaded?.(doc, detail.index);
     });
 
     if (!isFixedLayout && onCreateOverlayer) {
