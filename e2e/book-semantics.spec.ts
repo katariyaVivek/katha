@@ -1,7 +1,6 @@
-import AxeBuilder from '@axe-core/playwright';
 import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
-import { WCAG_TAGS } from './a11y';
+import { runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
 
 // Valid 1x1 PNG data URI for offline image fixtures
@@ -211,12 +210,6 @@ async function waitForChapterFrameWithText(page: Page, expectedText: string): Pr
     )
     .toBe(true);
   return matchedFrame!;
-}
-
-async function assertAxeClean(page: Page, label: string): Promise<void> {
-  const results = await new AxeBuilder({ page }).withTags([...WCAG_TAGS]).analyze();
-  expect(results.violations, `expected zero WCAG 2.2 AA violations in ${label}`).toEqual([]);
-  expect(results.incomplete, `expected zero axe-core incomplete checks in ${label}`).toEqual([]);
 }
 
 test.describe('M2 book semantics and screen-reader accessibility', () => {
@@ -555,11 +548,11 @@ test.describe('M2 book semantics and screen-reader accessibility', () => {
         await page.getByRole('button', { name: 'Table of contents' }).click();
         await page.getByRole('tab', { name: 'Headings' }).click();
         await expect(page.getByRole('button', { name: /Heading level 2: Harbor Landmarks/i })).toBeVisible();
-        await assertAxeClean(page, `${mode.name} (Headings tab)`);
+        await runAxeScan(page, testInfo, `${mode.name} (Headings tab)`);
 
         await page.getByRole('tab', { name: 'Pages' }).click();
         await expect(page.getByLabel('Go to print page')).toBeVisible();
-        await assertAxeClean(page, `${mode.name} (Pages tab)`);
+        await runAxeScan(page, testInfo, `${mode.name} (Pages tab)`);
 
         const overflow = await page.evaluate(() => ({
           scrollWidth: document.documentElement.scrollWidth,

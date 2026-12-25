@@ -209,6 +209,212 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     expect(pageErrors).toEqual([]);
   });
 
+  test('refreshes Who\'s who on heading selection, next/previous heading, page-list button, and go-to-page jump without spoilers', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-9999-4aaa-8bbb-cccccccccccc</dc:identifier>
+    <dc:title>Treasure Island Semantics</dc:title>
+    <dc:creator>Robert Louis Stevenson</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: At the Benbow Inn</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: At the Bristol Docks</a></li>
+      </ol>
+    </nav>
+    <nav epub:type="page-list">
+      <h1>Pages</h1>
+      <ol>
+        <li><a href="chapter1.xhtml#p1">1</a></li>
+        <li><a href="chapter1.xhtml#p2">2</a></li>
+        <li><a href="chapter2.xhtml#p3">3</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head>
+    <title>Chapter 1: At the Benbow Inn</title>
+    <style>
+      .col-break { break-before: column; -webkit-column-break-before: always; }
+    </style>
+  </head>
+  <body>
+    <span epub:type="pagebreak" id="p1" title="1"></span>
+    <h1 id="h-benbow">Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins kept watch by the hearth of the Benbow Inn when Billy Bones arrived with his heavy sea-chest.</p>
+    <p>"Bring me a glass of rum, lad," said Billy Bones, and Jim hurried to obey. Captain Bones paced the parlor floor.</p>
+    <p>That evening Dr. Livesey rode up from the village. Doctor Livesey warned Billy Bones to keep his temper in check.</p>
+    <section class="col-break">
+      <span epub:type="pagebreak" id="p2" title="2"></span>
+      <h2 id="h-spyglass">The Spyglass Rumor</h2>
+      <p>On the misty road outside the inn, Captain Smollett strode briskly toward the lantern light and greeted Jim Hawkins.</p>
+      <p>"Keep a sharp lookout, lad," said Captain Smollett, inspecting the harbor chart. Alexander Smollett warned Billy Bones that rough weather was coming.</p>
+      <p>Smollett spoke quietly with Dr. Livesey before returning to the road. Captain Smollett left his compass on the table.</p>
+    </section>
+  </body>
+</html>`;
+
+    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Chapter 2: At the Bristol Docks</title></head>
+  <body>
+    <span epub:type="pagebreak" id="p3" title="3"></span>
+    <h1 id="h-bristol">Chapter 2: At the Bristol Docks</h1>
+    <p>Weeks later, Squire Trelawney greeted Jim Hawkins and Dr. Livesey along the busy quays of Bristol.</p>
+    <p>"I have hired the finest ship and cook in England," declared Squire Trelawney. Trelawney pointed toward a cheerful man on a crutch.</p>
+    <p>Long John Silver stepped forward with a broad smile. "Welcome aboard the Hispaniola, young Jim Hawkins," said Long John Silver.</p>
+    <p>Silver shook hands with Dr. Livesey and assured Squire Trelawney that John Silver knew every reef in the southern seas.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    const whosWhoToggle = page.locator('#whos-who-toggle');
+    const whosWhoList = page.locator('#whos-who-list');
+
+    await page.setViewportSize({ width: 900, height: 720 });
+    await openEpubBuffer(page, epubBuffer, 'treasure-island-semantics.epub');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    // Switch to paginated mode so intra-chapter page breaks isolate Page 1 from Page 2
+    await page.getByLabel('Layout').selectOption('paginated');
+    await expect(page.locator('#status-region')).toContainText('Switched to paginated mode.');
+
+    // Open Who's who panel on Chapter 1, Page 1
+    await whosWhoToggle.click();
+    await expect(whosWhoList).toBeVisible();
+    await expect(whosWhoList).toContainText('Jim Hawkins');
+    await expect(whosWhoList).toContainText('Billy Bones');
+    await expect(whosWhoList).not.toContainText('Smollett');
+    await expect(whosWhoList).not.toContainText('Silver');
+    await expect(whosWhoList).not.toContainText('Trelawney');
+
+    // 1. Select a heading (Headings tab): forward to Page 2 heading, then backward to Page 1 heading
+    await page.getByRole('button', { name: 'Table of contents' }).click();
+    await page.getByRole('tab', { name: 'Headings' }).click();
+    await page.getByRole('button', { name: /Heading level 2: The Spyglass Rumor/i }).click();
+    await expect(page.locator('#status-region')).toContainText('Moved to heading level 2: "The Spyglass Rumor"');
+    await whosWhoToggle.click();
+    await expect(whosWhoList).toContainText('Smollett');
+    await expect(whosWhoList).not.toContainText('Silver');
+
+    await page.getByRole('button', { name: 'Table of contents' }).click();
+    await page.getByRole('tab', { name: 'Headings' }).click();
+    await page.getByRole('button', { name: /Heading level 1: Chapter 1: At the Benbow Inn/i }).click();
+    await expect(page.locator('#status-region')).toContainText(
+      'Moved to heading level 1: "Chapter 1: At the Benbow Inn"',
+    );
+    await whosWhoToggle.click();
+    await expect(whosWhoList).toContainText('Jim Hawkins');
+    await expect(whosWhoList).not.toContainText('Smollett');
+    await expect(whosWhoList).not.toContainText('Silver');
+
+    // 2. Next / previous heading (Alt+] / Alt+[) with Who's who panel open live
+    await page.keyboard.press('Alt+BracketRight');
+    await expect(page.locator('#status-region')).toContainText('Moved to heading level 2: "The Spyglass Rumor"');
+    await expect(whosWhoList).toBeVisible();
+    await expect(whosWhoList).toContainText('Smollett');
+
+    await page.keyboard.press('Alt+BracketRight');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await expect(page.locator('#status-region')).toContainText(
+      'Moved to heading level 1: "Chapter 2: At the Bristol Docks"',
+    );
+    await expect(whosWhoList).toContainText('Silver');
+    await expect(whosWhoList).toContainText('Trelawney');
+
+    await page.keyboard.press('Alt+BracketLeft');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(page.locator('#status-region')).toContainText('Moved to heading level 2: "The Spyglass Rumor"');
+    await expect(whosWhoList).toContainText('Smollett');
+    await expect(whosWhoList).not.toContainText('Silver');
+    await expect(whosWhoList).not.toContainText('Trelawney');
+
+    // 3. Go to page N (Alt+G / Go to print page form): jump forward to page 3, then back to page 1
+    await page.keyboard.press('Alt+KeyG');
+    const pageInput = page.getByLabel('Go to print page');
+    await expect(pageInput).toBeFocused();
+    await pageInput.fill('3');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await whosWhoToggle.click();
+    await expect(whosWhoList).toContainText('Silver');
+    await expect(whosWhoList).toContainText('Trelawney');
+
+    await page.keyboard.press('Alt+KeyG');
+    await expect(pageInput).toBeFocused();
+    await pageInput.fill('1');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await whosWhoToggle.click();
+    await expect(whosWhoList).toContainText('Jim Hawkins');
+    await expect(whosWhoList).not.toContainText('Smollett');
+    await expect(whosWhoList).not.toContainText('Silver');
+    await expect(whosWhoList).not.toContainText('Trelawney');
+
+    // 4. Go to a page-list page (Pages tab buttons): click Page 3, then click Page 1
+    await page.getByRole('button', { name: 'Table of contents' }).click();
+    await page.getByRole('tab', { name: 'Pages' }).click();
+    await page.getByRole('button', { name: 'Page 3' }).click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await whosWhoToggle.click();
+    await expect(whosWhoList).toContainText('Silver');
+    await expect(whosWhoList).toContainText('Trelawney');
+
+    await page.getByRole('button', { name: 'Table of contents' }).click();
+    await page.getByRole('tab', { name: 'Pages' }).click();
+    await page.getByRole('button', { name: 'Page 1' }).click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await whosWhoToggle.click();
+    await expect(whosWhoList).toContainText('Jim Hawkins');
+    await expect(whosWhoList).not.toContainText('Smollett');
+    await expect(whosWhoList).not.toContainText('Silver');
+    await expect(whosWhoList).not.toContainText('Trelawney');
+
+    expect(pageErrors).toEqual([]);
+  });
+
   test('opens a character in the panel when selecting their name via pointer or keyboard', async ({
     page,
   }) => {
