@@ -695,22 +695,50 @@ export const W3C_CHECKS = [
   {
     id: 'cnt-svg-embedded',
     group: 'cnt',
-    description: 'Verifies an inline `<svg>` embedded in an XHTML document renders with a non-zero bounding box.',
+    description:
+      'Verifies an inline `<svg>` embedded in an XHTML document renders its `.fil0` `<path>` graphics with non-zero geometry, red fill, and visible painted pixels.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
       }
-      const rect = await settled.frame.evaluate(() => {
+      const info = await settled.frame.evaluate(() => {
         const svg = document.querySelector('svg');
         if (!svg) return null;
         const r = svg.getBoundingClientRect();
-        return { width: r.width, height: r.height };
+        const paths = [...svg.querySelectorAll('path.fil0')].map((p) => {
+          const pr = p.getBoundingClientRect();
+          return {
+            width: pr.width,
+            height: pr.height,
+            fill: getComputedStyle(p).fill,
+          };
+        });
+        return { width: r.width, height: r.height, paths };
       });
-      if (!rect || rect.width <= 0 || rect.height <= 0) {
-        return { pass: false, detail: `Inline SVG not rendered (${JSON.stringify(rect)})` };
+      if (
+        !info ||
+        info.width <= 0 ||
+        info.height <= 0 ||
+        info.paths.length < 2 ||
+        info.paths.some((p) => p.width <= 0 || p.height <= 0 || p.fill !== 'rgb(255, 0, 0)')
+      ) {
+        return { pass: false, detail: `Inline SVG graphics or styles not rendered (${JSON.stringify(info)})` };
       }
-      return { pass: true, detail: `Inline SVG rendered (${Math.round(rect.width)}x${Math.round(rect.height)}px)` };
+      const painted = await screenshotDiffsWhenStyleOverridden(
+        settled.frame,
+        'svg',
+        'svg',
+        'visibility',
+        'hidden',
+      );
+      if (!painted.found || !painted.differs) {
+        return { pass: false, detail: 'Inline SVG rendered identical pixels to visibility: hidden' };
+      }
+      return {
+        pass: true,
+        detail: `Inline SVG rendered ${info.paths.length} red paths (${Math.round(info.width)}x${Math.round(info.height)}px) with visible pixels`,
+      };
     },
   },
   {

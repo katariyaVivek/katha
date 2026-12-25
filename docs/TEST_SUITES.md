@@ -75,7 +75,7 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | W3C Test ID | Group | Automated Check Verifies |
 |---|---|---|
 | `cnt-xhtml-support` | `cnt` | Verifies an XHTML spine content document renders its expected body text inside the chapter frame. |
-| `cnt-svg-embedded` | `cnt` | Verifies an inline `<svg>` embedded in an XHTML document renders with a non-zero bounding box. |
+| `cnt-svg-embedded` | `cnt` | Verifies an inline `<svg>` embedded in an XHTML document renders its `.fil0` `<path>` graphics with non-zero geometry, red fill, and visible painted pixels. |
 | `cnt-svg-support` | `cnt` | Verifies a standalone SVG spine content document (`content_001.svg`) renders an `<svg>` (either as document root or inside a SEC-02 CSP XHTML wrapper) with graphics elements and non-zero dimensions. |
 | `cnt-svg-css` | `cnt` | Verifies CSS rules inside a standalone SVG spine document apply computed fill/stroke styles to `.fil0`. |
 | `cnt-svg-css-inclusion` | `cnt` | Verifies XHTML `<style>` CSS rules apply to an inline `<svg>` element (`.fil0` receives `#star` fill and green stroke). |

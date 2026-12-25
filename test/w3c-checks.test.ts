@@ -1575,4 +1575,92 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await check.run(createCtx(createFxlPage([[1], [2, 3], [4]], { jumpToPage1OnBack: true })))).pass).toBe(false);
     }, 10_000);
   });
+
+  describe('cnt-svg-embedded', () => {
+    function createEmbeddedSvgPage(
+      info: { width: number; height: number; paths: Array<{ width: number; height: number; fill: string }> } | null,
+      painted = true,
+    ) {
+      let overridden = false;
+      const frame = createMockFrame(
+        (fnSource, arg) => {
+          if (fnSource.includes('setProperty') && arg && typeof arg === 'object' && 'val' in arg) {
+            overridden = true;
+            return { found: true, value: '', priority: '' };
+          }
+          if (fnSource.includes('removeProperty')) {
+            overridden = false;
+            return undefined;
+          }
+          return info;
+        },
+        'blob:http://127.0.0.1/chapter-1',
+        {
+          screenshotHandler: () => Buffer.from(!painted || overridden ? 'blank-bg' : 'red-svg-pixels'),
+        },
+      );
+      return createMockPage({ frames: [frame] });
+    }
+
+    it('passes when inline <svg> renders red .fil0 paths with non-zero bounds and painted pixels', async () => {
+      const check = await getCheck('cnt-svg-embedded');
+      const page = createEmbeddedSvgPage({
+        width: 404,
+        height: 355,
+        paths: [
+          { width: 404, height: 355, fill: 'rgb(255, 0, 0)' },
+          { width: 237, height: 129, fill: 'rgb(255, 0, 0)' },
+        ],
+      });
+      expect((await check.run(createCtx(page))).pass).toBe(true);
+    });
+
+    it('fails on empty <svg>, wrong fill, zero-sized path, or unpainted pixels', async () => {
+      const check = await getCheck('cnt-svg-embedded');
+
+      // Empty <svg> with non-zero bounding box but stripped paths -> must fail.
+      expect((await check.run(createCtx(createEmbeddedSvgPage({ width: 404, height: 355, paths: [] })))).pass).toBe(
+        false,
+      );
+
+      // Stripped CSS (default black fill instead of red) -> must fail.
+      expect(
+        (
+          await check.run(
+            createCtx(
+              createEmbeddedSvgPage({
+                width: 404,
+                height: 355,
+                paths: [
+                  { width: 404, height: 355, fill: 'rgb(0, 0, 0)' },
+                  { width: 237, height: 129, fill: 'rgb(0, 0, 0)' },
+                ],
+              }),
+            ),
+          )
+        ).pass,
+      ).toBe(false);
+
+      // Unpainted/invisible SVG matching visibility: hidden -> must fail.
+      expect(
+        (
+          await check.run(
+            createCtx(
+              createEmbeddedSvgPage(
+                {
+                  width: 404,
+                  height: 355,
+                  paths: [
+                    { width: 404, height: 355, fill: 'rgb(255, 0, 0)' },
+                    { width: 237, height: 129, fill: 'rgb(255, 0, 0)' },
+                  ],
+                },
+                false,
+              ),
+            ),
+          )
+        ).pass,
+      ).toBe(false);
+    });
+  });
 });
