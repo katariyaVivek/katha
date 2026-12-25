@@ -12,6 +12,7 @@ export class FixedLayout extends HTMLElement {
   setFrameTitle(title: string): void;
   canStepWithinSpread?(dir: number): boolean;
   getCurrentSpreadSectionRange?(): { readonly firstIndex: number; readonly lastIndex: number } | null;
+  scrollRangeIntoView?(sectionIndex: number, range: Range, options?: { readonly instant?: boolean }): boolean;
   getContents(): Array<{ index: number; doc: Document; overlayer?: unknown }>;
   destroy(): void;
 }

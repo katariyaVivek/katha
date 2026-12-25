@@ -15,7 +15,14 @@ interface ReaderThemePalette {
   readonly color: string;
   readonly link: string;
   readonly visited: string;
+  readonly highlightBg: string;
+  readonly highlightColor: string;
+  readonly highlightOutline: string;
+  readonly highlightUnderline: string;
 }
+
+const READ_ALOUD_HIGHLIGHT_SELECTOR =
+  'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"]';
 
 const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> = {
   light: {
@@ -24,6 +31,10 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     color: '#1f1b16',
     link: '#0b4f8c',
     visited: '#5b2c6f',
+    highlightBg: '#fef08a',
+    highlightColor: '#111827',
+    highlightOutline: '#92400e',
+    highlightUnderline: '#92400e',
   },
   sepia: {
     colorScheme: 'light',
@@ -31,6 +42,10 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     color: '#2c2115',
     link: '#0b4f8c',
     visited: '#5b2c6f',
+    highlightBg: '#fde68a',
+    highlightColor: '#1c140a',
+    highlightOutline: '#78350f',
+    highlightUnderline: '#78350f',
   },
   dark: {
     colorScheme: 'dark',
@@ -38,6 +53,10 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     color: '#ece6dc',
     link: '#9cc2ff',
     visited: '#d0b3ff',
+    highlightBg: '#4a3700',
+    highlightColor: '#ffffff',
+    highlightOutline: '#fbbf24',
+    highlightUnderline: '#fbbf24',
   },
   'high-contrast': {
     colorScheme: 'dark',
@@ -45,8 +64,49 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     color: '#ffffff',
     link: '#9cc2ff',
     visited: '#d0b3ff',
+    highlightBg: '#ffea00',
+    highlightColor: '#000000',
+    highlightOutline: '#ffffff',
+    highlightUnderline: '#000000',
   },
 };
+
+function buildReadAloudHighlightRule(
+  bg: string,
+  color: string,
+  outlineColor: string,
+  underlineColor: string,
+  extra = '',
+): string {
+  return `${READ_ALOUD_HIGHLIGHT_SELECTOR} {${extra}
+  background-color: ${bg} !important;
+  color: ${color} !important;
+  outline: 2px solid ${outlineColor} !important;
+  outline-offset: 1px;
+  border-radius: 2px;
+  text-decoration-line: underline !important;
+  text-decoration-style: solid !important;
+  text-decoration-thickness: 2px !important;
+  text-decoration-color: ${underlineColor} !important;
+  text-underline-offset: 0.15em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}`;
+}
+
+const FORCED_COLORS_READ_ALOUD_RULE = `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
+    forced-color-adjust: none;
+    background-color: Highlight !important;
+    color: HighlightText !important;
+    outline: 2px solid Highlight !important;
+    outline-offset: 1px;
+    border-radius: 2px;
+    text-decoration-line: underline !important;
+    text-decoration-style: solid !important;
+    text-decoration-thickness: 2px !important;
+    text-decoration-color: HighlightText !important;
+    text-underline-offset: 0.15em;
+  }`;
 
 const THEME_CONTENT_ELEMENTS = [
   'p',
@@ -237,8 +297,15 @@ a:any-link :is(${THEME_CONTENT_SELECTOR}) {
 a:visited,
 a:visited :is(${THEME_CONTENT_SELECTOR}) {
   color: ${palette.visited} !important;
-}`
-    : `@media (prefers-color-scheme: dark) {
+}
+${buildReadAloudHighlightRule(
+  palette.highlightBg,
+  palette.highlightColor,
+  palette.highlightOutline,
+  palette.highlightUnderline,
+)}`
+    : `${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
+@media (prefers-color-scheme: dark) {
   body {
     color: #ece6dc;
   }
@@ -247,6 +314,12 @@ a:visited :is(${THEME_CONTENT_SELECTOR}) {
   }
   a:visited {
     color: #d0b3ff;
+  }
+  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
+    background-color: #4a3700 !important;
+    color: #ffffff !important;
+    outline-color: #fbbf24 !important;
+    text-decoration-color: #fbbf24 !important;
   }
 }
 @media (prefers-contrast: more) {
@@ -260,6 +333,12 @@ a:visited :is(${THEME_CONTENT_SELECTOR}) {
   a:visited {
     color: #551a8b;
   }
+  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
+    background-color: #ffea00 !important;
+    color: #000000 !important;
+    outline-color: #000000 !important;
+    text-decoration-color: #000000 !important;
+  }
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   body {
@@ -271,6 +350,12 @@ a:visited :is(${THEME_CONTENT_SELECTOR}) {
   }
   a:visited {
     color: #d0b3ff;
+  }
+  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
+    background-color: #ffea00 !important;
+    color: #000000 !important;
+    outline-color: #ffffff !important;
+    text-decoration-color: #000000 !important;
   }
 }`;
 
@@ -298,6 +383,7 @@ a:visited :is(${THEME_CONTENT_SELECTOR}) {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+${FORCED_COLORS_READ_ALOUD_RULE}
 }`
     : `@media (forced-colors: active) {
   body {
@@ -314,6 +400,7 @@ a:visited :is(${THEME_CONTENT_SELECTOR}) {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+${FORCED_COLORS_READ_ALOUD_RULE}
 }`;
 
   return `
@@ -370,6 +457,7 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
+${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
 @media (forced-colors: active) {
   :where(html) {
     color-scheme: light dark;
@@ -390,6 +478,7 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+${FORCED_COLORS_READ_ALOUD_RULE}
 }
 @media (prefers-reduced-motion: reduce) {
   html {

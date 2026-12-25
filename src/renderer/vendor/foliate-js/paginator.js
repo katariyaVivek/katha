@@ -999,6 +999,68 @@ export class Paginator extends HTMLElement {
         this.#pendingScrollTarget = null
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation')
     }
+    async scrollRangeIntoView(range, { instant = false } = {}) {
+        if (!this.#view || !range) return false
+        const rects = uncollapse(range)?.getClientRects?.()
+        if (!rects || rects.length === 0) return false
+        const nonZero = Array.from(rects).filter(r => r.width > 0 && r.height > 0)
+        const targetRects = nonZero.length > 0 ? nonZero : [rects[0]]
+        const mapRect = this.#getRectMapper()
+        let mappedStart = Infinity
+        let mappedEnd = -Infinity
+        for (const r of targetRects) {
+            const m = mapRect(r)
+            if (m.left < mappedStart) mappedStart = m.left
+            if (m.right > mappedEnd) mappedEnd = m.right
+        }
+        if (!Number.isFinite(mappedStart) || !Number.isFinite(mappedEnd)) return false
+
+        if (!this.scrolled) {
+            if (!this.size || this.pages <= 2) return false
+            const rawPage = Math.floor(mappedStart / this.size) + (this.#rtl ? -1 : 1)
+            const targetPage = Math.max(1, Math.min(this.pages - 2, rawPage))
+            if (targetPage === this.page) return false
+            await this.#scrollToPage(targetPage, 'read-aloud')
+            return true
+        }
+
+        const element = this.#container
+        const prop = this.scrollProp
+        const axis = prop === 'scrollLeft' ? 'left' : 'top'
+        const clientSize = this.size
+        if (clientSize <= 0) return false
+        const scrollSize = prop === 'scrollLeft' ? element.scrollWidth : element.scrollHeight
+        const maxScroll = Math.max(0, scrollSize - clientSize)
+        if (maxScroll <= 0) return false
+
+        const visibleStart = this.start
+        const visibleEnd = this.end
+        const pad = Math.min(48, Math.round(clientSize * 0.15))
+        const alreadyInView =
+            (mappedStart >= visibleStart + pad && mappedEnd <= visibleEnd - pad) ||
+            (mappedEnd - mappedStart >= clientSize - pad * 2 &&
+                mappedStart >= visibleStart &&
+                mappedStart <= visibleStart + pad)
+        if (alreadyInView) return false
+
+        const desiredOffset = Math.max(
+            0,
+            Math.min(maxScroll, mappedStart - Math.round(clientSize * 0.25)),
+        )
+        const sign = this.#vertical ? -1 : 1
+        const target = sign * desiredOffset
+        const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
+        const behavior = instant || reducedMotion ? 'instant' : 'smooth'
+
+        this.#justAnchored = false
+        this.#pendingScrollTarget = null
+        if (typeof element.scrollTo === 'function') {
+            element.scrollTo({ [axis]: target, behavior })
+        } else {
+            element[prop] = target
+        }
+        return true
+    }
     async #scrollToAnchor(anchor, reason = 'anchor') {
         if (this.scrolled && reason === 'anchor' && this.#pendingScrollTarget !== null) return
         this.#anchor = anchor

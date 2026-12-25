@@ -278,6 +278,8 @@ export interface BookSession {
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
   readSnippetAt?(position?: BookPosition, maxChars?: number): Promise<string>;
   readSectionSentences(from?: BookPosition): Promise<readonly BookSentence[]>;
+  highlightReadAloudSentence?(sentence: BookSentence): Promise<boolean>;
+  clearReadAloudHighlight?(): void;
   search(query: string, options?: SearchOptions): Promise<SearchResult>;
   goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;
   clearSearchHighlights(): void;

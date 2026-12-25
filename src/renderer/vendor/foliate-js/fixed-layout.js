@@ -121,8 +121,11 @@ export class FixedLayout extends HTMLElement {
         iframe.setAttribute('scrolling', 'no')
         iframe.setAttribute('part', 'filter')
         iframe.setAttribute('title', this.#frameTitle)
+        if (typeof index === 'number') {
+            iframe.setAttribute('data-section-index', String(index))
+        }
         this.#root.append(element)
-        if (!src) return { blank: true, element, iframe }
+        if (!src) return { index, blank: true, element, iframe }
         return new Promise(resolve => {
             iframe.addEventListener('load', async () => {
                 const doc = iframe.contentDocument
@@ -136,6 +139,7 @@ export class FixedLayout extends HTMLElement {
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = getViewport(doc, this.defaultViewport)
                 resolve({
+                    index,
                     element, iframe,
                     width: parseDimension(width),
                     height: parseDimension(height),
@@ -422,10 +426,64 @@ export class FixedLayout extends HTMLElement {
             iframe?.setAttribute('title', this.#frameTitle)
         }
     }
+    scrollRangeIntoView(sectionIndex, range, { instant = false } = {}) {
+        if (!range) return false
+        const frames = [this.#left, this.#right, this.#center]
+        const frame = frames.find(f => f && !f.blank && f.index === sectionIndex && f.iframe)
+        if (!frame?.iframe) return false
+
+        const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null
+        if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.left)) return false
+
+        const maxScrollY = Math.max(0, this.scrollHeight - this.clientHeight)
+        const maxScrollX = Math.max(0, this.scrollWidth - this.clientWidth)
+        if (maxScrollY <= 0 && maxScrollX <= 0) return false
+
+        const hostRect = this.getBoundingClientRect()
+        const iframeRect = frame.iframe.getBoundingClientRect()
+        const scaleX = iframeRect.width / Math.max(1, frame.iframe.offsetWidth || 1)
+        const scaleY = iframeRect.height / Math.max(1, frame.iframe.offsetHeight || 1)
+
+        const top = this.scrollTop + (iframeRect.top - hostRect.top) + rect.top * scaleY
+        const bottom = this.scrollTop + (iframeRect.top - hostRect.top) + rect.bottom * scaleY
+        const left = this.scrollLeft + (iframeRect.left - hostRect.left) + rect.left * scaleX
+        const right = this.scrollLeft + (iframeRect.left - hostRect.left) + rect.right * scaleX
+
+        const padY = Math.min(32, Math.round(this.clientHeight * 0.1))
+        const padX = Math.min(32, Math.round(this.clientWidth * 0.1))
+        const inViewY = maxScrollY <= 0 || (top >= this.scrollTop + padY && bottom <= this.scrollTop + this.clientHeight - padY)
+        const inViewX = maxScrollX <= 0 || (left >= this.scrollLeft + padX && right <= this.scrollLeft + this.clientWidth - padX)
+        if (inViewY && inViewX) return false
+
+        const nextTop = inViewY
+            ? this.scrollTop
+            : Math.max(0, Math.min(maxScrollY, top - Math.round(this.clientHeight * 0.25)))
+        const nextLeft = inViewX
+            ? this.scrollLeft
+            : Math.max(0, Math.min(maxScrollX, left - Math.round(this.clientWidth * 0.25)))
+
+        const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
+        const behavior = instant || reducedMotion ? 'instant' : 'smooth'
+        if (typeof this.scrollTo === 'function') {
+            this.scrollTo({ top: nextTop, left: nextLeft, behavior })
+        } else {
+            this.scrollTop = nextTop
+            this.scrollLeft = nextLeft
+        }
+        return true
+    }
     getContents() {
+        const frames = [this.#left, this.#right, this.#center]
+            .filter(f => f && !f.blank && f.iframe?.contentDocument)
+        if (frames.length > 0) {
+            return frames.map(f => ({
+                index: f.index,
+                doc: f.iframe.contentDocument,
+            }))
+        }
         return Array.from(this.#root.querySelectorAll('iframe'), frame => ({
+            index: frame.dataset?.sectionIndex != null ? Number(frame.dataset.sectionIndex) : undefined,
             doc: frame.contentDocument,
-            // TODO: index, overlayer
         }))
     }
     destroy() {

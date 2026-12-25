@@ -4,7 +4,7 @@
     "better": "lower"
   },
   "axe.scans": {
-    "value": 156,
+    "value": 163,
     "better": "higher"
   },
   "w3c.passRate": {
@@ -28,15 +28,15 @@
     "better": "higher"
   },
   "pdnc.characterRecall": {
-    "value": 0,
+    "value": 0.662866,
     "better": "higher"
   },
   "pdnc.characterRecall.dev": {
-    "value": 0,
+    "value": 0.670974,
     "better": "higher"
   },
   "pdnc.characterRecall.heldOut": {
-    "value": 0,
+    "value": 0.626126,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {

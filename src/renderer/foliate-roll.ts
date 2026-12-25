@@ -727,6 +727,59 @@ export class FoliateRoll extends BaseHTMLElement {
     return true;
   }
 
+  scrollRangeIntoView(
+    sectionIndex: number,
+    range: Range,
+    options?: { readonly instant?: boolean },
+  ): boolean {
+    if (this.#destroyed || this.#slots.length === 0 || !range) {
+      return false;
+    }
+    const slot = this.#slotBySectionIndex.get(sectionIndex);
+    if (!slot || !slot.doc) {
+      return false;
+    }
+    const rect =
+      typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null;
+    if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) {
+      return false;
+    }
+
+    const element = this.#container;
+    const viewHeight = element.clientHeight;
+    if (viewHeight <= 0) {
+      return false;
+    }
+    const maxScroll = Math.max(0, element.scrollHeight - viewHeight);
+    if (maxScroll <= 0) {
+      return false;
+    }
+
+    const rectTop = slot.element.offsetTop + rect.top;
+    const rectBottom = slot.element.offsetTop + rect.bottom;
+    const viewTop = element.scrollTop;
+    const viewBottom = viewTop + viewHeight;
+    const pad = Math.min(48, Math.round(viewHeight * 0.15));
+
+    const alreadyInView =
+      (rectTop >= viewTop + pad && rectBottom <= viewBottom - pad) ||
+      (rectBottom - rectTop >= viewHeight - pad * 2 && rectTop >= viewTop && rectTop <= viewTop + pad);
+    if (alreadyInView) {
+      return false;
+    }
+
+    const targetTop = Math.max(0, Math.min(maxScroll, rectTop - Math.round(viewHeight * 0.25)));
+    const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
+    const behavior: ScrollBehavior = options?.instant || reducedMotion ? 'instant' : 'smooth';
+
+    if (typeof element.scrollTo === 'function') {
+      element.scrollTo({ top: targetTop, behavior });
+    } else {
+      element.scrollTop = targetTop;
+    }
+    return true;
+  }
+
   getContents(): Array<{ index: number; doc: Document; overlayer?: unknown }> {
     const contents: Array<{ index: number; doc: Document; overlayer?: unknown }> = [];
     for (const slot of this.#slots) {
