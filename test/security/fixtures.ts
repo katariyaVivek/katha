@@ -1232,6 +1232,67 @@ export function createSvgHeadCspBypassEpub(): Buffer {
 }
 
 /**
+ * SEC-01 / SEC-02 fixture: structurally valid XHTML EPUB chapter with an uppercase `<HTML>` root
+ * element in the XHTML namespace attempting to bypass Layer 3 CSP injection.
+ */
+export function createUppercaseHtmlRootCspBypassEpub(): Buffer {
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<HTML xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Uppercase HTML Root</title>
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p style="color: navy">Uppercase HTML root CSP bypass attempt.</p>
+    <script>window.__kathaPwned = true;</script>
+  </body>
+</HTML>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
+/**
+ * SEC-01 / SEC-02 fixture: structurally valid XHTML EPUB chapter with a lowercase `<html>` root
+ * and an uppercase `<HEAD>` element attempting to bypass Layer 3 CSP injection.
+ */
+export function createUppercaseHeadCspBypassEpub(): Buffer {
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <HEAD>
+    <title>Uppercase HEAD</title>
+  </HEAD>
+  <body>
+    <h1>Chapter 1</h1>
+    <p style="color: navy">Uppercase HEAD element CSP bypass attempt.</p>
+    <script>window.__kathaPwned = true;</script>
+  </body>
+</html>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
+/**
+ * SEC-01 / SEC-02 fixture: structurally valid XHTML EPUB chapter with a pre-head sibling element
+ * before `<head>` under `<html>` attempting to parse content ahead of Layer 3 CSP.
+ */
+export function createPreHeadSiblingCspBypassEpub(): Buffer {
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <div id="pre-head-sibling">Pre-head sibling element</div>
+  <head>
+    <title>Pre-Head Sibling</title>
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p style="color: navy">Pre-head sibling CSP bypass attempt.</p>
+    <script>window.__kathaPwned = true;</script>
+  </body>
+</html>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
+/**
  * SEC-01 / SEC-02 fixture: structurally valid EPUB containing non-allowlisted URI scheme links
  * across HTML `<a href="mailto:...">`, SVG `<a xlink:href="ms-msdt:...">`, HTML `<area href="ftp://...">`,
  * and `<a href="custom-app://...">`, alongside a safe internal fragment link.
@@ -1565,6 +1626,27 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'XHTML chapter omitting top-level <head> with SVG-namespaced <head> attempting to drop Layer 3 CSP',
     expectArchiveValid: true,
     build: createSvgHeadCspBypassEpub,
+  },
+  {
+    id: 'uppercase-html-root-csp-bypass',
+    invariantId: 'SEC-02',
+    threatCategory: 'XHTML chapter with uppercase <HTML> root attempting to bypass Layer 3 CSP',
+    expectArchiveValid: true,
+    build: createUppercaseHtmlRootCspBypassEpub,
+  },
+  {
+    id: 'uppercase-head-csp-bypass',
+    invariantId: 'SEC-02',
+    threatCategory: 'XHTML chapter with uppercase <HEAD> element attempting to bypass Layer 3 CSP',
+    expectArchiveValid: true,
+    build: createUppercaseHeadCspBypassEpub,
+  },
+  {
+    id: 'pre-head-sibling-csp-bypass',
+    invariantId: 'SEC-02',
+    threatCategory: 'XHTML chapter with pre-head sibling element ahead of <head> attempting to bypass Layer 3 CSP',
+    expectArchiveValid: true,
+    build: createPreHeadSiblingCspBypassEpub,
   },
   {
     id: 'percent-encoded-opf-path',
