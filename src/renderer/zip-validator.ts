@@ -13,6 +13,10 @@ export interface ZipArchiveLimits {
   readonly maxEntryUncompressedBytes: number;
   readonly maxCompressionRatio: number;
   readonly maxEntryCount: number;
+  readonly maxControlXmlBytes: number;
+  readonly maxRootfiles: number;
+  readonly maxManifestItems: number;
+  readonly maxSpineItems: number;
 }
 
 /** Canonical SEC-03 archive ingestion limits (docs/SECURITY.md). */
@@ -22,6 +26,10 @@ export const EPUB_ARCHIVE_LIMITS: ZipArchiveLimits = {
   maxEntryUncompressedBytes: 50 * 1024 * 1024, // 50 MiB
   maxCompressionRatio: 100, // 100:1
   maxEntryCount: 5_000,
+  maxControlXmlBytes: 2 * 1024 * 1024, // 2 MiB
+  maxRootfiles: 16,
+  maxManifestItems: 5_000,
+  maxSpineItems: 5_000,
 };
 
 export type ZipViolationCode =
@@ -37,7 +45,11 @@ export type ZipViolationCode =
   | 'MAX_COMPRESSION_RATIO_EXCEEDED'
   | 'FORGED_UNCOMPRESSED_SIZE'
   | 'CRC32_MISMATCH'
-  | 'UNSUPPORTED_COMPRESSION_METHOD';
+  | 'UNSUPPORTED_COMPRESSION_METHOD'
+  | 'MAX_CONTROL_XML_BYTES_EXCEEDED'
+  | 'MAX_ROOTFILES_EXCEEDED'
+  | 'MAX_MANIFEST_ITEMS_EXCEEDED'
+  | 'MAX_SPINE_ITEMS_EXCEEDED';
 
 export interface ZipViolation {
   readonly code: ZipViolationCode;
@@ -954,25 +966,52 @@ function scanXmlTagsFallback(xml: string): XmlScanResult {
   return { ok: true, tags };
 }
 
-type ExtractedAttrResult =
-  | { readonly ok: true; readonly values: string[] }
+type ContainerRootfilesResult =
+  | { readonly ok: true; readonly values: string[]; readonly rootfileCount: number }
   | { readonly ok: false; readonly reason: string };
 
-function extractContainerRootfilePaths(xml: string): ExtractedAttrResult {
+interface OpfManifestItem {
+  readonly id: string | null;
+  readonly href: string | null;
+  readonly mediaType: string | null;
+  readonly properties: readonly string[];
+}
+
+type OpfStructureResult =
+  | {
+      readonly ok: true;
+      readonly manifestItems: OpfManifestItem[];
+      readonly manifestItemCount: number;
+      readonly spineItemCount: number;
+      readonly spineTocId: string | null;
+    }
+  | { readonly ok: false; readonly reason: string };
+
+function splitXmlTokens(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .trim()
+    .split(/\s+/)
+    .filter((token) => token.length > 0);
+}
+
+function extractContainerRootfilePaths(xml: string): ContainerRootfilesResult {
   if (typeof DOMParser === 'function') {
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     if (doc.getElementsByTagName('parsererror').length > 0) {
       return { ok: false, reason: 'META-INF/container.xml is not well-formed XML.' };
     }
     const values: string[] = [];
+    let rootfileCount = 0;
     for (const el of Array.from(doc.getElementsByTagName('*'))) {
       if (el.localName.toLowerCase() !== 'rootfile') continue;
+      rootfileCount += 1;
       const fullPath = el.getAttribute('full-path');
       if (fullPath !== null) {
         values.push(fullPath);
       }
     }
-    return { ok: true, values };
+    return { ok: true, values, rootfileCount };
   }
 
   const scanned = scanXmlTagsFallback(xml);
@@ -980,42 +1019,75 @@ function extractContainerRootfilePaths(xml: string): ExtractedAttrResult {
     return { ok: false, reason: `META-INF/container.xml is not well-formed XML: ${scanned.reason}` };
   }
   const values: string[] = [];
+  let rootfileCount = 0;
   for (const tag of scanned.tags) {
     if (tag.kind === 'end' || tag.localName !== 'rootfile') continue;
+    rootfileCount += 1;
     const fullPath = tag.attributes.get('full-path');
     if (fullPath !== undefined) {
       values.push(fullPath);
     }
   }
-  return { ok: true, values };
+  return { ok: true, values, rootfileCount };
 }
 
-function extractOpfManifestHrefs(xml: string, opfPath: string): ExtractedAttrResult {
+function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
   if (typeof DOMParser === 'function') {
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     if (doc.getElementsByTagName('parsererror').length > 0) {
       return { ok: false, reason: `OPF package document "${opfPath}" is not well-formed XML.` };
     }
-    const values: string[] = [];
-    for (const manifestEl of Array.from(doc.getElementsByTagName('*'))) {
-      if (manifestEl.localName.toLowerCase() !== 'manifest') continue;
-      for (const itemEl of Array.from(manifestEl.getElementsByTagName('*'))) {
-        if (itemEl.localName.toLowerCase() !== 'item') continue;
-        const href = itemEl.getAttribute('href');
-        if (href !== null) {
-          values.push(href);
+    const manifestItems: OpfManifestItem[] = [];
+    const seenManifestItems = new Set<Element>();
+    const seenSpineItemrefs = new Set<Element>();
+    let spineTocId: string | null = null;
+
+    for (const el of Array.from(doc.getElementsByTagName('*'))) {
+      const localName = el.localName.toLowerCase();
+      if (localName === 'manifest') {
+        for (const itemEl of Array.from(el.getElementsByTagName('*'))) {
+          if (itemEl.localName.toLowerCase() !== 'item' || seenManifestItems.has(itemEl)) continue;
+          seenManifestItems.add(itemEl);
+          manifestItems.push({
+            id: itemEl.getAttribute('id'),
+            href: itemEl.getAttribute('href'),
+            mediaType: itemEl.getAttribute('media-type'),
+            properties: splitXmlTokens(itemEl.getAttribute('properties')),
+          });
+        }
+      } else if (localName === 'spine') {
+        if (spineTocId === null) {
+          const tocAttr = el.getAttribute('toc')?.trim();
+          if (tocAttr && tocAttr.length > 0) {
+            spineTocId = tocAttr;
+          }
+        }
+        for (const refEl of Array.from(el.getElementsByTagName('*'))) {
+          if (refEl.localName.toLowerCase() !== 'itemref' || seenSpineItemrefs.has(refEl)) continue;
+          seenSpineItemrefs.add(refEl);
         }
       }
     }
-    return { ok: true, values };
+
+    return {
+      ok: true,
+      manifestItems,
+      manifestItemCount: seenManifestItems.size,
+      spineItemCount: seenSpineItemrefs.size,
+      spineTocId,
+    };
   }
 
   const scanned = scanXmlTagsFallback(xml);
   if (!scanned.ok) {
     return { ok: false, reason: `OPF package document "${opfPath}" is not well-formed XML: ${scanned.reason}` };
   }
-  const values: string[] = [];
+  const manifestItems: OpfManifestItem[] = [];
   let manifestDepth = 0;
+  let spineDepth = 0;
+  let spineItemCount = 0;
+  let spineTocId: string | null = null;
+
   for (const tag of scanned.tags) {
     if (tag.localName === 'manifest') {
       if (tag.kind === 'start') {
@@ -1025,23 +1097,98 @@ function extractOpfManifestHrefs(xml: string, opfPath: string): ExtractedAttrRes
       }
       continue;
     }
-    if (manifestDepth > 0 && tag.kind !== 'end' && tag.localName === 'item') {
-      const href = tag.attributes.get('href');
-      if (href !== undefined) {
-        values.push(href);
+    if (tag.localName === 'spine') {
+      if (tag.kind === 'start') {
+        spineDepth += 1;
+      } else if (tag.kind === 'end') {
+        spineDepth = Math.max(0, spineDepth - 1);
       }
+      if (tag.kind !== 'end' && spineTocId === null) {
+        const tocAttr = tag.attributes.get('toc')?.trim();
+        if (tocAttr && tocAttr.length > 0) {
+          spineTocId = tocAttr;
+        }
+      }
+      continue;
+    }
+    if (manifestDepth > 0 && tag.kind !== 'end' && tag.localName === 'item') {
+      manifestItems.push({
+        id: tag.attributes.get('id') ?? null,
+        href: tag.attributes.get('href') ?? null,
+        mediaType: tag.attributes.get('media-type') ?? null,
+        properties: splitXmlTokens(tag.attributes.get('properties')),
+      });
+    } else if (spineDepth > 0 && tag.kind !== 'end' && tag.localName === 'itemref') {
+      spineItemCount += 1;
     }
   }
-  return { ok: true, values };
+  return {
+    ok: true,
+    manifestItems,
+    manifestItemCount: manifestItems.length,
+    spineItemCount,
+    spineTocId,
+  };
 }
 
-export function validateEpubXmlReferences(entries: ReadonlyMap<string, Uint8Array>): ZipViolation[] {
-  const containerBytes = entries.get('META-INF/container.xml');
-  if (containerBytes === undefined) {
-    return [];
+function isMetaInfControlXml(entryPath: string): boolean {
+  const lower = entryPath.toLowerCase();
+  return lower.startsWith('meta-inf/') && lower.endsWith('.xml');
+}
+
+function isNavOrNcxItem(item: OpfManifestItem, spineTocId: string | null): boolean {
+  if (item.properties.some((prop) => prop.toLowerCase() === 'nav')) {
+    return true;
+  }
+  const normalizedMediaType = item.mediaType?.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (normalizedMediaType === 'application/x-dtbncx+xml') {
+    return true;
+  }
+  if (spineTocId !== null && item.id === spineTocId) {
+    return true;
+  }
+  return false;
+}
+
+export function validateEpubXmlReferences(
+  entries: ReadonlyMap<string, Uint8Array>,
+  overrides?: Partial<ZipArchiveLimits>,
+): ZipViolation[] {
+  const limits: ZipArchiveLimits = { ...EPUB_ARCHIVE_LIMITS, ...overrides };
+  const violations: ZipViolation[] = [];
+  const checkedControlXmlPaths = new Set<string>();
+
+  const checkControlXmlSize = (entryPath: string, bytes: Uint8Array): boolean => {
+    if (checkedControlXmlPaths.has(entryPath)) {
+      return bytes.byteLength <= limits.maxControlXmlBytes;
+    }
+    checkedControlXmlPaths.add(entryPath);
+    if (bytes.byteLength > limits.maxControlXmlBytes) {
+      violations.push({
+        code: 'MAX_CONTROL_XML_BYTES_EXCEEDED',
+        entry: entryPath,
+        message: `Control XML entry "${entryPath}" (${bytes.byteLength} bytes) exceeds limit (${limits.maxControlXmlBytes} bytes).`,
+      });
+      return false;
+    }
+    return true;
+  };
+
+  for (const [entryPath, entryBytes] of entries.entries()) {
+    if (isMetaInfControlXml(entryPath)) {
+      checkControlXmlSize(entryPath, entryBytes);
+    }
   }
 
-  const violations: ZipViolation[] = [];
+  const containerBytes = entries.get('META-INF/container.xml');
+  if (containerBytes === undefined) {
+    return violations;
+  }
+
+  if (!checkControlXmlSize('META-INF/container.xml', containerBytes)) {
+    return violations;
+  }
+
   const containerXml = utf8Decoder.decode(containerBytes);
   const rootfiles = extractContainerRootfilePaths(containerXml);
   if (!rootfiles.ok) {
@@ -1049,6 +1196,15 @@ export function validateEpubXmlReferences(entries: ReadonlyMap<string, Uint8Arra
       code: 'MALFORMED_ARCHIVE',
       entry: 'META-INF/container.xml',
       message: rootfiles.reason,
+    });
+    return violations;
+  }
+
+  if (rootfiles.rootfileCount > limits.maxRootfiles) {
+    violations.push({
+      code: 'MAX_ROOTFILES_EXCEEDED',
+      entry: 'META-INF/container.xml',
+      message: `META-INF/container.xml declares ${rootfiles.rootfileCount} rootfiles, exceeding limit (${limits.maxRootfiles}).`,
     });
     return violations;
   }
@@ -1090,25 +1246,63 @@ export function validateEpubXmlReferences(entries: ReadonlyMap<string, Uint8Arra
       const opfBytes = entries.get(opfPath);
       if (opfBytes === undefined) continue;
 
+      if (!checkControlXmlSize(opfPath, opfBytes)) {
+        continue;
+      }
+
       const opfSegments = opfPath.split('/');
       const opfBaseDir = opfSegments.slice(0, -1);
       const opfXml = utf8Decoder.decode(opfBytes);
-      const manifestHrefs = extractOpfManifestHrefs(opfXml, opfPath);
-      if (!manifestHrefs.ok) {
+      const opfStructure = extractOpfStructure(opfXml, opfPath);
+      if (!opfStructure.ok) {
         violations.push({
           code: 'MALFORMED_ARCHIVE',
           entry: opfPath,
-          message: manifestHrefs.reason,
+          message: opfStructure.reason,
         });
         continue;
       }
 
-      for (const rawHref of manifestHrefs.values) {
-        const hrefCheck = validateXmlReferencePath(rawHref, opfBaseDir, opfPath, 'manifest href', {
+      let exceededCardinality = false;
+      if (opfStructure.manifestItemCount > limits.maxManifestItems) {
+        violations.push({
+          code: 'MAX_MANIFEST_ITEMS_EXCEEDED',
+          entry: opfPath,
+          message: `OPF package document "${opfPath}" declares ${opfStructure.manifestItemCount} manifest items, exceeding limit (${limits.maxManifestItems}).`,
+        });
+        exceededCardinality = true;
+      }
+      if (opfStructure.spineItemCount > limits.maxSpineItems) {
+        violations.push({
+          code: 'MAX_SPINE_ITEMS_EXCEEDED',
+          entry: opfPath,
+          message: `OPF package document "${opfPath}" declares ${opfStructure.spineItemCount} spine items, exceeding limit (${limits.maxSpineItems}).`,
+        });
+        exceededCardinality = true;
+      }
+      if (exceededCardinality) {
+        continue;
+      }
+
+      for (const item of opfStructure.manifestItems) {
+        if (item.href === null) continue;
+        const hrefCheck = validateXmlReferencePath(item.href, opfBaseDir, opfPath, 'manifest href', {
           allowContainerRootClamp: true,
           validatedEntries: entries,
         });
         violations.push(...hrefCheck.violations);
+
+        if (hrefCheck.violations.length === 0 && isNavOrNcxItem(item, opfStructure.spineTocId)) {
+          const controlCandidates = new Set<string>();
+          if (hrefCheck.rawResolved !== null) controlCandidates.add(hrefCheck.rawResolved);
+          if (hrefCheck.resolved !== null) controlCandidates.add(hrefCheck.resolved);
+          for (const controlPath of controlCandidates) {
+            const controlBytes = entries.get(controlPath);
+            if (controlBytes !== undefined) {
+              checkControlXmlSize(controlPath, controlBytes);
+            }
+          }
+        }
       }
     }
   }
@@ -1312,7 +1506,7 @@ export async function validateEpubArchive(
   }
 
   if (!abortedEarly) {
-    violations.push(...validateEpubXmlReferences(validatedEntries));
+    violations.push(...validateEpubXmlReferences(validatedEntries, limits));
   }
 
   const summary = {

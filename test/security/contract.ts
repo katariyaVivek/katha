@@ -10,6 +10,10 @@ export interface ArchiveLimits {
   readonly maxEntryUncompressedBytes: number;
   readonly maxCompressionRatio: number;
   readonly maxEntryCount: number;
+  readonly maxControlXmlBytes: number;
+  readonly maxRootfiles: number;
+  readonly maxManifestItems: number;
+  readonly maxSpineItems: number;
 }
 
 export const ARCHIVE_LIMITS: ArchiveLimits = {
@@ -18,6 +22,10 @@ export const ARCHIVE_LIMITS: ArchiveLimits = {
   maxEntryUncompressedBytes: 50 * 1024 * 1024, // 50 MiB
   maxCompressionRatio: 100, // 100:1
   maxEntryCount: 5_000,
+  maxControlXmlBytes: 2 * 1024 * 1024, // 2 MiB
+  maxRootfiles: 16,
+  maxManifestItems: 5_000,
+  maxSpineItems: 5_000,
 };
 
 /**
@@ -58,7 +66,11 @@ export type ArchiveViolationCode =
   | 'MAX_COMPRESSION_RATIO_EXCEEDED'
   | 'FORGED_UNCOMPRESSED_SIZE'
   | 'CRC32_MISMATCH'
-  | 'UNSUPPORTED_COMPRESSION_METHOD';
+  | 'UNSUPPORTED_COMPRESSION_METHOD'
+  | 'MAX_CONTROL_XML_BYTES_EXCEEDED'
+  | 'MAX_ROOTFILES_EXCEEDED'
+  | 'MAX_MANIFEST_ITEMS_EXCEEDED'
+  | 'MAX_SPINE_ITEMS_EXCEEDED';
 
 export interface ArchiveViolation {
   code: ArchiveViolationCode;
@@ -310,8 +322,8 @@ export function validateZipArchive(
     }
   }
 
-  // 4. Validate internal EPUB XML references (META-INF/container.xml & OPF manifest hrefs) per SEC-04
-  violations.push(...validateEpubXmlReferences(validatedEntries));
+  // 4. Validate internal EPUB XML references (META-INF/container.xml & OPF manifest hrefs) per SEC-03 & SEC-04
+  violations.push(...validateEpubXmlReferences(validatedEntries, limits));
 
   return {
     ok: violations.length === 0,

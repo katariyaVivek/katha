@@ -1482,6 +1482,121 @@ export function createSpacePaddedOpfTraversalEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter, { contentOpf: opfWithSpacedTraversal }));
 }
 
+/**
+ * SEC-03 fixture: EPUB archive whose OPF package document exceeds ARCHIVE_LIMITS.maxControlXmlBytes
+ * (2 MiB) while staying below the 100:1 compression ratio (stored 1:1) and 50 MiB entry limit.
+ */
+export function createOversizedOpfEpub(
+  targetOpfBytes = ARCHIVE_LIMITS.maxControlXmlBytes + 64 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Oversized OPF control XML fixture.</p>');
+  const prefix = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Oversized OPF Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <!-- `;
+  const suffix = ` -->
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const padLength = Math.max(0, targetOpfBytes - Buffer.byteLength(prefix, 'utf8') - Buffer.byteLength(suffix, 'utf8'));
+  const oversizedOpf = prefix + 'x'.repeat(padLength) + suffix;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: oversizedOpf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: EPUB archive whose OPF spine declares more than ARCHIVE_LIMITS.maxSpineItems
+ * `<itemref>` elements in a compact OPF under ARCHIVE_LIMITS.maxControlXmlBytes and under 100:1 ratio.
+ */
+export function createExcessiveSpineItemsEpub(
+  spineItemCount = ARCHIVE_LIMITS.maxSpineItems + 1,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Excessive OPF spine itemref count fixture.</p>');
+  const itemrefs = '<itemref idref="ch1"/>'.repeat(spineItemCount);
+  const excessiveSpineOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Excessive Spine Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>${itemrefs}</spine>
+</package>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: excessiveSpineOpf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: structurally valid EPUB whose nav.xhtml stays under ARCHIVE_LIMITS.maxControlXmlBytes
+ * while carrying excessive TOC nodes (> 2,000), deep nesting (> 16 levels), and an oversized label (> 256 chars).
+ */
+export function createUnboundedTocEpub(
+  nodeCount = 2_050,
+  nestingDepth = 24,
+  oversizedLabelLength = 600,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<h1>Chapter 1</h1><p>Unbounded TOC normalization fixture.</p>');
+  const parts: string[] = [];
+  parts.push(`<li><a href="chapter1.xhtml#long">${'L'.repeat(oversizedLabelLength)}</a></li>`);
+
+  let nested = '<a href="chapter1.xhtml#leaf">Deep Leaf</a>';
+  for (let d = nestingDepth; d >= 1; d--) {
+    nested = `<li><a href="chapter1.xhtml#d${d}">Level ${d}</a><ol>${nested}</ol></li>`;
+  }
+  parts.push(nested);
+
+  for (let i = 0; i < nodeCount; i++) {
+    parts.push(`<li><a href="chapter1.xhtml#n${i}">Entry ${i}</a></li>`);
+  }
+
+  const unboundedNav = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>${parts.join('')}</ol>
+    </nav>
+  </body>
+</html>
+`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: CONTENT_OPF, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: unboundedNav, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1850,5 +1965,26 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'OPF manifest href with leading/trailing spaces on parent-directory traversal',
     expectArchiveValid: false,
     build: createSpacePaddedOpfTraversalEpub,
+  },
+  {
+    id: 'oversized-opf',
+    invariantId: 'SEC-03',
+    threatCategory: 'Oversized OPF package document exceeding control XML byte limit',
+    expectArchiveValid: false,
+    build: () => createOversizedOpfEpub(),
+  },
+  {
+    id: 'excessive-spine-items',
+    invariantId: 'SEC-03',
+    threatCategory: 'Excessive OPF <spine> <itemref> count exceeding spine item limit',
+    expectArchiveValid: false,
+    build: () => createExcessiveSpineItemsEpub(),
+  },
+  {
+    id: 'unbounded-toc',
+    invariantId: 'SEC-03',
+    threatCategory: 'Unbounded TOC tree with excessive nodes, deep nesting, and oversized labels',
+    expectArchiveValid: true,
+    build: () => createUnboundedTocEpub(),
   },
 ];
