@@ -345,7 +345,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
       if (!doc) return;
 
       styles.injectIntoDocument(doc);
-      enhanceDocumentSemantics(doc, metadata.language);
+      enhanceDocumentSemantics(doc);
 
       const currentRenderer = getRendererEl();
       if (currentRenderer && 'setFrameTitle' in currentRenderer) {

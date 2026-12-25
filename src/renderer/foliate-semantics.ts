@@ -73,21 +73,19 @@ function getDirectSvgChildText(svg: Element, tagName: 'title' | 'desc'): string 
 /**
  * Enhances a loaded chapter document's accessibility semantics in place (without altering
  * sanitization or CSP):
- * - Mirrors `xml:lang` onto `lang` and fills missing root `lang` from package metadata.
+ * - Mirrors `xml:lang` onto `lang` without inheriting package metadata language onto content
+ *   documents (EPUB 3 requires content documents not to inherit package `dc:language`/`xml:lang`).
  * - Associates `<figure>` `<figcaption>` text with non-decorative `<img>` via `aria-describedby`.
  * - Adds `role="img"` to accessible inline `<svg>` elements lacking an explicit role.
  * - Exposes `epub:type="pagebreak"` markers with `role="doc-pagebreak"` and `aria-label`.
  */
-export function enhanceDocumentSemantics(doc: Document, fallbackLanguage?: string): void {
+export function enhanceDocumentSemantics(doc: Document): void {
   const root = doc.documentElement;
   if (root) {
     const rootLang = (root.getAttribute?.('lang') ?? '').trim();
     const rootXmlLang = readXmlLang(root);
-    if (rootLang.length === 0) {
-      const effectiveRootLang = rootXmlLang ?? fallbackLanguage?.trim() ?? '';
-      if (effectiveRootLang.length > 0) {
-        root.setAttribute('lang', effectiveRootLang);
-      }
+    if (rootLang.length === 0 && rootXmlLang !== null) {
+      root.setAttribute('lang', rootXmlLang);
     }
   }
 

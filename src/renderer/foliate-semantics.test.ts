@@ -100,8 +100,9 @@ function createStubDoc(root: StubElement): Document {
 }
 
 describe('enhanceDocumentSemantics', () => {
-  it('mirrors xml:lang onto lang and sets root lang from fallback metadata language', () => {
-    const html = new StubElement('html');
+  it('mirrors xml:lang onto lang on root and child elements without inventing root lang', () => {
+    const htmlWithXmlLang = new StubElement('html');
+    htmlWithXmlLang.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang', 'en');
     const body = new StubElement('body');
     const frSpan = new StubElement('span', 'Bonjour');
     frSpan.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang', 'fr');
@@ -112,14 +113,20 @@ describe('enhanceDocumentSemantics', () => {
     existingSpan.setAttribute('xml:lang', 'es-MX');
 
     body.append(frSpan, deSpan, existingSpan);
-    html.append(body);
+    htmlWithXmlLang.append(body);
 
-    enhanceDocumentSemantics(createStubDoc(html), 'en');
+    enhanceDocumentSemantics(createStubDoc(htmlWithXmlLang));
 
-    expect(html.getAttribute('lang')).toBe('en');
+    expect(htmlWithXmlLang.getAttribute('lang')).toBe('en');
     expect(frSpan.getAttribute('lang')).toBe('fr');
     expect(deSpan.getAttribute('lang')).toBe('de');
     expect(existingSpan.getAttribute('lang')).toBe('es');
+
+    // Content document without lang or xml:lang must not receive an implicit lang attribute
+    const bareHtml = new StubElement('html');
+    bareHtml.append(new StubElement('body'));
+    enhanceDocumentSemantics(createStubDoc(bareHtml));
+    expect(bareHtml.getAttribute('lang')).toBeNull();
   });
 
   it('links <figure> <figcaption> to non-decorative <img> via aria-describedby and skips decorative images', () => {
