@@ -21,6 +21,19 @@ export const DEFAULT_EXCLUDED_PATHS = Object.freeze([
   'e2e/scores/',
 ]);
 
+export const DEFAULT_STRICT_PATH_PREFIXES = Object.freeze(['src/analysis/']);
+
+export const STRICT_DATA_EXTENSIONS = Object.freeze([
+  '.json',
+  '.csv',
+  '.tsv',
+  '.yaml',
+  '.yml',
+  '.txt',
+]);
+
+const STRICT_DATA_EXTENSION_SET = new Set(STRICT_DATA_EXTENSIONS);
+
 export const DEFAULT_CORPUS_DIR = '.suites/pdnc/data';
 
 const TEXT_EXTENSIONS = new Set([
@@ -147,6 +160,51 @@ const HONORIFICS = new Set([
   'signora',
   'herr',
   'frau',
+  'fraulein',
+  'signorina',
+  'mister',
+  'admiral',
+  'commander',
+  'brigadier',
+  'corporal',
+  'magistrate',
+  'bishop',
+  'archbishop',
+  'archdeacon',
+  'deacon',
+  'canon',
+  'vicar',
+  'parson',
+  'rector',
+  'curate',
+  'pastor',
+  'priest',
+  'abbot',
+  'cardinal',
+  'sheriff',
+  'mayor',
+  'governor',
+  'president',
+  'senator',
+  'squire',
+  'baronet',
+  'knight',
+  'viscount',
+  'marquis',
+  'marquess',
+  'marchioness',
+  'archduke',
+  'emperor',
+  'empress',
+  'widow',
+  'dame',
+  'nurse',
+  'mama',
+  'mamma',
+  'papa',
+  'auntie',
+  'grandma',
+  'grandpa',
   'st',
   'saint',
 ]);
@@ -169,6 +227,11 @@ const GENERIC_DETERMINERS = new Set([
   'three',
   'four',
   'five',
+  'six',
+  'seven',
+  'eight',
+  'nine',
+  'ten',
   'first',
   'second',
   'third',
@@ -183,6 +246,9 @@ const GENERIC_DETERMINERS = new Set([
   'young',
   'little',
   'big',
+  'small',
+  'large',
+  'great',
   'tall',
   'short',
   'poor',
@@ -309,6 +375,14 @@ const GENERIC_ROLE_WORDS = new Set([
   'indian',
   'chinese',
   'japanese',
+  'irish',
+  'scottish',
+  'welsh',
+  'dutch',
+  'swiss',
+  'greek',
+  'roman',
+  'latin',
   'london',
   'england',
   'america',
@@ -416,6 +490,17 @@ const GENERIC_ROLE_WORDS = new Set([
   'padding',
   'borders',
   'outline',
+  'button',
+  'buttons',
+  'inputs',
+  'labels',
+  'panels',
+  'dialogs',
+  'tables',
+  'styles',
+  'themes',
+  'colors',
+  'frames',
   'display',
   'visible',
   'enabled',
@@ -466,6 +551,123 @@ const GENERIC_ROLE_WORDS = new Set([
   'prudence',
   'charity',
   'modesty',
+  'heaven',
+  'nature',
+  'truth',
+  'beauty',
+  'mercy',
+  'grace',
+  'peace',
+  'world',
+  'earth',
+  'white',
+  'black',
+  'green',
+  'brown',
+  'yellow',
+  'silver',
+  'chambers',
+  'street',
+  'square',
+  'house',
+  'castle',
+  'palace',
+  'college',
+  'school',
+  'church',
+  'abbey',
+  'garden',
+  'bridge',
+  'market',
+  'village',
+  'station',
+]);
+
+// Standard English given names and common diminutives excluded from single-word alias
+// rules so generic linguistic lexicons (e.g. DIMINUTIVE_GROUPS, MALE_GIVEN_NAMES,
+// FEMALE_GIVEN_NAMES) do not trigger false positives.
+const COMMON_GIVEN_NAMES = new Set([
+  // Male given names and diminutives
+  'abraham', 'abe', 'adam', 'alan', 'allan', 'albert', 'al', 'alexander', 'alec', 'alex', 'xander',
+  'alfred', 'alf', 'alfie', 'andrew', 'andy', 'drew', 'anthony', 'tony', 'archibald', 'archie',
+  'arthur', 'art', 'artie', 'augustus', 'gus', 'benjamin', 'ben', 'benny', 'benji', 'bernard',
+  'bernie', 'bert', 'bertie', 'brian', 'bruce', 'carl', 'charles', 'charlie', 'charley', 'chris',
+  'chuck', 'chas', 'christopher', 'kit', 'clarence', 'claude', 'clifford', 'colin', 'conrad',
+  'cyril', 'daniel', 'dan', 'danny', 'david', 'dave', 'davey', 'davy', 'dennis', 'derek', 'donald',
+  'douglas', 'duncan', 'edgar', 'edmund', 'ed', 'eddie', 'ned', 'edward', 'eddy', 'ted', 'teddy',
+  'edwin', 'elias', 'elijah', 'elliot', 'eric', 'ernest', 'eugene', 'gene', 'felix', 'ferdinand',
+  'francis', 'frank', 'frankie', 'frederick', 'fred', 'freddy', 'freddie', 'fritz', 'gabriel',
+  'gabe', 'geoffrey', 'jeffrey', 'geoff', 'jeff', 'george', 'georgie', 'geordie', 'gerald',
+  'gideon', 'gilbert', 'gil', 'gordon', 'graham', 'gregory', 'greg', 'guy', 'harold', 'hal',
+  'harry', 'hector', 'henry', 'hank', 'herbert', 'herb', 'herman', 'horace', 'horry', 'howard',
+  'hugh', 'hughie', 'humphrey', 'humph', 'ian', 'isaac', 'ivan', 'jack', 'jacob', 'jake', 'james',
+  'jim', 'jimmy', 'jimmie', 'jamie', 'jem', 'jasper', 'jeremiah', 'jerry', 'jerome', 'john',
+  'johnny', 'johnnie', 'jock', 'jonathan', 'jon', 'jonny', 'joseph', 'joe', 'joey', 'joshua',
+  'josh', 'jules', 'julian', 'julius', 'keith', 'kenneth', 'ken', 'kenny', 'kevin', 'lance',
+  'lawrence', 'laurence', 'larry', 'laurie', 'leo', 'leon', 'leonard', 'len', 'lenny', 'leopold',
+  'leslie', 'lester', 'lewis', 'liam', 'lionel', 'lloyd', 'louis', 'lou', 'louie', 'lucas', 'luke',
+  'malcolm', 'marcus', 'mark', 'martin', 'marty', 'matthew', 'matt', 'matty', 'maurice', 'morris',
+  'maury', 'max', 'maxwell', 'michael', 'mike', 'mick', 'mickey', 'miles', 'milton', 'morgan',
+  'moses', 'nathan', 'nathaniel', 'nate', 'nat', 'neil', 'neville', 'nicholas', 'nick', 'nicky',
+  'nigel', 'noah', 'noel', 'norman', 'oliver', 'ollie', 'noll', 'oscar', 'oswald', 'otto', 'owen',
+  'patrick', 'pat', 'paddy', 'paul', 'percy', 'peter', 'pete', 'philip', 'phillip', 'phil', 'pip',
+  'quentin', 'ralph', 'raymond', 'ray', 'reginald', 'reg', 'reggie', 'reuben', 'richard', 'dick',
+  'dickie', 'rick', 'ricky', 'rich', 'richie', 'robert', 'rob', 'robbie', 'bob', 'bobby', 'robin',
+  'roderick', 'rod', 'roddy', 'rodney', 'roger', 'roland', 'ronald', 'ron', 'ronnie', 'roy',
+  'rupert', 'russell', 'samuel', 'sam', 'sammy', 'sandy', 'saul', 'sebastian', 'seb', 'seth',
+  'sidney', 'simon', 'solomon', 'stanley', 'stephen', 'steven', 'steve', 'stevie', 'stewart',
+  'stuart', 'sylvester', 'terry', 'theodore', 'theo', 'thomas', 'tom', 'tommy', 'timothy', 'tim',
+  'timmy', 'tobias', 'toby', 'trevor', 'vic', 'victor', 'vincent', 'vince', 'vinny', 'walter',
+  'walt', 'wally', 'warren', 'wayne', 'wilfred', 'william', 'will', 'willie', 'willy', 'bill',
+  'billy', 'winston', 'zachary', 'zach', 'zack',
+  // Female given names and diminutives
+  'abigail', 'abby', 'abbie', 'gail', 'ada', 'adelaide', 'adele', 'agatha', 'aggie', 'agnes',
+  'nessie', 'aileen', 'alexandra', 'lexi', 'sandra', 'alice', 'allie', 'ally', 'alicia', 'alma',
+  'amanda', 'mandy', 'amelia', 'amy', 'millie', 'milly', 'angela', 'angelica', 'anita',
+  'ann', 'anna', 'anne', 'annie', 'nancy', 'nan', 'nanny', 'nanette', 'annette', 'antonia',
+  'audrey', 'augusta', 'aurora', 'barbara', 'barb', 'barbie', 'babs', 'beatrice', 'bea', 'trixie',
+  'trish', 'belinda', 'bella', 'belle', 'bertha', 'bess', 'bessie', 'beth', 'betsy', 'betty',
+  'blanche', 'bonnie', 'brenda', 'bridget', 'biddy', 'bridie', 'camilla', 'camille', 'caroline',
+  'carol', 'carrie', 'caddy', 'lina', 'catherine', 'katherine', 'katharine', 'kate', 'katie',
+  'kathy', 'kitty', 'cathy', 'cat', 'kay', 'cecilia', 'cecelia', 'cissy', 'celia', 'charlotte',
+  'lottie', 'lotta', 'chloe', 'christina', 'christine', 'chrissie', 'tina', 'clara', 'claire',
+  'clare', 'clarissa', 'claudia', 'constance', 'connie', 'cora', 'cordelia', 'cornelia', 'cynthia',
+  'daisy', 'daphne', 'deborah', 'deb', 'debbie', 'delia', 'diana', 'diane', 'dinah', 'dolores',
+  'donna', 'dora', 'doris', 'dorothea', 'dorothy', 'dot', 'dotty', 'dolly', 'edith', 'edna',
+  'eileen', 'elaine', 'eleanor', 'elinor', 'elena', 'ellie', 'ella', 'ellen', 'eliza', 'elizabeth',
+  'liz', 'lizzy', 'lizzie', 'libby', 'liza', 'eloise', 'elsie', 'emily', 'em', 'emmy', 'emma',
+  'enid', 'estelle', 'esther', 'essie', 'ethel', 'eugenia', 'eunice', 'eva', 'eve', 'evelyn',
+  'evie', 'faith', 'fanny', 'fannie', 'fiona', 'flora', 'florence', 'flo', 'flossie', 'florie',
+  'frances', 'fran', 'freda', 'frieda', 'genevieve', 'georgiana', 'georgina', 'gina', 'geraldine',
+  'gertrude', 'gertie', 'trudy', 'gladys', 'gloria', 'grace', 'greta', 'gwendolen', 'gwendolyn',
+  'hannah', 'harriet', 'hattie', 'hatty', 'hazel', 'heather', 'helen', 'helena', 'nell', 'nellie',
+  'nelly', 'lena', 'henrietta', 'hetty', 'ettie', 'netta', 'hester', 'hilda', 'honoria', 'hope',
+  'hortense', 'ida', 'imogen', 'inez', 'ingrid', 'irene', 'iris', 'irma', 'isabel', 'isabella',
+  'isabelle', 'izzy', 'ivy', 'jacqueline', 'jane', 'janet', 'janice', 'janey', 'jean', 'jeanne',
+  'jennifer', 'jen', 'jenny', 'jennie', 'jessica', 'jess', 'jessie', 'jill', 'jo', 'joan',
+  'joanna', 'johanna', 'jocelyn', 'josephine', 'josie', 'joy', 'joyce', 'judith', 'judy', 'jude',
+  'julia', 'juliana', 'julie', 'juliet', 'june', 'karen', 'kathleen', 'laura', 'laurel', 'lavinia',
+  'leah', 'lenore', 'leona', 'leonora', 'letitia', 'lillian', 'lilian', 'lily', 'lilly', 'lil',
+  'linda', 'lisa', 'lois', 'lola', 'loretta', 'lorna', 'louisa', 'louise', 'lulu', 'lucia',
+  'lucille', 'lucinda', 'lucy', 'lu', 'lydia', 'lyddy', 'mabel', 'madeline', 'magdalene', 'maddy',
+  'maddie', 'madge', 'mae', 'maggie', 'maisie', 'mamie', 'marcia', 'margaret', 'marge', 'margie',
+  'margot', 'marguerite', 'maria', 'marian', 'marianne', 'marie', 'marilyn', 'marion', 'marjorie',
+  'martha', 'mary', 'matilda', 'tilly', 'mattie', 'maud', 'maude', 'maureen', 'mavis', 'may',
+  'meg', 'megan', 'melanie', 'melinda', 'melissa', 'mercedes', 'mercy', 'mildred', 'millicent',
+  'mina', 'minerva', 'minnie', 'miranda', 'miriam', 'molly', 'mona', 'monica', 'muriel', 'myrtle',
+  'nadia', 'nadine', 'naomi', 'natalie', 'natasha', 'nina', 'nora', 'norah', 'norma', 'octavia',
+  'olga', 'olive', 'olivia', 'ophelia', 'pamela', 'pansy', 'patricia', 'patty', 'patsy', 'paula',
+  'pauline', 'pearl', 'peggy', 'peg', 'penelope', 'penny', 'phebe', 'philippa', 'phoebe',
+  'phyllis', 'polly', 'portia', 'priscilla', 'prissy', 'cilla', 'rachel', 'rae', 'rebecca',
+  'becky', 'becca', 'regina', 'renee', 'rhoda', 'rita', 'roberta', 'rosa', 'rosalie', 'rosalind',
+  'rosamond', 'rose', 'rosemary', 'rosie', 'rowena', 'roxana', 'ruby', 'ruth', 'sabina', 'sadie',
+  'sally', 'salome', 'samantha', 'sara', 'sarah', 'selina', 'serena', 'sharon', 'sheila',
+  'shirley', 'sibyl', 'silvia', 'simone', 'sonia', 'sophia', 'sophie', 'stella', 'stephanie',
+  'sue', 'sukey', 'susan', 'susanna', 'susannah', 'susie', 'suzy', 'sybil', 'sylvia', 'tabitha',
+  'tamara', 'teresa', 'theresa', 'tess', 'tessie', 'thelma', 'theodora', 'tiffany', 'ursula',
+  'valerie', 'vanessa', 'vera', 'veronica', 'victoria', 'vicky', 'viola', 'violet', 'virginia',
+  'ginny', 'ginger', 'vivian', 'vivien', 'wanda', 'wendy', 'wilhelmina', 'winifred', 'winnie',
+  'yolanda', 'yvonne', 'zelda', 'zoe',
 ]);
 
 function escapeRegExp(value) {
@@ -482,7 +684,39 @@ function toPosixPath(filePath) {
 
 function buildPhrasePattern(phrase) {
   const parts = phrase.trim().split(/\s+/).map(escapeRegExp);
-  return `(?<![A-Za-z0-9_])${parts.join('\\s+')}(?![A-Za-z0-9_])`;
+  return `(?<![A-Za-z0-9_\\u00C0-\\u024F])${parts.join('\\s+')}(?![A-Za-z0-9_\\u00C0-\\u024F])`;
+}
+
+function foldDiacritics(value) {
+  return value.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+function isExcludedSingleWord(cleaned) {
+  const lower = cleaned.toLowerCase();
+  const base = lower.replace(/['’]s$/, '');
+  const folded = foldDiacritics(base);
+  for (const candidate of [lower, base, folded]) {
+    if (
+      HONORIFICS.has(candidate) ||
+      GENERIC_ROLE_WORDS.has(candidate) ||
+      GENERIC_DETERMINERS.has(candidate) ||
+      COMMON_GIVEN_NAMES.has(candidate)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function isStrictLexiconPath(
+  relativePosixPath,
+  strictPrefixes = DEFAULT_STRICT_PATH_PREFIXES,
+) {
+  const normalized = toPosixPath(String(relativePosixPath));
+  if (isExcluded(normalized, strictPrefixes)) {
+    return true;
+  }
+  return STRICT_DATA_EXTENSION_SET.has(extname(normalized).toLowerCase());
 }
 
 function buildSlugVariantPattern(slug, title, exactSlugBoundary) {
@@ -629,11 +863,18 @@ export function isDistinctiveMultiWordName(rawName) {
   });
 }
 
-export function isDistinctiveSingleWordAlias(rawName) {
+export function classifySingleWordAlias(rawName) {
   const cleaned = String(rawName).trim();
-  if (!/^[A-Z][a-z]{6,}$/.test(cleaned)) return false;
-  const norm = cleaned.toLowerCase();
-  return !HONORIFICS.has(norm) && !GENERIC_ROLE_WORDS.has(norm) && !GENERIC_DETERMINERS.has(norm);
+  if (cleaned.length < 5) return null;
+  if (!/^\p{Lu}[\p{L}'’-]*\p{L}$/u.test(cleaned)) return null;
+  if (!/\p{Ll}/u.test(cleaned)) return null;
+  if (/['’-]{2}/.test(cleaned)) return null;
+  if (isExcludedSingleWord(cleaned)) return null;
+  return cleaned.length >= 7 ? 'long' : 'short';
+}
+
+export function isDistinctiveSingleWordAlias(rawName) {
+  return classifySingleWordAlias(rawName) !== null;
 }
 
 export function buildOfflineRules() {
@@ -647,6 +888,7 @@ export function buildOfflineRules() {
       identifier: slug,
       patternSource: slugPattern,
       flags: 'i',
+      scope: 'all',
       regex: new RegExp(slugPattern, 'i'),
     });
 
@@ -656,6 +898,7 @@ export function buildOfflineRules() {
       identifier: title,
       patternSource: titlePattern,
       flags: 'i',
+      scope: 'all',
       regex: new RegExp(titlePattern, 'i'),
     });
   }
@@ -666,6 +909,7 @@ export function buildOfflineRules() {
     identifier: '.suites/pdnc',
     patternSource: pdncPathPattern,
     flags: 'i',
+    scope: 'all',
     regex: new RegExp(pdncPathPattern, 'i'),
   });
 
@@ -703,8 +947,8 @@ export function loadDynamicCorpusRules(corpusDataDir, options = {}) {
   const rules = [];
   let characterRuleCount = 0;
 
-  function addRule(rule, identifier, patternSource, flags, novel) {
-    const key = `${rule}:${flags}:${identifier.toLowerCase()}`;
+  function addRule(rule, identifier, patternSource, flags, novel, scope = 'all') {
+    const key = `${rule}:${scope}:${flags}:${identifier.toLowerCase()}`;
     if (seenKeys.has(key)) return;
     seenKeys.add(key);
     if (rule === 'pdnc-character-name' || rule === 'pdnc-character-alias') {
@@ -715,6 +959,7 @@ export function loadDynamicCorpusRules(corpusDataDir, options = {}) {
       identifier,
       patternSource,
       flags,
+      scope,
       regex: new RegExp(patternSource, flags),
       novel,
     });
@@ -770,10 +1015,17 @@ export function loadDynamicCorpusRules(corpusDataDir, options = {}) {
 
         if (cleaned.includes(' ')) {
           if (isDistinctiveMultiWordName(cleaned)) {
-            addRule('pdnc-character-name', cleaned, buildPhrasePattern(cleaned), 'i', slug);
+            addRule('pdnc-character-name', cleaned, buildPhrasePattern(cleaned), 'i', slug, 'all');
           }
-        } else if (isDistinctiveSingleWordAlias(cleaned)) {
-          addRule('pdnc-character-alias', cleaned, buildPhrasePattern(cleaned), '', slug);
+        } else {
+          const tier = classifySingleWordAlias(cleaned);
+          if (tier === 'long') {
+            addRule('pdnc-character-alias', cleaned, buildPhrasePattern(cleaned), 'i', slug, 'all');
+          } else if (tier === 'short') {
+            const pattern = buildPhrasePattern(cleaned);
+            addRule('pdnc-character-alias', cleaned, pattern, '', slug, 'general');
+            addRule('pdnc-character-alias', cleaned, pattern, 'i', slug, 'strict');
+          }
         }
       }
     }
@@ -789,19 +1041,26 @@ export function loadDynamicCorpusRules(corpusDataDir, options = {}) {
 }
 
 function buildPrefilterChunks(rules, chunkSize = 80) {
-  const byFlags = new Map();
+  const byScopeAndFlags = new Map();
   for (const rule of rules) {
-    const list = byFlags.get(rule.flags) ?? [];
-    list.push(rule);
-    byFlags.set(rule.flags, list);
+    const scope = rule.scope ?? 'all';
+    const partitionKey = `${scope}:${rule.flags}`;
+    let entry = byScopeAndFlags.get(partitionKey);
+    if (!entry) {
+      entry = { scope, flags: rule.flags, rules: [] };
+      byScopeAndFlags.set(partitionKey, entry);
+    }
+    entry.rules.push(rule);
   }
 
   const chunks = [];
-  for (const [flags, group] of byFlags.entries()) {
+  for (const { scope, flags, rules: group } of byScopeAndFlags.values()) {
     for (let i = 0; i < group.length; i += chunkSize) {
       const slice = group.slice(i, i + chunkSize);
       const combined = slice.map((r) => `(?:${r.patternSource})`).join('|');
       chunks.push({
+        scope,
+        flags,
         regex: new RegExp(combined, flags),
         rules: slice,
       });
@@ -960,6 +1219,7 @@ export function checkPdncLeakage(options = {}) {
   const rootDir = resolve(options.rootDir ?? process.cwd());
   const scanDirs = options.scanDirs ?? DEFAULT_SCAN_DIRS;
   const excludedPaths = options.excludedPaths ?? DEFAULT_EXCLUDED_PATHS;
+  const strictPathPrefixes = options.strictPathPrefixes ?? DEFAULT_STRICT_PATH_PREFIXES;
   const corpusDir = resolve(rootDir, options.corpusDir ?? DEFAULT_CORPUS_DIR);
   const requireCorpus = options.requireCorpus === true;
   const requireHeldOutNovels = options.requireHeldOutNovels ?? requireCorpus;
@@ -990,8 +1250,11 @@ export function checkPdncLeakage(options = {}) {
     const content = readScannableText(absPath);
     if (content === null) continue;
 
+    const strictFile = isStrictLexiconPath(relPosix, strictPathPrefixes);
     const matchedRules = [];
     for (const chunk of prefilterChunks) {
+      if (chunk.scope === 'strict' && !strictFile) continue;
+      if (chunk.scope === 'general' && strictFile) continue;
       if (chunk.regex.test(content)) {
         matchedRules.push(...chunk.rules);
       }
