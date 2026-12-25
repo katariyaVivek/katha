@@ -1329,11 +1329,12 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(spineHtml).not.toContain('onload');
     expect(await createdBlobs[0]!.blob.text()).toContain('margin: 0');
 
-    // Subresource SVG (not in spineHrefs) -> stays sanitized image/svg+xml without invalid <meta> under <svg>
-    const subDetail: { data: string | Promise<string>; type: string | Promise<string>; name: string } = {
+    // Subresource SVG (not in spineHrefs, isTopLevel: false) -> stays sanitized image/svg+xml without invalid <meta> under <svg>
+    const subDetail: { data: string | Promise<string>; type: string | Promise<string>; name: string; isTopLevel: boolean } = {
       data: '<svg xmlns="http://www.w3.org/2000/svg"/>',
       type: 'image/svg+xml',
       name: 'OEBPS/diagram.svg',
+      isTopLevel: false,
     };
     target.dispatchEvent(new CustomEvent('data', { detail: subDetail }));
     expect(await subDetail.type).toBe('image/svg+xml');
@@ -1341,6 +1342,25 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(subSvg).not.toContain('http-equiv="Content-Security-Policy"');
     expect(subSvg).not.toContain('<script');
     expect(subSvg).not.toContain('onload');
+
+    // Top-level SVG not in spineHrefs (isTopLevel: true) -> still wrapped in XHTML with <head> CSP
+    const topLevelFallbackDetail: {
+      data: string | Promise<string>;
+      type: string | Promise<string>;
+      name: string;
+      isTopLevel: boolean;
+    } = {
+      data: '<svg xmlns="http://www.w3.org/2000/svg"/>',
+      type: 'image/svg+xml',
+      name: 'OEBPS/fallback.svg',
+      isTopLevel: true,
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: topLevelFallbackDetail }));
+    expect(await topLevelFallbackDetail.type).toBe('application/xhtml+xml');
+    const topLevelFallbackHtml = await topLevelFallbackDetail.data;
+    expect(topLevelFallbackHtml).toContain('<head><meta http-equiv="Content-Security-Policy"');
+    expect(topLevelFallbackHtml).not.toContain('<script');
+    expect(topLevelFallbackHtml).not.toContain('onload');
 
     createSpy.mockRestore();
   });

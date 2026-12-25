@@ -863,6 +863,7 @@ class Loader {
         if (!data) return ''
         const detail = { data, type }
         Object.defineProperty(detail, 'name', { value: href }) // readonly
+        Object.defineProperty(detail, 'isTopLevel', { value: parent === undefined }) // readonly
         const event = new CustomEvent('data', { detail })
         this.eventTarget.dispatchEvent(event)
         const newData = await event.detail.data
@@ -905,10 +906,12 @@ class Loader {
     // load manifest item, recursively loading all resources as needed
     async loadItem(item, parents = []) {
         if (!item) return null
-        item = this.resources?.resolveFallback(
-            item,
-            candidate => isSupportedResourceMediaType(candidate.mediaType),
-        ) ?? item
+        if (parents.length > 0) {
+            item = this.resources?.resolveFallback(
+                item,
+                candidate => isSupportedResourceMediaType(candidate.mediaType),
+            ) ?? item
+        }
         const { href, mediaType } = item
 
         const isScript = MIME.JS.test(item.mediaType)
@@ -1136,11 +1139,17 @@ ${doc.querySelector('parsererror').innerText}`)
                 console.warn(`Could not find item with ID "${idref}" in manifest`)
                 return null
             }
-            const item = this.resources.resolveFallback(
+            let item = this.resources.resolveFallback(
                 rawItem,
                 candidate => isSupportedSpineMediaType(candidate.mediaType)
                     && !candidate.properties?.includes('scripted'),
             ) ?? rawItem
+            if (!isSupportedSpineMediaType(item.mediaType)) {
+                item = this.resources.resolveFallback(
+                    rawItem,
+                    candidate => isSupportedSpineMediaType(candidate.mediaType),
+                ) ?? item
+            }
             return {
                 id: item.href,
                 load: () => this.#loader.loadItem(item),

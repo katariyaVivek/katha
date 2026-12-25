@@ -1613,6 +1613,7 @@ interface TransformDataDetail {
   data: string | Blob | Promise<string | Blob>;
   type: string | Promise<string>;
   readonly name?: string;
+  readonly isTopLevel?: boolean;
 }
 
 export interface SecurityTransformOptions {
@@ -1665,6 +1666,7 @@ export function attachSecurityTransforms(
 
     const itemName = detail.name;
     const isSpineItem = typeof itemName === 'string' && spineHrefs !== undefined && spineHrefs.has(itemName);
+    const isTopLevel = detail.isTopLevel === true;
     const originalDataPromise = Promise.resolve(detail.data);
     const originalTypePromise = Promise.resolve(detail.type);
 
@@ -1684,7 +1686,7 @@ export function attachSecurityTransforms(
         if (mime === 'text/html' || isXmlFamilyMime(mime)) {
           const text = typeof rawData === 'string' ? rawData : await rawData.text();
           const sanitized = sanitizeMarkupDocument(text, mime, {
-            wrapSvgInXhtml: mime === 'image/svg+xml' && isSpineItem,
+            wrapSvgInXhtml: mime === 'image/svg+xml' && (isSpineItem || isTopLevel),
           });
           for (const url of sanitized.createdBlobUrls) {
             if (revoked) {
