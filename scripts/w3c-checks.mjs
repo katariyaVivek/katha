@@ -4248,6 +4248,227 @@ export const W3C_CHECKS = [
     },
   },
   {
+    id: 'pub-external-links',
+    group: 'pub',
+    description:
+      'Verifies clicking the external `https://` anchor opens `#external-link-dialog` for consent without opening a window, cancels cleanly, and on confirm calls `window.open(url, \'_blank\', \'noopener,noreferrer\')`.',
+    run: async (ctx) => {
+      const expectedUrl = 'https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links';
+      const first = await checkOpensWithExpectedText(ctx, 'opens in a new browser instance');
+      if (!first.pass) return first;
+
+      const frame = await waitForChapterFrameWithText(ctx.page, 'opens in a new browser instance', 4000);
+      if (!frame) return { pass: false, detail: 'Could not locate pub-external-links chapter frame' };
+
+      await ctx.page.evaluate(() => {
+        window.__w3cExternalOpens = [];
+        window.__w3cOriginalOpen = window.open;
+        window.open = (url, target, features) => {
+          window.__w3cExternalOpens.push({
+            url: typeof url === 'string' ? url : String(url ?? ''),
+            target: target ?? '',
+            features: features ?? '',
+          });
+          return null;
+        };
+      });
+
+      try {
+        const linkSelector = `a[href="${expectedUrl}"]`;
+        await frame.locator(linkSelector).click({ timeout: 4000 });
+
+        const openedDialog = await pollUntil(
+          async () => ((await ctx.page.locator('#external-link-dialog').isVisible().catch(() => false)) ? true : null),
+          4000,
+        );
+        if (!openedDialog) {
+          return { pass: false, detail: '#external-link-dialog did not open after clicking external https:// link' };
+        }
+
+        const shownUrl = ((await ctx.page.locator('#external-link-dialog-url').textContent().catch(() => '')) ?? '').trim();
+        if (shownUrl !== expectedUrl) {
+          return { pass: false, detail: `Expected dialog URL "${expectedUrl}", got "${shownUrl}"` };
+        }
+
+        const opensBeforeConfirm = await ctx.page.evaluate(() => window.__w3cExternalOpens ?? []);
+        if (opensBeforeConfirm.length > 0) {
+          return { pass: false, detail: 'window.open was called before explicit user confirmation' };
+        }
+
+        await ctx.page.locator('#external-link-cancel-button').click({ timeout: 4000 });
+        const closedAfterCancel = await pollUntil(
+          async () => ((await ctx.page.locator('#external-link-dialog').isVisible().catch(() => false)) ? null : true),
+          4000,
+        );
+        if (!closedAfterCancel) {
+          return { pass: false, detail: '#external-link-dialog did not close after clicking Cancel' };
+        }
+
+        const opensAfterCancel = await ctx.page.evaluate(() => window.__w3cExternalOpens ?? []);
+        if (opensAfterCancel.length > 0) {
+          return { pass: false, detail: 'window.open was called after canceling the confirmation dialog' };
+        }
+
+        await frame.locator(linkSelector).click({ timeout: 4000 });
+        const reopenedDialog = await pollUntil(
+          async () => ((await ctx.page.locator('#external-link-dialog').isVisible().catch(() => false)) ? true : null),
+          4000,
+        );
+        if (!reopenedDialog) {
+          return { pass: false, detail: '#external-link-dialog did not reopen on second click' };
+        }
+
+        await ctx.page.locator('#external-link-confirm-button').click({ timeout: 4000 });
+        const closedAfterConfirm = await pollUntil(
+          async () => ((await ctx.page.locator('#external-link-dialog').isVisible().catch(() => false)) ? null : true),
+          4000,
+        );
+        if (!closedAfterConfirm) {
+          return { pass: false, detail: '#external-link-dialog did not close after clicking Confirm' };
+        }
+
+        const opensAfterConfirm = await ctx.page.evaluate(() => window.__w3cExternalOpens ?? []);
+        if (opensAfterConfirm.length !== 1) {
+          return { pass: false, detail: `Expected 1 window.open call after confirm, got ${opensAfterConfirm.length}` };
+        }
+        const call = opensAfterConfirm[0];
+        if (call.url !== expectedUrl || call.target !== '_blank' || call.features !== 'noopener,noreferrer') {
+          return {
+            pass: false,
+            detail: `Unexpected window.open arguments: ${JSON.stringify(call)}`,
+          };
+        }
+
+        return {
+          pass: true,
+          detail: `Gated ${expectedUrl} behind #external-link-dialog and opened with _blank + noopener,noreferrer on confirm`,
+        };
+      } finally {
+        await ctx.page
+          .evaluate(() => {
+            if (window.__w3cOriginalOpen) {
+              window.open = window.__w3cOriginalOpen;
+              delete window.__w3cOriginalOpen;
+            }
+            delete window.__w3cExternalOpens;
+          })
+          .catch(() => {});
+      }
+    },
+  },
+  {
+    id: 'pub-external-links_consent',
+    group: 'pub',
+    description:
+      'Verifies clicking the `mailto:` anchor opens `#external-link-dialog` for consent before invoking the email handler, cancels cleanly, and invokes a detached `mailto:` anchor click on confirm.',
+    run: async (ctx) => {
+      const expectedHref = 'mailto:public-epub-wg@w3.org';
+      const first = await checkOpensWithExpectedText(ctx, 'asks for the reader');
+      if (!first.pass) return first;
+
+      const frame = await waitForChapterFrameWithText(ctx.page, 'asks for the reader', 4000);
+      if (!frame) return { pass: false, detail: 'Could not locate pub-external-links_consent chapter frame' };
+
+      await ctx.page.evaluate(() => {
+        window.__w3cMailtoClicks = [];
+        window.__w3cOriginalAnchorClick = HTMLAnchorElement.prototype.click;
+        HTMLAnchorElement.prototype.click = function () {
+          const href = this.getAttribute('href') ?? '';
+          if (href.toLowerCase().startsWith('mailto:')) {
+            window.__w3cMailtoClicks.push({
+              href,
+              connected: this.isConnected,
+            });
+            return;
+          }
+          return window.__w3cOriginalAnchorClick.call(this);
+        };
+      });
+
+      try {
+        const linkSelector = `a[href="${expectedHref}"]`;
+        await frame.locator(linkSelector).click({ timeout: 4000 });
+
+        const openedDialog = await pollUntil(
+          async () => ((await ctx.page.locator('#external-link-dialog').isVisible().catch(() => false)) ? true : null),
+          4000,
+        );
+        if (!openedDialog) {
+          return { pass: false, detail: '#external-link-dialog did not open after clicking mailto: link' };
+        }
+
+        const shownUrl = ((await ctx.page.locator('#external-link-dialog-url').textContent().catch(() => '')) ?? '').trim();
+        if (shownUrl !== expectedHref) {
+          return { pass: false, detail: `Expected dialog URL "${expectedHref}", got "${shownUrl}"` };
+        }
+
+        const clicksBeforeConfirm = await ctx.page.evaluate(() => window.__w3cMailtoClicks ?? []);
+        if (clicksBeforeConfirm.length > 0) {
+          return { pass: false, detail: 'mailto: handler was invoked before explicit user confirmation' };
+        }
+
+        await ctx.page.locator('#external-link-cancel-button').click({ timeout: 4000 });
+        const closedAfterCancel = await pollUntil(
+          async () => ((await ctx.page.locator('#external-link-dialog').isVisible().catch(() => false)) ? null : true),
+          4000,
+        );
+        if (!closedAfterCancel) {
+          return { pass: false, detail: '#external-link-dialog did not close after clicking Cancel' };
+        }
+
+        const clicksAfterCancel = await ctx.page.evaluate(() => window.__w3cMailtoClicks ?? []);
+        if (clicksAfterCancel.length > 0) {
+          return { pass: false, detail: 'mailto: handler was invoked after canceling confirmation dialog' };
+        }
+
+        await frame.locator(linkSelector).click({ timeout: 4000 });
+        const reopenedDialog = await pollUntil(
+          async () => ((await ctx.page.locator('#external-link-dialog').isVisible().catch(() => false)) ? true : null),
+          4000,
+        );
+        if (!reopenedDialog) {
+          return { pass: false, detail: '#external-link-dialog did not reopen on second click' };
+        }
+
+        await ctx.page.locator('#external-link-confirm-button').click({ timeout: 4000 });
+        const closedAfterConfirm = await pollUntil(
+          async () => ((await ctx.page.locator('#external-link-dialog').isVisible().catch(() => false)) ? null : true),
+          4000,
+        );
+        if (!closedAfterConfirm) {
+          return { pass: false, detail: '#external-link-dialog did not close after clicking Confirm' };
+        }
+
+        const clicksAfterConfirm = await ctx.page.evaluate(() => window.__w3cMailtoClicks ?? []);
+        if (clicksAfterConfirm.length !== 1) {
+          return { pass: false, detail: `Expected 1 mailto: anchor click after confirm, got ${clicksAfterConfirm.length}` };
+        }
+        const clickRecord = clicksAfterConfirm[0];
+        if (clickRecord.href !== expectedHref || clickRecord.connected !== false) {
+          return {
+            pass: false,
+            detail: `Unexpected mailto: click record: ${JSON.stringify(clickRecord)}`,
+          };
+        }
+
+        return {
+          pass: true,
+          detail: `Gated ${expectedHref} behind #external-link-dialog and invoked detached mailto: anchor click on confirm`,
+        };
+      } finally {
+        await ctx.page
+          .evaluate(() => {
+            if (window.__w3cOriginalAnchorClick) {
+              HTMLAnchorElement.prototype.click = window.__w3cOriginalAnchorClick;
+              delete window.__w3cOriginalAnchorClick;
+            }
+            delete window.__w3cMailtoClicks;
+          })
+          .catch(() => {});
+      }
+    },
+  },
+  {
     id: 'pub-file-urls',
     group: 'pub',
     description:

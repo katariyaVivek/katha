@@ -3,6 +3,7 @@ import {
   DEFAULT_READING_TYPOGRAPHY,
   type BookPosition,
   type BookSession,
+  type ExternalLinkActivation,
   type FixedLayoutZoom,
   type FootnoteContent,
   type ReadingLayout,
@@ -15,6 +16,7 @@ import {
 import type { ReadAloudState } from '../speech/read-aloud';
 import type { StoredBookmark } from '../storage';
 import { createBookmarksPanel, type BookmarksPanel } from './bookmarks-panel';
+import { createExternalLinkDialog, type ExternalLinkDialog } from './external-link-dialog';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
@@ -75,6 +77,7 @@ export interface ReaderViewCallbacks {
   readonly onNavigateNext: () => void;
   readonly onSelectTocItem: (item: TocItem) => void;
   readonly onGoToFootnote?: (href: string) => void;
+  readonly onConfirmExternalLink?: (link: ExternalLinkActivation) => void;
   readonly onSearchSubmit?: (query: string) => void;
   readonly onSearchClear?: () => void;
   readonly onSelectSearchMatch?: (match: SearchMatch) => void;
@@ -94,6 +97,7 @@ export interface ReaderView {
   readonly bookmarksPanel: BookmarksPanel;
   readonly viewport: ReaderViewport;
   readonly footnoteDialog: FootnoteDialog;
+  readonly externalLinkDialog: ExternalLinkDialog;
   isHidden(): boolean;
   setHidden(hidden: boolean): void;
   isTocOpen(): boolean;
@@ -112,6 +116,9 @@ export interface ReaderView {
   isFootnoteOpen(): boolean;
   showFootnote(footnote: FootnoteContent): void;
   closeFootnote(options?: { readonly restoreFocus?: boolean }): void;
+  isExternalLinkOpen(): boolean;
+  showExternalLink(link: ExternalLinkActivation): void;
+  closeExternalLink(options?: { readonly restoreFocus?: boolean }): void;
   setTypographyValues(typography: ReadingTypography): void;
   setThemeValue(theme: ReadingTheme): void;
   setZoomValue(zoom: FixedLayoutZoom): void;
@@ -145,6 +152,8 @@ export function createReaderView(
   let bookmarksOpen = false;
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
+  let externalLinkOpen = false;
+  let activeExternalLink: ExternalLinkActivation | null = null;
   let selectedTocHref: string | null = null;
   let activeIsFixedLayout = false;
   let activeRenditionOrientation: RenditionOrientation = 'auto';
@@ -372,6 +381,48 @@ export function createReaderView(
     },
   });
 
+  const closeExternalLink = (options?: { readonly restoreFocus?: boolean }): void => {
+    if (!externalLinkOpen) {
+      return;
+    }
+    const previous = activeExternalLink;
+    activeExternalLink = null;
+    externalLinkOpen = false;
+    externalLinkDialog.hide();
+    root.classList.remove('has-external-link-open');
+    if (options?.restoreFocus) {
+      const restored = previous?.restoreFocus() ?? false;
+      if (!restored) {
+        viewport.focus();
+      }
+    }
+  };
+
+  const showExternalLink = (link: ExternalLinkActivation): void => {
+    if (root.hidden) {
+      return;
+    }
+    closeFootnote({ restoreFocus: false });
+    activeExternalLink = link;
+    externalLinkOpen = true;
+    externalLinkDialog.show(link);
+    root.classList.add('has-external-link-open');
+    externalLinkDialog.focus();
+  };
+
+  const externalLinkDialog = createExternalLinkDialog({
+    onConfirm: () => {
+      const link = activeExternalLink;
+      closeExternalLink({ restoreFocus: false });
+      if (link) {
+        callbacks.onConfirmExternalLink?.(link);
+      }
+    },
+    onCancel: () => {
+      closeExternalLink({ restoreFocus: true });
+    },
+  });
+
   const closeFootnote = (options?: { readonly restoreFocus?: boolean }): void => {
     if (!footnoteOpen) {
       return;
@@ -393,6 +444,7 @@ export function createReaderView(
     if (root.hidden) {
       return;
     }
+    closeExternalLink({ restoreFocus: false });
     activeFootnote = footnote;
     footnoteOpen = true;
     footnoteDialog.show(footnote);
@@ -460,7 +512,7 @@ export function createReaderView(
     window.addEventListener('resize', syncOrientationHint);
   }
 
-  root.append(toolbar.root, orientationBanner, readerBody, footnoteDialog.root);
+  root.append(toolbar.root, orientationBanner, readerBody, footnoteDialog.root, externalLinkDialog.root);
 
   const syncTocLocation = (session: BookSession, position: BookPosition): void => {
     const activeHref = findActiveTocHref(session.toc, session.sections, position, selectedTocHref);
@@ -487,6 +539,7 @@ export function createReaderView(
 
   const showSession = (session: BookSession): void => {
     selectedTocHref = null;
+    closeExternalLink();
     closeFootnote();
     setTocOpen(false);
     setSettingsOpen(false);
@@ -521,6 +574,7 @@ export function createReaderView(
     orientationHintDismissed = false;
     orientationBanner.hidden = true;
     orientationMessage.textContent = '';
+    closeExternalLink();
     closeFootnote();
     setTocOpen(false);
     setSettingsOpen(false);
@@ -542,6 +596,11 @@ export function createReaderView(
   const handleContentKeydown = (event: KeyboardEvent): void => {
     const activeSession = getActiveSession?.() ?? null;
     if (!activeSession || root.hidden || event.defaultPrevented) {
+      return;
+    }
+    if (externalLinkOpen && event.key === 'Escape') {
+      event.preventDefault();
+      closeExternalLink({ restoreFocus: true });
       return;
     }
     if (footnoteOpen && event.key === 'Escape') {
@@ -601,7 +660,8 @@ export function createReaderView(
       typographyPanel.containsTarget(event.target) ||
       searchPanel.containsTarget(event.target) ||
       bookmarksPanel.containsTarget(event.target) ||
-      footnoteDialog.containsTarget(event.target)
+      footnoteDialog.containsTarget(event.target) ||
+      externalLinkDialog.containsTarget(event.target)
     ) {
       return;
     }
@@ -630,6 +690,7 @@ export function createReaderView(
     bookmarksPanel,
     viewport,
     footnoteDialog,
+    externalLinkDialog,
     isHidden: () => root.hidden,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
@@ -660,6 +721,9 @@ export function createReaderView(
     isFootnoteOpen: () => footnoteOpen,
     showFootnote,
     closeFootnote,
+    isExternalLinkOpen: () => externalLinkOpen,
+    showExternalLink,
+    closeExternalLink,
     setTypographyValues(typography: ReadingTypography): void {
       typographyPanel.setValues(typography);
     },

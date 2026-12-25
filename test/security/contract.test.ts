@@ -52,6 +52,24 @@ describe('security contract assertions (SEC-01..SEC-06)', () => {
       const threats = scanEpubContentForThreats(unsafeXhtml);
       expect(threats.some((t) => t.kind === 'ACTIVE_EMBED')).toBe(true);
       expect(threats.some((t) => t.kind === 'REMOTE_RESOURCE')).toBe(true);
+
+      const allowedExternalAnchors = `<?xml version="1.0" encoding="UTF-8"?>
+        <html xmlns="http://www.w3.org/1999/xhtml" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <body>
+            <a href="https://www.w3.org/TR/epub-rs-33/">W3C</a>
+            <a href="http://example.org/docs">HTTP</a>
+            <a href="mailto:public-epub-wg@w3.org">Mail</a>
+            <area href="https://example.org/map" />
+            <svg xmlns="http://www.w3.org/2000/svg"><a xlink:href="https://example.org/svg"><rect width="10" height="10"/></a></svg>
+          </body>
+        </html>`;
+      expect(scanEpubContentForThreats(allowedExternalAnchors)).toEqual([]);
+
+      const disallowedRemoteAnchorsAndLinks = `
+        <a href="//evil.example/proto-rel">proto-rel</a>
+        <a href="wss://evil.example/ws">ws</a>
+        <link rel="stylesheet" href="https://evil.example/style.css" />`;
+      expect(scanEpubContentForThreats(disallowedRemoteAnchorsAndLinks).filter((t) => t.kind === 'REMOTE_RESOURCE')).toHaveLength(3);
     });
 
     it('rejects executable data: URIs while allowing safe raster image data: URIs', () => {

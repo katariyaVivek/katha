@@ -376,7 +376,12 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
             if (local === 'attributionsrc') {
               attributionsrcAttrs.push(`${el.tagName}:${attr.value}`);
             }
-            if (/evil\.example/i.test(attr.value)) {
+            const elLocal = el.localName.toLowerCase();
+            const isConsentGatedAnchorHref =
+              ((elLocal === 'a' && (local === 'href' || attr.name.toLowerCase() === 'xlink:href')) ||
+                (elLocal === 'area' && local === 'href')) &&
+              /^\s*(?:https?:\/\/|mailto:)/i.test(attr.value);
+            if (/evil\.example/i.test(attr.value) && !isConsentGatedAnchorHref) {
               remoteAttrs.push(`${el.tagName}[${attr.name}]=${attr.value}`);
             }
             if (
@@ -750,14 +755,19 @@ test.describe('chapter iframe external link blocking', () => {
     // Click the nested inline span inside the external anchor
     await chapterFrame.locator('#external-link span').click();
 
-    // Verify neither the top-level page nor the chapter iframe navigated
+    // Verify neither the top-level page nor the chapter iframe navigated, and confirmation dialog opened
     expect(page.url()).toBe(pageUrlBefore);
     expect(chapterFrame.url()).toBe(frameUrlBefore);
     await expect(chapterFrame.locator('#external-link')).toBeVisible();
+    const dialog = page.locator('#external-link-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.locator('#external-link-dialog-url')).toHaveText('https://evil.example/external-page');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
     offlineGuard.assertNoBlockedRequests();
   });
 
-  test('strips unsafe URI schemes on a, SVG a[xlink:href], and area and blocks primary and middle clicks with zero navigation or network requests', async ({
+  test('strips disallowed URI schemes while gating mailto: behind confirmation and blocking auxclick with zero navigation or network requests', async ({
     page,
     offlineGuard,
   }) => {
@@ -776,7 +786,7 @@ test.describe('chapter iframe external link blocking', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
     const chapterFrame = await waitForBlobChapterFrame(page, '#mailto-link');
 
-    // 1. Verify Layer 2 sanitization stripped all unsafe link attributes while preserving safe fragment href
+    // 1. Verify Layer 2 sanitization preserved consent-gated mailto: and safe fragment while stripping disallowed schemes
     const linkAttrs = await chapterFrame.evaluate(() => {
       const xlinkNs = 'http://www.w3.org/1999/xlink';
       const mailto = document.querySelector('#mailto-link');
@@ -794,7 +804,7 @@ test.describe('chapter iframe external link blocking', () => {
       };
     });
 
-    expect(linkAttrs.mailtoHref).toBeNull();
+    expect(linkAttrs.mailtoHref).toBe('mailto:reader@evil.example');
     expect(linkAttrs.customAppHref).toBeNull();
     expect(linkAttrs.svgMsdtHref).toBeNull();
     expect(linkAttrs.svgMsdtXlinkHref).toBeNull();
@@ -804,11 +814,23 @@ test.describe('chapter iframe external link blocking', () => {
     const pageUrlBefore = page.url();
     const frameUrlBefore = chapterFrame.url();
 
-    // 2. Primary and middle clicks on stripped elements cause zero navigation or popups
-    for (const selector of ['#mailto-link', '#custom-app-link', '#svg-msdt-link']) {
+    // 2. Primary and middle clicks on stripped elements cause zero navigation, popups, or dialog
+    for (const selector of ['#custom-app-link', '#svg-msdt-link']) {
       await chapterFrame.locator(selector).click();
       await chapterFrame.locator(selector).click({ button: 'middle' });
     }
+    await expect(page.locator('#external-link-dialog')).toBeHidden();
+
+    // Middle-clicking a consent-gated mailto: link must NOT bypass consent or open the dialog
+    await chapterFrame.locator('#mailto-link').click({ button: 'middle' });
+    await expect(page.locator('#external-link-dialog')).toBeHidden();
+
+    // Primary clicking a consent-gated mailto: link opens the confirmation dialog without navigating
+    await chapterFrame.locator('#mailto-link').click();
+    await expect(page.locator('#external-link-dialog')).toBeVisible();
+    await expect(page.locator('#external-link-dialog-url')).toHaveText('mailto:reader@evil.example');
+    await page.locator('#external-link-cancel-button').click();
+    await expect(page.locator('#external-link-dialog')).toBeHidden();
 
     // 3. Verify attachChapterLinkHandler intercepts click and auxclick on a[href], SVG a[*|href], and area[href]
     const interceptionCheck = await chapterFrame.evaluate(() => {
@@ -849,6 +871,10 @@ test.describe('chapter iframe external link blocking', () => {
       areaAuxPrevented: true,
       safeFragAuxPrevented: true,
     });
+
+    // Dismiss the dialog opened by the synthetic mailto click above
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#external-link-dialog')).toBeHidden();
 
     // Also perform a real Playwright middle-click on the safe fragment link
     await chapterFrame.locator('#safe-fragment-link').click({ button: 'middle' });

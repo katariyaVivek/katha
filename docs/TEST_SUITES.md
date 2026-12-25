@@ -162,6 +162,8 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pub-cmt-webp` | `pub` | Verifies a WebP image (`img/001.webp`) loads and decodes with non-zero natural dimensions. |
 | `pub-data-urls_browsing-context` | `pub` | Verifies a `data:` URL `<img>` renders inline inside the chapter frame without navigating the top-level browsing context. |
 | `pub-data-urls_top-level-content` | `pub` | Verifies a `data:` URL SVG `<img>` renders inline inside page 1 of a fixed-layout document rather than opening as a top-level content document. |
+| `pub-external-links` | `pub` | Verifies clicking the external `https://` anchor opens `#external-link-dialog` for consent without opening a window, cancels cleanly, and on confirm calls `window.open(url, '_blank', 'noopener,noreferrer')`. |
+| `pub-external-links_consent` | `pub` | Verifies clicking the `mailto:` anchor opens `#external-link-dialog` for consent before invoking the email handler, cancels cleanly, and invokes a detached `mailto:` anchor click on confirm. |
 | `pub-file-urls` | `pub` | Verifies `file://` URL iframes in content are stripped or blocked with zero `file:` frames in `page.frames()` and zero inaccessible or populated child iframes. |
 | `pub-xml-non-validating_comment` | `pub` | Verifies a commented-out `<itemref idref="nav"/>` in the OPF spine is ignored (`Section 1 of 2`, starting at `content_001.xhtml`). |
 | `pub-xml-non-validating_unclosed` | `pub` | Verifies an XHTML document with an unclosed `<p>` tag produces an XML `parsererror` or the `MalformedXhtmlError` reader alert. |

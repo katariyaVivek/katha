@@ -108,6 +108,20 @@ export interface FootnoteContent {
 /** Callback invoked when a reader activates a footnote or endnote reference in chapter content. */
 export type FootnoteActivateHandler = (footnote: FootnoteContent) => void;
 
+/** Classification of a consent-gated external link activated inside chapter content. */
+export type ExternalLinkKind = 'web' | 'email';
+
+/** Validated external link activation payload delivered from rendered chapter content to the reader UI. */
+export interface ExternalLinkActivation {
+  readonly url: string;
+  readonly kind: ExternalLinkKind;
+  /** Attempts to return focus to the originating chapter link; returns false if unavailable/detached. */
+  readonly restoreFocus: () => boolean;
+}
+
+/** Callback invoked when a reader activates an allowed external link (`http:`, `https:`, or `mailto:`) in chapter content. */
+export type ExternalLinkActivateHandler = (link: ExternalLinkActivation) => void;
+
 /**
  * A reader's position within a book.
  *

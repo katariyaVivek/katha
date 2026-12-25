@@ -4,9 +4,11 @@ import {
   DEFAULT_READING_TYPOGRAPHY,
   EPUB_ARCHIVE_LIMITS,
   MalformedXhtmlError,
+  parseAllowedExternalAnchorUri,
   UnsafeEpubArchiveError,
   type BookPosition,
   type BookSession,
+  type ExternalLinkActivation,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
@@ -356,6 +358,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onGoToFootnote: (href) => {
         void handleGoToFootnote(href);
       },
+      onConfirmExternalLink: (link) => {
+        handleConfirmExternalLink(link);
+      },
       onSearchSubmit: (query) => {
         void handleSearchSubmit(query);
       },
@@ -499,6 +504,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
     if (lastSectionIndex !== null && lastSectionIndex !== position.sectionIndex) {
       stopReadAloud();
+      readerView.closeExternalLink();
       readerView.closeFootnote();
       announceStatus(formatSectionAnnouncement(session, position));
     } else if (lastSectionIndex !== null && isPaginatedNavigation(session)) {
@@ -547,7 +553,29 @@ export function initKathaApp(options?: AppControllerOptions): void {
         readerView.showFootnote(footnote);
       }
     },
+    onExternalLinkActivate: (link) => {
+      if (activeSession) {
+        readerView.showExternalLink(link);
+      }
+    },
   });
+
+  const handleConfirmExternalLink = (link: ExternalLinkActivation): void => {
+    const validated = parseAllowedExternalAnchorUri(link.url);
+    if (!validated) {
+      return;
+    }
+    if (validated.kind === 'web') {
+      if (typeof window !== 'undefined' && typeof window.open === 'function') {
+        window.open(validated.url, '_blank', 'noopener,noreferrer');
+      }
+      return;
+    }
+    const anchor = document.createElement('a');
+    anchor.href = validated.url;
+    anchor.rel = 'noopener noreferrer';
+    anchor.click();
+  };
 
   const cancelInFlightSearch = (): void => {
     searchRequestToken += 1;
@@ -563,6 +591,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     resetTrackedPosition();
     currentBookmarks = [];
     bookmarkMutationInFlight = false;
+    readerView.closeExternalLink();
     readerView.closeFootnote();
     if (activeSession) {
       const session = activeSession;
@@ -631,6 +660,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
 
     if (nextPosition) {
+      readerView.closeExternalLink();
       readerView.closeFootnote();
       readerView.updateSectionControls(session, nextPosition);
       syncTrackedPosition(nextPosition);
@@ -669,6 +699,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
 
     if (nextPosition) {
+      readerView.closeExternalLink();
       readerView.closeFootnote();
       readerView.updateSectionControls(session, nextPosition);
       syncTrackedPosition(nextPosition);
@@ -744,6 +775,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
 
     if (nextPosition) {
+      readerView.closeExternalLink();
       readerView.closeFootnote();
       readerView.searchPanel.setActiveMatch(match.cfi);
       readerView.updateSectionControls(session, nextPosition);
@@ -863,6 +895,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
 
     if (nextPosition) {
+      readerView.closeExternalLink();
       readerView.closeFootnote();
       readerView.updateSectionControls(session, nextPosition);
       syncTrackedPosition(nextPosition);

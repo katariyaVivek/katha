@@ -618,6 +618,59 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(readerView.isFootnoteOpen()).toBe(false);
   });
 
+  it('shows the external link confirmation dialog, restores focus on Escape/Cancel, invokes onConfirmExternalLink, and auto-closes on reset', () => {
+    const dom = installStubDom();
+    const onConfirmExternalLink = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+      onConfirmExternalLink,
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    // 1. Escape closes dialog and restores focus to originating link
+    const restoreConnected = vi.fn(() => true);
+    readerView.showExternalLink({
+      url: 'https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links',
+      kind: 'web',
+      restoreFocus: restoreConnected,
+    });
+    expect(readerView.isExternalLinkOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('external-link-dialog'));
+
+    const escapeEvent = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escapeEvent.event);
+    expect(escapeEvent.isDefaultPrevented()).toBe(true);
+    expect(readerView.isExternalLinkOpen()).toBe(false);
+    expect(restoreConnected).toHaveBeenCalledTimes(1);
+    expect(onConfirmExternalLink).not.toHaveBeenCalled();
+
+    // 2. Confirm invokes callback and closes without calling restoreFocus
+    const restoreForConfirm = vi.fn(() => true);
+    const emailLink = {
+      url: 'mailto:public-epub-wg@w3.org',
+      kind: 'email' as const,
+      restoreFocus: restoreForConfirm,
+    };
+    readerView.showExternalLink(emailLink);
+    dom.elementsById.get('external-link-confirm-button')?.listeners.click?.[0]?.();
+    expect(readerView.isExternalLinkOpen()).toBe(false);
+    expect(onConfirmExternalLink).toHaveBeenCalledWith(emailLink);
+    expect(restoreForConfirm).not.toHaveBeenCalled();
+
+    // 3. Auto-closes on resetForLibrary
+    readerView.showExternalLink(emailLink);
+    expect(readerView.isExternalLinkOpen()).toBe(true);
+    readerView.resetForLibrary();
+    expect(readerView.isExternalLinkOpen()).toBe(false);
+  });
+
   it('keeps Reading settings toggle and Theme select enabled on fixed-layout books while disabling typography controls', () => {
     const dom = installStubDom();
     const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {

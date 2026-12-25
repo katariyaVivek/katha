@@ -7,6 +7,7 @@ import {
   type BookSession,
   type BookSource,
   type ContentKeydownHandler,
+  type ExternalLinkActivateHandler,
   type FixedLayoutZoom,
   type FootnoteActivateHandler,
   type OpenBookOptions,
@@ -84,6 +85,8 @@ export interface FoliateRendererOptions {
   readonly onContentKeydown?: ContentKeydownHandler;
   /** Optional callback invoked when a footnote or endnote reference is activated inside chapter content. */
   readonly onFootnoteActivate?: FootnoteActivateHandler;
+  /** Optional callback invoked when an allowed external link (`http:`, `https:`, or `mailto:`) is activated inside chapter content. */
+  readonly onExternalLinkActivate?: ExternalLinkActivateHandler;
 }
 
 /**
@@ -95,12 +98,14 @@ export class FoliateBookRenderer implements BookRenderer {
   private readonly onPositionChange: ((position: BookPosition) => void) | undefined;
   private readonly onContentKeydown: ContentKeydownHandler | undefined;
   private readonly onFootnoteActivate: FootnoteActivateHandler | undefined;
+  private readonly onExternalLinkActivate: ExternalLinkActivateHandler | undefined;
 
   constructor(options?: FoliateRendererOptions) {
     this.container = options?.container;
     this.onPositionChange = options?.onPositionChange;
     this.onContentKeydown = options?.onContentKeydown;
     this.onFootnoteActivate = options?.onFootnoteActivate;
+    this.onExternalLinkActivate = options?.onExternalLinkActivate;
   }
 
   async open(source: BookSource, options?: OpenBookOptions): Promise<BookSession> {
@@ -169,6 +174,7 @@ export class FoliateBookRenderer implements BookRenderer {
     const container = this.container;
     const onContentKeydown = this.onContentKeydown;
     const onFootnoteActivate = this.onFootnoteActivate;
+    const onExternalLinkActivate = this.onExternalLinkActivate;
     let closed = false;
     let rendererEl: FoliateRendererElement | null = null;
     let currentEngine: FoliateEngineKind | null = null;
@@ -298,6 +304,7 @@ export class FoliateBookRenderer implements BookRenderer {
           scroll,
           ...(onContentKeydown !== undefined ? { onContentKeydown } : {}),
           ...(onFootnoteActivate !== undefined ? { onFootnoteActivate } : {}),
+          ...(onExternalLinkActivate !== undefined ? { onExternalLinkActivate } : {}),
           onNavigateTarget: switchToTarget,
           onCreateOverlayer: searchController.handleCreateOverlayer,
           onRelocate: positions.handleRelocate,
@@ -345,6 +352,7 @@ export class FoliateBookRenderer implements BookRenderer {
         scroll,
         ...(this.onContentKeydown !== undefined ? { onContentKeydown: this.onContentKeydown } : {}),
         ...(this.onFootnoteActivate !== undefined ? { onFootnoteActivate: this.onFootnoteActivate } : {}),
+        ...(this.onExternalLinkActivate !== undefined ? { onExternalLinkActivate: this.onExternalLinkActivate } : {}),
         ...(navigateToTarget !== undefined ? { onNavigateTarget: navigateToTarget } : {}),
         onCreateOverlayer: searchController.handleCreateOverlayer,
         onRelocate: positions.handleRelocate,
