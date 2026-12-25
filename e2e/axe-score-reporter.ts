@@ -209,6 +209,10 @@ export default class AxeScoreReporter implements Reporter {
         value: this.totalViolations,
         better: 'lower',
       },
+      'axe.scans': {
+        value: this.recordedCount,
+        better: 'higher',
+      },
     };
     writeFileSync(this.outputPath, JSON.stringify(score, null, 2) + '\n');
   }

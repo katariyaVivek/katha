@@ -11,7 +11,7 @@ fails any change that lowers one (`npm run scores:check`).
 | DAISY accessibility test books (used by epubtest.org) | github.com/daisy/epub-accessibility-tests (`content/`) | see the repository | Screen-reader, read-aloud, navigation and semantics support | `daisy.passRate`, `daisy.covered`, as above |
 | Project Dialogism Novel Corpus (PDNC) | github.com/Priya22/project-dialogism-novel-corpus (`data/`, 28 novels) | CC BY 4.0 | Who speaks each quotation; the characters of each novel | `pdnc.speakerAccuracy` (overall and per novel), `pdnc.characterRecall` |
 | LitBank | github.com/dbamman/litbank | CC BY 4.0 | Character mentions and coreference in 100 novels | `litbank.entityF1` (from M3 on, optional) |
-| axe-core | npm `@axe-core/playwright` | MPL 2.0 | Accessibility violations per screen | `axe.violations` (lower is better) |
+| axe-core | npm `@axe-core/playwright` | MPL 2.0 | Accessibility violations and scan coverage per screen | `axe.violations` (lower is better), `axe.scans` (higher is better) |
 
 ## Suite manifest (`scripts/suites.json`)
 
@@ -45,6 +45,10 @@ Each suite runner writes its metrics to a JSON file in `.scores/*.json` (git-ign
   "axe.violations": {
     "value": 0,
     "better": "lower"
+  },
+  "axe.scans": {
+    "value": 116,
+    "better": "higher"
   }
 }
 ```
