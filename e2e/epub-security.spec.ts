@@ -6,6 +6,7 @@ import {
 } from '../test/security/contract';
 import {
   createApplicationXmlSpineEpub,
+  createCssHexEscapeCommentEpub,
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
   createExternalOpfUriEpub,
@@ -240,6 +241,11 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       fileName: 'unsafe-scheme-links.epub',
       build: createUnsafeSchemeLinksEpub,
       clickInteractiveElements: true,
+    },
+    {
+      name: 'createCssHexEscapeCommentEpub (unquoted CSS hex-escape and continuation comment synthesis)',
+      fileName: 'css-hex-escape-comment.epub',
+      build: createCssHexEscapeCommentEpub,
     },
   ];
 

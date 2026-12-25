@@ -406,6 +406,69 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(sanitizeCss(validStrings)).toBe(validStrings);
   });
 
+  it('prevents unquoted CSS hex escapes and continuations from synthesizing comments or quotes while preserving valid escaped selectors', () => {
+    const synthesisVectors: ReadonlyArray<{ name: string; input: string }> = [
+      {
+        name: 'hex-escaped leading slash before * in @import',
+        input: '@import \\2f *x*/ "https://evil.example/hex-slash-import.css";',
+      },
+      {
+        name: 'hex-escaped asterisk after / in @import',
+        input: '@import /\\2a x*/ "https://evil.example/hex-star-import.css";',
+      },
+      {
+        name: 'hex-escaped leading slash before * inside url()',
+        input: '.a { background: url(\\2f *x*/ "https://evil.example/hex-slash-url.png"); }',
+      },
+      {
+        name: 'hex-escaped asterisk after / inside url()',
+        input: '.a { background: url(/\\2a x*/ "https://evil.example/hex-star-url.png"); }',
+      },
+      {
+        name: 'backslash-newline continuation synthesizing comment in @import',
+        input: '@import /\\\n*x*/ "https://evil.example/nl-comment-import.css";',
+      },
+      {
+        name: 'backslash-CRLF continuation synthesizing comment in @import',
+        input: '@import /\\\r\n*x*/ "https://evil.example/crlf-comment-import.css";',
+      },
+      {
+        name: 'backslash-newline continuation synthesizing comment inside url()',
+        input: '.a { background: url(/\\\n*x*/ "https://evil.example/nl-comment-url.png"); }',
+      },
+      {
+        name: 'unquoted \\22 before continuation-synthesized comment in @import',
+        input: '.a { x: \\22 } @import /\\\n*x*/ "https://evil.example/unquoted-quote-import.css";',
+      },
+      {
+        name: 'unquoted \\22 before continuation-synthesized comment inside url()',
+        input: '.a { x: \\22 } .b { background: url(/\\\n*x*/ "https://evil.example/unquoted-quote-url.png"); }',
+      },
+      {
+        name: 'unquoted url() with hex-escaped scheme delimiters',
+        input: '.a { background: url(https\\3a\\2f\\2f evil.example/unquoted-hex-url.png); }',
+      },
+      {
+        name: 'hex-escaped image-set() hyphen keyword',
+        input: '.a { background: image\\2d set("https://evil.example/hex-imgset.png" 1x); }',
+      },
+    ];
+
+    for (const vector of synthesisVectors) {
+      const cleaned = sanitizeCss(vector.input);
+      expect(cleaned, `Failed vector: ${vector.name}`).not.toMatch(/evil\.example/i);
+      expect(cleaned, `Synthesized comment survived: ${vector.name}`).not.toContain('/*x*/');
+    }
+
+    // Unquoted \22 stays escaped instead of decoding into a literal string delimiter
+    const unquotedQuote = sanitizeCss('.a { x: \\22 ; }');
+    expect(unquotedQuote).toBe('.a { x: \\22 ; }');
+
+    // Valid escaped class selectors such as .w-1\2f 2 stay syntactically valid
+    const escapedSelector = '.w-1\\2f 2 { width: 50%; }';
+    expect(sanitizeCss(escapedSelector)).toBe(escapedSelector);
+  });
+
   it('neutralizes unclosed EOF CSS tokens (@import, url(), image-set(), -webkit-image-set(), src()) including trailing backslashes', () => {
     const eofVectors: ReadonlyArray<{ name: string; input: string; expected: string }> = [
       {
