@@ -56,9 +56,11 @@ interface MockPageOptions {
   pageHeading?: string;
   libraryMeta?: LibraryCardMeta | null;
   tocResult?: TocInspectResult | null;
+  hasFxl?: boolean;
   onNextSection?: () => void;
   onRoleButtonClick?: (name: string) => void;
   onSetViewportSize?: (size: { width: number; height: number }) => void;
+  onKeyPress?: (key: string) => void;
 }
 
 async function loadChecksModule(): Promise<W3cChecksModule> {
@@ -120,9 +122,11 @@ function createMockPage(options: MockPageOptions = {}) {
     pageHeading = '',
     libraryMeta = null,
     tocResult = null,
+    hasFxl = false,
     onNextSection,
     onRoleButtonClick,
     onSetViewportSize,
+    onKeyPress,
   } = options;
   let tocPanelVisible = false;
   let currentViewport = { width: 1280, height: 800 };
@@ -142,12 +146,18 @@ function createMockPage(options: MockPageOptions = {}) {
         return '';
       },
       waitFor: async () => undefined,
+      focus: async () => undefined,
       click: async () => {
         if (selector === '#next-section') {
           onNextSection?.();
         }
       },
     }),
+    keyboard: {
+      press: async (key: string) => {
+        onKeyPress?.(key);
+      },
+    },
     getByRole: (_role: string, opts?: { name?: string }) => ({
       click: async () => {
         if (opts?.name === 'Table of contents') {
@@ -160,7 +170,11 @@ function createMockPage(options: MockPageOptions = {}) {
     }),
     frames: () => frames,
     evaluate: async (fn: unknown) => {
-      if (String(fn).includes('#toc-list')) {
+      const src = String(fn);
+      if (src.includes('foliate-fxl')) {
+        return hasFxl;
+      }
+      if (src.includes('#toc-list')) {
         return tocResult;
       }
       return libraryMeta;
@@ -1518,6 +1532,47 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
         () => 'Test passes unless a failure statement follows this paragraph. The test fails.',
       );
       expect((await check.run(createCtx(createMockPage({ frames: [failFrame] })))).pass).toBe(false);
+    }, 10_000);
+  });
+
+  describe('pkg-spine-progression-pre-paginated', () => {
+    function createFxlPage(spreads: number[][], options: { reverseKeys?: boolean; jumpToPage1OnBack?: boolean } = {}) {
+      let idx = 0;
+      const frame = createMockFrame(() =>
+        spreads[idx]!.map((p) => `Test passes if document paginates left-to-right (page ${p})`).join('\n'),
+      );
+      return createMockPage({
+        hasFxl: true,
+        frames: [frame],
+        onKeyPress: (key) => {
+          const forward = options.reverseKeys ? 'ArrowLeft' : 'ArrowRight';
+          const backward = options.reverseKeys ? 'ArrowRight' : 'ArrowLeft';
+          if (key === forward) {
+            idx = Math.min(spreads.length - 1, idx + 1);
+          } else if (key === backward) {
+            idx = options.jumpToPage1OnBack ? 0 : Math.max(0, idx - 1);
+          }
+        },
+      });
+    }
+
+    it('passes on strict LTR spread progression [1] -> [2,3] -> [4] -> [2,3] -> [1]', async () => {
+      const check = await getCheck('pkg-spine-progression-pre-paginated');
+      const page = createFxlPage([[1], [2, 3], [4]]);
+      expect((await check.run(createCtx(page))).pass).toBe(true);
+    });
+
+    it('fails when ArrowLeft advances from page 1, when pages are skipped, or when ArrowLeft jumps past previous spread', async () => {
+      const check = await getCheck('pkg-spine-progression-pre-paginated');
+
+      // Reversed RTL bindings: ArrowLeft advances from page 1 -> must fail.
+      expect((await check.run(createCtx(createFxlPage([[1], [2, 3], [4]], { reverseKeys: true })))).pass).toBe(false);
+
+      // Skipped intermediate pages ([1] -> [4]) -> must fail.
+      expect((await check.run(createCtx(createFxlPage([[1], [4]])))).pass).toBe(false);
+
+      // ArrowLeft from [4] jumping straight to [1] instead of [2, 3] -> must fail.
+      expect((await check.run(createCtx(createFxlPage([[1], [2, 3], [4]], { jumpToPage1OnBack: true })))).pass).toBe(false);
     }, 10_000);
   });
 });

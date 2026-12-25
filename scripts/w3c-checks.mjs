@@ -2334,7 +2334,8 @@ export const W3C_CHECKS = [
   {
     id: 'pkg-spine-progression-pre-paginated',
     group: 'pkg',
-    description: 'Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content paginates left-to-right via `ArrowRight`/`ArrowLeft`.',
+    description:
+      'Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content holds at page 1 on `ArrowLeft`, steps strictly forward through pages 1–4 via `ArrowRight`, and reverses through exact prior spreads via `ArrowLeft`.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
@@ -2344,51 +2345,97 @@ export const W3C_CHECKS = [
       if (!hasFxl) {
         return { pass: false, detail: 'Expected fixed-layout <foliate-fxl> element for pre-paginated book' };
       }
-      const page1Frame = await waitForChapterFrameWithText(
-        ctx.page,
-        'Test passes if document paginates left-to-right (page 1)',
-        4000,
-      );
-      if (!page1Frame) {
-        return { pass: false, detail: 'Initial fixed-layout view did not display page 1' };
+
+      const readVisiblePages = async () => {
+        const nums = new Set();
+        for (const frame of ctx.page.frames()) {
+          if (!frame.url().startsWith('blob:')) continue;
+          const text = await frame.evaluate(() => document.documentElement?.textContent ?? '').catch(() => '');
+          for (const match of text.matchAll(/\(page ([1-4])\)/g)) {
+            nums.add(Number(match[1]));
+          }
+        }
+        return [...nums].sort((a, b) => a - b);
+      };
+
+      const initialPages = await pollUntil(async () => {
+        const pages = await readVisiblePages();
+        return pages.length === 1 && pages[0] === 1 ? pages : null;
+      }, 4000);
+      if (!initialPages) {
+        const actual = await readVisiblePages();
+        return { pass: false, detail: `Expected initial view to show only page 1, got ${JSON.stringify(actual)}` };
       }
 
       await ctx.page.locator('#reader-viewport').focus();
-      let reachedPage4 = false;
-      for (let step = 0; step < 4; step += 1) {
-        await ctx.page.keyboard.press('ArrowRight');
-        const page4Frame = await waitForChapterFrameWithText(
-          ctx.page,
-          'Test passes if document paginates left-to-right (page 4)',
-          1500,
-        );
-        if (page4Frame) {
-          reachedPage4 = true;
-          break;
-        }
-      }
-      if (!reachedPage4) {
-        return { pass: false, detail: 'Pressing ArrowRight did not advance left-to-right to page 4' };
+      await ctx.page.keyboard.press('ArrowLeft');
+      await ctx.page.waitForTimeout(200);
+      const afterBoundaryLeft = await readVisiblePages();
+      if (afterBoundaryLeft.length !== 1 || afterBoundaryLeft[0] !== 1) {
+        return {
+          pass: false,
+          detail: `Pressing ArrowLeft at page 1 unexpectedly navigated to ${JSON.stringify(afterBoundaryLeft)}`,
+        };
       }
 
-      await ctx.page.keyboard.press('ArrowLeft');
-      const wentBack = await pollUntil(async () => {
-        const texts = [];
-        for (const frame of ctx.page.frames()) {
-          if (!frame.url().startsWith('blob:')) continue;
-          const t = await frame.evaluate(() => document.documentElement?.textContent ?? '').catch(() => '');
-          texts.push(t);
+      const spreadHistory = [initialPages];
+      const visited = new Set(initialPages);
+      for (let step = 0; step < 3; step += 1) {
+        const prev = spreadHistory[spreadHistory.length - 1];
+        if (prev[prev.length - 1] === 4) break;
+        await ctx.page.keyboard.press('ArrowRight');
+        const nextPages = await pollUntil(async () => {
+          const pages = await readVisiblePages();
+          if (pages.length === 0) return null;
+          return JSON.stringify(pages) !== JSON.stringify(prev) ? pages : null;
+        }, 2500);
+        if (!nextPages) {
+          return {
+            pass: false,
+            detail: `Pressing ArrowRight from ${JSON.stringify(prev)} did not advance`,
+          };
         }
-        const combined = texts.join('\n');
-        return (
-          (combined.includes('(page 2)') || combined.includes('(page 3)') || combined.includes('(page 1)')) &&
-          !combined.includes('(page 4)')
-        );
-      }, 4000);
-      if (!wentBack) {
-        return { pass: false, detail: 'Pressing ArrowLeft did not move back from page 4' };
+        if (nextPages[0] !== prev[prev.length - 1] + 1) {
+          return {
+            pass: false,
+            detail: `Expected next LTR spread after ${JSON.stringify(prev)} to start at page ${prev[prev.length - 1] + 1}, got ${JSON.stringify(nextPages)}`,
+          };
+        }
+        spreadHistory.push(nextPages);
+        for (const p of nextPages) visited.add(p);
       }
-      return { pass: true, detail: 'Pre-paginated book paginated left-to-right via ArrowRight/ArrowLeft' };
+
+      if (
+        visited.size !== 4 ||
+        ![1, 2, 3, 4].every((p) => visited.has(p)) ||
+        spreadHistory[spreadHistory.length - 1][spreadHistory[spreadHistory.length - 1].length - 1] !== 4
+      ) {
+        return {
+          pass: false,
+          detail: `ArrowRight did not traverse all 4 pages sequentially (${JSON.stringify(spreadHistory)})`,
+        };
+      }
+
+      for (let i = spreadHistory.length - 2; i >= 0; i -= 1) {
+        const expected = spreadHistory[i];
+        await ctx.page.keyboard.press('ArrowLeft');
+        const backPages = await pollUntil(async () => {
+          const pages = await readVisiblePages();
+          return JSON.stringify(pages) === JSON.stringify(expected) ? pages : null;
+        }, 2500);
+        if (!backPages) {
+          const actual = await readVisiblePages();
+          return {
+            pass: false,
+            detail: `Pressing ArrowLeft expected previous spread ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+          };
+        }
+      }
+
+      return {
+        pass: true,
+        detail: `Pre-paginated book progressed strictly LTR (${spreadHistory.map((s) => `[${s.join(',')}]`).join(' -> ')}) and reversed cleanly via ArrowLeft`,
+      };
     },
   },
   {

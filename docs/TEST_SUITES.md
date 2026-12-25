@@ -137,7 +137,7 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pkg-dir_unset-root-rtl` | `pkg` | Verifies `<dc:title>` without `dir` inherits `dir="rtl"` from `<package dir="rtl">`. |
 | `pkg-dir_unset-root-unset` | `pkg` | Verifies `<dc:title>` without `dir` or ancestor `dir` omits the `dir` attribute and keeps default `ltr` direction. |
 | `pkg-spine-progression-default` | `pkg` | Verifies omitted `page-progression-direction` with `dc:language="ar"` infers RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation. |
-| `pkg-spine-progression-pre-paginated` | `pkg` | Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content paginates left-to-right via `ArrowRight`/`ArrowLeft`. |
+| `pkg-spine-progression-pre-paginated` | `pkg` | Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content holds at page 1 on `ArrowLeft`, steps strictly forward through pages 1–4 via `ArrowRight`, and reverses through exact prior spreads via `ArrowLeft`. |
 | `pkg-spine-progression_ltr` | `pkg` | Verifies explicit `page-progression-direction="ltr"` uses LTR reflowable pagination and `ArrowRight`/`ArrowLeft` navigation. |
 | `pkg-spine-progression_rtl` | `pkg` | Verifies explicit `page-progression-direction="rtl"` uses RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation. |
 | `pkg-spine-duplicate-item-hyperlink` | `pkg` | Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`). |
