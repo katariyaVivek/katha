@@ -7,7 +7,11 @@ import {
   type SectionInfo,
 } from './contract';
 import type { FoliateRendererElement } from './foliate-lifecycle';
-import { buildSentencePosition, extractSectionSentences } from './sentence-anchor';
+import {
+  buildSentencePosition,
+  computeSectionCharacterOffset,
+  extractSectionSentences,
+} from './sentence-anchor';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 
 export interface ResolvedNavigationTarget {
@@ -194,8 +198,25 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
         getRendererEl?.() ?? null,
       );
       const sectionFraction = clampSectionFraction(detail.fraction);
+      let visibleEndOffset: number | undefined;
+      if (detail.range?.endContainer) {
+        try {
+          const endDoc = detail.range.endContainer.ownerDocument;
+          if (endDoc) {
+            const rawEndOffset = computeSectionCharacterOffset(
+              endDoc,
+              detail.range.endContainer,
+              detail.range.endOffset,
+            );
+            visibleEndOffset = Math.max(basePosition.characterOffset, rawEndOffset);
+          }
+        } catch {
+          visibleEndOffset = undefined;
+        }
+      }
       position = {
         ...basePosition,
+        ...(visibleEndOffset !== undefined ? { visibleEndOffset } : {}),
         atStart,
         atEnd,
         ...(sectionFraction !== undefined ? { sectionFraction } : {}),

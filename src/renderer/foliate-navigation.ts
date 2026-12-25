@@ -2,6 +2,7 @@ import type { BookPosition, ReadingLayout, SectionInfo } from './contract';
 import type { FoliateRendererElement } from './foliate-lifecycle';
 import type { ResolvedNavigationTarget } from './foliate-position';
 import { stripHrefFragment } from './foliate-toc';
+import { resolveCharacterOffsetRangeInDocument } from './sentence-anchor';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
@@ -138,6 +139,7 @@ export interface NavigationController {
   goToSection(sectionIndex: number): Promise<BookPosition>;
   goToHref(href: string): Promise<BookPosition | null>;
   goToCfi(cfi: string, fallbackSectionIndex?: number): Promise<BookPosition | null>;
+  goToCharacterOffset(sectionIndex: number, characterOffset: number): Promise<BookPosition | null>;
   nextSection(): Promise<BookPosition | null>;
   previousSection(): Promise<BookPosition | null>;
   nextPage(): Promise<BookPosition | null>;
@@ -245,6 +247,34 @@ export function createNavigationController(options: NavigationControllerOptions)
       sectionIndex: target.index,
       characterOffset: 0,
       ...(fallbackCfi !== undefined && fallbackCfi.length > 0 ? { cfi: fallbackCfi } : {}),
+    });
+  };
+
+  const goToCharacterOffset = async (
+    sectionIndex: number,
+    characterOffset: number,
+  ): Promise<BookPosition | null> => {
+    assertOpen();
+    if (!Number.isInteger(sectionIndex) || sectionIndex < 0 || sectionIndex >= sections.length) {
+      return null;
+    }
+    const safeOffset = Number.isFinite(characterOffset) ? Math.max(0, Math.floor(characterOffset)) : 0;
+    const target: ResolvedNavigationTarget = {
+      index: sectionIndex,
+      anchor: (doc: Document): Range | number =>
+        resolveCharacterOffsetRangeInDocument(doc, safeOffset) ?? 0,
+    };
+    if (await goToResolvedTarget(target)) {
+      const current = getPosition();
+      if (current.sectionIndex === sectionIndex) {
+        return current;
+      }
+    }
+    const sectionCfi = book.sections[sectionIndex]?.cfi;
+    return setPosition({
+      sectionIndex,
+      characterOffset: safeOffset,
+      ...(sectionCfi !== undefined ? { cfi: sectionCfi } : {}),
     });
   };
 
@@ -360,6 +390,7 @@ export function createNavigationController(options: NavigationControllerOptions)
     goToSection,
     goToHref,
     goToCfi,
+    goToCharacterOffset,
     nextSection,
     previousSection,
     nextPage,
