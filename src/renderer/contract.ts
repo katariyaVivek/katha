@@ -186,6 +186,12 @@ export interface BookSentence {
   readonly language?: string;
 }
 
+/** Word boundary range relative to a spoken `BookSentence.text`, emitted by speech synthesis. */
+export interface ReadAloudWordBoundary {
+  readonly charIndex: number;
+  readonly charLength: number;
+}
+
 /** Bounded plain-text context around an in-book search match. */
 export interface SearchSnippet {
   readonly before: string;
@@ -281,6 +287,7 @@ export interface BookSession {
   readSnippetAt?(position?: BookPosition, maxChars?: number): Promise<string>;
   readSectionSentences(from?: BookPosition): Promise<readonly BookSentence[]>;
   highlightReadAloudSentence?(sentence: BookSentence): Promise<boolean>;
+  highlightReadAloudWord?(sentence: BookSentence, boundary: ReadAloudWordBoundary | null): boolean;
   clearReadAloudHighlight?(): void;
   search(query: string, options?: SearchOptions): Promise<SearchResult>;
   goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;

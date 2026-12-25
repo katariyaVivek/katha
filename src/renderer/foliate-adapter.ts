@@ -590,6 +590,12 @@ export class FoliateBookRenderer implements BookRenderer {
         assertOpen();
         return readAloudHighlight.highlightSentence(sentence);
       },
+      highlightReadAloudWord: (sentence, boundary) => {
+        if (closed) {
+          return false;
+        }
+        return readAloudHighlight.highlightWord(sentence, boundary);
+      },
       clearReadAloudHighlight: () => {
         if (!closed) {
           readAloudHighlight.clearHighlight();

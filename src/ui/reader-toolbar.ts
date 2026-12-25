@@ -18,6 +18,7 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleHighlights?: () => void;
   readonly onToggleWhosWho?: () => void;
   readonly onToggleReadAloud?: () => void;
+  readonly onToggleReadAloudControls?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onZoomChange?: (zoom: FixedLayoutZoom) => void;
   readonly onNavigatePrevious: () => void;
@@ -58,6 +59,8 @@ export interface ReaderToolbar {
   focusWhosWhoToggle(): void;
   setReadAloudState(state: ReadAloudState): void;
   focusReadAloudToggle(): void;
+  setReadAloudControlsExpanded?(expanded: boolean): void;
+  focusReadAloudControlsToggle?(): void;
   updateNavigationState(state: ToolbarNavigationState): void;
 }
 
@@ -139,6 +142,15 @@ export function createReaderToolbar(
   readAloudButton.className = 'button';
   readAloudButton.setAttribute('aria-pressed', 'false');
   readAloudButton.textContent = 'Read aloud';
+
+  const readAloudControlsToggle = document.createElement('button');
+  readAloudControlsToggle.id = 'read-aloud-settings-toggle';
+  readAloudControlsToggle.type = 'button';
+  readAloudControlsToggle.className = 'button';
+  readAloudControlsToggle.setAttribute('aria-expanded', 'false');
+  readAloudControlsToggle.setAttribute('aria-controls', 'read-aloud-controls');
+  readAloudControlsToggle.setAttribute('aria-label', 'Audio controls');
+  readAloudControlsToggle.textContent = 'Audio';
 
   const modeGroup = document.createElement('div');
   modeGroup.className = 'reader-mode-group';
@@ -323,6 +335,9 @@ export function createReaderToolbar(
   readAloudButton.addEventListener('click', () => {
     callbacks.onToggleReadAloud?.();
   });
+  readAloudControlsToggle.addEventListener('click', () => {
+    callbacks.onToggleReadAloudControls?.();
+  });
   readingModeSelect.addEventListener('change', () => {
     const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
     callbacks.onLayoutChange(nextLayout);
@@ -423,19 +438,39 @@ export function createReaderToolbar(
       whosWhoToggleButton.focus();
     },
     setReadAloudState(state: ReadAloudState): void {
-      if (state === 'playing') {
-        readAloudButton.setAttribute('aria-pressed', 'true');
-        readAloudButton.textContent = 'Pause read aloud';
-      } else if (state === 'paused') {
-        readAloudButton.setAttribute('aria-pressed', 'mixed');
-        readAloudButton.textContent = 'Resume read aloud';
+      if (state === 'playing' || state === 'paused') {
+        readAloudButton.setAttribute('aria-pressed', state === 'playing' ? 'true' : 'mixed');
+        readAloudButton.textContent = state === 'playing' ? 'Pause read aloud' : 'Resume read aloud';
+        if (readAloudControlsToggle.parentNode !== root) {
+          if (typeof root.insertBefore === 'function' && modeGroup.parentNode === root) {
+            root.insertBefore(readAloudControlsToggle, modeGroup);
+          } else {
+            root.append(readAloudControlsToggle);
+          }
+        }
       } else {
         readAloudButton.setAttribute('aria-pressed', 'false');
         readAloudButton.textContent = 'Read aloud';
+        if (typeof document !== 'undefined' && document.activeElement === readAloudControlsToggle) {
+          readAloudButton.focus();
+        }
+        if (readAloudControlsToggle.parentNode === root && typeof readAloudControlsToggle.remove === 'function') {
+          readAloudControlsToggle.remove();
+        }
       }
     },
     focusReadAloudToggle(): void {
       readAloudButton.focus();
+    },
+    setReadAloudControlsExpanded(expanded: boolean): void {
+      readAloudControlsToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    },
+    focusReadAloudControlsToggle(): void {
+      if (readAloudControlsToggle.parentNode === root) {
+        readAloudControlsToggle.focus();
+      } else {
+        readAloudButton.focus();
+      }
     },
     updateNavigationState(state: ToolbarNavigationState): void {
       sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;

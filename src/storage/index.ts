@@ -35,10 +35,17 @@ export {
   type ReconciledStartupState,
 } from './reading-position-store';
 export {
+  DEFAULT_READ_ALOUD_RATE,
   DEFAULT_READING_PREFERENCES,
+  isReadAloudRate,
   isReadingTheme,
   loadExplicitLayoutPreference,
   loadReadingPreferences,
+  normalizeReadAloudRate,
+  normalizeReadAloudVoiceURI,
+  READ_ALOUD_RATE_MAX,
+  READ_ALOUD_RATE_MIN,
+  READ_ALOUD_RATE_PRESETS,
   READING_PREFERENCES_STORAGE_KEY,
   READING_PREFERENCES_VERSION,
   saveReadingPreferences,

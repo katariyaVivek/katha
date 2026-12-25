@@ -16,8 +16,13 @@ import {
   type TocItem,
 } from '../renderer';
 import type { CharacterAppearanceLocation, WhosWhoCharacter } from '../analysis/whos-who';
-import type { ReadAloudState } from '../speech/read-aloud';
-import type { StoredBookmark, StoredHighlight } from '../storage';
+import type { ReadAloudState, ReadAloudVoiceOption } from '../speech/read-aloud';
+import {
+  DEFAULT_READ_ALOUD_RATE,
+  READ_ALOUD_RATE_PRESETS,
+  type StoredBookmark,
+  type StoredHighlight,
+} from '../storage';
 import { createBookmarksPanel, type BookmarksPanel } from './bookmarks-panel';
 import { createExternalLinkDialog, type ExternalLinkDialog } from './external-link-dialog';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
@@ -105,6 +110,11 @@ export interface ReaderViewCallbacks {
     location: CharacterAppearanceLocation,
   ) => void;
   readonly onToggleReadAloud?: () => void;
+  readonly onStopReadAloud?: () => void;
+  readonly onReadAloudPreviousSentence?: () => void;
+  readonly onReadAloudNextSentence?: () => void;
+  readonly onReadAloudRateChange?: (rate: number) => void;
+  readonly onReadAloudVoiceChange?: (voiceURI: string | undefined) => void;
 }
 
 export interface ReaderView {
@@ -151,6 +161,8 @@ export interface ReaderView {
   setThemeValue(theme: ReadingTheme): void;
   setZoomValue(zoom: FixedLayoutZoom): void;
   setReadAloudState(state: ReadAloudState): void;
+  setReadAloudRate?(rate: number): void;
+  setReadAloudVoices?(voices: readonly ReadAloudVoiceOption[], selectedVoiceURI?: string): void;
   setSelectedTocHref(href: string | null): void;
   syncTocLocation(session: BookSession, position: BookPosition): void;
   updateSectionControls(session: BookSession, position: BookPosition): void;
@@ -190,6 +202,10 @@ export function createReaderView(
   let activeIsFixedLayout = false;
   let activeRenditionOrientation: RenditionOrientation = 'auto';
   let orientationHintDismissed = false;
+  let readAloudState: ReadAloudState = 'idle';
+  let readAloudControlsPinned = false;
+  let readAloudRateValue: number = DEFAULT_READ_ALOUD_RATE;
+  let readAloudSelectedVoiceURI: string | undefined;
 
   const root = document.createElement('section');
   root.id = 'reader-view';
@@ -557,6 +573,14 @@ export function createReaderView(
       }
       callbacks.onToggleReadAloud?.();
     },
+    onToggleReadAloudControls: () => {
+      if (root.hidden) {
+        return;
+      }
+      const nextOpen = readAloudControlsBar.hidden;
+      readAloudControlsPinned = nextOpen;
+      syncReadAloudControlsVisibility(false);
+    },
     onLayoutChange: callbacks.onLayoutChange,
     onZoomChange: (zoom) => {
       callbacks.onZoomChange?.(zoom);
@@ -744,6 +768,150 @@ export function createReaderView(
   selectionBarActions.append(selectionSaveBtn, selectionNoteBtn, selectionDismissBtn);
   selectionBar.append(selectionBarText, selectionBarActions);
 
+  const readAloudControlsBar = document.createElement('div');
+  readAloudControlsBar.id = 'read-aloud-controls';
+  readAloudControlsBar.className = 'read-aloud-bar';
+  readAloudControlsBar.setAttribute('role', 'region');
+  readAloudControlsBar.setAttribute('aria-label', 'Read aloud controls');
+  readAloudControlsBar.hidden = true;
+
+  const readAloudPlaybackGroup = document.createElement('div');
+  readAloudPlaybackGroup.className = 'read-aloud-bar-group';
+  readAloudPlaybackGroup.setAttribute('role', 'group');
+  readAloudPlaybackGroup.setAttribute('aria-label', 'Sentence playback');
+
+  const readAloudPrevBtn = document.createElement('button');
+  readAloudPrevBtn.id = 'read-aloud-prev';
+  readAloudPrevBtn.type = 'button';
+  readAloudPrevBtn.className = 'button read-aloud-bar-button';
+  readAloudPrevBtn.textContent = 'Previous sentence';
+  readAloudPrevBtn.disabled = true;
+
+  const readAloudNextBtn = document.createElement('button');
+  readAloudNextBtn.id = 'read-aloud-next';
+  readAloudNextBtn.type = 'button';
+  readAloudNextBtn.className = 'button read-aloud-bar-button';
+  readAloudNextBtn.textContent = 'Next sentence';
+  readAloudNextBtn.disabled = true;
+
+  const readAloudStopBtn = document.createElement('button');
+  readAloudStopBtn.id = 'read-aloud-stop';
+  readAloudStopBtn.type = 'button';
+  readAloudStopBtn.className = 'button read-aloud-bar-button';
+  readAloudStopBtn.textContent = 'Stop';
+  readAloudStopBtn.disabled = true;
+
+  readAloudPlaybackGroup.append(readAloudPrevBtn, readAloudNextBtn, readAloudStopBtn);
+
+  const readAloudRateGroup = document.createElement('div');
+  readAloudRateGroup.className = 'read-aloud-bar-field';
+
+  const readAloudRateLabel = document.createElement('label');
+  readAloudRateLabel.htmlFor = 'read-aloud-rate';
+  readAloudRateLabel.className = 'read-aloud-bar-label';
+  readAloudRateLabel.textContent = 'Speed';
+
+  const readAloudRateSelect = document.createElement('select');
+  readAloudRateSelect.id = 'read-aloud-rate';
+  readAloudRateSelect.className = 'select-control read-aloud-bar-select';
+
+  for (const preset of READ_ALOUD_RATE_PRESETS) {
+    const option = document.createElement('option');
+    option.value = String(preset);
+    option.textContent = `${preset}×`;
+    readAloudRateSelect.append(option);
+  }
+  readAloudRateSelect.value = String(readAloudRateValue);
+  readAloudRateGroup.append(readAloudRateLabel, readAloudRateSelect);
+
+  const readAloudVoiceGroup = document.createElement('div');
+  readAloudVoiceGroup.className = 'read-aloud-bar-field';
+
+  const readAloudVoiceLabel = document.createElement('label');
+  readAloudVoiceLabel.htmlFor = 'read-aloud-voice';
+  readAloudVoiceLabel.className = 'read-aloud-bar-label';
+  readAloudVoiceLabel.textContent = 'Voice';
+
+  const readAloudVoiceSelect = document.createElement('select');
+  readAloudVoiceSelect.id = 'read-aloud-voice';
+  readAloudVoiceSelect.className = 'select-control read-aloud-bar-select';
+
+  const renderVoiceOptions = (
+    voices: readonly ReadAloudVoiceOption[],
+    selectedVoiceURI?: string,
+  ): void => {
+    readAloudSelectedVoiceURI = selectedVoiceURI;
+    readAloudVoiceSelect.replaceChildren();
+    const autoOption = document.createElement('option');
+    autoOption.value = '';
+    autoOption.textContent = 'Automatic (book language)';
+    readAloudVoiceSelect.append(autoOption);
+
+    let hasSelected = false;
+    for (const voice of voices) {
+      const option = document.createElement('option');
+      option.value = voice.voiceURI;
+      option.textContent = voice.lang ? `${voice.name} (${voice.lang})` : voice.name;
+      readAloudVoiceSelect.append(option);
+      if (selectedVoiceURI && voice.voiceURI === selectedVoiceURI) {
+        hasSelected = true;
+      }
+    }
+    readAloudVoiceSelect.value = hasSelected && selectedVoiceURI ? selectedVoiceURI : '';
+  };
+
+  renderVoiceOptions([], undefined);
+  readAloudVoiceGroup.append(readAloudVoiceLabel, readAloudVoiceSelect);
+
+  readAloudControlsBar.append(readAloudPlaybackGroup, readAloudRateGroup, readAloudVoiceGroup);
+
+  const isTargetInsideReadAloudBar = (target: EventTarget | null): boolean =>
+    typeof Node !== 'undefined' && target instanceof Node && readAloudControlsBar.contains(target);
+
+  const syncReadAloudControlsVisibility = (restoreFocusIfHidingFocused: boolean): void => {
+    const shouldShow = !root.hidden && (readAloudControlsPinned || readAloudState !== 'idle');
+    const wasVisible = !readAloudControlsBar.hidden;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusWasInside = activeEl !== null && isTargetInsideReadAloudBar(activeEl);
+
+    readAloudControlsBar.hidden = !shouldShow;
+    toolbar.setReadAloudControlsExpanded?.(shouldShow);
+
+    const isIdle = readAloudState === 'idle';
+    if (isIdle && focusWasInside && (activeEl === readAloudPrevBtn || activeEl === readAloudNextBtn || activeEl === readAloudStopBtn)) {
+      toolbar.focusReadAloudToggle();
+    }
+    readAloudPrevBtn.disabled = isIdle;
+    readAloudNextBtn.disabled = isIdle;
+    readAloudStopBtn.disabled = isIdle;
+
+    if (wasVisible && !shouldShow && focusWasInside && restoreFocusIfHidingFocused) {
+      toolbar.focusReadAloudToggle();
+    }
+  };
+
+  readAloudPrevBtn.addEventListener('click', () => {
+    callbacks.onReadAloudPreviousSentence?.();
+  });
+  readAloudNextBtn.addEventListener('click', () => {
+    callbacks.onReadAloudNextSentence?.();
+  });
+  readAloudStopBtn.addEventListener('click', () => {
+    callbacks.onStopReadAloud?.();
+  });
+  readAloudRateSelect.addEventListener('change', () => {
+    const parsed = Number.parseFloat(readAloudRateSelect.value);
+    if (Number.isFinite(parsed)) {
+      readAloudRateValue = parsed;
+      callbacks.onReadAloudRateChange?.(parsed);
+    }
+  });
+  readAloudVoiceSelect.addEventListener('change', () => {
+    const nextURI = readAloudVoiceSelect.value.trim();
+    readAloudSelectedVoiceURI = nextURI.length > 0 ? nextURI : undefined;
+    callbacks.onReadAloudVoiceChange?.(readAloudSelectedVoiceURI);
+  });
+
   const setHighlightSelection = (
     selection: HighlightSelection | null,
     options?: { readonly focusNote?: boolean },
@@ -762,6 +930,7 @@ export function createReaderView(
 
   root.append(
     toolbar.root,
+    readAloudControlsBar,
     orientationBanner,
     selectionBar,
     readerBody,
@@ -815,7 +984,10 @@ export function createReaderView(
     toolbar.setZoomVisible(activeIsFixedLayout);
     toolbar.setZoomValue(activeIsFixedLayout ? session.getZoom() : DEFAULT_FIXED_LAYOUT_ZOOM);
     toolbar.setSettingsDisabled(false);
+    readAloudState = 'idle';
+    readAloudControlsPinned = false;
     toolbar.setReadAloudState('idle');
+    syncReadAloudControlsVisibility(false);
     syncOrientationHint();
     typographyPanel.setTypographyDisabled(!session.supportsTypography);
     typographyPanel.setValues(session.currentTypography());
@@ -850,7 +1022,11 @@ export function createReaderView(
     toolbar.setZoomVisible(false);
     toolbar.setZoomValue(DEFAULT_FIXED_LAYOUT_ZOOM);
     tocPanel.clear();
+    readAloudState = 'idle';
+    readAloudControlsPinned = false;
     toolbar.setReadAloudState('idle');
+    readAloudControlsBar.hidden = true;
+    toolbar.setReadAloudControlsExpanded?.(false);
     mainEl.classList.remove('is-reading');
     root.hidden = true;
   };
@@ -909,6 +1085,14 @@ export function createReaderView(
     if (tocOpen && event.key === 'Escape') {
       event.preventDefault();
       setTocOpen(false, { restoreFocus: true });
+      return;
+    }
+    if (!readAloudControlsBar.hidden && event.key === 'Escape' && isTargetInsideReadAloudBar(event.target)) {
+      event.preventDefault();
+      readAloudControlsPinned = false;
+      readAloudControlsBar.hidden = true;
+      toolbar.setReadAloudControlsExpanded?.(false);
+      toolbar.focusReadAloudControlsToggle?.();
       return;
     }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
@@ -972,6 +1156,7 @@ export function createReaderView(
     }
     if (
       isFormControlTarget(event.target) ||
+      isTargetInsideReadAloudBar(event.target) ||
       tocPanel.containsTarget(event.target) ||
       typographyPanel.containsTarget(event.target) ||
       searchPanel.containsTarget(event.target) ||
@@ -1065,7 +1250,16 @@ export function createReaderView(
       toolbar.setZoomValue(zoom);
     },
     setReadAloudState(state: ReadAloudState): void {
+      readAloudState = state;
       toolbar.setReadAloudState(state);
+      syncReadAloudControlsVisibility(true);
+    },
+    setReadAloudRate(rate: number): void {
+      readAloudRateValue = rate;
+      readAloudRateSelect.value = String(rate);
+    },
+    setReadAloudVoices(voices: readonly ReadAloudVoiceOption[], selectedVoiceURI?: string): void {
+      renderVoiceOptions(voices, selectedVoiceURI ?? readAloudSelectedVoiceURI);
     },
     setSelectedTocHref(href: string | null): void {
       selectedTocHref = href;

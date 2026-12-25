@@ -19,10 +19,16 @@ interface ReaderThemePalette {
   readonly highlightColor: string;
   readonly highlightOutline: string;
   readonly highlightUnderline: string;
+  readonly wordHighlightBg: string;
+  readonly wordHighlightColor: string;
+  readonly wordHighlightOutline: string;
 }
 
 const READ_ALOUD_HIGHLIGHT_SELECTOR =
   'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"]';
+
+const READ_ALOUD_WORD_HIGHLIGHT_SELECTOR =
+  'span[data-katha-read-aloud-word="true"], a:any-link span[data-katha-read-aloud-word="true"], a:visited span[data-katha-read-aloud-word="true"]';
 
 const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> = {
   light: {
@@ -35,6 +41,9 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     highlightColor: '#111827',
     highlightOutline: '#92400e',
     highlightUnderline: '#92400e',
+    wordHighlightBg: '#f59e0b',
+    wordHighlightColor: '#000000',
+    wordHighlightOutline: '#78350f',
   },
   sepia: {
     colorScheme: 'light',
@@ -46,6 +55,9 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     highlightColor: '#1c140a',
     highlightOutline: '#78350f',
     highlightUnderline: '#78350f',
+    wordHighlightBg: '#f59e0b',
+    wordHighlightColor: '#000000',
+    wordHighlightOutline: '#451a03',
   },
   dark: {
     colorScheme: 'dark',
@@ -57,6 +69,9 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     highlightColor: '#ffffff',
     highlightOutline: '#fbbf24',
     highlightUnderline: '#fbbf24',
+    wordHighlightBg: '#fbbf24',
+    wordHighlightColor: '#000000',
+    wordHighlightOutline: '#ffffff',
   },
   'high-contrast': {
     colorScheme: 'dark',
@@ -68,8 +83,31 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     highlightColor: '#000000',
     highlightOutline: '#ffffff',
     highlightUnderline: '#000000',
+    wordHighlightBg: '#ffffff',
+    wordHighlightColor: '#000000',
+    wordHighlightOutline: '#000000',
   },
 };
+
+function buildReadAloudWordHighlightRule(
+  bg: string,
+  color: string,
+  outlineColor: string,
+): string {
+  return `${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
+  background-color: ${bg} !important;
+  color: ${color} !important;
+  outline: 2px solid ${outlineColor} !important;
+  outline-offset: 0px;
+  border-radius: 2px;
+  text-decoration-line: underline !important;
+  text-decoration-style: double !important;
+  text-decoration-thickness: 2px !important;
+  text-decoration-color: ${color} !important;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}`;
+}
 
 function buildReadAloudHighlightRule(
   bg: string,
@@ -106,6 +144,18 @@ const FORCED_COLORS_READ_ALOUD_RULE = `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
     text-decoration-thickness: 2px !important;
     text-decoration-color: HighlightText !important;
     text-underline-offset: 0.15em;
+  }
+  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
+    forced-color-adjust: none;
+    background-color: Canvas !important;
+    color: CanvasText !important;
+    outline: 2px solid Highlight !important;
+    outline-offset: 0px;
+    border-radius: 2px;
+    text-decoration-line: underline !important;
+    text-decoration-style: double !important;
+    text-decoration-thickness: 2px !important;
+    text-decoration-color: CanvasText !important;
   }`;
 
 const THEME_CONTENT_ELEMENTS = [
@@ -303,8 +353,14 @@ ${buildReadAloudHighlightRule(
   palette.highlightColor,
   palette.highlightOutline,
   palette.highlightUnderline,
+)}
+${buildReadAloudWordHighlightRule(
+  palette.wordHighlightBg,
+  palette.wordHighlightColor,
+  palette.wordHighlightOutline,
 )}`
     : `${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
+${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
 @media (prefers-color-scheme: dark) {
   body {
     color: #ece6dc;
@@ -321,6 +377,12 @@ ${buildReadAloudHighlightRule(
     outline-color: #fbbf24 !important;
     text-decoration-color: #fbbf24 !important;
   }
+  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
+    background-color: #fbbf24 !important;
+    color: #000000 !important;
+    outline-color: #ffffff !important;
+    text-decoration-color: #000000 !important;
+  }
 }
 @media (prefers-contrast: more) {
   body {
@@ -335,6 +397,12 @@ ${buildReadAloudHighlightRule(
   }
   ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
     background-color: #ffea00 !important;
+    color: #000000 !important;
+    outline-color: #000000 !important;
+    text-decoration-color: #000000 !important;
+  }
+  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
+    background-color: #ffffff !important;
     color: #000000 !important;
     outline-color: #000000 !important;
     text-decoration-color: #000000 !important;
@@ -355,6 +423,12 @@ ${buildReadAloudHighlightRule(
     background-color: #ffea00 !important;
     color: #000000 !important;
     outline-color: #ffffff !important;
+    text-decoration-color: #000000 !important;
+  }
+  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    outline-color: #000000 !important;
     text-decoration-color: #000000 !important;
   }
 }`;
@@ -458,6 +532,7 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
   outline-offset: 2px;
 }
 ${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
+${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
 @media (forced-colors: active) {
   :where(html) {
     color-scheme: light dark;

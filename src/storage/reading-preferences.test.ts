@@ -251,4 +251,44 @@ describe('reading-preferences storage', () => {
     });
     expect(loadExplicitLayoutPreference(legacyStorage)).toBe('paginated');
   });
+
+  it('persists readAloudRate and readAloudVoiceURI, validates bounds, preserves across updates, and clears cleanly', () => {
+    const storage = createMemoryStorage();
+
+    // Save read-aloud rate and voice
+    const saved = saveReadingPreferences(
+      { readAloudRate: 1.5, readAloudVoiceURI: 'voice-fr-FR' },
+      storage,
+    );
+    expect(saved.readAloudRate).toBe(1.5);
+    expect(saved.readAloudVoiceURI).toBe('voice-fr-FR');
+    expect(loadReadingPreferences(storage).readAloudRate).toBe(1.5);
+    expect(loadReadingPreferences(storage).readAloudVoiceURI).toBe('voice-fr-FR');
+
+    // Unrelated updates preserve read-aloud settings
+    const afterTheme = saveReadingPreferences({ theme: 'dark' }, storage);
+    expect(afterTheme.readAloudRate).toBe(1.5);
+    expect(afterTheme.readAloudVoiceURI).toBe('voice-fr-FR');
+
+    // Clearing voiceURI via empty string or undefined removes it from persisted JSON
+    const clearedVoice = saveReadingPreferences({ readAloudVoiceURI: '' }, storage);
+    expect(clearedVoice.readAloudVoiceURI).toBeUndefined();
+    expect(clearedVoice.readAloudRate).toBe(1.5);
+    expect('readAloudVoiceURI' in JSON.parse(storage.data.get(READING_PREFERENCES_STORAGE_KEY)!)).toBe(false);
+
+    // Invalid stored values fall back cleanly without discarding valid fields
+    storage.setItem(
+      READING_PREFERENCES_STORAGE_KEY,
+      JSON.stringify({
+        version: 1,
+        layout: 'paginated',
+        readAloudRate: 5,
+        readAloudVoiceURI: '   ',
+      }),
+    );
+    const loaded = loadReadingPreferences(storage);
+    expect(loaded.layout).toBe('paginated');
+    expect(loaded.readAloudRate).toBeUndefined();
+    expect(loaded.readAloudVoiceURI).toBeUndefined();
+  });
 });
