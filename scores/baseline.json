@@ -15,6 +15,14 @@
     "value": 0.786408,
     "better": "higher"
   },
+  "daisy.passRate": {
+    "value": 0.976744,
+    "better": "higher"
+  },
+  "daisy.covered": {
+    "value": 0.358333,
+    "better": "higher"
+  },
   "pdnc.speakerAccuracy": {
     "value": 0.565269,
     "better": "higher"

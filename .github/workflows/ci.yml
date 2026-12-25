@@ -71,6 +71,7 @@ jobs:
       - run: npm run scores:clean
       - run: npm run e2e
       - run: npm run scores:w3c -- --skip-build
+      - run: npm run scores:daisy -- --skip-build
       - run: npm run scores:pdnc
       - name: Fetch PR base branch
         if: github.event_name == 'pull_request'

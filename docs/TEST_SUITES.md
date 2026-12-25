@@ -241,6 +241,66 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `lay-pp-spine-overrides_image-spine-pp` | `lay` | Verifies a direct raster image spine item overridden with `rendition:layout-pre-paginated` inside a reflowable book renders via `<foliate-fxl>` with `STRICT_EPUB_CSP`. |
 | `lay-pp-spine-overrides_image-spine-reflow` | `lay` | Verifies a direct raster image spine item overridden with `rendition:layout-reflowable` inside a pre-paginated book renders via `<foliate-paginator>` with `STRICT_EPUB_CSP`. |
 
+## Automated DAISY accessibility check inventory (`scripts/daisy-checks.mjs`)
+
+`npm run scores:daisy` (`scripts/daisy-run.mjs`) rebuilds `dist/` before starting `vite preview` (pass `--skip-build`
+to reuse an existing `dist/index.html`, as CI does immediately after `npm run scores:w3c -- --skip-build`), dynamically
+discovers all **120** `<li class="test">` pass criteria across the **12** pinned unpacked EPUB 3 books under
+`.suites/daisy-accessibility/content/` at commit `72c4c4f1977eff0f5c360faa16f276dbce8d2525` by parsing each book's
+navigation document (`EPUB/xhtml/nav.xhtml`, `EPUB/Text/nav.xhtml`, or `EPUB/Text/index.xhtml`), packages each covered
+book directory in memory via `packageEpubDirectory` (`scripts/w3c-zip.mjs`), opens it in Katha through headless
+Chromium with loopback-only networking (blocking service workers and non-loopback HTTP/WebSocket traffic, and failing
+any check that triggers blocked outbound requests), and writes schema-validated `daisy.passRate` and `daisy.covered`
+metrics to `.scores/daisy.json`. Any stale `.scores/daisy.json` is deleted before scoring begins, and every discovered
+criterion not listed below (including OS/hardware-level checks, external screen-reader cursor tests, and Advanced /
+Experimental books not yet supported) is recorded as `not_covered` and never counted as passed.
+
+| DAISY Criterion ID | Book | Automated Check Verifies |
+|---|---|---|
+| `file-110` | `epub30-test-0301` | Verifies Katha launches directly into the accessible `#library-view` with an `"Open EPUB file"` button and no account/login gate. |
+| `file-210` | `epub30-test-0301` | Verifies sideloading `epub30-test-0301` opens `#reader-view` with the book title heading and rendered initial spine document. |
+| `file-310` | `epub30-test-0301` | Verifies returning to `#library-view` lists the opened book and re-opens it cleanly on activation. |
+| `nav-005` | `epub30-test-0301` | Verifies `#toc-list` renders the nested content hierarchy matching the book's TOC structure. |
+| `nav-010` | `epub30-test-0301` | Verifies selecting `"Navigation Test"` under `"Supplemental Content"` in `#toc-list` navigates to `#link-target-1` and returns via its backlink to `#link-target-1a`. |
+| `nav-110` | `epub30-test-0301` | Verifies the `Pages` tab (`#page-list`) lists all 10 hard-coded EPUB `page-list` entries and Go-to-Page (`#page-jump-input`) jumps to page 5. |
+| `nav-210` | `epub30-test-0301` | Verifies navigating forward and backward through reflowed content in paginated mode updates position and returns. |
+| `nav-310` | `epub30-test-0301` | Verifies Katha exposes current book title (`#page-heading`), section position (`#section-indicator`), and live navigation status (`#status-region`). |
+| `nav-410` | `epub30-test-0301` | Verifies searching `"Taj Mahal"` in `#search-panel` returns 2 results, jumps to the 2nd match (`#link-target-2`), and returns via its backlink (`#link-target-2a`). |
+| `nav-510` | `epub30-test-0301` | Verifies moving across the chapter boundary from `Basic-functionality-tests.xhtml` into `supplement.xhtml` without using the TOC. |
+| `anno-010` | `epub30-test-0301` | Verifies adding a bookmark at `Highlights, Notes and Bookmarks` toggles `#bookmark-toggle` to `aria-pressed="true"`. |
+| `anno-110` | `epub30-test-0301` | Verifies reviewing `#bookmarks-list`, closing and reopening `#bookmarks-panel`, and selecting a saved bookmark to return to its chapter. |
+| `anno-210` | `epub30-test-0301` | Verifies adding a multi-line note on a selected passage via `#highlights-panel` saves and displays it in `#highlights-list`. |
+| `anno-310` | `epub30-test-0301` | Verifies reviewing saved notes in `#highlights-list`, closing/reopening `#highlights-panel`, and navigating back to the annotated section. |
+| `reading-210` | `epub30-test-0302` | Verifies DOM reading order in `#reading-210` preserves Paragraph 1 before Paragraph 2 despite CSS float visual reordering. |
+| `reading-310` | `epub30-test-0302` | Verifies image `#img267` preserves its full alternate text in the DOM with non-zero decoded dimensions. |
+| `reading-420` | `epub30-test-0302` | Verifies activating the `epub:type="noteref"` footnote link in `#reading-420` opens `#footnote-dialog` with note content and closes cleanly via `Escape`. |
+| `reading-610` | `epub30-test-0302` | Verifies the sample table in `#table-example` preserves semantic `<caption>`, `<thead>`/`<th scope="col">`, and `<tbody>` cells. |
+| `reading-710` | `epub30-test-0302` | Verifies clicking the internal hyperlink in `#reading-710` navigates to `supplement.xhtml#link-target-1` and returns to `#link-target-1a`. |
+| `reading-1210` | `epub30-test-0302` | Verifies the `Headings` tab (`#headings-list`) and next/previous heading controls navigate document headings without using the TOC. |
+| `reading-1310` | `epub30-test-0302` | Verifies the `Begin`..`End` passage in `#reading-1310` is selectable (`user-select` not `none`) and yields the expected text via `window.getSelection()`. |
+| `reading-1510` | `epub30-test-0302` | Verifies inline `lang`/`xml:lang` attributes (`de`, `fr`, `it`) in `#reading-1510` are preserved in the rendered chapter DOM for automatic TTS language switching. |
+| `visual-010` | `epub30-test-0303` | Verifies increasing and decreasing font size via `#typography-panel` scales headings, paragraphs, and list items uniformly in `#sample-text`. |
+| `visual-110` | `epub30-test-0303` | Verifies switching `#typography-theme` (`light` to `dark`) updates both foreground and background colors in reader content. |
+| `visual-310` | `epub30-test-0303` | Verifies selecting the `high-contrast` theme applies high-contrast colors to UI and book content while leaving images un-inverted (`filter: none`). |
+| `visual-410` | `epub30-test-0303` | Verifies magnifying root UI font size (`200%`) scales toolbar controls uniformly without horizontal overflow. |
+| `visual-510` | `epub30-test-0303` | Verifies switching `#typography-font` between `serif` and `sans-serif` updates computed `fontFamily` on chapter body content. |
+| `visual-550` | `epub30-test-0303` | Verifies block and inline MathML in `#visual-550` render, scale in height with font size changes, and adopt dark theme colors. |
+| `ReadAloud-010` | `epub30-test-0304` | Verifies activating `#read-aloud-toggle` initiates text-to-speech playback and speaks book content. |
+| `ReadAloud-110` | `epub30-test-0304` | Verifies pausing and resuming Read Aloud via `#read-aloud-toggle` continues at the same utterance without losing position. |
+| `ReadAloud-210` | `epub30-test-0304` | Verifies Read Aloud advances continuously across multiple sequential utterances until explicitly stopped via `#read-aloud-stop`. |
+| `ReadAloud-310` | `epub30-test-0304` | Verifies Read Aloud speaks Paragraph 1 before Paragraph 2 in `#ReadAloud-310` despite CSS float visual order. |
+| `ReadAloud-350` | `epub30-test-0304` | Verifies whether Read Aloud announces the image `alt` text for `#img267` in `#ReadAloud-350`. |
+| `ReadAloud-400` | `epub30-test-0304` | Verifies changing `#read-aloud-voice` updates `SpeechSynthesisUtterance.voice` on subsequent playback. |
+| `ReadAloud-410` | `epub30-test-0304` | Verifies increasing and decreasing `#read-aloud-rate` (`1.5x` -> `0.75x`) updates `SpeechSynthesisUtterance.rate`. |
+| `ReadAloud-510` | `epub30-test-0304` | Verifies Read Aloud segments headings and following paragraphs in `#ReadAloud-510` into separate utterances. |
+| `ReadAloud-610` | `epub30-test-0304` | Verifies Read Aloud visually highlights spoken text (`[data-katha-read-aloud="true"]`) and moves the highlight as playback advances. |
+| `extdescription-010` | `epub30-test-0350` | Verifies `<details>`/`<summary>` below the image starts collapsed, expands on activation to reveal the extended description, and collapses again. |
+| `extdescription-020` | `epub30-test-0350` | Verifies activating `"Follow for extended description"` opens the separate XHTML description file and its backlink returns to `#extdescription-020`. |
+| `mathml-010` | `epub30-test-0360` | Verifies block MathML in `#mathml-010` renders with non-zero dimensions and intact `<mfrac>` structure. |
+| `mathml-020` | `epub30-test-0360` | Verifies inline MathML in `#mathml-020` renders inline with non-zero dimensions. |
+| `math-image-030` | `epub30-test-0360` | Verifies the block math image in `#math-image-030` loads with `alt` text followed by a collapsed `<details>`/`<summary>` that reveals native MathML on expansion. |
+| `math-image-040` | `epub30-test-0360` | Verifies the inline math image in `#math-image-040` loads with `alt` text while commented-out MathML remains hidden. |
+
 ## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
 
 `npm run scores:pdnc` (`scripts/pdnc-run.mjs`) imports Katha's pure TypeScript analysis entry point
