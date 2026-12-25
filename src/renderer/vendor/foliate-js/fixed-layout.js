@@ -1,9 +1,31 @@
-const parseViewport = str => str
-    ?.split(/[,;\s]/) // NOTE: technically, only the comma is valid
-    ?.filter(x => x)
-    ?.map(x => x.split('=').map(x => x.trim()))
+export const parseViewport = str => {
+    if (typeof str !== 'string') return
+    const result = Object.create(null)
+    const pairs = str
+        .replace(/\s*=\s*/g, '=')
+        .split(/[,;\s]+/) // NOTE: technically, only the comma is valid
+        .filter(x => x)
+        .map(x => x.split('=').map(part => part.trim()))
+    for (const [rawKey, value] of pairs) {
+        const key = rawKey?.toLowerCase()
+        if (key && value !== undefined && value !== '' && !(key in result)) {
+            result[key] = value
+        }
+    }
+    return Object.keys(result).length ? result : undefined
+}
 
-const getViewport = (doc, viewport) => {
+const parseDimension = value => {
+    if (typeof value === 'string') {
+        const normalized = value.trim().toLowerCase()
+        if (normalized === 'device-width' || normalized === 'device-height') {
+            return normalized
+        }
+    }
+    return parseFloat(value)
+}
+
+export const getViewport = (doc, viewport) => {
     // use `viewBox` for SVG
     if (doc.documentElement.localName === 'svg') {
         const [, , width, height] = doc.documentElement
@@ -14,10 +36,13 @@ const getViewport = (doc, viewport) => {
     // get `viewport` `meta` element
     const meta = parseViewport(doc.querySelector('meta[name="viewport"]')
         ?.getAttribute('content'))
-    if (meta) return Object.fromEntries(meta)
+    if (meta) return meta
 
     // fallback to book's viewport
-    if (typeof viewport === 'string') return parseViewport(viewport)
+    if (typeof viewport === 'string') {
+        const parsed = parseViewport(viewport)
+        if (parsed) return parsed
+    }
     if (viewport?.width && viewport.height) return viewport
 
     // if no viewport (possibly with image directly in spine), get image size
@@ -103,8 +128,8 @@ export class FixedLayout extends HTMLElement {
                 const { width, height } = getViewport(doc, this.defaultViewport)
                 resolve({
                     element, iframe,
-                    width: parseFloat(width),
-                    height: parseFloat(height),
+                    width: parseDimension(width),
+                    height: parseDimension(height),
                     onZoom,
                 })
             }, { once: true })
@@ -117,32 +142,45 @@ export class FixedLayout extends HTMLElement {
         const right = this.#center ?? this.#right ?? {}
         const target = side === 'left' ? left : right
         const { width, height } = this.getBoundingClientRect()
+        const resolveDim = dim => {
+            if (dim === 'device-width') return width
+            if (dim === 'device-height') return height
+            return dim
+        }
+        const leftWidth = resolveDim(left.width)
+        const leftHeight = resolveDim(left.height)
+        const rightWidth = resolveDim(right.width)
+        const rightHeight = resolveDim(right.height)
+        const targetWidth = resolveDim(target.width)
+        const targetHeight = resolveDim(target.height)
         const portrait = this.spread !== 'both' && this.spread !== 'portrait'
             && height > width
         this.#portrait = portrait
-        const blankWidth = left.width ?? right.width ?? 0
-        const blankHeight = left.height ?? right.height ?? 0
+        const blankWidth = leftWidth ?? rightWidth ?? 0
+        const blankHeight = leftHeight ?? rightHeight ?? 0
 
         const scale = typeof this.#zoom === 'number' && !isNaN(this.#zoom)
             ? this.#zoom
             : (this.#zoom === 'fit-width'
                 ? (portrait || this.#center
-                    ? width / (target.width ?? blankWidth)
-                    : width / ((left.width ?? blankWidth) + (right.width ?? blankWidth)))
+                    ? width / (targetWidth ?? blankWidth)
+                    : width / ((leftWidth ?? blankWidth) + (rightWidth ?? blankWidth)))
                 : (portrait || this.#center
                     ? Math.min(
-                        width / (target.width ?? blankWidth),
-                        height / (target.height ?? blankHeight))
+                        width / (targetWidth ?? blankWidth),
+                        height / (targetHeight ?? blankHeight))
                     : Math.min(
-                        width / ((left.width ?? blankWidth) + (right.width ?? blankWidth)),
+                        width / ((leftWidth ?? blankWidth) + (rightWidth ?? blankWidth)),
                         height / Math.max(
-                            left.height ?? blankHeight,
-                            right.height ?? blankHeight)))
+                            leftHeight ?? blankHeight,
+                            rightHeight ?? blankHeight)))
             ) || 1
 
         const transform = frame => {
             let { element, iframe, width, height, blank, onZoom } = frame
             if (!iframe) return
+            width = resolveDim(width)
+            height = resolveDim(height)
             if (onZoom) onZoom({ doc: frame.iframe.contentDocument, scale })
             const iframeScale = onZoom ? scale : 1
             Object.assign(iframe.style, {

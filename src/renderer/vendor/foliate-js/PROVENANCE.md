@@ -29,6 +29,7 @@
 5. `paginator.js`: Removed the `.catch()` in `Paginator.#goTo()` that swallowed `section.load()` rejections into `{}` so malformed XHTML and section-load failures propagate to callers and surface in `#error-region` without corrupting `#index`.
 6. `fixed-layout.js`: Set a default `title="Book content"` attribute on each `iframe` in `FixedLayout.#createFrame()` and added `FixedLayout.setFrameTitle()` (persisting `#frameTitle` and updating active and in-flight shadow-root iframes) so fixed-layout chapter iframes inside the closed shadow root always expose a descriptive accessible name (WCAG 4.1.2).
 7. `paginator.js`: Fixed scrolled-mode race conditions where `Paginator.scrollContent()` could be a no-op if called before `ResizeObserver` expanded a view initially opened while hidden, or could be snapped back to `0` by async `ResizeObserver`/`fonts.ready` `#scrollToAnchor()` calls because `#justAnchored` was armed even when `#scrollTo()` did not move the scroll position and `#pendingScrollTarget` was not tracked across in-flight scrolls.
+8. `fixed-layout.js`: Updated `parseViewport()` and `getViewport()` to use first-wins key resolution instead of `Object.fromEntries()` and allow optional whitespace around `=` (fixing repeated viewport keys per EPUB 3.3 FXL ICB rules); updated `FixedLayout.#createFrame()` and `FixedLayout.#render()` to preserve symbolic `device-width` and `device-height` tokens and resolve them dynamically from `this.getBoundingClientRect()` so `ResizeObserver` updates frame geometry smoothly on viewport resize.
 
 ## Adapter Isolation
 

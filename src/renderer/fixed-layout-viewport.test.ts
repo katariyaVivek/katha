@@ -1,0 +1,229 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+interface FakeElement {
+  tagName: string;
+  style: Record<string, string>;
+  attributes: Map<string, string>;
+  children: FakeElement[];
+  contentDocument?: Document;
+  listeners: Map<string, Array<() => void>>;
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  append(...nodes: FakeElement[]): void;
+  replaceChildren(...nodes: FakeElement[]): void;
+  addEventListener(type: string, cb: () => void): void;
+  querySelectorAll(selector: string): FakeElement[];
+  src?: string;
+}
+
+function createFakeElement(tagName: string, onSrcAssigned?: (el: FakeElement, src: string) => void): FakeElement {
+  let _src = '';
+  const el: FakeElement = {
+    tagName: tagName.toUpperCase(),
+    style: {},
+    attributes: new Map(),
+    children: [],
+    listeners: new Map(),
+    setAttribute(name, value) {
+      this.attributes.set(name, value);
+    },
+    getAttribute(name) {
+      return this.attributes.get(name) ?? null;
+    },
+    append(...nodes) {
+      this.children.push(...nodes);
+    },
+    replaceChildren(...nodes) {
+      this.children = [...nodes];
+    },
+    addEventListener(type, cb) {
+      const list = this.listeners.get(type) ?? [];
+      list.push(cb);
+      this.listeners.set(type, list);
+    },
+    querySelectorAll(selector) {
+      const result: FakeElement[] = [];
+      const target = selector.toUpperCase();
+      const visit = (node: FakeElement) => {
+        for (const child of node.children) {
+          if (child.tagName === target) result.push(child);
+          visit(child);
+        }
+      };
+      visit(this);
+      return result;
+    },
+    get src() {
+      return _src;
+    },
+    set src(value: string) {
+      _src = value;
+      onSrcAssigned?.(this, value);
+    },
+  };
+  return el;
+}
+
+function createViewportDoc(viewportContent: string | null): Document {
+  return {
+    documentElement: { localName: 'html' },
+    querySelector(selector: string) {
+      if (selector === 'meta[name="viewport"]' && viewportContent !== null) {
+        return {
+          getAttribute(attr: string) {
+            return attr === 'content' ? viewportContent : null;
+          },
+        };
+      }
+      return null;
+    },
+  } as unknown as Document;
+}
+
+describe('fixed-layout.js viewport parsing and device-size resolution', () => {
+  let resizeCallbacks: Array<() => void> = [];
+  let hostRect = { width: 1280, height: 740 };
+  let lastCreatedIframes: FakeElement[] = [];
+  let nextIframeDoc: Document = createViewportDoc('width=900, height=600');
+
+  beforeEach(() => {
+    resizeCallbacks = [];
+    hostRect = { width: 1280, height: 740 };
+    lastCreatedIframes = [];
+    nextIframeDoc = createViewportDoc('width=900, height=600');
+
+    class FakeHTMLElement extends EventTarget {
+      #shadow: FakeElement & { adoptedStyleSheets: unknown[] };
+      constructor() {
+        super();
+        this.#shadow = Object.assign(createFakeElement('shadow-root'), { adoptedStyleSheets: [] });
+      }
+      attachShadow() {
+        return this.#shadow;
+      }
+      getBoundingClientRect() {
+        return {
+          x: 0,
+          y: 0,
+          top: 0,
+          left: 0,
+          right: hostRect.width,
+          bottom: hostRect.height,
+          width: hostRect.width,
+          height: hostRect.height,
+        };
+      }
+    }
+
+    class FakeResizeObserver {
+      #cb: () => void;
+      constructor(cb: () => void) {
+        this.#cb = cb;
+        resizeCallbacks.push(cb);
+      }
+      observe() {}
+      unobserve() {
+        resizeCallbacks = resizeCallbacks.filter((c) => c !== this.#cb);
+      }
+    }
+
+    class FakeCSSStyleSheet {
+      replaceSync() {}
+    }
+
+    const defined = new Map<string, CustomElementConstructor>();
+    vi.stubGlobal('HTMLElement', FakeHTMLElement);
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    vi.stubGlobal('CSSStyleSheet', FakeCSSStyleSheet);
+    vi.stubGlobal('customElements', {
+      define(name: string, ctor: CustomElementConstructor) {
+        if (!defined.has(name)) defined.set(name, ctor);
+      },
+      get(name: string) {
+        return defined.get(name);
+      },
+    });
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeElement(tag, (iframeEl) => {
+          if (iframeEl.tagName === 'IFRAME') {
+            iframeEl.contentDocument = nextIframeDoc;
+            queueMicrotask(() => {
+              for (const cb of iframeEl.listeners.get('load') ?? []) {
+                cb();
+              }
+            });
+          }
+        });
+        if (tag.toLowerCase() === 'iframe') {
+          lastCreatedIframes.push(el);
+        }
+        return el;
+      },
+    });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  it('uses first-wins resolution for repeated viewport keys and allows whitespace around "="', async () => {
+    const { parseViewport, getViewport } = await import('./vendor/foliate-js/fixed-layout.js');
+
+    expect(parseViewport('width=900, height=600, width=1000, height=1000')).toEqual({
+      width: '900',
+      height: '600',
+    });
+
+    expect(parseViewport('width = 900 , height = 600 , width = 1200')).toEqual({
+      width: '900',
+      height: '600',
+    });
+
+    expect(parseViewport('width=900, height=600, something, foo')).toEqual({
+      width: '900',
+      height: '600',
+    });
+
+    expect(parseViewport('width=1000px, height=600mm')).toEqual({
+      width: '1000px',
+      height: '600mm',
+    });
+
+    const doc = createViewportDoc('width=900, height=600, width=1000, height=1000');
+    expect(getViewport(doc)).toEqual({ width: '900', height: '600' });
+  });
+
+  it('resolves device-width and device-height dynamically and updates iframe dimensions on resize', async () => {
+    const { FixedLayout } = await import('./vendor/foliate-js/fixed-layout.js');
+    nextIframeDoc = createViewportDoc('width=device-width, height=device-height');
+
+    const fxl = new FixedLayout();
+    const section = { load: async () => 'blob:http://127.0.0.1/page-1' };
+    fxl.open({
+      dir: 'ltr',
+      rendition: { layout: 'pre-paginated', spread: 'none' },
+      sections: [section],
+    });
+    await fxl.goTo({ index: 0 });
+
+    const iframe = lastCreatedIframes.find((el) => el.src === 'blob:http://127.0.0.1/page-1');
+    expect(iframe).toBeDefined();
+    expect(iframe?.style.width).toBe('1280px');
+    expect(iframe?.style.height).toBe('740px');
+    expect(iframe?.style.width).not.toContain('NaN');
+    expect(iframe?.style.height).not.toContain('NaN');
+
+    // Simulate viewport resize and trigger ResizeObserver callback
+    hostRect = { width: 1024, height: 640 };
+    for (const cb of resizeCallbacks) {
+      cb();
+    }
+
+    expect(iframe?.style.width).toBe('1024px');
+    expect(iframe?.style.height).toBe('640px');
+
+    fxl.destroy();
+  });
+});

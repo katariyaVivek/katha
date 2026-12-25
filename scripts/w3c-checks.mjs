@@ -2,6 +2,7 @@
 // Every check verifies the specific behavior described by the W3C test metadata rather than
 // a generic file-load check (see docs/TEST_SUITES.md).
 
+import { inflateSync } from 'node:zlib';
 import { ZIP_METHOD_BZIP2 } from './w3c-zip.mjs';
 
 const POLL_INTERVAL_MS = 100;
@@ -677,6 +678,944 @@ async function checkNavImageLabelAndNavigate(ctx) {
   return {
     pass: true,
     detail: 'Extracted image alt label "Description of the Abbey of Sénanque" and navigated to senanque.xhtml',
+  };
+}
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/**
+ * Decodes an 8-bit non-interlaced PNG buffer into RGBA pixels using Node's built-in zlib.
+ */
+export function decodePngPixels(pngBuffer) {
+  const buf = Buffer.isBuffer(pngBuffer) ? pngBuffer : Buffer.from(pngBuffer);
+  if (
+    buf.length < 24 ||
+    buf[0] !== 0x89 ||
+    buf[1] !== 0x50 ||
+    buf[2] !== 0x4e ||
+    buf[3] !== 0x47 ||
+    buf[4] !== 0x0d ||
+    buf[5] !== 0x0a ||
+    buf[6] !== 0x1a ||
+    buf[7] !== 0x0a
+  ) {
+    throw new Error('Invalid PNG signature');
+  }
+
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  const idatChunks = [];
+
+  let offset = 8;
+  while (offset + 8 <= buf.length) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.toString('ascii', offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > buf.length) break;
+
+    if (type === 'IHDR') {
+      width = buf.readUInt32BE(dataStart);
+      height = buf.readUInt32BE(dataStart + 4);
+      bitDepth = buf[dataStart + 8];
+      colorType = buf[dataStart + 9];
+    } else if (type === 'IDAT') {
+      idatChunks.push(buf.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+
+  if (width <= 0 || height <= 0 || bitDepth !== 8) {
+    throw new Error(`Unsupported PNG format (${width}x${height}, bitDepth=${bitDepth}, colorType=${colorType})`);
+  }
+
+  const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : colorType === 0 ? 1 : 0;
+  if (bpp === 0) {
+    throw new Error(`Unsupported PNG colorType=${colorType}`);
+  }
+
+  const inflated = inflateSync(Buffer.concat(idatChunks));
+  const stride = width * bpp;
+  const raw = new Uint8Array(height * stride);
+
+  let inPos = 0;
+  for (let y = 0; y < height; y += 1) {
+    const filter = inflated[inPos++];
+    const rowStart = y * stride;
+    for (let x = 0; x < stride; x += 1) {
+      const byte = inflated[inPos++];
+      const left = x >= bpp ? raw[rowStart + x - bpp] : 0;
+      const up = y > 0 ? raw[rowStart - stride + x] : 0;
+      const upLeft = y > 0 && x >= bpp ? raw[rowStart - stride + x - bpp] : 0;
+      let val = byte;
+      if (filter === 1) val = (byte + left) & 0xff;
+      else if (filter === 2) val = (byte + up) & 0xff;
+      else if (filter === 3) val = (byte + ((left + up) >> 1)) & 0xff;
+      else if (filter === 4) val = (byte + paethPredictor(left, up, upLeft)) & 0xff;
+      raw[rowStart + x] = val;
+    }
+  }
+
+  const data = new Uint8Array(width * height * 4);
+  for (let i = 0, p = 0; i < width * height; i += 1, p += 4) {
+    const s = i * bpp;
+    if (colorType === 6) {
+      data[p] = raw[s];
+      data[p + 1] = raw[s + 1];
+      data[p + 2] = raw[s + 2];
+      data[p + 3] = raw[s + 3];
+    } else if (colorType === 2) {
+      data[p] = raw[s];
+      data[p + 1] = raw[s + 1];
+      data[p + 2] = raw[s + 2];
+      data[p + 3] = 255;
+    } else if (colorType === 4) {
+      data[p] = raw[s];
+      data[p + 1] = raw[s];
+      data[p + 2] = raw[s];
+      data[p + 3] = raw[s + 1];
+    } else {
+      data[p] = raw[s];
+      data[p + 1] = raw[s];
+      data[p + 2] = raw[s];
+      data[p + 3] = 255;
+    }
+  }
+
+  return { width, height, data };
+}
+
+export function countMatchingPixels(pngBuffer, predicate) {
+  const { width, height, data } = decodePngPixels(pngBuffer);
+  let matches = 0;
+  const total = width * height;
+  for (let i = 0; i < data.length; i += 4) {
+    if (predicate(data[i], data[i + 1], data[i + 2], data[i + 3])) {
+      matches += 1;
+    }
+  }
+  return { width, height, total, matches };
+}
+
+const isRedPixel = (r, g, b) => r > 200 && g < 60 && b < 60;
+const isGreenStarPixel = (r, g, b) => g - r > 25 && g - b > 25;
+const isNonWhitePixel = (r, g, b) => r < 245 || g < 245 || b < 245;
+
+async function getFxlHostBox(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('foliate-fxl');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.x, y: r.y, width: r.width, height: r.height };
+  });
+}
+
+async function getFxlVisibleFrames(page) {
+  const visible = [];
+  for (const frame of page.frames()) {
+    if (!frame.url().startsWith('blob:')) continue;
+    try {
+      const el = await frame.frameElement();
+      const box = el ? await el.boundingBox() : null;
+      if (!box || box.width <= 1 || box.height <= 1) continue;
+      const info = await frame.evaluate(() => ({
+        text: (document.documentElement?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+      }));
+      visible.push({ frame, url: frame.url(), box, ...info });
+    } catch {
+      // Frame may be navigating or detached.
+    }
+  }
+  visible.sort((a, b) => a.box.x - b.box.x);
+  return visible;
+}
+
+function fxlSpreadSignature(frames) {
+  return frames.map((f) => `${f.url}:${Math.round(f.box.x)}:${Math.round(f.box.width)}`).join('|');
+}
+
+async function waitForFxlFrames(page, predicate, timeoutMs = 4000) {
+  return pollUntil(async () => {
+    const frames = await getFxlVisibleFrames(page);
+    return frames.length > 0 && predicate(frames) ? frames : null;
+  }, timeoutMs);
+}
+
+async function ensureFxlSettled(ctx) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { ok: false, result: { pass: false, detail: settled?.errorText || 'No chapter frame rendered' } };
+  }
+  const hostBox = await pollUntil(async () => {
+    const box = await getFxlHostBox(ctx.page);
+    return box && box.width > 10 && box.height > 10 ? box : null;
+  }, 4000);
+  if (!hostBox) {
+    return {
+      ok: false,
+      result: { pass: false, detail: 'Expected fixed-layout <foliate-fxl> element with non-zero size' },
+    };
+  }
+  const frames = await waitForFxlFrames(ctx.page, (f) => f.length > 0, 4000);
+  if (!frames) {
+    return { ok: false, result: { pass: false, detail: 'No visible fixed-layout chapter frames rendered' } };
+  }
+  return { ok: true, hostBox, frames };
+}
+
+async function advanceFxlSpread(page, prevFrames, key = 'ArrowRight') {
+  const prevSig = fxlSpreadSignature(prevFrames);
+  await page.locator('#reader-viewport').focus();
+  await page.keyboard.press(key);
+  const next = await waitForFxlFrames(page, (frames) => fxlSpreadSignature(frames) !== prevSig, 3000);
+  if (next) {
+    await page.waitForTimeout(150);
+    return getFxlVisibleFrames(page);
+  }
+  return null;
+}
+
+function isFlushSpreadPair(left, right) {
+  const gap = Math.abs(right.box.x - (left.box.x + left.box.width));
+  const yDiff = Math.abs(left.box.y - right.box.y);
+  return { ok: left.box.x < right.box.x && gap <= 1.5 && yDiff <= 1.5, gap, yDiff };
+}
+
+function isHorizontallyCentered(frameBox, hostBox, tolerance = 3) {
+  const frameCenter = frameBox.x + frameBox.width / 2;
+  const hostCenter = hostBox.x + hostBox.width / 2;
+  const diff = Math.abs(frameCenter - hostCenter);
+  return { ok: diff <= tolerance, diff, frameCenter, hostCenter };
+}
+
+async function screenshotBox(page, box) {
+  const vp = page.viewportSize() ?? { width: 1280, height: 800 };
+  const x = Math.max(0, Math.floor(box.x));
+  const y = Math.max(0, Math.floor(box.y));
+  const right = Math.min(vp.width, Math.ceil(box.x + box.width));
+  const bottom = Math.min(vp.height, Math.ceil(box.y + box.height));
+  const width = Math.max(1, right - x);
+  const height = Math.max(1, bottom - y);
+  return page.screenshot({ type: 'png', clip: { x, y, width, height } });
+}
+
+async function checkReflowableDefaultLayout(ctx) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+  }
+  const elements = await ctx.page.evaluate(() => ({
+    hasPaginator: Boolean(document.querySelector('foliate-paginator')),
+    hasFxl: Boolean(document.querySelector('foliate-fxl')),
+  }));
+  if (!elements.hasPaginator || elements.hasFxl) {
+    return {
+      pass: false,
+      detail: `Expected reflowable <foliate-paginator> without <foliate-fxl>, got ${JSON.stringify(elements)}`,
+    };
+  }
+  const frame = await waitForChapterFrameWithText(
+    ctx.page,
+    'This test passes if this page renders as a reflowable document.',
+    4000,
+  );
+  if (!frame) {
+    return { pass: false, detail: 'Expected reflowable document body text did not render' };
+  }
+  const wideHeight = await frame.evaluate(() => document.body.getBoundingClientRect().height);
+  await ctx.page.setViewportSize({ width: 600, height: 1000 });
+  const reflowed = await pollUntil(async () => {
+    const narrowHeight = await frame.evaluate(() => document.body.getBoundingClientRect().height).catch(() => 0);
+    return narrowHeight > wideHeight + 20 ? narrowHeight : null;
+  }, 4000);
+  if (!reflowed) {
+    const actualNarrow = await frame.evaluate(() => document.body.getBoundingClientRect().height).catch(() => 0);
+    return {
+      pass: false,
+      detail: `Document did not reflow when narrowed (wideHeight=${Math.round(wideHeight)}, narrowHeight=${Math.round(actualNarrow)})`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `Rendered in <foliate-paginator> and reflowed on resize (${Math.round(wideHeight)}px -> ${Math.round(reflowed)}px)`,
+  };
+}
+
+async function checkFxlPrePaginatedPages(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const seenPages = new Set();
+  const recordPages = (frames) => {
+    for (const f of frames) {
+      if (f.innerWidth !== 900 || f.innerHeight !== 600) {
+        return `Expected 900x600 ICB, got ${f.innerWidth}x${f.innerHeight}`;
+      }
+      const match = f.text.match(/Page\s+([1-4])\b/);
+      if (match) seenPages.add(Number(match[1]));
+    }
+    return null;
+  };
+
+  let frames = init.frames;
+  const err0 = recordPages(frames);
+  if (err0) return { pass: false, detail: err0 };
+
+  for (let step = 0; step < 3 && seenPages.size < 4; step += 1) {
+    const next = await advanceFxlSpread(ctx.page, frames);
+    if (!next) break;
+    frames = next;
+    const err = recordPages(frames);
+    if (err) return { pass: false, detail: err };
+  }
+
+  if (![1, 2, 3, 4].every((p) => seenPages.has(p))) {
+    return {
+      pass: false,
+      detail: `Expected all 4 pre-paginated spine items in order, saw ${JSON.stringify([...seenPages])}`,
+    };
+  }
+  return { pass: true, detail: 'Displayed all 4 pre-paginated spine items (900x600 ICB) in spine order' };
+}
+
+async function checkFxlSyntheticSpreadsFlush(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length !== 2) {
+    return {
+      pass: false,
+      detail: `Expected 2-page synthetic spread after advancing from Page 1, got ${spread2?.length ?? 0} frame(s)`,
+    };
+  }
+  if (!spread2[0].text.includes('Page 2') || !spread2[1].text.includes('Page 3')) {
+    return {
+      pass: false,
+      detail: `Expected Page 2 (left) and Page 3 (right), got "${spread2[0].text.slice(0, 30)}" and "${spread2[1].text.slice(0, 30)}"`,
+    };
+  }
+  const flush = isFlushSpreadPair(spread2[0], spread2[1]);
+  if (!flush.ok) {
+    return {
+      pass: false,
+      detail: `Synthetic spread frames were not flush (gap=${flush.gap.toFixed(1)}px, yDiff=${flush.yDiff.toFixed(1)}px)`,
+    };
+  }
+  const spread3 = await advanceFxlSpread(ctx.page, spread2);
+  if (!spread3 || !spread3.some((f) => f.text.includes('Page 4'))) {
+    return { pass: false, detail: 'Advancing past Page 2-3 spread did not reach Page 4' };
+  }
+  return {
+    pass: true,
+    detail: `Rendered Page 2 + Page 3 flush synthetic spread (gap=${flush.gap.toFixed(1)}px) and reached Page 4`,
+  };
+}
+
+async function checkFxlSpreadLandscapeOnly(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length !== 2) {
+    return {
+      pass: false,
+      detail: `Expected 2-page synthetic spread in landscape (1280x800), got ${spread2?.length ?? 0} frame(s)`,
+    };
+  }
+  const flush = isFlushSpreadPair(spread2[0], spread2[1]);
+  if (!flush.ok) {
+    return {
+      pass: false,
+      detail: `Landscape spread frames not flush (gap=${flush.gap.toFixed(1)}px)`,
+    };
+  }
+
+  await ctx.page.setViewportSize({ width: 600, height: 1000 });
+  const portraitFrames = await waitForFxlFrames(ctx.page, (f) => f.length === 1, 4000);
+  if (!portraitFrames) {
+    const actual = await getFxlVisibleFrames(ctx.page);
+    return {
+      pass: false,
+      detail: `Expected single-page view in portrait (600x1000), got ${actual.length} visible frame(s)`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `Rendered 2-page flush spread in landscape (gap=${flush.gap.toFixed(1)}px) and single page in portrait`,
+  };
+}
+
+async function checkFxlSpreadBoth(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length !== 2) {
+    return {
+      pass: false,
+      detail: `Expected 2-page spread in landscape (1280x800), got ${spread2?.length ?? 0} frame(s)`,
+    };
+  }
+  const landFlush = isFlushSpreadPair(spread2[0], spread2[1]);
+  if (!landFlush.ok) {
+    return { pass: false, detail: `Landscape spread frames not flush (gap=${landFlush.gap.toFixed(1)}px)` };
+  }
+
+  await ctx.page.setViewportSize({ width: 600, height: 1000 });
+  await ctx.page.waitForTimeout(250);
+  const portraitFrames = await waitForFxlFrames(ctx.page, (f) => f.length === 2, 4000);
+  if (!portraitFrames) {
+    const actual = await getFxlVisibleFrames(ctx.page);
+    return {
+      pass: false,
+      detail: `Expected 2-page synthetic spread to persist in portrait (600x1000) for rendition:spread=both, got ${actual.length} frame(s)`,
+    };
+  }
+  const portFlush = isFlushSpreadPair(portraitFrames[0], portraitFrames[1]);
+  if (!portFlush.ok) {
+    return { pass: false, detail: `Portrait spread frames not flush (gap=${portFlush.gap.toFixed(1)}px)` };
+  }
+  return {
+    pass: true,
+    detail: `Maintained 2-page flush synthetic spread in both landscape (gap=${landFlush.gap.toFixed(1)}px) and portrait (gap=${portFlush.gap.toFixed(1)}px)`,
+  };
+}
+
+async function checkFxlSpreadNone(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  let frames = init.frames;
+  for (let pageNum = 1; pageNum <= 4; pageNum += 1) {
+    if (frames.length !== 1) {
+      return {
+        pass: false,
+        detail: `Expected single centered page for rendition:spread=none at Page ${pageNum}, got ${frames.length} frame(s)`,
+      };
+    }
+    if (!frames[0].text.includes(`Page ${pageNum}`)) {
+      return {
+        pass: false,
+        detail: `Expected Page ${pageNum}, got "${frames[0].text.slice(0, 40)}"`,
+      };
+    }
+    const centered = isHorizontallyCentered(frames[0].box, init.hostBox);
+    if (!centered.ok) {
+      return {
+        pass: false,
+        detail: `Page ${pageNum} was not centered in host (centerDiff=${centered.diff.toFixed(1)}px)`,
+      };
+    }
+    if (pageNum < 4) {
+      const next = await advanceFxlSpread(ctx.page, frames);
+      if (!next) {
+        return { pass: false, detail: `Failed to advance from Page ${pageNum} to Page ${pageNum + 1}` };
+      }
+      frames = next;
+    }
+  }
+  return { pass: true, detail: 'Displayed all 4 pages individually and centered with rendition:spread=none' };
+}
+
+async function checkFxlPageSpreadCenter(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  if (init.frames.length !== 1 || !init.frames[0].text.includes('Page 1')) {
+    return {
+      pass: false,
+      detail: `Expected single centered Page 1, got ${init.frames.length} frame(s)`,
+    };
+  }
+  const centered = isHorizontallyCentered(init.frames[0].box, init.hostBox);
+  if (!centered.ok) {
+    return {
+      pass: false,
+      detail: `Page 1 with page-spread-center was not horizontally centered (diff=${centered.diff.toFixed(1)}px)`,
+    };
+  }
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length !== 2) {
+    return {
+      pass: false,
+      detail: `Expected Page 2-3 synthetic spread after centered Page 1, got ${spread2?.length ?? 0} frame(s)`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `Page 1 rendered centered (diff=${centered.diff.toFixed(1)}px) followed by 2-page spread`,
+  };
+}
+
+async function checkFxlPageSpreadLeft(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length < 1) {
+    return { pass: false, detail: 'Failed to advance to Page 2 spread' };
+  }
+  const page2 = spread2.find((f) => f.text.includes('Page 2'));
+  if (!page2) {
+    return { pass: false, detail: 'Page 2 not visible in second spread' };
+  }
+  const hostCenter = init.hostBox.x + init.hostBox.width / 2;
+  const page2Center = page2.box.x + page2.box.width / 2;
+  if (page2Center >= hostCenter) {
+    return {
+      pass: false,
+      detail: `Expected Page 2 (page-spread-left) on left half (center=${page2Center.toFixed(1)} < hostCenter=${hostCenter.toFixed(1)})`,
+    };
+  }
+  if (spread2.length === 2) {
+    const flush = isFlushSpreadPair(spread2[0], spread2[1]);
+    if (!flush.ok) {
+      return { pass: false, detail: `Spread frames not flush (gap=${flush.gap.toFixed(1)}px)` };
+    }
+  }
+  return {
+    pass: true,
+    detail: `Page 2 (page-spread-left) rendered on left side of spread (center=${page2Center.toFixed(1)} < hostCenter=${hostCenter.toFixed(1)})`,
+  };
+}
+
+async function checkFxlPageSpreadRight(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  if (init.frames.length !== 1 || !init.frames[0].text.includes('Page 1')) {
+    return { pass: false, detail: `Expected Page 1 alone on right side of first spread, got ${init.frames.length} frame(s)` };
+  }
+  const hostCenter = init.hostBox.x + init.hostBox.width / 2;
+  const page1Center = init.frames[0].box.x + init.frames[0].box.width / 2;
+  if (page1Center <= hostCenter || init.frames[0].box.x < hostCenter - 2) {
+    return {
+      pass: false,
+      detail: `Expected Page 1 (page-spread-right) on right half (x=${init.frames[0].box.x.toFixed(1)}, center=${page1Center.toFixed(1)}, hostCenter=${hostCenter.toFixed(1)})`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `Page 1 (page-spread-right) rendered on right side of spread (x=${init.frames[0].box.x.toFixed(1)}, hostCenter=${hostCenter.toFixed(1)})`,
+  };
+}
+
+async function checkFxlPageSpreadCombined(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length !== 2) {
+    return {
+      pass: false,
+      detail: `Expected Page 2 (left) + Page 3 (right) synthetic spread, got ${spread2?.length ?? 0} frame(s)`,
+    };
+  }
+  if (!spread2[0].text.includes('Page 2') || !spread2[1].text.includes('Page 3')) {
+    return {
+      pass: false,
+      detail: `Expected Page 2 left and Page 3 right, got "${spread2[0].text.slice(0, 25)}" and "${spread2[1].text.slice(0, 25)}"`,
+    };
+  }
+  const flush = isFlushSpreadPair(spread2[0], spread2[1]);
+  if (!flush.ok) {
+    return { pass: false, detail: `Combined spread frames not flush (gap=${flush.gap.toFixed(1)}px)` };
+  }
+  return {
+    pass: true,
+    detail: `Page 2 (page-spread-left) and Page 3 (page-spread-right) paired in flush synthetic spread (gap=${flush.gap.toFixed(1)}px)`,
+  };
+}
+
+async function checkFxlPageSpreadBreak(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  if (init.frames.length !== 2) {
+    return {
+      pass: false,
+      detail: `Expected initial 2-page spread (Page 1 + Page 2) overriding CSS page-break-before, got ${init.frames.length} frame(s)`,
+    };
+  }
+  if (!init.frames[0].text.includes('left hand side') || !init.frames[1].text.includes('Page 2')) {
+    return { pass: false, detail: 'First spread did not pair Page 1 (left) with Page 2 (right)' };
+  }
+  const flush1 = isFlushSpreadPair(init.frames[0], init.frames[1]);
+  if (!flush1.ok) {
+    return { pass: false, detail: `First spread not flush (gap=${flush1.gap.toFixed(1)}px)` };
+  }
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length !== 2) {
+    return {
+      pass: false,
+      detail: `Expected second 2-page spread (Page 3 + Page 4), got ${spread2?.length ?? 0} frame(s)`,
+    };
+  }
+  if (!spread2[0].text.includes('Page 3') || !spread2[1].text.includes('Page 4')) {
+    return { pass: false, detail: 'Second spread did not pair Page 3 (left) with Page 4 (right)' };
+  }
+  const flush2 = isFlushSpreadPair(spread2[0], spread2[1]);
+  if (!flush2.ok) {
+    return { pass: false, detail: `Second spread not flush (gap=${flush2.gap.toFixed(1)}px)` };
+  }
+  return {
+    pass: true,
+    detail: `Rendered two flush synthetic spreads (Page 1+2, Page 3+4) ignoring CSS page-break-before`,
+  };
+}
+
+async function checkFxlXhtmlIcbClipped(ctx, { checkSecondPage = false } = {}) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const verifyClippedFrame = async (frameInfo, label) => {
+    if (frameInfo.innerWidth !== 900 || frameInfo.innerHeight !== 600) {
+      return {
+        pass: false,
+        detail: `${label}: expected 900x600 ICB, got ${frameInfo.innerWidth}x${frameInfo.innerHeight}`,
+      };
+    }
+    const png = await screenshotBox(ctx.page, frameInfo.box);
+    const red = countMatchingPixels(png, isRedPixel);
+    if (red.matches > 0) {
+      return {
+        pass: false,
+        detail: `${label}: red overflow outside 900x600 ICB was not clipped (${red.matches} red pixels visible)`,
+      };
+    }
+    return { pass: true };
+  };
+
+  const p1Res = await verifyClippedFrame(init.frames[0], 'Page 1');
+  if (!p1Res.pass) return p1Res;
+
+  if (checkSecondPage) {
+    const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+    if (!spread2 || spread2.length === 0) {
+      return { pass: false, detail: 'Failed to advance to Page 2 for ICB clipping check' };
+    }
+    const p2Res = await verifyClippedFrame(spread2[0], 'Page 2');
+    if (!p2Res.pass) return p2Res;
+    return { pass: true, detail: 'Page 1 and Page 2 both clipped to 900x600 ICB with 0 red overflow pixels' };
+  }
+
+  return { pass: true, detail: 'Page 1 clipped to 900x600 ICB with 0 red overflow pixels' };
+}
+
+async function checkFxlXhtmlIcbMulti(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const p1 = init.frames[0];
+  if (p1.innerWidth !== 900 || p1.innerHeight !== 600) {
+    return { pass: false, detail: `Page 1 expected 900x600 ICB, got ${p1.innerWidth}x${p1.innerHeight}` };
+  }
+  const png1 = await screenshotBox(ctx.page, p1.box);
+  const red1 = countMatchingPixels(png1, isRedPixel);
+  if (red1.matches > 0) {
+    return { pass: false, detail: `Page 1 (900x600) showed ${red1.matches} unclipped red pixels` };
+  }
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length === 0) {
+    return { pass: false, detail: 'Failed to advance to Page 2 (1400x600 ICB)' };
+  }
+  const p2 = spread2[0];
+  if (p2.innerWidth !== 1400 || p2.innerHeight !== 600) {
+    return { pass: false, detail: `Page 2 expected 1400x600 ICB, got ${p2.innerWidth}x${p2.innerHeight}` };
+  }
+  const png2 = await screenshotBox(ctx.page, p2.box);
+  const red2 = countMatchingPixels(png2, isRedPixel);
+  if (red2.matches < 500) {
+    return {
+      pass: false,
+      detail: `Page 2 (1400x600) did not reveal expected red overflow band (${red2.matches} red pixels)`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `Page 1 (900x600) had 0 red pixels; Page 2 (1400x600) exposed ${red2.matches} red pixels`,
+  };
+}
+
+async function checkFxlXhtmlIcbSameTwoPages(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const p1 = init.frames[0];
+  if (p1.innerWidth !== 1000 || p1.innerHeight !== 600) {
+    return { pass: false, detail: `Page 1 expected 1000x600 ICB, got ${p1.innerWidth}x${p1.innerHeight}` };
+  }
+  const red1 = countMatchingPixels(await screenshotBox(ctx.page, p1.box), isRedPixel);
+  if (red1.matches < 500) {
+    return { pass: false, detail: `Page 1 expected visible red band in 1000x600 ICB (got ${red1.matches} red pixels)` };
+  }
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length === 0) {
+    return { pass: false, detail: 'Failed to advance to Page 2' };
+  }
+  const p2 = spread2[0];
+  if (p2.innerWidth !== 1000 || p2.innerHeight !== 600) {
+    return { pass: false, detail: `Page 2 expected 1000x600 ICB matching Page 1, got ${p2.innerWidth}x${p2.innerHeight}` };
+  }
+  if (Math.abs(p1.box.width - p2.box.width) > 1.5 || Math.abs(p1.box.height - p2.box.height) > 1.5) {
+    return {
+      pass: false,
+      detail: `Page 2 rendered box (${p2.box.width.toFixed(1)}x${p2.box.height.toFixed(1)}) differed from Page 1 (${p1.box.width.toFixed(1)}x${p1.box.height.toFixed(1)})`,
+    };
+  }
+  const red2 = countMatchingPixels(await screenshotBox(ctx.page, p2.box), isRedPixel);
+  if (red2.matches < 500) {
+    return { pass: false, detail: `Page 2 expected visible red band matching Page 1 (got ${red2.matches} red pixels)` };
+  }
+  return {
+    pass: true,
+    detail: `Page 1 and Page 2 rendered identically at 1000x600 ICB (${red1.matches} and ${red2.matches} red pixels)`,
+  };
+}
+
+async function checkFxlSvgIcbMulti(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length === 0) {
+    return { pass: false, detail: 'Failed to advance to Page 2 (900x600 SVG)' };
+  }
+  const p2 = spread2[0];
+  if (p2.innerWidth !== 900 || p2.innerHeight !== 600) {
+    return { pass: false, detail: `Page 2 SVG expected 900x600 ICB, got ${p2.innerWidth}x${p2.innerHeight}` };
+  }
+  const png2 = await screenshotBox(ctx.page, p2.box);
+  const red2 = countMatchingPixels(png2, isRedPixel);
+  const green2 = countMatchingPixels(png2, isGreenStarPixel);
+  if (red2.matches < 500 || green2.matches > 0) {
+    return {
+      pass: false,
+      detail: `Page 2 SVG (900x600) expected solid red with 0 green star pixels (red=${red2.matches}, green=${green2.matches})`,
+    };
+  }
+
+  const spread3 = await advanceFxlSpread(ctx.page, spread2);
+  if (!spread3 || spread3.length === 0) {
+    return { pass: false, detail: 'Failed to advance to Page 3 (1200x600 SVG)' };
+  }
+  const p3 = spread3[0];
+  if (p3.innerWidth !== 1200 || p3.innerHeight !== 600) {
+    return { pass: false, detail: `Page 3 SVG expected 1200x600 ICB, got ${p3.innerWidth}x${p3.innerHeight}` };
+  }
+  const png3 = await screenshotBox(ctx.page, p3.box);
+  const red3 = countMatchingPixels(png3, isRedPixel);
+  const green3 = countMatchingPixels(png3, isGreenStarPixel);
+  if (red3.matches < 500 || green3.matches < 50) {
+    return {
+      pass: false,
+      detail: `Page 3 SVG (1200x600) expected red rect plus green star band (red=${red3.matches}, green=${green3.matches})`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `SVG ICB clipped Page 2 (900x600, green=0) and revealed Page 3 star band (1200x600, green=${green3.matches})`,
+  };
+}
+
+async function checkFxlXhtmlIcbDeviceSizes(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  const p1 = init.frames[0];
+  if (
+    Math.abs(p1.innerWidth - Math.round(init.hostBox.width)) > 2 ||
+    Math.abs(p1.innerHeight - Math.round(init.hostBox.height)) > 2
+  ) {
+    return {
+      pass: false,
+      detail: `Initial device-width/device-height ICB (${p1.innerWidth}x${p1.innerHeight}) did not match host (${Math.round(init.hostBox.width)}x${Math.round(init.hostBox.height)})`,
+    };
+  }
+
+  // Expand viewport height above 600px so the 1000x1000 red .solid layer extends past the 900x600 .pattern layer.
+  await ctx.page.setViewportSize({ width: 1280, height: 1100 });
+  const taller = await pollUntil(async () => {
+    const newHost = await getFxlHostBox(ctx.page);
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (!newHost || frames.length === 0) return null;
+    const f = frames[0];
+    if (
+      f.innerHeight > 650 &&
+      Math.abs(f.innerWidth - Math.round(newHost.width)) <= 2 &&
+      Math.abs(f.innerHeight - Math.round(newHost.height)) <= 2
+    ) {
+      return { host: newHost, frame: f };
+    }
+    return null;
+  }, 4000);
+  if (!taller) {
+    const newHost = await getFxlHostBox(ctx.page);
+    const frames = await getFxlVisibleFrames(ctx.page);
+    const f = frames[0];
+    return {
+      pass: false,
+      detail: `Frame did not resize vertically with host viewport (initial=${p1.innerWidth}x${p1.innerHeight}, after=${f?.innerWidth}x${f?.innerHeight}, host=${Math.round(newHost?.width ?? 0)}x${Math.round(newHost?.height ?? 0)})`,
+    };
+  }
+  const redTall = await pollUntil(async () => {
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (frames.length === 0) return null;
+    const png = await screenshotBox(ctx.page, frames[0].box);
+    const red = countMatchingPixels(png, isRedPixel);
+    return red.matches >= 500 ? red : null;
+  }, 3000);
+  if (!redTall) {
+    const pngTall = await screenshotBox(ctx.page, taller.frame.box);
+    const actualRed = countMatchingPixels(pngTall, isRedPixel);
+    return {
+      pass: false,
+      detail: `Expected visible red overflow band on tall device-sized ICB (${taller.frame.innerWidth}x${taller.frame.innerHeight}), got ${actualRed.matches} red pixels`,
+    };
+  }
+
+  // Narrow viewport width and height to verify horizontal + vertical ResizeObserver reactivity.
+  await ctx.page.setViewportSize({ width: 600, height: 700 });
+  const narrower = await pollUntil(async () => {
+    const newHost = await getFxlHostBox(ctx.page);
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (!newHost || frames.length === 0) return null;
+    const f = frames[0];
+    if (
+      f.innerWidth !== p1.innerWidth &&
+      Math.abs(f.innerWidth - Math.round(newHost.width)) <= 2 &&
+      Math.abs(f.innerHeight - Math.round(newHost.height)) <= 2
+    ) {
+      return { host: newHost, frame: f };
+    }
+    return null;
+  }, 4000);
+  if (!narrower) {
+    const newHost = await getFxlHostBox(ctx.page);
+    const frames = await getFxlVisibleFrames(ctx.page);
+    const f = frames[0];
+    return {
+      pass: false,
+      detail: `Frame did not resize horizontally with host viewport (initial=${p1.innerWidth}x${p1.innerHeight}, after=${f?.innerWidth}x${f?.innerHeight}, host=${Math.round(newHost?.width ?? 0)}x${Math.round(newHost?.height ?? 0)})`,
+    };
+  }
+  return {
+    pass: true,
+    detail: `Resolved device-width/device-height to ${p1.innerWidth}x${p1.innerHeight}, expanded to ${taller.frame.innerWidth}x${taller.frame.innerHeight} (${redTall.matches} red pixels), and resized to ${narrower.frame.innerWidth}x${narrower.frame.innerHeight}`,
+  };
+}
+
+async function checkFxlEmbeddedImages(ctx, { mode }) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  if (init.frames.length !== 1) {
+    return { pass: false, detail: `Expected single centered Title page, got ${init.frames.length} frame(s)` };
+  }
+  const centered = isHorizontallyCentered(init.frames[0].box, init.hostBox);
+  if (!centered.ok) {
+    return { pass: false, detail: `Title page was not centered (diff=${centered.diff.toFixed(1)}px)` };
+  }
+  const titleImg = await pollUntil(async () => {
+    const res = await init.frames[0].frame
+      .evaluate(() => {
+        const img = document.querySelector('img');
+        if (!img) return null;
+        return { complete: img.complete, naturalWidth: img.naturalWidth, naturalHeight: img.naturalHeight };
+      })
+      .catch(() => null);
+    return res && res.complete && res.naturalWidth > 0 && res.naturalHeight > 0 ? res : null;
+  }, 4000);
+  if (!titleImg) {
+    return { pass: false, detail: 'Title page embedded <img> did not load with non-zero natural dimensions' };
+  }
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length !== 2) {
+    return { pass: false, detail: `Expected 2-page spread (A + B), got ${spread2?.length ?? 0} frame(s)` };
+  }
+  const flush = isFlushSpreadPair(spread2[0], spread2[1]);
+  if (!flush.ok) {
+    return { pass: false, detail: `Spread A + B not flush (gap=${flush.gap.toFixed(1)}px)` };
+  }
+
+  for (let i = 0; i < 2; i += 1) {
+    const frameInfo = spread2[i];
+    if (mode === 'xhtml') {
+      const img = await pollUntil(async () => {
+        const res = await frameInfo.frame
+          .evaluate(() => {
+            const el = document.querySelector('img');
+            if (!el) return null;
+            const r = el.getBoundingClientRect();
+            return {
+              complete: el.complete,
+              naturalWidth: el.naturalWidth,
+              naturalHeight: el.naturalHeight,
+              width: r.width,
+              height: r.height,
+            };
+          })
+          .catch(() => null);
+        return res && res.complete && res.naturalWidth > 0 && res.naturalHeight > 0 && res.width > 0 && res.height > 0
+          ? res
+          : null;
+      }, 4000);
+      if (!img) {
+        return { pass: false, detail: `Spread page ${i + 1} embedded <img> did not load` };
+      }
+    } else {
+      const svgImg = await pollUntil(async () => {
+        const res = await frameInfo.frame
+          .evaluate(() => {
+            const img = document.querySelector('svg image');
+            if (!img) return null;
+            const href =
+              img.getAttribute('href') ||
+              img.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ||
+              img.getAttribute('xlink:href') ||
+              '';
+            const r = img.getBoundingClientRect();
+            return { href, width: r.width, height: r.height };
+          })
+          .catch(() => null);
+        return res && res.href.startsWith('blob:') && res.width > 0 && res.height > 0 ? res : null;
+      }, 4000);
+      if (!svgImg) {
+        return { pass: false, detail: `Spread SVG page ${i + 1} embedded <image> did not resolve or render` };
+      }
+      const png = await screenshotBox(ctx.page, frameInfo.box);
+      const painted = countMatchingPixels(png, isNonWhitePixel);
+      if (painted.matches < 500) {
+        return {
+          pass: false,
+          detail: `Spread SVG page ${i + 1} rendered blank/unpainted (${painted.matches} non-white pixels)`,
+        };
+      }
+    }
+  }
+
+  return {
+    pass: true,
+    detail: `Rendered centered Title (${titleImg.naturalWidth}x${titleImg.naturalHeight}) and flush 2-page ${mode.toUpperCase()} embedded-image spread`,
   };
 }
 
@@ -2991,5 +3930,266 @@ export const W3C_CHECKS = [
       }
       return { pass: true, detail: 'No untrusted scripts executed without consent' };
     },
+  },
+
+  // --- Fixed Layout (fxl, lay-fxl-*, lay-pp-*) ---
+  {
+    id: 'fxl-page-spread-break',
+    group: 'fxl',
+    description:
+      'Verifies `page-spread-left` and `page-spread-right` take precedence over CSS `page-break-before`, rendering two flush 2-page synthetic spreads.',
+    run: (ctx) => checkFxlPageSpreadBreak(ctx),
+  },
+  {
+    id: 'fxl-page-spread-center',
+    group: 'fxl',
+    description:
+      'Verifies `rendition:page-spread-center` displays Page 1 horizontally centered alone, followed by a 2-page synthetic spread.',
+    run: (ctx) => checkFxlPageSpreadCenter(ctx),
+  },
+  {
+    id: 'lay-fxl-layout-default',
+    group: 'lay',
+    description:
+      'Verifies omitted `rendition:layout` defaults to reflowable `<foliate-paginator>` and reflows text height on viewport resize.',
+    run: (ctx) => checkReflowableDefaultLayout(ctx),
+  },
+  {
+    id: 'lay-fxl-layout-pre-paginated',
+    group: 'lay',
+    description:
+      'Verifies `rendition:layout=pre-paginated` displays all 4 spine items as fixed 900x600 pages in spine order.',
+    run: (ctx) => checkFxlPrePaginatedPages(ctx),
+  },
+  {
+    id: 'lay-fxl-layout-pre-paginated-spreads',
+    group: 'lay',
+    description:
+      'Verifies pre-paginated synthetic spreads display consecutive pages side-by-side with a flush 0px gap.',
+    run: (ctx) => checkFxlSyntheticSpreadsFlush(ctx),
+  },
+  {
+    id: 'lay-fxl-spread-auto',
+    group: 'lay',
+    description:
+      'Verifies `rendition:spread=auto` displays flush 2-page synthetic spreads in landscape (1280x800) and single pages in portrait (600x1000).',
+    run: (ctx) => checkFxlSpreadLandscapeOnly(ctx),
+  },
+  {
+    id: 'lay-fxl-spread-default',
+    group: 'lay',
+    description:
+      'Verifies omitted `rendition:spread` defaults to `auto`, displaying flush 2-page spreads in landscape and single pages in portrait.',
+    run: (ctx) => checkFxlSpreadLandscapeOnly(ctx),
+  },
+  {
+    id: 'lay-fxl-spread-both',
+    group: 'lay',
+    description:
+      'Verifies `rendition:spread=both` maintains flush 2-page synthetic spreads in both landscape (1280x800) and portrait (600x1000).',
+    run: (ctx) => checkFxlSpreadBoth(ctx),
+  },
+  {
+    id: 'lay-fxl-spread-landscape',
+    group: 'lay',
+    description:
+      'Verifies `rendition:spread=landscape` displays flush 2-page synthetic spreads in landscape (1280x800) and single pages in portrait (600x1000).',
+    run: (ctx) => checkFxlSpreadLandscapeOnly(ctx),
+  },
+  {
+    id: 'lay-fxl-spread-none',
+    group: 'lay',
+    description:
+      'Verifies `rendition:spread=none` displays every spine item individually and centered without synthetic spreads.',
+    run: (ctx) => checkFxlSpreadNone(ctx),
+  },
+  {
+    id: 'lay-fxl-page-spread-left',
+    group: 'lay',
+    description:
+      'Verifies `page-spread-left` places Page 2 on the left half of the synthetic spread.',
+    run: (ctx) => checkFxlPageSpreadLeft(ctx),
+  },
+  {
+    id: 'lay-fxl-page-spread-right',
+    group: 'lay',
+    description:
+      'Verifies `page-spread-right` places Page 1 on the right half of the synthetic spread.',
+    run: (ctx) => checkFxlPageSpreadRight(ctx),
+  },
+  {
+    id: 'lay-fxl-page-spread-combined',
+    group: 'lay',
+    description:
+      'Verifies adjacent `page-spread-left` (Page 2) and `page-spread-right` (Page 3) spine items pair in a flush synthetic spread.',
+    run: (ctx) => checkFxlPageSpreadCombined(ctx),
+  },
+  {
+    id: 'lay-fxl-xhtml-icb',
+    group: 'lay',
+    description:
+      'Verifies XHTML content outside the 900x600 viewport ICB is clipped with zero visible red overflow pixels.',
+    run: (ctx) => checkFxlXhtmlIcbClipped(ctx),
+  },
+  {
+    id: 'lay-fxl-xhtml-icb_multi',
+    group: 'lay',
+    description:
+      'Verifies per-page XHTML ICB dimensions clip red overflow on Page 1 (900x600) and reveal the red band on Page 2 (1400x600).',
+    run: (ctx) => checkFxlXhtmlIcbMulti(ctx),
+  },
+  {
+    id: 'lay-fxl-svg-icb_multi',
+    group: 'lay',
+    description:
+      'Verifies per-page SVG `viewBox` ICB clips the green star band on Page 2 (900x600) and reveals it on Page 3 (1200x600).',
+    run: (ctx) => checkFxlSvgIcbMulti(ctx),
+  },
+  {
+    id: 'lay-fxl-xhtml-icb_invalid_meta',
+    group: 'lay',
+    description:
+      'Verifies valid `width` and `height` tokens are extracted despite invalid trailing viewport meta tokens, clipping red overflow on both pages.',
+    run: (ctx) => checkFxlXhtmlIcbClipped(ctx, { checkSecondPage: true }),
+  },
+  {
+    id: 'lay-fxl-xhtml-icb_multi_declarations',
+    group: 'lay',
+    description:
+      'Verifies only the first `<meta name="viewport">` tag is retained on Page 2, matching Page 1 at 1000x600 with identical geometry and red band.',
+    run: (ctx) => checkFxlXhtmlIcbSameTwoPages(ctx),
+  },
+  {
+    id: 'lay-fxl-xhtml-icb_units',
+    group: 'lay',
+    description:
+      'Verifies length units (`px`, `mm`) in viewport declarations are ignored as pixels, matching Page 1 at 1000x600 with identical geometry and red band.',
+    run: (ctx) => checkFxlXhtmlIcbSameTwoPages(ctx),
+  },
+  {
+    id: 'lay-fxl-xhtml-icb_repeated-in-meta',
+    group: 'lay',
+    description:
+      'Verifies first-wins resolution for repeated `width`/`height` keys inside a single viewport meta tag, clipping red overflow at 900x600 on both pages.',
+    run: (ctx) => checkFxlXhtmlIcbClipped(ctx, { checkSecondPage: true }),
+  },
+  {
+    id: 'lay-fxl-xhtml-icb_device_sizes',
+    group: 'lay',
+    description:
+      'Verifies `width=device-width, height=device-height` sizes the ICB to the host viewport, exposes the red overflow band, and updates dynamically on resize.',
+    run: (ctx) => checkFxlXhtmlIcbDeviceSizes(ctx),
+  },
+  {
+    id: 'lay-pp-layout-default',
+    group: 'lay',
+    description:
+      'Verifies omitted `rendition:layout` defaults to reflowable `<foliate-paginator>` and reflows text height on viewport resize.',
+    run: (ctx) => checkReflowableDefaultLayout(ctx),
+  },
+  {
+    id: 'lay-pp-layout-pre-paginated',
+    group: 'lay',
+    description:
+      'Verifies `rendition:layout=pre-paginated` displays all 4 spine items as fixed 900x600 pages in spine order.',
+    run: (ctx) => checkFxlPrePaginatedPages(ctx),
+  },
+  {
+    id: 'lay-pp-layout-pre-paginated-spreads',
+    group: 'lay',
+    description:
+      'Verifies pre-paginated synthetic spreads display consecutive pages side-by-side with a flush 0px gap.',
+    run: (ctx) => checkFxlSyntheticSpreadsFlush(ctx),
+  },
+  {
+    id: 'lay-pp-page-spread-combined',
+    group: 'lay',
+    description:
+      'Verifies adjacent `page-spread-left` (Page 2) and `page-spread-right` (Page 3) spine items pair in a flush synthetic spread.',
+    run: (ctx) => checkFxlPageSpreadCombined(ctx),
+  },
+  {
+    id: 'lay-pp-page-spread-left',
+    group: 'lay',
+    description:
+      'Verifies `page-spread-left` places Page 2 on the left half of the synthetic spread.',
+    run: (ctx) => checkFxlPageSpreadLeft(ctx),
+  },
+  {
+    id: 'lay-pp-page-spread-right',
+    group: 'lay',
+    description:
+      'Verifies `page-spread-right` places Page 1 on the right half of the synthetic spread.',
+    run: (ctx) => checkFxlPageSpreadRight(ctx),
+  },
+  {
+    id: 'lay-pp-spread-none',
+    group: 'lay',
+    description:
+      'Verifies `rendition:spread=none` displays every spine item individually and centered without synthetic spreads.',
+    run: (ctx) => checkFxlSpreadNone(ctx),
+  },
+  {
+    id: 'lay-pp-svg-icb_multi',
+    group: 'lay',
+    description:
+      'Verifies per-page SVG `viewBox` ICB clips the green star band on Page 2 (900x600) and reveals it on Page 3 (1200x600).',
+    run: (ctx) => checkFxlSvgIcbMulti(ctx),
+  },
+  {
+    id: 'lay-pp-xhtml-icb',
+    group: 'lay',
+    description:
+      'Verifies XHTML content outside the 900x600 viewport ICB is clipped with zero visible red overflow pixels.',
+    run: (ctx) => checkFxlXhtmlIcbClipped(ctx),
+  },
+  {
+    id: 'lay-pp-xhtml-icb_invalid_meta',
+    group: 'lay',
+    description:
+      'Verifies valid `width` and `height` tokens are extracted despite invalid trailing viewport meta tokens, clipping red overflow on both pages.',
+    run: (ctx) => checkFxlXhtmlIcbClipped(ctx, { checkSecondPage: true }),
+  },
+  {
+    id: 'lay-pp-xhtml-icb_multi',
+    group: 'lay',
+    description:
+      'Verifies per-page XHTML ICB dimensions clip red overflow on Page 1 (900x600) and reveal the red band on Page 2 (1400x600).',
+    run: (ctx) => checkFxlXhtmlIcbMulti(ctx),
+  },
+  {
+    id: 'lay-pp-xhtml-icb_multi_declarations',
+    group: 'lay',
+    description:
+      'Verifies only the first `<meta name="viewport">` tag is retained on Page 2, matching Page 1 at 1000x600 with identical geometry and red band.',
+    run: (ctx) => checkFxlXhtmlIcbSameTwoPages(ctx),
+  },
+  {
+    id: 'lay-pp-xhtml-icb_repeated-in-meta',
+    group: 'lay',
+    description:
+      'Verifies first-wins resolution for repeated `width`/`height` keys inside a single viewport meta tag, clipping red overflow at 900x600 on both pages.',
+    run: (ctx) => checkFxlXhtmlIcbClipped(ctx, { checkSecondPage: true }),
+  },
+  {
+    id: 'lay-pp-xhtml-icb_units',
+    group: 'lay',
+    description:
+      'Verifies length units (`px`, `mm`) in viewport declarations are ignored as pixels, matching Page 1 at 1000x600 with identical geometry and red band.',
+    run: (ctx) => checkFxlXhtmlIcbSameTwoPages(ctx),
+  },
+  {
+    id: 'lay-pp-embedded-images',
+    group: 'lay',
+    description:
+      'Verifies a pre-paginated XHTML book renders its centered Title image and flush 2-page embedded-image spreads with valid natural dimensions.',
+    run: (ctx) => checkFxlEmbeddedImages(ctx, { mode: 'xhtml' }),
+  },
+  {
+    id: 'lay-pp-embedded-images-svg',
+    group: 'lay',
+    description:
+      'Verifies a pre-paginated SVG-wrapped image book renders its centered Title image and flush 2-page SVG `<image>` spreads with painted pixels.',
+    run: (ctx) => checkFxlEmbeddedImages(ctx, { mode: 'svg' }),
   },
 ];

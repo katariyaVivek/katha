@@ -1,4 +1,5 @@
 import { join, resolve } from 'node:path';
+import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
@@ -21,12 +22,25 @@ interface W3cChecksModule {
   MALFORMED_XHTML_ERROR_MESSAGE: string;
   UNSUPPORTED_COMPRESSION_ERROR_MESSAGE: string;
   MALFORMED_ARCHIVE_ERROR_MESSAGE: string;
+  decodePngPixels: (buf: Buffer) => { width: number; height: number; data: Uint8Array };
+  countMatchingPixels: (
+    buf: Buffer,
+    predicate: (r: number, g: number, b: number, a: number) => boolean,
+  ) => { width: number; height: number; total: number; matches: number };
   W3C_CHECKS: W3cCheck[];
+}
+
+interface BoundingBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 interface MockFrame {
   url: () => string;
   evaluate: (fn: unknown, arg?: unknown) => Promise<unknown>;
+  frameElement?: () => Promise<{ boundingBox: () => Promise<BoundingBox | null> }>;
   locator?: (selector: string) => {
     first: () => {
       scrollIntoViewIfNeeded: () => Promise<void>;
@@ -59,6 +73,11 @@ interface MockPageOptions {
   libraryMeta?: LibraryCardMeta | null;
   tocResult?: TocInspectResult | null;
   hasFxl?: boolean;
+  fxlHostBox?: BoundingBox | null;
+  getFxlHostBox?: () => BoundingBox | null;
+  hasPaginator?: boolean;
+  getFrames?: () => MockFrame[];
+  onScreenshot?: (opts?: { clip?: BoundingBox }) => Buffer | Promise<Buffer>;
   onNextSection?: () => void;
   onRoleButtonClick?: (name: string) => void;
   onSetViewportSize?: (size: { width: number; height: number }) => void;
@@ -84,11 +103,16 @@ function createMockFrame(
   options: {
     screenshotHandler?: (selector: string, callIndex: number) => Buffer | Promise<Buffer>;
     onLinkClick?: (selector: string) => void;
+    box?: BoundingBox | null;
+    getBox?: () => BoundingBox | null;
   } = {},
 ): MockFrame {
   const shotCounts = new Map<string, number>();
   return {
     url: () => url,
+    frameElement: async () => ({
+      boundingBox: async () => (options.getBox ? options.getBox() : (options.box ?? null)),
+    }),
     evaluate: async (fn: unknown, arg?: unknown) => {
       const fnSource = String(fn);
       if (fnSource.includes('document.readyState')) {
@@ -127,6 +151,11 @@ function createMockPage(options: MockPageOptions = {}) {
     libraryMeta = null,
     tocResult = null,
     hasFxl = false,
+    fxlHostBox = null,
+    getFxlHostBox,
+    hasPaginator = false,
+    getFrames,
+    onScreenshot,
     onNextSection,
     onRoleButtonClick,
     onSetViewportSize,
@@ -177,9 +206,15 @@ function createMockPage(options: MockPageOptions = {}) {
         }
       },
     }),
-    frames: () => frames,
+    frames: () => (getFrames ? getFrames() : frames),
     evaluate: async (fn: unknown) => {
       const src = String(fn);
+      if (src.includes('hasPaginator')) {
+        return { hasPaginator, hasFxl };
+      }
+      if (src.includes('foliate-fxl') && src.includes('getBoundingClientRect')) {
+        return getFxlHostBox ? getFxlHostBox() : fxlHostBox;
+      }
       if (src.includes('foliate-fxl')) {
         return hasFxl;
       }
@@ -187,6 +222,12 @@ function createMockPage(options: MockPageOptions = {}) {
         return tocResult;
       }
       return libraryMeta;
+    },
+    screenshot: async (opts?: { clip?: BoundingBox }) => {
+      if (onScreenshot) {
+        return onScreenshot(opts);
+      }
+      return Buffer.alloc(0);
     },
     waitForTimeout: async () => undefined,
     viewportSize: () => currentViewport,
@@ -1807,6 +1848,314 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
         staleFrameOnStep: 4,
       });
       expect((await check.run(createCtx(stalePage))).pass).toBe(false);
+    }, 15_000);
+  });
+
+  describe('fixed-layout (fxl, lay-fxl-*, lay-pp-*) checks', () => {
+    function buildSolidPng(width: number, height: number, r: number, g: number, b: number): Buffer {
+      const crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n += 1) {
+        let c = n;
+        for (let k = 0; k < 8; k += 1) {
+          c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        }
+        crcTable[n] = c >>> 0;
+      }
+      const crc32 = (buf: Buffer) => {
+        let c = 0xffffffff;
+        for (let i = 0; i < buf.length; i += 1) {
+          c = (crcTable[(c ^ (buf[i] ?? 0)) & 0xff] ?? 0) ^ (c >>> 8);
+        }
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const makeChunk = (type: string, data: Buffer) => {
+        const typeBuf = Buffer.from(type, 'ascii');
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(data.length, 0);
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+        return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(width, 0);
+      ihdr.writeUInt32BE(height, 4);
+      ihdr[8] = 8; // bit depth
+      ihdr[9] = 6; // RGBA
+      const raw = Buffer.alloc(height * (1 + width * 4));
+      for (let y = 0; y < height; y += 1) {
+        const row = y * (1 + width * 4);
+        raw[row] = 0; // filter None
+        for (let x = 0; x < width; x += 1) {
+          const p = row + 1 + x * 4;
+          raw[p] = r;
+          raw[p + 1] = g;
+          raw[p + 2] = b;
+          raw[p + 3] = 255;
+        }
+      }
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        makeChunk('IHDR', ihdr),
+        makeChunk('IDAT', deflateSync(raw)),
+        makeChunk('IEND', Buffer.alloc(0)),
+      ]);
+    }
+
+    function createFxlFrame(opts: {
+      url: string;
+      box: BoundingBox;
+      text: string;
+      innerWidth: number;
+      innerHeight: number;
+      img?: { complete: boolean; naturalWidth: number; naturalHeight: number; width: number; height: number } | null;
+      svgImage?: { href: string; width: number; height: number } | null;
+    }): MockFrame {
+      return createMockFrame(
+        (fnSource) => {
+          if (fnSource.includes('innerWidth')) {
+            return { text: opts.text, innerWidth: opts.innerWidth, innerHeight: opts.innerHeight };
+          }
+          if (fnSource.includes('svg image')) {
+            return opts.svgImage ?? null;
+          }
+          if (fnSource.includes('naturalWidth')) {
+            return opts.img ?? null;
+          }
+          return opts.text;
+        },
+        opts.url,
+        { box: opts.box },
+      );
+    }
+
+    it('registers all 37 automatable FXL tests and excludes duplication validation tests', async () => {
+      const mod = await loadChecksModule();
+      const ids = new Set(mod.W3C_CHECKS.map((c) => c.id));
+      expect(ids.has('fxl-page-spread-break')).toBe(true);
+      expect(ids.has('fxl-page-spread-center')).toBe(true);
+      expect(ids.has('lay-fxl-xhtml-icb_repeated-in-meta')).toBe(true);
+      expect(ids.has('lay-fxl-xhtml-icb_device_sizes')).toBe(true);
+      expect(ids.has('lay-pp-embedded-images')).toBe(true);
+      expect(ids.has('lay-pp-embedded-images-svg')).toBe(true);
+      // Authoring/EPUBCheck validation tests must remain not_covered.
+      expect(ids.has('fxl-layout-duplication')).toBe(false);
+      expect(ids.has('lay-pp-layout-duplication')).toBe(false);
+    });
+
+    it('decodePngPixels and countMatchingPixels accurately decode synthetic PNG buffers', async () => {
+      const mod = await loadChecksModule();
+      const redPng = buildSolidPng(30, 30, 255, 0, 0);
+      const whitePng = buildSolidPng(30, 30, 255, 255, 255);
+      expect(mod.countMatchingPixels(redPng, (r, g, b) => r > 200 && g < 60 && b < 60).matches).toBe(900);
+      expect(mod.countMatchingPixels(whitePng, (r, g, b) => r > 200 && g < 60 && b < 60).matches).toBe(0);
+    });
+
+    it('lay-fxl-layout-default passes when reflowable paginator reflows height and fails if fixed-layout or static', async () => {
+      const check = await getCheck('lay-fxl-layout-default');
+      let height = 500;
+      const frame = createMockFrame((fnSource) => {
+        if (fnSource.includes('getBoundingClientRect().height')) return height;
+        return 'This test passes if this page renders as a reflowable document.';
+      });
+      const passPage = createMockPage({
+        hasPaginator: true,
+        hasFxl: false,
+        frames: [frame],
+        onSetViewportSize: (size) => {
+          if (size.width <= 600) height = 900;
+        },
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      // Negative control: rendered in <foliate-fxl> -> must fail.
+      const fxlPage = createMockPage({ hasPaginator: false, hasFxl: true, frames: [frame] });
+      expect((await check.run(createCtx(fxlPage))).pass).toBe(false);
+    }, 10_000);
+
+    it('lay-fxl-layout-pre-paginated-spreads passes on flush 0px spread and fails when gap > 1.5px', async () => {
+      const check = await getCheck('lay-fxl-layout-pre-paginated-spreads');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+      const makeSpreadPage = (gapPx: number) => {
+        let spreadIdx = 0;
+        const spreads = [
+          [createFxlFrame({ url: 'blob:p1', box: { x: 640, y: 360, width: 360, height: 240 }, text: 'Page 1', innerWidth: 900, innerHeight: 600 })],
+          [
+            createFxlFrame({ url: 'blob:p2', box: { x: 280, y: 360, width: 360, height: 240 }, text: 'Page 2', innerWidth: 900, innerHeight: 600 }),
+            createFxlFrame({ url: 'blob:p3', box: { x: 640 + gapPx, y: 360, width: 360, height: 240 }, text: 'Page 3', innerWidth: 900, innerHeight: 600 }),
+          ],
+          [createFxlFrame({ url: 'blob:p4', box: { x: 280, y: 360, width: 360, height: 240 }, text: 'Page 4', innerWidth: 900, innerHeight: 600 })],
+        ];
+        return createMockPage({
+          hasFxl: true,
+          fxlHostBox: hostBox,
+          getFrames: () => spreads[spreadIdx] ?? [],
+          onKeyPress: (key) => {
+            if (key === 'ArrowRight') spreadIdx = Math.min(spreads.length - 1, spreadIdx + 1);
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makeSpreadPage(0)))).pass).toBe(true);
+      expect((await check.run(createCtx(makeSpreadPage(20)))).pass).toBe(false);
+    }, 10_000);
+
+    it('lay-fxl-spread-landscape and lay-fxl-spread-both verify portrait collapse vs persistence', async () => {
+      const landCheck = await getCheck('lay-fxl-spread-landscape');
+      const bothCheck = await getCheck('lay-fxl-spread-both');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+
+      const makeOrientationPage = (collapseInPortrait: boolean) => {
+        let spreadIdx = 0;
+        let portrait = false;
+        return createMockPage({
+          hasFxl: true,
+          fxlHostBox: hostBox,
+          getFrames: () => {
+            if (spreadIdx === 0) {
+              return [createFxlFrame({ url: 'blob:p1', box: { x: 640, y: 360, width: 360, height: 240 }, text: 'Page 1', innerWidth: 900, innerHeight: 600 })];
+            }
+            if (portrait && collapseInPortrait) {
+              return [createFxlFrame({ url: 'blob:p2', box: { x: 100, y: 300, width: 400, height: 266 }, text: 'Page 2', innerWidth: 900, innerHeight: 600 })];
+            }
+            return [
+              createFxlFrame({ url: 'blob:p2', box: { x: 280, y: 360, width: 360, height: 240 }, text: 'Page 2', innerWidth: 900, innerHeight: 600 }),
+              createFxlFrame({ url: 'blob:p3', box: { x: 640, y: 360, width: 360, height: 240 }, text: 'Page 3', innerWidth: 900, innerHeight: 600 }),
+            ];
+          },
+          onKeyPress: (key) => {
+            if (key === 'ArrowRight') spreadIdx = 1;
+          },
+          onSetViewportSize: (size) => {
+            portrait = size.height > size.width;
+          },
+        });
+      };
+
+      expect((await landCheck.run(createCtx(makeOrientationPage(true)))).pass).toBe(true);
+      expect((await landCheck.run(createCtx(makeOrientationPage(false)))).pass).toBe(false);
+      expect((await bothCheck.run(createCtx(makeOrientationPage(false)))).pass).toBe(true);
+      expect((await bothCheck.run(createCtx(makeOrientationPage(true)))).pass).toBe(false);
+    }, 15_000);
+
+    it('lay-fxl-xhtml-icb_repeated-in-meta passes when clipped (0 red pixels) and fails when unclipped', async () => {
+      const check = await getCheck('lay-fxl-xhtml-icb_repeated-in-meta');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+      const whitePng = buildSolidPng(30, 30, 255, 255, 255);
+      const redPng = buildSolidPng(30, 30, 255, 0, 0);
+
+      const makeIcbPage = (p2Width: number, p2Png: Buffer) => {
+        let idx = 0;
+        const frames = [
+          [createFxlFrame({ url: 'blob:p1', box: { x: 640, y: 360, width: 360, height: 240 }, text: 'Page 1', innerWidth: 900, innerHeight: 600 })],
+          [createFxlFrame({ url: 'blob:p2', box: { x: 280, y: 360, width: 360, height: 240 }, text: 'Page 2', innerWidth: p2Width, innerHeight: 600 })],
+        ];
+        return createMockPage({
+          hasFxl: true,
+          fxlHostBox: hostBox,
+          getFrames: () => frames[idx] ?? [],
+          onKeyPress: (key) => {
+            if (key === 'ArrowRight') idx = 1;
+          },
+          onScreenshot: () => (idx === 0 ? whitePng : p2Png),
+        });
+      };
+
+      expect((await check.run(createCtx(makeIcbPage(900, whitePng)))).pass).toBe(true);
+      // Negative control: wrong ICB width (last-wins bug) -> must fail.
+      expect((await check.run(createCtx(makeIcbPage(1000, whitePng)))).pass).toBe(false);
+      // Negative control: unclipped red pixels on page 2 -> must fail.
+      expect((await check.run(createCtx(makeIcbPage(900, redPng)))).pass).toBe(false);
+    }, 10_000);
+
+    it('lay-fxl-xhtml-icb_device_sizes passes on dynamic resize + red band and fails when stuck at static size', async () => {
+      const check = await getCheck('lay-fxl-xhtml-icb_device_sizes');
+      const redPng = buildSolidPng(30, 30, 255, 0, 0);
+
+      const makeDevicePage = (reactive: boolean) => {
+        let host = { x: 280, y: 200, width: 718, height: 564 };
+        let frameSize = { width: 718, height: 564 };
+        return createMockPage({
+          hasFxl: true,
+          getFxlHostBox: () => host,
+          getFrames: () => [
+            createFxlFrame({
+              url: 'blob:p1',
+              box: { x: 280, y: 200, width: frameSize.width, height: frameSize.height },
+              text: 'Device sizes',
+              innerWidth: frameSize.width,
+              innerHeight: frameSize.height,
+            }),
+          ],
+          onSetViewportSize: (size) => {
+            host = { x: 0, y: 200, width: size.width === 600 ? 574 : 718, height: size.height - 236 };
+            if (reactive) {
+              frameSize = { width: host.width, height: host.height };
+            }
+          },
+          onScreenshot: () => redPng,
+        });
+      };
+
+      expect((await check.run(createCtx(makeDevicePage(true)))).pass).toBe(true);
+      expect((await check.run(createCtx(makeDevicePage(false)))).pass).toBe(false);
+    }, 10_000);
+
+    it('lay-pp-embedded-images and lay-pp-embedded-images-svg pass on valid images and fail when unloaded or blank', async () => {
+      const xhtmlCheck = await getCheck('lay-pp-embedded-images');
+      const svgCheck = await getCheck('lay-pp-embedded-images-svg');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+      const paintedPng = buildSolidPng(30, 30, 40, 80, 120);
+      const blankWhitePng = buildSolidPng(30, 30, 255, 255, 255);
+
+      const makeEmbeddedPage = (mode: 'xhtml' | 'svg', valid: boolean) => {
+        let idx = 0;
+        const spreads = [
+          [
+            createFxlFrame({
+              url: 'blob:title',
+              box: { x: 300, y: 200, width: 680, height: 560 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              img: { complete: true, naturalWidth: 1674, naturalHeight: 1378, width: 680, height: 560 },
+            }),
+          ],
+          [
+            createFxlFrame({
+              url: 'blob:a',
+              box: { x: 280, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              img: mode === 'xhtml' ? { complete: valid, naturalWidth: valid ? 1674 : 0, naturalHeight: valid ? 1378 : 0, width: 360, height: 296 } : null,
+              svgImage: mode === 'svg' ? { href: 'blob:http://127.0.0.1/a.png', width: 360, height: 296 } : null,
+            }),
+            createFxlFrame({
+              url: 'blob:b',
+              box: { x: 640, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              img: mode === 'xhtml' ? { complete: valid, naturalWidth: valid ? 1674 : 0, naturalHeight: valid ? 1378 : 0, width: 360, height: 296 } : null,
+              svgImage: mode === 'svg' ? { href: 'blob:http://127.0.0.1/b.png', width: 360, height: 296 } : null,
+            }),
+          ],
+        ];
+        return createMockPage({
+          hasFxl: true,
+          fxlHostBox: hostBox,
+          getFrames: () => spreads[idx] ?? [],
+          onKeyPress: (key) => {
+            if (key === 'ArrowRight') idx = 1;
+          },
+          onScreenshot: () => (valid ? paintedPng : blankWhitePng),
+        });
+      };
+
+      expect((await xhtmlCheck.run(createCtx(makeEmbeddedPage('xhtml', true)))).pass).toBe(true);
+      expect((await xhtmlCheck.run(createCtx(makeEmbeddedPage('xhtml', false)))).pass).toBe(false);
+      expect((await svgCheck.run(createCtx(makeEmbeddedPage('svg', true)))).pass).toBe(true);
+      expect((await svgCheck.run(createCtx(makeEmbeddedPage('svg', false)))).pass).toBe(false);
     }, 15_000);
   });
 });
