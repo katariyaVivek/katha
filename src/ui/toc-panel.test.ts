@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
-import type { SectionInfo, TocItem } from '../renderer';
-import { findActiveTocHref, stripHrefFragment } from './toc-panel';
+import { describe, expect, it, vi } from 'vitest';
+import { TOC_LIMITS, type SectionInfo, type TocItem } from '../renderer';
+import { findActiveTocHref, renderTocList, stripHrefFragment } from './toc-panel';
 
 const sections: readonly SectionInfo[] = [
   { index: 0, id: 'OEBPS/ch1.xhtml', href: 'OEBPS/ch1.xhtml', title: 'Chapter 1', linear: true },
@@ -59,5 +59,90 @@ describe('findActiveTocHref', () => {
 
   it('returns null when the current spine section has no matching TOC entry', () => {
     expect(findActiveTocHref(nestedToc, sections, { sectionIndex: 2, characterOffset: 0 }, null)).toBeNull();
+  });
+
+  it('bounds traversal depth and node count on deeply nested or oversized direct TocItem inputs', () => {
+    let deep: TocItem = { label: 'Deep Target', href: 'OEBPS/ch1.xhtml', subitems: [] };
+    for (let i = 0; i < 500; i++) {
+      deep = { label: `Level ${i}`, href: `OEBPS/other-${i}.xhtml`, subitems: [deep] };
+    }
+    // Deep target beyond TOC_LIMITS.maxDepth must not cause stack overflow and is ignored
+    expect(findActiveTocHref([deep], sections, { sectionIndex: 0, characterOffset: 0 }, null)).toBeNull();
+
+    const oversized: TocItem[] = Array.from({ length: TOC_LIMITS.maxNodes + 50 }, (_, i) => ({
+      label: `Item ${i}`,
+      href: i === TOC_LIMITS.maxNodes + 10 ? 'OEBPS/ch1.xhtml' : `OEBPS/other-${i}.xhtml`,
+      subitems: [],
+    }));
+    // Entry past TOC_LIMITS.maxNodes is not traversed
+    expect(findActiveTocHref(oversized, sections, { sectionIndex: 0, characterOffset: 0 }, null)).toBeNull();
+  });
+});
+
+describe('renderTocList defensive DOM bounds', () => {
+  it('caps rendered DOM nodes at TOC_LIMITS.maxNodes and nesting depth at TOC_LIMITS.maxDepth', () => {
+    class StubElement {
+      readonly tagName: string;
+      className = '';
+      type = '';
+      textContent = '';
+      readonly dataset: Record<string, string> = {};
+      readonly children: StubElement[] = [];
+      constructor(tagName: string) {
+        this.tagName = tagName;
+      }
+      append(...nodes: StubElement[]): void {
+        this.children.push(...nodes);
+      }
+      replaceChildren(...nodes: StubElement[]): void {
+        this.children.length = 0;
+        this.children.push(...nodes);
+      }
+      addEventListener(): void {}
+    }
+
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => new StubElement(tag),
+    });
+
+    const countListItems = (el: StubElement): number => {
+      let total = el.tagName === 'li' ? 1 : 0;
+      for (const child of el.children) {
+        total += countListItems(child);
+      }
+      return total;
+    };
+
+    const measureOlDepth = (el: StubElement): number => {
+      let max = 0;
+      for (const child of el.children) {
+        max = Math.max(max, measureOlDepth(child));
+      }
+      return (el.tagName === 'ol' ? 1 : 0) + max;
+    };
+
+    try {
+      // 1. Oversized flat list is capped at TOC_LIMITS.maxNodes
+      const wideRoot = new StubElement('ol');
+      const wideItems: TocItem[] = Array.from({ length: TOC_LIMITS.maxNodes + 100 }, (_, i) => ({
+        label: `Item ${i}`,
+        href: `ch${i}.xhtml`,
+        subitems: [],
+      }));
+      renderTocList(wideRoot as unknown as HTMLOListElement, wideItems, () => {});
+      expect(countListItems(wideRoot)).toBe(TOC_LIMITS.maxNodes);
+
+      // 2. Deeply nested tree is capped at TOC_LIMITS.maxDepth without stack overflow
+      let deep: TocItem = { label: 'Leaf', href: 'leaf.xhtml', subitems: [] };
+      for (let i = 0; i < 500; i++) {
+        deep = { label: `Level ${i}`, href: `l${i}.xhtml`, subitems: [deep] };
+      }
+      const deepRoot = new StubElement('ol');
+      renderTocList(deepRoot as unknown as HTMLOListElement, [deep], () => {});
+      expect(measureOlDepth(deepRoot)).toBe(TOC_LIMITS.maxDepth);
+      expect(countListItems(deepRoot)).toBe(TOC_LIMITS.maxDepth);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
