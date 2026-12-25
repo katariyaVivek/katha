@@ -356,9 +356,10 @@ function stripCssComments(cssText: string): string {
 }
 
 /**
- * Decodes CSS backslash-newline continuations and CSS Unicode hex escapes (plus obfuscated
- * ASCII letter escapes outside strings and non-delimiter escapes inside strings) while
- * preserving escaped quote/backslash delimiters in valid CSS strings.
+ * Decodes CSS backslash-newline continuations and CSS Unicode hex escapes (only ASCII
+ * identifier characters `[a-zA-Z0-9_-]` outside strings, and non-delimiter characters
+ * inside strings) plus obfuscated ASCII letter escapes outside strings, while preserving
+ * escaped punctuation/delimiters outside strings and quote/backslash delimiters inside strings.
  */
 function decodeCssEscapes(cssText: string): string {
   let out = '';
@@ -398,13 +399,22 @@ function decodeCssEscapes(cssText: string): string {
           }
         }
         const decoded = decodeCssCodePoint(hex);
-        if (
-          quote !== null &&
-          (decoded === quote || decoded === '\\' || decoded === '\n' || decoded === '\r' || decoded === '\f')
-        ) {
-          out += cssText.slice(start, j);
-        } else {
+        if (quote !== null) {
+          if (
+            decoded === quote ||
+            decoded === '\\' ||
+            decoded === '\n' ||
+            decoded === '\r' ||
+            decoded === '\f'
+          ) {
+            out += cssText.slice(start, j);
+          } else {
+            out += decoded;
+          }
+        } else if (/^[a-zA-Z0-9_-]$/.test(decoded)) {
           out += decoded;
+        } else {
+          out += cssText.slice(start, j);
         }
         i = j;
         continue;
@@ -907,15 +917,21 @@ export function sanitizeCss(cssText: string): string {
   // 1. Replace CSS comments (including unclosed trailing comments) with a single space
   let sanitized = stripCssComments(cssText);
 
-  // 2. Decode backslash-newline continuations and CSS Unicode hex escapes
+  // 2. Decode backslash-newline continuations and CSS Unicode hex escapes, then re-strip
+  //    any CSS comments synthesized by backslash-newline continuation removal (e.g. /\\\n*x*/)
   sanitized = decodeCssEscapes(sanitized);
+  sanitized = stripCssComments(sanitized);
 
   // 3. Replace unsafe/remote @import rules with /* stripped */ so deletion never merges tokens
   sanitized = sanitized.replace(
-    /@import\s*(?:url\(\s*(?:"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$)|([^)\s]+))\s*(?:\)|$)|"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$))[^;]*;?/gi,
+    /@import\s*(?:url\(\s*(?:"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$)|([^)\s]+))\s*(?:\)|$)|"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$))[^;]*;?|@import\b[^;{}]*;?/gi,
     (match, u1?: string, u2?: string, u3?: string, s1?: string, s2?: string) => {
-      const target = decodeCssValue(u1 ?? u2 ?? u3 ?? s1 ?? s2 ?? '').trim();
-      return isUnsafeUri(target) ? '/* stripped */' : match;
+      const captured = u1 ?? u2 ?? u3 ?? s1 ?? s2;
+      if (captured !== undefined) {
+        const target = decodeCssValue(captured).trim();
+        return isUnsafeUri(target) ? '/* stripped */' : match;
+      }
+      return hasUnsafeCssStringOrUrl(match) ? '/* stripped */' : match;
     },
   );
 
@@ -927,7 +943,10 @@ export function sanitizeCss(cssText: string): string {
     /url\(\s*(?:"((?:[^"\\]|\\.)*)(?:"|\\?$)|'((?:[^'\\]|\\.)*)(?:'|\\?$)|([^)]*))\s*(?:\)|$)/gi,
     (match, q1?: string, q2?: string, unq?: string) => {
       const target = decodeCssValue(q1 ?? q2 ?? unq ?? '').trim();
-      return isUnsafeUri(target) ? 'none' : match;
+      if (isUnsafeUri(target) || (unq !== undefined && hasUnsafeCssStringOrUrl(unq))) {
+        return 'none';
+      }
+      return match;
     },
   );
 
