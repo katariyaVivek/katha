@@ -387,6 +387,11 @@ export function createIndexedDbLibraryStore(
             }
           }
 
+          const existingLastOpenedAt =
+            existing && typeof existing.lastOpenedAt === 'number' && Number.isFinite(existing.lastOpenedAt)
+              ? existing.lastOpenedAt
+              : -Infinity;
+
           const metadata: StoredBookMetadata = {
             id: existing ? existing.id : (input.id ?? createBookId()),
             title: clamped.title,
@@ -398,7 +403,7 @@ export function createIndexedDbLibraryStore(
             fileName: clamped.fileName,
             ...(contentHash !== undefined ? { contentHash } : {}),
             addedAt: existing ? existing.addedAt : now,
-            lastOpenedAt: now,
+            lastOpenedAt: Math.max(existingLastOpenedAt, now),
           };
 
           booksStore.put(metadata);
@@ -455,7 +460,11 @@ export function createIndexedDbLibraryStore(
           store.get(id) as IDBRequest<StoredBookMetadata | undefined>,
         );
         if (existing) {
-          store.put({ ...existing, lastOpenedAt: Date.now() });
+          const existingLastOpenedAt =
+            typeof existing.lastOpenedAt === 'number' && Number.isFinite(existing.lastOpenedAt)
+              ? existing.lastOpenedAt
+              : -Infinity;
+          store.put({ ...existing, lastOpenedAt: Math.max(existingLastOpenedAt, Date.now()) });
         }
         await done;
       } catch (err) {
