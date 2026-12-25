@@ -2,13 +2,14 @@ import type {
   BookMetadata,
   BookPosition,
   ContentKeydownHandler,
+  FixedLayoutZoom,
   FootnoteActivateHandler,
   ReadingLayout,
   ReadingMargins,
   SectionInfo,
 } from './contract';
 import { resolveFootnoteFromLink } from './foliate-footnotes';
-import { resolveInitialTarget } from './foliate-position';
+import { resolveInitialTarget, type ResolvedNavigationTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
 import type { CreateOverlayerDetail } from './foliate-search';
 import { getPaginatorMarginAttributes, type ReaderStylesManager } from './foliate-styles';
@@ -19,6 +20,47 @@ import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export type FoliateRendererElement = Paginator | FixedLayout | FoliateRoll;
+export type EffectiveSectionLayout = 'pre-paginated' | 'roll' | 'reflowable';
+export type FoliateEngineKind = 'fxl' | 'paginator' | 'roll';
+
+export interface BookLayoutSummary {
+  readonly hasFixedSections: boolean;
+  readonly hasReflowSections: boolean;
+  readonly isRollLayout: boolean;
+  readonly isMixedLayout: boolean;
+}
+
+export function getEffectiveSectionLayout(book: EPUB, sectionIndex: number): EffectiveSectionLayout {
+  const section = book.sections[sectionIndex];
+  const rawLayout = section?.rendition?.layout ?? section?.renditionOverrides?.layout ?? book.rendition?.layout;
+  if (rawLayout === 'pre-paginated') {
+    return 'pre-paginated';
+  }
+  if (rawLayout === 'roll') {
+    return 'roll';
+  }
+  return 'reflowable';
+}
+
+export function analyzeBookLayouts(book: EPUB): BookLayoutSummary {
+  const isRollLayout = book.rendition?.layout === 'roll';
+  let hasFixedSections = false;
+  let hasReflowSections = false;
+  for (let i = 0; i < book.sections.length; i += 1) {
+    const layout = getEffectiveSectionLayout(book, i);
+    if (layout === 'pre-paginated') {
+      hasFixedSections = true;
+    } else if (layout === 'reflowable') {
+      hasReflowSections = true;
+    }
+  }
+  return {
+    hasFixedSections,
+    hasReflowSections,
+    isRollLayout: isRollLayout && !hasFixedSections,
+    isMixedLayout: hasFixedSections && hasReflowSections,
+  };
+}
 
 function resolveFrameTitle(
   index: number | undefined,
@@ -86,8 +128,20 @@ function attachChapterLinkHandler(
   sectionIndex: number | undefined,
   getRendererEl: () => FoliateRendererElement | null,
   onFootnoteActivate?: FootnoteActivateHandler,
+  onNavigateTarget?: (target: ResolvedNavigationTarget) => Promise<void>,
 ): void {
   let linkRequestToken = 0;
+
+  const navigate = (navTarget: ResolvedNavigationTarget): void => {
+    if (onNavigateTarget) {
+      void onNavigateTarget(navTarget);
+      return;
+    }
+    const activeRenderer = getRendererEl();
+    if (activeRenderer) {
+      void activeRenderer.goTo(navTarget);
+    }
+  };
 
   // Prevent links inside rendered chapters from navigating away or opening popups
   const handleLinkEvent = (event: Event, isAuxClick: boolean): void => {
@@ -114,7 +168,7 @@ function attachChapterLinkHandler(
       return;
     }
     if (!onFootnoteActivate) {
-      void rendererEl.goTo(navTarget);
+      navigate(navTarget);
       return;
     }
 
@@ -137,7 +191,7 @@ function attachChapterLinkHandler(
       if (footnote) {
         onFootnoteActivate(footnote);
       } else {
-        void activeRenderer.goTo(navTarget);
+        navigate(navTarget);
       }
     });
   };
@@ -159,24 +213,43 @@ export interface MountFoliateViewOptions {
   readonly isFixedLayout: boolean;
   readonly rollMode?: FoliateRollMode | null;
   readonly activeLayout: ReadingLayout;
+  readonly initialZoom?: FixedLayoutZoom;
   readonly initialMargins: ReadingMargins;
   readonly initialIndex: number;
   readonly initialPosition?: BookPosition;
+  readonly initialTarget?: ResolvedNavigationTarget;
   readonly styles: ReaderStylesManager;
   readonly scroll: ScrollController;
   readonly onContentKeydown?: ContentKeydownHandler;
   readonly onFootnoteActivate?: FootnoteActivateHandler;
+  readonly onNavigateTarget?: (target: ResolvedNavigationTarget) => Promise<void>;
   readonly onCreateOverlayer?: (detail: CreateOverlayerDetail) => void;
   readonly onRelocate: (
     detail: { index?: number; range?: Range | null; fraction?: number } | undefined,
   ) => void;
   readonly setRendererEl: (el: FoliateRendererElement | null) => void;
   readonly getRendererEl: () => FoliateRendererElement | null;
+  readonly closeOnError?: boolean;
 }
 
 export interface MountedFoliateView {
   readonly rendererEl: FoliateRendererElement;
   readonly detachContainerKeydown: (() => void) | null;
+}
+
+export function unmountFoliateView(options: {
+  readonly rendererEl: FoliateRendererElement | null;
+  readonly detachContainerKeydown: (() => void) | null;
+}): void {
+  options.detachContainerKeydown?.();
+  if (options.rendererEl) {
+    try {
+      options.rendererEl.destroy();
+    } catch {
+      // Ignore cleanup errors on already-detached elements
+    }
+    options.rendererEl.remove();
+  }
 }
 
 export async function mountFoliateView(options: MountFoliateViewOptions): Promise<MountedFoliateView> {
@@ -189,27 +262,32 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     isFixedLayout,
     rollMode = null,
     activeLayout,
+    initialZoom = 'fit-page',
     initialMargins,
     initialIndex,
     initialPosition,
+    initialTarget: explicitInitialTarget,
     styles,
     scroll,
     onContentKeydown,
     onFootnoteActivate,
+    onNavigateTarget,
     onCreateOverlayer,
     onRelocate,
     setRendererEl,
     getRendererEl,
+    closeOnError = true,
   } = options;
 
   let detachContainerKeydown: (() => void) | null = null;
+  let createdRendererEl: FoliateRendererElement | null = null;
 
   try {
     let rendererEl: FoliateRendererElement;
     if (isFixedLayout) {
       await import('./vendor/foliate-js/fixed-layout.js');
       const fixedLayout = document.createElement('foliate-fxl') as FixedLayout;
-      fixedLayout.setAttribute('zoom', 'fit-page');
+      fixedLayout.setAttribute('zoom', String(initialZoom));
       fixedLayout.setFrameTitle(metadata.title);
       rendererEl = fixedLayout;
     } else if (rollMode !== null) {
@@ -234,6 +312,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
       rendererEl = paginator;
     }
 
+    createdRendererEl = rendererEl;
     styles.createBlobUrl();
 
     setRendererEl(rendererEl);
@@ -259,7 +338,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
         }
       });
 
-      attachChapterLinkHandler(doc, book, detail.index, getRendererEl, onFootnoteActivate);
+      attachChapterLinkHandler(doc, book, detail.index, getRendererEl, onFootnoteActivate, onNavigateTarget);
     });
 
     if (!isFixedLayout && onCreateOverlayer) {
@@ -282,29 +361,38 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     detachContainerKeydown = scroll.attachContainerKeydown(container);
 
     rendererEl.open(book);
-    const initialTarget = resolveInitialTarget(book, sections, initialIndex, initialPosition);
+    const initialTarget =
+      explicitInitialTarget ?? resolveInitialTarget(book, sections, initialIndex, initialPosition);
     try {
       await rendererEl.goTo(initialTarget);
     } catch (goToErr) {
       if (initialTarget.anchor !== undefined) {
-        await rendererEl.goTo({ index: initialIndex });
+        await rendererEl.goTo({ index: initialTarget.index });
       } else {
         throw goToErr;
       }
     }
     return { rendererEl, detachContainerKeydown };
   } catch (err) {
-    await closeFoliateSession({
-      getRendererEl,
-      setRendererEl,
-      detachContainerKeydown: () => {
-        detachContainerKeydown?.();
-        detachContainerKeydown = null;
-      },
-      book,
-      styles,
-      closeZip,
-    });
+    if (closeOnError) {
+      await closeFoliateSession({
+        getRendererEl,
+        setRendererEl,
+        detachContainerKeydown: () => {
+          detachContainerKeydown?.();
+          detachContainerKeydown = null;
+        },
+        book,
+        styles,
+        closeZip,
+      });
+    } else {
+      unmountFoliateView({ rendererEl: createdRendererEl, detachContainerKeydown });
+      detachContainerKeydown = null;
+      if (getRendererEl() === createdRendererEl) {
+        setRendererEl(null);
+      }
+    }
     throw err;
   }
 }

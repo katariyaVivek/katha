@@ -3,6 +3,7 @@ import type { FoliateRendererElement } from './foliate-lifecycle';
 import type { ResolvedNavigationTarget } from './foliate-position';
 import { stripHrefFragment } from './foliate-toc';
 import type { EPUB } from './vendor/foliate-js/epub.js';
+import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export function resolveHrefTarget(
@@ -124,7 +125,9 @@ export interface NavigationControllerOptions {
   readonly book: EPUB;
   readonly sections: readonly SectionInfo[];
   readonly getRendererEl: () => FoliateRendererElement | null;
-  readonly isFixedLayout: boolean;
+  readonly isFixedLayout: boolean | ((sectionIndex: number) => boolean);
+  readonly isMixedLayout?: boolean;
+  readonly navigateToTarget?: (target: ResolvedNavigationTarget) => Promise<void>;
   readonly getActiveLayout: () => ReadingLayout;
   readonly getPosition: () => BookPosition;
   readonly setPosition: (next: BookPosition, notify?: boolean) => BookPosition;
@@ -141,19 +144,52 @@ export interface NavigationController {
   previousPage(): Promise<BookPosition | null>;
 }
 
+function findAdjacentLinearSection(book: EPUB, fromIndex: number, dir: 1 | -1): number | null {
+  for (let i = fromIndex + dir; i >= 0 && i < book.sections.length; i += dir) {
+    if (book.sections[i]?.linear !== 'no') {
+      return i;
+    }
+  }
+  return null;
+}
+
 export function createNavigationController(options: NavigationControllerOptions): NavigationController {
-  const { book, sections, getRendererEl, isFixedLayout, getActiveLayout, getPosition, setPosition, assertOpen } =
-    options;
+  const {
+    book,
+    sections,
+    getRendererEl,
+    isFixedLayout,
+    isMixedLayout = false,
+    navigateToTarget,
+    getActiveLayout,
+    getPosition,
+    setPosition,
+    assertOpen,
+  } = options;
+
+  const isSectionFixed = (sectionIndex: number): boolean =>
+    typeof isFixedLayout === 'function' ? isFixedLayout(sectionIndex) : isFixedLayout;
+
+  const goToResolvedTarget = async (target: ResolvedNavigationTarget): Promise<boolean> => {
+    const rendererEl = getRendererEl();
+    if (!rendererEl) {
+      return false;
+    }
+    if (navigateToTarget) {
+      await navigateToTarget(target);
+    } else {
+      await rendererEl.goTo(target);
+    }
+    return true;
+  };
 
   const goToSection = async (sectionIndex: number): Promise<BookPosition> => {
     assertOpen();
     if (!Number.isInteger(sectionIndex) || sectionIndex < 0 || sectionIndex >= sections.length) {
       throw new RangeError(`Invalid section index: ${sectionIndex}`);
     }
-    const rendererEl = getRendererEl();
-    if (rendererEl) {
-      const prevPosition = getPosition();
-      await rendererEl.goTo({ index: sectionIndex });
+    const prevPosition = getPosition();
+    if (await goToResolvedTarget({ index: sectionIndex })) {
       const current = getPosition();
       if (current !== prevPosition && current.sectionIndex === sectionIndex) {
         return current;
@@ -173,10 +209,8 @@ export function createNavigationController(options: NavigationControllerOptions)
     if (!target) {
       return null;
     }
-    const rendererEl = getRendererEl();
-    if (rendererEl) {
-      const prevPosition = getPosition();
-      await rendererEl.goTo(target);
+    const prevPosition = getPosition();
+    if (await goToResolvedTarget(target)) {
       const current = getPosition();
       if (current !== prevPosition && current.sectionIndex === target.index) {
         return current;
@@ -199,9 +233,7 @@ export function createNavigationController(options: NavigationControllerOptions)
     if (!target) {
       return null;
     }
-    const rendererEl = getRendererEl();
-    if (rendererEl) {
-      await rendererEl.goTo(target);
+    if (await goToResolvedTarget(target)) {
       const current = getPosition();
       if (current.sectionIndex === target.index) {
         return current;
@@ -234,37 +266,95 @@ export function createNavigationController(options: NavigationControllerOptions)
     return goToSection(current.sectionIndex - 1);
   };
 
-  const nextPage = async (): Promise<BookPosition | null> => {
+  const stepPage = async (dir: 1 | -1): Promise<BookPosition | null> => {
     assertOpen();
     const rendererEl = getRendererEl();
     if (!rendererEl) {
-      return nextSection();
+      return dir > 0 ? nextSection() : previousSection();
     }
-    if (!isFixedLayout && getActiveLayout() === 'paginated') {
-      const paginator = rendererEl as Paginator & { readonly atEnd?: boolean };
-      if (paginator.atEnd) {
+
+    const currentIndex = getPosition().sectionIndex;
+    const currentIsFixed = isSectionFixed(currentIndex);
+
+    if (isMixedLayout && navigateToTarget) {
+      if (currentIsFixed) {
+        const fxl = rendererEl as FixedLayout;
+        if (fxl.canStepWithinSpread?.(dir)) {
+          if (dir > 0) await fxl.next();
+          else await fxl.prev();
+          return getPosition();
+        }
+        const range = fxl.getCurrentSpreadSectionRange?.();
+        const edgeIndex = dir > 0 ? (range?.lastIndex ?? currentIndex) : (range?.firstIndex ?? currentIndex);
+        const adj = findAdjacentLinearSection(book, edgeIndex, dir);
+        if (adj === null) {
+          return null;
+        }
+        if (!isSectionFixed(adj)) {
+          await navigateToTarget({
+            index: adj,
+            ...(dir < 0 ? { anchor: () => 1 } : {}),
+          });
+          return getPosition();
+        }
+        if (dir > 0) await fxl.next();
+        else await fxl.prev();
+        return getPosition();
+      } else {
+        const paginator = rendererEl as Paginator;
+        let atSectionBoundary = false;
+        if (paginator.scrolled) {
+          if (dir > 0) {
+            atSectionBoundary =
+              typeof paginator.viewSize === 'number' && typeof paginator.end === 'number'
+                ? paginator.viewSize - paginator.end <= 2
+                : true;
+          } else {
+            atSectionBoundary = typeof paginator.start === 'number' ? paginator.start <= 0 : true;
+          }
+        } else {
+          if (dir > 0) {
+            atSectionBoundary =
+              typeof paginator.page === 'number' && typeof paginator.pages === 'number'
+                ? paginator.page >= paginator.pages - 2
+                : true;
+          } else {
+            atSectionBoundary = typeof paginator.page === 'number' ? paginator.page <= 1 : true;
+          }
+        }
+
+        if (atSectionBoundary) {
+          const adj = findAdjacentLinearSection(book, currentIndex, dir);
+          if (adj === null) {
+            return null;
+          }
+          if (isSectionFixed(adj)) {
+            await navigateToTarget({ index: adj });
+            return getPosition();
+          }
+        }
+      }
+    }
+
+    if (!currentIsFixed && getActiveLayout() === 'paginated') {
+      const paginator = rendererEl as Paginator & { readonly atStart?: boolean; readonly atEnd?: boolean };
+      if (dir > 0 && paginator.atEnd) {
+        return null;
+      }
+      if (dir < 0 && paginator.atStart) {
         return null;
       }
     }
-    await rendererEl.next();
+    if (dir > 0) {
+      await rendererEl.next();
+    } else {
+      await rendererEl.prev();
+    }
     return getPosition();
   };
 
-  const previousPage = async (): Promise<BookPosition | null> => {
-    assertOpen();
-    const rendererEl = getRendererEl();
-    if (!rendererEl) {
-      return previousSection();
-    }
-    if (!isFixedLayout && getActiveLayout() === 'paginated') {
-      const paginator = rendererEl as Paginator & { readonly atStart?: boolean };
-      if (paginator.atStart) {
-        return null;
-      }
-    }
-    await rendererEl.prev();
-    return getPosition();
-  };
+  const nextPage = (): Promise<BookPosition | null> => stepPage(1);
+  const previousPage = (): Promise<BookPosition | null> => stepPage(-1);
 
   return {
     goToSection,

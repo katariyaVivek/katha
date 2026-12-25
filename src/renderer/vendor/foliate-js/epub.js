@@ -1088,6 +1088,30 @@ const getPageSpread = properties => {
     }
 }
 
+const RENDITION_LAYOUT_VALUES = new Set(['pre-paginated', 'reflowable'])
+const RENDITION_SPREAD_VALUES = new Set(['none', 'landscape', 'portrait', 'both', 'auto'])
+const RENDITION_FLOW_VALUES = new Set(['paginated', 'scrolled-doc', 'scrolled-continuous', 'auto'])
+
+const getSpineRenditionOverrides = properties => {
+    const overrides = {}
+    for (const p of properties) {
+        if (p.startsWith('rendition:layout-')) {
+            const val = p.slice('rendition:layout-'.length)
+            if (RENDITION_LAYOUT_VALUES.has(val) && overrides.layout === undefined)
+                overrides.layout = val
+        } else if (p.startsWith('rendition:spread-')) {
+            const val = p.slice('rendition:spread-'.length)
+            if (RENDITION_SPREAD_VALUES.has(val) && overrides.spread === undefined)
+                overrides.spread = val
+        } else if (p.startsWith('rendition:flow-')) {
+            const val = p.slice('rendition:flow-'.length)
+            if (RENDITION_FLOW_VALUES.has(val) && overrides.flow === undefined)
+                overrides.flow = val
+        }
+    }
+    return overrides
+}
+
 const hasAlignXCenter = properties =>
     properties.includes('rendition:align-x-center')
     || properties.includes('align-x-center')
@@ -1174,6 +1198,7 @@ ${doc.querySelector('parsererror').innerText}`)
                 cfi: this.resources.cfis[index],
                 linear,
                 pageSpread: getPageSpread(properties),
+                renditionOverrides: getSpineRenditionOverrides(properties),
                 alignXCenter: hasAlignXCenter(properties),
                 resolveHref: href => resolveURL(href, item.href),
                 mediaOverlay: item.mediaOverlay
@@ -1223,6 +1248,21 @@ ${doc.querySelector('parsererror').innerText}`)
             if (displayOptions.openToSpread === 'false') this.sections
                 .find(section => section.linear !== 'no').pageSpread ??=
                     this.dir === 'rtl' ? 'left' : 'right'
+        }
+        const bookRendition = this.rendition ?? {}
+        for (const section of this.sections) {
+            const overrides = section.renditionOverrides ?? {}
+            const effectiveLayout = overrides.layout ?? bookRendition.layout
+            const effectiveSpread = overrides.spread ?? bookRendition.spread
+            const effectiveFlow = effectiveLayout === 'pre-paginated'
+                ? undefined
+                : (overrides.flow ?? bookRendition.flow)
+            const effective = { ...bookRendition }
+            if (effectiveLayout !== undefined) effective.layout = effectiveLayout
+            if (effectiveSpread !== undefined) effective.spread = effectiveSpread
+            if (effectiveFlow !== undefined) effective.flow = effectiveFlow
+            else delete effective.flow
+            section.rendition = effective
         }
         return this
     }

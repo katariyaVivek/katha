@@ -263,40 +263,68 @@ export class FixedLayout extends HTMLElement {
         const ltr = !rtl
         this.rtl = rtl
 
-        if (rendition?.spread === 'none')
+        const isFixedSection = section =>
+            (section?.rendition?.layout ?? section?.renditionOverrides?.layout ?? rendition?.layout) === 'pre-paginated'
+        const hasMixedLayout = book.sections.some(s => !isFixedSection(s))
+            && book.sections.some(s => isFixedSection(s))
+
+        if (!hasMixedLayout && rendition?.spread === 'none') {
             this.#spreads = book.sections.map(section => ({ center: section }))
-        else this.#spreads = book.sections.reduce((arr, section, i) => {
-            const last = arr[arr.length - 1]
+            return
+        }
+
+        const spreads = []
+        let needBreak = true
+        for (let i = 0; i < book.sections.length; i++) {
+            const section = book.sections[i]
+            if (hasMixedLayout && !isFixedSection(section)) {
+                needBreak = true
+                continue
+            }
+            const sectionSpread = section?.rendition?.spread ?? section?.renditionOverrides?.spread ?? rendition?.spread
             const { pageSpread } = section
+            const getLast = () => {
+                if (needBreak || spreads.length === 0) {
+                    const spread = {}
+                    spreads.push(spread)
+                    needBreak = false
+                    return spread
+                }
+                return spreads[spreads.length - 1]
+            }
             const newSpread = () => {
                 const spread = {}
-                arr.push(spread)
+                spreads.push(spread)
+                needBreak = false
                 return spread
             }
-            if (pageSpread === 'center') {
-                const spread = last.left || last.right ? newSpread() : last
+            const last = getLast()
+            const isEmpty = !last.left && !last.right && !last.center
+            if (sectionSpread === 'none' || pageSpread === 'center') {
+                const spread = isEmpty ? last : newSpread()
                 spread.center = section
+                needBreak = true
             }
             else if (pageSpread === 'left') {
-                const spread = last.center || last.left || ltr && i ? newSpread() : last
+                const spread = !isEmpty && (last.center || last.left || (ltr && i)) ? newSpread() : last
                 spread.left = section
             }
             else if (pageSpread === 'right') {
-                const spread = last.center || last.right || rtl && i ? newSpread() : last
+                const spread = !isEmpty && (last.center || last.right || (rtl && i)) ? newSpread() : last
                 spread.right = section
             }
             else if (ltr) {
-                if (last.center || last.right) newSpread().left = section
-                else if (last.left || !i) last.right = section
+                if (!isEmpty && (last.center || last.right)) newSpread().left = section
+                else if (last.left || (!i && isEmpty)) last.right = section
                 else last.left = section
             }
             else {
-                if (last.center || last.left) newSpread().right = section
-                else if (last.right || !i) last.left = section
+                if (!isEmpty && (last.center || last.left)) newSpread().right = section
+                else if (last.right || (!i && isEmpty)) last.left = section
                 else last.right = section
             }
-            return arr
-        }, [{}])
+        }
+        this.#spreads = spreads.length ? spreads : [{}]
     }
     get index() {
         const spread = this.#spreads[this.#index]
@@ -349,8 +377,30 @@ export class FixedLayout extends HTMLElement {
         const resolved = await target
         const section = book.sections[resolved.index]
         if (!section) return
-        const { index, side } = this.getSpreadOf(section)
-        await this.goToSpread(index, side)
+        const found = this.getSpreadOf(section)
+        if (!found) return
+        await this.goToSpread(found.index, found.side)
+    }
+    canStepWithinSpread(dir) {
+        if (!this.#portrait || this.#center) return false
+        const goingLeft = (this.rtl && dir > 0) || (!this.rtl && dir < 0)
+        if (goingLeft) {
+            return Boolean(!this.#left?.blank && this.#left?.element?.style?.display === 'none')
+        }
+        return Boolean(!this.#right?.blank && this.#right?.element?.style?.display === 'none')
+    }
+    getCurrentSpreadSectionRange() {
+        const spread = this.#spreads?.[this.#index]
+        if (!spread) return null
+        const indices = [spread.left, spread.right, spread.center]
+            .filter(Boolean)
+            .map(s => this.book.sections.indexOf(s))
+            .filter(i => i >= 0)
+        if (indices.length === 0) return null
+        return {
+            firstIndex: Math.min(...indices),
+            lastIndex: Math.max(...indices),
+        }
     }
     async next() {
         const s = this.rtl ? this.#goLeft() : this.#goRight()
@@ -380,6 +430,16 @@ export class FixedLayout extends HTMLElement {
     }
     destroy() {
         this.#observer.unobserve(this)
+        const spread = this.#spreads?.[this.#index]
+        if (spread) {
+            spread.center?.unload?.()
+            spread.left?.unload?.()
+            spread.right?.unload?.()
+        }
+        this.#left = null
+        this.#right = null
+        this.#center = null
+        this.#root.replaceChildren()
     }
 }
 

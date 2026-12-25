@@ -455,7 +455,8 @@ export interface SearchControllerOptions {
   readonly book: EPUB;
   readonly sections: readonly SectionInfo[];
   readonly getRendererEl: () => FoliateRendererElement | null;
-  readonly isFixedLayout: boolean;
+  readonly isFixedLayout: boolean | ((sectionIndex: number) => boolean);
+  readonly navigateToTarget?: (target: ResolvedNavigationTarget) => Promise<void>;
   readonly getPosition: () => BookPosition;
   readonly setPosition: (next: BookPosition, notify?: boolean) => BookPosition;
   readonly isClosed: () => boolean;
@@ -466,12 +467,26 @@ export interface SearchController {
   search(query: string, options?: SearchOptions): Promise<SearchResult>;
   goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;
   clearSearchHighlights(): void;
+  clearAttachedOverlayers(): void;
   handleCreateOverlayer(detail: CreateOverlayerDetail): void;
   destroy(): void;
 }
 
 export function createSearchController(options: SearchControllerOptions): SearchController {
-  const { book, sections, getRendererEl, isFixedLayout, getPosition, setPosition, isClosed, assertOpen } = options;
+  const {
+    book,
+    sections,
+    getRendererEl,
+    isFixedLayout,
+    navigateToTarget,
+    getPosition,
+    setPosition,
+    isClosed,
+    assertOpen,
+  } = options;
+
+  const isSectionFixed = (sectionIndex: number): boolean =>
+    typeof isFixedLayout === 'function' ? isFixedLayout(sectionIndex) : isFixedLayout;
 
   let searchToken = 0;
   let activeHighlight: { readonly cfi: string; readonly sectionIndex: number } | null = null;
@@ -492,8 +507,13 @@ export function createSearchController(options: SearchControllerOptions): Search
     }
   };
 
-  const drawHighlightOnOverlayer = (doc: Document, overlayer: Overlayer, cfi: string): void => {
-    if (isFixedLayout || typeof book.resolveCFI !== 'function' || cfi.trim().length === 0) {
+  const drawHighlightOnOverlayer = (
+    doc: Document,
+    overlayer: Overlayer,
+    cfi: string,
+    sectionIndex: number,
+  ): void => {
+    if (isSectionFixed(sectionIndex) || typeof book.resolveCFI !== 'function' || cfi.trim().length === 0) {
       return;
     }
     try {
@@ -544,7 +564,7 @@ export function createSearchController(options: SearchControllerOptions): Search
   };
 
   const applyActiveHighlight = (rendererEl: FoliateRendererElement | null): void => {
-    if (isFixedLayout || !activeHighlight) {
+    if (!activeHighlight || isSectionFixed(activeHighlight.sectionIndex)) {
       return;
     }
     const { cfi, sectionIndex } = activeHighlight;
@@ -554,7 +574,7 @@ export function createSearchController(options: SearchControllerOptions): Search
       try {
         for (const item of rendererEl.getContents()) {
           if (item && item.index === sectionIndex && item.doc && item.overlayer) {
-            drawHighlightOnOverlayer(item.doc, item.overlayer as Overlayer, cfi);
+            drawHighlightOnOverlayer(item.doc, item.overlayer as Overlayer, cfi, sectionIndex);
             applied = true;
           }
         }
@@ -566,20 +586,20 @@ export function createSearchController(options: SearchControllerOptions): Search
     if (!applied) {
       const tracked = attachedOverlayers.get(sectionIndex);
       if (tracked) {
-        drawHighlightOnOverlayer(tracked.doc, tracked.overlayer, cfi);
+        drawHighlightOnOverlayer(tracked.doc, tracked.overlayer, cfi, sectionIndex);
       }
     }
   };
 
   const handleCreateOverlayer = (detail: CreateOverlayerDetail): void => {
-    if (isFixedLayout || isClosed()) {
+    if (isSectionFixed(detail.index) || isClosed()) {
       return;
     }
     const overlayer = new Overlayer();
     detail.attach(overlayer);
     attachedOverlayers.set(detail.index, { doc: detail.doc, overlayer });
     if (activeHighlight && activeHighlight.sectionIndex === detail.index) {
-      drawHighlightOnOverlayer(detail.doc, overlayer, activeHighlight.cfi);
+      drawHighlightOnOverlayer(detail.doc, overlayer, activeHighlight.cfi, detail.index);
     }
   };
 
@@ -665,16 +685,21 @@ export function createSearchController(options: SearchControllerOptions): Search
     }
 
     clearSearchHighlights();
-    if (!isFixedLayout && match.cfi.trim().length > 0) {
+    const targetIsFixed = isSectionFixed(target.index);
+    if (!targetIsFixed && match.cfi.trim().length > 0) {
       activeHighlight = { cfi: match.cfi.trim(), sectionIndex: target.index };
     }
 
     const rendererEl = getRendererEl();
     if (rendererEl) {
       const prevPosition = getPosition();
-      await rendererEl.goTo(target);
-      if (!isFixedLayout) {
-        applyActiveHighlight(rendererEl);
+      if (navigateToTarget) {
+        await navigateToTarget(target);
+      } else {
+        await rendererEl.goTo(target);
+      }
+      if (!targetIsFixed) {
+        applyActiveHighlight(getRendererEl());
       }
       const current = getPosition();
       if (current !== prevPosition && current.sectionIndex === target.index) {
@@ -690,6 +715,10 @@ export function createSearchController(options: SearchControllerOptions): Search
     });
   };
 
+  const clearAttachedOverlayers = (): void => {
+    attachedOverlayers.clear();
+  };
+
   const destroy = (): void => {
     searchToken += 1;
     clearSearchHighlights();
@@ -700,6 +729,7 @@ export function createSearchController(options: SearchControllerOptions): Search
     search,
     goToSearchMatch,
     clearSearchHighlights,
+    clearAttachedOverlayers,
     handleCreateOverlayer,
     destroy,
   };

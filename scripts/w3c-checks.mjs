@@ -4469,6 +4469,27 @@ export const W3C_CHECKS = [
     run: (ctx) => checkFxlPageSpreadCenter(ctx),
   },
   {
+    id: 'fxl-spine-overrides_behave-as-global',
+    group: 'fxl',
+    description:
+      'Verifies a pre-paginated book with a `rendition:layout-reflowable` spine override switches from `<foliate-fxl>` on page 1 to `<foliate-paginator>` on page 2.',
+    run: (ctx) => checkSpineOverridePrePagToReflow(ctx),
+  },
+  {
+    id: 'fxl-spine-overrides_behave-as-global-bis',
+    group: 'fxl',
+    description:
+      'Verifies a reflowable book with a `rendition:layout-pre-paginated rendition:spread-none` spine override switches `<foliate-paginator>` -> centered `<foliate-fxl>` -> `<foliate-paginator>`.',
+    run: (ctx) => checkSpineOverrideReflowToPrePag(ctx),
+  },
+  {
+    id: 'fxl-spine-overrides_duplicate',
+    group: 'fxl',
+    description:
+      'Verifies duplicate layout tokens (`rendition:layout-reflowable rendition:layout-pre-paginated`) honor the first valid token and render page 2 in `<foliate-paginator>`.',
+    run: (ctx) => checkSpineOverridePrePagToReflow(ctx),
+  },
+  {
     id: 'lay-fxl-layout-default',
     group: 'lay',
     description:
@@ -4804,6 +4825,70 @@ export const W3C_CHECKS = [
     description:
       'Verifies EPUB 3.4 rendition:layout=roll with mixed XHTML and direct spine PNG items renders all frames in spine order with zero gap, STRICT_EPUB_CSP, and painted pixels.',
     run: (ctx) => checkRollLayout(ctx, { mode: 'mixed' }),
+  },
+  // --- Per-Spine Rendition Overrides (lay-*) ---
+  {
+    id: 'lay-page-layout-both',
+    group: 'lay',
+    description:
+      'Verifies a reflowable spine item following a pre-paginated item appears on its own next page in `<foliate-paginator>` before returning to `<foliate-fxl>`.',
+    run: (ctx) => checkLayPageLayoutBoth(ctx),
+  },
+  {
+    id: 'lay-page-layout-both-spread',
+    group: 'lay',
+    description:
+      'Verifies `page-spread-left` is honored on both reflowable (`<foliate-paginator>`) and pre-paginated (`<foliate-fxl>`) items in a mixed-layout publication.',
+    run: (ctx) => checkLayPageLayoutBothSpread(ctx),
+  },
+  {
+    id: 'lay-rendition-flow-pre-pag',
+    group: 'lay',
+    description:
+      'Verifies global `rendition:flow=scrolled-continuous` is ignored on `rendition:layout-pre-paginated` spine items, rendering them as discrete `<foliate-fxl>` pages.',
+    run: (ctx) => checkLayRenditionFlowPrePag(ctx),
+  },
+  {
+    id: 'lay-pp-spine-overrides_behave-as-global',
+    group: 'lay',
+    description:
+      'Verifies a pre-paginated EPUB 3.4 publication switches to `<foliate-paginator>` for a `rendition:layout-reflowable` spine item.',
+    run: (ctx) => checkSpineOverridePrePagToReflow(ctx),
+  },
+  {
+    id: 'lay-pp-spine-overrides_behave-as-global-bis',
+    group: 'lay',
+    description:
+      'Verifies a reflowable EPUB 3.4 publication switches to a single centered `<foliate-fxl>` page for a `rendition:layout-pre-paginated rendition:spread-none` spine item and returns to `<foliate-paginator>`.',
+    run: (ctx) => checkSpineOverrideReflowToPrePag(ctx),
+  },
+  {
+    id: 'lay-pp-spine-overrides_image-only-pp',
+    group: 'lay',
+    description:
+      'Verifies a pre-paginated image-only XHTML page renders in `<foliate-fxl>` and transitions cleanly to `<foliate-paginator>` on a `rendition:layout-reflowable` spine item.',
+    run: (ctx) => checkSpineOverridePrePagToReflow(ctx, { expectImageOnPage1: true }),
+  },
+  {
+    id: 'lay-pp-spine-overrides_image-only-reflow',
+    group: 'lay',
+    description:
+      'Verifies a reflowable book switches to a single centered `<foliate-fxl>` image-only XHTML page and returns to `<foliate-paginator>`.',
+    run: (ctx) => checkSpineOverrideReflowToPrePag(ctx, { expectImageOnPage2: true }),
+  },
+  {
+    id: 'lay-pp-spine-overrides_image-spine-pp',
+    group: 'lay',
+    description:
+      'Verifies a pre-paginated direct raster image in spine renders in `<foliate-fxl>` and transitions cleanly to `<foliate-paginator>` on a `rendition:layout-reflowable` spine item.',
+    run: (ctx) => checkSpineOverridePrePagToReflow(ctx, { expectImageOnPage1: true }),
+  },
+  {
+    id: 'lay-pp-spine-overrides_image-spine-reflow',
+    group: 'lay',
+    description:
+      'Verifies a reflowable book switches to a single centered `<foliate-fxl>` direct raster image in spine and returns to `<foliate-paginator>`.',
+    run: (ctx) => checkSpineOverrideReflowToPrePag(ctx, { expectImageOnPage2: true }),
   },
 ];
 
@@ -5300,6 +5385,307 @@ async function checkRollLayout(ctx, { mode }) {
   return {
     pass: true,
     detail: `Rendered <foliate-roll mode="roll"> (${mode}) with zero-gap stacking (gap=${gap.toFixed(1)}px), ${check0.detail}, ${check1.detail}`,
+  };
+}
+
+async function waitForActiveEngine(page, expectedTag, timeoutMs = 6000) {
+  const otherTag = expectedTag === 'foliate-fxl' ? 'foliate-paginator' : 'foliate-fxl';
+  return pollUntil(async () => {
+    const host = await page.evaluate(
+      ({ expected, other }) => {
+        const el = document.querySelector(expected);
+        const otherEl = document.querySelector(other);
+        if (!el || otherEl) return null;
+        return {
+          tag: expected,
+          flow: el.getAttribute('flow'),
+        };
+      },
+      { expected: expectedTag, other: otherTag },
+    );
+    if (!host) return null;
+
+    const frames = [];
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const frameEl = await frame.frameElement();
+        const box = await frameEl.boundingBox();
+        if (!box || box.width <= 0 || box.height <= 0) continue;
+        const info = await frame.evaluate(() => {
+          const img = document.querySelector('img');
+          return {
+            ready: document.readyState === 'complete',
+            text: (document.documentElement?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+            hasLoadedImg: Boolean(img && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0),
+          };
+        });
+        if (!info.ready) continue;
+        frames.push({ frame, box, text: info.text, hasLoadedImg: info.hasLoadedImg });
+      } catch {
+        // Frame may still be navigating or detached.
+      }
+    }
+    if (frames.length === 0) return null;
+    frames.sort((a, b) => a.box.x - b.box.x);
+    return { ...host, frames };
+  }, timeoutMs);
+}
+
+async function checkSpineOverridePrePagToReflow(ctx, { expectImageOnPage1 = false } = {}) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const page1 = await waitForActiveEngine(ctx.page, 'foliate-fxl');
+  if (!page1) {
+    return { pass: false, detail: 'Expected page 1 to mount <foliate-fxl>' };
+  }
+  if (expectImageOnPage1 && !page1.frames.some((f) => f.hasLoadedImg)) {
+    return { pass: false, detail: 'Expected page 1 fixed-layout frame to render a loaded <img>' };
+  }
+
+  const layoutEnabled = await ctx.page.evaluate(() => {
+    const select = document.querySelector('#reading-mode');
+    return Boolean(select && 'disabled' in select && !select.disabled);
+  });
+  if (!layoutEnabled) {
+    return { pass: false, detail: 'Expected layout selector to remain enabled for mixed-layout book' };
+  }
+
+  await ctx.page.locator('#next-section').click();
+  const page2 = await waitForActiveEngine(ctx.page, 'foliate-paginator');
+  if (!page2) {
+    return { pass: false, detail: 'Expected page 2 override to switch to <foliate-paginator>' };
+  }
+  const page2Text = page2.frames.map((f) => f.text).join(' ');
+  if (!page2Text.includes('Lorem ipsum') && !page2Text.includes('Reflowable')) {
+    return { pass: false, detail: `Unexpected page 2 reflowable text: "${page2Text.slice(0, 120)}"` };
+  }
+
+  return {
+    pass: true,
+    detail: `Switched cleanly from <foliate-fxl> (page 1) to <foliate-paginator> (page 2)`,
+  };
+}
+
+async function checkSpineOverrideReflowToPrePag(ctx, { expectImageOnPage2 = false } = {}) {
+  await ctx.page.setViewportSize({ width: 1280, height: 800 });
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const page1 = await waitForActiveEngine(ctx.page, 'foliate-paginator');
+  if (!page1) {
+    return { pass: false, detail: 'Expected page 1 to mount <foliate-paginator>' };
+  }
+
+  await ctx.page.locator('#next-section').click();
+  const page2 = await waitForActiveEngine(ctx.page, 'foliate-fxl');
+  if (!page2) {
+    return { pass: false, detail: 'Expected page 2 override to switch to <foliate-fxl>' };
+  }
+  if (page2.frames.length !== 1) {
+    return {
+      pass: false,
+      detail: `Expected single centered page for rendition:spread-none on page 2, found ${page2.frames.length} frames`,
+    };
+  }
+  if (expectImageOnPage2 && !page2.frames[0].hasLoadedImg) {
+    return { pass: false, detail: 'Expected page 2 fixed-layout frame to render a loaded <img>' };
+  }
+  const viewportBox = await ctx.page.locator('#reader-viewport').boundingBox();
+  if (viewportBox) {
+    const vpCenter = viewportBox.x + viewportBox.width / 2;
+    const frameCenter = page2.frames[0].box.x + page2.frames[0].box.width / 2;
+    if (Math.abs(frameCenter - vpCenter) > 40) {
+      return {
+        pass: false,
+        detail: `Expected page 2 spread-none frame centered near ${Math.round(vpCenter)}px, got ${Math.round(frameCenter)}px`,
+      };
+    }
+  }
+
+  await ctx.page.locator('#next-section').click();
+  const page3 = await waitForActiveEngine(ctx.page, 'foliate-paginator');
+  if (!page3) {
+    return { pass: false, detail: 'Expected page 3 to switch back to <foliate-paginator>' };
+  }
+  const page3Text = page3.frames.map((f) => f.text).join(' ');
+  if (!page3Text.includes('Lorem ipsum') && !page3Text.includes('Third Section')) {
+    return { pass: false, detail: `Unexpected page 3 reflowable text: "${page3Text.slice(0, 120)}"` };
+  }
+
+  return {
+    pass: true,
+    detail: 'Switched cleanly <foliate-paginator> (page 1) -> centered <foliate-fxl> (page 2) -> <foliate-paginator> (page 3)',
+  };
+}
+
+async function advanceToEngine(page, expectedTag, maxClicks = 8) {
+  for (let i = 0; i < maxClicks; i += 1) {
+    await page.locator('#next-section').click();
+    const active = await waitForActiveEngine(page, expectedTag, 1500);
+    if (active) {
+      return active;
+    }
+  }
+  return waitForActiveEngine(page, expectedTag, 4000);
+}
+
+async function checkLayPageLayoutBoth(ctx) {
+  await ctx.page.setViewportSize({ width: 1280, height: 800 });
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const page1 = await waitForActiveEngine(ctx.page, 'foliate-fxl');
+  if (!page1 || !page1.frames.some((f) => f.text.includes('Page 1.'))) {
+    return { pass: false, detail: 'Expected Page 1 in <foliate-fxl>' };
+  }
+
+  await ctx.page.locator('#next-section').click();
+  const page2 = await waitForActiveEngine(ctx.page, 'foliate-paginator');
+  if (!page2 || !page2.frames.some((f) => f.text.includes('Page 2.'))) {
+    return { pass: false, detail: 'Expected Page 2 to advance onto the next page in <foliate-paginator>' };
+  }
+
+  const page3 = await advanceToEngine(ctx.page, 'foliate-fxl');
+  if (!page3 || !page3.frames.some((f) => f.text.includes('Page 3.'))) {
+    return { pass: false, detail: 'Expected Page 3 to switch back to <foliate-fxl>' };
+  }
+
+  return {
+    pass: true,
+    detail: 'Page 1 (<foliate-fxl>) -> Page 2 (<foliate-paginator> on next page) -> Page 3 (<foliate-fxl>)',
+  };
+}
+
+async function checkLayPageLayoutBothSpread(ctx) {
+  await ctx.page.setViewportSize({ width: 1280, height: 800 });
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const page1 = await waitForActiveEngine(ctx.page, 'foliate-fxl');
+  if (!page1 || !page1.frames.some((f) => f.text.includes('Page 1.'))) {
+    return { pass: false, detail: 'Expected Page 1 in <foliate-fxl>' };
+  }
+
+  await ctx.page.locator('#next-section').click();
+  const page2 = await waitForActiveEngine(ctx.page, 'foliate-paginator');
+  if (!page2 || !page2.frames.some((f) => f.text.includes('Page 2.'))) {
+    return { pass: false, detail: 'Expected Page 2 in <foliate-paginator>' };
+  }
+  if (page2.flow !== 'paginated') {
+    return { pass: false, detail: `Expected Page 2 in paginated spread mode, got flow="${page2.flow}"` };
+  }
+  const viewportBox = await ctx.page.locator('#reader-viewport').boundingBox();
+  const page2ParagraphBox = await page2.frames[0].frame.locator('p').first().boundingBox();
+  if (viewportBox && page2ParagraphBox) {
+    const vpCenter = viewportBox.x + viewportBox.width / 2;
+    if (page2ParagraphBox.x + page2ParagraphBox.width / 2 > vpCenter + 20) {
+      return {
+        pass: false,
+        detail: `Expected Page 2 (page-spread-left) on left side of synthetic spread, got center x=${Math.round(page2ParagraphBox.x + page2ParagraphBox.width / 2)} vs viewport center ${Math.round(vpCenter)}`,
+      };
+    }
+  }
+
+  const page3 = await advanceToEngine(ctx.page, 'foliate-fxl');
+  if (!page3 || !page3.frames.some((f) => f.text.includes('Page 3.'))) {
+    return { pass: false, detail: 'Expected Page 3 in <foliate-fxl>' };
+  }
+
+  const page4 = await advanceToEngine(ctx.page, 'foliate-paginator', 2);
+  if (!page4 || !page4.frames.some((f) => f.text.includes('Page 4.'))) {
+    return { pass: false, detail: 'Expected Page 4 in <foliate-paginator>' };
+  }
+
+  const page5 = await advanceToEngine(ctx.page, 'foliate-fxl', 4);
+  if (!page5 || !page5.frames.some((f) => f.text.includes('Page 5.'))) {
+    return { pass: false, detail: 'Expected Page 5 in <foliate-fxl>' };
+  }
+  const p5Frame = page5.frames.find((f) => f.text.includes('Page 5.'));
+  if (viewportBox && p5Frame) {
+    const vpCenter = viewportBox.x + viewportBox.width / 2;
+    const frameCenter = p5Frame.box.x + p5Frame.box.width / 2;
+    if (frameCenter >= vpCenter) {
+      return {
+        pass: false,
+        detail: `Expected Page 5 (page-spread-left) on left side of spread, got center x=${Math.round(frameCenter)} vs viewport center ${Math.round(vpCenter)}`,
+      };
+    }
+  }
+
+  return {
+    pass: true,
+    detail: 'Honored page-spread-left on reflowable Page 2 and fixed-layout Page 5 across all 5 mixed sections',
+  };
+}
+
+async function checkLayRenditionFlowPrePag(ctx) {
+  await ctx.page.setViewportSize({ width: 1280, height: 800 });
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const content1 = await waitForActiveEngine(ctx.page, 'foliate-paginator');
+  if (!content1 || content1.flow !== 'scrolled') {
+    return {
+      pass: false,
+      detail: `Expected content 1 in <foliate-paginator flow="scrolled">, got ${JSON.stringify(content1?.flow ?? null)}`,
+    };
+  }
+
+  await ctx.page.locator('#next-section').click();
+  const content2 = await waitForActiveEngine(ctx.page, 'foliate-fxl');
+  if (!content2 || !content2.frames.some((f) => f.text.includes('own viewport'))) {
+    return { pass: false, detail: 'Expected content 2 (pre-paginated) to ignore scrolled-continuous and mount <foliate-fxl>' };
+  }
+
+  await ctx.page.locator('#next-section').click();
+  const content3 = await pollUntil(async () => {
+    const active = await waitForActiveEngine(ctx.page, 'foliate-fxl', 1500);
+    if (!active) return null;
+    const hasP3 = await Promise.all(
+      active.frames.map((f) => f.frame.evaluate(() => document.body?.id === 'p3').catch(() => false)),
+    );
+    return hasP3.some(Boolean) ? active : null;
+  }, 5000);
+  if (!content3) {
+    return { pass: false, detail: 'Expected content 3 (#p3) to render as discrete <foliate-fxl> page' };
+  }
+
+  await ctx.page.locator('#next-section').click();
+  const content4 = await waitForActiveEngine(ctx.page, 'foliate-paginator');
+  if (!content4 || content4.flow !== 'scrolled' || !content4.frames.some((f) => f.text.includes('End of test.'))) {
+    return { pass: false, detail: 'Expected content 4 to return to <foliate-paginator flow="scrolled">' };
+  }
+
+  return {
+    pass: true,
+    detail: 'Ignored rendition:flow=scrolled-continuous on pre-paginated content 2 & 3 (<foliate-fxl>) while keeping content 1 & 4 scrolled',
   };
 }
 

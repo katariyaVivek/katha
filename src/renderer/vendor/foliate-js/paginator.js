@@ -224,6 +224,7 @@ class View {
     #column = true
     #size
     #layout = {}
+    #pageSpreadSheet = null
     constructor({ container, onExpand }) {
         this.container = container
         this.onExpand = onExpand
@@ -299,9 +300,27 @@ class View {
         if (this.#column) this.columnize(layout)
         else this.scrolled(layout)
     }
+    #setLeadingBlankColumn(enabled) {
+        const doc = this.document
+        if (!doc) return
+        if (!enabled) {
+            this.#pageSpreadSheet?.replaceSync('')
+            return
+        }
+        const Sheet = doc.defaultView?.CSSStyleSheet ?? globalThis.CSSStyleSheet
+        if (!Sheet || !('adoptedStyleSheets' in doc) || doc.adoptedStyleSheets == null) return
+        if (!this.#pageSpreadSheet) {
+            this.#pageSpreadSheet = new Sheet()
+            doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, this.#pageSpreadSheet]
+        }
+        this.#pageSpreadSheet.replaceSync(
+            'body::before { content: ""; display: block; height: 1px; break-after: column; -webkit-column-break-after: always; }',
+        )
+    }
     scrolled({ gap, columnWidth, alignXCenter }) {
         const vertical = this.#vertical
         const doc = this.document
+        this.#setLeadingBlankColumn(false)
         setStylesImportant(doc.documentElement, {
             'box-sizing': 'border-box',
             'padding': vertical ? `${gap}px 0` : `0 ${gap}px`,
@@ -322,11 +341,15 @@ class View {
         this.setImageSize()
         this.expand()
     }
-    columnize({ width, height, gap, columnWidth, alignXCenter }) {
+    columnize({ width, height, gap, columnWidth, alignXCenter, pageSpread, divisor }) {
         const vertical = this.#vertical
         this.#size = vertical ? height : width
 
         const doc = this.document
+        const needsLeadingBlankColumn = !vertical && divisor >= 2 && (
+            (!this.#rtl && pageSpread === 'right') || (this.#rtl && pageSpread === 'left')
+        )
+        this.#setLeadingBlankColumn(needsLeadingBlankColumn)
         setStylesImportant(doc.documentElement, {
             'box-sizing': 'border-box',
             'column-width': `${Math.trunc(columnWidth)}px`,
@@ -348,7 +371,8 @@ class View {
         })
         setStylesImportant(doc.body, {
             'max-height': 'none',
-            'max-width': alignXCenter ? '100%' : 'none',
+            'max-width': (!vertical || alignXCenter) ? '100%' : 'none',
+            ...(!vertical ? { 'height': 'auto', 'overflow': 'visible' } : {}),
             ...(alignXCenter
                 ? {
                     'width': 'fit-content',
@@ -477,6 +501,8 @@ export class Paginator extends HTMLElement {
     #touchState
     #touchScrolled
     #lastVisibleRange
+    #transformTarget = null
+    #transformListener = null
     constructor() {
         super()
         const sheet = new CSSStyleSheet()
@@ -678,8 +704,13 @@ export class Paginator extends HTMLElement {
     }
     open(book) {
         this.bookDir = book.dir
+        this.bookRendition = book.rendition
         this.sections = book.sections
-        book.transformTarget?.addEventListener('data', ({ detail }) => {
+        if (this.#transformTarget && this.#transformListener) {
+            this.#transformTarget.removeEventListener('data', this.#transformListener)
+        }
+        this.#transformTarget = book.transformTarget ?? null
+        this.#transformListener = ({ detail }) => {
             if (detail.type !== 'text/css') return
             const w = innerWidth
             const h = innerHeight
@@ -694,7 +725,8 @@ export class Paginator extends HTMLElement {
                     `-webkit-column-break-${x}:`)
                 .replace(/break-(after|before|inside)\s*:\s*(avoid-)?page/gi, (_, x, y) =>
                     `break-${x}: ${y ?? ''}column`))
-        })
+        }
+        this.#transformTarget?.addEventListener('data', this.#transformListener)
     }
     #createView() {
         if (this.#view) {
@@ -748,7 +780,12 @@ export class Paginator extends HTMLElement {
         // So we apply the inverse, f⁻¹ = -x / (x - 1) to the column gap.
         const gap = -g / (g - 1) * size
 
-        const alignXCenter = Boolean(this.sections?.[this.#index]?.alignXCenter)
+        const section = this.sections?.[this.#index]
+        const alignXCenter = Boolean(section?.alignXCenter)
+        const pageSpread = section?.pageSpread
+        const sectionSpread = section?.rendition?.spread
+            ?? section?.renditionOverrides?.spread
+            ?? this.bookRendition?.spread
         const flow = this.getAttribute('flow')
         if (flow === 'scrolled') {
             // FIXME: vertical-rl only, not -lr
@@ -764,7 +801,14 @@ export class Paginator extends HTMLElement {
             return { flow, margin, gap, columnWidth, alignXCenter }
         }
 
-        const divisor = alignXCenter ? 1 : Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
+        const forceSpread = !vertical && !alignXCenter && sectionSpread !== 'none'
+            && (pageSpread === 'left' || pageSpread === 'right')
+            && maxColumnCount >= 2 && size >= 480
+        const divisor = (alignXCenter || sectionSpread === 'none')
+            ? 1
+            : forceSpread
+                ? Math.min(maxColumnCount, 2)
+                : Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
         const columnWidth = (size / divisor) - gap
         this.setAttribute('dir', effectiveRtl ? 'rtl' : 'ltr')
 
@@ -785,7 +829,7 @@ export class Paginator extends HTMLElement {
         this.#header.replaceChildren(...heads)
         this.#footer.replaceChildren(...feet)
 
-        return { height, width, margin, gap, columnWidth, alignXCenter }
+        return { height, width, margin, gap, columnWidth, alignXCenter, pageSpread, divisor }
     }
     render() {
         if (!this.#view) return
@@ -1227,10 +1271,15 @@ export class Paginator extends HTMLElement {
     }
     destroy() {
         this.#observer.unobserve(this)
-        this.#view.destroy()
+        this.#view?.destroy()
         this.#view = null
-        this.sections[this.#index]?.unload?.()
+        this.sections?.[this.#index]?.unload?.()
         this.#mediaQuery.removeEventListener('change', this.#mediaQueryListener)
+        if (this.#transformTarget && this.#transformListener) {
+            this.#transformTarget.removeEventListener('data', this.#transformListener)
+            this.#transformTarget = null
+            this.#transformListener = null
+        }
     }
 }
 

@@ -226,6 +226,18 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `lay-roll-embedded-images-svg` | `lay` | Verifies EPUB 3.4 `rendition:layout=roll` renders SVG-wrapped image spine items stacked vertically with zero vertical gap and non-zero painted geometry. |
 | `lay-roll-images-in-spine` | `lay` | Verifies EPUB 3.4 `rendition:layout=roll` renders direct raster image spine items wrapped with `STRICT_EPUB_CSP` stacked vertically with zero vertical gap. |
 | `lay-roll-images-mixed` | `lay` | Verifies EPUB 3.4 `rendition:layout=roll` renders a mixed spine of XHTML-embedded images and direct raster PNG spine items stacked vertically with zero vertical gap. |
+| `fxl-spine-overrides_behave-as-global` | `fxl` | Verifies spine-level `rendition:spread-none` override displays Page 2 centered alone while preserving global synthetic spreads on other pages. |
+| `fxl-spine-overrides_behave-as-global-bis` | `fxl` | Verifies spine-level `rendition:spread-none` and `rendition:layout-reflowable` overrides display each overridden section appropriately in a pre-paginated book. |
+| `fxl-spine-overrides_duplicate` | `fxl` | Verifies first-wins deduplication when duplicate `rendition:spread-*` overrides appear on a single spine itemref. |
+| `lay-page-layout-both` | `lay` | Verifies a mixed book with global `rendition:layout=pre-paginated` and spine-level `rendition:layout-reflowable` switches seamlessly between `<foliate-fxl>` and `<foliate-paginator>`. |
+| `lay-page-layout-both-spread` | `lay` | Verifies mixed pre-paginated and reflowable spine sections honor `page-spread-left` and `page-spread-right` synthetic spread placement across engine transitions. |
+| `lay-rendition-flow-pre-pag` | `lay` | Verifies `rendition:flow` is ignored on pre-paginated spine overrides even when the package sets `rendition:flow=scrolled-continuous`. |
+| `lay-pp-spine-overrides_behave-as-global` | `lay` | Verifies spine-level `rendition:spread-none` override in EPUB 3.4 pre-paginated books displays overridden pages individually while preserving global spreads. |
+| `lay-pp-spine-overrides_behave-as-global-bis` | `lay` | Verifies spine-level `rendition:spread-none` and `rendition:layout-reflowable` overrides in EPUB 3.4 pre-paginated books route each section to the right engine. |
+| `lay-pp-spine-overrides_image-only-pp` | `lay` | Verifies an embedded-image XHTML spine item overridden with `rendition:layout-pre-paginated` inside a reflowable book renders via `<foliate-fxl>` with fixed geometry. |
+| `lay-pp-spine-overrides_image-only-reflow` | `lay` | Verifies an embedded-image XHTML spine item overridden with `rendition:layout-reflowable` inside a pre-paginated book renders via `<foliate-paginator>`. |
+| `lay-pp-spine-overrides_image-spine-pp` | `lay` | Verifies a direct raster image spine item overridden with `rendition:layout-pre-paginated` inside a reflowable book renders via `<foliate-fxl>` with `STRICT_EPUB_CSP`. |
+| `lay-pp-spine-overrides_image-spine-reflow` | `lay` | Verifies a direct raster image spine item overridden with `rendition:layout-reflowable` inside a pre-paginated book renders via `<foliate-paginator>` with `STRICT_EPUB_CSP`. |
 
 ## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
 
