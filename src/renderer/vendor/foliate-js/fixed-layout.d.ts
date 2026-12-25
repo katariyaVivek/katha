@@ -10,6 +10,8 @@ export class FixedLayout extends HTMLElement {
   next(): Promise<void>;
   prev(): Promise<void>;
   setFrameTitle(title: string): void;
+  canStepWithinSpread?(dir: number): boolean;
+  getCurrentSpreadSectionRange?(): { readonly firstIndex: number; readonly lastIndex: number } | null;
   getContents(): Array<{ index: number; doc: Document; overlayer?: unknown }>;
   destroy(): void;
 }

@@ -21,11 +21,26 @@ export interface FoliateMetadata {
   identifier?: string;
 }
 
+export interface FoliateSectionRendition {
+  readonly layout?: string;
+  readonly orientation?: string;
+  readonly flow?: string;
+  readonly spread?: string;
+  readonly viewport?: string;
+}
+
 export interface FoliateSection {
   readonly id: string;
   readonly linear?: string;
   readonly cfi?: string;
   readonly size?: number;
+  readonly pageSpread?: 'left' | 'right' | 'center';
+  readonly renditionOverrides?: {
+    readonly layout?: 'pre-paginated' | 'reflowable';
+    readonly spread?: 'none' | 'landscape' | 'portrait' | 'both' | 'auto';
+    readonly flow?: 'paginated' | 'scrolled-doc' | 'scrolled-continuous' | 'auto';
+  };
+  readonly rendition?: FoliateSectionRendition;
   readonly alignXCenter?: boolean;
   load: () => Promise<string | null>;
   unload: () => void;

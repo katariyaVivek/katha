@@ -16,10 +16,18 @@ import {
   type ReadingTypography,
   type RenditionOrientation,
 } from './contract';
-import { closeFoliateSession, mountFoliateView, type FoliateRendererElement } from './foliate-lifecycle';
+import {
+  analyzeBookLayouts,
+  closeFoliateSession,
+  getEffectiveSectionLayout,
+  mountFoliateView,
+  unmountFoliateView,
+  type FoliateEngineKind,
+  type FoliateRendererElement,
+} from './foliate-lifecycle';
 import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
 import { createNavigationController } from './foliate-navigation';
-import { createPositionTracker } from './foliate-position';
+import { createPositionTracker, type ResolvedNavigationTarget } from './foliate-position';
 import type { FoliateRollMode } from './foliate-roll';
 import { createScrollController } from './foliate-scroll';
 import { createSearchController } from './foliate-search';
@@ -110,14 +118,19 @@ export class FoliateBookRenderer implements BookRenderer {
     };
 
     const pageProgressionDirection: PageProgressionDirection = book.dir === 'rtl' ? 'rtl' : 'ltr';
-    const isFixedLayout = book.rendition?.layout === 'pre-paginated';
-    const isRollLayout = book.rendition?.layout === 'roll';
+    const layoutSummary = analyzeBookLayouts(book);
+    const { hasFixedSections, hasReflowSections, isRollLayout, isMixedLayout } = layoutSummary;
+    const isUniformFixedLayout = hasFixedSections && !hasReflowSections;
     const packageFlow = normalizeRenditionFlow(book.rendition?.flow);
     const renditionOrientation: RenditionOrientation = normalizeRenditionOrientation(book.rendition?.orientation);
-    const supportsLayoutSwitching = !isFixedLayout && !isRollLayout;
-    const supportsTypography = !isFixedLayout && !isRollLayout;
+    const supportsLayoutSwitching = hasReflowSections && !isRollLayout;
+    const supportsTypography = hasReflowSections && !isRollLayout;
+    const isSectionFixed = (sectionIndex: number): boolean =>
+      getEffectiveSectionLayout(book, sectionIndex) === 'pre-paginated';
+
+    let userLayoutOverride = options?.layout !== undefined;
     let activeZoom: FixedLayoutZoom = DEFAULT_FIXED_LAYOUT_ZOOM;
-    let activeLayout: ReadingLayout = isFixedLayout
+    let activeLayout: ReadingLayout = isUniformFixedLayout
       ? 'paginated'
       : isRollLayout
         ? 'scrolled'
@@ -125,8 +138,12 @@ export class FoliateBookRenderer implements BookRenderer {
           ? options.layout
           : packageFlow === 'paginated'
             ? 'paginated'
-            : 'scrolled';
-    let activeRollMode: FoliateRollMode | null = isFixedLayout
+            : packageFlow === 'scrolled-doc' || packageFlow === 'scrolled-continuous'
+              ? 'scrolled'
+              : book.rendition?.layout === 'pre-paginated'
+                ? 'paginated'
+                : 'scrolled';
+    let activeRollMode: FoliateRollMode | null = isUniformFixedLayout || isMixedLayout
       ? null
       : isRollLayout
         ? 'roll'
@@ -136,11 +153,25 @@ export class FoliateBookRenderer implements BookRenderer {
     let activeTypography: ReadingTypography = normalizeTypography(options?.typography);
     let activeTheme: ReadingTheme | undefined = normalizeTheme(options?.theme);
 
+    const getEffectiveReflowLayout = (sectionIndex: number): ReadingLayout => {
+      if (!userLayoutOverride) {
+        const sectionFlow = normalizeRenditionFlow(book.sections[sectionIndex]?.rendition?.flow);
+        if (sectionFlow === 'paginated') {
+          return 'paginated';
+        }
+        if (sectionFlow === 'scrolled-doc' || sectionFlow === 'scrolled-continuous') {
+          return 'scrolled';
+        }
+      }
+      return activeLayout;
+    };
+
     const container = this.container;
     const onContentKeydown = this.onContentKeydown;
     const onFootnoteActivate = this.onFootnoteActivate;
     let closed = false;
     let rendererEl: FoliateRendererElement | null = null;
+    let currentEngine: FoliateEngineKind | null = null;
     let detachContainerKeydown: (() => void) | null = null;
     let layoutSwitchToken = 0;
 
@@ -162,19 +193,12 @@ export class FoliateBookRenderer implements BookRenderer {
       return loadedDocs;
     };
 
+    const initialSectionIsFixed = isSectionFixed(initialIndex);
     const styles = createReaderStylesManager(
-      isFixedLayout || isRollLayout
+      initialSectionIsFixed || isRollLayout
         ? FIXED_LAYOUT_CONTENT_STYLES
         : buildReaderContentStyles(activeTypography, activeTheme),
     );
-
-    const scroll = createScrollController({
-      getRendererEl: () => rendererEl,
-      isClosed: () => closed,
-      isFixedLayout,
-      getActiveLayout: () => activeLayout,
-      assertOpen,
-    });
 
     const positions = createPositionTracker({
       book,
@@ -187,27 +211,133 @@ export class FoliateBookRenderer implements BookRenderer {
       assertOpen,
     });
 
+    const isCurrentSectionFixed = (): boolean => isSectionFixed(positions.getPosition().sectionIndex);
+
+    const scroll = createScrollController({
+      getRendererEl: () => rendererEl,
+      isClosed: () => closed,
+      isFixedLayout: isCurrentSectionFixed,
+      getActiveLayout: () => getEffectiveReflowLayout(positions.getPosition().sectionIndex),
+      assertOpen,
+    });
+
+    let navigateToTarget: ((target: ResolvedNavigationTarget) => Promise<void>) | undefined;
+
     const searchController = createSearchController({
       book,
       sections,
       getRendererEl: () => rendererEl,
-      isFixedLayout,
+      isFixedLayout: isSectionFixed,
+      ...(isMixedLayout
+        ? {
+            navigateToTarget: async (target: ResolvedNavigationTarget) => {
+              if (navigateToTarget) {
+                await navigateToTarget(target);
+              }
+            },
+          }
+        : {}),
       getPosition: positions.getPosition,
       setPosition: positions.setPosition,
       isClosed: () => closed,
       assertOpen,
     });
 
+    if (isMixedLayout) {
+      const switchToTarget = async (target: ResolvedNavigationTarget): Promise<void> => {
+        if (closed || !container) {
+          return;
+        }
+        const targetIsFixed = isSectionFixed(target.index);
+        const targetEngine: FoliateEngineKind = targetIsFixed
+          ? 'fxl'
+          : activeRollMode !== null
+            ? 'roll'
+            : 'paginator';
+
+        if (rendererEl && currentEngine === targetEngine) {
+          if (targetEngine === 'paginator' && !userLayoutOverride) {
+            const desiredFlow = getEffectiveReflowLayout(target.index);
+            if (rendererEl.getAttribute('flow') !== desiredFlow) {
+              rendererEl.setAttribute('flow', desiredFlow);
+            }
+          }
+          await rendererEl.goTo(target);
+          return;
+        }
+
+        layoutSwitchToken += 1;
+        const switchToken = layoutSwitchToken;
+        unmountFoliateView({ rendererEl, detachContainerKeydown });
+        rendererEl = null;
+        detachContainerKeydown = null;
+        currentEngine = null;
+        searchController.clearAttachedOverlayers();
+
+        styles.updateStyles(
+          targetIsFixed || isRollLayout
+            ? FIXED_LAYOUT_CONTENT_STYLES
+            : buildReaderContentStyles(activeTypography, activeTheme),
+        );
+
+        const targetLayout = targetIsFixed ? 'paginated' : getEffectiveReflowLayout(target.index);
+        const mounted = await mountFoliateView({
+          container,
+          book,
+          closeZip,
+          metadata,
+          sections,
+          isFixedLayout: targetIsFixed,
+          rollMode: targetIsFixed ? null : activeRollMode,
+          activeLayout: targetLayout,
+          initialZoom: activeZoom,
+          initialMargins: activeTypography.margins,
+          initialIndex: target.index,
+          initialTarget: target,
+          styles,
+          scroll,
+          ...(onContentKeydown !== undefined ? { onContentKeydown } : {}),
+          ...(onFootnoteActivate !== undefined ? { onFootnoteActivate } : {}),
+          onNavigateTarget: switchToTarget,
+          onCreateOverlayer: searchController.handleCreateOverlayer,
+          onRelocate: positions.handleRelocate,
+          setRendererEl: (el) => {
+            if (!closed && switchToken === layoutSwitchToken) {
+              rendererEl = el;
+              currentEngine = el ? targetEngine : null;
+            }
+          },
+          getRendererEl: () => rendererEl,
+          closeOnError: false,
+        });
+
+        if (closed || switchToken !== layoutSwitchToken) {
+          unmountFoliateView(mounted);
+          return;
+        }
+        rendererEl = mounted.rendererEl;
+        detachContainerKeydown = mounted.detachContainerKeydown;
+        currentEngine = targetEngine;
+      };
+      navigateToTarget = switchToTarget;
+    }
+
     if (this.container) {
+      const initialEngine: FoliateEngineKind = initialSectionIsFixed
+        ? 'fxl'
+        : activeRollMode !== null
+          ? 'roll'
+          : 'paginator';
       const mounted = await mountFoliateView({
         container: this.container,
         book,
         closeZip,
         metadata,
         sections,
-        isFixedLayout,
-        rollMode: activeRollMode,
-        activeLayout,
+        isFixedLayout: initialSectionIsFixed,
+        rollMode: initialSectionIsFixed ? null : activeRollMode,
+        activeLayout: initialSectionIsFixed ? 'paginated' : getEffectiveReflowLayout(initialIndex),
+        initialZoom: activeZoom,
         initialMargins: activeTypography.margins,
         initialIndex,
         ...(options?.initialPosition !== undefined ? { initialPosition: options.initialPosition } : {}),
@@ -215,23 +345,28 @@ export class FoliateBookRenderer implements BookRenderer {
         scroll,
         ...(this.onContentKeydown !== undefined ? { onContentKeydown: this.onContentKeydown } : {}),
         ...(this.onFootnoteActivate !== undefined ? { onFootnoteActivate: this.onFootnoteActivate } : {}),
+        ...(navigateToTarget !== undefined ? { onNavigateTarget: navigateToTarget } : {}),
         onCreateOverlayer: searchController.handleCreateOverlayer,
         onRelocate: positions.handleRelocate,
         setRendererEl: (el) => {
           rendererEl = el;
+          currentEngine = el ? initialEngine : null;
         },
         getRendererEl: () => rendererEl,
       });
       rendererEl = mounted.rendererEl;
       detachContainerKeydown = mounted.detachContainerKeydown;
+      currentEngine = initialEngine;
     }
 
     const navigation = createNavigationController({
       book,
       sections,
       getRendererEl: () => rendererEl,
-      isFixedLayout,
-      getActiveLayout: () => activeLayout,
+      isFixedLayout: isSectionFixed,
+      isMixedLayout,
+      ...(navigateToTarget !== undefined ? { navigateToTarget } : {}),
+      getActiveLayout: () => getEffectiveReflowLayout(positions.getPosition().sectionIndex),
       getPosition: positions.getPosition,
       setPosition: positions.setPosition,
       assertOpen,
@@ -251,7 +386,7 @@ export class FoliateBookRenderer implements BookRenderer {
       },
       setZoom(zoom: FixedLayoutZoom): void {
         assertOpen();
-        if (!isFixedLayout) {
+        if (!hasFixedSections) {
           return;
         }
         const nextZoom = normalizeFixedLayoutZoom(zoom);
@@ -259,7 +394,7 @@ export class FoliateBookRenderer implements BookRenderer {
           return;
         }
         activeZoom = nextZoom;
-        if (rendererEl) {
+        if (rendererEl && currentEngine === 'fxl') {
           rendererEl.setAttribute('zoom', String(activeZoom));
         }
       },
@@ -272,23 +407,20 @@ export class FoliateBookRenderer implements BookRenderer {
         if (!supportsLayoutSwitching || activeLayout === layout) {
           return;
         }
+        userLayoutOverride = true;
         activeLayout = layout;
         if (rendererEl && activeRollMode !== null && container) {
           const targetContainer = container;
           const previousRenderer = rendererEl;
+          const previousDetach = detachContainerKeydown;
           const currentPos = positions.getPosition();
           activeRollMode = null;
           layoutSwitchToken += 1;
           const switchToken = layoutSwitchToken;
-          detachContainerKeydown?.();
           detachContainerKeydown = null;
-          try {
-            previousRenderer.destroy();
-          } catch {
-            // Ignore cleanup errors on already-detached elements
-          }
-          previousRenderer.remove();
+          unmountFoliateView({ rendererEl: previousRenderer, detachContainerKeydown: previousDetach });
           rendererEl = null;
+          currentEngine = null;
           void mountFoliateView({
             container: targetContainer,
             book,
@@ -310,32 +442,29 @@ export class FoliateBookRenderer implements BookRenderer {
             setRendererEl: (el) => {
               if (!closed && switchToken === layoutSwitchToken) {
                 rendererEl = el;
+                currentEngine = el ? 'paginator' : null;
               }
             },
             getRendererEl: () => rendererEl,
+            closeOnError: false,
           }).then((mounted) => {
             if (closed || switchToken !== layoutSwitchToken) {
-              try {
-                mounted.rendererEl.destroy();
-              } catch {
-                // Ignore cleanup errors
-              }
-              mounted.rendererEl.remove();
-              mounted.detachContainerKeydown?.();
+              unmountFoliateView(mounted);
               return;
             }
             rendererEl = mounted.rendererEl;
             detachContainerKeydown = mounted.detachContainerKeydown;
+            currentEngine = 'paginator';
             if (layout === 'paginated') {
               positions.refreshBoundaries();
             }
           });
           return;
         }
-        if (rendererEl) {
+        if (rendererEl && currentEngine === 'paginator') {
           rendererEl.setAttribute('flow', layout);
         }
-        if (layout === 'paginated') {
+        if (layout === 'paginated' && currentEngine === 'paginator') {
           positions.refreshBoundaries();
         }
       },
@@ -360,12 +489,14 @@ export class FoliateBookRenderer implements BookRenderer {
         const marginsChanged = nextTypography.margins !== activeTypography.margins;
         activeTypography = nextTypography;
 
-        styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());
+        if (!isCurrentSectionFixed()) {
+          styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());
 
-        if (marginsChanged && rendererEl) {
-          const marginAttrs = getPaginatorMarginAttributes(activeTypography.margins);
-          rendererEl.setAttribute('margin', marginAttrs.margin);
-          rendererEl.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
+          if (marginsChanged && rendererEl && currentEngine !== 'fxl') {
+            const marginAttrs = getPaginatorMarginAttributes(activeTypography.margins);
+            rendererEl.setAttribute('margin', marginAttrs.margin);
+            rendererEl.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
+          }
         }
       },
       currentTheme(): ReadingTheme | undefined {
@@ -379,7 +510,7 @@ export class FoliateBookRenderer implements BookRenderer {
           return;
         }
         activeTheme = nextTheme;
-        if (isFixedLayout || isRollLayout) {
+        if (isRollLayout || isCurrentSectionFixed()) {
           return;
         }
         styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());

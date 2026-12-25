@@ -57,7 +57,7 @@ function isInteractiveScrollConsumer(target: EventTarget | null): boolean {
 export interface ScrollControllerOptions {
   readonly getRendererEl: () => FoliateRendererElement | null;
   readonly isClosed: () => boolean;
-  readonly isFixedLayout: boolean;
+  readonly isFixedLayout: boolean | (() => boolean);
   readonly getActiveLayout: () => ReadingLayout;
   readonly assertOpen: () => void;
 }
@@ -73,6 +73,9 @@ export interface ScrollController {
 export function createScrollController(options: ScrollControllerOptions): ScrollController {
   const { getRendererEl, isClosed, isFixedLayout, getActiveLayout, assertOpen } = options;
 
+  const isCurrentSectionFixed = (): boolean =>
+    typeof isFixedLayout === 'function' ? isFixedLayout() : isFixedLayout;
+
   const runPaginatorScroll = (scrollParams: {
     readonly delta?: number;
     readonly page?: number;
@@ -80,7 +83,7 @@ export function createScrollController(options: ScrollControllerOptions): Scroll
     readonly instant?: boolean;
   }): boolean => {
     const rendererEl = getRendererEl();
-    if (isClosed() || isFixedLayout || getActiveLayout() !== 'scrolled' || !rendererEl) {
+    if (isClosed() || isCurrentSectionFixed() || getActiveLayout() !== 'scrolled' || !rendererEl) {
       return false;
     }
     const paginator = rendererEl as Paginator;
@@ -118,7 +121,7 @@ export function createScrollController(options: ScrollControllerOptions): Scroll
   };
 
   const handleScrollKeydown = (event: KeyboardEvent): void => {
-    if (isClosed() || isFixedLayout || getActiveLayout() !== 'scrolled') {
+    if (isClosed() || isCurrentSectionFixed() || getActiveLayout() !== 'scrolled') {
       return;
     }
     if (event.defaultPrevented || event.ctrlKey || event.altKey || event.metaKey) {
