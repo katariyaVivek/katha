@@ -2067,7 +2067,8 @@ export const W3C_CHECKS = [
   {
     id: 'pkg-spine-duplicate-item-rendering',
     group: 'pkg',
-    description: 'Verifies duplicate `<itemref>` entries in the spine are not skipped (`Section 1 of 4` through `Section 4 of 4`).',
+    description:
+      'Verifies duplicate `<itemref>` entries in the spine each mount a fresh chapter frame (`Section 1 of 4` through `Section 4 of 4`) and disable `#next-section` only at the final duplicate.',
     run: async (ctx) => {
       const first = await checkOpensWithExpectedText(ctx, 'displays three identical pages after this one.');
       if (!first.pass) return first;
@@ -2075,22 +2076,57 @@ export const W3C_CHECKS = [
       if (indicator1 !== 'Section 1 of 4') {
         return { pass: false, detail: `Expected "Section 1 of 4", got "${indicator1}"` };
       }
+      if (await ctx.page.locator('#next-section').isDisabled()) {
+        return { pass: false, detail: '#next-section was unexpectedly disabled on Section 1 of 4' };
+      }
+      const frame1 = await waitForChapterFrameWithText(ctx.page, 'displays three identical pages after this one.', 4000);
+      if (!frame1) {
+        return { pass: false, detail: 'Could not locate initial frame for Section 1 of 4' };
+      }
+      await frame1.evaluate(() => {
+        window.__kathaDupStep = 1;
+      });
+
       for (let sec = 2; sec <= 4; sec += 1) {
         await ctx.page.locator('#next-section').click();
-        const reached = await pollUntil(async () => {
+        const freshFrame = await pollUntil(async () => {
           const text = (await ctx.page.locator('#section-indicator').textContent())?.trim();
-          return text === `Section ${sec} of 4`;
+          if (text !== `Section ${sec} of 4`) return null;
+          for (const frame of ctx.page.frames()) {
+            if (!frame.url().startsWith('blob:')) continue;
+            try {
+              const state = await frame.evaluate(() => ({
+                text: document.documentElement?.textContent ?? '',
+                prevMarker: window.__kathaDupStep ?? null,
+              }));
+              if (state.text.includes('This document occurs three times in the spine.') && state.prevMarker === null) {
+                return frame;
+              }
+            } catch {
+              // Frame may still be navigating.
+            }
+          }
+          return null;
         }, 4000);
-        if (!reached) {
+        if (!freshFrame) {
           const actual = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
-          return { pass: false, detail: `Expected "Section ${sec} of 4", got "${actual}"` };
+          return {
+            pass: false,
+            detail: `Duplicate spine section ${sec} did not mount a fresh frame (indicator="${actual}")`,
+          };
         }
-        const frame = await waitForChapterFrameWithText(ctx.page, 'This document occurs three times in the spine.', 4000);
-        if (!frame) {
-          return { pass: false, detail: `Duplicate spine section ${sec} did not render expected content` };
+        await freshFrame.evaluate((step) => {
+          window.__kathaDupStep = step;
+        }, sec);
+        const nextDisabled = await ctx.page.locator('#next-section').isDisabled();
+        if (sec < 4 && nextDisabled) {
+          return { pass: false, detail: `#next-section was disabled early at Section ${sec} of 4` };
+        }
+        if (sec === 4 && !nextDisabled) {
+          return { pass: false, detail: '#next-section remained enabled at final Section 4 of 4' };
         }
       }
-      return { pass: true, detail: 'All 3 duplicate spine references rendered sequentially' };
+      return { pass: true, detail: 'All 3 duplicate spine references mounted fresh frames sequentially (Section 1–4 of 4)' };
     },
   },
   {
@@ -2481,28 +2517,68 @@ export const W3C_CHECKS = [
   {
     id: 'pkg-spine-duplicate-item-hyperlink',
     group: 'pkg',
-    description: 'Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`).',
+    description:
+      'Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`) and steps forward through two more fresh duplicate frames (`Section 3` and `Section 4 of 4`).',
     run: async (ctx) => {
       const first = await checkOpensWithExpectedText(ctx, 'navigates to the first of three duplicate');
       if (!first.pass) return first;
       const frame = await waitForChapterFrameWithText(ctx.page, 'navigates to the first of three duplicate', 4000);
       if (!frame) return { pass: false, detail: 'Could not locate initial chapter frame' };
       await frame.locator('a[href="content_002.xhtml"]').click({ timeout: 4000 });
-      const reached = await pollUntil(async () => {
+      const firstDupFrame = await pollUntil(async () => {
         const indicator = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
         if (indicator !== 'Section 2 of 4') return null;
-        const targetFrame = await waitForChapterFrameWithText(
-          ctx.page,
-          'This document occurs three times in the spine.',
-          500,
-        );
-        return targetFrame ? indicator : null;
+        return waitForChapterFrameWithText(ctx.page, 'This document occurs three times in the spine.', 500);
       }, 4000);
-      if (!reached) {
+      if (!firstDupFrame) {
         const actual = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
         return { pass: false, detail: `Expected "Section 2 of 4" after clicking link, got "${actual}"` };
       }
-      return { pass: true, detail: 'Hyperlink navigated to first duplicate spine item (Section 2 of 4)' };
+      await firstDupFrame.evaluate(() => {
+        window.__kathaDupStep = 2;
+      });
+      for (let sec = 3; sec <= 4; sec += 1) {
+        if (await ctx.page.locator('#next-section').isDisabled()) {
+          return { pass: false, detail: `#next-section disabled before reaching duplicate Section ${sec} of 4` };
+        }
+        await ctx.page.locator('#next-section').click();
+        const nextFrame = await pollUntil(async () => {
+          const indicator = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+          if (indicator !== `Section ${sec} of 4`) return null;
+          for (const candidate of ctx.page.frames()) {
+            if (!candidate.url().startsWith('blob:')) continue;
+            try {
+              const state = await candidate.evaluate(() => ({
+                text: document.documentElement?.textContent ?? '',
+                prevMarker: window.__kathaDupStep ?? null,
+              }));
+              if (state.text.includes('This document occurs three times in the spine.') && state.prevMarker === null) {
+                return candidate;
+              }
+            } catch {
+              // Frame may still be navigating.
+            }
+          }
+          return null;
+        }, 4000);
+        if (!nextFrame) {
+          const actual = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+          return {
+            pass: false,
+            detail: `Stepping forward after hyperlink did not mount fresh Section ${sec} of 4 (indicator="${actual}")`,
+          };
+        }
+        await nextFrame.evaluate((step) => {
+          window.__kathaDupStep = step;
+        }, sec);
+      }
+      if (!(await ctx.page.locator('#next-section').isDisabled())) {
+        return { pass: false, detail: '#next-section remained enabled at final Section 4 of 4' };
+      }
+      return {
+        pass: true,
+        detail: 'Hyperlink navigated to first duplicate (Section 2 of 4) and stepped through Sections 3 and 4 of 4',
+      };
     },
   },
   {

@@ -118,7 +118,7 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `ocf-zip-mult` | `ocf` | Verifies a multi-disk OCF ZIP container (non-zero EOCD disk number) is rejected with an explicit malformed archive error alert. |
 | `pkg-spine-order` | `pkg` | Steps through all 4 spine items and verifies exact spine order (`first`, `second`, `third`, `last`) rather than filename or manifest order. |
 | `pkg-spine-order-svg` | `pkg` | Steps through all 4 SVG spine items and verifies exact order (`Page 1` through `Page 4`). |
-| `pkg-spine-duplicate-item-rendering` | `pkg` | Verifies duplicate `<itemref>` entries in the spine are not skipped (`Section 1 of 4` through `Section 4 of 4`). |
+| `pkg-spine-duplicate-item-rendering` | `pkg` | Verifies duplicate `<itemref>` entries in the spine each mount a fresh chapter frame (`Section 1 of 4` through `Section 4 of 4`) and disable `#next-section` only at the final duplicate. |
 | `pkg-spine-unknown` | `pkg` | Verifies an unknown property on a spine `<itemref>` is ignored and the EPUB opens cleanly. |
 | `pkg-manifest-unknown` | `pkg` | Verifies an unknown property on a manifest `<item>` is ignored and the EPUB opens cleanly. |
 | `pkg-meta-unknown` | `pkg` | Verifies an unknown property on a package `<meta>` element is ignored and the EPUB opens cleanly. |
@@ -140,7 +140,7 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pkg-spine-progression-pre-paginated` | `pkg` | Verifies a pre-paginated publication with `page-progression-direction="ltr"` and RTL chapter content holds at page 1 on `ArrowLeft`, steps strictly forward through pages 1–4 via `ArrowRight`, and reverses through exact prior spreads via `ArrowLeft`. |
 | `pkg-spine-progression_ltr` | `pkg` | Verifies explicit `page-progression-direction="ltr"` uses LTR reflowable pagination and `ArrowRight`/`ArrowLeft` navigation. |
 | `pkg-spine-progression_rtl` | `pkg` | Verifies explicit `page-progression-direction="rtl"` uses RTL reflowable pagination and `ArrowLeft`/`ArrowRight` navigation. |
-| `pkg-spine-duplicate-item-hyperlink` | `pkg` | Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`). |
+| `pkg-spine-duplicate-item-hyperlink` | `pkg` | Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`) and steps forward through two more fresh duplicate frames (`Section 3` and `Section 4 of 4`). |
 | `pkg-spine-nonlinear-activation` | `pkg` | Verifies clicking an XHTML link to a `linear="no"` spine item opens the non-linear document. |
 | `pkg-unique-id` | `pkg` | Verifies two publications sharing the same `dc:identifier` (`pkg-unique-id` and `pkg-unique-id_duplicate`) are stored and displayed independently in the library. |
 | `pkg-manifest-unlisted-resource` | `pkg` | Verifies chapter content and `<img>` render while an image (`red.png`) omitted from the OPF manifest is NOT loaded or displayed. |

@@ -54,6 +54,8 @@ interface MockPageOptions {
   readerVisible?: boolean;
   frames?: MockFrame[];
   pageHeading?: string;
+  getSectionIndicator?: () => string;
+  isNextSectionDisabled?: () => boolean;
   libraryMeta?: LibraryCardMeta | null;
   tocResult?: TocInspectResult | null;
   hasFxl?: boolean;
@@ -120,6 +122,8 @@ function createMockPage(options: MockPageOptions = {}) {
     readerVisible = true,
     frames = [],
     pageHeading = '',
+    getSectionIndicator,
+    isNextSectionDisabled,
     libraryMeta = null,
     tocResult = null,
     hasFxl = false,
@@ -140,9 +144,14 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#toc-panel') return tocPanelVisible;
         return false;
       },
+      isDisabled: async () => {
+        if (selector === '#next-section') return isNextSectionDisabled?.() ?? false;
+        return false;
+      },
       textContent: async () => {
         if (selector === '#error-region') return errorText;
         if (selector === '#page-heading') return pageHeading;
+        if (selector === '#section-indicator') return getSectionIndicator?.() ?? '';
         return '';
       },
       waitFor: async () => undefined,
@@ -1709,5 +1718,95 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       }));
       expect((await check.run(createCtx(createMockPage({ frames: [leakedFrame] })))).pass).toBe(false);
     });
+  });
+
+  describe('pkg-spine-duplicate-item-rendering and pkg-spine-duplicate-item-hyperlink', () => {
+    function createDuplicateSpinePage(options: {
+      initialText: string;
+      staleFrameOnStep?: number;
+      keepNextEnabledAtEnd?: boolean;
+      hyperlinkTargetSection?: number;
+    }) {
+      let sec = 1;
+      let marker: number | null = null;
+      const frame = createMockFrame(
+        (fnSource, arg) => {
+          if (fnSource.includes('__kathaDupStep =') && !fnSource.includes('prevMarker')) {
+            marker = typeof arg === 'number' ? arg : 1;
+            return undefined;
+          }
+          if (fnSource.includes('prevMarker')) {
+            return {
+              text: sec === 1 ? options.initialText : 'This document occurs three times in the spine.',
+              prevMarker: marker,
+            };
+          }
+          return sec === 1 ? options.initialText : 'This document occurs three times in the spine.';
+        },
+        'blob:http://127.0.0.1/chapter-1',
+        {
+          onLinkClick: () => {
+            sec = options.hyperlinkTargetSection ?? 2;
+            marker = null;
+          },
+        },
+      );
+
+      return createMockPage({
+        frames: [frame],
+        getSectionIndicator: () => `Section ${sec} of 4`,
+        isNextSectionDisabled: () => (options.keepNextEnabledAtEnd ? false : sec >= 4),
+        onNextSection: () => {
+          sec = Math.min(4, sec + 1);
+          if (options.staleFrameOnStep !== sec) {
+            marker = null;
+          }
+        },
+      });
+    }
+
+    it('pkg-spine-duplicate-item-rendering passes on 3 fresh duplicate frames and fails on stale frame or enabled #next-section at end', async () => {
+      const check = await getCheck('pkg-spine-duplicate-item-rendering');
+      const passPage = createDuplicateSpinePage({
+        initialText: 'Test passes if the reading system displays three identical pages after this one.',
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      // Negative control: stale frame (no remount on section 3) -> must fail.
+      const stalePage = createDuplicateSpinePage({
+        initialText: 'Test passes if the reading system displays three identical pages after this one.',
+        staleFrameOnStep: 3,
+      });
+      expect((await check.run(createCtx(stalePage))).pass).toBe(false);
+
+      // Negative control: #next-section still enabled at Section 4 of 4 -> must fail.
+      const enabledEndPage = createDuplicateSpinePage({
+        initialText: 'Test passes if the reading system displays three identical pages after this one.',
+        keepNextEnabledAtEnd: true,
+      });
+      expect((await check.run(createCtx(enabledEndPage))).pass).toBe(false);
+    }, 15_000);
+
+    it('pkg-spine-duplicate-item-hyperlink passes when link lands on Section 2 and steps through 3 and 4, and fails on wrong duplicate or stale frame', async () => {
+      const check = await getCheck('pkg-spine-duplicate-item-hyperlink');
+      const passPage = createDuplicateSpinePage({
+        initialText: 'Test passes if clicking this link navigates to the first of three duplicate documents.',
+      });
+      expect((await check.run(createCtx(passPage))).pass).toBe(true);
+
+      // Negative control: link lands on second duplicate (Section 3 of 4) instead of first -> must fail.
+      const wrongDupPage = createDuplicateSpinePage({
+        initialText: 'Test passes if clicking this link navigates to the first of three duplicate documents.',
+        hyperlinkTargetSection: 3,
+      });
+      expect((await check.run(createCtx(wrongDupPage))).pass).toBe(false);
+
+      // Negative control: stale frame on Section 4 -> must fail.
+      const stalePage = createDuplicateSpinePage({
+        initialText: 'Test passes if clicking this link navigates to the first of three duplicate documents.',
+        staleFrameOnStep: 4,
+      });
+      expect((await check.run(createCtx(stalePage))).pass).toBe(false);
+    }, 15_000);
   });
 });
