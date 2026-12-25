@@ -5,10 +5,12 @@ import { dirname, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   checkPdncLeakage,
+  classifySingleWordAlias,
   formatViolation,
   HELD_OUT_NOVEL_SLUGS,
   isDistinctiveMultiWordName,
   isDistinctiveSingleWordAlias,
+  isStrictLexiconPath,
   loadDynamicCorpusRules,
   parseAliasesField,
   parseCsv,
@@ -87,11 +89,42 @@ describe('slugToTitle and CSV/alias helpers', () => {
     expect(isDistinctiveMultiWordName('Mr. Man')).toBe(false);
     expect(isDistinctiveMultiWordName('Mr. Dr.')).toBe(false);
 
+    expect(classifySingleWordAlias('Valkyria')).toBe('long');
+    expect(classifySingleWordAlias("O'Connor")).toBe('long');
+    expect(classifySingleWordAlias('Jean-Luc')).toBe('long');
+    expect(classifySingleWordAlias('Éléonore')).toBe('long');
+    expect(classifySingleWordAlias('Orlov')).toBe('short');
+    expect(classifySingleWordAlias('Vesper')).toBe('short');
+
     expect(isDistinctiveSingleWordAlias('Valkyria')).toBe(true);
-    expect(isDistinctiveSingleWordAlias('Orlov')).toBe(false); // too short (< 7 chars)
+    expect(isDistinctiveSingleWordAlias('Orlov')).toBe(true); // 5-char short tier
+    expect(isDistinctiveSingleWordAlias('Bell')).toBe(false); // too short (< 5 chars)
     expect(isDistinctiveSingleWordAlias('Captain')).toBe(false); // honorific
+    expect(isDistinctiveSingleWordAlias('Admiral')).toBe(false); // honorific
     expect(isDistinctiveSingleWordAlias('Narrator')).toBe(false); // generic role
+    expect(isDistinctiveSingleWordAlias('Buttons')).toBe(false); // generic UI word
+    expect(isDistinctiveSingleWordAlias('Elizabeth')).toBe(false); // common given name
+    expect(isDistinctiveSingleWordAlias('Henry')).toBe(false); // common 5-char given name
+    expect(isDistinctiveSingleWordAlias('Chloé')).toBe(false); // accented common given name
+    expect(isDistinctiveSingleWordAlias('ORLOV')).toBe(false); // all uppercase
     expect(isDistinctiveSingleWordAlias('chapter')).toBe(false); // lowercase
+  });
+
+  it('identifies strict lexicon and data paths across src/analysis/ and structured data extensions', () => {
+    expect(isStrictLexiconPath('src/analysis/resources.ts')).toBe(true);
+    expect(isStrictLexiconPath('src/analysis/characters.ts')).toBe(true);
+    expect(isStrictLexiconPath('src/analysis/nested/lexicon.ts')).toBe(true);
+    expect(isStrictLexiconPath('public/manifest.json')).toBe(true);
+    expect(isStrictLexiconPath('src/data/names.csv')).toBe(true);
+    expect(isStrictLexiconPath('src/data/names.tsv')).toBe(true);
+    expect(isStrictLexiconPath('src/data/config.yaml')).toBe(true);
+    expect(isStrictLexiconPath('src/data/config.yml')).toBe(true);
+    expect(isStrictLexiconPath('public/notes.txt')).toBe(true);
+
+    expect(isStrictLexiconPath('src/ui/library-view.ts')).toBe(false);
+    expect(isStrictLexiconPath('src/styles/main.css')).toBe(false);
+    expect(isStrictLexiconPath('index.html')).toBe(false);
+    expect(isStrictLexiconPath('test/example.test.ts')).toBe(false);
   });
 });
 
@@ -364,7 +397,7 @@ describe('dynamic PDNC corpus mode', () => {
       'src/clean.ts',
       [
         'export const note = "A Chronicle of a little old woman and a doctor";',
-        'export const bell = "The harbor bell rang while halvorsen was lowercase";',
+        'export const bell = "The harbor bell rang near mira";',
       ].join('\n'),
     );
     const cleanResult = checkPdncLeakage({
@@ -376,7 +409,7 @@ describe('dynamic PDNC corpus mode', () => {
     expect(cleanResult.novelsLoaded).toBe(2);
     expect(cleanResult.violations).toEqual([]);
 
-    // Leaked multi-word name, distinctive Title-Case alias, and derived multi-word novel title must fail
+    // Leaked multi-word name, distinctive long alias (TitleCase and lowercase), and derived multi-word novel title must fail
     writeFixtureFile(
       rootDir,
       'test/leaked.test.ts',
@@ -384,6 +417,7 @@ describe('dynamic PDNC corpus mode', () => {
         'const title = "The Clockwork Harbor";',
         'const line = "Dr. Halvorsen met Mira Solis.";',
         'const aliasOnly = "Halvorsen arrived early.";',
+        'const lowerAlias = "halvorsen arrived late.";',
       ].join('\n'),
     );
 
@@ -395,6 +429,7 @@ describe('dynamic PDNC corpus mode', () => {
     expect(leakResult.violations.map((v) => v.rule)).toEqual([
       'pdnc-novel-title',
       'pdnc-character-name',
+      'pdnc-character-alias',
       'pdnc-character-name',
       'pdnc-character-alias',
       'pdnc-character-alias',
@@ -402,6 +437,13 @@ describe('dynamic PDNC corpus mode', () => {
     expect(leakResult.violations[0]).toMatchObject({
       file: 'test/leaked.test.ts',
       line: 1,
+      novel: 'TheClockworkHarbor',
+    });
+    expect(leakResult.violations[5]).toMatchObject({
+      file: 'test/leaked.test.ts',
+      line: 4,
+      rule: 'pdnc-character-alias',
+      match: 'halvorsen',
       novel: 'TheClockworkHarbor',
     });
 
@@ -444,6 +486,189 @@ describe('dynamic PDNC corpus mode', () => {
         line: 4,
         rule: 'pdnc-character-alias',
         match: 'Halvorsen',
+      }),
+    ]);
+  });
+
+  it('enforces tiered sensitivity: global case-insensitive long aliases, scoped short aliases, and clean generic lexicons', () => {
+    const rootDir = createTempDir();
+    const corpusDir = join(rootDir, PDNC_DATA_SUBPATH);
+
+    writeFixtureFile(
+      rootDir,
+      `${PDNC_DATA_SUBPATH}/TheSilverAstrolabe/character_info.csv`,
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Lord Bramwell,"{'Bramwell', ""O'Connor"", 'Jean-Luc', 'Éléonore'}",M,major`,
+        `1,Captain Orlov,"{'Orlov', 'Vesper', 'Corvus'}",M,major`,
+        `2,Elizabeth Henry,"{'Elizabeth', 'Henry', 'Catherine', 'Admiral', 'Buttons'}",F,minor`,
+      ].join('\n'),
+    );
+
+    const loaded = loadDynamicCorpusRules(corpusDir);
+    expect(
+      loaded.rules.find(
+        (r) => r.rule === 'pdnc-character-alias' && r.identifier === 'Bramwell',
+      ),
+    ).toMatchObject({ flags: 'i', scope: 'all' });
+    expect(
+      loaded.rules.find(
+        (r) =>
+          r.rule === 'pdnc-character-alias' &&
+          r.identifier === 'Orlov' &&
+          r.scope === 'general',
+      ),
+    ).toMatchObject({ flags: '', scope: 'general' });
+    expect(
+      loaded.rules.find(
+        (r) =>
+          r.rule === 'pdnc-character-alias' &&
+          r.identifier === 'Orlov' &&
+          r.scope === 'strict',
+      ),
+    ).toMatchObject({ flags: 'i', scope: 'strict' });
+    // Common given names, honorifics, and generic words are excluded from both tiers
+    expect(
+      loaded.rules.some(
+        (r) =>
+          r.rule === 'pdnc-character-alias' &&
+          ['Elizabeth', 'Henry', 'Catherine', 'Admiral', 'Buttons'].includes(r.identifier),
+      ),
+    ).toBe(false);
+
+    // 1. Clean general code with lowercase 5-6 char identifiers + generic lexicon in src/analysis/resources.ts must pass
+    writeFixtureFile(
+      rootDir,
+      'src/ui/widget.ts',
+      'export const orlov = "ok";\nexport const vesper = "ok";\nexport const buttons = [];\n',
+    );
+    writeFixtureFile(rootDir, 'src/styles/theme.css', '.orlov { color: inherit; }\n');
+    writeFixtureFile(
+      rootDir,
+      'src/analysis/resources.ts',
+      [
+        'export const DIMINUTIVE_GROUPS = [["elizabeth", "liz"], ["catherine", "kate"], ["henry", "harry"]];',
+        'export const HONORIFICS = ["admiral", "captain"];',
+      ].join('\n'),
+    );
+
+    const cleanResult = checkPdncLeakage({
+      rootDir,
+      requireCorpus: true,
+      requireHeldOutNovels: false,
+    });
+    expect(cleanResult.violations).toEqual([]);
+
+    // 2. Long aliases (including hyphenated, apostrophe, accented) fail in lowercase anywhere;
+    //    short aliases fail in TitleCase in general files and in lowercase inside src/analysis/ and data files.
+    writeFixtureFile(
+      rootDir,
+      'src/ui/leaked-general.ts',
+      [
+        'export const a = "bramwell";',
+        `export const b = "o'connor";`,
+        'export const c = "jean-luc";',
+        'export const d = "éléonore";',
+        'export const e = "Orlov";',
+        'export const f = "corvus";', // lowercase short alias in general file is allowed
+      ].join('\n'),
+    );
+    writeFixtureFile(
+      rootDir,
+      'src/analysis/characters.ts',
+      'export const inlineLexicon = ["orlov", "vesper"];\n',
+    );
+    writeFixtureFile(rootDir, 'public/data.json', '{"aliases": ["corvus"]}\n');
+    writeFixtureFile(rootDir, 'public/list.csv', 'name\norlov\n');
+    writeFixtureFile(rootDir, 'public/list.tsv', 'name\tvesper\n');
+    writeFixtureFile(rootDir, 'public/config.yaml', 'speaker: corvus\n');
+    writeFixtureFile(rootDir, 'public/config.yml', 'speaker: orlov\n');
+    writeFixtureFile(rootDir, 'public/notes.txt', 'vesper\n');
+
+    const leakResult = checkPdncLeakage({
+      rootDir,
+      requireCorpus: true,
+      requireHeldOutNovels: false,
+    });
+
+    expect(leakResult.violations).toEqual([
+      expect.objectContaining({
+        file: 'src/analysis/characters.ts',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'orlov',
+      }),
+      expect.objectContaining({
+        file: 'src/analysis/characters.ts',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'vesper',
+      }),
+      expect.objectContaining({
+        file: 'src/ui/leaked-general.ts',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'bramwell',
+      }),
+      expect.objectContaining({
+        file: 'src/ui/leaked-general.ts',
+        line: 2,
+        rule: 'pdnc-character-alias',
+        match: "o'connor",
+      }),
+      expect.objectContaining({
+        file: 'src/ui/leaked-general.ts',
+        line: 3,
+        rule: 'pdnc-character-alias',
+        match: 'jean-luc',
+      }),
+      expect.objectContaining({
+        file: 'src/ui/leaked-general.ts',
+        line: 4,
+        rule: 'pdnc-character-alias',
+        match: 'éléonore',
+      }),
+      expect.objectContaining({
+        file: 'src/ui/leaked-general.ts',
+        line: 5,
+        rule: 'pdnc-character-alias',
+        match: 'Orlov',
+      }),
+      expect.objectContaining({
+        file: 'public/config.yaml',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'corvus',
+      }),
+      expect.objectContaining({
+        file: 'public/config.yml',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'orlov',
+      }),
+      expect.objectContaining({
+        file: 'public/data.json',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'corvus',
+      }),
+      expect.objectContaining({
+        file: 'public/list.csv',
+        line: 2,
+        rule: 'pdnc-character-alias',
+        match: 'orlov',
+      }),
+      expect.objectContaining({
+        file: 'public/list.tsv',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'vesper',
+      }),
+      expect.objectContaining({
+        file: 'public/notes.txt',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'vesper',
       }),
     ]);
   });
