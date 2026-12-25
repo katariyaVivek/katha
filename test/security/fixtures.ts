@@ -489,6 +489,33 @@ tps://evil.example/newline-import.css";
 }
 
 /**
+ * SEC-02 fixture: structurally valid EPUB attempting to synthesize CSS comments or quotes
+ * via unquoted hex escapes (`\2f`, `\2a`, `\22`) and backslash-newline continuations
+ * inside `@import` and `url()`, alongside a valid `.w-1\2f 2` selector.
+ */
+export function createCssHexEscapeCommentEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    `<style>
+      @import \\2f *x*/ "https://evil.example/hex-slash-import.css";
+      @import /\\2a x*/ "https://evil.example/hex-star-import.css";
+      @import /\\
+*x*/ "https://evil.example/nl-comment-import.css";
+      .q { x: \\22 } @import /\\
+*x*/ "https://evil.example/unquoted-quote-import.css";
+      .c1 { background-image: url(\\2f *x*/ "https://evil.example/hex-slash-url.png"); }
+      .c2 { background-image: url(/\\2a x*/ "https://evil.example/hex-star-url.png"); }
+      .c3 { background-image: url(/\\
+*x*/ "https://evil.example/nl-comment-url.png"); }
+      .c4 { background-image: url(https\\3a\\2f\\2f evil.example/unquoted-hex-url.png); }
+      .w-1\\2f 2 { width: 50%; }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p class="w-1/2">CSS hex-escape comment synthesis regression fixture.</p>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
+/**
  * SEC-01 / SEC-02 fixture: structurally valid EPUB hiding active scripts, onerror handlers,
  * and remote images inside `<template>` elements (regression for `3-template-bypass`).
  */
@@ -1661,5 +1688,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Non-allowlisted URI schemes (mailto:, ms-msdt:, ftp://, custom-app://) on <a>, SVG <a xlink:href>, and <area>',
     expectArchiveValid: true,
     build: createUnsafeSchemeLinksEpub,
+  },
+  {
+    id: 'css-hex-escape-comment',
+    invariantId: 'SEC-02',
+    threatCategory: 'Unquoted CSS hex-escape and backslash-newline comment synthesis in @import and url()',
+    expectArchiveValid: true,
+    build: createCssHexEscapeCommentEpub,
   },
 ];
