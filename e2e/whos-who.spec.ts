@@ -47,7 +47,7 @@ function createTreasureIslandEpub(): Buffer {
     <nav epub:type="toc">
       <h1>Contents</h1>
       <ol>
-        <li><a href="chapter1.xhtml">Chapter 1: At the Admiral Benbow</a></li>
+        <li><a href="chapter1.xhtml">Chapter 1: At the Benbow Inn</a></li>
         <li><a href="chapter2.xhtml">Chapter 2: At the Bristol Docks</a></li>
       </ol>
     </nav>
@@ -56,10 +56,10 @@ function createTreasureIslandEpub(): Buffer {
 
   const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
-  <head><title>Chapter 1: At the Admiral Benbow</title></head>
+  <head><title>Chapter 1: At the Benbow Inn</title></head>
   <body>
-    <h1>Chapter 1: At the Admiral Benbow</h1>
-    <p>Jim Hawkins kept watch by the hearth of the Admiral Benbow inn when Billy Bones arrived with his heavy sea-chest.</p>
+    <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins kept watch by the hearth of the Benbow Inn when Billy Bones arrived with his heavy sea-chest.</p>
     <p>"Bring me a glass of rum, lad," said Billy Bones, and Jim hurried to obey. Captain Bones paced the parlor floor and sang of fifteen men on a dead man's chest.</p>
     <p>That evening Dr. Livesey rode up from the village. Doctor Livesey examined the innkeeper and warned Billy Bones to keep his temper in check.</p>
     <p>"You are a bold fellow, Billy Bones," said Dr. Livesey calmly. Jim Hawkins stood beside Dr. Livesey until Captain Bones fell silent.</p>
@@ -165,10 +165,10 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(bonesItem).toContainText('Other names:');
     await expect(bonesItem).toContainText('Captain Bones');
     await expect(bonesItem.locator('a[data-appearance="first"]')).toContainText(
-      'Chapter 1: At the Admiral Benbow',
+      'Chapter 1: At the Benbow Inn',
     );
     await expect(bonesItem.locator('a[data-appearance="last"]')).toContainText(
-      'Chapter 1: At the Admiral Benbow',
+      'Chapter 1: At the Benbow Inn',
     );
 
     // Advance to Chapter 2
@@ -180,7 +180,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(whosWhoList).toContainText('Trelawney');
     const jimItemCh2 = whosWhoList.locator('li', { hasText: 'Jim Hawkins' });
     await expect(jimItemCh2.locator('a[data-appearance="first"]')).toContainText(
-      'Chapter 1: At the Admiral Benbow',
+      'Chapter 1: At the Benbow Inn',
     );
     await expect(jimItemCh2.locator('a[data-appearance="last"]')).toContainText(
       'Chapter 2: At the Bristol Docks',
@@ -190,7 +190,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await jimItemCh2.locator('a[data-appearance="first"]').click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
     await expect(page.locator('#status-region')).toContainText(
-      'Moved to first appearance of Jim Hawkins in Chapter 1: At the Admiral Benbow',
+      'Moved to first appearance of Jim Hawkins in Chapter 1: At the Benbow Inn',
     );
 
     // Moving back to Chapter 1 MUST hide Chapter 2 characters (no-spoiler rule on moving back)

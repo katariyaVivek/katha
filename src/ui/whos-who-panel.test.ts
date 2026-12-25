@@ -175,7 +175,7 @@ describe("Who's who panel", () => {
         firstAppearanceOffset: 10,
         lastAppearanceOffset: 142,
         mentionCount: 5,
-        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Admiral Benbow' },
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Benbow Inn' },
         lastAppearance: { sectionIndex: 1, characterOffset: 42, sectionTitle: 'Chapter 2: Black Dog' },
       },
     ];
@@ -194,7 +194,7 @@ describe("Who's who panel", () => {
     const row = listEl.children[0] as StubElement;
     expect(collectText(row)).toContain('Jim <script>alert(1)</script> Hawkins');
     expect(collectText(row)).toContain('Other names: Jim, Master Hawkins');
-    expect(collectText(row)).toContain('First appearance: Chapter 1: Admiral Benbow');
+    expect(collectText(row)).toContain('First appearance: Chapter 1: Benbow Inn');
     expect(collectText(row)).toContain('Last appearance so far: Chapter 2: Black Dog');
 
     const links = findElementsByTag(row, 'A');

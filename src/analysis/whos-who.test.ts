@@ -49,7 +49,7 @@ describe("Who's who analysis helpers", () => {
     const combined = `${ch1}\n${ch2}`;
     const prefixSections = [ch1, ch2];
     const bookSections = [
-      { index: 0, id: 'ch1', title: 'Chapter 1: At the Admiral Benbow' },
+      { index: 0, id: 'ch1', title: 'Chapter 1: At the Benbow Inn' },
       { index: 1, id: 'ch2', title: 'Chapter 2: At the Bristol Docks' },
     ];
 
@@ -61,7 +61,7 @@ describe("Who's who analysis helpers", () => {
     const jim = characters.find((c) => c.mainName.includes('Jim'));
     expect(jim).toBeDefined();
     expect(jim?.firstAppearance.sectionIndex).toBe(0);
-    expect(jim?.firstAppearance.sectionTitle).toBe('Chapter 1: At the Admiral Benbow');
+    expect(jim?.firstAppearance.sectionTitle).toBe('Chapter 1: At the Benbow Inn');
     expect(jim?.lastAppearance.sectionIndex).toBe(1);
     expect(jim?.lastAppearance.sectionTitle).toBe('Chapter 2: At the Bristol Docks');
 
