@@ -148,9 +148,9 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pub-cmt-gif` | `pub` | Verifies a GIF image (`img/001.gif`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-jpeg` | `pub` | Verifies a JPEG image (`img/001.jpg`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-jxl` | `pub` | Verifies a JPEG XL image (`img/001.jxl`) loads and decodes with non-zero natural dimensions. |
-| `pub-cmt-mp3` | `pub` | Verifies an MP3 `<audio>` element (`aud/001.mp3`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
-| `pub-cmt-mp4` | `pub` | Verifies an MP4/AAC `<audio>` element (`aud/001.m4a`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
-| `pub-cmt-opus` | `pub` | Verifies an Opus `<audio>` element (`aud/001.opus`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`. |
+| `pub-cmt-mp3` | `pub` | Verifies an MP3 `<audio>` element (`aud/001.mp3`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`). |
+| `pub-cmt-mp4` | `pub` | Verifies an MP4/AAC `<audio>` element (`aud/001.m4a`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`). |
+| `pub-cmt-opus` | `pub` | Verifies an Opus `<audio>` element (`aud/001.opus`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`). |
 | `pub-cmt-png` | `pub` | Verifies a PNG image (`img/001.png`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-svg` | `pub` | Verifies a referenced SVG image (`img/001.svg`) loads and decodes with non-zero natural dimensions. |
 | `pub-cmt-webp` | `pub` | Verifies a WebP image (`img/001.webp`) loads and decodes with non-zero natural dimensions. |

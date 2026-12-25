@@ -1417,7 +1417,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
     }, 10_000);
 
     for (const testId of ['pub-cmt-mp3', 'pub-cmt-mp4', 'pub-cmt-opus'] as const) {
-      it(`${testId} passes for a loaded blob: <audio> and fails on non-blob src, readyState 0, zero duration, or media error`, async () => {
+      it(`${testId} passes when blob: <audio> decodes and advances playback, and fails on metadata-only, zero decodedBytes, zero currentTime, or play/media error`, async () => {
         const check = await getCheck(testId);
 
         const passFrame = createMockFrame(() => ({
@@ -1425,28 +1425,51 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
           src: 'blob:http://127.0.0.1:4173/audio-1',
           readyState: 4,
           duration: 3.5,
+          currentTime: 0.25,
+          decodedBytes: 4096,
+          playError: null,
           error: null,
         }));
         expect((await check.run(createCtx(createMockPage({ frames: [passFrame] })))).pass).toBe(true);
 
-        const nonBlobFrame = createMockFrame(() => ({
-          found: true,
-          src: 'aud/001.mp3',
-          readyState: 4,
-          duration: 3.5,
-          error: null,
-        }));
-        expect((await check.run(createCtx(createMockPage({ frames: [nonBlobFrame] })))).pass).toBe(false);
-
-        const errorFrame = createMockFrame(() => ({
+        // Negative control: metadata-only (readyState === 1) without decoded playback must fail.
+        const metadataOnlyFrame = createMockFrame(() => ({
           found: true,
           src: 'blob:http://127.0.0.1:4173/audio-1',
-          readyState: 0,
-          duration: NaN,
-          error: { code: 4, message: 'MEDIA_ERR_SRC_NOT_SUPPORTED' },
+          readyState: 1,
+          duration: 3.5,
+          currentTime: 0,
+          decodedBytes: 0,
+          playError: null,
+          error: null,
         }));
-        expect((await check.run(createCtx(createMockPage({ frames: [errorFrame] })))).pass).toBe(false);
-      }, 15_000);
+        expect((await check.run(createCtx(createMockPage({ frames: [metadataOnlyFrame] })))).pass).toBe(false);
+
+        // Negative control: zero decoded bytes or failed play() must fail.
+        const zeroDecodedFrame = createMockFrame(() => ({
+          found: true,
+          src: 'blob:http://127.0.0.1:4173/audio-1',
+          readyState: 4,
+          duration: 3.5,
+          currentTime: 0.2,
+          decodedBytes: 0,
+          playError: null,
+          error: null,
+        }));
+        expect((await check.run(createCtx(createMockPage({ frames: [zeroDecodedFrame] })))).pass).toBe(false);
+
+        const playErrFrame = createMockFrame(() => ({
+          found: true,
+          src: 'blob:http://127.0.0.1:4173/audio-1',
+          readyState: 4,
+          duration: 3.5,
+          currentTime: 0,
+          decodedBytes: 0,
+          playError: 'NotSupportedError: no supported sources',
+          error: null,
+        }));
+        expect((await check.run(createCtx(createMockPage({ frames: [playErrFrame] })))).pass).toBe(false);
+      }, 20_000);
     }
 
     it('pub-data-urls_top-level-content passes when inline data: <img> loads in page 1 and fails if missing or navigated away', async () => {

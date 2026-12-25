@@ -193,24 +193,81 @@ async function checkAudioLoads(ctx, selector = 'audio') {
   }
   const info = await pollUntil(async () => {
     try {
-      const res = await settled.frame.evaluate((sel) => {
+      const res = await settled.frame.evaluate(async (sel) => {
         const audio = document.querySelector(sel);
         if (!audio) {
-          return { found: false, src: '', readyState: 0, duration: NaN, error: null };
+          return {
+            found: false,
+            src: '',
+            readyState: 0,
+            duration: NaN,
+            currentTime: 0,
+            decodedBytes: null,
+            playError: null,
+            error: null,
+          };
+        }
+        const src = audio.currentSrc || audio.getAttribute('src') || '';
+        if (
+          !src.startsWith('blob:') ||
+          audio.readyState < 2 ||
+          !Number.isFinite(audio.duration) ||
+          audio.duration <= 0 ||
+          audio.error
+        ) {
+          return {
+            found: true,
+            src,
+            readyState: audio.readyState,
+            duration: audio.duration,
+            currentTime: audio.currentTime,
+            decodedBytes:
+              typeof audio.webkitAudioDecodedByteCount === 'number'
+                ? audio.webkitAudioDecodedByteCount
+                : null,
+            playError: null,
+            error: audio.error ? { code: audio.error.code, message: audio.error.message || '' } : null,
+          };
+        }
+        let playError = null;
+        audio.muted = true;
+        try {
+          if (audio.paused && audio.currentTime === 0) {
+            await audio.play();
+            await new Promise((resolve) => setTimeout(resolve, 250));
+          }
+        } catch (err) {
+          playError = err instanceof Error ? err.message : String(err);
+        } finally {
+          try {
+            audio.pause();
+          } catch {
+            // Ignore pause errors during cleanup.
+          }
         }
         return {
           found: true,
-          src: audio.currentSrc || audio.getAttribute('src') || '',
+          src,
           readyState: audio.readyState,
           duration: audio.duration,
+          currentTime: audio.currentTime,
+          decodedBytes:
+            typeof audio.webkitAudioDecodedByteCount === 'number'
+              ? audio.webkitAudioDecodedByteCount
+              : null,
+          playError,
           error: audio.error ? { code: audio.error.code, message: audio.error.message || '' } : null,
         };
       }, selector);
+      const hasDecodedBytes = res.decodedBytes === null || res.decodedBytes > 0;
       return res.found &&
         res.src.startsWith('blob:') &&
-        res.readyState >= 1 &&
+        res.readyState >= 2 &&
         Number.isFinite(res.duration) &&
         res.duration > 0 &&
+        res.currentTime > 0 &&
+        hasDecodedBytes &&
+        res.playError === null &&
         res.error === null
         ? res
         : null;
@@ -226,12 +283,20 @@ async function checkAudioLoads(ctx, selector = 'audio') {
         if (!audio) return 'no <audio> element';
         const src = audio.currentSrc || audio.getAttribute('src') || '';
         const err = audio.error ? `code=${audio.error.code}` : 'null';
-        return `src=${src || '(empty)'}, readyState=${audio.readyState}, duration=${audio.duration}, error=${err}`;
+        const decoded =
+          typeof audio.webkitAudioDecodedByteCount === 'number'
+            ? audio.webkitAudioDecodedByteCount
+            : 'n/a';
+        return `src=${src || '(empty)'}, readyState=${audio.readyState}, duration=${audio.duration}, currentTime=${audio.currentTime}, decodedBytes=${decoded}, error=${err}`;
       }, selector)
       .catch(() => 'frame evaluation failed');
-    return { pass: false, detail: `Audio did not load (${fallback})` };
+    return { pass: false, detail: `Audio failed codec decoding/playback (${fallback})` };
   }
-  return { pass: true, detail: `Loaded audio (duration=${info.duration.toFixed(2)}s, readyState=${info.readyState})` };
+  const decodedPart = info.decodedBytes !== null ? `, decodedBytes=${info.decodedBytes}` : '';
+  return {
+    pass: true,
+    detail: `Decoded and played audio (duration=${info.duration.toFixed(2)}s, currentTime=${info.currentTime.toFixed(2)}s, readyState=${info.readyState}${decodedPart})`,
+  };
 }
 
 async function checkFontFaceLoads(ctx, expectedFamily, targetSelector) {
@@ -2483,19 +2548,22 @@ export const W3C_CHECKS = [
   {
     id: 'pub-cmt-mp3',
     group: 'pub',
-    description: 'Verifies an MP3 `<audio>` element (`aud/001.mp3`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`.',
+    description:
+      'Verifies an MP3 `<audio>` element (`aud/001.mp3`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`).',
     run: (ctx) => checkAudioLoads(ctx, 'audio'),
   },
   {
     id: 'pub-cmt-mp4',
     group: 'pub',
-    description: 'Verifies an MP4/AAC `<audio>` element (`aud/001.m4a`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`.',
+    description:
+      'Verifies an MP4/AAC `<audio>` element (`aud/001.m4a`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`).',
     run: (ctx) => checkAudioLoads(ctx, 'audio'),
   },
   {
     id: 'pub-cmt-opus',
     group: 'pub',
-    description: 'Verifies an Opus `<audio>` element (`aud/001.opus`) loads from a `blob:` source with `readyState >= 1`, `duration > 0`, and `error === null`.',
+    description:
+      'Verifies an Opus `<audio>` element (`aud/001.opus`) decodes and plays muted from a `blob:` source (`readyState >= 2`, `currentTime > 0`, `decodedBytes > 0`, `error === null`).',
     run: (ctx) => checkAudioLoads(ctx, 'audio'),
   },
   {
