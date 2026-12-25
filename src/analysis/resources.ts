@@ -655,3 +655,452 @@ export function areTitleGroupsCompatible(a: TitleGroup | null, b: TitleGroup | n
   if (b === 'female-any' && (a === 'female-married' || a === 'female-unmarried')) return true;
   return false;
 }
+
+export type InferredGender = 'male' | 'female' | 'unknown';
+
+export function genderFromTitleGroup(group: TitleGroup | null): InferredGender {
+  if (group === 'male') return 'male';
+  if (group === 'female-married' || group === 'female-unmarried' || group === 'female-any') {
+    return 'female';
+  }
+  return 'unknown';
+}
+
+/**
+ * Generic English speech and utterance verbs used to identify explicit dialogue attribution tags.
+ */
+export const SPEECH_VERBS: ReadonlySet<string> = new Set([
+  'said', 'says', 'saying',
+  'replied', 'replies', 'replying',
+  'asked', 'asks', 'asking',
+  'answered', 'answers', 'answering',
+  'cried', 'cries', 'crying',
+  'exclaimed', 'exclaims', 'exclaiming',
+  'whispered', 'whispers', 'whispering',
+  'murmured', 'murmurs', 'murmuring',
+  'muttered', 'mutters', 'muttering',
+  'mumbled', 'mumbles', 'mumbling',
+  'shouted', 'shouts', 'shouting',
+  'yelled', 'yells', 'yelling',
+  'screamed', 'screams', 'screaming',
+  'shrieked', 'shrieks', 'shrieking',
+  'called', 'calls', 'calling',
+  'added', 'adds', 'adding',
+  'continued', 'continues', 'continuing',
+  'began', 'begins', 'beginning',
+  'resumed', 'resumes', 'resuming',
+  'concluded', 'concludes', 'concluding',
+  'finished', 'finishes', 'finishing',
+  'interrupted', 'interrupts', 'interrupting',
+  'interposed', 'interposes', 'interposing',
+  'observed', 'observes', 'observing',
+  'remarked', 'remarks', 'remarking',
+  'commented', 'comments', 'commenting',
+  'noted', 'notes', 'noting',
+  'declared', 'declares', 'declaring',
+  'stated', 'states', 'stating',
+  'announced', 'announces', 'announcing',
+  'explained', 'explains', 'explaining',
+  'insisted', 'insists', 'insisting',
+  'persisted', 'persists', 'persisting',
+  'repeated', 'repeats', 'repeating',
+  'echoed', 'echoes', 'echoing',
+  'suggested', 'suggests', 'suggesting',
+  'proposed', 'proposes', 'proposing',
+  'agreed', 'agrees', 'agreeing',
+  'assented', 'assents', 'assenting',
+  'consented', 'consents', 'consenting',
+  'concurred', 'concurs', 'concurring',
+  'admitted', 'admits', 'admitting',
+  'confessed', 'confesses', 'confessing',
+  'acknowledged', 'acknowledges', 'acknowledging',
+  'protested', 'protests', 'protesting',
+  'objected', 'objects', 'objecting',
+  'demanded', 'demands', 'demanding',
+  'inquired', 'inquires', 'inquiring',
+  'enquired', 'enquires', 'enquiring',
+  'questioned', 'questions', 'questioning',
+  'queried', 'queries', 'querying',
+  'responded', 'responds', 'responding',
+  'returned', 'returns', 'returning',
+  'retorted', 'retorts', 'retorting',
+  'rejoined', 'rejoins', 'rejoining',
+  'snapped', 'snaps', 'snapping',
+  'barked', 'barks', 'barking',
+  'growled', 'growls', 'growling',
+  'snarled', 'snarls', 'snarling',
+  'hissed', 'hisses', 'hissing',
+  'roared', 'roars', 'roaring',
+  'bellowed', 'bellows', 'bellowing',
+  'thundered', 'thunders', 'thundering',
+  'boomed', 'booms', 'booming',
+  'sighed', 'sighs', 'sighing',
+  'groaned', 'groans', 'groaning',
+  'moaned', 'moans', 'moaning',
+  'gasped', 'gasps', 'gasping',
+  'sobbed', 'sobs', 'sobbing',
+  'breathed', 'breathes', 'breathing',
+  'panted', 'pants', 'panting',
+  'laughed', 'laughs', 'laughing',
+  'chuckled', 'chuckles', 'chuckling',
+  'giggled', 'giggles', 'giggling',
+  'smiled', 'smiles', 'smiling',
+  'grinned', 'grins', 'grinning',
+  'mused', 'muses', 'musing',
+  'reflected', 'reflects', 'reflecting',
+  'thought', 'thinks', 'thinking',
+  'wondered', 'wonders', 'wondering',
+  'blurted', 'blurts', 'blurting',
+  'stammered', 'stammers', 'stammering',
+  'stuttered', 'stutters', 'stuttering',
+  'faltered', 'falters', 'faltering',
+  'hesitated', 'hesitates', 'hesitating',
+  'pleaded', 'pleads', 'pleading',
+  'begged', 'begs', 'begging',
+  'implored', 'implores', 'imploring',
+  'urged', 'urges', 'urging',
+  'entreated', 'entreats', 'entreating',
+  'warned', 'warns', 'warning',
+  'cautioned', 'cautions', 'cautioning',
+  'advised', 'advises', 'advising',
+  'reminded', 'reminds', 'reminding',
+  'promised', 'promises', 'promising',
+  'swore', 'swears', 'swearing',
+  'vowed', 'vows', 'vowing',
+  'assured', 'assures', 'assuring',
+  'ventured', 'ventures', 'venturing',
+  'hazarded', 'hazards', 'hazarding',
+  'offered', 'offers', 'offering',
+  'volunteered', 'volunteers', 'volunteering',
+  'drawled', 'drawls', 'drawling',
+  'purred', 'purrs', 'purring',
+  'chirped', 'chirps', 'chirping',
+  'piped', 'pipes', 'piping',
+  'sang', 'sings', 'singing',
+  'chanted', 'chants', 'chanting',
+  'recited', 'recites', 'reciting',
+  'read', 'reads', 'reading',
+  'spoke', 'speaks', 'speaking',
+  'talked', 'talks', 'talking',
+  'told', 'tells', 'telling',
+  'informed', 'informs', 'informing',
+  'addressed', 'addresses', 'addressing',
+  'greeted', 'greets', 'greeting',
+  'thanked', 'thanks', 'thanking',
+  'corrected', 'corrects', 'correcting',
+  'contradicted', 'contradicts', 'contradicting',
+  'confirmed', 'confirms', 'confirming',
+  'denied', 'denies', 'denying',
+  'refused', 'refuses', 'refusing',
+  'scolded', 'scolds', 'scolding',
+  'chided', 'chides', 'chiding',
+  'reproached', 'reproaches', 'reproaching',
+  'reproved', 'reproves', 'reproving',
+  'complained', 'complains', 'complaining',
+  'grumbled', 'grumbles', 'grumbling',
+  'whined', 'whines', 'whining',
+  'whimpered', 'whimpers', 'whimpering',
+  'wailed', 'wails', 'wailing',
+  'wept', 'weeps', 'weeping',
+  'snorted', 'snorts', 'snorting',
+  'scoffed', 'scoffs', 'scoffing',
+  'sneered', 'sneers', 'sneering',
+  'jeered', 'jeers', 'jeering',
+  'mocked', 'mocks', 'mocking',
+  'taunted', 'taunts', 'taunting',
+  'teased', 'teases', 'teasing',
+  'joked', 'jokes', 'joking',
+  'quipped', 'quips', 'quipping',
+  'chimed', 'chimes', 'chiming',
+  'pursued', 'pursues', 'pursuing',
+  'proceeded', 'proceeds', 'proceeding',
+  'amended', 'amends',
+  'boasted', 'boasts',
+  'bragged', 'brags',
+  'cheered', 'cheers',
+  'coaxed', 'coaxes',
+  'commanded', 'commands',
+  'conceded', 'concedes',
+  'corrected', 'corrects',
+  'coughed', 'coughs',
+  'croaked', 'croaks',
+  'crowed', 'crows',
+  'cursed', 'curses',
+  'decided', 'decides',
+  'directed', 'directs',
+  'encouraged', 'encourages',
+  'expostulated', 'expostulates',
+  'fretted', 'frets',
+  'huffed', 'huffs',
+  'instructed', 'instructs',
+  'intoned', 'intones',
+  'lamented', 'laments',
+  'lectured', 'lectures',
+  'lisped', 'lisps',
+  'maintained', 'maintains',
+  'marveled', 'marvelled',
+  'ordered', 'orders',
+  'praised', 'praises',
+  'prayed', 'prays',
+  'preached', 'preaches',
+  'pronounced', 'pronounces',
+  'quavered', 'quavers',
+  'raged', 'rages',
+  'raved', 'raves',
+  'reasoned', 'reasons',
+  'reassured', 'reassures',
+  'reported', 'reports',
+  'requested', 'requests',
+  'simpered', 'simpers',
+  'soliloquized', 'soliloquised',
+  'soothed', 'soothes',
+  'spat', 'spits',
+  'sputtered', 'sputters',
+  'squawked', 'squawks',
+  'squeaked', 'squeaks',
+  'squealed', 'squeals',
+  'stormed', 'storms',
+  'submitted', 'submits',
+  'taunted', 'taunts',
+  'testified', 'testifies',
+  'threatened', 'threatens',
+  'trilled', 'trills',
+  'uttered', 'utters',
+  'vociferated', 'vociferates',
+  'volunteered', 'volunteers',
+  'wheezed', 'wheezes',
+  'whooped', 'whoops',
+  'yawned', 'yawns',
+  'yelped', 'yelps',
+]);
+
+/**
+ * Multi-word phrasal speech verbs: map from verb head to allowed following particle(s).
+ */
+export const PHRASAL_SPEECH_VERBS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['went', new Set(['on'])],
+  ['goes', new Set(['on'])],
+  ['broke', new Set(['in', 'out'])],
+  ['breaks', new Set(['in', 'out'])],
+  ['put', new Set(['in'])],
+  ['puts', new Set(['in'])],
+  ['cut', new Set(['in'])],
+  ['cuts', new Set(['in'])],
+  ['burst', new Set(['out'])],
+  ['bursts', new Set(['out'])],
+  ['chimed', new Set(['in'])],
+  ['chimes', new Set(['in'])],
+  ['spoke', new Set(['up', 'out'])],
+  ['speaks', new Set(['up', 'out'])],
+  ['called', new Set(['out'])],
+  ['calls', new Set(['out'])],
+  ['cried', new Set(['out'])],
+  ['cries', new Set(['out'])],
+  ['blurted', new Set(['out'])],
+  ['blurts', new Set(['out'])],
+]);
+
+/**
+ * Transitive speech verbs whose direct object immediately following the verb is the addressee
+ * (e.g. "Clara told Julian", "Clara asked Julian").
+ */
+export const ADDRESSEE_SPEECH_VERBS: ReadonlySet<string> = new Set([
+  'told', 'tells', 'telling',
+  'asked', 'asks', 'asking',
+  'answered', 'answers', 'answering',
+  'assured', 'assures', 'assuring',
+  'informed', 'informs', 'informing',
+  'warned', 'warns', 'warning',
+  'reminded', 'reminds', 'reminding',
+  'advised', 'advises', 'advising',
+  'begged', 'begs', 'begging',
+  'implored', 'implores', 'imploring',
+  'urged', 'urges', 'urging',
+  'entreated', 'entreats', 'entreating',
+  'interrupted', 'interrupts', 'interrupting',
+  'addressed', 'addresses', 'addressing',
+  'called', 'calls', 'calling',
+  'corrected', 'corrects', 'correcting',
+  'contradicted', 'contradicts', 'contradicting',
+  'promised', 'promises', 'promising',
+  'thanked', 'thanks', 'thanking',
+  'greeted', 'greets', 'greeting',
+  'reproached', 'reproaches', 'reproaching',
+  'scolded', 'scolds', 'scolding',
+  'chided', 'chides', 'chiding',
+  'teased', 'teases', 'teasing',
+  'reassured', 'reassures', 'reassuring',
+  'commanded', 'commands', 'commanding',
+  'ordered', 'orders', 'ordering',
+  'instructed', 'instructs', 'instructing',
+  'directed', 'directs', 'directing',
+  'encouraged', 'encourages', 'encouraging',
+  'coaxed', 'coaxes', 'coaxing',
+  'soothed', 'soothes', 'soothing',
+]);
+
+/**
+ * Prepositions indicating that a following noun phrase is an object/addressee/modifier
+ * rather than the grammatical subject of a dialogue tag.
+ */
+export const PREPOSITIONS_BLOCKING_SUBJECT: ReadonlySet<string> = new Set([
+  'to', 'at', 'toward', 'towards', 'with', 'of', 'from', 'for', 'about', 'by',
+  'on', 'in', 'into', 'upon', 'beside', 'behind', 'before', 'after', 'between',
+  'near', 'against', 'over', 'under', 'like', 'than', 'without', 'around', 'through',
+]);
+
+/**
+ * Prepositions that introduce an addressee after a speech or gaze verb ("said to X", "turned to X").
+ */
+export const ADDRESSEE_PREPOSITIONS: ReadonlySet<string> = new Set([
+  'to', 'at', 'toward', 'towards',
+]);
+
+/**
+ * Generic lead-in words that commonly precede a vocative inside a quotation
+ * (e.g. "Oh, Clara,", "My dear Julian,", "Well, Miss Vance,").
+ */
+export const VOCATIVE_LEAD_INS: ReadonlySet<string> = new Set([
+  'oh', 'ah', 'well', 'yes', 'no', 'nay', 'aye', 'now', 'come', 'look', 'listen',
+  'wait', 'please', 'why', 'so', 'and', 'but', 'then', 'indeed', 'really', 'surely',
+  'my', 'dear', 'dearest', 'good', 'poor', 'old', 'little', 'sweet', 'young', 'fair',
+  'hello', 'hallo', 'hullo', 'goodbye', 'farewell', 'pardon', 'excuse', 'thank', 'thanks',
+]);
+
+/**
+ * Generic English role nouns that reliably indicate male or female gender.
+ */
+export const MALE_ROLE_NOUNS: ReadonlySet<string> = new Set([
+  'man', 'boy', 'gentleman', 'fellow', 'father', 'brother', 'uncle', 'grandfather',
+  'husband', 'son', 'nephew', 'king', 'prince', 'duke', 'count', 'baron', 'earl',
+  'lord', 'squire', 'baronet', 'knight', 'emperor', 'butler', 'footman', 'valet',
+  'landlord', 'host', 'monk', 'priest', 'clergyman', 'vicar', 'parson', 'rector',
+  'curate', 'abbot', 'bishop', 'archbishop', 'cardinal', 'pope', 'waiter', 'actor',
+  'headmaster', 'master', 'coachman', 'policeman', 'watchman', 'sailor', 'soldier',
+  'youth', 'groom', 'lad',
+]);
+
+export const FEMALE_ROLE_NOUNS: ReadonlySet<string> = new Set([
+  'woman', 'girl', 'lady', 'mother', 'sister', 'aunt', 'grandmother', 'wife',
+  'daughter', 'niece', 'queen', 'princess', 'duchess', 'countess', 'baroness',
+  'empress', 'maid', 'housekeeper', 'governess', 'nurse', 'matron', 'landlady',
+  'hostess', 'nun', 'actress', 'mistress', 'widow', 'lass', 'maiden', 'bride',
+]);
+
+/**
+ * Generic English given names with clear conventional gender (all lowercase).
+ * Derived from the standard English diminutive groups above plus common English given names.
+ */
+export const MALE_GIVEN_NAMES: ReadonlySet<string> = new Set([
+  'abraham', 'abe', 'adam', 'alan', 'allan', 'albert', 'al', 'alexander', 'alec', 'xander',
+  'alfred', 'alf', 'alfie', 'andrew', 'andy', 'drew', 'anthony', 'tony', 'archibald', 'archie',
+  'arthur', 'art', 'artie', 'augustus', 'gus', 'benjamin', 'ben', 'benny', 'benji', 'bernard',
+  'bernie', 'brian', 'bruce', 'carl', 'charles', 'charley', 'chuck', 'chas', 'christopher', 'kit',
+  'clarence', 'claude', 'clifford', 'colin', 'conrad', 'cyril', 'daniel', 'dan', 'danny',
+  'david', 'dave', 'davey', 'davy', 'dennis', 'derek', 'donald', 'douglas', 'duncan',
+  'edgar', 'edmund', 'ed', 'eddie', 'ned', 'edward', 'eddy', 'ted', 'teddy', 'edwin',
+  'elias', 'elijah', 'elliot', 'eric', 'ernest', 'eugene', 'gene', 'felix', 'ferdinand',
+  'francis', 'frank', 'frederick', 'fred', 'freddy', 'fritz', 'gabriel', 'gabe',
+  'geoffrey', 'jeffrey', 'geoff', 'jeff', 'george', 'geordie', 'gerald', 'gideon', 'gilbert', 'gil',
+  'gordon', 'graham', 'gregory', 'greg', 'guy', 'harold', 'hal', 'harry', 'hector',
+  'henry', 'hank', 'herbert', 'herb', 'herman', 'horace', 'horry', 'howard', 'hugh', 'hughie',
+  'humphrey', 'humph', 'ian', 'isaac', 'ivan', 'jack', 'jacob', 'jake', 'james', 'jim', 'jimmy',
+  'jimmie', 'jamie', 'jem', 'jasper', 'jeremiah', 'jerry', 'jerome', 'john', 'johnny', 'johnnie',
+  'jock', 'jonathan', 'jon', 'jonny', 'joseph', 'joe', 'joey', 'joshua', 'josh', 'julian', 'julius',
+  'keith', 'kenneth', 'ken', 'kenny', 'kevin', 'lance', 'lawrence', 'laurence', 'larry',
+  'leo', 'leon', 'leonard', 'len', 'lenny', 'leopold', 'leslie', 'lester', 'lewis', 'liam',
+  'lionel', 'lloyd', 'louis', 'louie', 'lucas', 'luke', 'malcolm', 'marcus', 'mark', 'martin',
+  'matthew', 'matt', 'maurice', 'morris', 'maury', 'max', 'maxwell', 'michael', 'mike', 'mick',
+  'mickey', 'miles', 'milton', 'morgan', 'moses', 'nathan', 'nathaniel', 'nate', 'nat', 'neil',
+  'neville', 'nicholas', 'nick', 'nicky', 'nigel', 'noah', 'noel', 'norman', 'oliver', 'ollie',
+  'noll', 'oscar', 'oswald', 'otto', 'owen', 'patrick', 'paddy', 'paul', 'percy', 'peter', 'pete',
+  'philip', 'phillip', 'phil', 'pip', 'quentin', 'ralph', 'raymond', 'ray', 'reginald', 'reg',
+  'reggie', 'reuben', 'richard', 'dick', 'dickie', 'rick', 'ricky', 'rich', 'richie',
+  'robert', 'rob', 'robbie', 'bob', 'bobby', 'roderick', 'rod', 'roddy', 'rodney', 'roger',
+  'roland', 'ronald', 'ron', 'ronnie', 'roy', 'rupert', 'russell', 'samuel', 'sam', 'sammy',
+  'saul', 'sebastian', 'seb', 'seth', 'sidney', 'simon', 'solomon', 'stanley', 'stephen',
+  'steven', 'steve', 'stevie', 'stewart', 'stuart', 'sylvester', 'theodore', 'theo', 'thomas',
+  'tom', 'tommy', 'timothy', 'tim', 'timmy', 'tobias', 'toby', 'trevor', 'victor', 'vincent',
+  'vince', 'vinny', 'walter', 'walt', 'wally', 'warren', 'wayne', 'wilfred', 'william', 'will',
+  'willy', 'bill', 'billy', 'winston', 'zachary', 'zach', 'zack',
+]);
+
+export const FEMALE_GIVEN_NAMES: ReadonlySet<string> = new Set([
+  'abigail', 'abby', 'abbie', 'gail', 'ada', 'adelaide', 'adele', 'agatha', 'aggie', 'agnes',
+  'nessie', 'aileen', 'alexandra', 'lexi', 'sandra', 'alice', 'allie', 'ally', 'alicia', 'alma',
+  'amanda', 'mandy', 'amelia', 'amy', 'millie', 'milly', 'angela', 'angelica', 'anita',
+  'ann', 'anna', 'anne', 'annie', 'nancy', 'nan', 'nanny', 'nanette', 'annette', 'antonia',
+  'audrey', 'augusta', 'aurora', 'barbara', 'barb', 'barbie', 'babs', 'beatrice', 'bea', 'trixie',
+  'trish', 'belinda', 'bella', 'belle', 'bertha', 'bess', 'bessie', 'beth', 'betsy', 'betty',
+  'blanche', 'bonnie', 'brenda', 'bridget', 'biddy', 'bridie', 'camilla', 'camille', 'caroline',
+  'carol', 'carrie', 'caddy', 'lina', 'catherine', 'katherine', 'katharine', 'kate', 'katie',
+  'kathy', 'kitty', 'cathy', 'cat', 'kay', 'cecilia', 'cecelia', 'cissy', 'celia', 'charlotte',
+  'lottie', 'lotta', 'chloe', 'christina', 'christine', 'chrissie', 'tina', 'clara', 'claire',
+  'clare', 'clarissa', 'claudia', 'constance', 'connie', 'cora', 'cordelia', 'cornelia', 'cynthia',
+  'daisy', 'daphne', 'deborah', 'deb', 'debbie', 'delia', 'diana', 'diane', 'dinah', 'dolores',
+  'donna', 'dora', 'doris', 'dorothea', 'dorothy', 'dot', 'dotty', 'dolly', 'edith', 'edna',
+  'eileen', 'elaine', 'eleanor', 'elinor', 'elena', 'ellie', 'ella', 'ellen', 'eliza', 'elizabeth',
+  'liz', 'lizzy', 'lizzie', 'libby', 'liza', 'eloise', 'elsie', 'emily', 'em', 'emmy', 'emma',
+  'enid', 'estelle', 'esther', 'essie', 'ethel', 'eugenia', 'eunice', 'eva', 'eve', 'evelyn',
+  'evie', 'faith', 'fanny', 'fannie', 'fiona', 'flora', 'florence', 'flo', 'flossie', 'florie',
+  'frances', 'fran', 'freda', 'frieda', 'genevieve', 'georgiana', 'georgina', 'gina', 'geraldine',
+  'gertrude', 'gertie', 'trudy', 'gladys', 'gloria', 'grace', 'greta', 'gwendolen', 'gwendolyn',
+  'hannah', 'harriet', 'hattie', 'hatty', 'hazel', 'heather', 'helen', 'helena', 'nell', 'nellie',
+  'nelly', 'lena', 'henrietta', 'hetty', 'ettie', 'netta', 'hester', 'hilda', 'honoria', 'hope',
+  'hortense', 'ida', 'imogen', 'inez', 'ingrid', 'irene', 'iris', 'irma', 'isabel', 'isabella',
+  'isabelle', 'izzy', 'ivy', 'jacqueline', 'jane', 'janet', 'janice', 'janey', 'jean', 'jeanne',
+  'jennifer', 'jen', 'jenny', 'jennie', 'jessica', 'jess', 'jessie', 'jill', 'joan', 'joanna',
+  'johanna', 'jocelyn', 'josephine', 'josie', 'joy', 'joyce', 'judith', 'judy', 'jude', 'julia',
+  'juliana', 'julie', 'juliet', 'june', 'karen', 'kathleen', 'laura', 'laurel', 'lavinia',
+  'leah', 'lenore', 'leona', 'leonora', 'letitia', 'lillian', 'lilian', 'lily', 'lilly', 'lil',
+  'linda', 'lisa', 'lois', 'lola', 'loretta', 'lorna', 'louisa', 'louise', 'lulu', 'lucia',
+  'lucille', 'lucinda', 'lucy', 'lu', 'lydia', 'lyddy', 'mabel', 'madeline', 'magdalene', 'maddy',
+  'maddie', 'madge', 'mae', 'maggie', 'maisie', 'mamie', 'marcia', 'margaret', 'marge', 'margie',
+  'margot', 'marguerite', 'maria', 'marian', 'marianne', 'marie', 'marilyn', 'marion', 'marjorie',
+  'martha', 'mary', 'matilda', 'tilly', 'mattie', 'maud', 'maude', 'maureen', 'mavis', 'may',
+  'meg', 'megan', 'melanie', 'melinda', 'melissa', 'mercedes', 'mercy', 'mildred', 'millicent',
+  'mina', 'minerva', 'minnie', 'miranda', 'miriam', 'molly', 'mona', 'monica', 'muriel', 'myrtle',
+  'nadia', 'nadine', 'naomi', 'natalie', 'natasha', 'nina', 'nora', 'norah', 'norma', 'octavia',
+  'olga', 'olive', 'olivia', 'ophelia', 'pamela', 'pansy', 'patricia', 'patty', 'patsy', 'paula',
+  'pauline', 'pearl', 'peggy', 'peg', 'penelope', 'penny', 'phebe', 'philippa', 'phoebe',
+  'phyllis', 'polly', 'portia', 'priscilla', 'prissy', 'cilla', 'prudence', 'rachel', 'rae',
+  'rebecca', 'becky', 'becca', 'regina', 'renee', 'rhoda', 'rita', 'roberta', 'rosa', 'rosalie',
+  'rosalind', 'rosamond', 'rose', 'rosemary', 'rosie', 'rowena', 'roxana', 'ruby', 'ruth',
+  'sabina', 'sadie', 'sally', 'salome', 'samantha', 'sara', 'sarah', 'selina', 'serena', 'sharon',
+  'sheila', 'shirley', 'sibyl', 'silvia', 'simone', 'sonia', 'sophia', 'sophie', 'stella',
+  'stephanie', 'sue', 'sukey', 'susan', 'susanna', 'susannah', 'susie', 'suzy', 'sybil', 'sylvia',
+  'tabitha', 'tamara', 'teresa', 'theresa', 'tess', 'tessie', 'thelma', 'theodora', 'tiffany',
+  'ursula', 'valerie', 'vanessa', 'vera', 'veronica', 'victoria', 'vicky', 'viola', 'violet',
+  'virginia', 'ginny', 'ginger', 'vivian', 'vivien', 'wanda', 'wendy', 'wilhelmina', 'winifred',
+  'winnie', 'yolanda', 'yvonne', 'zelda', 'zoe',
+]);
+
+export function inferGenderFromNameWords(
+  titleGroup: TitleGroup | null,
+  given: string | null,
+  singleWord: string | null,
+  rolePhrase: string | null,
+): InferredGender {
+  const fromTitle = genderFromTitleGroup(titleGroup);
+  if (fromTitle !== 'unknown') return fromTitle;
+
+  if (given !== null) {
+    if (MALE_GIVEN_NAMES.has(given) && !FEMALE_GIVEN_NAMES.has(given)) return 'male';
+    if (FEMALE_GIVEN_NAMES.has(given) && !MALE_GIVEN_NAMES.has(given)) return 'female';
+  }
+
+  if (singleWord !== null) {
+    if (MALE_GIVEN_NAMES.has(singleWord) && !FEMALE_GIVEN_NAMES.has(singleWord)) return 'male';
+    if (FEMALE_GIVEN_NAMES.has(singleWord) && !MALE_GIVEN_NAMES.has(singleWord)) return 'female';
+  }
+
+  if (rolePhrase !== null) {
+    const parts = rolePhrase.split(' ');
+    const head = parts[parts.length - 1] ?? '';
+    if (MALE_ROLE_NOUNS.has(head)) return 'male';
+    if (FEMALE_ROLE_NOUNS.has(head)) return 'female';
+  }
+
+  return 'unknown';
+}
+

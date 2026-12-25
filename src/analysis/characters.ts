@@ -13,14 +13,43 @@ import {
   GIVEN_NAME_COMPATIBLE_TITLES,
   getTitleGroup,
   HONORIFIC_GROUPS,
+  inferGenderFromNameWords,
   NAME_PARTICLES,
   NON_PERSON_SUFFIXES,
   NON_TERMINAL_ABBREVIATIONS,
   PERSON_SIGNAL_VERBS,
   ROLE_ADJECTIVES,
   STOPWORDS,
+  type InferredGender,
   type TitleGroup,
 } from './resources.ts';
+
+export interface ClusterSnapshot {
+  readonly offset: number;
+  readonly speakerName: string;
+  readonly gender: InferredGender;
+}
+
+export interface ClusterCausalInfo {
+  readonly id: string | null;
+  readonly promotedAtOffset: number;
+  readonly snapshots: readonly ClusterSnapshot[];
+}
+
+export interface CharacterMentionRecord {
+  readonly start: number;
+  readonly end: number;
+  readonly surface: string;
+  readonly isPossessive: boolean;
+  readonly insideQuotes: boolean;
+  readonly clusterIndex: number;
+}
+
+export interface CharacterAnalysisPass {
+  readonly characters: DiscoveredCharacter[];
+  readonly mentions: readonly CharacterMentionRecord[];
+  readonly clusters: readonly ClusterCausalInfo[];
+}
 
 interface Token {
   readonly raw: string;
@@ -43,6 +72,9 @@ interface ParsedMention {
   readonly surface: string;
   readonly normalizedKey: string;
   readonly start: number;
+  readonly end: number;
+  readonly isPossessive: boolean;
+  readonly insideQuotes: boolean;
   readonly title: string | null;
   readonly titleGroup: TitleGroup | null;
   readonly isRolePhrase: boolean;
@@ -55,11 +87,16 @@ interface ParsedMention {
 interface CharacterCluster {
   id: string | null;
   promoted: boolean;
+  promotedAtOffset: number;
   firstAppearanceOffset: number;
   lastAppearanceOffset: number;
   mentionCount: number;
   readonly titles: Set<string>;
   titleGroup: TitleGroup | null;
+  inferredGender: InferredGender;
+  malePronounVotes: number;
+  femalePronounVotes: number;
+  readonly snapshots: ClusterSnapshot[];
   readonly givens: Set<string>;
   readonly surnames: Set<string>;
   readonly singleWords: Set<string>;
@@ -277,6 +314,9 @@ function normalizeSurfaceKey(surface: string): string {
 function buildParsedMention(
   surface: string,
   start: number,
+  end: number,
+  isPossessive: boolean,
+  insideQuotes: boolean,
   title: string | null,
   titleGroup: TitleGroup | null,
   nameWords: readonly string[],
@@ -303,6 +343,9 @@ function buildParsedMention(
     surface,
     normalizedKey,
     start,
+    end,
+    isPossessive,
+    insideQuotes,
     title,
     titleGroup,
     isRolePhrase,
@@ -381,6 +424,64 @@ function pickBestCluster(
   return best;
 }
 
+function chooseClusterMainName(cluster: CharacterCluster): string {
+  let best:
+    | { display: string; count: number; firstOrder: number; wordCount: number; hasTitle: boolean; hasFullName: boolean }
+    | null = null;
+  for (const entry of cluster.surfaceCounts.values()) {
+    if (best === null) {
+      best = entry;
+      continue;
+    }
+    // Prefer the most frequently used surface so rare/noisy 1-off phrases do not override the character's primary name
+    if (entry.count !== best.count) {
+      if (entry.count > best.count) best = entry;
+      continue;
+    }
+    if (entry.hasFullName !== best.hasFullName) {
+      if (entry.hasFullName) best = entry;
+      continue;
+    }
+    if (entry.hasTitle !== best.hasTitle) {
+      if (entry.hasTitle) best = entry;
+      continue;
+    }
+    if (entry.wordCount !== best.wordCount) {
+      if (entry.wordCount > best.wordCount) best = entry;
+      continue;
+    }
+    if (entry.display.length !== best.display.length) {
+      if (entry.display.length > best.display.length) best = entry;
+      continue;
+    }
+    if (entry.firstOrder < best.firstOrder) {
+      best = entry;
+    }
+  }
+  return best ? best.display : '';
+}
+
+function getEffectiveClusterGender(cluster: CharacterCluster): InferredGender {
+  if (cluster.inferredGender !== 'unknown') return cluster.inferredGender;
+  if (cluster.malePronounVotes > cluster.femalePronounVotes && cluster.malePronounVotes >= 1) {
+    return 'male';
+  }
+  if (cluster.femalePronounVotes > cluster.malePronounVotes && cluster.femalePronounVotes >= 1) {
+    return 'female';
+  }
+  return 'unknown';
+}
+
+function recordClusterSnapshot(cluster: CharacterCluster, offset: number): void {
+  const speakerName = chooseClusterMainName(cluster);
+  const gender = getEffectiveClusterGender(cluster);
+  const last = cluster.snapshots[cluster.snapshots.length - 1];
+  if (last && last.speakerName === speakerName && last.gender === gender) {
+    return;
+  }
+  cluster.snapshots.push({ offset, speakerName, gender });
+}
+
 function addMentionToCluster(cluster: CharacterCluster, mention: ParsedMention): void {
   cluster.mentionCount += 1;
   if (mention.start > cluster.lastAppearanceOffset) {
@@ -395,6 +496,23 @@ function addMentionToCluster(cluster: CharacterCluster, mention: ParsedMention):
         cluster.titleGroup = mention.titleGroup;
       }
     }
+  }
+  const mentionGender = inferGenderFromNameWords(
+    mention.titleGroup,
+    mention.given,
+    mention.singleWord,
+    mention.isRolePhrase ? mention.normalizedKey : null,
+  );
+  if (mentionGender !== 'unknown' && cluster.inferredGender === 'unknown') {
+    cluster.inferredGender = mentionGender;
+  } else if (mention.titleGroup === 'male') {
+    cluster.inferredGender = 'male';
+  } else if (
+    mention.titleGroup === 'female-married' ||
+    mention.titleGroup === 'female-unmarried' ||
+    mention.titleGroup === 'female-any'
+  ) {
+    cluster.inferredGender = 'female';
   }
   if (mention.given !== null) {
     cluster.givens.add(mention.given);
@@ -425,6 +543,8 @@ function addMentionToCluster(cluster: CharacterCluster, mention: ParsedMention):
       hasFullName: mention.given !== null && mention.surname !== null,
     });
   }
+
+  recordClusterSnapshot(cluster, mention.start);
 }
 
 function absorbUnpromotedCluster(target: CharacterCluster, source: CharacterCluster): void {
@@ -443,6 +563,11 @@ function absorbUnpromotedCluster(target: CharacterCluster, source: CharacterClus
       }
     }
   }
+  if (target.inferredGender === 'unknown' && source.inferredGender !== 'unknown') {
+    target.inferredGender = source.inferredGender;
+  }
+  target.malePronounVotes += source.malePronounVotes;
+  target.femalePronounVotes += source.femalePronounVotes;
   for (const g of source.givens) target.givens.add(g);
   for (const s of source.surnames) target.surnames.add(s);
   for (const w of source.singleWords) target.singleWords.add(w);
@@ -495,15 +620,43 @@ function finalizeCluster(cluster: CharacterCluster): DiscoveredCharacter {
  * left-to-right pass (strict no-spoiler guarantee).
  */
 export function discoverCharacters(text: string): DiscoveredCharacter[] {
+  return analyzeCharactersPass(text).characters;
+}
+
+/**
+ * Single-pass character discovery returning both the discovered character list
+ * and the causal mention timeline used by offline rule-based speaker attribution.
+ */
+export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
   if (!text || text.trim().length === 0) {
-    return [];
+    return { characters: [], mentions: [], clusters: [] };
   }
 
   const tokens = tokenize(text);
   const clusters: CharacterCluster[] = [];
+  const absorbedInto = new Map<CharacterCluster, CharacterCluster>();
+  const rawMentions: Array<{
+    start: number;
+    end: number;
+    surface: string;
+    isPossessive: boolean;
+    insideQuotes: boolean;
+    cluster: CharacterCluster;
+  }> = [];
   const seenLowercase = new Set<string>();
   const knownCandidateWords = new Set<string>();
   let promotedCounter = 0;
+
+  // Track the sole narrative character mentioned in the current/previous sentence for causal gender cues
+  const sentenceState: {
+    subject: CharacterCluster | null;
+    mentionCount: number;
+    prevSentenceSubject: CharacterCluster | null;
+  } = {
+    subject: null,
+    mentionCount: 0,
+    prevSentenceSubject: null,
+  };
 
   function registerMention(mention: ParsedMention): void {
     for (const w of mention.nameWords) {
@@ -559,6 +712,7 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
           for (const other of partialMatches) {
             if (other !== matched && !other.promoted && isClusterCompatibleWithMention(matched, mention)) {
               absorbUnpromotedCluster(matched, other);
+              absorbedInto.set(other, matched);
               const idx = clusters.indexOf(other);
               if (idx >= 0) clusters.splice(idx, 1);
             }
@@ -625,48 +779,103 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
       }
     }
 
+    let targetCluster: CharacterCluster;
     if (matched !== null) {
       addMentionToCluster(matched, mention);
       if (!matched.promoted && matched.mentionCount >= MIN_MENTIONS_FOR_PROMOTION) {
         promotedCounter += 1;
         matched.promoted = true;
+        matched.promotedAtOffset = mention.start;
         matched.id = `char-${promotedCounter}`;
       }
-      return;
+      targetCluster = matched;
+    } else {
+      const fresh: CharacterCluster = {
+        id: null,
+        promoted: false,
+        promotedAtOffset: Number.POSITIVE_INFINITY,
+        firstAppearanceOffset: mention.start,
+        lastAppearanceOffset: mention.start,
+        mentionCount: 0,
+        titles: new Set<string>(),
+        titleGroup: mention.titleGroup,
+        inferredGender: 'unknown',
+        malePronounVotes: 0,
+        femalePronounVotes: 0,
+        snapshots: [],
+        givens: new Set<string>(),
+        surnames: new Set<string>(),
+        singleWords: new Set<string>(),
+        rolePhrases: new Set<string>(),
+        normalizedKeys: new Set<string>(),
+        surfaceCounts: new Map(),
+        surfaceOrderCounter: 0,
+      };
+      addMentionToCluster(fresh, mention);
+      clusters.push(fresh);
+      targetCluster = fresh;
     }
 
-    const fresh: CharacterCluster = {
-      id: null,
-      promoted: false,
-      firstAppearanceOffset: mention.start,
-      lastAppearanceOffset: mention.start,
-      mentionCount: 0,
-      titles: new Set<string>(),
-      titleGroup: mention.titleGroup,
-      givens: new Set<string>(),
-      surnames: new Set<string>(),
-      singleWords: new Set<string>(),
-      rolePhrases: new Set<string>(),
-      normalizedKeys: new Set<string>(),
-      surfaceCounts: new Map(),
-      surfaceOrderCounter: 0,
-    };
-    addMentionToCluster(fresh, mention);
-    clusters.push(fresh);
+    rawMentions.push({
+      start: mention.start,
+      end: mention.end,
+      surface: mention.surface,
+      isPossessive: mention.isPossessive,
+      insideQuotes: mention.insideQuotes,
+      cluster: targetCluster,
+    });
+
+    if (!mention.insideQuotes) {
+      sentenceState.mentionCount += 1;
+      sentenceState.subject = sentenceState.mentionCount === 1 ? targetCluster : null;
+    }
   }
 
   let i = 0;
   while (i < tokens.length) {
     const tok = tokens[i]!;
 
+    if (tok.sentenceStart) {
+      sentenceState.prevSentenceSubject =
+        sentenceState.mentionCount === 1 ? sentenceState.subject : null;
+      sentenceState.subject = null;
+      sentenceState.mentionCount = 0;
+    }
+
     if (!tok.isWord) {
       i += 1;
       continue;
     }
 
+    // Causal gender cue: sentence-initial "He" / "She" right after a single-character narrative sentence
+    if (
+      tok.sentenceStart &&
+      !tok.insideQuotes &&
+      sentenceState.prevSentenceSubject !== null &&
+      (tok.lower === 'he' || tok.lower === 'she')
+    ) {
+      if (tok.lower === 'he') {
+        sentenceState.prevSentenceSubject.malePronounVotes += 1;
+      } else {
+        sentenceState.prevSentenceSubject.femalePronounVotes += 1;
+      }
+      recordClusterSnapshot(sentenceState.prevSentenceSubject, tok.start);
+    }
+
     // Track lowercase words strictly before future tokens (no-spoiler)
     if (!tok.isCapitalized && !tok.isAllCaps && !tok.isSingleUpperLetter) {
       seenLowercase.add(tok.lower);
+
+      // Causal contextual gender cue: sole narrative character in the current sentence followed by his/himself/him or her/herself
+      if (!tok.insideQuotes && sentenceState.subject !== null && sentenceState.mentionCount === 1) {
+        if (tok.lower === 'his' || tok.lower === 'himself') {
+          sentenceState.subject.malePronounVotes += 1;
+          recordClusterSnapshot(sentenceState.subject, tok.start);
+        } else if (tok.lower === 'her' || tok.lower === 'herself') {
+          sentenceState.subject.femalePronounVotes += 1;
+          recordClusterSnapshot(sentenceState.subject, tok.start);
+        }
+      }
 
       // Pattern 2b: lowercase "the" + capitalized role/title OR lowercase role adjacent to speech verb
       if (tok.lower === 'the' && i + 1 < tokens.length) {
@@ -702,8 +911,9 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
             if (!NON_PERSON_SUFFIXES.has(lastLower) && (isKnownRole || hasVerbContext || alreadyKnown)) {
               const canonTitle = HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
+              const lastTok = tokens[endIdx - 1]!;
               registerMention(
-                buildParsedMention(surface, tok.start, canonTitle, titleGroup, [], true),
+                buildParsedMention(surface, tok.start, lastTok.end, lastTok.isPossessive, tok.insideQuotes, canonTitle, titleGroup, [], true),
               );
               i = endIdx;
               continue;
@@ -720,7 +930,7 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
               const canonTitle = HONORIFIC_GROUPS.has(next.lower) ? canonicalizeTitle(next.lower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
               registerMention(
-                buildParsedMention(surface, tok.start, canonTitle, titleGroup, [], true),
+                buildParsedMention(surface, tok.start, next.end, next.isPossessive, tok.insideQuotes, canonTitle, titleGroup, [], true),
               );
               seenLowercase.add(next.lower);
               i += 2;
@@ -739,7 +949,7 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
               ) {
                 const surface = `the ${next.base} ${roleTok.base}`;
                 registerMention(
-                  buildParsedMention(surface, tok.start, null, null, [], true),
+                  buildParsedMention(surface, tok.start, roleTok.end, roleTok.isPossessive, tok.insideQuotes, null, null, [], true),
                 );
                 seenLowercase.add(next.lower);
                 seenLowercase.add(roleTok.lower);
@@ -794,8 +1004,9 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
           ) {
             const canonTitle = HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
             const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
+            const lastTok = tokens[endIdx - 1]!;
             registerMention(
-              buildParsedMention(surface, tok.start, canonTitle, titleGroup, [], true),
+              buildParsedMention(surface, tok.start, lastTok.end, lastTok.isPossessive, tok.insideQuotes, canonTitle, titleGroup, [], true),
             );
             i = endIdx;
             continue;
@@ -809,7 +1020,7 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
             const canonTitle = HONORIFIC_GROUPS.has(next.lower) ? canonicalizeTitle(next.lower) : null;
             const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
             registerMention(
-              buildParsedMention(surface, tok.start, canonTitle, titleGroup, [], true),
+              buildParsedMention(surface, tok.start, next.end, next.isPossessive, tok.insideQuotes, canonTitle, titleGroup, [], true),
             );
             seenLowercase.add(next.lower);
             i += 2;
@@ -827,7 +1038,7 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
             ) {
               const surface = `the ${next.base} ${roleTok.base}`;
               registerMention(
-                buildParsedMention(surface, tok.start, null, null, [], true),
+                buildParsedMention(surface, tok.start, roleTok.end, roleTok.isPossessive, tok.insideQuotes, null, null, [], true),
               );
               seenLowercase.add(next.lower);
               seenLowercase.add(roleTok.lower);
@@ -889,8 +1100,9 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
         const isPlace = PLACE_PRONE_TITLES.has(canonTitle) && NON_PERSON_SUFFIXES.has(lastWord);
         if (!isPlace) {
           const surface = displayParts.join(' ');
+          const lastTok = tokens[endIdx - 1]!;
           registerMention(
-            buildParsedMention(surface, tok.start, canonTitle, titleGroup, nameWords, false),
+            buildParsedMention(surface, tok.start, lastTok.end, lastTok.isPossessive, tok.insideQuotes, canonTitle, titleGroup, nameWords, false),
           );
           i = endIdx;
           continue;
@@ -948,8 +1160,9 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
         // Multi-word capitalized name (e.g. "Clara Vance", "Julian H. Novak")
         if (!NON_PERSON_SUFFIXES.has(lastWord)) {
           const surface = displayParts.join(' ');
+          const lastTok = tokens[endIdx - 1]!;
           registerMention(
-            buildParsedMention(surface, tok.start, null, null, nameWords, false),
+            buildParsedMention(surface, tok.start, lastTok.end, lastTok.isPossessive, tok.insideQuotes, null, null, nameWords, false),
           );
           i = endIdx;
           continue;
@@ -988,7 +1201,7 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
 
         if (!tok.sentenceStart || isKnownWord || hasSignalVerb || isVocativeInQuotes) {
           registerMention(
-            buildParsedMention(tok.base, tok.start, null, null, [word], false),
+            buildParsedMention(tok.base, tok.start, tok.end, tok.isPossessive, tok.insideQuotes, null, null, [word], false),
           );
         }
       }
@@ -1000,7 +1213,40 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
     i += 1;
   }
 
-  return clusters
+  const clusterToIndex = new Map<CharacterCluster, number>();
+  const clusterInfos: ClusterCausalInfo[] = clusters.map((c, idx) => {
+    clusterToIndex.set(c, idx);
+    return {
+      id: c.promoted ? c.id : null,
+      promotedAtOffset: c.promoted ? c.promotedAtOffset : Number.POSITIVE_INFINITY,
+      snapshots: c.snapshots,
+    };
+  });
+
+  function resolveClusterIndex(cluster: CharacterCluster): number {
+    let cur = cluster;
+    while (absorbedInto.has(cur)) {
+      cur = absorbedInto.get(cur)!;
+    }
+    return clusterToIndex.get(cur) ?? -1;
+  }
+
+  const mentions: CharacterMentionRecord[] = [];
+  for (const m of rawMentions) {
+    const clusterIndex = resolveClusterIndex(m.cluster);
+    if (clusterIndex >= 0) {
+      mentions.push({
+        start: m.start,
+        end: m.end,
+        surface: m.surface,
+        isPossessive: m.isPossessive,
+        insideQuotes: m.insideQuotes,
+        clusterIndex,
+      });
+    }
+  }
+
+  const characters = clusters
     .filter((c) => c.promoted && c.id !== null)
     .sort((a, b) => {
       if (a.firstAppearanceOffset !== b.firstAppearanceOffset) {
@@ -1009,4 +1255,10 @@ export function discoverCharacters(text: string): DiscoveredCharacter[] {
       return (a.id ?? '').localeCompare(b.id ?? '');
     })
     .map(finalizeCluster);
+
+  return {
+    characters,
+    mentions,
+    clusters: clusterInfos,
+  };
 }
