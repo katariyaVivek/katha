@@ -44,6 +44,12 @@ export const BOOKMARK_LIMITS = {
   maxSnippetLength: 240,
 } as const;
 
+export const HIGHLIGHT_LIMITS = {
+  maxSectionTitleLength: 256,
+  maxTextLength: 1000,
+  maxNoteLength: 4000,
+} as const;
+
 /** Maximum allowed length (in UTF-16 code units) for persisted reading-position CFI strings. */
 export const MAX_CFI_LENGTH = 2048;
 
@@ -105,6 +111,32 @@ export interface SaveBookmarkInput {
   readonly createdAt?: number;
 }
 
+export interface StoredHighlight {
+  readonly id: string;
+  readonly bookId: string;
+  readonly cfi: string;
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly sectionTitle: string;
+  readonly text: string;
+  readonly note: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+}
+
+export interface SaveHighlightInput {
+  readonly id?: string;
+  readonly bookId: string;
+  readonly cfi: string;
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly sectionTitle: string;
+  readonly text: string;
+  readonly note?: string;
+  readonly createdAt?: number;
+  readonly updatedAt?: number;
+}
+
 export interface ActiveSessionState {
   readonly key: 'active';
   readonly activeBookId: string | null;
@@ -122,13 +154,15 @@ export class LibraryStorageError extends Error {
 }
 
 const DEFAULT_DB_NAME = 'katha-library';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_BOOKS = 'books';
 const STORE_BLOBS = 'blobs';
 const STORE_POSITIONS = 'positions';
 const STORE_SESSION = 'session';
 const STORE_BOOKMARKS = 'bookmarks';
 const BOOKMARKS_BY_BOOK_INDEX = 'by_bookId';
+const STORE_HIGHLIGHTS = 'highlights';
+const HIGHLIGHTS_BY_BOOK_INDEX = 'by_bookId';
 const ACTIVE_SESSION_KEY = 'active' as const;
 
 function classifyStorageError(err: unknown, fallbackMessage: string): LibraryStorageError {
@@ -227,6 +261,100 @@ function validateAndNormalizeBookmarkInput(input: SaveBookmarkInput): StoredBook
 
 function sortBookmarks(bookmarks: readonly StoredBookmark[]): StoredBookmark[] {
   return [...bookmarks].sort(
+    (a, b) =>
+      a.sectionIndex - b.sectionIndex ||
+      a.characterOffset - b.characterOffset ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+function createHighlightId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `highlight-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function normalizeHighlightText(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const collapsed = value.replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) {
+    return '';
+  }
+  return clampMetadataString(collapsed, HIGHLIGHT_LIMITS.maxTextLength);
+}
+
+function normalizeHighlightNote(value: unknown): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const normalized = value.replace(/\r\n?/g, '\n').trim();
+  if (normalized.length === 0) {
+    return '';
+  }
+  return clampMetadataString(normalized, HIGHLIGHT_LIMITS.maxNoteLength);
+}
+
+function validateAndNormalizeHighlightInput(input: SaveHighlightInput): StoredHighlight {
+  const bookId = typeof input.bookId === 'string' ? input.bookId.trim() : '';
+  if (bookId.length === 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save highlight: missing book identifier.');
+  }
+
+  const trimmedCfi = typeof input.cfi === 'string' ? input.cfi.trim() : '';
+  const safeCfi = normalizeReadingPositionCfi(trimmedCfi);
+  if (safeCfi === undefined) {
+    throw new LibraryStorageError(
+      'STORAGE_ERROR',
+      'Could not save highlight: reading location identifier is invalid or too long.',
+    );
+  }
+
+  if (!Number.isInteger(input.sectionIndex) || input.sectionIndex < 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save highlight: invalid section index.');
+  }
+  if (!Number.isInteger(input.characterOffset) || input.characterOffset < 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save highlight: invalid character offset.');
+  }
+
+  const text = normalizeHighlightText(input.text);
+  if (text.length === 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save highlight: selected text is empty.');
+  }
+
+  const rawId = typeof input.id === 'string' ? input.id.trim() : '';
+  const id = rawId.length > 0 ? rawId : createHighlightId();
+  const clampedTitle =
+    typeof input.sectionTitle === 'string'
+      ? clampMetadataString(input.sectionTitle, HIGHLIGHT_LIMITS.maxSectionTitleLength)
+      : '';
+  const sectionTitle = clampedTitle.length > 0 ? clampedTitle : `Section ${input.sectionIndex + 1}`;
+  const note = normalizeHighlightNote(input.note);
+  const now = Date.now();
+  const createdAt =
+    typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) ? input.createdAt : now;
+  const updatedAt =
+    typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : createdAt;
+
+  return {
+    id,
+    bookId,
+    cfi: safeCfi,
+    sectionIndex: input.sectionIndex,
+    characterOffset: input.characterOffset,
+    sectionTitle,
+    text,
+    note,
+    createdAt,
+    updatedAt,
+  };
+}
+
+function sortHighlights(highlights: readonly StoredHighlight[]): StoredHighlight[] {
+  return [...highlights].sort(
     (a, b) =>
       a.sectionIndex - b.sectionIndex ||
       a.characterOffset - b.characterOffset ||
@@ -347,6 +475,15 @@ export interface LibraryStore {
   listBookmarks(bookId: string): Promise<StoredBookmark[]>;
   saveBookmark(input: SaveBookmarkInput): Promise<StoredBookmark>;
   deleteBookmark(id: string): Promise<void>;
+  listHighlights?(bookId: string): Promise<StoredHighlight[]>;
+  saveHighlight?(input: SaveHighlightInput): Promise<StoredHighlight>;
+  deleteHighlight?(id: string): Promise<void>;
+}
+
+export interface IndexedDbLibraryStore extends LibraryStore {
+  listHighlights(bookId: string): Promise<StoredHighlight[]>;
+  saveHighlight(input: SaveHighlightInput): Promise<StoredHighlight>;
+  deleteHighlight(id: string): Promise<void>;
 }
 
 /**
@@ -356,7 +493,7 @@ export function createIndexedDbLibraryStore(
   dbName = DEFAULT_DB_NAME,
   idbFactory: IDBFactory | undefined = globalThis.indexedDB,
   limits?: Partial<LibraryStorageLimits>,
-): LibraryStore {
+): IndexedDbLibraryStore {
   const effectiveLimits: LibraryStorageLimits = {
     maxTotalBytes: limits?.maxTotalBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalBytes,
     maxBookCount: limits?.maxBookCount ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookCount,
@@ -401,6 +538,15 @@ export function createIndexedDbLibraryStore(
           const bookmarkStore = request.transaction?.objectStore(STORE_BOOKMARKS);
           if (bookmarkStore && !bookmarkStore.indexNames.contains(BOOKMARKS_BY_BOOK_INDEX)) {
             bookmarkStore.createIndex(BOOKMARKS_BY_BOOK_INDEX, 'bookId', { unique: false });
+          }
+        }
+        if (!db.objectStoreNames.contains(STORE_HIGHLIGHTS)) {
+          const highlightStore = db.createObjectStore(STORE_HIGHLIGHTS, { keyPath: 'id' });
+          highlightStore.createIndex(HIGHLIGHTS_BY_BOOK_INDEX, 'bookId', { unique: false });
+        } else {
+          const highlightStore = request.transaction?.objectStore(STORE_HIGHLIGHTS);
+          if (highlightStore && !highlightStore.indexNames.contains(HIGHLIGHTS_BY_BOOK_INDEX)) {
+            highlightStore.createIndex(HIGHLIGHTS_BY_BOOK_INDEX, 'bookId', { unique: false });
           }
         }
       };
@@ -590,7 +736,7 @@ export function createIndexedDbLibraryStore(
       try {
         const db = await openDb();
         const tx = db.transaction(
-          [STORE_BOOKS, STORE_BLOBS, STORE_POSITIONS, STORE_SESSION, STORE_BOOKMARKS],
+          [STORE_BOOKS, STORE_BLOBS, STORE_POSITIONS, STORE_SESSION, STORE_BOOKMARKS, STORE_HIGHLIGHTS],
           'readwrite',
         );
         const done = transactionComplete(tx);
@@ -603,6 +749,13 @@ export function createIndexedDbLibraryStore(
         );
         for (const key of bookmarkKeys) {
           bookmarksStore.delete(key);
+        }
+        const highlightsStore = tx.objectStore(STORE_HIGHLIGHTS);
+        const highlightKeys = await requestToPromise<IDBValidKey[]>(
+          highlightsStore.index(HIGHLIGHTS_BY_BOOK_INDEX).getAllKeys(id),
+        );
+        for (const key of highlightKeys) {
+          highlightsStore.delete(key);
         }
         const sessionStore = tx.objectStore(STORE_SESSION);
         const currentSession = await requestToPromise<ActiveSessionState | undefined>(
@@ -761,6 +914,75 @@ export function createIndexedDbLibraryStore(
         await done;
       } catch (err) {
         throw classifyStorageError(err, 'Could not remove bookmark from browser storage.');
+      }
+    },
+
+    async listHighlights(bookId: string): Promise<StoredHighlight[]> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_HIGHLIGHTS, 'readonly');
+        const done = transactionComplete(tx);
+        const store = tx.objectStore(STORE_HIGHLIGHTS);
+        const records = await requestToPromise<StoredHighlight[]>(
+          store.index(HIGHLIGHTS_BY_BOOK_INDEX).getAll(bookId),
+        );
+        await done;
+        const valid: StoredHighlight[] = [];
+        for (const record of records) {
+          if (!record || typeof record !== 'object') {
+            continue;
+          }
+          const safeCfi = normalizeReadingPositionCfi(record.cfi);
+          if (safeCfi === undefined) {
+            continue;
+          }
+          const safeText = normalizeHighlightText(record.text);
+          if (safeText.length === 0) {
+            continue;
+          }
+          const safeNote = normalizeHighlightNote(record.note);
+          const createdAt =
+            typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) ? record.createdAt : 0;
+          const updatedAt =
+            typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : createdAt;
+          valid.push({
+            ...record,
+            cfi: safeCfi,
+            text: safeText,
+            note: safeNote,
+            createdAt,
+            updatedAt,
+          });
+        }
+        return sortHighlights(valid);
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read saved highlights from browser storage.');
+      }
+    },
+
+    async saveHighlight(input: SaveHighlightInput): Promise<StoredHighlight> {
+      try {
+        const record = validateAndNormalizeHighlightInput(input);
+        const db = await openDb();
+        const tx = db.transaction(STORE_HIGHLIGHTS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_HIGHLIGHTS).put(record);
+        await done;
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save highlight to browser storage.');
+      }
+    },
+
+    async deleteHighlight(id: string): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_HIGHLIGHTS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_HIGHLIGHTS).delete(id);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not remove highlight from browser storage.');
       }
     },
   };

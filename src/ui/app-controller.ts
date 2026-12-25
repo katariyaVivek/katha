@@ -9,6 +9,8 @@ import {
   type BookPosition,
   type BookSession,
   type ExternalLinkActivation,
+  type HighlightSelection,
+  type HighlightSentenceStep,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
@@ -27,6 +29,7 @@ import {
   type StoredBookmark,
   type StoredBookMetadata,
   type StoredBookRecord,
+  type StoredHighlight,
   type StoredReadingPosition,
 } from '../storage';
 import { createReadAloudController } from '../speech/read-aloud';
@@ -152,10 +155,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let currentBooks: StoredBookMetadata[] = [];
   let currentBookmarks: StoredBookmark[] = [];
   let bookmarkMutationInFlight = false;
+  let currentHighlights: StoredHighlight[] = [];
+  let pendingHighlightSelection: HighlightSelection | null = null;
+  let highlightMutationInFlight = false;
   let pendingUndo: {
     readonly record: StoredBookRecord;
     readonly savedPosition: StoredReadingPosition | null;
     readonly savedBookmarks: readonly StoredBookmark[];
+    readonly savedHighlights: readonly StoredHighlight[];
   } | null = null;
 
   const status = createStatusRegion({
@@ -384,6 +391,30 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onRemoveBookmark: (bookmark) => {
         void handleRemoveBookmark(bookmark);
       },
+      onQuickHighlight: () => {
+        void handleQuickHighlight();
+      },
+      onOpenHighlightNoteComposer: () => {
+        handleOpenHighlightNoteComposer();
+      },
+      onSelectHighlightSentence: (step, extend) => {
+        handleSelectHighlightSentence(step, extend);
+      },
+      onClearHighlightSelection: () => {
+        handleClearHighlightSelection();
+      },
+      onSaveNewHighlight: (note) => {
+        void handleSaveNewHighlight(note);
+      },
+      onSelectHighlight: (highlight) => {
+        void handleSelectHighlight(highlight);
+      },
+      onSaveHighlightNote: (highlight, note) => {
+        void handleSaveHighlightNote(highlight, note);
+      },
+      onRemoveHighlight: (highlight) => {
+        void handleRemoveHighlight(highlight);
+      },
       onToggleReadAloud: () => {
         void handleToggleReadAloud();
       },
@@ -501,6 +532,29 @@ export function initKathaApp(options?: AppControllerOptions): void {
     readerView.bookmarksPanel.setBookmarks(currentBookmarks, matched?.id ?? null);
   };
 
+  const syncSessionHighlights = (session: BookSession): void => {
+    session.setHighlights?.(
+      currentHighlights.map((item) => ({
+        id: item.id,
+        cfi: item.cfi,
+        sectionIndex: item.sectionIndex,
+        hasNote: item.note.length > 0,
+      })),
+    );
+  };
+
+  const renderHighlightsList = (): void => {
+    readerView.highlightsPanel?.setHighlights(currentHighlights);
+    if (activeSession) {
+      syncSessionHighlights(activeSession);
+    }
+  };
+
+  const setPendingHighlightSelection = (selection: HighlightSelection | null): void => {
+    pendingHighlightSelection = selection;
+    readerView.setHighlightSelection?.(selection);
+  };
+
   const updateSectionControls = (session: BookSession, position: BookPosition): void => {
     readerView.updateSectionControls(session, position);
     syncActiveBookmarkState(position);
@@ -513,6 +567,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       stopReadAloud();
       readerView.closeExternalLink();
       readerView.closeFootnote();
+      setPendingHighlightSelection(null);
       announceStatus(formatSectionAnnouncement(session, position));
     } else if (lastSectionIndex !== null && isPaginatedNavigation(session)) {
       const fractionChanged =
@@ -565,6 +620,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
         readerView.showExternalLink(link);
       }
     },
+    onTextSelectionChange: (selection) => {
+      if (activeSession) {
+        setPendingHighlightSelection(selection);
+      }
+    },
   });
 
   const handleConfirmExternalLink = (link: ExternalLinkActivation): void => {
@@ -598,6 +658,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     resetTrackedPosition();
     currentBookmarks = [];
     bookmarkMutationInFlight = false;
+    currentHighlights = [];
+    pendingHighlightSelection = null;
+    highlightMutationInFlight = false;
+    readerView.setHighlightSelection?.(null);
     readerView.closeExternalLink();
     readerView.closeFootnote();
     if (activeSession) {
@@ -605,6 +669,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       activeSession = null;
       session.clearReadAloudHighlight?.();
       session.clearSearchHighlights();
+      session.clearHighlightSelection?.();
+      session.setHighlights?.([]);
       await session.close().catch(() => {});
     }
     readerView.viewport.clear();
@@ -950,6 +1016,247 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const sortBookHighlights = (highlights: readonly StoredHighlight[]): StoredHighlight[] =>
+    [...highlights].sort(
+      (a, b) =>
+        a.sectionIndex - b.sectionIndex ||
+        a.characterOffset - b.characterOffset ||
+        a.createdAt - b.createdAt ||
+        a.id.localeCompare(b.id),
+    );
+
+  const saveHighlightFromSelection = async (
+    selection: HighlightSelection,
+    rawNote: string,
+  ): Promise<void> => {
+    if (!activeSession || highlightMutationInFlight) {
+      return;
+    }
+    if (!activeBookId) {
+      announceError('Highlights are unavailable because this book could not be saved to your library.');
+      return;
+    }
+    if (typeof store.saveHighlight !== 'function') {
+      announceError('Highlights are unavailable in this storage backend.');
+      return;
+    }
+    const session = activeSession;
+    const bookId = activeBookId;
+    const sectionTitle = resolveBookmarkSectionTitle(session, selection.sectionIndex);
+    highlightMutationInFlight = true;
+    try {
+      const saved = await store.saveHighlight({
+        bookId,
+        cfi: selection.cfi,
+        sectionIndex: selection.sectionIndex,
+        characterOffset: selection.characterOffset,
+        sectionTitle,
+        text: selection.text,
+        note: rawNote,
+      });
+      if (activeSession !== session || activeBookId !== bookId) {
+        return;
+      }
+      currentHighlights = sortBookHighlights([
+        ...currentHighlights.filter((item) => item.id !== saved.id),
+        saved,
+      ]);
+      session.clearHighlightSelection?.();
+      setPendingHighlightSelection(null);
+      if (readerView.highlightsPanel?.noteInput) {
+        readerView.highlightsPanel.noteInput.value = '';
+      }
+      renderHighlightsList();
+      readerView.highlightsPanel?.setActiveHighlight(saved.id);
+      announceStatus(
+        saved.note.length > 0
+          ? `Added highlight with note in ${saved.sectionTitle}.`
+          : `Added highlight in ${saved.sectionTitle}.`,
+      );
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    } finally {
+      highlightMutationInFlight = false;
+    }
+  };
+
+  const handleQuickHighlight = async (): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    let selection = pendingHighlightSelection ?? activeSession.getSelectedTextRange?.() ?? null;
+    if (!selection) {
+      selection = activeSession.selectSentenceForHighlight?.('current', false) ?? null;
+    }
+    if (!selection) {
+      announceError('Select text or open Highlights to choose a sentence to highlight.');
+      return;
+    }
+    await saveHighlightFromSelection(selection, '');
+  };
+
+  const handleOpenHighlightNoteComposer = (): void => {
+    if (!activeSession) {
+      return;
+    }
+    let selection = pendingHighlightSelection ?? activeSession.getSelectedTextRange?.() ?? null;
+    if (!selection) {
+      selection = activeSession.selectSentenceForHighlight?.('current', false) ?? null;
+    }
+    if (selection) {
+      setPendingHighlightSelection(selection);
+    }
+    readerView.setHighlightsOpen?.(true);
+    if (selection !== null) {
+      readerView.highlightsPanel?.focusNoteInput();
+    }
+  };
+
+  const handleSelectHighlightSentence = (step: HighlightSentenceStep, extend: boolean): void => {
+    if (!activeSession) {
+      return;
+    }
+    const selection = activeSession.selectSentenceForHighlight?.(step, extend) ?? null;
+    if (!selection) {
+      announceError('No text available to select in this section.');
+      return;
+    }
+    setPendingHighlightSelection(selection);
+    const preview = selection.text.length > 80 ? `${selection.text.slice(0, 77)}...` : selection.text;
+    announceStatus(extend ? `Extended selection: "${preview}"` : `Selected sentence: "${preview}"`);
+  };
+
+  const handleClearHighlightSelection = (): void => {
+    activeSession?.clearHighlightSelection?.();
+    setPendingHighlightSelection(null);
+    announceStatus('Cleared highlight selection.');
+  };
+
+  const handleSaveNewHighlight = async (note: string): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    const selection = pendingHighlightSelection ?? activeSession.getSelectedTextRange?.() ?? null;
+    if (!selection) {
+      announceError('Select a sentence or passage before saving a highlight.');
+      return;
+    }
+    await saveHighlightFromSelection(selection, note);
+  };
+
+  const handleSelectHighlight = async (highlight: StoredHighlight): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    stopReadAloud();
+    const session = activeSession;
+    let nextPosition: BookPosition | null;
+    try {
+      nextPosition = await session.goToCfi(highlight.cfi, highlight.sectionIndex);
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+      return;
+    }
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      readerView.closeExternalLink();
+      readerView.closeFootnote();
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      readerView.highlightsPanel?.setActiveHighlight(highlight.id);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      readerView.closeHighlightsIfNarrow?.();
+      readerView.viewport.focus();
+      const total = session.sections.length;
+      const current = nextPosition.sectionIndex + 1;
+      announceStatus(`Moved to highlight in ${highlight.sectionTitle}, Section ${current} of ${total}.`);
+    } else {
+      announceError(`Could not navigate to highlight in ${highlight.sectionTitle}.`);
+    }
+  };
+
+  const handleSaveHighlightNote = async (highlight: StoredHighlight, rawNote: string): Promise<void> => {
+    if (!activeSession || highlightMutationInFlight || typeof store.saveHighlight !== 'function') {
+      return;
+    }
+    const session = activeSession;
+    const bookId = activeBookId;
+    if (!bookId) {
+      return;
+    }
+    highlightMutationInFlight = true;
+    try {
+      const saved = await store.saveHighlight({
+        id: highlight.id,
+        bookId,
+        cfi: highlight.cfi,
+        sectionIndex: highlight.sectionIndex,
+        characterOffset: highlight.characterOffset,
+        sectionTitle: highlight.sectionTitle,
+        text: highlight.text,
+        note: rawNote,
+        createdAt: highlight.createdAt,
+      });
+      if (activeSession !== session || activeBookId !== bookId) {
+        return;
+      }
+      currentHighlights = sortBookHighlights([
+        ...currentHighlights.filter((item) => item.id !== saved.id),
+        saved,
+      ]);
+      renderHighlightsList();
+      readerView.highlightsPanel?.setActiveHighlight(saved.id);
+      announceStatus(
+        saved.note.length > 0
+          ? `Saved note on highlight in ${saved.sectionTitle}.`
+          : `Cleared note on highlight in ${saved.sectionTitle}.`,
+      );
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    } finally {
+      highlightMutationInFlight = false;
+    }
+  };
+
+  const handleRemoveHighlight = async (highlight: StoredHighlight): Promise<void> => {
+    if (!activeSession || highlightMutationInFlight || typeof store.deleteHighlight !== 'function') {
+      return;
+    }
+    const session = activeSession;
+    const bookId = activeBookId;
+    const removedIndex = currentHighlights.findIndex((item) => item.id === highlight.id);
+    highlightMutationInFlight = true;
+    try {
+      await store.deleteHighlight(highlight.id);
+      if (activeSession !== session || activeBookId !== bookId) {
+        return;
+      }
+      currentHighlights = currentHighlights.filter((item) => item.id !== highlight.id);
+      renderHighlightsList();
+      if (readerView.isHighlightsOpen?.()) {
+        readerView.highlightsPanel?.focusHighlightAt(removedIndex >= 0 ? removedIndex : 0);
+      }
+      announceStatus(`Removed highlight in ${highlight.sectionTitle}.`);
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    } finally {
+      highlightMutationInFlight = false;
+    }
+  };
+
   const showReaderView = (session: BookSession): void => {
     syncTrackedPosition(session.currentPosition());
     libraryView.setHidden(true);
@@ -1011,8 +1318,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
         await session.close().catch(() => {});
         return;
       }
-      const bookmarks =
-        typeof store.listBookmarks === 'function' ? await store.listBookmarks(id).catch(() => []) : [];
+      const [bookmarks, highlights] = await Promise.all([
+        typeof store.listBookmarks === 'function' ? store.listBookmarks(id).catch(() => []) : Promise.resolve([]),
+        typeof store.listHighlights === 'function' ? store.listHighlights(id).catch(() => []) : Promise.resolve([]),
+      ]);
       if (requestToken !== openRequestToken) {
         await session.close().catch(() => {});
         return;
@@ -1020,9 +1329,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
       activeSession = session;
       activeBookId = id;
       currentBookmarks = bookmarks;
+      currentHighlights = sortBookHighlights(highlights);
       void positionStore.savePosition(id, session.currentPosition());
       showReaderView(session);
       renderBookmarksList(session.currentPosition());
+      renderHighlightsList();
       const layoutNote = session.supportsLayoutSwitching
         ? ''
         : session.currentLayout() === 'paginated'
@@ -1042,16 +1353,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
     clearPendingUndo();
     const removedIndex = currentBooks.findIndex((item) => item.id === book.id);
     try {
-      const [record, savedPosition, savedBookmarks] = await Promise.all([
+      const [record, savedPosition, savedBookmarks, savedHighlights] = await Promise.all([
         store.getBook(book.id).catch(() => null),
         positionStore.getPosition(book.id).catch(() => null),
         typeof store.listBookmarks === 'function' ? store.listBookmarks(book.id).catch(() => []) : Promise.resolve([]),
+        typeof store.listHighlights === 'function'
+          ? store.listHighlights(book.id).catch(() => [])
+          : Promise.resolve([]),
       ]);
       await store.deleteBook(book.id);
       await positionStore.removeBookPosition(book.id).catch(() => {});
       const remaining = await refreshLibraryList();
       if (record) {
-        pendingUndo = { record, savedPosition, savedBookmarks };
+        pendingUndo = { record, savedPosition, savedBookmarks, savedHighlights };
         status.announceStatus(`Removed "${book.title}" from your library.`, {
           ariaLabel: `Undo removing ${book.title}`,
         });
@@ -1104,6 +1418,24 @@ export function initKathaApp(options?: AppControllerOptions): void {
             createdAt: bookmark.createdAt,
           })
           .catch(() => {});
+      }
+      if (typeof store.saveHighlight === 'function') {
+        for (const highlight of item.savedHighlights) {
+          await store
+            .saveHighlight({
+              id: highlight.id,
+              bookId: restored.id,
+              cfi: highlight.cfi,
+              sectionIndex: highlight.sectionIndex,
+              characterOffset: highlight.characterOffset,
+              sectionTitle: highlight.sectionTitle,
+              text: highlight.text,
+              note: highlight.note,
+              createdAt: highlight.createdAt,
+              updatedAt: highlight.updatedAt,
+            })
+            .catch(() => {});
+        }
       }
       await refreshLibraryList();
       libraryView.focusBookOrOpenButton(restored.id);
@@ -1168,10 +1500,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
 
-      const bookmarks =
+      const [bookmarks, highlights] = await Promise.all([
         savedId && typeof store.listBookmarks === 'function'
-          ? await store.listBookmarks(savedId).catch(() => [])
-          : [];
+          ? store.listBookmarks(savedId).catch(() => [])
+          : Promise.resolve([]),
+        savedId && typeof store.listHighlights === 'function'
+          ? store.listHighlights(savedId).catch(() => [])
+          : Promise.resolve([]),
+      ]);
       if (requestToken !== openRequestToken) {
         await session.close().catch(() => {});
         return;
@@ -1180,11 +1516,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       activeSession = session;
       activeBookId = savedId;
       currentBookmarks = bookmarks;
+      currentHighlights = sortBookHighlights(highlights);
       if (savedId) {
         void positionStore.savePosition(savedId, session.currentPosition());
       }
       showReaderView(session);
       renderBookmarksList(session.currentPosition());
+      renderHighlightsList();
       const layoutNote = session.supportsLayoutSwitching
         ? ''
         : session.currentLayout() === 'paginated'

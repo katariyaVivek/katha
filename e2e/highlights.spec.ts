@@ -1,0 +1,456 @@
+import type { Page } from '@playwright/test';
+import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
+import { A11Y_MODES, checkAccessibility } from './a11y';
+import { expect, test } from './fixtures';
+
+function createHighlightableEpub(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:cccccccc-dddd-4eee-8fff-111111111111</dc:identifier>
+    <dc:title>Moby-Dick Highlights</dc:title>
+    <dc:creator>Herman Melville</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Loomings</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Spouter-Inn</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const fillerParagraphs = Array.from(
+    { length: 12 },
+    (_, i) =>
+      `<p>Passage ${i + 1} along the wharves of the Manhattoes, where mortal men stand fixed in ocean reveries gazing seaward past the ships from China.</p>`,
+  ).join('\n');
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: Loomings</title></head>
+  <body>
+    <h1>Chapter 1: Loomings</h1>
+    <p id="opening">Call me Ishmael. Some years ago—never mind how long precisely—having little or no money in my purse, I thought I would sail about a little and see the watery part of the world.</p>
+    ${fillerParagraphs}
+    <p>Circumambulate the city of a dreamy Sabbath afternoon. Posted like silent sentinels all around the town, stand thousands upon thousands of mortal men fixed in ocean reveries.</p>
+  </body>
+</html>`;
+
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2: The Spouter-Inn</title></head>
+  <body>
+    <h1>Chapter 2: The Spouter-Inn</h1>
+    <p id="ch2-opening">Entering that gable-ended Spouter-Inn, you found yourself in a wide, low, straggling entry with old-fashioned wainscots. It was a boggy, soggy, squitchy picture truly, enough to drive a nervous man distracted.</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+async function openEpubBuffer(page: Page, buffer: Buffer, name: string): Promise<void> {
+  await page.goto('/');
+  await page.locator('#epub-file-input').setInputFiles({
+    name,
+    mimeType: 'application/epub+zip',
+    buffer,
+  });
+  await expect(page.locator('#reader-view')).toBeVisible();
+  await expect
+    .poll(async () => page.frames().filter((frame) => frame !== page.mainFrame()).length)
+    .toBeGreaterThan(0);
+}
+
+async function countStoredHighlightsInIdb(page: Page): Promise<number> {
+  return page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open('katha-library');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      const tx = db.transaction('highlights', 'readonly');
+      const count = await new Promise<number>((resolve, reject) => {
+        const req = tx.objectStore('highlights').count();
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      return count;
+    } finally {
+      db.close();
+    }
+  });
+}
+
+async function selectTextInContentFrame(page: Page, selector: string, startOffset: number, endOffset: number): Promise<void> {
+  const contentFrame = page.frames().find((frame) => frame !== page.mainFrame());
+  expect(contentFrame).toBeTruthy();
+  await contentFrame!.evaluate(
+    ({ sel, start, end }) => {
+      const el = document.querySelector(sel);
+      if (!el || !el.firstChild) {
+        throw new Error(`Missing text node in ${sel}`);
+      }
+      const textNode = el.firstChild;
+      const range = document.createRange();
+      range.setStart(textNode, start);
+      range.setEnd(textNode, end);
+      const selection = window.getSelection();
+      if (!selection) {
+        throw new Error('window.getSelection unavailable');
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    },
+    { sel: selector, start: startOffset, end: endOffset },
+  );
+}
+
+async function inspectHighlightOverlays(page: Page): Promise<
+  Array<{
+    readonly hasNote: boolean;
+    readonly fillCount: number;
+    readonly underlineCount: number;
+    readonly noteMarkerCount: number;
+    readonly dashedUnderline: boolean;
+  }>
+> {
+  return page.evaluate(() => {
+    const results: Array<{
+      hasNote: boolean;
+      fillCount: number;
+      underlineCount: number;
+      noteMarkerCount: number;
+      dashedUnderline: boolean;
+    }> = [];
+
+    const paginator = document.querySelector('foliate-paginator') as
+      | (Element & { getContents?: () => Array<{ overlayer?: { element?: Element } }> })
+      | null;
+    const contents = paginator?.getContents?.() ?? [];
+    for (const item of contents) {
+      const svg = item?.overlayer?.element;
+      if (!svg) continue;
+      const groups = svg.querySelectorAll('g[data-katha-highlight-id]');
+      for (const group of groups) {
+        const fills = group.querySelectorAll('[data-katha-highlight-part="fill"]');
+        const underlines = group.querySelectorAll('[data-katha-highlight-part="underline"]');
+        const markers = group.querySelectorAll('[data-katha-highlight-part="note-marker"]');
+        const dashedUnderline = Array.from(underlines).some(
+          (el) => (el.getAttribute('stroke-dasharray') ?? '').trim().length > 0,
+        );
+        results.push({
+          hasNote: group.getAttribute('data-has-note') === 'true',
+          fillCount: fills.length,
+          underlineCount: underlines.length,
+          noteMarkerCount: markers.length,
+          dashedUnderline,
+        });
+      }
+    }
+    return results;
+  });
+}
+
+test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', () => {
+  test('supports pointer selection, keyboard sentence selection, editing, jumping, removal, and screen-reader announcements', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights.epub');
+
+    const highlightsToggle = page.locator('#highlights-toggle');
+    const highlightsPanel = page.locator('#highlights-panel');
+    const selectionBar = page.locator('#highlight-selection-bar');
+    const statusRegion = page.locator('#status-region');
+
+    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(highlightsPanel).toBeHidden();
+    await expect(selectionBar).toBeHidden();
+
+    // 1. Pointer text selection in Chapter 1 -> quick highlight (no note)
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await expect(selectionBar).toBeVisible();
+    await expect(selectionBar).toContainText('Call me Ishmael.');
+
+    await page.locator('#highlight-selection-save').click();
+    await expect(statusRegion).toContainText('Added highlight in Chapter 1: Loomings.');
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+    // Verify rendered SVG overlay uses more than color alone (fill + underline)
+    await expect
+      .poll(async () => {
+        const overlays = await inspectHighlightOverlays(page);
+        return overlays.length === 1 && overlays[0]!.fillCount > 0 && overlays[0]!.underlineCount > 0;
+      })
+      .toBe(true);
+
+    // 2. Navigate to Chapter 2 and create a highlight with note purely from the keyboard
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+
+    // Open #highlights-panel via Alt+Shift+H (which also selects the current sentence if none selected)
+    await page.keyboard.press('Alt+Shift+h');
+    await expect(highlightsPanel).toBeVisible();
+    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'true');
+
+    // Expand selection to include the next sentence via keyboard composer button
+    await page.locator('#highlight-select-expand').click();
+    await expect(page.locator('#highlight-selection-preview')).toContainText('Spouter-Inn');
+
+    // Add a note and save
+    await page.locator('#highlight-note-input').fill('Atmospheric tavern opening');
+    await page.locator('#highlight-save-button').click();
+    await expect(statusRegion).toContainText('Added highlight with note in Chapter 2: The Spouter-Inn.');
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(2);
+
+    // Verify noted highlight renders fill + dashed underline + note marker
+    await expect
+      .poll(async () => {
+        const overlays = await inspectHighlightOverlays(page);
+        const noted = overlays.find((item) => item.hasNote);
+        return (
+          noted !== undefined &&
+          noted.fillCount > 0 &&
+          noted.underlineCount > 0 &&
+          noted.dashedUnderline &&
+          noted.noteMarkerCount > 0
+        );
+      })
+      .toBe(true);
+
+    // Verify both highlights appear in #highlights-list in reading order
+    const items = page.locator('#highlights-list .highlight-item');
+    await expect(items).toHaveCount(2);
+    await expect(page.locator('#highlights-count')).toHaveText('2 highlights');
+    await expect(items.nth(0)).toContainText('Chapter 1: Loomings');
+    await expect(items.nth(0)).toContainText('Call me Ishmael.');
+    await expect(items.nth(1)).toContainText('Chapter 2: The Spouter-Inn');
+    await expect(items.nth(1)).toContainText('Atmospheric tavern opening');
+
+    // 3. Edit note on first highlight; Escape cancels edit without closing panel
+    await items.nth(0).locator('.highlight-edit-button').click();
+    const editTextarea = items.nth(0).locator('.highlight-edit-textarea');
+    await expect(editTextarea).toBeVisible();
+    await expect(editTextarea).toBeFocused();
+    await editTextarea.fill('Temporary draft');
+    await page.keyboard.press('Escape');
+    await expect(highlightsPanel).toBeVisible();
+    await expect(editTextarea).toBeHidden();
+    await expect(items.nth(0).locator('.highlight-edit-button')).toBeFocused();
+
+    // Re-open edit form and save the note
+    await items.nth(0).locator('.highlight-edit-button').click();
+    await items.nth(0).locator('.highlight-edit-textarea').fill('Iconic opening sentence');
+    await items.nth(0).locator('.highlight-edit-save').click();
+    await expect(statusRegion).toContainText('Saved note on highlight in Chapter 1: Loomings.');
+    await expect(items.nth(0)).toContainText('Iconic opening sentence');
+
+    // 4. Jump to Chapter 1 highlight
+    await items.nth(0).locator('.highlight-jump-button').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(statusRegion).toContainText('Moved to highlight in Chapter 1: Loomings, Section 1 of 2.');
+
+    // 5. Remove first highlight; focus moves to remaining highlight
+    await items.nth(0).locator('.highlight-remove-button').click();
+    await expect(items).toHaveCount(1);
+    await expect(page.locator('#highlights-count')).toHaveText('1 highlight');
+    await expect(items.nth(0).locator('.highlight-jump-button')).toBeFocused();
+    await expect(statusRegion).toContainText('Removed highlight in Chapter 1: Loomings.');
+
+    // Remove last highlight; focus moves to #highlights-heading
+    await items.nth(0).locator('.highlight-remove-button').click();
+    await expect(items).toHaveCount(0);
+    await expect(page.locator('#highlights-empty')).toBeVisible();
+    await expect(page.locator('#highlights-heading')).toBeFocused();
+
+    // Escape closes #highlights-panel and returns focus to #highlights-toggle
+    await page.keyboard.press('Escape');
+    await expect(highlightsPanel).toBeHidden();
+    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(highlightsToggle).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('preserves CFI-anchored highlights across typography, theme, layout changes, reload, and book-removal Undo', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-persist.epub');
+
+    // Add a highlight with note in Chapter 1 via pointer selection + note composer
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await page.locator('#highlight-selection-note').click();
+    await expect(page.locator('#highlights-panel')).toBeVisible();
+    await page.locator('#highlight-note-input').fill('Persists across layout changes');
+    await page.locator('#highlight-save-button').click();
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+    // Add a keyboard-only quick highlight in Chapter 2 via Alt+H
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await page.keyboard.press('Alt+h');
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(2);
+
+    // Change font family, font size, theme, and layout
+    await page.locator('#typography-toggle').click();
+    await page.locator('#typography-font').selectOption('sans-serif');
+    await page.locator('#typography-font-size-increase').click();
+    await page.locator('#typography-theme').selectOption('dark');
+    await page.locator('#reading-mode').selectOption('paginated');
+
+    // Jump back to Chapter 1 highlight in paginated mode and confirm overlay re-renders
+    await page.locator('#highlights-toggle').click();
+    const items = page.locator('#highlights-list .highlight-item');
+    await expect(items).toHaveCount(2);
+    await items.nth(0).locator('.highlight-jump-button').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect
+      .poll(async () => {
+        const overlays = await inspectHighlightOverlays(page);
+        return overlays.some((item) => item.hasNote && item.fillCount > 0 && item.underlineCount > 0);
+      })
+      .toBe(true);
+
+    // Full reload: verify highlights & notes persist and re-render from IndexedDB
+    await page.reload();
+    await expect(page.locator('#reader-view')).toBeVisible();
+    await page.locator('#highlights-toggle').click();
+    await expect(page.locator('#highlights-list .highlight-item')).toHaveCount(2);
+    await expect(page.locator('#highlights-list .highlight-item').nth(0)).toContainText('Persists across layout changes');
+    await expect
+      .poll(async () => {
+        const overlays = await inspectHighlightOverlays(page);
+        return overlays.some((item) => item.hasNote && item.fillCount > 0 && item.underlineCount > 0);
+      })
+      .toBe(true);
+
+    // Return to library, remove the book, verify IndexedDB highlights cascade-deleted
+    await page.locator('#back-to-library').click();
+    await expect(page.locator('#library-view')).toBeVisible();
+    await page.locator('.book-item button', { hasText: 'Remove' }).first().click();
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(0);
+
+    // Click Undo and verify book + its 2 highlights are restored
+    await page.locator('#undo-remove-button').click();
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(2);
+
+    // Re-open restored book and confirm highlights list is intact
+    await page.locator('.book-item button', { hasText: 'Read' }).first().click();
+    await expect(page.locator('#reader-view')).toBeVisible();
+    await page.locator('#highlights-toggle').click();
+    await expect(page.locator('#highlights-list .highlight-item')).toHaveCount(2);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('closes highlights panel automatically on narrow viewports after jumping', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-narrow.epub');
+
+    await page.keyboard.press('Alt+h');
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+
+    await page.locator('#highlights-toggle').click();
+    await expect(page.locator('#highlights-panel')).toBeVisible();
+
+    await page.locator('#highlights-list .highlight-jump-button').first().click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(page.locator('#highlights-panel')).toBeHidden();
+  });
+
+  for (const mode of A11Y_MODES) {
+    test(`passes accessibility checks with highlights panel open in ${mode.name}`, async ({ page }, testInfo) => {
+      await page.setViewportSize(mode.viewport);
+      await page.emulateMedia({
+        colorScheme: mode.colorScheme,
+        forcedColors: mode.forcedColors,
+        reducedMotion: mode.reducedMotion,
+      });
+
+      await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-a11y.epub');
+      await page.keyboard.press('Alt+h');
+      await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+      await page.locator('#highlights-toggle').click();
+      await expect(page.locator('#highlights-list .highlight-item')).toHaveCount(1);
+
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, mode);
+    });
+  }
+
+  for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+    test(`passes axe-core checks with highlights panel and note editor open in ${theme} theme`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await openEpubBuffer(page, createHighlightableEpub(), `moby-highlights-${theme}.epub`);
+
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-theme').selectOption(theme);
+
+      await page.keyboard.press('Alt+h');
+      await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+      await page.locator('#highlights-toggle').click();
+      const item = page.locator('#highlights-list .highlight-item').first();
+      await expect(item).toBeVisible();
+      await item.locator('.highlight-edit-button').click();
+      await expect(item.locator('.highlight-edit-textarea')).toBeVisible();
+
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: `highlights ${theme} theme note editor`,
+        viewport: { width: 1280, height: 720 },
+        colorScheme: theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+    });
+  }
+});

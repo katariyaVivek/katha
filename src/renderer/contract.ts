@@ -214,6 +214,31 @@ export interface SearchResult {
   readonly truncated: boolean;
 }
 
+/** A selected passage in an open chapter ready to be saved as a highlight. */
+export interface HighlightSelection {
+  readonly cfi: string;
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly sectionTitle: string;
+  readonly text: string;
+  readonly sentenceIndex?: number;
+  readonly sentenceCount?: number;
+}
+
+/** Lightweight highlight descriptor rendered onto chapter overlays by the renderer adapter. */
+export interface HighlightAnnotation {
+  readonly id: string;
+  readonly cfi: string;
+  readonly sectionIndex: number;
+  readonly hasNote: boolean;
+}
+
+/** Direction for keyboard-driven sentence range selection. */
+export type HighlightSentenceStep = 'current' | 'next' | 'previous';
+
+/** Callback invoked when the reader's active text selection inside chapter content changes. */
+export type TextSelectionChangeHandler = (selection: HighlightSelection | null) => void;
+
 /** Options for opening a book through a renderer adapter. */
 export interface OpenBookOptions {
   readonly layout?: ReadingLayout;
@@ -258,6 +283,10 @@ export interface BookSession {
   search(query: string, options?: SearchOptions): Promise<SearchResult>;
   goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;
   clearSearchHighlights(): void;
+  getSelectedTextRange?(): HighlightSelection | null;
+  selectSentenceForHighlight?(step?: HighlightSentenceStep, extend?: boolean): HighlightSelection | null;
+  clearHighlightSelection?(): void;
+  setHighlights?(highlights: readonly HighlightAnnotation[]): void;
   close(): Promise<void>;
 }
 

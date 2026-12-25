@@ -468,6 +468,7 @@ export interface SearchController {
   goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;
   clearSearchHighlights(): void;
   clearAttachedOverlayers(): void;
+  attachOverlayer(index: number, doc: Document, overlayer: Overlayer): void;
   handleCreateOverlayer(detail: CreateOverlayerDetail): void;
   destroy(): void;
 }
@@ -591,16 +592,23 @@ export function createSearchController(options: SearchControllerOptions): Search
     }
   };
 
+  const attachOverlayer = (index: number, doc: Document, overlayer: Overlayer): void => {
+    if (isSectionFixed(index) || isClosed()) {
+      return;
+    }
+    attachedOverlayers.set(index, { doc, overlayer });
+    if (activeHighlight && activeHighlight.sectionIndex === index) {
+      drawHighlightOnOverlayer(doc, overlayer, activeHighlight.cfi, index);
+    }
+  };
+
   const handleCreateOverlayer = (detail: CreateOverlayerDetail): void => {
     if (isSectionFixed(detail.index) || isClosed()) {
       return;
     }
     const overlayer = new Overlayer();
     detail.attach(overlayer);
-    attachedOverlayers.set(detail.index, { doc: detail.doc, overlayer });
-    if (activeHighlight && activeHighlight.sectionIndex === detail.index) {
-      drawHighlightOnOverlayer(detail.doc, overlayer, activeHighlight.cfi, detail.index);
-    }
+    attachOverlayer(detail.index, detail.doc, overlayer);
   };
 
   const search = async (query: string, searchOptions?: SearchOptions): Promise<SearchResult> => {
@@ -730,6 +738,7 @@ export function createSearchController(options: SearchControllerOptions): Search
     goToSearchMatch,
     clearSearchHighlights,
     clearAttachedOverlayers,
+    attachOverlayer,
     handleCreateOverlayer,
     destroy,
   };
