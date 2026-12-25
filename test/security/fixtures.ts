@@ -1425,6 +1425,63 @@ export function createBackslashUrlMarkerAttributionsrcEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-04 fixture: EPUB archive whose OPF manifest item uses a space-padded absolute path
+ * (`href=" /nonexistent.xhtml "`) to bypass untrimmed leading-slash checks while WHATWG URL
+ * resolution strips leading and trailing ASCII spaces.
+ */
+export function createSpacePaddedOpfAbsoluteHrefEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Space-padded OPF absolute href.</p>');
+  const opfWithSpacedAbsolute = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="evil" href=" /nonexistent.xhtml " media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter, { contentOpf: opfWithSpacedAbsolute }));
+}
+
+/**
+ * SEC-04 fixture: EPUB archive whose OPF manifest items use leading- or trailing-space-padded
+ * parent-directory traversal (`" ../../outside.xhtml"` and `"../.. "`) to evade untrimmed
+ * segment splitting while WHATWG URL resolution strips leading and trailing ASCII spaces.
+ */
+export function createSpacePaddedOpfTraversalEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Space-padded OPF manifest traversal.</p>');
+  const opfWithSpacedTraversal = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="evil-lead" href=" ../../outside.xhtml" media-type="application/xhtml+xml"/>
+    <item id="evil-trail" href="../.. " media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter, { contentOpf: opfWithSpacedTraversal }));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1779,5 +1836,19 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Backslash protocol-relative URLs (\\\\, /\\, \\/), SVG marker shorthand URLs, and attributionsrc attributes',
     expectArchiveValid: true,
     build: createBackslashUrlMarkerAttributionsrcEpub,
+  },
+  {
+    id: 'space-padded-opf-absolute-href',
+    invariantId: 'SEC-04',
+    threatCategory: 'OPF manifest href with leading/trailing spaces on absolute path',
+    expectArchiveValid: false,
+    build: createSpacePaddedOpfAbsoluteHrefEpub,
+  },
+  {
+    id: 'space-padded-opf-traversal',
+    invariantId: 'SEC-04',
+    threatCategory: 'OPF manifest href with leading/trailing spaces on parent-directory traversal',
+    expectArchiveValid: false,
+    build: createSpacePaddedOpfTraversalEpub,
   },
 ];
