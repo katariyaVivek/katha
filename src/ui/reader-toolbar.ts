@@ -1,10 +1,12 @@
 import type { ReadingLayout } from '../renderer';
+import type { ReadAloudState } from '../speech/read-aloud';
 
 export interface ReaderToolbarCallbacks {
   readonly onBackToLibrary: () => void;
   readonly onToggleToc: () => void;
   readonly onToggleSettings?: () => void;
   readonly onToggleSearch?: () => void;
+  readonly onToggleReadAloud?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
@@ -32,6 +34,8 @@ export interface ReaderToolbar {
   focusSettingsToggle(): void;
   setSearchExpanded(expanded: boolean): void;
   focusSearchToggle(): void;
+  setReadAloudState(state: ReadAloudState): void;
+  focusReadAloudToggle(): void;
   updateNavigationState(state: ToolbarNavigationState): void;
 }
 
@@ -75,6 +79,13 @@ export function createReaderToolbar(
   searchToggleButton.setAttribute('aria-expanded', 'false');
   searchToggleButton.setAttribute('aria-controls', 'search-panel');
   searchToggleButton.textContent = 'Search';
+
+  const readAloudButton = document.createElement('button');
+  readAloudButton.id = 'read-aloud-toggle';
+  readAloudButton.type = 'button';
+  readAloudButton.className = 'button';
+  readAloudButton.setAttribute('aria-pressed', 'false');
+  readAloudButton.textContent = 'Read aloud';
 
   const modeGroup = document.createElement('div');
   modeGroup.className = 'reader-mode-group';
@@ -127,7 +138,15 @@ export function createReaderToolbar(
   nextSectionButton.textContent = 'Next section';
 
   navGroup.append(prevSectionButton, sectionIndicator, nextSectionButton);
-  root.append(backToLibraryButton, tocToggleButton, settingsToggleButton, searchToggleButton, modeGroup, navGroup);
+  root.append(
+    backToLibraryButton,
+    tocToggleButton,
+    settingsToggleButton,
+    searchToggleButton,
+    readAloudButton,
+    modeGroup,
+    navGroup,
+  );
 
   backToLibraryButton.addEventListener('click', callbacks.onBackToLibrary);
   tocToggleButton.addEventListener('click', callbacks.onToggleToc);
@@ -136,6 +155,9 @@ export function createReaderToolbar(
   });
   searchToggleButton.addEventListener('click', () => {
     callbacks.onToggleSearch?.();
+  });
+  readAloudButton.addEventListener('click', () => {
+    callbacks.onToggleReadAloud?.();
   });
   readingModeSelect.addEventListener('change', () => {
     const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
@@ -185,6 +207,21 @@ export function createReaderToolbar(
     },
     focusSearchToggle(): void {
       searchToggleButton.focus();
+    },
+    setReadAloudState(state: ReadAloudState): void {
+      if (state === 'playing') {
+        readAloudButton.setAttribute('aria-pressed', 'true');
+        readAloudButton.textContent = 'Pause read aloud';
+      } else if (state === 'paused') {
+        readAloudButton.setAttribute('aria-pressed', 'mixed');
+        readAloudButton.textContent = 'Resume read aloud';
+      } else {
+        readAloudButton.setAttribute('aria-pressed', 'false');
+        readAloudButton.textContent = 'Read aloud';
+      }
+    },
+    focusReadAloudToggle(): void {
+      readAloudButton.focus();
     },
     updateNavigationState(state: ToolbarNavigationState): void {
       sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;

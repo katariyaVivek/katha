@@ -192,6 +192,7 @@ function createFakeSession(
     scrollPage: vi.fn(() => false),
     scrollToEdge: vi.fn(() => false),
     readPrefixText: vi.fn(async () => ({ text: '', position: { sectionIndex: 0, characterOffset: 0 }, sections: [] })),
+    readSectionSentences: vi.fn(async () => []),
     search: vi.fn(async (query: string) => ({ query, matches: [], truncated: false })),
     goToSearchMatch: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     clearSearchHighlights: vi.fn(),

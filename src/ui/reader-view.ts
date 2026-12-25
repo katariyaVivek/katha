@@ -9,6 +9,7 @@ import {
   type SearchMatch,
   type TocItem,
 } from '../renderer';
+import type { ReadAloudState } from '../speech/read-aloud';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
@@ -57,6 +58,7 @@ export interface ReaderViewCallbacks {
   readonly onSearchClear?: () => void;
   readonly onSelectSearchMatch?: (match: SearchMatch) => void;
   readonly onSearchClose?: () => void;
+  readonly onToggleReadAloud?: () => void;
 }
 
 export interface ReaderView {
@@ -83,6 +85,7 @@ export interface ReaderView {
   closeFootnote(options?: { readonly restoreFocus?: boolean }): void;
   setTypographyValues(typography: ReadingTypography): void;
   setThemeValue(theme: ReadingTheme): void;
+  setReadAloudState(state: ReadAloudState): void;
   setSelectedTocHref(href: string | null): void;
   syncTocLocation(session: BookSession, position: BookPosition): void;
   updateSectionControls(session: BookSession, position: BookPosition): void;
@@ -250,6 +253,12 @@ export function createReaderView(
       }
       setSearchOpen(!searchOpen);
     },
+    onToggleReadAloud: () => {
+      if (root.hidden) {
+        return;
+      }
+      callbacks.onToggleReadAloud?.();
+    },
     onLayoutChange: callbacks.onLayoutChange,
     onNavigatePrevious: callbacks.onNavigatePrevious,
     onNavigateNext: callbacks.onNavigateNext,
@@ -336,6 +345,7 @@ export function createReaderView(
     toolbar.setLayoutValue(session.currentLayout());
     toolbar.setLayoutDisabled(!session.supportsLayoutSwitching);
     toolbar.setSettingsDisabled(false);
+    toolbar.setReadAloudState('idle');
     typographyPanel.setTypographyDisabled(!session.supportsTypography);
     typographyPanel.setValues(session.currentTypography());
     renderTocList(tocPanel.list, session.toc, (item) => {
@@ -353,6 +363,7 @@ export function createReaderView(
     setSearchOpen(false);
     searchPanel.clear();
     tocPanel.clear();
+    toolbar.setReadAloudState('idle');
     mainEl.classList.remove('is-reading');
     root.hidden = true;
   };
@@ -455,6 +466,9 @@ export function createReaderView(
     },
     setThemeValue(theme: ReadingTheme): void {
       typographyPanel.setThemeValue(theme);
+    },
+    setReadAloudState(state: ReadAloudState): void {
+      toolbar.setReadAloudState(state);
     },
     setSelectedTocHref(href: string | null): void {
       selectedTocHref = href;
