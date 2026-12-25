@@ -90,6 +90,10 @@ describe('AxeScoreReporter', () => {
         value: 3,
         better: 'lower',
       },
+      'axe.scans': {
+        value: 3,
+        better: 'higher',
+      },
     });
   });
 
@@ -361,6 +365,10 @@ describe('AxeScoreReporter', () => {
       'axe.violations': {
         value: 0,
         better: 'lower',
+      },
+      'axe.scans': {
+        value: 2,
+        better: 'higher',
       },
     });
   });

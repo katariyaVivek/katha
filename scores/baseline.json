@@ -3,6 +3,10 @@
     "value": 0,
     "better": "lower"
   },
+  "axe.scans": {
+    "value": 116,
+    "better": "higher"
+  },
   "w3c.passRate": {
     "value": 0.96875,
     "better": "higher"
