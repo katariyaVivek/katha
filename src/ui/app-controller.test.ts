@@ -124,8 +124,7 @@ vi.mock('./library-view', () => ({
 }));
 
 vi.mock('./reader-view', () => ({
-  isPaginatedNavigation: (session: BookSession) =>
-    session.currentLayout() === 'paginated' || !session.supportsLayoutSwitching,
+  isPaginatedNavigation: (session: BookSession) => session.currentLayout() === 'paginated',
   createReaderView: (
     _mainEl: unknown,
     _layout: unknown,
@@ -1308,5 +1307,77 @@ describe('initKathaApp search coordination', () => {
     expect(readAloudStates.at(-1)).toBe('idle');
     expect(suppressionStates.at(-1)).toBe(false);
     expect(statusCalls).toContain('Switched to paginated mode.');
+  });
+
+  it('omits layout from renderer.open when no explicit layout preference is stored, and passes it after user switches layout', async () => {
+    setupControllerDom();
+    const storageData = new Map<string, string>();
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      localStorage: {
+        getItem: (key: string) => storageData.get(key) ?? null,
+        setItem: (key: string, value: string) => {
+          storageData.set(key, value);
+        },
+      },
+      matchMedia: () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
+    });
+
+    const openSpy = vi.fn(async () => createFakeSession('Flow Test Book'));
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: openSpy,
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'flow-1',
+          title: 'Flow Test Book',
+          authors: ['Author'],
+          fileName: 'flow.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('flow-1');
+    await vi.waitFor(() => {
+      expect(openSpy).toHaveBeenCalledTimes(1);
+    });
+    const firstCallOptions = (openSpy.mock.calls[0] as unknown[] | undefined)?.[1] as { layout?: string } | undefined;
+    expect(firstCallOptions?.layout).toBeUndefined();
+
+    // Explicit layout switch persists the preference and passes it on subsequent opens
+    capturedReaderHandlers!.onLayoutChange('paginated');
+    capturedLibraryHandlers!.onReadBook('flow-1');
+    await vi.waitFor(() => {
+      expect(openSpy).toHaveBeenCalledTimes(2);
+    });
+    const secondCallOptions = (openSpy.mock.calls[1] as unknown[] | undefined)?.[1] as { layout?: string } | undefined;
+    expect(secondCallOptions?.layout).toBe('paginated');
   });
 });

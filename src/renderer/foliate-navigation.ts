@@ -1,8 +1,8 @@
 import type { BookPosition, ReadingLayout, SectionInfo } from './contract';
+import type { FoliateRendererElement } from './foliate-lifecycle';
 import type { ResolvedNavigationTarget } from './foliate-position';
 import { stripHrefFragment } from './foliate-toc';
 import type { EPUB } from './vendor/foliate-js/epub.js';
-import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export function resolveHrefTarget(
@@ -123,7 +123,7 @@ export function resolveCfiTarget(
 export interface NavigationControllerOptions {
   readonly book: EPUB;
   readonly sections: readonly SectionInfo[];
-  readonly getRendererEl: () => Paginator | FixedLayout | null;
+  readonly getRendererEl: () => FoliateRendererElement | null;
   readonly isFixedLayout: boolean;
   readonly getActiveLayout: () => ReadingLayout;
   readonly getPosition: () => BookPosition;

@@ -7,7 +7,7 @@ import {
   type ReadingLayout,
   type RenditionOrientation,
 } from '../renderer';
-import { createReaderView } from './reader-view';
+import { createReaderView, isPaginatedNavigation } from './reader-view';
 
 interface StubElement {
   readonly nodeType: 1;
@@ -839,5 +839,14 @@ describe('ReaderView.handleContentKeydown', () => {
     readerView.showSession(createFakeSession('scrolled', true, 'ltr', 'landscape'));
     expect(banner.hidden).toBe(true);
     expect(zoomGroup.hidden).toBe(true);
+
+    // Roll-layout book (scrolled, supportsLayoutSwitching=false) uses scrolled navigation and hides zoom controls
+    const rollSession = createFakeSession('scrolled', false, 'ltr', 'auto');
+    expect(isPaginatedNavigation(rollSession)).toBe(false);
+    readerView.showSession(rollSession);
+    expect(zoomGroup.hidden).toBe(true);
+    expect(banner.hidden).toBe(true);
+    const readingModeSelect = dom.elementsById.get('reading-mode')!;
+    expect(readingModeSelect.disabled).toBe(true);
   });
 });

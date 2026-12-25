@@ -16,10 +16,11 @@ import {
   type ReadingTypography,
   type RenditionOrientation,
 } from './contract';
-import { closeFoliateSession, mountFoliateView } from './foliate-lifecycle';
+import { closeFoliateSession, mountFoliateView, type FoliateRendererElement } from './foliate-lifecycle';
 import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
 import { createNavigationController } from './foliate-navigation';
 import { createPositionTracker } from './foliate-position';
+import type { FoliateRollMode } from './foliate-roll';
 import { createScrollController } from './foliate-scroll';
 import { createSearchController } from './foliate-search';
 import {
@@ -30,10 +31,20 @@ import {
   normalizeTheme,
   normalizeTypography,
 } from './foliate-styles';
-import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
-import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export { inspectEpubMetadata };
+
+export type NormalizedRenditionFlow = 'paginated' | 'scrolled-doc' | 'scrolled-continuous' | 'auto';
+
+export function normalizeRenditionFlow(value: unknown): NormalizedRenditionFlow {
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'paginated' || normalized === 'scrolled-doc' || normalized === 'scrolled-continuous') {
+      return normalized;
+    }
+  }
+  return 'auto';
+}
 
 export function normalizeRenditionOrientation(value: unknown): RenditionOrientation {
   if (typeof value === 'string') {
@@ -100,21 +111,38 @@ export class FoliateBookRenderer implements BookRenderer {
 
     const pageProgressionDirection: PageProgressionDirection = book.dir === 'rtl' ? 'rtl' : 'ltr';
     const isFixedLayout = book.rendition?.layout === 'pre-paginated';
+    const isRollLayout = book.rendition?.layout === 'roll';
+    const packageFlow = normalizeRenditionFlow(book.rendition?.flow);
     const renditionOrientation: RenditionOrientation = normalizeRenditionOrientation(book.rendition?.orientation);
-    const supportsLayoutSwitching = !isFixedLayout;
-    const supportsTypography = !isFixedLayout;
+    const supportsLayoutSwitching = !isFixedLayout && !isRollLayout;
+    const supportsTypography = !isFixedLayout && !isRollLayout;
     let activeZoom: FixedLayoutZoom = DEFAULT_FIXED_LAYOUT_ZOOM;
     let activeLayout: ReadingLayout = isFixedLayout
       ? 'paginated'
-      : options?.layout === 'paginated'
-        ? 'paginated'
-        : 'scrolled';
+      : isRollLayout
+        ? 'scrolled'
+        : options?.layout !== undefined
+          ? options.layout
+          : packageFlow === 'paginated'
+            ? 'paginated'
+            : 'scrolled';
+    let activeRollMode: FoliateRollMode | null = isFixedLayout
+      ? null
+      : isRollLayout
+        ? 'roll'
+        : options?.layout === undefined && packageFlow === 'scrolled-continuous'
+          ? 'continuous'
+          : null;
     let activeTypography: ReadingTypography = normalizeTypography(options?.typography);
     let activeTheme: ReadingTheme | undefined = normalizeTheme(options?.theme);
 
+    const container = this.container;
+    const onContentKeydown = this.onContentKeydown;
+    const onFootnoteActivate = this.onFootnoteActivate;
     let closed = false;
-    let rendererEl: Paginator | FixedLayout | null = null;
+    let rendererEl: FoliateRendererElement | null = null;
     let detachContainerKeydown: (() => void) | null = null;
+    let layoutSwitchToken = 0;
 
     const assertOpen = (): void => {
       if (closed) {
@@ -135,7 +163,9 @@ export class FoliateBookRenderer implements BookRenderer {
     };
 
     const styles = createReaderStylesManager(
-      isFixedLayout ? FIXED_LAYOUT_CONTENT_STYLES : buildReaderContentStyles(activeTypography, activeTheme),
+      isFixedLayout || isRollLayout
+        ? FIXED_LAYOUT_CONTENT_STYLES
+        : buildReaderContentStyles(activeTypography, activeTheme),
     );
 
     const scroll = createScrollController({
@@ -176,6 +206,7 @@ export class FoliateBookRenderer implements BookRenderer {
         metadata,
         sections,
         isFixedLayout,
+        rollMode: activeRollMode,
         activeLayout,
         initialMargins: activeTypography.margins,
         initialIndex,
@@ -242,6 +273,65 @@ export class FoliateBookRenderer implements BookRenderer {
           return;
         }
         activeLayout = layout;
+        if (rendererEl && activeRollMode !== null && container) {
+          const targetContainer = container;
+          const previousRenderer = rendererEl;
+          const currentPos = positions.getPosition();
+          activeRollMode = null;
+          layoutSwitchToken += 1;
+          const switchToken = layoutSwitchToken;
+          detachContainerKeydown?.();
+          detachContainerKeydown = null;
+          try {
+            previousRenderer.destroy();
+          } catch {
+            // Ignore cleanup errors on already-detached elements
+          }
+          previousRenderer.remove();
+          rendererEl = null;
+          void mountFoliateView({
+            container: targetContainer,
+            book,
+            closeZip,
+            metadata,
+            sections,
+            isFixedLayout: false,
+            rollMode: null,
+            activeLayout: layout,
+            initialMargins: activeTypography.margins,
+            initialIndex: currentPos.sectionIndex,
+            initialPosition: currentPos,
+            styles,
+            scroll,
+            ...(onContentKeydown !== undefined ? { onContentKeydown } : {}),
+            ...(onFootnoteActivate !== undefined ? { onFootnoteActivate } : {}),
+            onCreateOverlayer: searchController.handleCreateOverlayer,
+            onRelocate: positions.handleRelocate,
+            setRendererEl: (el) => {
+              if (!closed && switchToken === layoutSwitchToken) {
+                rendererEl = el;
+              }
+            },
+            getRendererEl: () => rendererEl,
+          }).then((mounted) => {
+            if (closed || switchToken !== layoutSwitchToken) {
+              try {
+                mounted.rendererEl.destroy();
+              } catch {
+                // Ignore cleanup errors
+              }
+              mounted.rendererEl.remove();
+              mounted.detachContainerKeydown?.();
+              return;
+            }
+            rendererEl = mounted.rendererEl;
+            detachContainerKeydown = mounted.detachContainerKeydown;
+            if (layout === 'paginated') {
+              positions.refreshBoundaries();
+            }
+          });
+          return;
+        }
         if (rendererEl) {
           rendererEl.setAttribute('flow', layout);
         }
@@ -289,7 +379,7 @@ export class FoliateBookRenderer implements BookRenderer {
           return;
         }
         activeTheme = nextTheme;
-        if (isFixedLayout) {
+        if (isFixedLayout || isRollLayout) {
           return;
         }
         styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());

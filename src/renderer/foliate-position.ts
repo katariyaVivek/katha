@@ -6,10 +6,9 @@ import {
   type PrefixText,
   type SectionInfo,
 } from './contract';
+import type { FoliateRendererElement } from './foliate-lifecycle';
 import { buildSentencePosition, extractSectionSentences } from './sentence-anchor';
 import type { EPUB } from './vendor/foliate-js/epub.js';
-import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
-import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export interface ResolvedNavigationTarget {
   readonly index: number;
@@ -32,7 +31,7 @@ function clampSectionFraction(fraction: unknown): number | undefined {
 function resolveBookBoundaries(
   sectionIndex: number,
   sections: readonly SectionInfo[],
-  rendererEl: Paginator | FixedLayout | null,
+  rendererEl: FoliateRendererElement | null,
 ): { readonly atStart: boolean; readonly atEnd: boolean } {
   const candidate = rendererEl as { readonly atStart?: unknown; readonly atEnd?: unknown } | null;
   const atStart =
@@ -79,7 +78,7 @@ export interface PositionTrackerOptions {
   readonly sections: readonly SectionInfo[];
   readonly metadata: BookMetadata;
   readonly initialPosition: BookPosition;
-  readonly getRendererEl?: () => Paginator | FixedLayout | null;
+  readonly getRendererEl?: () => FoliateRendererElement | null;
   readonly onPositionChange?: (position: BookPosition) => void;
   readonly isClosed: () => boolean;
   readonly assertOpen: () => void;

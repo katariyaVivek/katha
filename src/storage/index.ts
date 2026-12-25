@@ -28,6 +28,7 @@ export {
 export {
   DEFAULT_READING_PREFERENCES,
   isReadingTheme,
+  loadExplicitLayoutPreference,
   loadReadingPreferences,
   READING_PREFERENCES_STORAGE_KEY,
   READING_PREFERENCES_VERSION,

@@ -125,6 +125,50 @@ export function loadReadingPreferences(storage?: PreferencesStorageLike | null):
 }
 
 /**
+ * Returns the user's explicitly saved layout preference if present in localStorage,
+ * or `undefined` when no explicit layout override has been saved (so package-level
+ * `rendition:flow` metadata can be honored).
+ *
+ * Legacy v1 records with a valid `layout` and no `layoutExplicit` flag are treated
+ * as explicit overrides for backward compatibility.
+ */
+export function loadExplicitLayoutPreference(storage?: PreferencesStorageLike | null): ReadingLayout | undefined {
+  const target = resolveStorage(storage);
+  if (!target) {
+    return undefined;
+  }
+
+  let raw: string | null;
+  try {
+    raw = target.getItem(READING_PREFERENCES_STORAGE_KEY);
+  } catch {
+    return undefined;
+  }
+
+  if (!raw) {
+    return undefined;
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') {
+      return undefined;
+    }
+
+    const record = parsed as Record<string, unknown>;
+    if (record.version !== READING_PREFERENCES_VERSION) {
+      return undefined;
+    }
+    if (record.layoutExplicit === false) {
+      return undefined;
+    }
+    return isReadingLayout(record.layout) ? record.layout : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Persists reading preferences to localStorage under a single versioned key.
  * Falls back gracefully without throwing when storage is unavailable or blocked.
  */
@@ -133,6 +177,10 @@ export function saveReadingPreferences(
   storage?: PreferencesStorageLike | null,
 ): ReadingPreferences {
   const current = loadReadingPreferences(storage);
+  const hadExplicitLayout = loadExplicitLayoutPreference(storage) !== undefined;
+  const isExplicitLayoutUpdate = 'layout' in update && isReadingLayout(update.layout);
+  const hasExplicitLayout = isExplicitLayoutUpdate || hadExplicitLayout;
+
   const nextTheme: ReadingTheme | undefined =
     'theme' in update
       ? isReadingTheme(update.theme)
@@ -153,7 +201,8 @@ export function saveReadingPreferences(
   const target = resolveStorage(storage);
   if (target) {
     try {
-      target.setItem(READING_PREFERENCES_STORAGE_KEY, JSON.stringify(next));
+      const serialized = hasExplicitLayout ? next : { ...next, layoutExplicit: false };
+      target.setItem(READING_PREFERENCES_STORAGE_KEY, JSON.stringify(serialized));
     } catch {
       // Ignore storage write errors (e.g. private browsing or quota exceeded)
     }

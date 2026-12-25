@@ -299,7 +299,7 @@ class View {
         if (this.#column) this.columnize(layout)
         else this.scrolled(layout)
     }
-    scrolled({ gap, columnWidth }) {
+    scrolled({ gap, columnWidth, alignXCenter }) {
         const vertical = this.#vertical
         const doc = this.document
         setStylesImportant(doc.documentElement, {
@@ -311,12 +311,18 @@ class View {
         })
         setStylesImportant(doc.body, {
             [vertical ? 'max-height' : 'max-width']: `${columnWidth}px`,
-            'margin': 'auto',
+            ...(alignXCenter
+                ? {
+                    'width': 'fit-content',
+                    'margin-left': 'auto',
+                    'margin-right': 'auto',
+                }
+                : { 'margin': 'auto' }),
         })
         this.setImageSize()
         this.expand()
     }
-    columnize({ width, height, gap, columnWidth }) {
+    columnize({ width, height, gap, columnWidth, alignXCenter }) {
         const vertical = this.#vertical
         this.#size = vertical ? height : width
 
@@ -342,8 +348,16 @@ class View {
         })
         setStylesImportant(doc.body, {
             'max-height': 'none',
-            'max-width': 'none',
-            'margin': '0',
+            'max-width': alignXCenter ? '100%' : 'none',
+            ...(alignXCenter
+                ? {
+                    'width': 'fit-content',
+                    'margin-top': '0',
+                    'margin-bottom': '0',
+                    'margin-left': 'auto',
+                    'margin-right': 'auto',
+                }
+                : { 'margin': '0' }),
         })
         this.setImageSize()
         this.expand()
@@ -404,6 +418,8 @@ class View {
             const { margin } = this.#layout
             const padding = this.#vertical ? `0 ${margin}px` : `${margin}px 0`
             this.#element.style.padding = padding
+            this.#element.style.marginLeft = this.#layout.alignXCenter ? 'auto' : ''
+            this.#element.style.marginRight = this.#layout.alignXCenter ? 'auto' : ''
             this.#iframe.style[side] = `${expandedSize}px`
             this.#element.style[side] = `${expandedSize}px`
             this.#iframe.style[otherSide] = '100%'
@@ -732,6 +748,7 @@ export class Paginator extends HTMLElement {
         // So we apply the inverse, f⁻¹ = -x / (x - 1) to the column gap.
         const gap = -g / (g - 1) * size
 
+        const alignXCenter = Boolean(this.sections?.[this.#index]?.alignXCenter)
         const flow = this.getAttribute('flow')
         if (flow === 'scrolled') {
             // FIXME: vertical-rl only, not -lr
@@ -744,10 +761,10 @@ export class Paginator extends HTMLElement {
             this.#header.replaceChildren()
             this.#footer.replaceChildren()
 
-            return { flow, margin, gap, columnWidth }
+            return { flow, margin, gap, columnWidth, alignXCenter }
         }
 
-        const divisor = Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
+        const divisor = alignXCenter ? 1 : Math.min(maxColumnCount, Math.ceil(size / maxInlineSize))
         const columnWidth = (size / divisor) - gap
         this.setAttribute('dir', effectiveRtl ? 'rtl' : 'ltr')
 
@@ -768,7 +785,7 @@ export class Paginator extends HTMLElement {
         this.#header.replaceChildren(...heads)
         this.#footer.replaceChildren(...feet)
 
-        return { height, width, margin, gap, columnWidth }
+        return { height, width, margin, gap, columnWidth, alignXCenter }
     }
     render() {
         if (!this.#view) return

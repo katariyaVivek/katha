@@ -1088,6 +1088,10 @@ const getPageSpread = properties => {
     }
 }
 
+const hasAlignXCenter = properties =>
+    properties.includes('rendition:align-x-center')
+    || properties.includes('align-x-center')
+
 const getDisplayOptions = doc => {
     if (!doc) return null
     return {
@@ -1170,6 +1174,7 @@ ${doc.querySelector('parsererror').innerText}`)
                 cfi: this.resources.cfis[index],
                 linear,
                 pageSpread: getPageSpread(properties),
+                alignXCenter: hasAlignXCenter(properties),
                 resolveHref: href => resolveURL(href, item.href),
                 mediaOverlay: item.mediaOverlay
                     ? this.resources.getItemByID(item.mediaOverlay) : null,

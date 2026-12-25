@@ -218,6 +218,14 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `lay-pp-embedded-images-svg` | `lay` | Verifies a pre-paginated SVG-wrapped image book renders its centered Title image and flush 2-page SVG `<image>` spreads with painted pixels. |
 | `lay-pp-images-in-spine` | `lay` | Verifies direct raster PNG spine items render inside `STRICT_EPUB_CSP` XHTML wrappers with natural fixed-layout dimensions and painted pixels instead of text fallbacks. |
 | `lay-pp-images-mixed` | `lay` | Verifies a mixed pre-paginated spine renders XHTML pages (Title, A+B, E+F) and direct spine PNG pages (C+D) in order with `STRICT_EPUB_CSP` and valid dimensions. |
+| `lay-pkg-flow-paginated` | `lay` | Verifies package-level `rendition:flow=paginated` opens in paginated mode (`<foliate-paginator flow="paginated">`) when no user layout override is stored. |
+| `lay-pkg-flow-scrolled-doc` | `lay` | Verifies package-level `rendition:flow=scrolled-doc` opens in single-document scrolled mode (`<foliate-paginator flow="scrolled">`) when no user layout override is stored. |
+| `lay-pkg-flow-scrolled-continuous` | `lay` | Verifies package-level `rendition:flow=scrolled-continuous` stacks multiple spine documents in a single continuous scroll surface (`<foliate-roll mode="continuous">`). |
+| `lay-reflow-align-x-center` | `lay` | Verifies spine-level `rendition:align-x-center` horizontally centers the section content within the viewport in reflowable layout. |
+| `lay-roll-embedded-images` | `lay` | Verifies EPUB 3.4 `rendition:layout=roll` renders XHTML-embedded image spine items stacked vertically with zero vertical gap and locks layout/zoom controls. |
+| `lay-roll-embedded-images-svg` | `lay` | Verifies EPUB 3.4 `rendition:layout=roll` renders SVG-wrapped image spine items stacked vertically with zero vertical gap and non-zero painted geometry. |
+| `lay-roll-images-in-spine` | `lay` | Verifies EPUB 3.4 `rendition:layout=roll` renders direct raster image spine items wrapped with `STRICT_EPUB_CSP` stacked vertically with zero vertical gap. |
+| `lay-roll-images-mixed` | `lay` | Verifies EPUB 3.4 `rendition:layout=roll` renders a mixed spine of XHTML-embedded images and direct raster PNG spine items stacked vertically with zero vertical gap. |
 
 ## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
 
