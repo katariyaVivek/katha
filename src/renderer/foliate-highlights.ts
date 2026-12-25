@@ -20,6 +20,22 @@ import type { Overlayer } from './vendor/foliate-js/overlayer.js';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const HIGHLIGHT_KEY_PREFIX = 'katha-highlight-';
 const HIGHLIGHT_PREVIEW_KEY = 'katha-highlight-preview';
+const FORCED_COLORS_QUERY = '(forced-colors: active)';
+
+function getForcedColorsMediaQuery(): MediaQueryList | null {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return null;
+  }
+  try {
+    return window.matchMedia(FORCED_COLORS_QUERY);
+  } catch {
+    return null;
+  }
+}
+
+export function isForcedColorsActive(): boolean {
+  return Boolean(getForcedColorsMediaQuery()?.matches);
+}
 
 export interface HighlightVisualPalette {
   readonly fill: string;
@@ -29,11 +45,23 @@ export interface HighlightVisualPalette {
   readonly previewStroke: string;
 }
 
-export function getHighlightPalette(theme?: ReadingTheme): HighlightVisualPalette {
+export function getHighlightPalette(
+  theme?: ReadingTheme,
+  forcedColors: boolean = isForcedColorsActive(),
+): HighlightVisualPalette {
+  if (forcedColors) {
+    return {
+      fill: 'Highlight',
+      fillOpacity: '0.24',
+      stroke: 'CanvasText',
+      previewFill: 'Highlight',
+      previewStroke: 'Highlight',
+    };
+  }
   if (theme === 'high-contrast') {
     return {
       fill: '#fde047',
-      fillOpacity: '0.32',
+      fillOpacity: '0.18',
       stroke: '#ffffff',
       previewFill: '#9cc2ff',
       previewStroke: '#ffffff',
@@ -71,10 +99,17 @@ export interface DrawAccessibleHighlightOptions {
   readonly hasNote: boolean;
   readonly theme?: ReadingTheme;
   readonly writingMode?: string;
+  readonly forcedColors?: boolean;
 }
 
 function createSvgElement(tag: string): SVGElement {
   return document.createElementNS(SVG_NS, tag);
+}
+
+function applyForcedColorAdjust(element: SVGElement, forcedColors: boolean): void {
+  if (forcedColors && element.style && typeof element.style.setProperty === 'function') {
+    element.style.setProperty('forced-color-adjust', 'auto');
+  }
 }
 
 /**
@@ -87,11 +122,13 @@ export function drawAccessibleHighlight(
   rects: Iterable<DOMRectReadOnly>,
   options: DrawAccessibleHighlightOptions,
 ): SVGElement {
-  const palette = getHighlightPalette(options.theme);
+  const forcedColors = options.forcedColors ?? isForcedColorsActive();
+  const palette = getHighlightPalette(options.theme, forcedColors);
   const isVertical = options.writingMode === 'vertical-rl' || options.writingMode === 'vertical-lr';
   const g = createSvgElement('g');
   g.setAttribute('data-katha-highlight-id', options.id);
   g.setAttribute('data-has-note', options.hasNote ? 'true' : 'false');
+  applyForcedColorAdjust(g, forcedColors);
 
   const validRects: DOMRectReadOnly[] = [];
   for (const rect of rects) {
@@ -152,11 +189,13 @@ export function drawAccessibleHighlight(
 
 export function drawSelectionPreview(
   rects: Iterable<DOMRectReadOnly>,
-  options?: { readonly theme?: ReadingTheme },
+  options?: { readonly theme?: ReadingTheme; readonly forcedColors?: boolean },
 ): SVGElement {
-  const palette = getHighlightPalette(options?.theme);
+  const forcedColors = options?.forcedColors ?? isForcedColorsActive();
+  const palette = getHighlightPalette(options?.theme, forcedColors);
   const g = createSvgElement('g');
   g.setAttribute('data-katha-highlight-preview', 'true');
+  applyForcedColorAdjust(g, forcedColors);
 
   for (const rect of rects) {
     if (rect.width <= 0 || rect.height <= 0) {
@@ -364,7 +403,12 @@ export function createHighlightsController(options: HighlightsControllerOptions)
         ...(activeTheme !== undefined ? { theme: activeTheme } : {}),
         ...(writingMode !== undefined ? { writingMode } : {}),
       };
-      overlayer.add(key, range, (rects) => drawAccessibleHighlight(rects, drawOptions));
+      overlayer.add(key, range, (rects) =>
+        drawAccessibleHighlight(rects, {
+          ...drawOptions,
+          forcedColors: isForcedColorsActive(),
+        }),
+      );
       return true;
     } catch {
       return false;
@@ -393,9 +437,11 @@ export function createHighlightsController(options: HighlightsControllerOptions)
     removeOverlayKey(overlayer, HIGHLIGHT_PREVIEW_KEY);
     if (activePreview && activePreview.sectionIndex === sectionIndex) {
       try {
-        const previewOptions = activeTheme !== undefined ? { theme: activeTheme } : undefined;
         overlayer.add(HIGHLIGHT_PREVIEW_KEY, activePreview.range, (rects) =>
-          drawSelectionPreview(rects, previewOptions),
+          drawSelectionPreview(rects, {
+            ...(activeTheme !== undefined ? { theme: activeTheme } : {}),
+            forcedColors: isForcedColorsActive(),
+          }),
         );
       } catch {
         // Ignore detached preview range
@@ -664,6 +710,21 @@ export function createHighlightsController(options: HighlightsControllerOptions)
     }
   };
 
+  const forcedColorsMql = getForcedColorsMediaQuery();
+  const handleForcedColorsChange = (): void => {
+    if (isClosed()) {
+      return;
+    }
+    redraw();
+  };
+  if (forcedColorsMql) {
+    if (typeof forcedColorsMql.addEventListener === 'function') {
+      forcedColorsMql.addEventListener('change', handleForcedColorsChange);
+    } else if (typeof forcedColorsMql.addListener === 'function') {
+      forcedColorsMql.addListener(handleForcedColorsChange);
+    }
+  }
+
   const clearAttachedOverlayers = (): void => {
     attachedOverlayers.clear();
     drawnKeysBySection.clear();
@@ -671,6 +732,13 @@ export function createHighlightsController(options: HighlightsControllerOptions)
   };
 
   const destroy = (): void => {
+    if (forcedColorsMql) {
+      if (typeof forcedColorsMql.removeEventListener === 'function') {
+        forcedColorsMql.removeEventListener('change', handleForcedColorsChange);
+      } else if (typeof forcedColorsMql.removeListener === 'function') {
+        forcedColorsMql.removeListener(handleForcedColorsChange);
+      }
+    }
     if (pendingRedrawFrame !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(pendingRedrawFrame);
       pendingRedrawFrame = null;

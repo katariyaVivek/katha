@@ -453,4 +453,225 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
       });
     });
   }
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`uses system colors with >= 3:1 stroke contrast against Canvas in forced-colors ${colorScheme} mode`, async ({
+      page,
+    }) => {
+      const parseRgb = (rgb: string): [number, number, number] => {
+        const match = rgb.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+        if (!match) {
+          throw new Error(`Expected rgb() color, got: ${rgb}`);
+        }
+        return [Number(match[1]), Number(match[2]), Number(match[3])];
+      };
+      const luminance = ([r, g, b]: [number, number, number]): number => {
+        const linearize = (channel: number): number => {
+          const s = channel / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        };
+        return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+      };
+      const contrastRatio = (c1: [number, number, number], c2: [number, number, number]): number => {
+        const l1 = luminance(c1);
+        const l2 = luminance(c2);
+        const lighter = Math.max(l1, l2);
+        const darker = Math.min(l1, l2);
+        return (lighter + 0.05) / (darker + 0.05);
+      };
+
+      const readOverlayColors = () =>
+        page.evaluate(() => {
+          const canvasProbe = document.createElement('div');
+          canvasProbe.style.backgroundColor = 'Canvas';
+          document.body.appendChild(canvasProbe);
+          const canvasBg = getComputedStyle(canvasProbe).backgroundColor;
+          canvasProbe.remove();
+
+          const paginator = document.querySelector('foliate-paginator') as
+            | (Element & { getContents?: () => Array<{ overlayer?: { element?: Element } }> })
+            | null;
+          const contents = paginator?.getContents?.() ?? [];
+          let saved: {
+            forcedColorAdjust: string;
+            fillAttr: string | null;
+            strokeAttr: string | null;
+            computedStroke: string;
+          } | null = null;
+          let preview: {
+            forcedColorAdjust: string;
+            fillAttr: string | null;
+            strokeAttr: string | null;
+            computedStroke: string;
+          } | null = null;
+
+          for (const item of contents) {
+            const svg = item?.overlayer?.element;
+            if (!svg) continue;
+            const group = svg.querySelector('g[data-katha-highlight-id]');
+            if (group) {
+              const fill = group.querySelector('[data-katha-highlight-part="fill"]');
+              const underline = group.querySelector('[data-katha-highlight-part="underline"]');
+              if (fill && underline) {
+                saved = {
+                  forcedColorAdjust: getComputedStyle(group).forcedColorAdjust,
+                  fillAttr: fill.getAttribute('fill'),
+                  strokeAttr: underline.getAttribute('stroke'),
+                  computedStroke: getComputedStyle(underline).stroke,
+                };
+              }
+            }
+            const previewGroup = svg.querySelector('g[data-katha-highlight-preview="true"]');
+            if (previewGroup) {
+              const rect = previewGroup.querySelector('rect');
+              if (rect) {
+                preview = {
+                  forcedColorAdjust: getComputedStyle(previewGroup).forcedColorAdjust,
+                  fillAttr: rect.getAttribute('fill'),
+                  strokeAttr: rect.getAttribute('stroke'),
+                  computedStroke: getComputedStyle(rect).stroke,
+                };
+              }
+            }
+          }
+
+          return { canvasBg, saved, preview };
+        });
+
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      await openEpubBuffer(page, createHighlightableEpub(), `moby-highlights-forced-${colorScheme}.epub`);
+
+      // Select high-contrast theme explicitly to verify forced-colors overrides hex strokes
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-theme').selectOption('high-contrast');
+
+      // Save a highlight and also create an active sentence selection preview
+      await page.keyboard.press('Alt+h');
+      await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+      await page.keyboard.press('Alt+Shift+h');
+      await expect(page.locator('#highlights-panel')).toBeVisible();
+      await page.locator('#highlight-select-next').click();
+
+      await expect
+        .poll(async () => {
+          const snapshot = await readOverlayColors();
+          return Boolean(snapshot.saved && snapshot.preview);
+        })
+        .toBe(true);
+
+      const activeSnapshot = await readOverlayColors();
+      const canvasRgb = parseRgb(activeSnapshot.canvasBg);
+
+      expect(activeSnapshot.saved).not.toBeNull();
+      expect(activeSnapshot.saved!.forcedColorAdjust).toBe('auto');
+      expect(activeSnapshot.saved!.fillAttr).toBe('Highlight');
+      expect(activeSnapshot.saved!.strokeAttr).toBe('CanvasText');
+      expect(contrastRatio(parseRgb(activeSnapshot.saved!.computedStroke), canvasRgb)).toBeGreaterThanOrEqual(3);
+
+      expect(activeSnapshot.preview).not.toBeNull();
+      expect(activeSnapshot.preview!.forcedColorAdjust).toBe('auto');
+      expect(activeSnapshot.preview!.fillAttr).toBe('Highlight');
+      expect(activeSnapshot.preview!.strokeAttr).toBe('Highlight');
+      expect(contrastRatio(parseRgb(activeSnapshot.preview!.computedStroke), canvasRgb)).toBeGreaterThanOrEqual(3);
+
+      // Toggle forced-colors off and confirm controller redraws back to high-contrast hex strokes
+      await page.emulateMedia({ colorScheme, forcedColors: 'none' });
+      await expect
+        .poll(async () => (await readOverlayColors()).saved?.strokeAttr)
+        .toBe('#ffffff');
+
+      // Toggle forced-colors back on and confirm controller redraws back to system colors
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      await expect
+        .poll(async () => (await readOverlayColors()).saved?.strokeAttr)
+        .toBe('CanvasText');
+    });
+  }
+
+  test('preserves >= 7:1 contrast for unvisited and visited links under saved highlights in high-contrast theme', async ({
+    page,
+  }) => {
+    const parseRgb = (rgb: string): [number, number, number] => {
+      const match = rgb.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+      if (!match) {
+        throw new Error(`Expected rgb() color, got: ${rgb}`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    };
+    const blend = (
+      top: [number, number, number],
+      bottom: [number, number, number],
+      alpha: number,
+    ): [number, number, number] => [
+      top[0] * alpha + bottom[0] * (1 - alpha),
+      top[1] * alpha + bottom[1] * (1 - alpha),
+      top[2] * alpha + bottom[2] * (1 - alpha),
+    ];
+    const luminance = ([r, g, b]: [number, number, number]): number => {
+      const linearize = (channel: number): number => {
+        const s = channel / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+    };
+    const contrastRatio = (c1: [number, number, number], c2: [number, number, number]): number => {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      const lighter = Math.max(l1, l2);
+      const darker = Math.min(l1, l2);
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'none' });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-high-contrast-links.epub');
+
+    await page.locator('#typography-toggle').click();
+    await page.locator('#typography-theme').selectOption('high-contrast');
+
+    await page.keyboard.press('Alt+h');
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+    const overlayStyle = await page.evaluate(() => {
+      const paginator = document.querySelector('foliate-paginator') as
+        | (Element & { getContents?: () => Array<{ doc?: Document; overlayer?: { element?: Element } }> })
+        | null;
+      const contents = paginator?.getContents?.() ?? [];
+      for (const item of contents) {
+        const svg = item?.overlayer?.element;
+        if (!svg) continue;
+        const fill = svg.querySelector('g[data-katha-highlight-id] [data-katha-highlight-part="fill"]');
+        const underline = svg.querySelector('g[data-katha-highlight-id] [data-katha-highlight-part="underline"]');
+        if (fill && underline && item.doc?.body) {
+          return {
+            bodyBg: getComputedStyle(item.doc.body).backgroundColor,
+            fillColor: getComputedStyle(fill).fill,
+            fillOpacity: Number.parseFloat(getComputedStyle(fill).fillOpacity),
+            underlineStroke: getComputedStyle(underline).stroke,
+          };
+        }
+      }
+      return null;
+    });
+
+    expect(overlayStyle).not.toBeNull();
+    expect(overlayStyle!.fillOpacity).toBeCloseTo(0.18, 2);
+
+    const bgRgb = parseRgb(overlayStyle!.bodyBg);
+    const fillRgb = parseRgb(overlayStyle!.fillColor);
+    const underlineRgb = parseRgb(overlayStyle!.underlineStroke);
+    const blendedBg = blend(fillRgb, bgRgb, overlayStyle!.fillOpacity);
+
+    const unvisitedLinkRgb: [number, number, number] = [0x9c, 0xc2, 0xff]; // #9cc2ff
+    const visitedLinkRgb: [number, number, number] = [0xd0, 0xb3, 0xff]; // #d0b3ff
+
+    for (const linkRgb of [unvisitedLinkRgb, visitedLinkRgb]) {
+      expect(contrastRatio(linkRgb, blendedBg)).toBeGreaterThanOrEqual(7);
+      const overlaidLink = blend(fillRgb, linkRgb, overlayStyle!.fillOpacity);
+      expect(contrastRatio(overlaidLink, blendedBg)).toBeGreaterThanOrEqual(7);
+    }
+    expect(contrastRatio(underlineRgb, bgRgb)).toBeCloseTo(21, 1);
+  });
 });
