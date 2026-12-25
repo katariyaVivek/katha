@@ -6,12 +6,11 @@ import type {
   SearchSnippet,
   SectionInfo,
 } from './contract';
+import type { FoliateRendererElement } from './foliate-lifecycle';
 import type { ResolvedNavigationTarget } from './foliate-position';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 import { fromRange, joinIndir } from './vendor/foliate-js/epubcfi.js';
-import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import { Overlayer } from './vendor/foliate-js/overlayer.js';
-import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export const DEFAULT_MAX_SEARCH_RESULTS = 200;
 export const DEFAULT_SNIPPET_CONTEXT_CHARS = 45;
@@ -455,7 +454,7 @@ export interface CreateOverlayerDetail {
 export interface SearchControllerOptions {
   readonly book: EPUB;
   readonly sections: readonly SectionInfo[];
-  readonly getRendererEl: () => Paginator | FixedLayout | null;
+  readonly getRendererEl: () => FoliateRendererElement | null;
   readonly isFixedLayout: boolean;
   readonly getPosition: () => BookPosition;
   readonly setPosition: (next: BookPosition, notify?: boolean) => BookPosition;
@@ -544,7 +543,7 @@ export function createSearchController(options: SearchControllerOptions): Search
     }
   };
 
-  const applyActiveHighlight = (rendererEl: Paginator | FixedLayout | null): void => {
+  const applyActiveHighlight = (rendererEl: FoliateRendererElement | null): void => {
     if (isFixedLayout || !activeHighlight) {
       return;
     }

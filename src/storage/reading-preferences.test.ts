@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_READING_PREFERENCES,
+  loadExplicitLayoutPreference,
   loadReadingPreferences,
   READING_PREFERENCES_STORAGE_KEY,
   READING_PREFERENCES_VERSION,
@@ -220,5 +221,34 @@ describe('reading-preferences storage', () => {
     expect(loaded.layout).toBe('paginated');
     expect(loaded.fontFamily).toBe('serif');
     expect(loaded.theme).toBeUndefined();
+  });
+
+  it('distinguishes explicit layout preferences from implicit defaults via loadExplicitLayoutPreference', () => {
+    const storage = createMemoryStorage();
+    expect(loadExplicitLayoutPreference(null)).toBeUndefined();
+    expect(loadExplicitLayoutPreference(storage)).toBeUndefined();
+
+    // Saving only typography/theme without an explicit layout keeps explicit layout undefined
+    saveReadingPreferences({ fontSize: 120, theme: 'sepia' }, storage);
+    expect(loadExplicitLayoutPreference(storage)).toBeUndefined();
+    expect(loadReadingPreferences(storage).layout).toBe('scrolled');
+
+    // Explicitly saving layout records it as explicit
+    saveReadingPreferences({ layout: 'paginated' }, storage);
+    expect(loadExplicitLayoutPreference(storage)).toBe('paginated');
+
+    // Subsequent non-layout updates preserve the explicit layout
+    saveReadingPreferences({ fontFamily: 'serif' }, storage);
+    expect(loadExplicitLayoutPreference(storage)).toBe('paginated');
+
+    // Switching explicitly back to scrolled still marks layout as explicit
+    saveReadingPreferences({ layout: 'scrolled' }, storage);
+    expect(loadExplicitLayoutPreference(storage)).toBe('scrolled');
+
+    // Legacy v1 record without layoutExplicit flag is treated as explicit
+    const legacyStorage = createMemoryStorage({
+      [READING_PREFERENCES_STORAGE_KEY]: JSON.stringify({ version: 1, layout: 'paginated' }),
+    });
+    expect(loadExplicitLayoutPreference(legacyStorage)).toBe('paginated');
   });
 });

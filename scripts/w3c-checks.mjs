@@ -4748,4 +4748,558 @@ export const W3C_CHECKS = [
       'Verifies a mixed pre-paginated spine renders XHTML pages (Title, A+B, E+F) and direct spine PNG pages (C+D) in order with STRICT_EPUB_CSP and valid dimensions.',
     run: (ctx) => checkFxlImagesMixed(ctx),
   },
+  // --- Rendition Flow, Alignment, and Roll Layout ---
+  {
+    id: 'lay-pkg-flow-paginated',
+    group: 'lay',
+    description:
+      'Verifies package rendition:flow=paginated opens in paginated column mode when no explicit user layout preference is saved.',
+    run: (ctx) => checkPkgFlowPaginated(ctx),
+  },
+  {
+    id: 'lay-pkg-flow-scrolled-doc',
+    group: 'lay',
+    description:
+      'Verifies package rendition:flow=scrolled-doc opens in single-section scrolled mode (<foliate-paginator flow="scrolled">).',
+    run: (ctx) => checkPkgFlowScrolledDoc(ctx),
+  },
+  {
+    id: 'lay-pkg-flow-scrolled-continuous',
+    group: 'lay',
+    description:
+      'Verifies package rendition:flow=scrolled-continuous mounts <foliate-roll mode="continuous"> and stacks multiple spine sections in a single continuous vertical scroll stream.',
+    run: (ctx) => checkPkgFlowScrolledContinuous(ctx),
+  },
+  {
+    id: 'lay-reflow-align-x-center',
+    group: 'lay',
+    description:
+      'Verifies spine item properties="rendition:align-x-center" horizontally centers the reflowable content block in the reading viewport.',
+    run: (ctx) => checkReflowAlignXCenter(ctx),
+  },
+  {
+    id: 'lay-roll-embedded-images',
+    group: 'lay',
+    description:
+      'Verifies EPUB 3.4 rendition:layout=roll with XHTML-embedded images mounts <foliate-roll mode="roll">, stacks spine frames vertically with zero gap, renders painted images, and scrolls continuously.',
+    run: (ctx) => checkRollLayout(ctx, { mode: 'xhtml' }),
+  },
+  {
+    id: 'lay-roll-embedded-images-svg',
+    group: 'lay',
+    description:
+      'Verifies EPUB 3.4 rendition:layout=roll with SVG plates mounts <foliate-roll mode="roll">, stacks Title XHTML and SVG plates vertically with zero gap, renders painted SVG images, and scrolls continuously.',
+    run: (ctx) => checkRollLayout(ctx, { mode: 'svg' }),
+  },
+  {
+    id: 'lay-roll-images-in-spine',
+    group: 'lay',
+    description:
+      'Verifies EPUB 3.4 rendition:layout=roll with direct raster PNG spine items renders STRICT_EPUB_CSP XHTML wrappers stacked vertically with zero gap and painted pixels.',
+    run: (ctx) => checkRollLayout(ctx, { mode: 'spine' }),
+  },
+  {
+    id: 'lay-roll-images-mixed',
+    group: 'lay',
+    description:
+      'Verifies EPUB 3.4 rendition:layout=roll with mixed XHTML and direct spine PNG items renders all frames in spine order with zero gap, STRICT_EPUB_CSP, and painted pixels.',
+    run: (ctx) => checkRollLayout(ctx, { mode: 'mixed' }),
+  },
 ];
+
+async function getStackedRollFrames(page) {
+  const result = [];
+  for (const frame of page.frames()) {
+    if (!frame.url().startsWith('blob:')) continue;
+    try {
+      const frameEl = await frame.frameElement();
+      const box = await frameEl.boundingBox();
+      if (!box || box.width <= 0 || box.height <= 0) continue;
+      const ready = await frame.evaluate(
+        () => document.readyState === 'complete' && Boolean(document.documentElement),
+      );
+      if (!ready) continue;
+      result.push({ frame, box });
+    } catch {
+      // Frame may be navigating or detached
+    }
+  }
+  result.sort((a, b) => a.box.y - b.box.y);
+  return result;
+}
+
+async function checkPkgFlowPaginated(ctx) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const hostState = await ctx.page.evaluate(() => {
+    const paginator = document.querySelector('foliate-paginator');
+    const roll = document.querySelector('foliate-roll');
+    const select = document.querySelector('#reading-mode');
+    return {
+      hasPaginator: Boolean(paginator),
+      flow: paginator?.getAttribute('flow') ?? null,
+      hasRoll: Boolean(roll),
+      layoutSelectValue: select && 'value' in select ? select.value : null,
+    };
+  });
+
+  if (!hostState.hasPaginator || hostState.hasRoll) {
+    return {
+      pass: false,
+      detail: `Expected <foliate-paginator> for rendition:flow=paginated (paginator=${hostState.hasPaginator}, roll=${hostState.hasRoll})`,
+    };
+  }
+  if (hostState.flow !== 'paginated' || hostState.layoutSelectValue !== 'paginated') {
+    return {
+      pass: false,
+      detail: `Expected paginated flow on open without user override (flow="${hostState.flow}", select="${hostState.layoutSelectValue}")`,
+    };
+  }
+
+  const columnized = await pollUntil(async () => {
+    const colWidth = await settled.frame
+      .evaluate(() => getComputedStyle(document.documentElement).columnWidth)
+      .catch(() => null);
+    return colWidth && colWidth !== 'auto' && parseFloat(colWidth) > 0 ? colWidth : null;
+  }, 4000);
+
+  if (!columnized) {
+    return {
+      pass: false,
+      detail: 'Chapter document was not columnized in paginated mode (column-width remained auto)',
+    };
+  }
+
+  return {
+    pass: true,
+    detail: `Honored package rendition:flow=paginated (flow="paginated", select="paginated", column-width=${columnized})`,
+  };
+}
+
+async function checkPkgFlowScrolledDoc(ctx) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const hostState = await ctx.page.evaluate(() => {
+    const paginator = document.querySelector('foliate-paginator');
+    const roll = document.querySelector('foliate-roll');
+    const select = document.querySelector('#reading-mode');
+    return {
+      hasPaginator: Boolean(paginator),
+      flow: paginator?.getAttribute('flow') ?? null,
+      hasRoll: Boolean(roll),
+      layoutSelectValue: select && 'value' in select ? select.value : null,
+    };
+  });
+
+  if (!hostState.hasPaginator || hostState.hasRoll) {
+    return {
+      pass: false,
+      detail: `Expected single-section <foliate-paginator> for scrolled-doc (paginator=${hostState.hasPaginator}, roll=${hostState.hasRoll})`,
+    };
+  }
+  if (hostState.flow !== 'scrolled' || hostState.layoutSelectValue !== 'scrolled') {
+    return {
+      pass: false,
+      detail: `Expected scrolled flow on open (flow="${hostState.flow}", select="${hostState.layoutSelectValue}")`,
+    };
+  }
+
+  const blobFrames = ctx.page.frames().filter((f) => f.url().startsWith('blob:'));
+  if (blobFrames.length !== 1) {
+    return {
+      pass: false,
+      detail: `Expected 1 mounted chapter frame in scrolled-doc mode, found ${blobFrames.length}`,
+    };
+  }
+
+  const colWidth = await settled.frame
+    .evaluate(() => getComputedStyle(document.documentElement).columnWidth)
+    .catch(() => null);
+  if (colWidth && colWidth !== 'auto') {
+    return {
+      pass: false,
+      detail: `Expected non-columnized document in scrolled-doc mode, got column-width=${colWidth}`,
+    };
+  }
+
+  return {
+    pass: true,
+    detail: 'Honored package rendition:flow=scrolled-doc with single-section <foliate-paginator flow="scrolled">',
+  };
+}
+
+async function checkPkgFlowScrolledContinuous(ctx) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const hostState = await ctx.page.evaluate(() => {
+    const roll = document.querySelector('foliate-roll');
+    const paginator = document.querySelector('foliate-paginator');
+    const select = document.querySelector('#reading-mode');
+    return {
+      hasRoll: Boolean(roll),
+      mode: roll?.getAttribute('mode') ?? null,
+      hasPaginator: Boolean(paginator),
+      layoutSelectValue: select && 'value' in select ? select.value : null,
+    };
+  });
+
+  if (!hostState.hasRoll || hostState.hasPaginator || hostState.mode !== 'continuous') {
+    return {
+      pass: false,
+      detail: `Expected <foliate-roll mode="continuous"> (roll=${hostState.hasRoll}, mode="${hostState.mode}", paginator=${hostState.hasPaginator})`,
+    };
+  }
+
+  const frames = await pollUntil(async () => {
+    const list = await getStackedRollFrames(ctx.page);
+    return list.length >= 2 ? list : null;
+  }, 5000);
+
+  if (!frames) {
+    const current = await getStackedRollFrames(ctx.page);
+    return {
+      pass: false,
+      detail: `Expected >=2 stacked spine frames in scrolled-continuous mode, found ${current.length}`,
+    };
+  }
+
+  const verticalOrderOk = frames[1].box.y >= frames[0].box.y + frames[0].box.height - 2;
+  if (!verticalOrderOk) {
+    return {
+      pass: false,
+      detail: `Section 2 did not stack below section 1 (y0=${frames[0].box.y.toFixed(1)}, h0=${frames[0].box.height.toFixed(1)}, y1=${frames[1].box.y.toFixed(1)})`,
+    };
+  }
+
+  const initialTopY = frames[0].box.y;
+  await ctx.page.locator('#reader-viewport').focus();
+  await ctx.page.keyboard.press('PageDown');
+
+  const scrolled = await pollUntil(async () => {
+    const after = await getStackedRollFrames(ctx.page);
+    if (after.length === 0) return null;
+    return after[0].box.y < initialTopY - 20 ? after[0].box.y : null;
+  }, 3000);
+
+  if (scrolled === null) {
+    return {
+      pass: false,
+      detail: `Continuous scroll did not move content vertically on PageDown (initialY=${initialTopY.toFixed(1)})`,
+    };
+  }
+
+  return {
+    pass: true,
+    detail: `Honored scrolled-continuous with ${frames.length} stacked frames in <foliate-roll mode="continuous"> (scrolled delta=${(initialTopY - scrolled).toFixed(1)}px)`,
+  };
+}
+
+async function checkReflowAlignXCenter(ctx) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  // Navigate to section 2 (content_002.xhtml) which declares properties="rendition:align-x-center"
+  await ctx.page.locator('#next-section').click();
+  const centeredFrame = await waitForChapterFrameWithText(
+    ctx.page,
+    'The test passes if this page appears centered in the viewport.',
+    6000,
+  );
+  if (!centeredFrame) {
+    return {
+      pass: false,
+      detail: 'Could not navigate to content_002.xhtml (rendition:align-x-center section)',
+    };
+  }
+
+  const geometry = await pollUntil(async () => {
+    const viewportBox = await ctx.page.locator('#reader-viewport').boundingBox();
+    if (!viewportBox || viewportBox.width <= 0) return null;
+    const frameEl = await centeredFrame.frameElement();
+    const frameBox = await frameEl.boundingBox();
+    if (!frameBox || frameBox.width <= 0) return null;
+    const bodyRect = await centeredFrame
+      .evaluate(() => {
+        const r = document.body.getBoundingClientRect();
+        return { left: r.left, right: r.right, width: r.width, height: r.height };
+      })
+      .catch(() => null);
+    if (!bodyRect || bodyRect.width <= 0) return null;
+    const absLeft = frameBox.x + bodyRect.left;
+    const absRight = frameBox.x + bodyRect.right;
+    const leftGap = absLeft - viewportBox.x;
+    const rightGap = viewportBox.x + viewportBox.width - absRight;
+    const diff = Math.abs(leftGap - rightGap);
+    if (bodyRect.width < viewportBox.width - 40 && diff <= 16) {
+      return {
+        viewportWidth: viewportBox.width,
+        bodyWidth: bodyRect.width,
+        leftGap,
+        rightGap,
+        diff,
+      };
+    }
+    return null;
+  }, 4000);
+
+  if (!geometry) {
+    const viewportBox = await ctx.page.locator('#reader-viewport').boundingBox();
+    const frameEl = await centeredFrame.frameElement().catch(() => null);
+    const frameBox = frameEl ? await frameEl.boundingBox().catch(() => null) : null;
+    const bodyRect = await centeredFrame
+      .evaluate(() => {
+        const r = document.body.getBoundingClientRect();
+        return { left: r.left, right: r.right, width: r.width };
+      })
+      .catch(() => null);
+    return {
+      pass: false,
+      detail: `align-x-center section was not horizontally centered (viewportW=${viewportBox?.width.toFixed(1)}, frameX=${frameBox?.x.toFixed(1)}, body=${JSON.stringify(bodyRect)})`,
+    };
+  }
+
+  return {
+    pass: true,
+    detail: `Horizontally centered align-x-center section (bodyW=${geometry.bodyWidth.toFixed(1)}px in viewportW=${geometry.viewportWidth.toFixed(1)}px, leftGap=${geometry.leftGap.toFixed(1)}px, rightGap=${geometry.rightGap.toFixed(1)}px, diff=${geometry.diff.toFixed(1)}px)`,
+  };
+}
+
+async function inspectRollFrameContent(page, frameInfo, kind, label) {
+  if (kind === 'svg') {
+    const svgInfo = await pollUntil(async () => {
+      const res = await frameInfo.frame
+        .evaluate(() => {
+          const img = document.querySelector('svg image');
+          if (!img) return null;
+          const href =
+            img.getAttribute('href') ||
+            img.getAttributeNS('http://www.w3.org/1999/xlink', 'href') ||
+            img.getAttribute('xlink:href') ||
+            '';
+          const r = img.getBoundingClientRect();
+          return { href, width: r.width, height: r.height };
+        })
+        .catch(() => null);
+      return res && res.href.startsWith('blob:') && res.width > 0 && res.height > 0 ? res : null;
+    }, 4000);
+    if (!svgInfo) {
+      return { ok: false, detail: `${label} SVG <image> did not resolve with blob: URL and non-zero size` };
+    }
+    return { ok: true, detail: `${label} SVG (${svgInfo.width.toFixed(0)}x${svgInfo.height.toFixed(0)})` };
+  }
+
+  const imgInfo = await pollUntil(async () => {
+    const res = await frameInfo.frame
+      .evaluate(() => {
+        const csp =
+          document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '';
+        const img = document.querySelector('img');
+        const text = (document.body?.textContent ?? '').trim();
+        if (!img) return null;
+        const r = img.getBoundingClientRect();
+        return {
+          csp,
+          root: document.documentElement?.localName ?? '',
+          text,
+          src: img.getAttribute('src') ?? '',
+          complete: img.complete,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+          width: r.width,
+          height: r.height,
+        };
+      })
+      .catch(() => null);
+    if (!res || !res.complete || res.naturalWidth <= 0 || res.naturalHeight <= 0 || res.width <= 0 || res.height <= 0) {
+      return null;
+    }
+    return res;
+  }, 4000);
+
+  if (!imgInfo) {
+    return { ok: false, detail: `${label} <img> did not load with non-zero dimensions` };
+  }
+  if (kind === 'spine') {
+    if (imgInfo.root !== 'html') {
+      return { ok: false, detail: `${label} was not wrapped in XHTML (root=${imgInfo.root})` };
+    }
+    if (
+      !imgInfo.csp.includes("default-src 'none'") ||
+      !imgInfo.csp.includes("script-src 'none'") ||
+      !imgInfo.csp.includes('img-src blob: data:')
+    ) {
+      return { ok: false, detail: `${label} missing STRICT_EPUB_CSP (got "${imgInfo.csp}")` };
+    }
+    if (!imgInfo.src.startsWith('blob:')) {
+      return { ok: false, detail: `${label} <img> src was not a blob: URL` };
+    }
+    if (imgInfo.text.length > 0) {
+      return { ok: false, detail: `${label} rendered fallback text ("${imgInfo.text.slice(0, 40)}")` };
+    }
+  }
+  return { ok: true, detail: `${label} (${imgInfo.naturalWidth}x${imgInfo.naturalHeight})` };
+}
+
+async function checkRollLayout(ctx, { mode }) {
+  const settled = await waitForReaderSettled(ctx.page);
+  if (!settled || settled.kind !== 'frame') {
+    return {
+      pass: false,
+      detail: settled?.kind === 'error' ? `Unexpected error: ${settled.errorText}` : 'Reader did not settle',
+    };
+  }
+
+  const hostState = await ctx.page.evaluate(() => {
+    const roll = document.querySelector('foliate-roll');
+    const select = document.querySelector('#reading-mode');
+    const zoomGroup = document.querySelector('#fxl-zoom-group');
+    return {
+      hasRoll: Boolean(roll),
+      rollMode: roll?.getAttribute('mode') ?? null,
+      layoutDisabled: Boolean(select && 'disabled' in select && select.disabled),
+      zoomHidden: !zoomGroup || zoomGroup.hasAttribute('hidden'),
+    };
+  });
+
+  if (!hostState.hasRoll || hostState.rollMode !== 'roll') {
+    return {
+      pass: false,
+      detail: `Expected <foliate-roll mode="roll"> (hasRoll=${hostState.hasRoll}, mode="${hostState.rollMode}")`,
+    };
+  }
+  if (!hostState.layoutDisabled) {
+    return { pass: false, detail: 'Expected layout selector to be disabled for roll publication' };
+  }
+  if (!hostState.zoomHidden) {
+    return { pass: false, detail: 'Expected fixed-layout zoom controls to remain hidden for roll publication' };
+  }
+
+  const frames = await pollUntil(async () => {
+    const list = await getStackedRollFrames(ctx.page);
+    return list.length >= 2 ? list : null;
+  }, 6000);
+
+  if (!frames) {
+    const current = await getStackedRollFrames(ctx.page);
+    return {
+      pass: false,
+      detail: `Expected >=2 vertically stacked frames in roll mode, found ${current.length}`,
+    };
+  }
+
+  // Verify zero vertical gap between consecutive stacked frames
+  const gap = Math.abs(frames[1].box.y - (frames[0].box.y + frames[0].box.height));
+  if (gap > 2) {
+    return {
+      pass: false,
+      detail: `Expected zero gap between stacked roll frames, measured ${gap.toFixed(1)}px`,
+    };
+  }
+
+  const frame0Kind = mode === 'spine' ? 'spine' : 'xhtml';
+  const frame1Kind = mode === 'svg' ? 'svg' : mode === 'spine' ? 'spine' : 'xhtml';
+  const check0 = await inspectRollFrameContent(ctx.page, frames[0], frame0Kind, 'Roll frame 0');
+  if (!check0.ok) return { pass: false, detail: check0.detail };
+  const check1 = await inspectRollFrameContent(ctx.page, frames[1], frame1Kind, 'Roll frame 1');
+  if (!check1.ok) return { pass: false, detail: check1.detail };
+
+  // Verify visible top frame has actual painted pixels (not blank)
+  const viewportBox = await ctx.page.locator('#reader-viewport').boundingBox();
+  if (viewportBox && viewportBox.width > 0 && viewportBox.height > 0) {
+    const clipTop = Math.max(viewportBox.y, frames[0].box.y);
+    const clipBottom = Math.min(viewportBox.y + viewportBox.height, frames[0].box.y + frames[0].box.height);
+    if (clipBottom - clipTop > 20) {
+      const png = await screenshotBox(ctx.page, {
+        x: Math.max(viewportBox.x, frames[0].box.x),
+        y: clipTop,
+        width: Math.min(viewportBox.width, frames[0].box.width),
+        height: clipBottom - clipTop,
+      });
+      const painted = countMatchingPixels(png, isNonWhitePixel);
+      if (painted.matches < 500) {
+        return {
+          pass: false,
+          detail: `Roll frame 0 rendered blank/unpainted (${painted.matches} non-white pixels)`,
+        };
+      }
+    }
+  }
+
+  // Verify continuous scrolling moves frames smoothly and loads later sections
+  const initialTopY = frames[0].box.y;
+  await ctx.page.locator('#reader-viewport').focus();
+  await ctx.page.keyboard.press('PageDown');
+
+  const movedY = await pollUntil(async () => {
+    const after = await getStackedRollFrames(ctx.page);
+    if (after.length === 0) return null;
+    return after[0].box.y < initialTopY - 20 ? after[0].box.y : null;
+  }, 3000);
+
+  if (movedY === null) {
+    return {
+      pass: false,
+      detail: `Roll container did not scroll continuously on PageDown (initialY=${initialTopY.toFixed(1)})`,
+    };
+  }
+
+  // For mixed spine (Title, A, B are XHTML; C, D are direct spine PNGs), jump to section 3 (C) and verify CSP wrapper
+  if (mode === 'mixed') {
+    await ctx.page.locator('#next-section').click();
+    await ctx.page.locator('#next-section').click();
+    await ctx.page.locator('#next-section').click();
+    const spineFrame = await pollUntil(async () => {
+      const list = await getStackedRollFrames(ctx.page);
+      for (const item of list) {
+        const isWrappedSpine = await item.frame
+          .evaluate(() => {
+            const img = document.querySelector('img');
+            const fig = document.querySelector('figure');
+            const csp =
+              document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '';
+            return Boolean(img && !fig && img.complete && img.naturalWidth > 0 && csp.includes("default-src 'none'"));
+          })
+          .catch(() => false);
+        if (isWrappedSpine) return item;
+      }
+      return null;
+    }, 5000);
+    if (!spineFrame) {
+      return {
+        pass: false,
+        detail: 'Mixed roll publication did not render CSP-wrapped direct spine PNG (C/D)',
+      };
+    }
+    const spineCheck = await inspectRollFrameContent(ctx.page, spineFrame, 'spine', 'Mixed spine PNG');
+    if (!spineCheck.ok) return { pass: false, detail: spineCheck.detail };
+  }
+
+  return {
+    pass: true,
+    detail: `Rendered <foliate-roll mode="roll"> (${mode}) with zero-gap stacking (gap=${gap.toFixed(1)}px), ${check0.detail}, ${check1.detail}`,
+  };
+}
+

@@ -26,6 +26,7 @@ export interface FoliateSection {
   readonly linear?: string;
   readonly cfi?: string;
   readonly size?: number;
+  readonly alignXCenter?: boolean;
   load: () => Promise<string | null>;
   unload: () => void;
   createDocument: () => Promise<Document>;
@@ -55,7 +56,7 @@ export class EPUB {
   sections: FoliateSection[];
   metadata: FoliateMetadata;
   toc?: FoliateTocItem[];
-  rendition?: { layout?: string; orientation?: string };
+  rendition?: { layout?: string; orientation?: string; flow?: string; spread?: string; viewport?: string };
   dir?: string;
   splitTOCHref?: (href: string) => [string, string | null];
   getTOCFragment?: (doc: Document, id: string) => Element | null;

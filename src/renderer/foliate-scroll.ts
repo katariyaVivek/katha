@@ -1,5 +1,5 @@
 import type { ReadingLayout, ScrollDirection, ScrollEdge, ScrollOptions } from './contract';
-import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
+import type { FoliateRendererElement } from './foliate-lifecycle';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 const KEYBOARD_SCROLL_STEP_PX = 60;
@@ -55,7 +55,7 @@ function isInteractiveScrollConsumer(target: EventTarget | null): boolean {
 }
 
 export interface ScrollControllerOptions {
-  readonly getRendererEl: () => Paginator | FixedLayout | null;
+  readonly getRendererEl: () => FoliateRendererElement | null;
   readonly isClosed: () => boolean;
   readonly isFixedLayout: boolean;
   readonly getActiveLayout: () => ReadingLayout;

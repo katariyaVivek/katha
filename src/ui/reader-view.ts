@@ -61,7 +61,7 @@ function isOrientationMismatch(orientation: RenditionOrientation): boolean {
 }
 
 export function isPaginatedNavigation(session: BookSession): boolean {
-  return session.currentLayout() === 'paginated' || !session.supportsLayoutSwitching;
+  return session.currentLayout() === 'paginated';
 }
 
 export interface ReaderViewCallbacks {
@@ -495,7 +495,7 @@ export function createReaderView(
     searchPanel.clear();
     mainEl.classList.add('is-reading');
     root.hidden = false;
-    activeIsFixedLayout = !session.supportsLayoutSwitching;
+    activeIsFixedLayout = !session.supportsLayoutSwitching && session.currentLayout() === 'paginated';
     activeRenditionOrientation = session.renditionOrientation;
     orientationHintDismissed = false;
     toolbar.setLayoutValue(session.currentLayout());

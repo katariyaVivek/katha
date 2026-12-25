@@ -4,6 +4,7 @@ import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../../test
 import type { FoliateLoader, FoliateTocItem } from './vendor/foliate-js/epub.js';
 
 let mockRenditionLayout: string | undefined;
+let mockRenditionFlow: string | undefined;
 let mockRenditionOrientation: string | undefined;
 let mockMetadataTitle: string | undefined;
 let lastCapturedLoader: FoliateLoader | undefined;
@@ -52,11 +53,12 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
       lastCapturedLoader = loader;
     }
     get rendition() {
-      if (!mockRenditionLayout && !mockRenditionOrientation) {
+      if (!mockRenditionLayout && !mockRenditionFlow && !mockRenditionOrientation) {
         return undefined;
       }
       return {
         ...(mockRenditionLayout !== undefined ? { layout: mockRenditionLayout } : {}),
+        ...(mockRenditionFlow !== undefined ? { flow: mockRenditionFlow } : {}),
         ...(mockRenditionOrientation !== undefined ? { orientation: mockRenditionOrientation } : {}),
       };
     }
@@ -88,7 +90,12 @@ vi.mock('./vendor/foliate-js/epub.js', () => {
 vi.mock('./vendor/foliate-js/paginator.js', () => ({}));
 vi.mock('./vendor/foliate-js/fixed-layout.js', () => ({}));
 
-import { FoliateBookRenderer, normalizeFixedLayoutZoom, normalizeRenditionOrientation } from './foliate-adapter';
+import {
+  FoliateBookRenderer,
+  normalizeFixedLayoutZoom,
+  normalizeRenditionFlow,
+  normalizeRenditionOrientation,
+} from './foliate-adapter';
 import { METADATA_LIMITS, normalizeMetadata } from './foliate-loader';
 import { FIXED_LAYOUT_CONTENT_STYLES, READER_CONTENT_STYLES } from './foliate-styles';
 import { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError } from './zip-validator';
@@ -204,6 +211,7 @@ function createFakeRendererElement(tagName: string): FakeRendererElement {
 
 afterEach(() => {
   mockRenditionLayout = undefined;
+  mockRenditionFlow = undefined;
   mockRenditionOrientation = undefined;
   mockMetadataTitle = undefined;
   lastCapturedLoader = undefined;
@@ -1857,5 +1865,96 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     expect(paginator.attributes.has('zoom')).toBe(false);
 
     await session.close();
+  });
+});
+
+describe('FoliateBookRenderer rendition:flow and rendition:layout=roll', () => {
+  it('normalizes package rendition:flow values and honors paginated/scrolled-doc/scrolled-continuous when no explicit layout override is provided', async () => {
+    expect(normalizeRenditionFlow('paginated')).toBe('paginated');
+    expect(normalizeRenditionFlow(' SCROLLED-DOC ')).toBe('scrolled-doc');
+    expect(normalizeRenditionFlow('scrolled-continuous')).toBe('scrolled-continuous');
+    expect(normalizeRenditionFlow('auto')).toBe('auto');
+    expect(normalizeRenditionFlow('invalid')).toBe('auto');
+    expect(normalizeRenditionFlow(undefined)).toBe('auto');
+
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+
+    // rendition:flow = paginated without explicit layout -> paginator in paginated mode
+    mockRenditionFlow = 'paginated';
+    const paginatedSession = await renderer.open(createValidEpubBytes());
+    expect(createdElements[0]!.tagName).toBe('foliate-paginator');
+    expect(createdElements[0]!.attributes.get('flow')).toBe('paginated');
+    expect(paginatedSession.currentLayout()).toBe('paginated');
+    expect(paginatedSession.supportsLayoutSwitching).toBe(true);
+    await paginatedSession.close();
+
+    // Explicit user layout override wins over package rendition:flow
+    const overriddenSession = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+    expect(createdElements[1]!.tagName).toBe('foliate-paginator');
+    expect(createdElements[1]!.attributes.get('flow')).toBe('scrolled');
+    expect(overriddenSession.currentLayout()).toBe('scrolled');
+    await overriddenSession.close();
+
+    // rendition:flow = scrolled-continuous without explicit layout -> foliate-roll in continuous mode
+    mockRenditionFlow = 'scrolled-continuous';
+    const continuousSession = await renderer.open(createValidEpubBytes());
+    const rollEl = createdElements[2]!;
+    expect(rollEl.tagName).toBe('foliate-roll');
+    expect(rollEl.attributes.get('mode')).toBe('continuous');
+    expect(continuousSession.currentLayout()).toBe('scrolled');
+    expect(continuousSession.supportsLayoutSwitching).toBe(true);
+
+    // Switching from scrolled-continuous to paginated remounts foliate-paginator
+    continuousSession.setLayout('paginated');
+    expect(continuousSession.currentLayout()).toBe('paginated');
+    await vi.waitFor(() => {
+      expect(rollEl.destroyCalls).toBe(1);
+      expect(createdElements).toHaveLength(4);
+    });
+    const remountedPaginator = createdElements[3]!;
+    expect(remountedPaginator.tagName).toBe('foliate-paginator');
+    expect(remountedPaginator.attributes.get('flow')).toBe('paginated');
+    await continuousSession.close();
+  });
+
+  it('mounts foliate-roll in roll mode for EPUB 3.4 rendition:layout=roll and locks layout/typography controls', async () => {
+    mockRenditionLayout = 'roll';
+    const createdElements: FakeRendererElement[] = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'paginated' });
+
+    const rollEl = createdElements[0]!;
+    expect(rollEl.tagName).toBe('foliate-roll');
+    expect(rollEl.attributes.get('mode')).toBe('roll');
+    expect(session.currentLayout()).toBe('scrolled');
+    expect(session.supportsLayoutSwitching).toBe(false);
+    expect(session.supportsTypography).toBe(false);
+
+    // Layout switching and zoom are no-ops for roll sessions
+    session.setLayout('paginated');
+    expect(session.currentLayout()).toBe('scrolled');
+    expect(createdElements).toHaveLength(1);
+
+    await session.close();
+    expect(rollEl.destroyCalls).toBe(1);
   });
 });

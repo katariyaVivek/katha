@@ -12,10 +12,13 @@ import { resolveInitialTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
 import type { CreateOverlayerDetail } from './foliate-search';
 import { getPaginatorMarginAttributes, type ReaderStylesManager } from './foliate-styles';
+import type { FoliateRoll, FoliateRollMode } from './foliate-roll';
 import { isUnsafeUri } from './sanitizer';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
+
+export type FoliateRendererElement = Paginator | FixedLayout | FoliateRoll;
 
 function resolveFrameTitle(
   index: number | undefined,
@@ -81,7 +84,7 @@ function attachChapterLinkHandler(
   doc: Document,
   book: EPUB,
   sectionIndex: number | undefined,
-  getRendererEl: () => Paginator | FixedLayout | null,
+  getRendererEl: () => FoliateRendererElement | null,
   onFootnoteActivate?: FootnoteActivateHandler,
 ): void {
   let linkRequestToken = 0;
@@ -154,6 +157,7 @@ export interface MountFoliateViewOptions {
   readonly metadata: BookMetadata;
   readonly sections: readonly SectionInfo[];
   readonly isFixedLayout: boolean;
+  readonly rollMode?: FoliateRollMode | null;
   readonly activeLayout: ReadingLayout;
   readonly initialMargins: ReadingMargins;
   readonly initialIndex: number;
@@ -166,12 +170,12 @@ export interface MountFoliateViewOptions {
   readonly onRelocate: (
     detail: { index?: number; range?: Range | null; fraction?: number } | undefined,
   ) => void;
-  readonly setRendererEl: (el: Paginator | FixedLayout | null) => void;
-  readonly getRendererEl: () => Paginator | FixedLayout | null;
+  readonly setRendererEl: (el: FoliateRendererElement | null) => void;
+  readonly getRendererEl: () => FoliateRendererElement | null;
 }
 
 export interface MountedFoliateView {
-  readonly rendererEl: Paginator | FixedLayout;
+  readonly rendererEl: FoliateRendererElement;
   readonly detachContainerKeydown: (() => void) | null;
 }
 
@@ -183,6 +187,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     metadata,
     sections,
     isFixedLayout,
+    rollMode = null,
     activeLayout,
     initialMargins,
     initialIndex,
@@ -200,13 +205,24 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
   let detachContainerKeydown: (() => void) | null = null;
 
   try {
-    let rendererEl: Paginator | FixedLayout;
+    let rendererEl: FoliateRendererElement;
     if (isFixedLayout) {
       await import('./vendor/foliate-js/fixed-layout.js');
       const fixedLayout = document.createElement('foliate-fxl') as FixedLayout;
       fixedLayout.setAttribute('zoom', 'fit-page');
       fixedLayout.setFrameTitle(metadata.title);
       rendererEl = fixedLayout;
+    } else if (rollMode !== null) {
+      await import('./foliate-roll');
+      const roll = document.createElement('foliate-roll') as FoliateRoll;
+      roll.setAttribute('mode', rollMode);
+      if (rollMode === 'continuous') {
+        const marginAttrs = getPaginatorMarginAttributes(initialMargins);
+        roll.setAttribute('margin', marginAttrs.margin);
+        roll.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
+      }
+      roll.setFrameTitle(metadata.title);
+      rendererEl = roll;
     } else {
       await import('./vendor/foliate-js/paginator.js');
       const paginator = document.createElement('foliate-paginator') as Paginator;
@@ -294,8 +310,8 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
 }
 
 export interface CloseFoliateSessionOptions {
-  readonly getRendererEl: () => Paginator | FixedLayout | null;
-  readonly setRendererEl: (el: Paginator | FixedLayout | null) => void;
+  readonly getRendererEl: () => FoliateRendererElement | null;
+  readonly setRendererEl: (el: FoliateRendererElement | null) => void;
   readonly detachContainerKeydown: () => void;
   readonly book: EPUB;
   readonly styles: ReaderStylesManager;

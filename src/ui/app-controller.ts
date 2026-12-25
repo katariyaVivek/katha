@@ -17,6 +17,7 @@ import {
   createIndexedDbLibraryStore,
   createReadingPositionStore,
   LibraryStorageError,
+  loadExplicitLayoutPreference,
   loadReadingPreferences,
   saveReadingPreferences,
   type LibraryStore,
@@ -137,6 +138,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let activeSearchAbort: AbortController | null = null;
   const initialPrefs = loadReadingPreferences();
   let preferredLayout: ReadingLayout = initialPrefs.layout;
+  let explicitLayoutPreference: ReadingLayout | undefined = loadExplicitLayoutPreference();
   let preferredTypography: ReadingTypography = {
     fontFamily: initialPrefs.fontFamily,
     fontSize: initialPrefs.fontSize,
@@ -308,6 +310,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onLayoutChange: (nextLayout) => {
         stopReadAloud();
         preferredLayout = saveReadingPreferences({ layout: nextLayout }).layout;
+        explicitLayoutPreference = preferredLayout;
         if (!activeSession || !activeSession.supportsLayoutSwitching) {
           return;
         }
@@ -318,7 +321,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
       },
       onZoomChange: (nextZoom) => {
-        if (!activeSession || activeSession.supportsLayoutSwitching) {
+        if (!activeSession || activeSession.supportsLayoutSwitching || activeSession.currentLayout() !== 'paginated') {
           return;
         }
         activeSession.setZoom(nextZoom);
@@ -953,7 +956,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       const session = await renderer.open(record.data, {
-        layout: preferredLayout,
+        ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,
         ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
         ...(initialPosition !== undefined ? { initialPosition } : {}),
@@ -979,10 +982,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       void positionStore.savePosition(id, session.currentPosition());
       showReaderView(session);
       renderBookmarksList(session.currentPosition());
-      const fixedLayoutNote = session.supportsLayoutSwitching
+      const layoutNote = session.supportsLayoutSwitching
         ? ''
-        : ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.';
-      announceStatus(`Opened "${session.metadata.title}".${fixedLayoutNote}`);
+        : session.currentLayout() === 'paginated'
+          ? ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.'
+          : ' Roll-layout book: layout switching is unavailable. Typography settings are unavailable.';
+      announceStatus(`Opened "${session.metadata.title}".${layoutNote}`);
     } catch (err) {
       if (requestToken !== openRequestToken) {
         return;
@@ -1091,7 +1096,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       // Open through the concrete foliate-js adapter (runs Layer 1 ZIP pre-validation,
       // Layer 2 DOM/CSS sanitization, and Layer 3 per-document CSP injection).
       const session = await renderer.open(buffer, {
-        layout: preferredLayout,
+        ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,
         ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
       });
@@ -1139,13 +1144,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
       showReaderView(session);
       renderBookmarksList(session.currentPosition());
-      const fixedLayoutNote = session.supportsLayoutSwitching
+      const layoutNote = session.supportsLayoutSwitching
         ? ''
-        : ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.';
+        : session.currentLayout() === 'paginated'
+          ? ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.'
+          : ' Roll-layout book: layout switching is unavailable. Typography settings are unavailable.';
       if (storageWarning) {
         announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
       } else {
-        announceStatus(`Opened "${session.metadata.title}" and saved to your library.${fixedLayoutNote}`);
+        announceStatus(`Opened "${session.metadata.title}" and saved to your library.${layoutNote}`);
       }
     } catch (err) {
       if (requestToken !== openRequestToken) {
