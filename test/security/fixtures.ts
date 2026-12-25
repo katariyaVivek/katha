@@ -994,6 +994,48 @@ export function createStandaloneSvgSpineHostileEpub(): Buffer {
 }
 
 /**
+ * SEC-01 / SEC-02 fixture: EPUB with an unsupported `application/pdf` spine item falling back
+ * to a `properties="scripted"` `image/svg+xml` item containing `<script>`, `onload`, and inline
+ * `<style>`, requiring unified fallback resolution and XHTML wrapping with `<head>` CSP.
+ */
+export function createScriptedSvgSpineFallbackHostileEpub(): Buffer {
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.pdf" media-type="application/pdf" fallback="svg-fb"/>
+    <item id="svg-fb" href="fallback.svg" media-type="image/svg+xml" properties="scripted"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const svgFallback = `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300" width="400" height="300">
+  <style>rect { fill: url("https://evil.example/svg-fallback-style.png"); }</style>
+  <script>window.__kathaSvgPwned = true;</script>
+  <rect width="400" height="300" fill="#dbeafe" onload="window.__kathaOnError = true" />
+  <text x="24" y="64" font-size="24" fill="#1e3a8a">Scripted SVG Spine Fallback</text>
+</svg>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.pdf', data: '%PDF-1.4\n%%EOF\n', method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/fallback.svg', data: svgFallback, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
  * SEC-01 fixture: EPUB containing a local `<?xml-stylesheet type="text/xsl"?>` processing
  * instruction rewritten by foliate-js to a local `blob:` URL.
  */

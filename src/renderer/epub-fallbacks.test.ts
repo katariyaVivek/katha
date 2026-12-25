@@ -518,4 +518,118 @@ describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
     expect(Array.from(resolvedBytes)).toEqual([0xff, 0x0a, 0x00, 0x01]);
     book.destroy();
   });
+
+  it('resolves unsupported spine MIME to a scripted SVG fallback in pass 2, marks top-level data events, and still prefers non-scripted fallbacks in pass 1', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:scripted-svg-fb-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:scripted-svg-fallback-1</dc:identifier>
+    <dc:title>Scripted SVG Fallback Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="pdf-to-scripted-svg" href="ch1.pdf" media-type="application/pdf" fallback="scripted-svg"/>
+    <item id="scripted-svg" href="fallback.svg" media-type="image/svg+xml" properties="scripted"/>
+    <item id="pdf-to-chain" href="ch2.pdf" media-type="application/pdf" fallback="scripted-svg-hop"/>
+    <item id="scripted-svg-hop" href="hop.svg" media-type="image/svg+xml" properties="scripted" fallback="clean-xhtml"/>
+    <item id="clean-xhtml" href="clean.xhtml" media-type="application/xhtml+xml"/>
+    <item id="pdf-to-png" href="ch3.pdf" media-type="application/pdf" fallback="img-png"/>
+    <item id="img-png" href="photo.png" media-type="image/png"/>
+    <item id="diagram-svg" href="diagram.svg" media-type="image/svg+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="pdf-to-scripted-svg"/>
+    <itemref idref="pdf-to-chain"/>
+    <itemref idref="pdf-to-png"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.pdf': '%PDF-1.4',
+        'OEBPS/fallback.svg':
+          '<svg xmlns="http://www.w3.org/2000/svg"><script>window.__pwned = true;</script><rect width="10" height="10"/></svg>',
+        'OEBPS/ch2.pdf': '%PDF-1.4',
+        'OEBPS/hop.svg': '<svg xmlns="http://www.w3.org/2000/svg"/>',
+        'OEBPS/clean.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="diagram.svg"/></body></html>',
+        'OEBPS/ch3.pdf': '%PDF-1.4',
+        'OEBPS/photo.png': new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+        'OEBPS/diagram.svg': '<svg xmlns="http://www.w3.org/2000/svg"><rect width="5" height="5"/></svg>',
+      }),
+    ).init();
+
+    // Pass 2 resolves unsupported application/pdf -> scripted image/svg+xml so section.id matches loaded doc
+    expect(book.sections).toHaveLength(3);
+    expect(book.sections[0]!.id).toBe('OEBPS/fallback.svg');
+    // Pass 1 still prefers non-scripted XHTML when available later in the fallback chain
+    expect(book.sections[1]!.id).toBe('OEBPS/clean.xhtml');
+    // Unsupported spine item whose fallback is only a resource MIME (image/png) stays on rawItem
+    expect(book.sections[2]!.id).toBe('OEBPS/ch3.pdf');
+
+    const dataEvents: Array<{ name: string; type: unknown; isTopLevel: unknown; writable: boolean | undefined }> = [];
+    book.transformTarget.addEventListener('data', (event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail;
+      const descriptor = Object.getOwnPropertyDescriptor(detail, 'isTopLevel');
+      dataEvents.push({
+        name: String(detail.name),
+        type: detail.type,
+        isTopLevel: detail.isTopLevel,
+        writable: descriptor?.writable,
+      });
+    });
+
+    // Loading section 0 emits top-level data event for the resolved SVG fallback
+    await book.sections[0]!.load();
+    expect(dataEvents).toEqual([
+      {
+        name: 'OEBPS/fallback.svg',
+        type: 'image/svg+xml',
+        isTopLevel: true,
+        writable: false,
+      },
+    ]);
+
+    // Loading section 1 emits isTopLevel: false for embedded diagram.svg subresource and true for clean.xhtml
+    dataEvents.length = 0;
+    await book.sections[1]!.load();
+    expect(dataEvents).toEqual([
+      {
+        name: 'OEBPS/diagram.svg',
+        type: 'image/svg+xml',
+        isTopLevel: false,
+        writable: false,
+      },
+      {
+        name: 'OEBPS/clean.xhtml',
+        type: 'application/xhtml+xml',
+        isTopLevel: true,
+        writable: false,
+      },
+    ]);
+
+    // Loading section 2 does NOT fall back to image/png inside Loader.loadItem for top-level spine load
+    dataEvents.length = 0;
+    await book.sections[2]!.load();
+    expect(dataEvents).toEqual([
+      {
+        name: 'OEBPS/ch3.pdf',
+        type: 'application/pdf',
+        isTopLevel: true,
+        writable: false,
+      },
+    ]);
+
+    book.destroy();
+  });
 });
