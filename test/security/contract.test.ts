@@ -372,6 +372,11 @@ describe('security contract assertions (SEC-01..SEC-06)', () => {
       expect(securityDoc).toContain('5_000');
       expect(securityDoc).toContain('104_857_600');
       expect(securityDoc).toContain('262_144_000');
+      expect(securityDoc).toContain('2_097_152');
+      expect(securityDoc).toContain('maxControlXmlBytes');
+      expect(securityDoc).toContain('maxRootfiles');
+      expect(securityDoc).toContain('maxManifestItems');
+      expect(securityDoc).toContain('maxSpineItems');
     });
   });
 });

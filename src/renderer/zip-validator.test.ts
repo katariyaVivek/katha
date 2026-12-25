@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   ADVERSARIAL_FIXTURES,
   createAbsolutePathEpub,
@@ -9,6 +9,7 @@ import {
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
   createExcessiveEntriesEpub,
+  createExcessiveSpineItemsEpub,
   createExternalOpfUriEpub,
   createForgedSizeEpub,
   createLocalHeaderMismatchEpub,
@@ -17,6 +18,7 @@ import {
   createNumericXmlEntityTraversalEpub,
   createOpfManifestTraversalEpub,
   createOverlappingRangeEpub,
+  createOversizedOpfEpub,
   createPathTraversalEpub,
   createPercentEncodedOpfPathEpub,
   createQuotedGtXmlAttributeEpub,
@@ -144,6 +146,10 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     expect(EPUB_ARCHIVE_LIMITS.maxEntryUncompressedBytes).toBe(52_428_800);
     expect(EPUB_ARCHIVE_LIMITS.maxCompressionRatio).toBe(100);
     expect(EPUB_ARCHIVE_LIMITS.maxEntryCount).toBe(5_000);
+    expect(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes).toBe(2_097_152);
+    expect(EPUB_ARCHIVE_LIMITS.maxRootfiles).toBe(16);
+    expect(EPUB_ARCHIVE_LIMITS.maxManifestItems).toBe(5_000);
+    expect(EPUB_ARCHIVE_LIMITS.maxSpineItems).toBe(5_000);
   });
 
   it('rejects unsupported compression methods (anything other than STORE=0 or DEFLATE=8)', async () => {
@@ -534,5 +540,200 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     const internalSpaceRes = await validateEpubArchive(internalSpaceZip);
     expect(internalSpaceRes.ok).toBe(true);
     expect(internalSpaceRes.violations).toEqual([]);
+  });
+
+  it('rejects oversized OPF, container.xml, META-INF control XML, nav, and ncx documents before parsing', async () => {
+    // 1. Oversized OPF fixture fails with MAX_CONTROL_XML_BYTES_EXCEEDED
+    const oversizedOpfRes = await validateEpubArchive(createOversizedOpfEpub());
+    expect(oversizedOpfRes.ok).toBe(false);
+    expect(oversizedOpfRes.violations).toHaveLength(1);
+    expect(oversizedOpfRes.violations[0]?.code).toBe('MAX_CONTROL_XML_BYTES_EXCEEDED');
+    expect(oversizedOpfRes.violations[0]?.entry).toBe('OEBPS/content.opf');
+
+    // 2. Oversized META-INF/container.xml fails before DOMParser runs
+    const parseSpy = vi.fn(() => {
+      throw new Error('DOMParser must not be invoked on oversized control XML');
+    });
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString = parseSpy;
+      },
+    );
+    try {
+      const oversizedContainer =
+        '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><!-- ' +
+        'a'.repeat(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes + 1024) +
+        ' --><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>';
+      const containerZip = buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: oversizedContainer, method: ZIP_METHOD_STORE },
+      ]);
+      const containerRes = await validateEpubArchive(containerZip);
+      expect(containerRes.ok).toBe(false);
+      expect(containerRes.violations.some((v) => v.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED')).toBe(true);
+      expect(parseSpy).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // 3. Oversized META-INF/encryption.xml fails with MAX_CONTROL_XML_BYTES_EXCEEDED
+    const oversizedEncZip = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      {
+        name: 'META-INF/encryption.xml',
+        data: `<encryption><!-- ${'e'.repeat(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes + 1024)} --></encryption>`,
+        method: ZIP_METHOD_STORE,
+      },
+    ]);
+    const encRes = await validateEpubArchive(oversizedEncZip);
+    expect(encRes.ok).toBe(false);
+    expect(encRes.violations.some((v) => v.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED' && v.entry === 'META-INF/encryption.xml')).toBe(true);
+
+    const makeContainer = () =>
+      `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`;
+
+    // 4. Oversized EPUB 3 nav document fails with MAX_CONTROL_XML_BYTES_EXCEEDED
+    const navOpf = `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>`;
+    const oversizedNav = `<html xmlns="http://www.w3.org/1999/xhtml"><!-- ${'n'.repeat(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes + 1024)} --></html>`;
+    const navZip = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: makeContainer(), method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: navOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: oversizedNav, method: ZIP_METHOD_STORE },
+      { name: 'OEBPS/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+    ]);
+    const navRes = await validateEpubArchive(navZip);
+    expect(navRes.ok).toBe(false);
+    expect(navRes.violations.some((v) => v.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED' && v.entry === 'OEBPS/nav.xhtml')).toBe(true);
+
+    // 5. Oversized EPUB 2 ncx document (referenced via media-type and spine toc) fails with MAX_CONTROL_XML_BYTES_EXCEEDED
+    const ncxOpf = `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/></manifest><spine toc="ncx"><itemref idref="ch1"/></spine></package>`;
+    const oversizedNcx = `<ncx><!-- ${'c'.repeat(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes + 1024)} --></ncx>`;
+    const ncxZip = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: makeContainer(), method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: ncxOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/toc.ncx', data: oversizedNcx, method: ZIP_METHOD_STORE },
+      { name: 'OEBPS/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+    ]);
+    const ncxRes = await validateEpubArchive(ncxZip);
+    expect(ncxRes.ok).toBe(false);
+    expect(ncxRes.violations.some((v) => v.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED' && v.entry === 'OEBPS/toc.ncx')).toBe(true);
+  });
+
+  it('rejects excessive OPF spine items, manifest items, and container rootfiles in both fallback and DOMParser paths', async () => {
+    // 1. Excessive <spine> <itemref> fixture fails with MAX_SPINE_ITEMS_EXCEEDED
+    const excessiveSpineRes = await validateEpubArchive(createExcessiveSpineItemsEpub());
+    expect(excessiveSpineRes.ok).toBe(false);
+    expect(excessiveSpineRes.violations.some((v) => v.code === 'MAX_SPINE_ITEMS_EXCEEDED')).toBe(true);
+
+    const makeContainer = (count = 1) =>
+      `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles>${Array.from({ length: count }, () => '<rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>').join('')}</rootfiles></container>`;
+
+    // 2. Excessive <manifest> <item> count fails with MAX_MANIFEST_ITEMS_EXCEEDED
+    const manifestItemsXml = Array.from(
+      { length: EPUB_ARCHIVE_LIMITS.maxManifestItems + 1 },
+      (_, i) => `<item id="i${i}" href="chapter1.xhtml" media-type="application/xhtml+xml"/>`,
+    ).join('');
+    const excessiveManifestOpf = `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest>${manifestItemsXml}</manifest><spine><itemref idref="i0"/></spine></package>`;
+    const manifestZip = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: makeContainer(1), method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: excessiveManifestOpf, method: ZIP_METHOD_STORE },
+      { name: 'OEBPS/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+    ]);
+    const manifestRes = await validateEpubArchive(manifestZip);
+    expect(manifestRes.ok).toBe(false);
+    expect(manifestRes.violations.some((v) => v.code === 'MAX_MANIFEST_ITEMS_EXCEEDED')).toBe(true);
+
+    // 3. Excessive <rootfile> count fails with MAX_ROOTFILES_EXCEEDED
+    const rootfilesZip = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: makeContainer(EPUB_ARCHIVE_LIMITS.maxRootfiles + 1), method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: '<package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest/><spine/></package>', method: ZIP_METHOD_DEFLATE },
+    ]);
+    const rootfilesRes = await validateEpubArchive(rootfilesZip);
+    expect(rootfilesRes.ok).toBe(false);
+    expect(rootfilesRes.violations.some((v) => v.code === 'MAX_ROOTFILES_EXCEEDED')).toBe(true);
+
+    // 4. Verify DOMParser path enforces the exact same limits and does not invoke DOMParser on oversized OPF
+    const parseCalls: string[] = [];
+    class MockElement {
+      readonly localName: string;
+      readonly attrs: Map<string, string>;
+      readonly children: MockElement[] = [];
+      constructor(localName: string, attrs: Record<string, string> = {}) {
+        this.localName = localName;
+        this.attrs = new Map(Object.entries(attrs));
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      getElementsByTagName(tag: string): MockElement[] {
+        const out: MockElement[] = [];
+        const walk = (el: MockElement): void => {
+          for (const child of el.children) {
+            if (tag === '*' || child.localName === tag) out.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    }
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(xml: string): { getElementsByTagName: (tag: string) => MockElement[] } {
+          parseCalls.push(xml.slice(0, 64));
+          const root = new MockElement('root');
+          if (xml.includes('<container')) {
+            const rfMatches = [...xml.matchAll(/<rootfile\b[^>]*full-path="([^"]*)"[^>]*>/g)];
+            for (const m of rfMatches) {
+              root.children.push(new MockElement('rootfile', { 'full-path': m[1]! }));
+            }
+          } else if (xml.includes('<package')) {
+            const manifest = new MockElement('manifest');
+            const spine = new MockElement('spine');
+            const itemMatches = [...xml.matchAll(/<item\b[^>]*href="([^"]*)"[^>]*>/g)];
+            for (const m of itemMatches) {
+              manifest.children.push(new MockElement('item', { href: m[1]! }));
+            }
+            const refMatches = [...xml.matchAll(/<itemref\b[^>]*>/g)];
+            for (const _ of refMatches) {
+              spine.children.push(new MockElement('itemref'));
+            }
+            root.children.push(manifest, spine);
+          }
+          return { getElementsByTagName: (tag: string) => root.getElementsByTagName(tag) };
+        }
+      },
+    );
+    try {
+      // Oversized OPF must NOT pass the OPF XML to DOMParser
+      parseCalls.length = 0;
+      const domOversizedRes = await validateEpubArchive(createOversizedOpfEpub());
+      expect(domOversizedRes.ok).toBe(false);
+      expect(domOversizedRes.violations[0]?.code).toBe('MAX_CONTROL_XML_BYTES_EXCEEDED');
+      // Only META-INF/container.xml should have been parsed, never the oversized OPF
+      expect(parseCalls).toHaveLength(1);
+      expect(parseCalls[0]).toContain('<container');
+
+      // Excessive spine & manifest items fail under DOMParser path too
+      const domSpineRes = await validateEpubArchive(createExcessiveSpineItemsEpub(25), { maxSpineItems: 20 });
+      expect(domSpineRes.ok).toBe(false);
+      expect(domSpineRes.violations.some((v) => v.code === 'MAX_SPINE_ITEMS_EXCEEDED')).toBe(true);
+
+      const domManifestRes = await validateEpubArchive(manifestZip, { maxManifestItems: 10 });
+      expect(domManifestRes.ok).toBe(false);
+      expect(domManifestRes.violations.some((v) => v.code === 'MAX_MANIFEST_ITEMS_EXCEEDED')).toBe(true);
+
+      const domRootfilesRes = await validateEpubArchive(rootfilesZip);
+      expect(domRootfilesRes.ok).toBe(false);
+      expect(domRootfilesRes.violations.some((v) => v.code === 'MAX_ROOTFILES_EXCEEDED')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import type { BookPosition, SectionInfo, TocItem } from '../renderer';
+import { TOC_LIMITS, type BookPosition, type SectionInfo, type TocItem } from '../renderer';
 
 /**
  * Strips any `#fragment` suffix and safely URI-decodes the base path for section matching.
@@ -12,13 +12,25 @@ export function stripHrefFragment(href: string): string {
   }
 }
 
-function collectTocHrefs(items: readonly TocItem[], out: string[] = []): string[] {
+function collectTocHrefs(
+  items: readonly TocItem[],
+  out: string[] = [],
+  depth = 1,
+  state: { count: number } = { count: 0 },
+): string[] {
+  if (depth > TOC_LIMITS.maxDepth) {
+    return out;
+  }
   for (const item of items) {
+    if (state.count >= TOC_LIMITS.maxNodes) {
+      break;
+    }
+    state.count += 1;
     if (item.href !== null) {
       out.push(item.href);
     }
-    if (item.subitems.length > 0) {
-      collectTocHrefs(item.subitems, out);
+    if (item.subitems.length > 0 && depth < TOC_LIMITS.maxDepth && state.count < TOC_LIMITS.maxNodes) {
+      collectTocHrefs(item.subitems, out, depth + 1, state);
     }
   }
   return out;
@@ -73,8 +85,18 @@ function populateTocList(
   listEl: HTMLOListElement,
   items: readonly TocItem[],
   onSelect: (item: TocItem) => void,
+  depth = 1,
+  state: { count: number } = { count: 0 },
 ): void {
+  if (depth > TOC_LIMITS.maxDepth) {
+    return;
+  }
   for (const item of items) {
+    if (state.count >= TOC_LIMITS.maxNodes) {
+      break;
+    }
+    state.count += 1;
+
     const li = document.createElement('li');
     li.className = 'toc-item';
 
@@ -95,10 +117,10 @@ function populateTocList(
       li.append(labelSpan);
     }
 
-    if (item.subitems.length > 0) {
+    if (item.subitems.length > 0 && depth < TOC_LIMITS.maxDepth && state.count < TOC_LIMITS.maxNodes) {
       const sublist = document.createElement('ol');
       sublist.className = 'toc-sublist';
-      populateTocList(sublist, item.subitems, onSelect);
+      populateTocList(sublist, item.subitems, onSelect, depth + 1, state);
       li.append(sublist);
     }
 

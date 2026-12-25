@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeTocTree } from './foliate-toc';
-import { parseNav } from './vendor/foliate-js/epub.js';
+import type { SectionInfo, TocItem } from './contract';
+import {
+  buildFallbackSpineToc,
+  flattenTocLabels,
+  normalizeTocLabel,
+  normalizeTocTree,
+  TOC_LIMITS,
+} from './foliate-toc';
+import { parseNav, type FoliateTocItem } from './vendor/foliate-js/epub.js';
 
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 const EPUB_NS = 'http://www.idpf.org/2007/ops';
@@ -236,5 +243,101 @@ describe('parseNav accessible label extraction and normalizeTocTree fallbacks', 
 
     const { toc } = parseNav(doc, (href) => `EPUB/${href}`);
     expect(toc?.map((item) => item.label)).toEqual(['Chapter One — Introduction', 'Part 1 Part 2']);
+  });
+});
+
+function countTocNodes(items: readonly TocItem[]): number {
+  let total = 0;
+  for (const item of items) {
+    total += 1 + countTocNodes(item.subitems);
+  }
+  return total;
+}
+
+function measureTocDepth(items: readonly TocItem[]): number {
+  let max = 0;
+  for (const item of items) {
+    max = Math.max(max, 1 + measureTocDepth(item.subitems));
+  }
+  return max;
+}
+
+describe('TOC_LIMITS bounds in normalizeTocTree, buildFallbackSpineToc, and flattenTocLabels', () => {
+  it('enforces TOC_LIMITS.maxNodes across flat and nested trees in normalizeTocTree', () => {
+    const rawItems: FoliateTocItem[] = Array.from({ length: TOC_LIMITS.maxNodes + 250 }, (_, i) => ({
+      label: `Chapter ${i + 1}`,
+      href: `ch${i + 1}.xhtml`,
+      subitems: i < 5 ? [{ label: `Sub ${i + 1}`, href: `ch${i + 1}.xhtml#sub`, subitems: null }] : null,
+    }));
+
+    const normalized = normalizeTocTree(rawItems);
+    expect(countTocNodes(normalized)).toBe(TOC_LIMITS.maxNodes);
+  });
+
+  it('enforces TOC_LIMITS.maxDepth without stack overflow on deeply nested TOC inputs', () => {
+    let deepNode: FoliateTocItem = { label: 'Leaf', href: 'leaf.xhtml', subitems: null };
+    for (let i = 0; i < 500; i++) {
+      deepNode = { label: `Level ${i}`, href: `l${i}.xhtml`, subitems: [deepNode] };
+    }
+
+    const normalized = normalizeTocTree([deepNode]);
+    expect(measureTocDepth(normalized)).toBe(TOC_LIMITS.maxDepth);
+
+    // Deeply nested empty-label/null-href wrappers must also terminate safely at maxDepth
+    let emptyWrapper: FoliateTocItem = { label: 'Hidden Leaf', href: 'hidden.xhtml', subitems: null };
+    for (let i = 0; i < 500; i++) {
+      emptyWrapper = { label: '   ', href: null, subitems: [emptyWrapper] };
+    }
+    expect(normalizeTocTree([emptyWrapper])).toEqual([]);
+  });
+
+  it('clamps oversized TOC labels safely without splitting UTF-16 surrogate pairs', () => {
+    const longAscii = 'A'.repeat(TOC_LIMITS.maxLabelLength + 100);
+    expect(normalizeTocLabel(longAscii)).toHaveLength(TOC_LIMITS.maxLabelLength);
+
+    // Place a 2-code-unit emoji right at the maxLabelLength boundary (index 255..256)
+    const surrogateBoundary = `${'x'.repeat(TOC_LIMITS.maxLabelLength - 1)}😀tail`;
+    const clamped = normalizeTocLabel(surrogateBoundary);
+    expect(clamped).toBe('x'.repeat(TOC_LIMITS.maxLabelLength - 1));
+    expect(clamped.length).toBe(TOC_LIMITS.maxLabelLength - 1);
+
+    // Fallback href label is also clamped
+    const longHref = `chapter/${'a'.repeat(TOC_LIMITS.maxLabelLength + 50)}.xhtml`;
+    const normalized = normalizeTocTree([{ label: '', href: longHref, subitems: null }]);
+    expect(normalized[0]?.label.length).toBeLessThanOrEqual(TOC_LIMITS.maxLabelLength);
+    expect(normalized[0]?.href).toBe(longHref);
+  });
+
+  it('bounds buildFallbackSpineToc to TOC_LIMITS.maxNodes and clamps section titles', () => {
+    const sections: SectionInfo[] = Array.from({ length: TOC_LIMITS.maxNodes + 100 }, (_, index) => ({
+      index,
+      id: `ch${index}.xhtml`,
+      href: `ch${index}.xhtml`,
+      title: index === 0 ? `${'T'.repeat(TOC_LIMITS.maxLabelLength - 1)}😀extra` : `Chapter ${index + 1}`,
+      linear: true,
+    }));
+
+    const fallback = buildFallbackSpineToc(sections);
+    expect(fallback).toHaveLength(TOC_LIMITS.maxNodes);
+    expect(fallback[0]?.label).toBe('T'.repeat(TOC_LIMITS.maxLabelLength - 1));
+  });
+
+  it('bounds flattenTocLabels against deeply nested and oversized TocItem trees', () => {
+    let deep: TocItem = { label: 'Leaf', href: 'leaf.xhtml', subitems: [] };
+    for (let i = 0; i < 500; i++) {
+      deep = { label: `Level ${i}`, href: `level-${i}.xhtml`, subitems: [deep] };
+    }
+    const deepMap = flattenTocLabels([deep]);
+    expect(deepMap.size).toBe(TOC_LIMITS.maxDepth);
+    expect(deepMap.has('leaf.xhtml')).toBe(false);
+
+    const wide: TocItem[] = Array.from({ length: TOC_LIMITS.maxNodes + 200 }, (_, i) => ({
+      label: i === 0 ? 'B'.repeat(TOC_LIMITS.maxLabelLength + 50) : `Item ${i}`,
+      href: `item-${i}.xhtml`,
+      subitems: [],
+    }));
+    const wideMap = flattenTocLabels(wide);
+    expect(wideMap.size).toBe(TOC_LIMITS.maxNodes);
+    expect(wideMap.get('item-0.xhtml')?.length).toBe(TOC_LIMITS.maxLabelLength);
   });
 });

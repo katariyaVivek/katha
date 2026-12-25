@@ -41,6 +41,7 @@ export {
 } from './contract';
 export { FoliateBookRenderer, inspectEpubMetadata, type FoliateRendererOptions } from './foliate-adapter';
 export { METADATA_LIMITS } from './foliate-loader';
+export { TOC_LIMITS } from './foliate-toc';
 export {
   EPUB_ARCHIVE_LIMITS,
   UnsafeEpubArchiveError,
