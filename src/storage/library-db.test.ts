@@ -826,15 +826,36 @@ describe('IndexedDB library storage', () => {
 
       expect(first.id).toBe(second.id);
       expect(first.contentHash).toBe(second.contentHash);
+      expect(first.addedAt).toBe(1_100);
       expect(second.addedAt).toBe(first.addedAt);
-      expect(second.lastOpenedAt).toBeGreaterThan(first.lastOpenedAt);
+      expect([first.lastOpenedAt, second.lastOpenedAt].sort((a, b) => a - b)).toEqual([1_100, 1_200]);
       expect(blobPutCount).toBe(1);
 
       const books = await tabA.listBooks();
       expect(books).toHaveLength(1);
+      expect(books[0]?.lastOpenedAt).toBe(Math.max(first.lastOpenedAt, second.lastOpenedAt));
       const loaded = await tabB.getBook(first.id);
       expect(loaded).not.toBeNull();
       expect(Array.from(new Uint8Array(loaded!.data))).toEqual([1, 2, 3, 4, 5, 6]);
+
+      // Monotonic guarantee: a subsequent saveBook or touchBook observing an earlier clock value
+      // must never move lastOpenedAt backwards.
+      nowSpy.mockReturnValue(1_050);
+      const backwardsSave = await tabB.saveBook({
+        title: 'Shared Book (Clock Skew)',
+        authors: ['Author A'],
+        fileName: 'shared-skew.epub',
+        data: new Uint8Array(payload),
+      });
+      expect(backwardsSave.id).toBe(first.id);
+      expect(backwardsSave.addedAt).toBe(1_100);
+      expect(backwardsSave.lastOpenedAt).toBe(1_200);
+
+      await tabA.touchBook(first.id);
+      const booksAfterSkew = await tabA.listBooks();
+      expect(booksAfterSkew).toHaveLength(1);
+      expect(booksAfterSkew[0]?.lastOpenedAt).toBe(1_200);
+      expect(blobPutCount).toBe(1);
     } finally {
       nowSpy.mockRestore();
     }

@@ -52,6 +52,7 @@ let capturedReaderHandlers:
         snippet: string;
         createdAt: number;
       }) => void;
+      onToggleReadAloud?: () => void;
     }
   | undefined;
 let capturedRendererOptions:
@@ -86,6 +87,8 @@ let setBookmarkedCalls: boolean[] = [];
 let bookmarksOpenState = false;
 let statusCalls: string[] = [];
 let errorCalls: string[] = [];
+let readAloudStates: string[] = [];
+let suppressionStates: boolean[] = [];
 let shownSessions: BookSession[] = [];
 let libraryHiddenStates: boolean[] = [];
 
@@ -161,6 +164,7 @@ vi.mock('./reader-view', () => ({
         snippet: string;
         createdAt: number;
       }) => void;
+      onToggleReadAloud?: () => void;
     },
   ) => {
     capturedReaderHandlers = handlers;
@@ -191,6 +195,9 @@ vi.mock('./reader-view', () => ({
       updateSectionControls: vi.fn(),
       setTypographyValues: vi.fn(),
       setThemeValue: vi.fn(),
+      setReadAloudState: (state: string) => {
+        readAloudStates.push(state);
+      },
       setSelectedTocHref: vi.fn(),
       syncTocLocation: vi.fn(),
       closeTocIfNarrow: vi.fn(),
@@ -202,17 +209,27 @@ vi.mock('./reader-view', () => ({
 }));
 
 vi.mock('./status-region', () => ({
-  createStatusRegion: () => ({
-    elements: [],
-    setHeading: vi.fn(),
-    hideUndoAction: vi.fn(),
-    announceStatus: (message: string) => {
-      statusCalls.push(message);
-    },
-    announceError: (message: string) => {
-      errorCalls.push(message);
-    },
-  }),
+  createStatusRegion: () => {
+    let suppressed = false;
+    return {
+      elements: [],
+      setHeading: vi.fn(),
+      hideUndoAction: vi.fn(),
+      setPoliteAnnouncementsSuppressed: (next: boolean) => {
+        suppressed = next;
+        suppressionStates.push(next);
+      },
+      isPoliteAnnouncementsSuppressed: () => suppressed,
+      announceStatus: (message: string) => {
+        if (!suppressed) {
+          statusCalls.push(message);
+        }
+      },
+      announceError: (message: string) => {
+        errorCalls.push(message);
+      },
+    };
+  },
 }));
 
 import {
@@ -464,6 +481,7 @@ function createFakeSession(title: string): BookSession & { closeSpy: ReturnType<
     scrollPage: vi.fn(() => false),
     scrollToEdge: vi.fn(() => false),
     readPrefixText: vi.fn(async () => ({ text: '', position: { sectionIndex: 0, characterOffset: 0 }, sections: [] })),
+    readSectionSentences: vi.fn(async () => []),
     search: vi.fn(async (query: string) => ({ query, matches: [], truncated: false })),
     goToSearchMatch: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     clearSearchHighlights: vi.fn(),
@@ -769,6 +787,7 @@ describe('initKathaApp open sequence concurrency guards', () => {
       scrollPage: vi.fn(() => false),
       scrollToEdge: vi.fn(() => false),
       readPrefixText: vi.fn(async () => ({ text: '', position: currentPos, sections: [] })),
+      readSectionSentences: vi.fn(async () => []),
       search: vi.fn(async (query: string) => ({ query, matches: [], truncated: false })),
       goToSearchMatch: vi.fn(async () => currentPos),
       clearSearchHighlights: vi.fn(),
@@ -1169,5 +1188,119 @@ describe('initKathaApp search coordination', () => {
       expect(bookmarksPanelMock.focusBookmarkAt).toHaveBeenCalledWith(0);
       expect(setBookmarkedCalls.at(-1)).toBe(false);
     });
+  });
+
+  it('wires read-aloud play, pause, resume, speech suppression, and stops on layout switch or library return', async () => {
+    setupControllerDom();
+    readAloudStates = [];
+    suppressionStates = [];
+    statusCalls = [];
+    errorCalls = [];
+    shownSessions = [];
+
+    const spoken: Array<{ text: string; lang: string; onend: (() => void) | null; onerror: (() => void) | null }> = [];
+    const synthesisMock = {
+      speak: vi.fn((u: { text: string; lang: string; onend: (() => void) | null; onerror: (() => void) | null }) => {
+        spoken.push(u);
+      }),
+      cancel: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+    };
+    class FakeUtterance {
+      text: string;
+      lang = '';
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      speechSynthesis: synthesisMock,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const session = createFakeSession('The Spoken Sea');
+    session.readSectionSentences = vi.fn(async () => [
+      { sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Hello ocean.', language: 'en' },
+      { sectionIndex: 0, startOffset: 13, endOffset: 24, text: 'Calm tides.', language: 'en' },
+    ]);
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'sea-1',
+          title: 'The Spoken Sea',
+          authors: ['Mira Solis'],
+          fileName: 'sea.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('sea-1');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // Start read aloud -> suppresses polite announcements and speaks first sentence
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(1);
+    });
+    expect(spoken[0]?.text).toBe('Hello ocean.');
+    expect(readAloudStates.at(-1)).toBe('playing');
+    expect(suppressionStates.at(-1)).toBe(true);
+
+    // Pause -> unsuppresses polite announcements and announces pause
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    expect(synthesisMock.pause).toHaveBeenCalledTimes(1);
+    expect(readAloudStates.at(-1)).toBe('paused');
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(statusCalls).toContain('Read aloud paused.');
+
+    // Resume -> suppresses polite announcements again
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    expect(synthesisMock.resume).toHaveBeenCalledTimes(1);
+    expect(readAloudStates.at(-1)).toBe('playing');
+    expect(suppressionStates.at(-1)).toBe(true);
+
+    // Switching layout stops playback and restores polite announcements
+    capturedReaderHandlers!.onLayoutChange('paginated');
+    expect(synthesisMock.cancel).toHaveBeenCalled();
+    expect(readAloudStates.at(-1)).toBe('idle');
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(statusCalls).toContain('Switched to paginated mode.');
   });
 });

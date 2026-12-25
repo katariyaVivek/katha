@@ -21,6 +21,8 @@ export interface StatusRegionView {
   announceStatus(message: string, undoAction?: StatusUndoAction): void;
   announceError(message: string): void;
   hideUndoAction(): void;
+  setPoliteAnnouncementsSuppressed(suppressed: boolean): void;
+  isPoliteAnnouncementsSuppressed(): boolean;
 }
 
 /**
@@ -63,6 +65,8 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
   errorRegion.setAttribute('aria-atomic', 'true');
   errorRegion.hidden = true;
 
+  let politeAnnouncementsSuppressed = false;
+
   const setHeading = (text: string, dir?: TextDirection): void => {
     pageHeading.textContent = text;
     if (dir !== undefined) {
@@ -77,7 +81,15 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
     undoButton.removeAttribute('aria-label');
   };
 
+  const setPoliteAnnouncementsSuppressed = (suppressed: boolean): void => {
+    politeAnnouncementsSuppressed = suppressed;
+    statusRegion.setAttribute('aria-live', suppressed ? 'off' : 'polite');
+  };
+
   const announceStatus = (message: string, undoAction?: StatusUndoAction): void => {
+    if (politeAnnouncementsSuppressed) {
+      return;
+    }
     errorRegion.hidden = true;
     errorRegion.textContent = '';
     statusRegion.textContent = message;
@@ -110,5 +122,7 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
     announceStatus,
     announceError,
     hideUndoAction,
+    setPoliteAnnouncementsSuppressed,
+    isPoliteAnnouncementsSuppressed: () => politeAnnouncementsSuppressed,
   };
 }

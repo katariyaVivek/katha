@@ -144,6 +144,15 @@ export interface PrefixText {
   readonly text: string;
 }
 
+/** A single ordered sentence extracted from a book section for on-device read-aloud. */
+export interface BookSentence {
+  readonly sectionIndex: number;
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly text: string;
+  readonly language?: string;
+}
+
 /** Bounded plain-text context around an in-book search match. */
 export interface SearchSnippet {
   readonly before: string;
@@ -208,6 +217,7 @@ export interface BookSession {
   scrollToEdge(edge: ScrollEdge, options?: ScrollOptions): boolean;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
   readSnippetAt?(position?: BookPosition, maxChars?: number): Promise<string>;
+  readSectionSentences(from?: BookPosition): Promise<readonly BookSentence[]>;
   search(query: string, options?: SearchOptions): Promise<SearchResult>;
   goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;
   clearSearchHighlights(): void;

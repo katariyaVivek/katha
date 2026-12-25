@@ -263,6 +263,7 @@ export class FoliateBookRenderer implements BookRenderer {
       scrollToEdge: scroll.scrollToEdge,
       readPrefixText: positions.readPrefixText,
       readSnippetAt: positions.readSnippetAt,
+      readSectionSentences: positions.readSectionSentences,
       search: searchController.search,
       goToSearchMatch: searchController.goToSearchMatch,
       clearSearchHighlights: () => {

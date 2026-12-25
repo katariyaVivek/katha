@@ -1717,4 +1717,50 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
 
     await session.close();
   });
+
+  it('exposes ordered section sentences starting at currentPosition().characterOffset with section language fallback', async () => {
+    mockSectionsOverride = [
+      {
+        id: 'ch1',
+        cfi: 'epubcfi(/6/4[ch1])',
+        linear: 'yes',
+        createDocument: async () => ({
+          body: { textContent: '  First sentence. Second sentence! Third sentence?  ' },
+        }),
+      },
+      {
+        id: 'ch2',
+        cfi: 'epubcfi(/6/6[ch2])',
+        linear: 'yes',
+        createDocument: async () =>
+          ({
+            documentElement: {
+              getAttribute: (name: string) => (name === 'lang' ? 'fr' : null),
+            },
+            body: { textContent: 'Bonjour le monde. Au revoir.' },
+          }) as unknown as { body: { textContent: string } },
+      },
+    ];
+
+    const renderer = new FoliateBookRenderer();
+    const session = await renderer.open(createValidEpubBytes(), {
+      initialPosition: { sectionIndex: 0, characterOffset: 18 },
+    });
+
+    const fromCurrent = await session.readSectionSentences();
+    expect(fromCurrent.map((s) => s.text)).toEqual(['Second sentence!', 'Third sentence?']);
+    expect(fromCurrent[0]?.sectionIndex).toBe(0);
+    expect(fromCurrent[0]?.language).toBe('en');
+
+    const secondSection = await session.readSectionSentences({ sectionIndex: 1, characterOffset: 0 });
+    expect(secondSection.map((s) => s.text)).toEqual(['Bonjour le monde.', 'Au revoir.']);
+    expect(secondSection[0]?.sectionIndex).toBe(1);
+    expect(secondSection[0]?.language).toBe('fr');
+
+    await expect(session.readSectionSentences({ sectionIndex: 5, characterOffset: 0 })).rejects.toThrow(RangeError);
+    await expect(session.readSectionSentences({ sectionIndex: 0, characterOffset: -1 })).rejects.toThrow(RangeError);
+
+    await session.close();
+    await expect(session.readSectionSentences()).rejects.toThrow('BookSession is closed');
+  });
 });

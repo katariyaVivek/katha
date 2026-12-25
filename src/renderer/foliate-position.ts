@@ -2,10 +2,11 @@ import {
   extractPrefixText,
   type BookMetadata,
   type BookPosition,
+  type BookSentence,
   type PrefixText,
   type SectionInfo,
 } from './contract';
-import { buildSentencePosition } from './sentence-anchor';
+import { buildSentencePosition, extractSectionSentences } from './sentence-anchor';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
@@ -91,28 +92,68 @@ export interface PositionTracker {
   handleRelocate(detail: RelocateDetail | undefined): void;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
   readSnippetAt(targetPosition?: BookPosition, maxChars?: number): Promise<string>;
+  readSectionSentences(from?: BookPosition): Promise<readonly BookSentence[]>;
+}
+
+interface CachedSectionContent {
+  readonly text: string;
+  readonly language?: string;
+}
+
+function readDocumentLanguage(doc: Document, fallbackLanguage?: string): string | undefined {
+  const candidates = [
+    doc.documentElement?.getAttribute?.('lang'),
+    doc.documentElement?.getAttribute?.('xml:lang'),
+    doc.body?.getAttribute?.('lang'),
+    doc.body?.getAttribute?.('xml:lang'),
+    fallbackLanguage,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return undefined;
 }
 
 export function createPositionTracker(options: PositionTrackerOptions): PositionTracker {
   const { book, sections, metadata, getRendererEl, onPositionChange, isClosed, assertOpen } = options;
   let position: BookPosition = options.initialPosition;
-  const sectionTextCache = new Map<number, string>();
+  const sectionContentCache = new Map<number, CachedSectionContent>();
 
-  const getSectionPlainText = async (index: number): Promise<string> => {
-    const cached = sectionTextCache.get(index);
+  const getSectionContent = async (index: number): Promise<CachedSectionContent> => {
+    const cached = sectionContentCache.get(index);
     if (cached !== undefined) return cached;
 
     const section = book.sections[index];
-    if (!section) return '';
+    if (!section) {
+      return {
+        text: '',
+        ...(metadata.language !== undefined ? { language: metadata.language } : {}),
+      };
+    }
 
     try {
       const doc = await section.createDocument();
       const text = (doc.body?.textContent ?? doc.documentElement?.textContent ?? '').trim();
-      sectionTextCache.set(index, text);
-      return text;
+      const language = readDocumentLanguage(doc, metadata.language);
+      const entry: CachedSectionContent = {
+        text,
+        ...(language !== undefined ? { language } : {}),
+      };
+      sectionContentCache.set(index, entry);
+      return entry;
     } catch {
-      return '';
+      return {
+        text: '',
+        ...(metadata.language !== undefined ? { language: metadata.language } : {}),
+      };
     }
+  };
+
+  const getSectionPlainText = async (index: number): Promise<string> => {
+    const content = await getSectionContent(index);
+    return content.text;
   };
 
   const getPosition = (): BookPosition => position;
@@ -226,6 +267,32 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
     return `${clipped}...`;
   };
 
+  const readSectionSentences = async (from?: BookPosition): Promise<readonly BookSentence[]> => {
+    assertOpen();
+    const target = from ?? position;
+    if (
+      !Number.isInteger(target.sectionIndex) ||
+      target.sectionIndex < 0 ||
+      target.sectionIndex >= sections.length
+    ) {
+      throw new RangeError(
+        `sectionIndex ${target.sectionIndex} is out of bounds for ${sections.length} sections`,
+      );
+    }
+    if (!Number.isInteger(target.characterOffset) || target.characterOffset < 0) {
+      throw new RangeError(
+        `characterOffset must be a non-negative integer, received ${target.characterOffset}`,
+      );
+    }
+    const content = await getSectionContent(target.sectionIndex);
+    return extractSectionSentences(
+      target.sectionIndex,
+      content.text,
+      target.characterOffset,
+      content.language,
+    );
+  };
+
   return {
     getPosition,
     setPosition,
@@ -233,5 +300,6 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
     handleRelocate,
     readPrefixText,
     readSnippetAt,
+    readSectionSentences,
   };
 }

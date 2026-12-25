@@ -390,4 +390,39 @@ describe('ReaderToolbar.updateNavigationState focus transfer', () => {
     toolbar.focusBookmarksToggle();
     expect(dom.getActiveElement()).toBe(bookmarksToggle);
   });
+
+  it('exposes #read-aloud-toggle with idle, playing, and paused states and focus helper', () => {
+    const dom = installStubDocument();
+    const onToggleReadAloud = vi.fn();
+    const toolbar = createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onToggleReadAloud,
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const readAloudToggle = dom.elementsById.get('read-aloud-toggle');
+    expect(readAloudToggle).toBeDefined();
+    expect(readAloudToggle?.type).toBe('button');
+    expect(readAloudToggle?.className).toBe('button');
+    expect(readAloudToggle?.textContent).toBe('Read aloud');
+    expect(readAloudToggle?.attributes['aria-pressed']).toBe('false');
+
+    toolbar.setReadAloudState('playing');
+    expect(readAloudToggle?.textContent).toBe('Pause read aloud');
+    expect(readAloudToggle?.attributes['aria-pressed']).toBe('true');
+
+    toolbar.setReadAloudState('paused');
+    expect(readAloudToggle?.textContent).toBe('Resume read aloud');
+    expect(readAloudToggle?.attributes['aria-pressed']).toBe('mixed');
+
+    toolbar.setReadAloudState('idle');
+    expect(readAloudToggle?.textContent).toBe('Read aloud');
+    expect(readAloudToggle?.attributes['aria-pressed']).toBe('false');
+
+    toolbar.focusReadAloudToggle();
+    expect(dom.getActiveElement()).toBe(readAloudToggle);
+  });
 });

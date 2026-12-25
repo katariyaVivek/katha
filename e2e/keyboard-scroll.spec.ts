@@ -194,6 +194,43 @@ test.describe('Keyboard scrolling and focusable reader viewport', () => {
     expect(cspErrors).toEqual([]);
   });
 
+  test('does not snap PageDown scroll back to 0 when paginator re-renders during or right after scrolling', async ({
+    page,
+  }) => {
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'long-chapter-rerender.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createLongChapterEpub({ withInternalLink: false }),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'The Long Linkless Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'Paragraph 30:');
+    await expect(page.locator('#reader-viewport')).toBeFocused();
+    expect(await getPaginatorScrollTop(page)).toBe(0);
+
+    // Press PageDown and immediately trigger paginator.render() as ResizeObserver/fonts.ready would
+    await page.keyboard.press('PageDown');
+    await page.evaluate(() => {
+      const paginator = document.querySelector('foliate-paginator') as (HTMLElement & { render?: () => void }) | null;
+      paginator?.render?.();
+    });
+
+    await expect
+      .poll(() => getPaginatorScrollTop(page), {
+        timeout: 3_000,
+        message: 'Expected PageDown scroll to survive paginator.render() during scroll',
+      })
+      .toBeGreaterThan(0);
+
+    // Trigger another render() after scroll progresses and verify it does not snap back to 0
+    await page.evaluate(() => {
+      const paginator = document.querySelector('foliate-paginator') as (HTMLElement & { render?: () => void }) | null;
+      paginator?.render?.();
+    });
+    expect(await getPaginatorScrollTop(page)).toBeGreaterThan(0);
+  });
+
   test('scrolls a long chapter while an internal chapter link has focus and still activates the link with Enter', async ({
     page,
   }) => {
@@ -339,7 +376,7 @@ test.describe('Keyboard scrolling and focusable reader viewport', () => {
         // nor land on an unstyled shadow host (foliate-paginator)
         await page.getByRole('button', { name: 'Back to library' }).focus();
         const visited: string[] = [];
-        for (let step = 0; step < 10; step += 1) {
+        for (let step = 0; step < 11; step += 1) {
           await page.keyboard.press('Tab');
           const activeTag = await page.evaluate(() => {
             const el = document.activeElement;

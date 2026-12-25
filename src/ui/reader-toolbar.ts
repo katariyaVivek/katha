@@ -1,4 +1,5 @@
 import type { ReadingLayout } from '../renderer';
+import type { ReadAloudState } from '../speech/read-aloud';
 
 export interface ReaderToolbarCallbacks {
   readonly onBackToLibrary: () => void;
@@ -7,6 +8,7 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleSearch?: () => void;
   readonly onToggleBookmark?: () => void;
   readonly onToggleBookmarks?: () => void;
+  readonly onToggleReadAloud?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
@@ -38,6 +40,8 @@ export interface ReaderToolbar {
   focusBookmarkToggle(): void;
   setBookmarksExpanded(expanded: boolean): void;
   focusBookmarksToggle(): void;
+  setReadAloudState(state: ReadAloudState): void;
+  focusReadAloudToggle(): void;
   updateNavigationState(state: ToolbarNavigationState): void;
 }
 
@@ -97,6 +101,13 @@ export function createReaderToolbar(
   bookmarksToggleButton.setAttribute('aria-controls', 'bookmarks-panel');
   bookmarksToggleButton.textContent = 'Bookmarks';
 
+  const readAloudButton = document.createElement('button');
+  readAloudButton.id = 'read-aloud-toggle';
+  readAloudButton.type = 'button';
+  readAloudButton.className = 'button';
+  readAloudButton.setAttribute('aria-pressed', 'false');
+  readAloudButton.textContent = 'Read aloud';
+
   const modeGroup = document.createElement('div');
   modeGroup.className = 'reader-mode-group';
 
@@ -155,6 +166,7 @@ export function createReaderToolbar(
     searchToggleButton,
     bookmarkToggleButton,
     bookmarksToggleButton,
+    readAloudButton,
     modeGroup,
     navGroup,
   );
@@ -172,6 +184,9 @@ export function createReaderToolbar(
   });
   bookmarksToggleButton.addEventListener('click', () => {
     callbacks.onToggleBookmarks?.();
+  });
+  readAloudButton.addEventListener('click', () => {
+    callbacks.onToggleReadAloud?.();
   });
   readingModeSelect.addEventListener('change', () => {
     const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
@@ -233,6 +248,21 @@ export function createReaderToolbar(
     },
     focusBookmarksToggle(): void {
       bookmarksToggleButton.focus();
+    },
+    setReadAloudState(state: ReadAloudState): void {
+      if (state === 'playing') {
+        readAloudButton.setAttribute('aria-pressed', 'true');
+        readAloudButton.textContent = 'Pause read aloud';
+      } else if (state === 'paused') {
+        readAloudButton.setAttribute('aria-pressed', 'mixed');
+        readAloudButton.textContent = 'Resume read aloud';
+      } else {
+        readAloudButton.setAttribute('aria-pressed', 'false');
+        readAloudButton.textContent = 'Read aloud';
+      }
+    },
+    focusReadAloudToggle(): void {
+      readAloudButton.focus();
     },
     updateNavigationState(state: ToolbarNavigationState): void {
       sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;

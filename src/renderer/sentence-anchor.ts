@@ -1,4 +1,4 @@
-import type { BookPosition } from './contract';
+import type { BookPosition, BookSentence } from './contract';
 import { normalizeReadingPositionCfi } from '../storage/library-db';
 import { fromRange, joinIndir } from './vendor/foliate-js/epubcfi.js';
 
@@ -186,10 +186,120 @@ function skipLeadingWhitespace(text: string, index: number, limit: number): numb
   return pos;
 }
 
+interface RawSentenceSpan {
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly text: string;
+}
+
+const SENTENCE_BOUNDARY_FALLBACK_PATTERN = /[.!?…]["'”’)\]]*\s+/g;
+
+function normalizeLanguageTag(language?: string): string | undefined {
+  if (typeof language !== 'string') {
+    return undefined;
+  }
+  const trimmed = language.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function pushTrimmedSpan(
+  result: RawSentenceSpan[],
+  text: string,
+  segStart: number,
+  segEnd: number,
+): void {
+  const startOffset = skipLeadingWhitespace(text, segStart, segEnd);
+  let endOffset = segEnd;
+  while (endOffset > startOffset && /\s/.test(text[endOffset - 1]!)) {
+    endOffset -= 1;
+  }
+  if (endOffset > startOffset) {
+    result.push({
+      startOffset,
+      endOffset,
+      text: text.slice(startOffset, endOffset),
+    });
+  }
+}
+
+function segmentSentencesFallback(text: string): RawSentenceSpan[] {
+  const result: RawSentenceSpan[] = [];
+  const pattern = new RegExp(SENTENCE_BOUNDARY_FALLBACK_PATTERN.source, 'g');
+  let cursor = 0;
+  let match: RegExpExecArray | null = pattern.exec(text);
+  while (match !== null) {
+    const segEnd = match.index + match[0].length;
+    pushTrimmedSpan(result, text, cursor, segEnd);
+    cursor = segEnd;
+    match = pattern.exec(text);
+  }
+  if (cursor < text.length) {
+    pushTrimmedSpan(result, text, cursor, text.length);
+  }
+  return result;
+}
+
+/**
+ * Segments plain text into ordered, trimmed sentence spans using `Intl.Segmenter`
+ * when available and falling back to the deterministic regex scanner otherwise.
+ */
+export function segmentTextIntoSentences(text: string, language?: string): RawSentenceSpan[] {
+  if (text.trim().length === 0) {
+    return [];
+  }
+
+  const normalizedLang = normalizeLanguageTag(language);
+
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    try {
+      const segmenter = new Intl.Segmenter(normalizedLang ?? 'en', { granularity: 'sentence' });
+      const result: RawSentenceSpan[] = [];
+      for (const seg of segmenter.segment(text)) {
+        pushTrimmedSpan(result, text, seg.index, seg.index + seg.segment.length);
+      }
+      return result;
+    } catch {
+      // Fall back to deterministic regex scanner
+    }
+  }
+
+  return segmentSentencesFallback(text);
+}
+
+/**
+ * Extracts ordered sentences for a section starting from the sentence containing
+ * `fromOffset`, matching the exact sentence boundary used by `findSentenceStartOffset`
+ * and `buildSentencePosition`.
+ */
+export function extractSectionSentences(
+  sectionIndex: number,
+  text: string,
+  fromOffset = 0,
+  language?: string,
+): BookSentence[] {
+  const spans = segmentTextIntoSentences(text, language);
+  if (spans.length === 0) {
+    return [];
+  }
+
+  const normalizedLang = normalizeLanguageTag(language);
+  const anchorStart = findSentenceStartOffset(text, fromOffset, normalizedLang);
+  const startIndex = spans.findIndex((span) => span.endOffset > anchorStart);
+  const ordered = startIndex === -1 ? spans.slice(-1) : spans.slice(startIndex);
+
+  return ordered.map((span) => ({
+    sectionIndex,
+    startOffset: span.startOffset,
+    endOffset: span.endOffset,
+    text: span.text,
+    ...(normalizedLang !== undefined ? { language: normalizedLang } : {}),
+  }));
+}
+
 function findSentenceStartFallback(text: string, targetOffset: number): number {
   // Scan backward for sentence-ending punctuation followed by optional closing quotes/brackets and whitespace
   const prefix = text.slice(0, targetOffset);
-  const boundaryPattern = /[.!?…]["'”’)\]]*\s+/g;
+  const boundaryPattern = new RegExp(SENTENCE_BOUNDARY_FALLBACK_PATTERN.source, 'g');
   let lastBoundaryEnd = 0;
   let match: RegExpExecArray | null = boundaryPattern.exec(prefix);
   while (match !== null) {
