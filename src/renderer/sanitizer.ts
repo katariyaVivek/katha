@@ -58,6 +58,7 @@ const SVG_URL_PRESENTATION_ATTRIBUTES: ReadonlySet<string> = new Set([
   'filter',
   'clip-path',
   'mask',
+  'marker',
   'marker-start',
   'marker-mid',
   'marker-end',
@@ -67,7 +68,7 @@ const SVG_URL_PRESENTATION_ATTRIBUTES: ReadonlySet<string> = new Set([
 const SAFE_RASTER_DATA_URI_REGEX = /^data:\s*image\/(?:png|jpeg|gif|webp)\s*[;,]/i;
 const SVG_DATA_URI_REGEX = /^data:\s*image\/svg\+xml((?:\s*;[^,]*)*)\s*,([\s\S]*)$/i;
 const URI_SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
-const PROTOCOL_RELATIVE_URI_REGEX = /^\/\//;
+const PROTOCOL_RELATIVE_URI_REGEX = /^[\\/]{2}/;
 const JS_MIME_REGEX = /\/(?:x-)?(?:javascript|ecmascript)/i;
 
 /**
@@ -204,7 +205,7 @@ function isSafeCssStylesheetPi(node: ChildNode): boolean {
  * Returns true if a URI value is unsafe. Enforces a fail-closed scheme allowlist:
  * permits only relative archive paths, `#fragment` links, `blob:` URIs, and safe raster
  * `data:` URIs (`image/png`, `image/jpeg`, `image/gif`, `image/webp`). Rejects
- * protocol-relative `//` URLs and all other RFC 3986 URI schemes.
+ * protocol-relative URLs (`//`, `\\`, `/\`, `\/`) and all other RFC 3986 URI schemes.
  */
 export function isUnsafeUri(rawValue: string): boolean {
   // Strip ASCII whitespace and control characters before scheme detection
@@ -654,22 +655,22 @@ function sanitizeCssExpressions(cssText: string): string {
   return out;
 }
 
-const EPUB_CSS_PROPERTY_MAP: Readonly<Record<string, string>> = {
-  '-epub-hyphens': 'hyphens',
-  '-epub-line-break': 'line-break',
-  '-epub-text-align-last': 'text-align-last',
-  '-epub-text-emphasis': 'text-emphasis',
-  '-epub-text-emphasis-style': 'text-emphasis-style',
-  '-epub-text-emphasis-color': 'text-emphasis-color',
-  '-epub-text-emphasis-position': 'text-emphasis-position',
-  '-epub-text-orientation': 'text-orientation',
-  '-epub-text-transform': 'text-transform',
-  '-epub-text-underline-position': 'text-underline-position',
-  '-epub-word-break': 'word-break',
-  '-epub-writing-mode': 'writing-mode',
-  '-epub-text-combine-horizontal': 'text-combine-upright',
-  '-epub-text-combine': 'text-combine-upright',
-};
+const EPUB_CSS_PROPERTY_MAP: ReadonlyMap<string, string> = new Map([
+  ['-epub-hyphens', 'hyphens'],
+  ['-epub-line-break', 'line-break'],
+  ['-epub-text-align-last', 'text-align-last'],
+  ['-epub-text-emphasis', 'text-emphasis'],
+  ['-epub-text-emphasis-style', 'text-emphasis-style'],
+  ['-epub-text-emphasis-color', 'text-emphasis-color'],
+  ['-epub-text-emphasis-position', 'text-emphasis-position'],
+  ['-epub-text-orientation', 'text-orientation'],
+  ['-epub-text-transform', 'text-transform'],
+  ['-epub-text-underline-position', 'text-underline-position'],
+  ['-epub-word-break', 'word-break'],
+  ['-epub-writing-mode', 'writing-mode'],
+  ['-epub-text-combine-horizontal', 'text-combine-upright'],
+  ['-epub-text-combine', 'text-combine-upright'],
+]);
 
 function isCssIdentChar(ch: string): boolean {
   const code = ch.charCodeAt(0);
@@ -822,7 +823,7 @@ function normalizeEpubCss(cssText: string): string {
         }
         const propName = cssText.slice(i, propEnd);
         const propLower = propName.toLowerCase();
-        const mappedProp = EPUB_CSS_PROPERTY_MAP[propLower];
+        const mappedProp = EPUB_CSS_PROPERTY_MAP.get(propLower);
         const needsValueNormalization =
           propLower === '-epub-text-combine' ||
           propLower === 'text-transform' ||
@@ -1255,8 +1256,13 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
         continue;
       }
 
-      // Strip all inline event handlers (on*), srcdoc, and ping
-      if (attrLocalLower.startsWith('on') || attrLocalLower === 'srcdoc' || attrLocalLower === 'ping') {
+      // Strip all inline event handlers (on*), srcdoc, ping, and attributionsrc
+      if (
+        attrLocalLower.startsWith('on') ||
+        attrLocalLower === 'srcdoc' ||
+        attrLocalLower === 'ping' ||
+        attrLocalLower === 'attributionsrc'
+      ) {
         element.removeAttributeNode(attr);
         continue;
       }

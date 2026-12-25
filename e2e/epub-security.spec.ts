@@ -6,6 +6,7 @@ import {
 } from '../test/security/contract';
 import {
   createApplicationXmlSpineEpub,
+  createBackslashUrlMarkerAttributionsrcEpub,
   createCssHexEscapeCommentEpub,
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
@@ -255,6 +256,12 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       fileName: 'css-hex-escape-comment.epub',
       build: createCssHexEscapeCommentEpub,
     },
+    {
+      name: 'createBackslashUrlMarkerAttributionsrcEpub (backslash protocol-relative URLs, SVG marker shorthand, and attributionsrc)',
+      fileName: 'backslash-url-marker-attributionsrc.epub',
+      build: createBackslashUrlMarkerAttributionsrcEpub,
+      clickInteractiveElements: true,
+    },
   ];
 
   for (const fixture of hostileFixtures) {
@@ -338,6 +345,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
         ).length;
         const inlineHandlers: string[] = [];
         const pingAttrs: string[] = [];
+        const attributionsrcAttrs: string[] = [];
         const remoteAttrs: string[] = [];
         const svgDataAttrs: string[] = [];
         const unsafeComputedStyles: string[] = [];
@@ -350,6 +358,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
           'clip-path',
           'mask',
           'mask-image',
+          'marker',
           'marker-start',
           'marker-mid',
           'marker-end',
@@ -363,6 +372,9 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
             }
             if (local === 'ping') {
               pingAttrs.push(`${el.tagName}:${attr.value}`);
+            }
+            if (local === 'attributionsrc') {
+              attributionsrcAttrs.push(`${el.tagName}:${attr.value}`);
             }
             if (/evil\.example/i.test(attr.value)) {
               remoteAttrs.push(`${el.tagName}[${attr.name}]=${attr.value}`);
@@ -430,6 +442,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
           localStylesheetLinks,
           inlineHandlers,
           pingAttrs,
+          attributionsrcAttrs,
           remoteAttrs,
           svgDataAttrs,
           unsafeComputedStyles,
@@ -450,6 +463,7 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       expect(frameCheck.disallowedLinks).toBe(0);
       expect(frameCheck.inlineHandlers).toEqual([]);
       expect(frameCheck.pingAttrs).toEqual([]);
+      expect(frameCheck.attributionsrcAttrs).toEqual([]);
       expect(frameCheck.remoteAttrs).toEqual([]);
       expect(frameCheck.svgDataAttrs).toEqual([]);
       expect(frameCheck.unsafeComputedStyles).toEqual([]);
