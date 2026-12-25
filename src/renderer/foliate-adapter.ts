@@ -35,6 +35,7 @@ import { createReadAloudHighlightController } from './foliate-read-aloud';
 import type { FoliateRollMode } from './foliate-roll';
 import { createScrollController } from './foliate-scroll';
 import { createSearchController, type CreateOverlayerDetail } from './foliate-search';
+import { createSemanticsController } from './foliate-semantics';
 import { Overlayer } from './vendor/foliate-js/overlayer.js';
 import {
   buildReaderContentStyles,
@@ -117,7 +118,7 @@ export class FoliateBookRenderer implements BookRenderer {
   }
 
   async open(source: BookSource, options?: OpenBookOptions): Promise<BookSession> {
-    const { book, closeZip, metadata, sections, toc } = await loadValidatedEpub(source);
+    const { book, closeZip, metadata, sections, toc, pageList } = await loadValidatedEpub(source);
 
     const initialIndex = Math.min(
       Math.max(0, options?.initialPosition?.sectionIndex ?? 0),
@@ -421,10 +422,21 @@ export class FoliateBookRenderer implements BookRenderer {
       assertOpen,
     });
 
+    const semantics = createSemanticsController({
+      book,
+      sections,
+      getRendererEl: () => rendererEl,
+      ...(navigateToTarget !== undefined ? { navigateToTarget } : {}),
+      goToHref: navigation.goToHref,
+      getPosition: positions.getPosition,
+      assertOpen,
+    });
+
     return {
       metadata,
       sections,
       toc,
+      pageList,
       pageProgressionDirection,
       renditionOrientation,
       supportsLayoutSwitching,
@@ -575,6 +587,10 @@ export class FoliateBookRenderer implements BookRenderer {
       goToSection: navigation.goToSection,
       goToHref: navigation.goToHref,
       goToCfi: navigation.goToCfi,
+      goToPageListItem: semantics.goToPageListItem,
+      getHeadings: semantics.getHeadings,
+      goToHeading: semantics.goToHeading,
+      navigateHeading: semantics.navigateHeading,
       goToCharacterOffset: navigation.goToCharacterOffset,
       nextSection: navigation.nextSection,
       previousSection: navigation.previousSection,

@@ -6,6 +6,7 @@
  */
 
 export type {
+  BookHeading,
   BookMetadata,
   BookPosition,
   BookRenderer,
@@ -25,6 +26,7 @@ export type {
   HighlightSelection,
   HighlightSentenceStep,
   OpenBookOptions,
+  PageListItem,
   PageProgressionDirection,
   PrefixText,
   ReadingFontFamily,

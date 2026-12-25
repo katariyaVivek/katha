@@ -13,11 +13,13 @@ import {
   MalformedXhtmlError,
   parseAllowedExternalAnchorUri,
   UnsafeEpubArchiveError,
+  type BookHeading,
   type BookPosition,
   type BookSession,
   type ExternalLinkActivation,
   type HighlightSelection,
   type HighlightSentenceStep,
+  type PageListItem,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
@@ -46,6 +48,7 @@ import { createReadAloudController } from '../speech/read-aloud';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
 import { createStatusRegion } from './status-region';
+import { findPageListItem } from './toc-panel';
 import type { AppearanceKind } from './whos-who-panel';
 
 function getRequiredElement<T extends HTMLElement>(id: string): T {
@@ -382,6 +385,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onSelectTocItem: (item) => {
         void handleSelectTocItem(item);
+      },
+      onSelectHeading: (heading) => {
+        void handleSelectHeading(heading);
+      },
+      onNavigateHeading: (direction) => {
+        void handleNavigateHeading(direction);
+      },
+      onSelectPageListItem: (item) => {
+        void handleSelectPageListItem(item);
+      },
+      onJumpToPageQuery: (query) => {
+        void handleJumpToPageQuery(query);
+      },
+      onOpenPageJumpShortcut: () => {
+        handleOpenPageJumpShortcut();
       },
       onGoToFootnote: (href) => {
         void handleGoToFootnote(href);
@@ -1350,6 +1368,146 @@ export function initKathaApp(options?: AppControllerOptions): void {
         readerView.searchPanel.setError(describeError(err));
       }
     }
+  };
+
+  const ensureFocusInsideViewport = (): void => {
+    const active = typeof document !== 'undefined' ? document.activeElement : null;
+    if (!active || !readerView.viewport.root.contains(active)) {
+      readerView.viewport.focus();
+    }
+  };
+
+  const handleSelectHeading = async (heading: BookHeading): Promise<void> => {
+    const session = activeSession;
+    if (!session || !session.goToHeading) {
+      return;
+    }
+    stopReadAloud();
+    try {
+      const moved = await session.goToHeading(heading);
+      if (activeSession !== session) {
+        return;
+      }
+      if (moved) {
+        const position = session.currentPosition();
+        readerView.closeExternalLink();
+        readerView.closeFootnote();
+        readerView.updateSectionControls(session, position);
+        readerView.syncHeadings?.(session, moved.indexInSection);
+        syncTrackedPosition(position);
+        if (activeBookId) {
+          void positionStore.savePosition(activeBookId, position);
+        }
+        readerView.closeTocIfNarrow();
+        ensureFocusInsideViewport();
+        announceStatus(`Moved to heading level ${moved.level}: "${moved.text}".`);
+      } else {
+        announceError(`Could not navigate to heading "${heading.text}".`);
+      }
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    }
+  };
+
+  const handleNavigateHeading = async (direction: 'next' | 'previous'): Promise<void> => {
+    const session = activeSession;
+    if (!session || !session.navigateHeading) {
+      return;
+    }
+    stopReadAloud();
+    try {
+      const moved = await session.navigateHeading(direction);
+      if (activeSession !== session) {
+        return;
+      }
+      if (moved) {
+        const position = session.currentPosition();
+        readerView.closeExternalLink();
+        readerView.closeFootnote();
+        readerView.updateSectionControls(session, position);
+        readerView.syncHeadings?.(session, moved.indexInSection);
+        syncTrackedPosition(position);
+        if (activeBookId) {
+          void positionStore.savePosition(activeBookId, position);
+        }
+        ensureFocusInsideViewport();
+        announceStatus(`Moved to heading level ${moved.level}: "${moved.text}".`);
+      } else {
+        announceStatus(direction === 'next' ? 'No next heading.' : 'No previous heading.');
+      }
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    }
+  };
+
+  const handleSelectPageListItem = async (item: PageListItem): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    stopReadAloud();
+    const session = activeSession;
+    try {
+      const nextPosition = session.goToPageListItem
+        ? await session.goToPageListItem(item)
+        : await session.goToHref(item.href);
+      if (activeSession !== session) {
+        return;
+      }
+      if (nextPosition) {
+        readerView.closeExternalLink();
+        readerView.closeFootnote();
+        readerView.tocPanel.setActivePageHref(item.href);
+        readerView.updateSectionControls(session, nextPosition);
+        syncTrackedPosition(nextPosition);
+        if (activeBookId) {
+          void positionStore.savePosition(activeBookId, nextPosition);
+        }
+        readerView.closeTocIfNarrow();
+        ensureFocusInsideViewport();
+        announceStatus(`Moved to print page "${item.label}".`);
+      } else {
+        announceError(`Could not navigate to print page "${item.label}".`);
+      }
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    }
+  };
+
+  const handleJumpToPageQuery = async (query: string): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    const pageList = activeSession.pageList ?? [];
+    const trimmed = query.trim();
+    if (trimmed.length === 0) {
+      announceStatus('Enter a print page number or label.');
+      readerView.tocPanel.focusPageJumpInput();
+      return;
+    }
+    const match = findPageListItem(pageList, trimmed);
+    if (!match) {
+      announceStatus(`Print page "${trimmed}" not found.`);
+      readerView.tocPanel.focusPageJumpInput();
+      return;
+    }
+    await handleSelectPageListItem(match);
+  };
+
+  const handleOpenPageJumpShortcut = (): void => {
+    if (!activeSession) {
+      return;
+    }
+    if ((activeSession.pageList?.length ?? 0) === 0) {
+      announceStatus('This book does not have a print page list.');
+      return;
+    }
+    readerView.openPagesTab?.();
   };
 
   const handleSelectSearchMatch = async (match: SearchMatch): Promise<void> => {

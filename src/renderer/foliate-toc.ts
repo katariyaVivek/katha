@@ -1,4 +1,4 @@
-import type { SectionInfo, TocItem } from './contract';
+import type { PageListItem, SectionInfo, TocItem } from './contract';
 import type { FoliateTocItem } from './vendor/foliate-js/epub.js';
 
 export const TOC_LIMITS = {
@@ -85,6 +85,33 @@ function normalizeTocLevel(
 
 export function normalizeTocTree(items: readonly FoliateTocItem[] | undefined): TocItem[] {
   return normalizeTocLevel(items, 1, { count: 0 });
+}
+
+export function normalizePageList(items: readonly FoliateTocItem[] | null | undefined): PageListItem[] {
+  if (!items || items.length === 0) {
+    return [];
+  }
+  const result: PageListItem[] = [];
+  const visit = (nodes: readonly FoliateTocItem[], depth: number): void => {
+    if (depth > TOC_LIMITS.maxDepth || result.length >= TOC_LIMITS.maxNodes) {
+      return;
+    }
+    for (const item of nodes) {
+      if (result.length >= TOC_LIMITS.maxNodes) {
+        break;
+      }
+      const label = normalizeTocLabel(item.label);
+      const href = normalizeTocHref(item.href);
+      if (label.length > 0 && href !== null) {
+        result.push({ label, href });
+      }
+      if (item.subitems && item.subitems.length > 0 && depth < TOC_LIMITS.maxDepth) {
+        visit(item.subitems, depth + 1);
+      }
+    }
+  };
+  visit(items, 1);
+  return result;
 }
 
 export function buildFallbackSpineToc(sections: readonly SectionInfo[]): TocItem[] {

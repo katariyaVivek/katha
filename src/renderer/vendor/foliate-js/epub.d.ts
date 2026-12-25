@@ -71,6 +71,7 @@ export class EPUB {
   sections: FoliateSection[];
   metadata: FoliateMetadata;
   toc?: FoliateTocItem[];
+  pageList?: FoliateTocItem[] | null;
   rendition?: { layout?: string; orientation?: string; flow?: string; spread?: string; viewport?: string };
   dir?: string;
   splitTOCHref?: (href: string) => [string, string | null];

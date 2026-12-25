@@ -10,7 +10,8 @@ import type { FoliateRendererElement } from './foliate-lifecycle';
 import {
   buildSentencePosition,
   computeSectionCharacterOffset,
-  extractSectionSentences,
+  extractSectionSentencesWithLanguageRuns,
+  type LanguageRun,
 } from './sentence-anchor';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 
@@ -101,14 +102,32 @@ export interface PositionTracker {
 interface CachedSectionContent {
   readonly text: string;
   readonly language?: string;
+  readonly languageRuns?: readonly LanguageRun[];
+}
+
+const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+
+function readElementLanguage(element: Element | null | undefined): string | undefined {
+  if (!element) {
+    return undefined;
+  }
+  const candidates = [
+    element.getAttribute?.('lang'),
+    typeof element.getAttributeNS === 'function' ? element.getAttributeNS(XML_NS, 'lang') : null,
+    element.getAttribute?.('xml:lang'),
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && candidate.trim().length > 0) {
+      return candidate.trim();
+    }
+  }
+  return undefined;
 }
 
 function readDocumentLanguage(doc: Document, fallbackLanguage?: string): string | undefined {
   const candidates = [
-    doc.documentElement?.getAttribute?.('lang'),
-    doc.documentElement?.getAttribute?.('xml:lang'),
-    doc.body?.getAttribute?.('lang'),
-    doc.body?.getAttribute?.('xml:lang'),
+    readElementLanguage(doc.documentElement),
+    readElementLanguage(doc.body),
     fallbackLanguage,
   ];
   for (const candidate of candidates) {
@@ -117,6 +136,76 @@ function readDocumentLanguage(doc: Document, fallbackLanguage?: string): string 
     }
   }
   return undefined;
+}
+
+function extractLanguageRunsFromDocument(
+  doc: Document,
+  defaultLanguage?: string,
+): { readonly text: string; readonly runs: readonly LanguageRun[] } | null {
+  const container = doc.body ?? doc.documentElement;
+  if (!container || !('childNodes' in container) || !container.childNodes) {
+    return null;
+  }
+
+  const rawRuns: Array<{ rawStart: number; rawEnd: number; language: string | undefined }> = [];
+  let rawOffset = 0;
+  let fullRawText = '';
+
+  const walk = (node: Node, inheritedLang: string | undefined): void => {
+    if (node.nodeType === 3 /* TEXT_NODE */) {
+      const value = node.nodeValue ?? '';
+      if (value.length > 0) {
+        const start = rawOffset;
+        rawOffset += value.length;
+        fullRawText += value;
+        const prev = rawRuns[rawRuns.length - 1];
+        if (
+          prev &&
+          prev.rawEnd === start &&
+          (prev.language?.toLowerCase() ?? '') === (inheritedLang?.toLowerCase() ?? '')
+        ) {
+          prev.rawEnd = rawOffset;
+        } else {
+          rawRuns.push({ rawStart: start, rawEnd: rawOffset, language: inheritedLang });
+        }
+      }
+      return;
+    }
+
+    if (node.nodeType === 1 /* ELEMENT_NODE */) {
+      const el = node as Element;
+      const nextLang = readElementLanguage(el) ?? inheritedLang;
+      const children = el.childNodes ? Array.from(el.childNodes) : [];
+      for (const child of children) {
+        walk(child, nextLang);
+      }
+    }
+  };
+
+  const containerLang = readElementLanguage(container) ?? defaultLanguage;
+  const children = Array.from(container.childNodes);
+  for (const child of children) {
+    walk(child, containerLang);
+  }
+
+  const trimmed = fullRawText.trim();
+  if (trimmed.length === 0) {
+    return { text: '', runs: [] };
+  }
+  const leadingTrim = fullRawText.length - fullRawText.trimStart().length;
+  const runs: LanguageRun[] = [];
+  for (const run of rawRuns) {
+    const startOffset = Math.max(0, run.rawStart - leadingTrim);
+    const endOffset = Math.min(trimmed.length, run.rawEnd - leadingTrim);
+    if (endOffset > startOffset) {
+      runs.push({
+        startOffset,
+        endOffset,
+        ...(run.language !== undefined ? { language: run.language } : {}),
+      });
+    }
+  }
+  return { text: trimmed, runs };
 }
 
 export function createPositionTracker(options: PositionTrackerOptions): PositionTracker {
@@ -138,11 +227,16 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
 
     try {
       const doc = await section.createDocument();
-      const text = (doc.body?.textContent ?? doc.documentElement?.textContent ?? '').trim();
       const language = readDocumentLanguage(doc, metadata.language);
+      const extracted = extractLanguageRunsFromDocument(doc, language);
+      const text =
+        extracted !== null
+          ? extracted.text
+          : (doc.body?.textContent ?? doc.documentElement?.textContent ?? '').trim();
       const entry: CachedSectionContent = {
         text,
         ...(language !== undefined ? { language } : {}),
+        ...(extracted !== null && extracted.runs.length > 0 ? { languageRuns: extracted.runs } : {}),
       };
       sectionContentCache.set(index, entry);
       return entry;
@@ -305,11 +399,12 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
       );
     }
     const content = await getSectionContent(target.sectionIndex);
-    return extractSectionSentences(
+    return extractSectionSentencesWithLanguageRuns(
       target.sectionIndex,
       content.text,
       target.characterOffset,
       content.language,
+      content.languageRuns,
     );
   };
 

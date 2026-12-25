@@ -13,6 +13,7 @@ import { createRestoreFocus, resolveFootnoteFromLink } from './foliate-footnotes
 import { resolveInitialTarget, type ResolvedNavigationTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
 import type { CreateOverlayerDetail } from './foliate-search';
+import { enhanceDocumentSemantics } from './foliate-semantics';
 import { getPaginatorMarginAttributes, type ReaderStylesManager } from './foliate-styles';
 import type { FoliateRoll, FoliateRollMode } from './foliate-roll';
 import { isUnsafeUri, parseAllowedExternalAnchorUri } from './sanitizer';
@@ -344,6 +345,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
       if (!doc) return;
 
       styles.injectIntoDocument(doc);
+      enhanceDocumentSemantics(doc);
 
       const currentRenderer = getRendererEl();
       if (currentRenderer && 'setFrameTitle' in currentRenderer) {

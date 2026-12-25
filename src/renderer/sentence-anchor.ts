@@ -266,6 +266,12 @@ export function segmentTextIntoSentences(text: string, language?: string): RawSe
   return segmentSentencesFallback(text);
 }
 
+export interface LanguageRun {
+  readonly startOffset: number;
+  readonly endOffset: number;
+  readonly language?: string;
+}
+
 /**
  * Extracts ordered sentences for a section starting from the sentence containing
  * `fromOffset`, matching the exact sentence boundary used by `findSentenceStartOffset`
@@ -294,6 +300,79 @@ export function extractSectionSentences(
     text: span.text,
     ...(normalizedLang !== undefined ? { language: normalizedLang } : {}),
   }));
+}
+
+/**
+ * Extracts ordered sentences while respecting element-level language runs (`lang` / `xml:lang`).
+ * When all non-whitespace runs share the same language, delegates directly to `extractSectionSentences`.
+ */
+export function extractSectionSentencesWithLanguageRuns(
+  sectionIndex: number,
+  text: string,
+  fromOffset = 0,
+  defaultLanguage?: string,
+  runs?: readonly LanguageRun[],
+): BookSentence[] {
+  if (!runs || runs.length <= 1) {
+    return extractSectionSentences(sectionIndex, text, fromOffset, runs?.[0]?.language ?? defaultLanguage);
+  }
+
+  const normalizedDefault = normalizeLanguageTag(defaultLanguage);
+  const distinctLanguages = new Set<string | undefined>();
+  for (const run of runs) {
+    if (text.slice(run.startOffset, run.endOffset).trim().length === 0) {
+      continue;
+    }
+    distinctLanguages.add((normalizeLanguageTag(run.language) ?? normalizedDefault)?.toLowerCase());
+  }
+  if (distinctLanguages.size <= 1) {
+    return extractSectionSentences(sectionIndex, text, fromOffset, defaultLanguage);
+  }
+
+  // Merge adjacent runs with the same effective language (attaching pure-whitespace runs to the current run)
+  const merged: Array<{ startOffset: number; endOffset: number; language: string | undefined }> = [];
+  for (const run of runs) {
+    const start = Math.max(0, Math.min(run.startOffset, text.length));
+    const end = Math.max(start, Math.min(run.endOffset, text.length));
+    if (end <= start) {
+      continue;
+    }
+    const isWhitespaceOnly = text.slice(start, end).trim().length === 0;
+    const runLang = normalizeLanguageTag(run.language) ?? normalizedDefault;
+    const prev = merged[merged.length - 1];
+    if (
+      prev &&
+      prev.endOffset === start &&
+      (isWhitespaceOnly || (prev.language?.toLowerCase() ?? '') === (runLang?.toLowerCase() ?? ''))
+    ) {
+      prev.endOffset = end;
+    } else if (!isWhitespaceOnly) {
+      merged.push({ startOffset: start, endOffset: end, language: runLang });
+    }
+  }
+
+  const allSentences: BookSentence[] = [];
+  for (const run of merged) {
+    const slice = text.slice(run.startOffset, run.endOffset);
+    const spans = segmentTextIntoSentences(slice, run.language);
+    for (const span of spans) {
+      allSentences.push({
+        sectionIndex,
+        startOffset: run.startOffset + span.startOffset,
+        endOffset: run.startOffset + span.endOffset,
+        text: span.text,
+        ...(run.language !== undefined ? { language: run.language } : {}),
+      });
+    }
+  }
+
+  if (allSentences.length === 0) {
+    return extractSectionSentences(sectionIndex, text, fromOffset, defaultLanguage);
+  }
+
+  const clampedFrom = Math.max(0, Math.min(fromOffset, text.length));
+  const startIndex = allSentences.findIndex((sentence) => sentence.endOffset > clampedFrom);
+  return startIndex === -1 ? allSentences.slice(-1) : allSentences.slice(startIndex);
 }
 
 function findSentenceStartFallback(text: string, targetOffset: number): number {
