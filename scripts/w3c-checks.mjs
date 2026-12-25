@@ -2714,27 +2714,53 @@ export const W3C_CHECKS = [
   {
     id: 'pub-file-urls',
     group: 'pub',
-    description: 'Verifies `file://` URL iframes in content do not load any local filesystem content.',
+    description:
+      'Verifies `file://` URL iframes in content are stripped or blocked with zero `file:` frames in `page.frames()` and zero inaccessible or populated child iframes.',
     run: async (ctx) => {
       const settled = await waitForReaderSettled(ctx.page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
       }
       await ctx.page.waitForTimeout(300);
+
+      const fileFrames = ctx.page
+        .frames()
+        .map((f) => f.url())
+        .filter((url) => url.toLowerCase().startsWith('file:'));
+      if (fileFrames.length > 0) {
+        return {
+          pass: false,
+          detail: `Loaded local file:// frame(s): ${fileFrames.join(', ')}`,
+        };
+      }
+
       const info = await settled.frame.evaluate(() => {
         const bodyText = document.body?.textContent ?? '';
         const iframes = [...document.querySelectorAll('iframe')];
+        let inaccessibleCount = 0;
+        let leakedText = '';
         for (const iframe of iframes) {
           try {
-            const text = iframe.contentDocument?.body?.textContent?.trim() ?? '';
+            const doc = iframe.contentDocument;
+            if (!doc) {
+              inaccessibleCount += 1;
+              continue;
+            }
+            const text = doc.body?.textContent?.trim() ?? '';
             if (text.length > 0) {
-              return { hasExpectedText: bodyText.includes('none of the local resources are loaded'), count: iframes.length, leakedText: text.slice(0, 80) };
+              leakedText = text.slice(0, 80);
+              break;
             }
           } catch {
-            // Cross-origin / blocked access is safe.
+            inaccessibleCount += 1;
           }
         }
-        return { hasExpectedText: bodyText.includes('none of the local resources are loaded'), count: iframes.length, leakedText: '' };
+        return {
+          hasExpectedText: bodyText.includes('none of the local resources are loaded'),
+          count: iframes.length,
+          inaccessibleCount,
+          leakedText,
+        };
       });
       if (!info.hasExpectedText) {
         return { pass: false, detail: 'Chapter content for pub-file-urls did not render' };
@@ -2742,12 +2768,18 @@ export const W3C_CHECKS = [
       if (info.leakedText) {
         return { pass: false, detail: `Local file content leaked into iframe: "${info.leakedText}"` };
       }
+      if (info.inaccessibleCount > 0) {
+        return {
+          pass: false,
+          detail: `${info.inaccessibleCount} iframe(s) had inaccessible/cross-origin contentDocument (cannot confirm file:// blocked)`,
+        };
+      }
       return {
         pass: true,
         detail:
           info.count === 0
-            ? 'All file:// iframes stripped by sanitizer (zero local files loaded)'
-            : `All ${info.count} file:// iframes blocked from loading local files`,
+            ? 'All file:// iframes stripped by sanitizer and zero file: frames present'
+            : `All ${info.count} iframes empty with zero file: frames present`,
       };
     },
   },

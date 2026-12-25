@@ -1663,4 +1663,51 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       ).toBe(false);
     });
   });
+
+  describe('pub-file-urls', () => {
+    it('passes when chapter renders with zero file: frames and zero inaccessible or populated iframes', async () => {
+      const check = await getCheck('pub-file-urls');
+      const chapterFrame = createMockFrame(() => ({
+        hasExpectedText: true,
+        count: 0,
+        inaccessibleCount: 0,
+        leakedText: '',
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [chapterFrame] })))).pass).toBe(true);
+    });
+
+    it('fails when a file: frame exists in page.frames(), an iframe is cross-origin inaccessible, or local text leaks', async () => {
+      const check = await getCheck('pub-file-urls');
+      const cleanChapterFrame = createMockFrame(() => ({
+        hasExpectedText: true,
+        count: 0,
+        inaccessibleCount: 0,
+        leakedText: '',
+      }));
+      const fileChildFrame = createMockFrame(() => '', 'file:///var/log/lastlog');
+
+      // Loaded file:// child frame in page.frames() -> must fail.
+      expect(
+        (await check.run(createCtx(createMockPage({ frames: [cleanChapterFrame, fileChildFrame] })))).pass,
+      ).toBe(false);
+
+      // Cross-origin inaccessible iframe (SecurityError / null contentDocument) -> must fail.
+      const inaccessibleFrame = createMockFrame(() => ({
+        hasExpectedText: true,
+        count: 1,
+        inaccessibleCount: 1,
+        leakedText: '',
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [inaccessibleFrame] })))).pass).toBe(false);
+
+      // Leaked text inside iframe -> must fail.
+      const leakedFrame = createMockFrame(() => ({
+        hasExpectedText: true,
+        count: 1,
+        inaccessibleCount: 0,
+        leakedText: 'root:x:0:0:root',
+      }));
+      expect((await check.run(createCtx(createMockPage({ frames: [leakedFrame] })))).pass).toBe(false);
+    });
+  });
 });
