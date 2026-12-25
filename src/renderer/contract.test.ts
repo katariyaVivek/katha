@@ -146,6 +146,17 @@ class InMemoryBookRenderer implements BookRenderer {
         assertOpen();
         return extractPrefixText(sectionTexts, upTo ?? position);
       },
+      async search(query: string) {
+        assertOpen();
+        return { query: query.trim(), matches: [], truncated: false };
+      },
+      async goToSearchMatch() {
+        assertOpen();
+        return null;
+      },
+      clearSearchHighlights(): void {
+        assertOpen();
+      },
       async close(): Promise<void> {
         closed = true;
       },

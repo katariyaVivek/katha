@@ -316,4 +316,31 @@ describe('ReaderToolbar.updateNavigationState focus transfer', () => {
     expect(nextButton.disabled).toBe(true);
     expect(onFallback).toHaveBeenCalledTimes(1);
   });
+
+  it('exposes #search-toggle with aria-controls="search-panel", aria-expanded toggling, and focus helper', () => {
+    const dom = installStubDocument();
+    const toolbar = createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onToggleSearch: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const searchToggle = dom.elementsById.get('search-toggle');
+    expect(searchToggle).toBeDefined();
+    expect(searchToggle?.textContent).toBe('Search');
+    expect(searchToggle?.attributes['aria-expanded']).toBe('false');
+    expect(searchToggle?.attributes['aria-controls']).toBe('search-panel');
+
+    toolbar.setSearchExpanded(true);
+    expect(searchToggle?.attributes['aria-expanded']).toBe('true');
+
+    toolbar.setSearchExpanded(false);
+    expect(searchToggle?.attributes['aria-expanded']).toBe('false');
+
+    toolbar.focusSearchToggle();
+    expect(dom.getActiveElement()).toBe(searchToggle);
+  });
 });

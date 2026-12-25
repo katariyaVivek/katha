@@ -144,6 +144,35 @@ export interface PrefixText {
   readonly text: string;
 }
 
+/** Bounded plain-text context around an in-book search match. */
+export interface SearchSnippet {
+  readonly before: string;
+  readonly match: string;
+  readonly after: string;
+}
+
+/** A single plain-text match located within an open EPUB book. */
+export interface SearchMatch {
+  readonly cfi: string;
+  readonly sectionIndex: number;
+  readonly sectionTitle: string;
+  readonly snippet: SearchSnippet;
+}
+
+/** Options controlling an in-book search query. */
+export interface SearchOptions {
+  readonly maxResults?: number;
+  readonly contextChars?: number;
+  readonly signal?: AbortSignal;
+}
+
+/** Result set returned by `BookSession.search()`. */
+export interface SearchResult {
+  readonly query: string;
+  readonly matches: readonly SearchMatch[];
+  readonly truncated: boolean;
+}
+
 /** Options for opening a book through a renderer adapter. */
 export interface OpenBookOptions {
   readonly layout?: ReadingLayout;
@@ -177,6 +206,9 @@ export interface BookSession {
   scrollPage(direction: ScrollDirection, options?: ScrollOptions): boolean;
   scrollToEdge(edge: ScrollEdge, options?: ScrollOptions): boolean;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
+  search(query: string, options?: SearchOptions): Promise<SearchResult>;
+  goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;
+  clearSearchHighlights(): void;
   close(): Promise<void>;
 }
 

@@ -22,6 +22,15 @@ let capturedReaderHandlers:
       onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
       onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
       onGoToFootnote?: (href: string) => void;
+      onSearchSubmit?: (query: string) => void;
+      onSearchClear?: () => void;
+      onSearchClose?: () => void;
+      onSelectSearchMatch?: (match: {
+        cfi: string;
+        sectionIndex: number;
+        sectionTitle: string;
+        snippet: { before: string; match: string; after: string };
+      }) => void;
     }
   | undefined;
 let capturedRendererOptions:
@@ -39,6 +48,13 @@ let capturedRendererOptions:
   | undefined;
 let showFootnoteCalls: unknown[] = [];
 let closeFootnoteCalls = 0;
+let searchPanelMock = {
+  setSearching: vi.fn(),
+  setResults: vi.fn(),
+  setError: vi.fn(),
+  setActiveMatch: vi.fn(),
+  clear: vi.fn(),
+};
 let statusCalls: string[] = [];
 let errorCalls: string[] = [];
 let shownSessions: BookSession[] = [];
@@ -86,11 +102,21 @@ vi.mock('./reader-view', () => ({
       onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
       onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
       onGoToFootnote?: (href: string) => void;
+      onSearchSubmit?: (query: string) => void;
+      onSearchClear?: () => void;
+      onSearchClose?: () => void;
+      onSelectSearchMatch?: (match: {
+        cfi: string;
+        sectionIndex: number;
+        sectionTitle: string;
+        snippet: { before: string; match: string; after: string };
+      }) => void;
     },
   ) => {
     capturedReaderHandlers = handlers;
     return {
       root: {} as HTMLElement,
+      searchPanel: searchPanelMock,
       viewport: {
         root: {} as HTMLElement,
         clear: vi.fn(),
@@ -112,6 +138,7 @@ vi.mock('./reader-view', () => ({
       setSelectedTocHref: vi.fn(),
       syncTocLocation: vi.fn(),
       closeTocIfNarrow: vi.fn(),
+      closeSearchIfNarrow: vi.fn(),
       handleContentKeydown: vi.fn(),
       bindKeyboardShortcuts: vi.fn(),
     };
@@ -380,6 +407,9 @@ function createFakeSession(title: string): BookSession & { closeSpy: ReturnType<
     scrollPage: vi.fn(() => false),
     scrollToEdge: vi.fn(() => false),
     readPrefixText: vi.fn(async () => ({ text: '', position: { sectionIndex: 0, characterOffset: 0 }, sections: [] })),
+    search: vi.fn(async (query: string) => ({ query, matches: [], truncated: false })),
+    goToSearchMatch: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
+    clearSearchHighlights: vi.fn(),
     close: closeSpy,
     closeSpy,
   };
@@ -681,6 +711,9 @@ describe('initKathaApp open sequence concurrency guards', () => {
       scrollPage: vi.fn(() => false),
       scrollToEdge: vi.fn(() => false),
       readPrefixText: vi.fn(async () => ({ text: '', position: currentPos, sections: [] })),
+      search: vi.fn(async (query: string) => ({ query, matches: [], truncated: false })),
+      goToSearchMatch: vi.fn(async () => currentPos),
+      clearSearchHighlights: vi.fn(),
       close: vi.fn(async () => {}),
     };
 
@@ -848,5 +881,117 @@ describe('resolveEffectiveTheme', () => {
 
     vi.stubGlobal('window', {});
     expect(resolveEffectiveTheme()).toBe('light');
+  });
+});
+
+describe('initKathaApp search coordination', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    createBookRendererMock.mockReset();
+    capturedLibraryHandlers = undefined;
+    capturedReaderHandlers = undefined;
+    capturedRendererOptions = undefined;
+    showFootnoteCalls = [];
+    closeFootnoteCalls = 0;
+    statusCalls = [];
+    errorCalls = [];
+    shownSessions = [];
+    libraryHiddenStates = [];
+    searchPanelMock = {
+      setSearching: vi.fn(),
+      setResults: vi.fn(),
+      setError: vi.fn(),
+      setActiveMatch: vi.fn(),
+      clear: vi.fn(),
+    };
+  });
+
+  it('wires search submission, match navigation, and highlight cleanup on panel/book close', async () => {
+    setupControllerDom();
+
+    const match = {
+      cfi: 'epubcfi(/6/4!/4/2/1:0,/4/2/1:5)',
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1',
+      snippet: { before: 'The great ', match: 'whale', after: ' himself.' },
+    };
+    const session = createFakeSession('Moby-Dick');
+    session.search = vi.fn(async (query: string) => ({
+      query,
+      matches: [match],
+      truncated: false,
+    }));
+    session.goToSearchMatch = vi.fn(async () => ({
+      sectionIndex: 0,
+      characterOffset: 10,
+      cfi: match.cfi,
+    }));
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'moby-1',
+          title: 'Moby-Dick',
+          authors: ['Herman Melville'],
+          fileName: 'moby.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('moby-1');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    capturedReaderHandlers!.onSearchSubmit?.('whale');
+    await vi.waitFor(() => {
+      expect(searchPanelMock.setResults).toHaveBeenCalledWith({
+        query: 'whale',
+        matches: [match],
+        truncated: false,
+      });
+    });
+
+    capturedReaderHandlers!.onSelectSearchMatch?.(match);
+    await vi.waitFor(() => {
+      expect(session.goToSearchMatch).toHaveBeenCalledWith(match);
+      expect(searchPanelMock.setActiveMatch).toHaveBeenCalledWith(match.cfi);
+      expect(statusCalls.some((msg) => msg.includes('Moved to match in Chapter 1'))).toBe(true);
+    });
+
+    capturedReaderHandlers!.onSearchClose?.();
+    expect(session.clearSearchHighlights).toHaveBeenCalledTimes(1);
+
+    capturedReaderHandlers!.onBackToLibrary();
+    await vi.waitFor(() => {
+      expect(session.closeSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(session.clearSearchHighlights).toHaveBeenCalledTimes(2);
   });
 });
