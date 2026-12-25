@@ -119,6 +119,26 @@ describe('foliate-footnotes detection', () => {
     expect(isFootnoteTarget(el('li', { role: 'doc-endnote' }) as unknown as Element)).toBe(true);
     expect(isFootnoteTarget(el('h2', { id: 'lighthouse' }) as unknown as Element)).toBe(false);
   });
+
+  it('rejects <title> and descendants of <head> or other SKIPPED_TAGS in isFootnoteTarget', () => {
+    const titleNote = el('title', { id: 'the_note', 'epub:type': 'footnote' }, ['Title as footnote']);
+    el('head', {}, [titleNote]);
+    const headAside = el('aside', { id: 'head_aside', 'epub:type': 'footnote' }, ['Hidden aside']);
+    el('head', {}, [headAside]);
+    const templateNote = el('div', { id: 'tpl_note', role: 'doc-footnote' }, ['Template note']);
+    el('template', {}, [templateNote]);
+    const scriptNote = el('script', { id: 'scr_note', 'epub:type': 'footnote' }, ['alert(1)']);
+    const styleNote = el('style', { id: 'sty_note', 'epub:type': 'footnote' }, ['body {}']);
+    const bodyNote = el('aside', { id: 'body_note', 'epub:type': 'footnote' }, ['Valid body note']);
+    el('body', {}, [bodyNote]);
+
+    expect(isFootnoteTarget(titleNote as unknown as Element)).toBe(false);
+    expect(isFootnoteTarget(headAside as unknown as Element)).toBe(false);
+    expect(isFootnoteTarget(templateNote as unknown as Element)).toBe(false);
+    expect(isFootnoteTarget(scriptNote as unknown as Element)).toBe(false);
+    expect(isFootnoteTarget(styleNote as unknown as Element)).toBe(false);
+    expect(isFootnoteTarget(bodyNote as unknown as Element)).toBe(true);
+  });
 });
 
 describe('extractFootnoteParagraphs', () => {
@@ -212,6 +232,23 @@ describe('extractFootnoteParagraphs', () => {
         { type: 'text', text: '.' },
       ],
     ]);
+  });
+
+  it('returns an empty array when targetEl is <title> or inside <head> or another SKIPPED_TAGS ancestor', () => {
+    const titleNote = el('title', { id: 'the_note', 'epub:type': 'footnote' }, ['Title set as footnote']);
+    el('head', {}, [titleNote]);
+    const headNested = el('div', { id: 'head_div', 'epub:type': 'footnote' }, [el('p', {}, ['Head text'])]);
+    el('head', {}, [headNested]);
+    const templateNested = el('aside', { id: 'tpl_aside' }, ['Template text']);
+    el('template', {}, [templateNested]);
+    const scriptTarget = el('script', { id: 'scr_target' }, ['const x = 1;']);
+    const styleTarget = el('style', { id: 'sty_target' }, ['p { color: red; }']);
+
+    expect(extractFootnoteParagraphs(titleNote as unknown as Element)).toEqual([]);
+    expect(extractFootnoteParagraphs(headNested as unknown as Element)).toEqual([]);
+    expect(extractFootnoteParagraphs(templateNested as unknown as Element)).toEqual([]);
+    expect(extractFootnoteParagraphs(scriptTarget as unknown as Element)).toEqual([]);
+    expect(extractFootnoteParagraphs(styleTarget as unknown as Element)).toEqual([]);
   });
 });
 
@@ -334,5 +371,75 @@ describe('resolveFootnoteFromLink', () => {
     });
 
     expect(footnote).toBeNull();
+  });
+
+  it('returns null when an epub:type="noteref" link targets <title> in <head> or other SKIPPED_TAGS targets', async () => {
+    const titleNote = el('title', { id: 'the_note', 'epub:type': 'footnote' }, [
+      'Ignore structural semantics on title — title set as a footnote',
+    ]);
+    el('head', {}, [titleNote]);
+    const templateNote = el('aside', { id: 'tpl_note', 'epub:type': 'footnote' }, ['Inside template']);
+    el('template', {}, [templateNote]);
+    const styleNote = el('style', { id: 'sty_note' }, ['body { color: red; }']);
+    const bodyNote = el('aside', { id: 'body_note', 'epub:type': 'footnote' }, ['Valid body footnote.']);
+    el('body', {}, [bodyNote]);
+
+    const currentDoc = createFakeDoc({
+      the_note: titleNote,
+      tpl_note: templateNote,
+      sty_note: styleNote,
+      body_note: bodyNote,
+    });
+    const book = {
+      sections: [{ id: 'content_002.xhtml', createDocument: vi.fn() }],
+    } as unknown as EPUB;
+
+    const titleLink = el('a', { href: '#the_note', 'epub:type': 'noteref' }, ['this link']);
+    expect(
+      await resolveFootnoteFromLink({
+        linkEl: titleLink as unknown as Element,
+        currentDoc,
+        currentSectionIndex: 0,
+        book,
+        resolvedHref: 'content_002.xhtml#the_note',
+        navTarget: { index: 0 },
+      }),
+    ).toBeNull();
+
+    const templateLink = el('a', { href: '#tpl_note', role: 'doc-noteref' }, ['template link']);
+    expect(
+      await resolveFootnoteFromLink({
+        linkEl: templateLink as unknown as Element,
+        currentDoc,
+        currentSectionIndex: 0,
+        book,
+        resolvedHref: 'content_002.xhtml#tpl_note',
+        navTarget: { index: 0 },
+      }),
+    ).toBeNull();
+
+    const styleLink = el('a', { href: '#sty_note', 'epub:type': 'noteref' }, ['style link']);
+    expect(
+      await resolveFootnoteFromLink({
+        linkEl: styleLink as unknown as Element,
+        currentDoc,
+        currentSectionIndex: 0,
+        book,
+        resolvedHref: 'content_002.xhtml#sty_note',
+        navTarget: { index: 0 },
+      }),
+    ).toBeNull();
+
+    const validLink = el('a', { href: '#body_note', 'epub:type': 'noteref' }, ['valid link']);
+    const validResult = await resolveFootnoteFromLink({
+      linkEl: validLink as unknown as Element,
+      currentDoc,
+      currentSectionIndex: 0,
+      book,
+      resolvedHref: 'content_002.xhtml#body_note',
+      navTarget: { index: 0 },
+    });
+    expect(validResult).not.toBeNull();
+    expect(validResult?.paragraphs).toEqual([[{ type: 'text', text: 'Valid body footnote.' }]]);
   });
 });

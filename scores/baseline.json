@@ -8,11 +8,11 @@
     "better": "higher"
   },
   "w3c.passRate": {
-    "value": 0.977444,
+    "value": 0.977778,
     "better": "higher"
   },
   "w3c.covered": {
-    "value": 0.645631,
+    "value": 0.65534,
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
