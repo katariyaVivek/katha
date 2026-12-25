@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import { createStoryAnalysisRunner } from './analysis-runner';
+import { analyzeStory } from './index';
+import {
+  buildWhosWhoCharacters,
+  findCharacterBySelectedName,
+  mapPrefixOffsetToLocation,
+  normalizeNameQuery,
+} from './whos-who';
+
+describe("Who's who analysis helpers", () => {
+  it('maps prefix offsets back to section index, section character offset, and section title', () => {
+    const ch1 = 'a'.repeat(50);
+    const ch2 = 'b'.repeat(68);
+    const prefixSections = [ch1, ch2];
+    const bookSections = [
+      { index: 0, id: 'ch1', title: 'Chapter 1: The Old Sea-dog' },
+      { index: 1, id: 'ch2', title: 'Chapter 2: Black Dog Appears' },
+    ];
+
+    expect(mapPrefixOffsetToLocation(prefixSections, bookSections, 12)).toEqual({
+      sectionIndex: 0,
+      characterOffset: 12,
+      sectionTitle: 'Chapter 1: The Old Sea-dog',
+    });
+
+    expect(mapPrefixOffsetToLocation(prefixSections, bookSections, 70)).toEqual({
+      sectionIndex: 1,
+      characterOffset: 19,
+      sectionTitle: 'Chapter 2: Black Dog Appears',
+    });
+
+    // Offset at the end of section 0 maps to section 0 end
+    expect(mapPrefixOffsetToLocation(prefixSections, bookSections, 50)).toEqual({
+      sectionIndex: 0,
+      characterOffset: 50,
+      sectionTitle: 'Chapter 1: The Old Sea-dog',
+    });
+  });
+
+  it('builds Who’s who characters with main name, aliases, and first/last appearance locations', () => {
+    const ch1 =
+      'Jim Hawkins watched Billy Bones pace the inn. "Bring rum," said Billy Bones. ' +
+      'Jim nodded quietly while Captain Bones sang his sea song. Dr. Livesey arrived at dusk.';
+    const ch2 =
+      'Later, Dr. Livesey spoke with Squire Trelawney. John Silver joined Jim Hawkins at the dock. ' +
+      '"Welcome aboard," said John Silver to Jim. Silver smiled warmly.';
+
+    const combined = `${ch1}\n${ch2}`;
+    const prefixSections = [ch1, ch2];
+    const bookSections = [
+      { index: 0, id: 'ch1', title: 'Chapter 1: At the Admiral Benbow' },
+      { index: 1, id: 'ch2', title: 'Chapter 2: At the Bristol Docks' },
+    ];
+
+    const result = analyzeStory({ text: combined });
+    const characters = buildWhosWhoCharacters(result, prefixSections, bookSections);
+
+    expect(characters.length).toBeGreaterThanOrEqual(3);
+
+    const jim = characters.find((c) => c.mainName.includes('Jim'));
+    expect(jim).toBeDefined();
+    expect(jim?.firstAppearance.sectionIndex).toBe(0);
+    expect(jim?.firstAppearance.sectionTitle).toBe('Chapter 1: At the Admiral Benbow');
+    expect(jim?.lastAppearance.sectionIndex).toBe(1);
+    expect(jim?.lastAppearance.sectionTitle).toBe('Chapter 2: At the Bristol Docks');
+
+    const silver = characters.find((c) => c.mainName.includes('Silver'));
+    expect(silver).toBeDefined();
+    expect(silver?.firstAppearance.sectionIndex).toBe(1);
+    expect(silver?.lastAppearance.sectionIndex).toBe(1);
+  });
+
+  it('matches selected character names and aliases while ignoring full sentences', () => {
+    const characters = [
+      {
+        id: 'char-1',
+        mainName: 'Jim Hawkins',
+        aliases: ['Jim', 'Master Hawkins'],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 100,
+        mentionCount: 5,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 40, sectionTitle: 'Chapter 2' },
+      },
+      {
+        id: 'char-2',
+        mainName: 'Long John Silver',
+        aliases: ['Silver', 'John Silver'],
+        firstAppearanceOffset: 70,
+        lastAppearanceOffset: 140,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 1, characterOffset: 10, sectionTitle: 'Chapter 2' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 80, sectionTitle: 'Chapter 2' },
+      },
+    ];
+
+    expect(normalizeNameQuery('  “Jim Hawkins,” ')).toBe('jim hawkins');
+    expect(normalizeNameQuery("Silver's")).toBe('silver');
+
+    expect(findCharacterBySelectedName(characters, 'Jim Hawkins')?.id).toBe('char-1');
+    expect(findCharacterBySelectedName(characters, 'Master Hawkins,')?.id).toBe('char-1');
+    expect(findCharacterBySelectedName(characters, "Silver's")?.id).toBe('char-2');
+    expect(findCharacterBySelectedName(characters, 'Hawkins')?.id).toBe('char-1');
+
+    // Full sentences must NOT match a character so normal passage highlights are unaffected
+    expect(
+      findCharacterBySelectedName(characters, 'Jim Hawkins watched the ship sail into Bristol harbor.'),
+    ).toBeNull();
+    expect(findCharacterBySelectedName(characters, '   ')).toBeNull();
+  });
+
+  it('runs story analysis via the idle fallback runner when Worker is unavailable', async () => {
+    const runner = createStoryAnalysisRunner();
+    try {
+      const result = await runner.analyze(
+        'Jim Hawkins met Billy Bones at the inn. Billy Bones asked Jim Hawkins for a glass of rum.',
+      );
+      expect(result.characters.length).toBeGreaterThanOrEqual(2);
+      expect(result.characters.some((c) => c.mainName.includes('Jim'))).toBe(true);
+    } finally {
+      runner.destroy();
+    }
+  });
+});

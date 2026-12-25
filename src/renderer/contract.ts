@@ -132,6 +132,7 @@ export type ExternalLinkActivateHandler = (link: ExternalLinkActivation) => void
 export interface BookPosition {
   readonly sectionIndex: number;
   readonly characterOffset: number;
+  readonly visibleEndOffset?: number;
   readonly cfi?: string;
   readonly atStart?: boolean;
   readonly atEnd?: boolean;
@@ -268,6 +269,7 @@ export interface BookSession {
   goToSection(sectionIndex: number): Promise<BookPosition>;
   goToHref(href: string): Promise<BookPosition | null>;
   goToCfi(cfi: string, fallbackSectionIndex?: number): Promise<BookPosition | null>;
+  goToCharacterOffset?(sectionIndex: number, characterOffset: number): Promise<BookPosition | null>;
   nextSection(): Promise<BookPosition | null>;
   previousSection(): Promise<BookPosition | null>;
   nextPage(): Promise<BookPosition | null>;
