@@ -197,7 +197,6 @@ export function createTypographyPanel(
   footer.append(resetButton);
 
   controls.append(
-    disabledHint,
     themeField.group,
     fontField.group,
     fontSizeField,
@@ -205,7 +204,7 @@ export function createTypographyPanel(
     marginsField.group,
     footer,
   );
-  root.append(heading, controls);
+  root.append(heading, disabledHint, controls);
 
   const typographyControls: readonly HTMLElement[] = [
     fontField.select,

@@ -4,15 +4,15 @@
     "better": "lower"
   },
   "axe.scans": {
-    "value": 134,
+    "value": 138,
     "better": "higher"
   },
   "w3c.passRate": {
-    "value": 0.977778,
+    "value": 0.978261,
     "better": "higher"
   },
   "w3c.covered": {
-    "value": 0.65534,
+    "value": 0.669903,
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {

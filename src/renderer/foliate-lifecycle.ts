@@ -204,6 +204,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     if (isFixedLayout) {
       await import('./vendor/foliate-js/fixed-layout.js');
       const fixedLayout = document.createElement('foliate-fxl') as FixedLayout;
+      fixedLayout.setAttribute('zoom', 'fit-page');
       fixedLayout.setFrameTitle(metadata.title);
       rendererEl = fixedLayout;
     } else {

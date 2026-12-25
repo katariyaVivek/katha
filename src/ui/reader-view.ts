@@ -1,11 +1,14 @@
 import {
+  DEFAULT_FIXED_LAYOUT_ZOOM,
   DEFAULT_READING_TYPOGRAPHY,
   type BookPosition,
   type BookSession,
+  type FixedLayoutZoom,
   type FootnoteContent,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
+  type RenditionOrientation,
   type SearchMatch,
   type TocItem,
 } from '../renderer';
@@ -42,6 +45,21 @@ function isFormControlTarget(target: EventTarget | null): boolean {
   return tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA';
 }
 
+function isOrientationMismatch(orientation: RenditionOrientation): boolean {
+  if (orientation === 'auto' || typeof window === 'undefined') {
+    return false;
+  }
+  const width = window.innerWidth;
+  const height = window.innerHeight;
+  if (typeof width !== 'number' || typeof height !== 'number' || width <= 0 || height <= 0) {
+    return false;
+  }
+  if (orientation === 'landscape') {
+    return height > width;
+  }
+  return width > height;
+}
+
 export function isPaginatedNavigation(session: BookSession): boolean {
   return session.currentLayout() === 'paginated' || !session.supportsLayoutSwitching;
 }
@@ -49,6 +67,7 @@ export function isPaginatedNavigation(session: BookSession): boolean {
 export interface ReaderViewCallbacks {
   readonly onBackToLibrary: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
+  readonly onZoomChange?: (zoom: FixedLayoutZoom) => void;
   readonly onTypographyChange?: (update: Partial<ReadingTypography>) => void;
   readonly onThemeChange?: (theme: ReadingTheme) => void;
   readonly onTypographyReset?: () => void;
@@ -95,6 +114,7 @@ export interface ReaderView {
   closeFootnote(options?: { readonly restoreFocus?: boolean }): void;
   setTypographyValues(typography: ReadingTypography): void;
   setThemeValue(theme: ReadingTheme): void;
+  setZoomValue(zoom: FixedLayoutZoom): void;
   setReadAloudState(state: ReadAloudState): void;
   setSelectedTocHref(href: string | null): void;
   syncTocLocation(session: BookSession, position: BookPosition): void;
@@ -126,6 +146,9 @@ export function createReaderView(
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
   let selectedTocHref: string | null = null;
+  let activeIsFixedLayout = false;
+  let activeRenditionOrientation: RenditionOrientation = 'auto';
+  let orientationHintDismissed = false;
 
   const root = document.createElement('section');
   root.id = 'reader-view';
@@ -339,6 +362,9 @@ export function createReaderView(
       callbacks.onToggleReadAloud?.();
     },
     onLayoutChange: callbacks.onLayoutChange,
+    onZoomChange: (zoom) => {
+      callbacks.onZoomChange?.(zoom);
+    },
     onNavigatePrevious: callbacks.onNavigatePrevious,
     onNavigateNext: callbacks.onNavigateNext,
     onNavigationFocusFallback: () => {
@@ -387,7 +413,54 @@ export function createReaderView(
     },
   });
 
-  root.append(toolbar.root, readerBody, footnoteDialog.root);
+  const orientationBanner = document.createElement('div');
+  orientationBanner.id = 'orientation-hint-banner';
+  orientationBanner.className = 'orientation-banner';
+  orientationBanner.setAttribute('role', 'status');
+  orientationBanner.setAttribute('aria-live', 'polite');
+  orientationBanner.hidden = true;
+
+  const orientationMessage = document.createElement('p');
+  orientationMessage.id = 'orientation-hint-message';
+  orientationMessage.className = 'orientation-banner-message';
+
+  const orientationDismissButton = document.createElement('button');
+  orientationDismissButton.id = 'orientation-hint-dismiss';
+  orientationDismissButton.type = 'button';
+  orientationDismissButton.className = 'button orientation-banner-dismiss';
+  orientationDismissButton.setAttribute('aria-label', 'Dismiss orientation hint');
+  orientationDismissButton.textContent = 'Dismiss';
+
+  orientationBanner.append(orientationMessage, orientationDismissButton);
+
+  const syncOrientationHint = (): void => {
+    if (
+      root.hidden ||
+      !activeIsFixedLayout ||
+      orientationHintDismissed ||
+      !isOrientationMismatch(activeRenditionOrientation)
+    ) {
+      orientationBanner.hidden = true;
+      return;
+    }
+    orientationMessage.textContent =
+      activeRenditionOrientation === 'landscape'
+        ? 'This fixed-layout book is intended for landscape orientation. Rotate your device or widen the window for the best view.'
+        : 'This fixed-layout book is intended for portrait orientation. Rotate your device or narrow the window for the best view.';
+    orientationBanner.hidden = false;
+  };
+
+  orientationDismissButton.addEventListener('click', () => {
+    orientationHintDismissed = true;
+    orientationBanner.hidden = true;
+    viewport.focus();
+  });
+
+  if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    window.addEventListener('resize', syncOrientationHint);
+  }
+
+  root.append(toolbar.root, orientationBanner, readerBody, footnoteDialog.root);
 
   const syncTocLocation = (session: BookSession, position: BookPosition): void => {
     const activeHref = findActiveTocHref(session.toc, session.sections, position, selectedTocHref);
@@ -422,10 +495,16 @@ export function createReaderView(
     searchPanel.clear();
     mainEl.classList.add('is-reading');
     root.hidden = false;
+    activeIsFixedLayout = !session.supportsLayoutSwitching;
+    activeRenditionOrientation = session.renditionOrientation;
+    orientationHintDismissed = false;
     toolbar.setLayoutValue(session.currentLayout());
     toolbar.setLayoutDisabled(!session.supportsLayoutSwitching);
+    toolbar.setZoomVisible(activeIsFixedLayout);
+    toolbar.setZoomValue(activeIsFixedLayout ? session.getZoom() : DEFAULT_FIXED_LAYOUT_ZOOM);
     toolbar.setSettingsDisabled(false);
     toolbar.setReadAloudState('idle');
+    syncOrientationHint();
     typographyPanel.setTypographyDisabled(!session.supportsTypography);
     typographyPanel.setValues(session.currentTypography());
     renderTocList(tocPanel.list, session.toc, (item) => {
@@ -437,6 +516,11 @@ export function createReaderView(
 
   const resetForLibrary = (): void => {
     selectedTocHref = null;
+    activeIsFixedLayout = false;
+    activeRenditionOrientation = 'auto';
+    orientationHintDismissed = false;
+    orientationBanner.hidden = true;
+    orientationMessage.textContent = '';
     closeFootnote();
     setTocOpen(false);
     setSettingsOpen(false);
@@ -445,6 +529,8 @@ export function createReaderView(
     searchPanel.clear();
     bookmarksPanel.clear();
     toolbar.setBookmarked(false);
+    toolbar.setZoomVisible(false);
+    toolbar.setZoomValue(DEFAULT_FIXED_LAYOUT_ZOOM);
     tocPanel.clear();
     toolbar.setReadAloudState('idle');
     mainEl.classList.remove('is-reading');
@@ -579,6 +665,9 @@ export function createReaderView(
     },
     setThemeValue(theme: ReadingTheme): void {
       typographyPanel.setThemeValue(theme);
+    },
+    setZoomValue(zoom: FixedLayoutZoom): void {
+      toolbar.setZoomValue(zoom);
     },
     setReadAloudState(state: ReadAloudState): void {
       toolbar.setReadAloudState(state);

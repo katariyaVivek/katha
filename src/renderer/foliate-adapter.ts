@@ -1,15 +1,20 @@
-import type {
-  BookPosition,
-  BookRenderer,
-  BookSession,
-  BookSource,
-  ContentKeydownHandler,
-  FootnoteActivateHandler,
-  OpenBookOptions,
-  PageProgressionDirection,
-  ReadingLayout,
-  ReadingTheme,
-  ReadingTypography,
+import {
+  DEFAULT_FIXED_LAYOUT_ZOOM,
+  FIXED_LAYOUT_ZOOM_MAX,
+  FIXED_LAYOUT_ZOOM_MIN,
+  type BookPosition,
+  type BookRenderer,
+  type BookSession,
+  type BookSource,
+  type ContentKeydownHandler,
+  type FixedLayoutZoom,
+  type FootnoteActivateHandler,
+  type OpenBookOptions,
+  type PageProgressionDirection,
+  type ReadingLayout,
+  type ReadingTheme,
+  type ReadingTypography,
+  type RenditionOrientation,
 } from './contract';
 import { closeFoliateSession, mountFoliateView } from './foliate-lifecycle';
 import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
@@ -29,6 +34,27 @@ import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export { inspectEpubMetadata };
+
+export function normalizeRenditionOrientation(value: unknown): RenditionOrientation {
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (normalized === 'landscape' || normalized === 'portrait') {
+      return normalized;
+    }
+  }
+  return 'auto';
+}
+
+export function normalizeFixedLayoutZoom(zoom: FixedLayoutZoom): FixedLayoutZoom {
+  if (zoom === 'fit-page' || zoom === 'fit-width') {
+    return zoom;
+  }
+  if (typeof zoom === 'number' && Number.isFinite(zoom)) {
+    const clamped = Math.min(FIXED_LAYOUT_ZOOM_MAX, Math.max(FIXED_LAYOUT_ZOOM_MIN, zoom));
+    return Math.round(clamped * 100) / 100;
+  }
+  return DEFAULT_FIXED_LAYOUT_ZOOM;
+}
 
 export interface FoliateRendererOptions {
   /** Container element where the foliate-js renderer custom element will be mounted. */
@@ -74,8 +100,10 @@ export class FoliateBookRenderer implements BookRenderer {
 
     const pageProgressionDirection: PageProgressionDirection = book.dir === 'rtl' ? 'rtl' : 'ltr';
     const isFixedLayout = book.rendition?.layout === 'pre-paginated';
+    const renditionOrientation: RenditionOrientation = normalizeRenditionOrientation(book.rendition?.orientation);
     const supportsLayoutSwitching = !isFixedLayout;
     const supportsTypography = !isFixedLayout;
+    let activeZoom: FixedLayoutZoom = DEFAULT_FIXED_LAYOUT_ZOOM;
     let activeLayout: ReadingLayout = isFixedLayout
       ? 'paginated'
       : options?.layout === 'paginated'
@@ -183,8 +211,27 @@ export class FoliateBookRenderer implements BookRenderer {
       sections,
       toc,
       pageProgressionDirection,
+      renditionOrientation,
       supportsLayoutSwitching,
       supportsTypography,
+      getZoom(): FixedLayoutZoom {
+        assertOpen();
+        return activeZoom;
+      },
+      setZoom(zoom: FixedLayoutZoom): void {
+        assertOpen();
+        if (!isFixedLayout) {
+          return;
+        }
+        const nextZoom = normalizeFixedLayoutZoom(zoom);
+        if (nextZoom === activeZoom) {
+          return;
+        }
+        activeZoom = nextZoom;
+        if (rendererEl) {
+          rendererEl.setAttribute('zoom', String(activeZoom));
+        }
+      },
       currentLayout(): ReadingLayout {
         assertOpen();
         return activeLayout;

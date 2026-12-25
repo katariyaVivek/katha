@@ -12,6 +12,24 @@ export type BookSource = Blob | ArrayBuffer | Uint8Array;
 /** Supported reading flow modes. */
 export type ReadingLayout = 'paginated' | 'scrolled';
 
+/** Normalized `rendition:orientation` metadata value for fixed-layout publications. */
+export type RenditionOrientation = 'landscape' | 'portrait' | 'auto';
+
+/** Supported fixed-layout zoom modes and numeric scale values (`0.5`–`3.0`). */
+export type FixedLayoutZoom = 'fit-page' | 'fit-width' | number;
+
+/** Minimum supported numeric zoom scale for fixed-layout publications. */
+export const FIXED_LAYOUT_ZOOM_MIN = 0.5;
+
+/** Maximum supported numeric zoom scale for fixed-layout publications. */
+export const FIXED_LAYOUT_ZOOM_MAX = 3.0;
+
+/** Increment/decrement step for numeric fixed-layout zoom controls. */
+export const FIXED_LAYOUT_ZOOM_STEP = 0.25;
+
+/** Default zoom mode applied when opening a fixed-layout publication. */
+export const DEFAULT_FIXED_LAYOUT_ZOOM: FixedLayoutZoom = 'fit-page';
+
 /** Supported user-selectable reading themes. */
 export type ReadingTheme = 'light' | 'sepia' | 'dark' | 'high-contrast';
 
@@ -196,8 +214,11 @@ export interface BookSession {
   readonly sections: readonly SectionInfo[];
   readonly toc: readonly TocItem[];
   readonly pageProgressionDirection: PageProgressionDirection;
+  readonly renditionOrientation: RenditionOrientation;
   readonly supportsLayoutSwitching: boolean;
   readonly supportsTypography: boolean;
+  getZoom(): FixedLayoutZoom;
+  setZoom(zoom: FixedLayoutZoom): void;
   currentLayout(): ReadingLayout;
   setLayout(layout: ReadingLayout): void;
   currentTypography(): ReadingTypography;

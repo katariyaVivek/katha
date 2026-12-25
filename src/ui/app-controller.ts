@@ -317,6 +317,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
         syncTrackedPosition(position);
         announceStatus(preferredLayout === 'paginated' ? 'Switched to paginated mode.' : 'Switched to scrolled mode.');
       },
+      onZoomChange: (nextZoom) => {
+        if (!activeSession || activeSession.supportsLayoutSwitching) {
+          return;
+        }
+        activeSession.setZoom(nextZoom);
+        const appliedZoom = activeSession.getZoom();
+        readerView.setZoomValue(appliedZoom);
+        const announcement =
+          appliedZoom === 'fit-page'
+            ? 'Page zoom reset to fit page.'
+            : appliedZoom === 'fit-width'
+              ? 'Page zoom set to fit width.'
+              : `Page zoom set to ${Math.round(appliedZoom * 100)}%.`;
+        announceStatus(announcement);
+      },
       onTypographyChange: (update) => {
         applyTypographyUpdate(update, formatTypographyAnnouncement(update));
       },

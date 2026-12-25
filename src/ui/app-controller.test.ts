@@ -461,8 +461,11 @@ function createFakeSession(title: string): BookSession & { closeSpy: ReturnType<
     sections: [{ index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true }],
     toc: [],
     pageProgressionDirection: 'ltr',
+    renditionOrientation: 'auto',
     supportsLayoutSwitching: true,
     supportsTypography: true,
+    getZoom: () => 'fit-page',
+    setZoom: vi.fn(),
     currentLayout: () => 'scrolled',
     setLayout: vi.fn(),
     currentTypography: () => ({ ...DEFAULT_READING_TYPOGRAPHY }),
@@ -756,8 +759,11 @@ describe('initKathaApp open sequence concurrency guards', () => {
       ],
       toc: [{ label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] }],
       pageProgressionDirection: 'ltr',
+      renditionOrientation: 'auto',
       supportsLayoutSwitching: true,
       supportsTypography: true,
+      getZoom: () => 'fit-page',
+      setZoom: vi.fn(),
       currentLayout: () => currentLayout,
       setLayout: vi.fn((layout) => {
         currentLayout = layout;

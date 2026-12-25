@@ -10,6 +10,7 @@ interface StubElement {
   value: string;
   htmlFor: string;
   disabled: boolean;
+  hidden?: boolean;
   readonly children: StubElement[];
   readonly attributes: Record<string, string>;
   readonly listeners: Record<string, Array<() => void>>;
@@ -424,5 +425,83 @@ describe('ReaderToolbar.updateNavigationState focus transfer', () => {
 
     toolbar.focusReadAloudToggle();
     expect(dom.getActiveElement()).toBe(readAloudToggle);
+  });
+
+  it('hides fixed-layout zoom controls by default and steps, clamps, and transfers focus when visible', () => {
+    const dom = installStubDocument();
+    const onZoomChange = vi.fn();
+    const toolbar = createReaderToolbar('paginated', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onZoomChange,
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const zoomGroup = dom.elementsById.get('fxl-zoom-group')!;
+    const zoomOut = dom.elementsById.get('fxl-zoom-out')!;
+    const zoomReset = dom.elementsById.get('fxl-zoom-reset')!;
+    const zoomFitWidth = dom.elementsById.get('fxl-zoom-fit-width')!;
+    const zoomIn = dom.elementsById.get('fxl-zoom-in')!;
+    const zoomValue = dom.elementsById.get('fxl-zoom-value')!;
+
+    expect(zoomGroup.hidden).toBe(true);
+    expect(zoomOut.disabled).toBe(true);
+    expect(zoomIn.disabled).toBe(true);
+
+    toolbar.setZoomVisible(true);
+    toolbar.setZoomValue('fit-page');
+    expect(zoomGroup.hidden).toBe(false);
+    expect(zoomOut.disabled).toBe(false);
+    expect(zoomIn.disabled).toBe(false);
+    expect(zoomReset.attributes['aria-pressed']).toBe('true');
+    expect(zoomFitWidth.attributes['aria-pressed']).toBe('false');
+    expect(zoomValue.textContent).toBe('Fit page');
+
+    // Stepping from fit-page uses 1.0 baseline -> 1.25 on Zoom in
+    zoomIn.listeners.click?.[0]?.();
+    expect(onZoomChange).toHaveBeenLastCalledWith(1.25);
+
+    toolbar.setZoomValue(1.25);
+    expect(zoomValue.textContent).toBe('125%');
+    expect(zoomReset.attributes['aria-pressed']).toBe('false');
+
+    // Fit width button
+    zoomFitWidth.listeners.click?.[0]?.();
+    expect(onZoomChange).toHaveBeenLastCalledWith('fit-width');
+    toolbar.setZoomValue('fit-width');
+    expect(zoomValue.textContent).toBe('Fit width');
+    expect(zoomFitWidth.attributes['aria-pressed']).toBe('true');
+
+    // Stepping down from fit-width uses 1.0 baseline -> 0.75 on Zoom out
+    zoomOut.listeners.click?.[0]?.();
+    expect(onZoomChange).toHaveBeenLastCalledWith(0.75);
+
+    // Reaching min bound (0.5) disables Zoom out and transfers focus to Zoom in
+    toolbar.setZoomValue(0.75);
+    zoomOut.focus();
+    expect(dom.getActiveElement()).toBe(zoomOut);
+    toolbar.setZoomValue(0.5);
+    expect(zoomOut.disabled).toBe(true);
+    expect(zoomIn.disabled).toBe(false);
+    expect(dom.getActiveElement()).toBe(zoomIn);
+
+    // Reaching max bound (3.0) disables Zoom in and transfers focus to Zoom out
+    zoomIn.focus();
+    toolbar.setZoomValue(3.0);
+    expect(zoomIn.disabled).toBe(true);
+    expect(zoomOut.disabled).toBe(false);
+    expect(dom.getActiveElement()).toBe(zoomOut);
+
+    // Fit page reset button
+    zoomReset.listeners.click?.[0]?.();
+    expect(onZoomChange).toHaveBeenLastCalledWith('fit-page');
+
+    // Hiding zoom group (e.g., reflowable book) hides and disables controls
+    toolbar.setZoomVisible(false);
+    expect(zoomGroup.hidden).toBe(true);
+    expect(zoomOut.disabled).toBe(true);
+    expect(zoomIn.disabled).toBe(true);
   });
 });

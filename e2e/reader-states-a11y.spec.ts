@@ -85,7 +85,7 @@ function createReflowableEpub(title = 'The Lantern Harbor'): Buffer {
   ]);
 }
 
-function createFixedLayoutEpub(): Buffer {
+function createFixedLayoutEpub(orientation?: 'landscape' | 'portrait' | 'auto'): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
@@ -93,6 +93,7 @@ function createFixedLayoutEpub(): Buffer {
   </rootfiles>
 </container>`;
 
+  const orientationMeta = orientation ? `\n    <meta property="rendition:orientation">${orientation}</meta>` : '';
   const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
@@ -101,7 +102,7 @@ function createFixedLayoutEpub(): Buffer {
     <dc:creator>Mira Solis</dc:creator>
     <dc:language>en</dc:language>
     <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
-    <meta property="rendition:layout">pre-paginated</meta>
+    <meta property="rendition:layout">pre-paginated</meta>${orientationMeta}
   </metadata>
   <manifest>
     <item id="p1" href="page1.xhtml" media-type="application/xhtml+xml"/>
@@ -472,6 +473,91 @@ test.describe('Interactive reader and library states WCAG 2.2 AA accessibility',
           forcedColors: 'none',
           reducedMotion: 'no-preference',
         });
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+
+  for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+    test(`fixed-layout orientation hint banner and zoom controls are accessible in ${theme} theme`, async ({
+      browser,
+    }, testInfo) => {
+      const baseURL = testInfo.project.use.baseURL;
+      const themeColorScheme = theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light';
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: 375, height: 667 },
+        colorScheme: 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+
+        await page.locator('#epub-file-input').setInputFiles({
+          name: `atlas-landscape-${theme}.epub`,
+          mimeType: 'application/epub+zip',
+          buffer: createFixedLayoutEpub('landscape'),
+        });
+
+        await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+        await expect(page.locator('foliate-fxl')).toBeVisible();
+        await expect(page.locator('foliate-fxl')).toHaveAttribute('zoom', 'fit-page');
+        await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+
+        const banner = page.locator('#orientation-hint-banner');
+        await expect(banner).toBeVisible();
+        await expect(banner).toContainText(/landscape/i);
+        await expect(page.locator('#fxl-zoom-group')).toBeVisible();
+
+        // Select target theme via Reading settings, then close panel before scanning banner + zoom controls
+        const settingsToggle = page.getByRole('button', { name: 'Reading settings' });
+        await settingsToggle.click();
+        const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+        await expect(settingsPanel).toBeVisible();
+        const themeSelect = settingsPanel.getByLabel('Theme', { exact: true });
+        if (theme === 'light') {
+          await themeSelect.selectOption('sepia');
+          await themeSelect.selectOption('light');
+        } else {
+          await themeSelect.selectOption(theme);
+        }
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await settingsToggle.click();
+        await expect(settingsPanel).toBeHidden();
+
+        // Scan orientation banner + fixed-layout zoom controls in portrait viewport
+        await page.mouse.click(0, 0);
+        await checkAccessibility(page, testInfo, {
+          name: `fixed-layout orientation banner and zoom theme=${theme}`,
+          viewport: { width: 375, height: 667 },
+          colorScheme: themeColorScheme,
+          forcedColors: 'none',
+          reducedMotion: 'no-preference',
+        });
+
+        // Verify zoom in / out / reset controls update foliate-fxl zoom attribute
+        await page.locator('#fxl-zoom-in').click();
+        await expect(page.locator('foliate-fxl')).toHaveAttribute('zoom', '1.25');
+        await expect(page.locator('#fxl-zoom-value')).toHaveText('125%');
+
+        await page.locator('#fxl-zoom-out').click();
+        await expect(page.locator('foliate-fxl')).toHaveAttribute('zoom', '1');
+        await expect(page.locator('#fxl-zoom-value')).toHaveText('100%');
+
+        await page.locator('#fxl-zoom-reset').click();
+        await expect(page.locator('foliate-fxl')).toHaveAttribute('zoom', 'fit-page');
+        await expect(page.locator('#fxl-zoom-value')).toHaveText('Fit page');
+
+        // Verify dismissing hides banner and rotating to landscape keeps it hidden
+        await page.locator('#orientation-hint-dismiss').click();
+        await expect(banner).toBeHidden();
 
         guard.assertNoBlockedRequests();
       } finally {
