@@ -450,6 +450,7 @@ export class Paginator extends HTMLElement {
     #index = -1
     #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
     #justAnchored = false
+    #pendingScrollTarget = null
     #locked = false // while true, prevent any further navigation
     #styles
     #frameTitle = DEFAULT_FRAME_TITLE
@@ -573,6 +574,7 @@ export class Paginator extends HTMLElement {
         this.#container.addEventListener('scroll', () => this.dispatchEvent(new Event('scroll')))
         this.#container.addEventListener('scroll', debounce(() => {
             if (this.scrolled) {
+                this.#pendingScrollTarget = null
                 if (this.#justAnchored) this.#justAnchored = false
                 else this.#afterScroll('scroll')
             }
@@ -642,6 +644,7 @@ export class Paginator extends HTMLElement {
     attributeChangedCallback(name, _, value) {
         switch (name) {
             case 'flow':
+                this.#pendingScrollTarget = null
                 this.render()
                 break
             case 'gap':
@@ -909,7 +912,7 @@ export class Paginator extends HTMLElement {
         const { scrollProp, size } = this
         if (element[scrollProp] === offset) {
             this.#scrollBounds = [offset, this.atStart ? 0 : size, this.atEnd ? 0 : size]
-            this.#afterScroll(reason)
+            this.#afterScroll(reason, false)
             return
         }
         // FIXME: vertical-rl only, not -lr
@@ -932,9 +935,11 @@ export class Paginator extends HTMLElement {
         return this.#scrollTo(offset, reason, smooth)
     }
     async scrollToAnchor(anchor, select) {
+        this.#pendingScrollTarget = null
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation')
     }
     async #scrollToAnchor(anchor, reason = 'anchor') {
+        if (this.scrolled && reason === 'anchor' && this.#pendingScrollTarget !== null) return
         this.#anchor = anchor
         const rects = uncollapse(anchor)?.getClientRects?.()
         // if anchor is an element or a range
@@ -965,13 +970,13 @@ export class Paginator extends HTMLElement {
         return getVisibleRange(this.#view.document,
             this.start - size, this.end - size, this.#getRectMapper())
     }
-    #afterScroll(reason) {
+    #afterScroll(reason, didScroll = true) {
         const range = this.#getVisibleRange()
         this.#lastVisibleRange = range
         // don't set new anchor if relocation was to scroll to anchor
         if (reason !== 'selection' && reason !== 'navigation' && reason !== 'anchor')
             this.#anchor = range
-        else this.#justAnchored = true
+        else if (didScroll) this.#justAnchored = true
 
         const index = this.#index
         const detail = { reason, range, index }
@@ -985,6 +990,7 @@ export class Paginator extends HTMLElement {
         this.dispatchEvent(new CustomEvent('relocate', { detail }))
     }
     async #display(promise) {
+        this.#pendingScrollTarget = null
         const { index, src, anchor, onLoad, select } = await promise
         this.#index = index
         const hasFocus = this.#view?.document?.hasFocus()
@@ -1161,36 +1167,41 @@ export class Paginator extends HTMLElement {
         const element = this.#container
         const prop = this.scrollProp
         const axis = prop === 'scrollLeft' ? 'left' : 'top'
-        const clientSize = prop === 'scrollLeft' ? element.clientWidth : element.clientHeight
-        const scrollSize = prop === 'scrollLeft' ? element.scrollWidth : element.scrollHeight
-        const maxScroll = Math.max(0, scrollSize - clientSize)
+        let clientSize = prop === 'scrollLeft' ? element.clientWidth : element.clientHeight
+        let scrollSize = prop === 'scrollLeft' ? element.scrollWidth : element.scrollHeight
+        let maxScroll = Math.max(0, scrollSize - clientSize)
+        if (clientSize > 0 && maxScroll <= 0) {
+            this.render()
+            clientSize = prop === 'scrollLeft' ? element.clientWidth : element.clientHeight
+            scrollSize = prop === 'scrollLeft' ? element.scrollWidth : element.scrollHeight
+            maxScroll = Math.max(0, scrollSize - clientSize)
+        }
         const sign = this.#vertical ? -1 : 1
         const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false
         const behavior = instant || reducedMotion ? 'instant' : 'smooth'
 
+        let target
         if (edge === 'start' || edge === 'end') {
-            const target = edge === 'start' ? 0 : sign * maxScroll
-            if (typeof element.scrollTo === 'function') {
-                element.scrollTo({ [axis]: target, behavior })
-            } else {
-                element[prop] = target
-            }
-            return true
-        }
-
-        const step = page !== 0
-            ? page * Math.max(40, Math.round(clientSize * 0.85))
-            : delta
-        if (!Number.isFinite(step) || step === 0) return false
-
-        const signedStep = sign * step
-        if (typeof element.scrollBy === 'function') {
-            element.scrollBy({ [axis]: signedStep, behavior })
+            target = edge === 'start' ? 0 : sign * maxScroll
         } else {
-            const next = element[prop] + signedStep
-            element[prop] = sign > 0
+            const step = page !== 0
+                ? page * Math.max(40, Math.round(clientSize * 0.85))
+                : delta
+            if (!Number.isFinite(step) || step === 0) return false
+            const signedStep = sign * step
+            const base = this.#pendingScrollTarget ?? element[prop]
+            const next = base + signedStep
+            target = sign > 0
                 ? Math.max(0, Math.min(maxScroll, next))
                 : Math.min(0, Math.max(-maxScroll, next))
+        }
+
+        this.#justAnchored = false
+        this.#pendingScrollTarget = target !== element[prop] ? target : null
+        if (typeof element.scrollTo === 'function') {
+            element.scrollTo({ [axis]: target, behavior })
+        } else {
+            element[prop] = target
         }
         return true
     }
