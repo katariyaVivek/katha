@@ -184,6 +184,7 @@ function createFakeSession(
     currentPosition: () => ({ sectionIndex: 0, characterOffset: 0 }),
     goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     goToHref: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
+    goToCfi: vi.fn(async () => ({ sectionIndex: 0, characterOffset: 0 })),
     nextSection: vi.fn(async () => null),
     previousSection: vi.fn(async () => null),
     nextPage: vi.fn(async () => null),
@@ -202,6 +203,7 @@ function createFakeSession(
 
 function makeKeyEvent(init: {
   key: string;
+  code?: string;
   altKey?: boolean;
   ctrlKey?: boolean;
   metaKey?: boolean;
@@ -212,6 +214,7 @@ function makeKeyEvent(init: {
   let prevented = init.defaultPrevented ?? false;
   const event = {
     key: init.key,
+    code: init.code ?? '',
     altKey: init.altKey ?? false,
     ctrlKey: init.ctrlKey ?? false,
     metaKey: init.metaKey ?? false,
@@ -663,5 +666,76 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(readerView.isSearchOpen()).toBe(false);
     expect(onSearchClose).toHaveBeenCalledTimes(2);
     expect(dom.getActiveElement()).toBe(dom.elementsById.get('search-toggle'));
+  });
+
+  it('coordinates bookmarks panel mutual exclusivity, Alt+B / Alt+Shift+B shortcuts, form-control guards, and Escape focus restore', () => {
+    const dom = installStubDom();
+    const onToggleBookmark = vi.fn();
+    const onNavigateNext = vi.fn();
+    const onSearchClose = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext,
+      onSelectTocItem: vi.fn(),
+      onSearchClose,
+      onToggleBookmark,
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    // Alt+B toggles bookmark
+    const altB = makeKeyEvent({ key: 'b', code: 'KeyB', altKey: true });
+    readerView.handleContentKeydown(altB.event);
+    expect(altB.isDefaultPrevented()).toBe(true);
+    expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+
+    // Alt+B inside a form control is ignored
+    const searchInput = dom.elementsById.get('search-input')!;
+    const altBInInput = makeKeyEvent({ key: 'b', code: 'KeyB', altKey: true, target: searchInput });
+    readerView.handleContentKeydown(altBInInput.event);
+    expect(altBInInput.isDefaultPrevented()).toBe(false);
+    expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+
+    // Bare 'b' does NOT trigger bookmark (WCAG 2.1.4)
+    const bareB = makeKeyEvent({ key: 'b', code: 'KeyB' });
+    readerView.handleContentKeydown(bareB.event);
+    expect(bareB.isDefaultPrevented()).toBe(false);
+    expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+
+    // Alt+Shift+B toggles #bookmarks-panel open
+    const altShiftB = makeKeyEvent({ key: 'B', code: 'KeyB', altKey: true, shiftKey: true });
+    readerView.handleContentKeydown(altShiftB.event);
+    expect(altShiftB.isDefaultPrevented()).toBe(true);
+    expect(readerView.isBookmarksOpen()).toBe(true);
+    expect(dom.elementsById.get('bookmarks-toggle')?.attributes['aria-expanded']).toBe('true');
+
+    // ArrowRight inside #bookmarks-panel does not turn pages
+    const arrowInBookmarks = makeKeyEvent({
+      key: 'ArrowRight',
+      target: dom.elementsById.get('bookmarks-heading')!,
+    });
+    readerView.handleContentKeydown(arrowInBookmarks.event);
+    expect(arrowInBookmarks.isDefaultPrevented()).toBe(false);
+    expect(onNavigateNext).not.toHaveBeenCalled();
+
+    // Opening Search closes Bookmarks; opening Bookmarks closes Search and fires onSearchClose
+    readerView.setSearchOpen(true);
+    expect(readerView.isSearchOpen()).toBe(true);
+    expect(readerView.isBookmarksOpen()).toBe(false);
+    readerView.setBookmarksOpen(true);
+    expect(readerView.isBookmarksOpen()).toBe(true);
+    expect(readerView.isSearchOpen()).toBe(false);
+    expect(onSearchClose).toHaveBeenCalledTimes(1);
+
+    // Escape closes Bookmarks and restores focus to #bookmarks-toggle
+    const escape = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escape.event);
+    expect(escape.isDefaultPrevented()).toBe(true);
+    expect(readerView.isBookmarksOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('bookmarks-toggle'));
   });
 });

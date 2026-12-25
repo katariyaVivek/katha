@@ -12,6 +12,7 @@ interface StubElement {
   disabled: boolean;
   readonly children: StubElement[];
   readonly attributes: Record<string, string>;
+  readonly listeners: Record<string, Array<() => void>>;
   setAttribute(name: string, value: string): void;
   append(...nodes: StubElement[]): void;
   addEventListener(event: string, listener: () => void): void;
@@ -61,13 +62,16 @@ function installStubDocument(): {
         },
         children: [],
         attributes: {},
+        listeners: {},
         setAttribute(name: string, value: string): void {
           el.attributes[name] = value;
         },
         append(...nodes: StubElement[]): void {
           el.children.push(...nodes);
         },
-        addEventListener(): void {},
+        addEventListener(event: string, listener: () => void): void {
+          (el.listeners[event] ??= []).push(listener);
+        },
         focus(): void {
           if (!disabled) {
             activeElement = el;
@@ -342,6 +346,49 @@ describe('ReaderToolbar.updateNavigationState focus transfer', () => {
 
     toolbar.focusSearchToggle();
     expect(dom.getActiveElement()).toBe(searchToggle);
+  });
+
+  it('exposes #bookmark-toggle and #bookmarks-toggle with ARIA states, callbacks, and focus helpers', () => {
+    const dom = installStubDocument();
+    const onToggleBookmark = vi.fn();
+    const onToggleBookmarks = vi.fn();
+    const toolbar = createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onToggleBookmark,
+      onToggleBookmarks,
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const bookmarkToggle = dom.elementsById.get('bookmark-toggle');
+    const bookmarksToggle = dom.elementsById.get('bookmarks-toggle');
+    expect(bookmarkToggle?.textContent).toBe('Bookmark');
+    expect(bookmarkToggle?.attributes['aria-pressed']).toBe('false');
+    expect(bookmarksToggle?.textContent).toBe('Bookmarks');
+    expect(bookmarksToggle?.attributes['aria-expanded']).toBe('false');
+    expect(bookmarksToggle?.attributes['aria-controls']).toBe('bookmarks-panel');
+
+    toolbar.setBookmarked(true);
+    expect(bookmarkToggle?.attributes['aria-pressed']).toBe('true');
+    toolbar.setBookmarked(false);
+    expect(bookmarkToggle?.attributes['aria-pressed']).toBe('false');
+
+    toolbar.setBookmarksExpanded(true);
+    expect(bookmarksToggle?.attributes['aria-expanded']).toBe('true');
+    toolbar.setBookmarksExpanded(false);
+    expect(bookmarksToggle?.attributes['aria-expanded']).toBe('false');
+
+    bookmarkToggle?.listeners.click?.[0]?.();
+    bookmarksToggle?.listeners.click?.[0]?.();
+    expect(onToggleBookmark).toHaveBeenCalledTimes(1);
+    expect(onToggleBookmarks).toHaveBeenCalledTimes(1);
+
+    toolbar.focusBookmarkToggle();
+    expect(dom.getActiveElement()).toBe(bookmarkToggle);
+    toolbar.focusBookmarksToggle();
+    expect(dom.getActiveElement()).toBe(bookmarksToggle);
   });
 
   it('exposes #read-aloud-toggle with idle, playing, and paused states and focus helper', () => {

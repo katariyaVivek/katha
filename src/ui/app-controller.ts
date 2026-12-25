@@ -21,6 +21,7 @@ import {
   saveReadingPreferences,
   type LibraryStore,
   type ReadingPositionStore,
+  type StoredBookmark,
   type StoredBookMetadata,
   type StoredBookRecord,
   type StoredReadingPosition,
@@ -145,9 +146,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let preferredTheme: ReadingTheme | undefined = initialPrefs.theme;
   applyShellTheme(preferredTheme);
   let currentBooks: StoredBookMetadata[] = [];
+  let currentBookmarks: StoredBookmark[] = [];
+  let bookmarkMutationInFlight = false;
   let pendingUndo: {
     readonly record: StoredBookRecord;
     readonly savedPosition: StoredReadingPosition | null;
+    readonly savedBookmarks: readonly StoredBookmark[];
   } | null = null;
 
   const status = createStatusRegion({
@@ -348,6 +352,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onSelectSearchMatch: (match) => {
         void handleSelectSearchMatch(match);
       },
+      onToggleBookmark: () => {
+        void handleToggleBookmark();
+      },
+      onSelectBookmark: (bookmark) => {
+        void handleSelectBookmark(bookmark);
+      },
+      onRemoveBookmark: (bookmark) => {
+        void handleRemoveBookmark(bookmark);
+      },
       onToggleReadAloud: () => {
         void handleToggleReadAloud();
       },
@@ -423,8 +436,44 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const findBookmarkAtPosition = (
+    bookmarks: readonly StoredBookmark[],
+    position: BookPosition | null | undefined,
+  ): StoredBookmark | null => {
+    if (!position || bookmarks.length === 0) {
+      return null;
+    }
+    const trimmedCfi = typeof position.cfi === 'string' ? position.cfi.trim() : '';
+    if (trimmedCfi.length > 0) {
+      const byCfi = bookmarks.find((bookmark) => bookmark.cfi === trimmedCfi);
+      if (byCfi) {
+        return byCfi;
+      }
+    }
+    return (
+      bookmarks.find(
+        (bookmark) =>
+          bookmark.sectionIndex === position.sectionIndex &&
+          bookmark.characterOffset === position.characterOffset,
+      ) ?? null
+    );
+  };
+
+  const syncActiveBookmarkState = (position?: BookPosition | null): void => {
+    const matched = findBookmarkAtPosition(currentBookmarks, position);
+    readerView.setBookmarked(matched !== null);
+    readerView.bookmarksPanel.setActiveBookmark(matched?.id ?? null);
+  };
+
+  const renderBookmarksList = (position?: BookPosition | null): void => {
+    const matched = findBookmarkAtPosition(currentBookmarks, position);
+    readerView.setBookmarked(matched !== null);
+    readerView.bookmarksPanel.setBookmarks(currentBookmarks, matched?.id ?? null);
+  };
+
   const updateSectionControls = (session: BookSession, position: BookPosition): void => {
     readerView.updateSectionControls(session, position);
+    syncActiveBookmarkState(position);
     const nextFraction =
       typeof position.sectionFraction === 'number' && Number.isFinite(position.sectionFraction)
         ? position.sectionFraction
@@ -494,6 +543,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     stopReadAloud();
     cancelInFlightSearch();
     resetTrackedPosition();
+    currentBookmarks = [];
+    bookmarkMutationInFlight = false;
     readerView.closeFootnote();
     if (activeSession) {
       const session = activeSession;
@@ -692,6 +743,154 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const resolveBookmarkSectionTitle = (session: BookSession, sectionIndex: number): string => {
+    const rawTitle = session.sections[sectionIndex]?.title;
+    if (typeof rawTitle === 'string') {
+      const trimmed = rawTitle.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+    return `Section ${sectionIndex + 1}`;
+  };
+
+  const sortBookBookmarks = (bookmarks: readonly StoredBookmark[]): StoredBookmark[] =>
+    [...bookmarks].sort(
+      (a, b) =>
+        a.sectionIndex - b.sectionIndex ||
+        a.characterOffset - b.characterOffset ||
+        a.createdAt - b.createdAt ||
+        a.id.localeCompare(b.id),
+    );
+
+  const handleToggleBookmark = async (): Promise<void> => {
+    if (!activeSession || bookmarkMutationInFlight) {
+      return;
+    }
+    if (!activeBookId) {
+      announceError('Bookmarks are unavailable because this book could not be saved to your library.');
+      return;
+    }
+    const session = activeSession;
+    const bookId = activeBookId;
+    const position = session.currentPosition();
+    bookmarkMutationInFlight = true;
+    try {
+      const existing = findBookmarkAtPosition(currentBookmarks, position);
+      if (existing) {
+        await store.deleteBookmark(existing.id);
+        if (activeSession !== session || activeBookId !== bookId) {
+          return;
+        }
+        currentBookmarks = currentBookmarks.filter((item) => item.id !== existing.id);
+        renderBookmarksList(session.currentPosition());
+        announceStatus(`Removed bookmark in ${existing.sectionTitle}.`);
+        return;
+      }
+
+      const rawCfi = typeof position.cfi === 'string' ? position.cfi.trim() : '';
+      if (rawCfi.length === 0) {
+        announceError('Could not save bookmark for this location.');
+        return;
+      }
+      const sectionTitle = resolveBookmarkSectionTitle(session, position.sectionIndex);
+      const snippet =
+        typeof session.readSnippetAt === 'function'
+          ? await session.readSnippetAt(position).catch(() => '')
+          : '';
+      if (activeSession !== session || activeBookId !== bookId) {
+        return;
+      }
+
+      const saved = await store.saveBookmark({
+        bookId,
+        cfi: rawCfi,
+        sectionIndex: position.sectionIndex,
+        characterOffset: position.characterOffset,
+        sectionTitle,
+        snippet,
+      });
+      if (activeSession !== session || activeBookId !== bookId) {
+        return;
+      }
+      currentBookmarks = sortBookBookmarks([...currentBookmarks.filter((item) => item.id !== saved.id), saved]);
+      renderBookmarksList(session.currentPosition());
+      announceStatus(`Bookmarked ${saved.sectionTitle}.`);
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    } finally {
+      bookmarkMutationInFlight = false;
+    }
+  };
+
+  const handleSelectBookmark = async (bookmark: StoredBookmark): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    stopReadAloud();
+    const session = activeSession;
+    let nextPosition: BookPosition | null;
+    try {
+      nextPosition = await session.goToCfi(bookmark.cfi, bookmark.sectionIndex);
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+      return;
+    }
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      readerView.closeFootnote();
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      readerView.setBookmarked(true);
+      readerView.bookmarksPanel.setActiveBookmark(bookmark.id);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      readerView.closeBookmarksIfNarrow();
+      readerView.viewport.focus();
+      const total = session.sections.length;
+      const current = nextPosition.sectionIndex + 1;
+      announceStatus(`Moved to bookmark in ${bookmark.sectionTitle}, Section ${current} of ${total}.`);
+    } else {
+      announceError(`Could not navigate to bookmark in ${bookmark.sectionTitle}.`);
+    }
+  };
+
+  const handleRemoveBookmark = async (bookmark: StoredBookmark): Promise<void> => {
+    if (!activeSession || bookmarkMutationInFlight) {
+      return;
+    }
+    const session = activeSession;
+    const bookId = activeBookId;
+    const removedIndex = currentBookmarks.findIndex((item) => item.id === bookmark.id);
+    bookmarkMutationInFlight = true;
+    try {
+      await store.deleteBookmark(bookmark.id);
+      if (activeSession !== session || activeBookId !== bookId) {
+        return;
+      }
+      currentBookmarks = currentBookmarks.filter((item) => item.id !== bookmark.id);
+      renderBookmarksList(session.currentPosition());
+      if (readerView.isBookmarksOpen()) {
+        readerView.bookmarksPanel.focusBookmarkAt(removedIndex >= 0 ? removedIndex : 0);
+      }
+      announceStatus(`Removed bookmark in ${bookmark.sectionTitle}.`);
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    } finally {
+      bookmarkMutationInFlight = false;
+    }
+  };
+
   const showReaderView = (session: BookSession): void => {
     syncTrackedPosition(session.currentPosition());
     libraryView.setHidden(true);
@@ -753,10 +952,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
         await session.close().catch(() => {});
         return;
       }
+      const bookmarks =
+        typeof store.listBookmarks === 'function' ? await store.listBookmarks(id).catch(() => []) : [];
+      if (requestToken !== openRequestToken) {
+        await session.close().catch(() => {});
+        return;
+      }
       activeSession = session;
       activeBookId = id;
+      currentBookmarks = bookmarks;
       void positionStore.savePosition(id, session.currentPosition());
       showReaderView(session);
+      renderBookmarksList(session.currentPosition());
       const fixedLayoutNote = session.supportsLayoutSwitching
         ? ''
         : ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.';
@@ -774,15 +981,16 @@ export function initKathaApp(options?: AppControllerOptions): void {
     clearPendingUndo();
     const removedIndex = currentBooks.findIndex((item) => item.id === book.id);
     try {
-      const [record, savedPosition] = await Promise.all([
+      const [record, savedPosition, savedBookmarks] = await Promise.all([
         store.getBook(book.id).catch(() => null),
         positionStore.getPosition(book.id).catch(() => null),
+        typeof store.listBookmarks === 'function' ? store.listBookmarks(book.id).catch(() => []) : Promise.resolve([]),
       ]);
       await store.deleteBook(book.id);
       await positionStore.removeBookPosition(book.id).catch(() => {});
       const remaining = await refreshLibraryList();
       if (record) {
-        pendingUndo = { record, savedPosition };
+        pendingUndo = { record, savedPosition, savedBookmarks };
         status.announceStatus(`Removed "${book.title}" from your library.`, {
           ariaLabel: `Undo removing ${book.title}`,
         });
@@ -821,6 +1029,20 @@ export function initKathaApp(options?: AppControllerOptions): void {
       });
       if (item.savedPosition) {
         await store.saveReadingPosition(item.savedPosition).catch(() => {});
+      }
+      for (const bookmark of item.savedBookmarks) {
+        await store
+          .saveBookmark({
+            id: bookmark.id,
+            bookId: restored.id,
+            cfi: bookmark.cfi,
+            sectionIndex: bookmark.sectionIndex,
+            characterOffset: bookmark.characterOffset,
+            sectionTitle: bookmark.sectionTitle,
+            snippet: bookmark.snippet,
+            createdAt: bookmark.createdAt,
+          })
+          .catch(() => {});
       }
       await refreshLibraryList();
       libraryView.focusBookOrOpenButton(restored.id);
@@ -885,12 +1107,23 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
 
+      const bookmarks =
+        savedId && typeof store.listBookmarks === 'function'
+          ? await store.listBookmarks(savedId).catch(() => [])
+          : [];
+      if (requestToken !== openRequestToken) {
+        await session.close().catch(() => {});
+        return;
+      }
+
       activeSession = session;
       activeBookId = savedId;
+      currentBookmarks = bookmarks;
       if (savedId) {
         void positionStore.savePosition(savedId, session.currentPosition());
       }
       showReaderView(session);
+      renderBookmarksList(session.currentPosition());
       const fixedLayoutNote = session.supportsLayoutSwitching
         ? ''
         : ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.';
