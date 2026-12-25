@@ -1425,6 +1425,138 @@ main#app:focus-visible {
   font-size: 0.825rem;
 }
 
+.whos-who-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(100vh - 9rem);
+  max-height: calc(100dvh - 9rem);
+  padding: 0.875rem;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.whos-who-panel[hidden] {
+  display: none;
+}
+
+.whos-who-header {
+  flex: 0 0 auto;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.whos-who-heading {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.whos-who-count {
+  margin: 0.15rem 0 0;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.whos-who-empty {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.whos-who-empty[hidden] {
+  display: none;
+}
+
+.whos-who-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: -0.25rem;
+  padding: 0.25rem;
+  gap: 0.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.whos-who-list[hidden] {
+  display: none;
+}
+
+.whos-who-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+  padding: 0.6rem;
+  background: var(--button-bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.whos-who-item.is-active {
+  background: var(--surface-strong);
+  border-inline-start: 4px solid currentColor;
+}
+
+.whos-who-name {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--button-fg);
+  overflow-wrap: anywhere;
+}
+
+.whos-who-aliases {
+  margin: 0;
+  font-size: 0.825rem;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.whos-who-label {
+  font-weight: 600;
+  color: var(--button-fg);
+}
+
+.whos-who-appearances {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  padding-top: 0.2rem;
+  border-top: 1px solid var(--border);
+}
+
+.whos-who-appearance-link {
+  display: block;
+  min-height: 2.25rem;
+  padding: 0.3rem 0.4rem;
+  font-size: 0.825rem;
+  line-height: 1.4;
+  color: var(--button-fg);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+  border-radius: 0.3rem;
+  overflow-wrap: anywhere;
+}
+
+.whos-who-appearance-link:hover {
+  background: var(--surface);
+}
+
+.whos-who-appearance-kind {
+  font-weight: 600;
+}
+
 .reader-viewport {
   display: flex;
   flex-direction: column;
@@ -1621,26 +1753,31 @@ foliate-fxl.katha-foliate-view {
   .typography-panel,
   .search-panel,
   .bookmarks-panel,
-  .highlights-panel {
+  .highlights-panel,
+  .whos-who-panel {
     flex: 0 0 auto;
     max-height: min(17rem, 38dvh);
     padding: 0.5rem;
   }
 
   .bookmarks-panel,
-  .highlights-panel {
+  .highlights-panel,
+  .whos-who-panel {
     gap: 0.4rem;
   }
 
   .bookmarks-heading,
-  .highlights-heading {
+  .highlights-heading,
+  .whos-who-heading {
     font-size: 0.925rem;
   }
 
   .bookmarks-count,
   .bookmarks-empty,
   .highlights-count,
-  .highlights-empty {
+  .highlights-empty,
+  .whos-who-count,
+  .whos-who-empty {
     font-size: 0.8125rem;
   }
 
@@ -1727,14 +1864,14 @@ foliate-fxl.katha-foliate-view {
   }
 
   .reader-toolbar {
-    gap: 0.2rem 0.3rem;
-    margin-bottom: 0.25rem;
+    gap: 0.15rem 0.2rem;
+    margin-bottom: 0.2rem;
   }
 
   .reader-nav-group,
   .reader-mode-group,
   .reader-zoom-group {
-    gap: 0.3rem;
+    gap: 0.2rem;
   }
 
   .orientation-banner {
@@ -1771,20 +1908,20 @@ foliate-fxl.katha-foliate-view {
   }
 
   .reader-toolbar .button {
-    padding: 0.25rem 0.45rem;
-    font-size: 0.8125rem;
+    padding: 0.2rem 0.32rem;
+    font-size: 0.78rem;
   }
 
   .reader-toolbar .select-control {
-    padding: 0.25rem 0.45rem;
-    font-size: 0.8125rem;
+    padding: 0.2rem 0.32rem;
+    font-size: 0.78rem;
   }
 
   .reader-mode-label,
   .reader-mode-hint,
   .reader-zoom-value,
   .section-indicator {
-    font-size: 0.8125rem;
+    font-size: 0.78rem;
   }
 
   .footnote-dialog,
@@ -1836,7 +1973,8 @@ foliate-fxl.katha-foliate-view {
   .typography-panel,
   .search-panel,
   .bookmarks-panel,
-  .highlights-panel {
+  .highlights-panel,
+  .whos-who-panel {
     max-height: 100%;
     padding: 0.5rem;
   }
@@ -1845,30 +1983,36 @@ foliate-fxl.katha-foliate-view {
   .typography-heading,
   .search-heading,
   .bookmarks-heading,
-  .highlights-heading {
+  .highlights-heading,
+  .whos-who-heading {
     margin-bottom: 0.35rem;
     font-size: 0.875rem;
   }
 
   .bookmarks-panel,
-  .highlights-panel {
+  .highlights-panel,
+  .whos-who-panel {
     gap: 0.35rem;
   }
 
   .bookmarks-header,
-  .highlights-header {
+  .highlights-header,
+  .whos-who-header {
     padding-bottom: 0.3rem;
   }
 
   .bookmarks-heading,
-  .highlights-heading {
+  .highlights-heading,
+  .whos-who-heading {
     margin-bottom: 0;
   }
 
   .bookmarks-count,
   .bookmarks-empty,
   .highlights-count,
-  .highlights-empty {
+  .highlights-empty,
+  .whos-who-count,
+  .whos-who-empty {
     font-size: 0.75rem;
   }
 
@@ -2107,6 +2251,7 @@ foliate-fxl.katha-foliate-view {
   .search-panel,
   .bookmarks-panel,
   .highlights-panel,
+  .whos-who-panel,
   .highlight-selection-bar,
   .reader-viewport,
   .footnote-dialog,
@@ -2125,14 +2270,19 @@ foliate-fxl.katha-foliate-view {
   }
   .bookmark-item,
   .highlight-item,
-  .highlight-composer {
+  .highlight-composer,
+  .whos-who-item {
     background: Canvas;
     color: CanvasText;
     border: 1.5px solid CanvasText;
   }
   .bookmark-item.is-active,
-  .highlight-item.is-active {
+  .highlight-item.is-active,
+  .whos-who-item.is-active {
     border-inline-start: 4px solid Highlight;
+  }
+  .whos-who-appearance-link {
+    color: LinkText;
   }
   .bookmark-jump-button,
   .highlight-jump-button {

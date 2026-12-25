@@ -9,6 +9,7 @@ import {
 import type { FoliateRendererElement } from './foliate-lifecycle';
 import {
   buildSentencePosition,
+  computeSectionCharacterOffset,
   extractSectionSentencesWithLanguageRuns,
   type LanguageRun,
 } from './sentence-anchor';
@@ -291,8 +292,25 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
         getRendererEl?.() ?? null,
       );
       const sectionFraction = clampSectionFraction(detail.fraction);
+      let visibleEndOffset: number | undefined;
+      if (detail.range?.endContainer) {
+        try {
+          const endDoc = detail.range.endContainer.ownerDocument;
+          if (endDoc) {
+            const rawEndOffset = computeSectionCharacterOffset(
+              endDoc,
+              detail.range.endContainer,
+              detail.range.endOffset,
+            );
+            visibleEndOffset = Math.max(basePosition.characterOffset, rawEndOffset);
+          }
+        } catch {
+          visibleEndOffset = undefined;
+        }
+      }
       position = {
         ...basePosition,
+        ...(visibleEndOffset !== undefined ? { visibleEndOffset } : {}),
         atStart,
         atEnd,
         ...(sectionFraction !== undefined ? { sectionFraction } : {}),

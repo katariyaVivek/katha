@@ -907,3 +907,39 @@ export function resolveSentenceRangeInDocument(
 
   return createRangeFromRawOffsets(doc, textNodes, clampedStart, clampedEnd);
 }
+
+/**
+ * Resolves a character offset in a section's trimmed plain text (matching
+ * `computeSectionCharacterOffset` and `getSectionPlainText`) to a live DOM
+ * `Range` inside the rendered chapter `Document`.
+ */
+export function resolveCharacterOffsetRangeInDocument(
+  doc: Document,
+  characterOffset: number,
+): Range | null {
+  const root = doc.body ?? doc.documentElement;
+  if (!root || typeof doc.createRange !== 'function') {
+    return null;
+  }
+
+  const rawText = root.textContent ?? '';
+  if (rawText.length === 0) {
+    return null;
+  }
+
+  const leadingTrim = rawText.length - rawText.trimStart().length;
+  const textNodes = collectAllTextNodesInOrder(root);
+  if (textNodes.length === 0) {
+    return null;
+  }
+
+  const safeOffset = Number.isFinite(characterOffset) ? Math.max(0, Math.floor(characterOffset)) : 0;
+  const rawStart = Math.max(0, Math.min(leadingTrim + safeOffset, rawText.length));
+  if (rawStart < rawText.length) {
+    return createRangeFromRawOffsets(doc, textNodes, rawStart, rawStart + 1);
+  }
+  if (rawText.length > 0) {
+    return createRangeFromRawOffsets(doc, textNodes, rawText.length - 1, rawText.length);
+  }
+  return null;
+}

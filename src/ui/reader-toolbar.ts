@@ -16,6 +16,7 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleBookmark?: () => void;
   readonly onToggleBookmarks?: () => void;
   readonly onToggleHighlights?: () => void;
+  readonly onToggleWhosWho?: () => void;
   readonly onToggleReadAloud?: () => void;
   readonly onToggleReadAloudControls?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
@@ -54,6 +55,8 @@ export interface ReaderToolbar {
   focusBookmarksToggle(): void;
   setHighlightsExpanded(expanded: boolean): void;
   focusHighlightsToggle(): void;
+  setWhosWhoExpanded(expanded: boolean): void;
+  focusWhosWhoToggle(): void;
   setReadAloudState(state: ReadAloudState): void;
   focusReadAloudToggle(): void;
   setReadAloudControlsExpanded?(expanded: boolean): void;
@@ -124,6 +127,14 @@ export function createReaderToolbar(
   highlightsToggleButton.setAttribute('aria-expanded', 'false');
   highlightsToggleButton.setAttribute('aria-controls', 'highlights-panel');
   highlightsToggleButton.textContent = 'Highlights';
+
+  const whosWhoToggleButton = document.createElement('button');
+  whosWhoToggleButton.id = 'whos-who-toggle';
+  whosWhoToggleButton.type = 'button';
+  whosWhoToggleButton.className = 'button';
+  whosWhoToggleButton.setAttribute('aria-expanded', 'false');
+  whosWhoToggleButton.setAttribute('aria-controls', 'whos-who-panel');
+  whosWhoToggleButton.textContent = "Who's who";
 
   const readAloudButton = document.createElement('button');
   readAloudButton.id = 'read-aloud-toggle';
@@ -294,6 +305,7 @@ export function createReaderToolbar(
     bookmarkToggleButton,
     bookmarksToggleButton,
     highlightsToggleButton,
+    whosWhoToggleButton,
     readAloudButton,
     modeGroup,
     navGroup,
@@ -316,6 +328,9 @@ export function createReaderToolbar(
   });
   highlightsToggleButton.addEventListener('click', () => {
     callbacks.onToggleHighlights?.();
+  });
+  whosWhoToggleButton.addEventListener('click', () => {
+    callbacks.onToggleWhosWho?.();
   });
   readAloudButton.addEventListener('click', () => {
     callbacks.onToggleReadAloud?.();
@@ -415,6 +430,12 @@ export function createReaderToolbar(
     },
     focusHighlightsToggle(): void {
       highlightsToggleButton.focus();
+    },
+    setWhosWhoExpanded(expanded: boolean): void {
+      whosWhoToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    },
+    focusWhosWhoToggle(): void {
+      whosWhoToggleButton.focus();
     },
     setReadAloudState(state: ReadAloudState): void {
       if (state === 'playing' || state === 'paused') {

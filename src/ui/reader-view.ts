@@ -17,6 +17,7 @@ import {
   type SearchMatch,
   type TocItem,
 } from '../renderer';
+import type { CharacterAppearanceLocation, WhosWhoCharacter } from '../analysis/whos-who';
 import type { ReadAloudState, ReadAloudVoiceOption } from '../speech/read-aloud';
 import {
   DEFAULT_READ_ALOUD_RATE,
@@ -33,6 +34,7 @@ import { createReaderViewport, type ReaderViewport } from './reader-viewport';
 import { createSearchPanel, type SearchPanel } from './search-panel';
 import { createTocPanel, findActiveTocHref, renderTocList, syncActiveTocItem, type TocPanel } from './toc-panel';
 import { createTypographyPanel, type TypographyPanel } from './typography-panel';
+import { createWhosWhoPanel, type AppearanceKind, type WhosWhoPanel } from './whos-who-panel';
 
 function isNarrowViewport(): boolean {
   return typeof window.matchMedia === 'function'
@@ -108,6 +110,12 @@ export interface ReaderViewCallbacks {
   readonly onSelectHighlight?: (highlight: StoredHighlight) => void;
   readonly onSaveHighlightNote?: (highlight: StoredHighlight, note: string) => void;
   readonly onRemoveHighlight?: (highlight: StoredHighlight) => void;
+  readonly onWhosWhoOpen?: () => void;
+  readonly onSelectCharacterAppearance?: (
+    character: WhosWhoCharacter,
+    kind: AppearanceKind,
+    location: CharacterAppearanceLocation,
+  ) => void;
   readonly onToggleReadAloud?: () => void;
   readonly onStopReadAloud?: () => void;
   readonly onReadAloudPreviousSentence?: () => void;
@@ -124,6 +132,7 @@ export interface ReaderView {
   readonly searchPanel: SearchPanel;
   readonly bookmarksPanel: BookmarksPanel;
   readonly highlightsPanel: HighlightsPanel;
+  readonly whosWhoPanel: WhosWhoPanel;
   readonly viewport: ReaderViewport;
   readonly footnoteDialog: FootnoteDialog;
   readonly externalLinkDialog: ExternalLinkDialog;
@@ -147,6 +156,9 @@ export interface ReaderView {
   isHighlightsOpen(): boolean;
   setHighlightsOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleHighlights(): void;
+  isWhosWhoOpen(): boolean;
+  setWhosWhoOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
+  toggleWhosWho(): void;
   setHighlightSelection(selection: HighlightSelection | null, options?: { readonly focusNote?: boolean }): void;
   isFootnoteOpen(): boolean;
   showFootnote(footnote: FootnoteContent): void;
@@ -169,6 +181,7 @@ export interface ReaderView {
   closeSearchIfNarrow(): void;
   closeBookmarksIfNarrow(): void;
   closeHighlightsIfNarrow(): void;
+  closeWhosWhoIfNarrow(): void;
   handleContentKeydown(event: KeyboardEvent): void;
   bindKeyboardShortcuts(getActiveSession: () => BookSession | null): void;
 }
@@ -189,6 +202,7 @@ export function createReaderView(
   let searchOpen = false;
   let bookmarksOpen = false;
   let highlightsOpen = false;
+  let whosWhoOpen = false;
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
   let externalLinkOpen = false;
@@ -278,6 +292,11 @@ export function createReaderView(
       callbacks.onRemoveHighlight?.(highlight);
     },
   });
+  const whosWhoPanel = createWhosWhoPanel({
+    onSelectAppearance: (character, kind, location) => {
+      callbacks.onSelectCharacterAppearance?.(character, kind, location);
+    },
+  });
   const viewport = createReaderViewport();
 
   const readerBody = document.createElement('div');
@@ -289,15 +308,56 @@ export function createReaderView(
     searchPanel.root,
     bookmarksPanel.root,
     highlightsPanel.root,
+    whosWhoPanel.root,
     viewport.root,
   );
 
   const syncPanelLayoutClasses = (): void => {
-    const anyPanelOpen = tocOpen || settingsOpen || searchOpen || bookmarksOpen || highlightsOpen;
+    const anyPanelOpen = tocOpen || settingsOpen || searchOpen || bookmarksOpen || highlightsOpen || whosWhoOpen;
     readerBody.classList.toggle('is-toc-open', anyPanelOpen);
     readerBody.classList.toggle('is-panel-open', anyPanelOpen);
     mainEl.classList.toggle('has-toc-open', anyPanelOpen);
     mainEl.classList.toggle('has-panel-open', anyPanelOpen);
+  };
+
+  const setWhosWhoOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
+    if (open && tocOpen) {
+      tocOpen = false;
+      tocPanel.setHidden(true);
+      toolbar.setTocExpanded(false);
+    }
+    if (open && settingsOpen) {
+      settingsOpen = false;
+      typographyPanel.setHidden(true);
+      toolbar.setSettingsExpanded(false);
+    }
+    if (open && searchOpen) {
+      searchOpen = false;
+      searchPanel.setHidden(true);
+      toolbar.setSearchExpanded(false);
+      callbacks.onSearchClose?.();
+    }
+    if (open && bookmarksOpen) {
+      bookmarksOpen = false;
+      bookmarksPanel.setHidden(true);
+      toolbar.setBookmarksExpanded(false);
+    }
+    if (open && highlightsOpen) {
+      highlightsOpen = false;
+      highlightsPanel.setHidden(true);
+      toolbar.setHighlightsExpanded(false);
+    }
+    const wasOpen = whosWhoOpen;
+    whosWhoOpen = open;
+    whosWhoPanel.setHidden(!open);
+    toolbar.setWhosWhoExpanded(open);
+    syncPanelLayoutClasses();
+    if (open && !wasOpen) {
+      callbacks.onWhosWhoOpen?.();
+    }
+    if (!open && options?.restoreFocus) {
+      toolbar.focusWhosWhoToggle();
+    }
   };
 
   const setHighlightsOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
@@ -321,6 +381,11 @@ export function createReaderView(
       bookmarksOpen = false;
       bookmarksPanel.setHidden(true);
       toolbar.setBookmarksExpanded(false);
+    }
+    if (open && whosWhoOpen) {
+      whosWhoOpen = false;
+      whosWhoPanel.setHidden(true);
+      toolbar.setWhosWhoExpanded(false);
     }
     highlightsOpen = open;
     highlightsPanel.setHidden(!open);
@@ -352,6 +417,11 @@ export function createReaderView(
       highlightsOpen = false;
       highlightsPanel.setHidden(true);
       toolbar.setHighlightsExpanded(false);
+    }
+    if (open && whosWhoOpen) {
+      whosWhoOpen = false;
+      whosWhoPanel.setHidden(true);
+      toolbar.setWhosWhoExpanded(false);
     }
     bookmarksOpen = open;
     bookmarksPanel.setHidden(!open);
@@ -386,6 +456,11 @@ export function createReaderView(
       highlightsOpen = false;
       highlightsPanel.setHidden(true);
       toolbar.setHighlightsExpanded(false);
+    }
+    if (open && whosWhoOpen) {
+      whosWhoOpen = false;
+      whosWhoPanel.setHidden(true);
+      toolbar.setWhosWhoExpanded(false);
     }
     searchOpen = open;
     searchPanel.setHidden(!open);
@@ -423,6 +498,11 @@ export function createReaderView(
       highlightsPanel.setHidden(true);
       toolbar.setHighlightsExpanded(false);
     }
+    if (open && whosWhoOpen) {
+      whosWhoOpen = false;
+      whosWhoPanel.setHidden(true);
+      toolbar.setWhosWhoExpanded(false);
+    }
     settingsOpen = open;
     typographyPanel.setHidden(!open);
     toolbar.setSettingsExpanded(open);
@@ -453,6 +533,11 @@ export function createReaderView(
       highlightsOpen = false;
       highlightsPanel.setHidden(true);
       toolbar.setHighlightsExpanded(false);
+    }
+    if (open && whosWhoOpen) {
+      whosWhoOpen = false;
+      whosWhoPanel.setHidden(true);
+      toolbar.setWhosWhoExpanded(false);
     }
     tocOpen = open;
     tocPanel.setHidden(!open);
@@ -500,6 +585,12 @@ export function createReaderView(
         return;
       }
       setHighlightsOpen(!highlightsOpen);
+    },
+    onToggleWhosWho: () => {
+      if (root.hidden) {
+        return;
+      }
+      setWhosWhoOpen(!whosWhoOpen);
     },
     onToggleReadAloud: () => {
       if (root.hidden) {
@@ -919,8 +1010,10 @@ export function createReaderView(
     setSearchOpen(false);
     setBookmarksOpen(false);
     setHighlightsOpen(false);
+    setWhosWhoOpen(false);
     setHighlightSelection(null);
     searchPanel.clear();
+    whosWhoPanel.clear();
     mainEl.classList.add('is-reading');
     root.hidden = false;
     activeIsFixedLayout = !session.supportsLayoutSwitching && session.currentLayout() === 'paginated';
@@ -961,10 +1054,12 @@ export function createReaderView(
     setSearchOpen(false);
     setBookmarksOpen(false);
     setHighlightsOpen(false);
+    setWhosWhoOpen(false);
     setHighlightSelection(null);
     searchPanel.clear();
     bookmarksPanel.clear();
     highlightsPanel.clear();
+    whosWhoPanel.clear();
     toolbar.setBookmarked(false);
     toolbar.setZoomVisible(false);
     toolbar.setZoomValue(DEFAULT_FIXED_LAYOUT_ZOOM);
@@ -1002,6 +1097,11 @@ export function createReaderView(
       } else {
         setHighlightsOpen(false, { restoreFocus: true });
       }
+      return;
+    }
+    if (whosWhoOpen && event.key === 'Escape') {
+      event.preventDefault();
+      setWhosWhoOpen(false, { restoreFocus: true });
       return;
     }
     if (!selectionBar.hidden && event.key === 'Escape') {
@@ -1099,6 +1199,21 @@ export function createReaderView(
       callbacks.onOpenPageJumpShortcut?.();
       return;
     }
+    if (
+      event.altKey &&
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.code === 'KeyW' &&
+      !isFormControlTarget(event.target)
+    ) {
+      event.preventDefault();
+      setWhosWhoOpen(!whosWhoOpen);
+      if (whosWhoOpen) {
+        whosWhoPanel.focusHeading();
+      }
+      return;
+    }
     if (!isPaginatedNavigation(activeSession)) {
       return;
     }
@@ -1113,6 +1228,7 @@ export function createReaderView(
       searchPanel.containsTarget(event.target) ||
       bookmarksPanel.containsTarget(event.target) ||
       highlightsPanel.containsTarget(event.target) ||
+      whosWhoPanel.containsTarget(event.target) ||
       footnoteDialog.containsTarget(event.target) ||
       externalLinkDialog.containsTarget(event.target)
     ) {
@@ -1142,6 +1258,7 @@ export function createReaderView(
     searchPanel,
     bookmarksPanel,
     highlightsPanel,
+    whosWhoPanel,
     viewport,
     footnoteDialog,
     externalLinkDialog,
@@ -1178,6 +1295,11 @@ export function createReaderView(
     setHighlightsOpen,
     toggleHighlights(): void {
       setHighlightsOpen(!highlightsOpen);
+    },
+    isWhosWhoOpen: () => whosWhoOpen,
+    setWhosWhoOpen,
+    toggleWhosWho(): void {
+      setWhosWhoOpen(!whosWhoOpen);
     },
     setHighlightSelection,
     isFootnoteOpen: () => footnoteOpen,
@@ -1232,6 +1354,11 @@ export function createReaderView(
     closeHighlightsIfNarrow(): void {
       if (isNarrowViewport()) {
         setHighlightsOpen(false);
+      }
+    },
+    closeWhosWhoIfNarrow(): void {
+      if (isNarrowViewport()) {
+        setWhosWhoOpen(false);
       }
     },
     handleContentKeydown,
