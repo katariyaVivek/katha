@@ -33,6 +33,10 @@ export function roundScore(numerator, denominator) {
   return Math.round((numerator / denominator) * 1e6) / 1e6;
 }
 
+export function computeF1(precision, recall) {
+  return roundScore(2 * precision * recall, precision + recall);
+}
+
 function removeStaleScoreFile(scoreFile) {
   if (existsSync(scoreFile)) {
     rmSync(scoreFile, { force: true });
@@ -124,6 +128,8 @@ export function parseCharacterInfoCsv(content, source = 'character_info.csv') {
   const characters = [];
   const aliasToCanonicalId = new Map();
 
+  // Pass 1: parse character rows and register all normalized Main Name entries first
+  // so an earlier character's alias can never override a later character's Main Name.
   for (let rowIndex = 1; rowIndex < rows.length; rowIndex += 1) {
     const row = rows[rowIndex];
     if (!row.some((cell) => cell.trim() !== '')) continue;
@@ -148,9 +154,6 @@ export function parseCharacterInfoCsv(content, source = 'character_info.csv') {
       const normAlias = normalizeEntityName(alias);
       if (!normAlias) continue;
       normalizedNames.add(normAlias);
-      if (!aliasToCanonicalId.has(normAlias)) {
-        aliasToCanonicalId.set(normAlias, canonicalId);
-      }
     }
 
     characters.push({
@@ -159,6 +162,17 @@ export function parseCharacterInfoCsv(content, source = 'character_info.csv') {
       aliases,
       normalizedNames,
     });
+  }
+
+  // Pass 2: register aliases only when they do not collide with any Main Name or earlier alias.
+  for (const character of characters) {
+    for (const alias of character.aliases) {
+      const normAlias = normalizeEntityName(alias);
+      if (!normAlias) continue;
+      if (!aliasToCanonicalId.has(normAlias)) {
+        aliasToCanonicalId.set(normAlias, character.id);
+      }
+    }
   }
 
   return { characters, aliasToCanonicalId };
@@ -244,13 +258,29 @@ export function scoreNovel({
   }
 
   const discoveredNames = new Set();
+  let discoveredCharacters = 0;
+  let validCharacterClusters = 0;
   for (const character of analysisResult?.characters ?? []) {
     if (!character) continue;
+    discoveredCharacters += 1;
+
+    const matchedGroundTruthIds = new Set();
     const normMain = normalizeEntityName(character.mainName);
-    if (normMain) discoveredNames.add(normMain);
+    if (normMain) {
+      discoveredNames.add(normMain);
+      const matchedId = aliasToCanonicalId.get(normMain);
+      if (matchedId !== undefined) matchedGroundTruthIds.add(matchedId);
+    }
     for (const alias of character.aliases ?? []) {
       const normAlias = normalizeEntityName(alias);
-      if (normAlias) discoveredNames.add(normAlias);
+      if (!normAlias) continue;
+      discoveredNames.add(normAlias);
+      const matchedId = aliasToCanonicalId.get(normAlias);
+      if (matchedId !== undefined) matchedGroundTruthIds.add(matchedId);
+    }
+
+    if (matchedGroundTruthIds.size === 1) {
+      validCharacterClusters += 1;
     }
   }
 
@@ -264,6 +294,10 @@ export function scoreNovel({
     }
   }
 
+  const characterRecall = roundScore(recalledCharacters, characters.length);
+  const characterPrecision = roundScore(validCharacterClusters, discoveredCharacters);
+  const characterF1 = computeF1(characterPrecision, characterRecall);
+
   return {
     slug,
     split: isHeldOutNovel(slug) ? 'heldOut' : 'dev',
@@ -272,7 +306,11 @@ export function scoreNovel({
     speakerAccuracy: roundScore(correctSpeakers, quotations.length),
     recalledCharacters,
     totalCharacters: characters.length,
-    characterRecall: roundScore(recalledCharacters, characters.length),
+    characterRecall,
+    validCharacterClusters,
+    discoveredCharacters,
+    characterPrecision,
+    characterF1,
   };
 }
 
@@ -305,9 +343,33 @@ export function runPdncScoring(options = {}) {
   const slugs = listPdncNovels(corpusDir);
 
   const totals = {
-    overall: { novels: 0, correctSpeakers: 0, totalQuotations: 0, recalledCharacters: 0, totalCharacters: 0 },
-    dev: { novels: 0, correctSpeakers: 0, totalQuotations: 0, recalledCharacters: 0, totalCharacters: 0 },
-    heldOut: { novels: 0, correctSpeakers: 0, totalQuotations: 0, recalledCharacters: 0, totalCharacters: 0 },
+    overall: {
+      novels: 0,
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      recalledCharacters: 0,
+      totalCharacters: 0,
+      validCharacterClusters: 0,
+      discoveredCharacters: 0,
+    },
+    dev: {
+      novels: 0,
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      recalledCharacters: 0,
+      totalCharacters: 0,
+      validCharacterClusters: 0,
+      discoveredCharacters: 0,
+    },
+    heldOut: {
+      novels: 0,
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      recalledCharacters: 0,
+      totalCharacters: 0,
+      validCharacterClusters: 0,
+      discoveredCharacters: 0,
+    },
   };
 
   const novelResults = [];
@@ -351,8 +413,24 @@ export function runPdncScoring(options = {}) {
       bucket.totalQuotations += result.totalQuotations;
       bucket.recalledCharacters += result.recalledCharacters;
       bucket.totalCharacters += result.totalCharacters;
+      bucket.validCharacterClusters += result.validCharacterClusters;
+      bucket.discoveredCharacters += result.discoveredCharacters;
     }
   }
+
+  const overallRecall = roundScore(totals.overall.recalledCharacters, totals.overall.totalCharacters);
+  const devRecall = roundScore(totals.dev.recalledCharacters, totals.dev.totalCharacters);
+  const heldOutRecall = roundScore(totals.heldOut.recalledCharacters, totals.heldOut.totalCharacters);
+
+  const overallPrecision = roundScore(
+    totals.overall.validCharacterClusters,
+    totals.overall.discoveredCharacters,
+  );
+  const devPrecision = roundScore(totals.dev.validCharacterClusters, totals.dev.discoveredCharacters);
+  const heldOutPrecision = roundScore(
+    totals.heldOut.validCharacterClusters,
+    totals.heldOut.discoveredCharacters,
+  );
 
   const scores = {
     'pdnc.speakerAccuracy': {
@@ -368,15 +446,39 @@ export function runPdncScoring(options = {}) {
       better: 'higher',
     },
     'pdnc.characterRecall': {
-      value: roundScore(totals.overall.recalledCharacters, totals.overall.totalCharacters),
+      value: overallRecall,
       better: 'higher',
     },
     'pdnc.characterRecall.dev': {
-      value: roundScore(totals.dev.recalledCharacters, totals.dev.totalCharacters),
+      value: devRecall,
       better: 'higher',
     },
     'pdnc.characterRecall.heldOut': {
-      value: roundScore(totals.heldOut.recalledCharacters, totals.heldOut.totalCharacters),
+      value: heldOutRecall,
+      better: 'higher',
+    },
+    'pdnc.characterPrecision': {
+      value: overallPrecision,
+      better: 'higher',
+    },
+    'pdnc.characterPrecision.dev': {
+      value: devPrecision,
+      better: 'higher',
+    },
+    'pdnc.characterPrecision.heldOut': {
+      value: heldOutPrecision,
+      better: 'higher',
+    },
+    'pdnc.characterF1': {
+      value: computeF1(overallPrecision, overallRecall),
+      better: 'higher',
+    },
+    'pdnc.characterF1.dev': {
+      value: computeF1(devPrecision, devRecall),
+      better: 'higher',
+    },
+    'pdnc.characterF1.heldOut': {
+      value: computeF1(heldOutPrecision, heldOutRecall),
       better: 'higher',
     },
   };
@@ -395,15 +497,18 @@ export function runPdncScoring(options = {}) {
   if (!quiet) {
     console.log(
       `PDNC overall (${totals.overall.novels} novels, ${totals.overall.totalQuotations} quotes, ${totals.overall.totalCharacters} characters): ` +
-        `speakerAccuracy=${scores['pdnc.speakerAccuracy'].value}, characterRecall=${scores['pdnc.characterRecall'].value}`,
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy'].value}, characterRecall=${scores['pdnc.characterRecall'].value}, ` +
+        `characterPrecision=${scores['pdnc.characterPrecision'].value}, characterF1=${scores['pdnc.characterF1'].value}`,
     );
     console.log(
       `PDNC dev     (${totals.dev.novels} novels, ${totals.dev.totalQuotations} quotes, ${totals.dev.totalCharacters} characters): ` +
-        `speakerAccuracy=${scores['pdnc.speakerAccuracy.dev'].value}, characterRecall=${scores['pdnc.characterRecall.dev'].value}`,
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy.dev'].value}, characterRecall=${scores['pdnc.characterRecall.dev'].value}, ` +
+        `characterPrecision=${scores['pdnc.characterPrecision.dev'].value}, characterF1=${scores['pdnc.characterF1.dev'].value}`,
     );
     console.log(
       `PDNC heldOut (${totals.heldOut.novels} novels, ${totals.heldOut.totalQuotations} quotes, ${totals.heldOut.totalCharacters} characters): ` +
-        `speakerAccuracy=${scores['pdnc.speakerAccuracy.heldOut'].value}, characterRecall=${scores['pdnc.characterRecall.heldOut'].value}`,
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy.heldOut'].value}, characterRecall=${scores['pdnc.characterRecall.heldOut'].value}, ` +
+        `characterPrecision=${scores['pdnc.characterPrecision.heldOut'].value}, characterF1=${scores['pdnc.characterF1.heldOut'].value}`,
     );
     console.log(`Wrote ${scoreFile} (${Object.keys(scores).length} metrics)`);
   }

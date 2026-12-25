@@ -8,6 +8,7 @@ import { HELD_OUT_NOVEL_SLUGS } from '../../scripts/check-pdnc-leakage.mjs';
 import {
   DEFAULT_CORPUS_DIR,
   DEFAULT_SCORE_FILE,
+  computeF1,
   isHeldOutNovel,
   normalizeEntityName,
   parseCharacterInfoCsv,
@@ -218,6 +219,162 @@ describe('scripts/pdnc-run.mjs CSV parsing and alias-aware scoring', () => {
     expect(result.recalledCharacters).toBe(2);
     expect(result.totalCharacters).toBe(3);
     expect(result.characterRecall).toBe(roundScore(2, 3));
+    expect(result.validCharacterClusters).toBe(2);
+    expect(result.discoveredCharacters).toBe(2);
+    expect(result.characterPrecision).toBe(1);
+    expect(result.characterF1).toBe(computeF1(1, roundScore(2, 3)));
+  });
+
+  it('registers all Main Name entries before Aliases so earlier aliases never hijack later Main Names', () => {
+    const charCsv = [
+      'Character ID,Main Name,Aliases,Gender,Category',
+      `0,Captain Orlov,"{'Captain Orlov', 'Miss Vane', 'The Captain'}",M,major`,
+      `1,Miss Vane,"['Miss Vane', 'Clara Vane']",F,major`,
+    ].join('\n');
+
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(charCsv);
+    expect(aliasToCanonicalId.get(normalizeEntityName('Captain Orlov'))).toBe('0');
+    expect(aliasToCanonicalId.get(normalizeEntityName('The Captain'))).toBe('0');
+    // Earlier row listed "Miss Vane" as an alias, but row 1 owns "Miss Vane" as its Main Name.
+    expect(aliasToCanonicalId.get(normalizeEntityName('Miss Vane'))).toBe('1');
+    expect(aliasToCanonicalId.get(normalizeEntityName('Clara Vane'))).toBe('1');
+
+    const quoteCsv = [
+      'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+      `Q0,"Steady.","['Steady.']","[[0, 7]]",Miss Vane,"['Captain Orlov']",Explicit,said Miss Vane,[[]],[[]],[[]]`,
+    ].join('\n');
+
+    const quotations = parseQuotationInfoCsv(quoteCsv, aliasToCanonicalId);
+    expect(quotations[0]?.canonicalSpeakerId).toBe('1');
+
+    const result = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'Steady.',
+      characters,
+      aliasToCanonicalId,
+      quotations,
+      analyze: () => ({
+        characters: [
+          {
+            id: 'c1',
+            mainName: 'Clara Vane',
+            aliases: ['Miss Vane'],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 7,
+            mentionCount: 1,
+          },
+        ],
+        quotations: [{ quoteId: 'Q0', speaker: 'Clara Vane', characterId: 'c1' }],
+      }),
+    });
+
+    expect(result.correctSpeakers).toBe(1);
+    expect(result.speakerAccuracy).toBe(1);
+    expect(result.validCharacterClusters).toBe(1);
+    expect(result.discoveredCharacters).toBe(1);
+    expect(result.characterPrecision).toBe(1);
+  });
+
+  it('scores a conflated cluster with 3 ground-truth characters and 1,000 noise strings as 0 precision and 0 F1', () => {
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"['Clara Vane', 'Miss Vane']",F,major`,
+        `2,Doctor Corvus,"{'Doctor Corvus', 'Corvus'}",M,minor`,
+      ].join('\n'),
+    );
+
+    const noiseAliases = Array.from({ length: 1000 }, (_, i) => `NoiseEntity_${i}`);
+    const result = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'A crowded harbor.',
+      characters,
+      aliasToCanonicalId,
+      quotations: [],
+      analyze: () => ({
+        characters: [
+          {
+            id: 'mega-cluster',
+            mainName: 'Captain Orlov',
+            aliases: ['Clara Vane', 'Doctor Corvus', ...noiseAliases],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 10,
+            mentionCount: 1003,
+          },
+        ],
+        quotations: [],
+      }),
+    });
+
+    // Flat-set recall still sees all 3 characters, while cluster precision and F1 drop to 0.
+    expect(result.recalledCharacters).toBe(3);
+    expect(result.characterRecall).toBe(1);
+    expect(result.validCharacterClusters).toBe(0);
+    expect(result.discoveredCharacters).toBe(1);
+    expect(result.characterPrecision).toBe(0);
+    expect(result.characterF1).toBe(0);
+  });
+
+  it('reduces precision and F1 proportionally when 50 extra noise clusters appear beside valid clusters', () => {
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"['Clara Vane', 'Miss Vane']",F,major`,
+        `2,Doctor Corvus,"{'Doctor Corvus', 'Corvus'}",M,minor`,
+      ].join('\n'),
+    );
+
+    const noiseClusters = Array.from({ length: 50 }, (_, i) => ({
+      id: `noise-${i}`,
+      mainName: `NoiseCandidate_${i}`,
+      aliases: [],
+      firstAppearanceOffset: i,
+      lastAppearanceOffset: i + 1,
+      mentionCount: 1,
+    }));
+
+    const result = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'A noisy harbor.',
+      characters,
+      aliasToCanonicalId,
+      quotations: [],
+      analyze: () => ({
+        characters: [
+          {
+            id: 'c0',
+            mainName: 'Captain Orlov',
+            aliases: ['Orlov'],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 5,
+            mentionCount: 2,
+          },
+          {
+            id: 'c1',
+            mainName: 'Clara Vane',
+            aliases: [],
+            firstAppearanceOffset: 6,
+            lastAppearanceOffset: 10,
+            mentionCount: 1,
+          },
+          ...noiseClusters,
+        ],
+        quotations: [],
+      }),
+    });
+
+    const expectedRecall = roundScore(2, 3);
+    const expectedPrecision = roundScore(2, 52);
+    const expectedF1 = computeF1(expectedPrecision, expectedRecall);
+
+    expect(result.recalledCharacters).toBe(2);
+    expect(result.characterRecall).toBe(expectedRecall);
+    expect(result.validCharacterClusters).toBe(2);
+    expect(result.discoveredCharacters).toBe(52);
+    expect(result.characterPrecision).toBe(expectedPrecision);
+    expect(result.characterF1).toBe(expectedF1);
   });
 
   it('rejects malformed quoteByteSpans and invalid score ratios', () => {
@@ -348,6 +505,18 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
       value: roundScore(2, 3),
       better: 'higher',
     });
+    expect(scores['pdnc.characterPrecision.dev']).toEqual({ value: 1, better: 'higher' });
+    expect(scores['pdnc.characterPrecision.heldOut']).toEqual({ value: 1, better: 'higher' });
+    expect(scores['pdnc.characterPrecision']).toEqual({ value: 1, better: 'higher' });
+    expect(scores['pdnc.characterF1.dev']).toEqual({
+      value: computeF1(1, 0.5),
+      better: 'higher',
+    });
+    expect(scores['pdnc.characterF1.heldOut']).toEqual({ value: 1, better: 'higher' });
+    expect(scores['pdnc.characterF1']).toEqual({
+      value: computeF1(1, roundScore(2, 3)),
+      better: 'higher',
+    });
   });
 
   it('runs directly via Node 22 CLI against synthetic corpus and produces deterministic output', () => {
@@ -393,5 +562,11 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
     expect(parsed['pdnc.characterRecall']).toEqual({ value: 0, better: 'higher' });
     expect(parsed['pdnc.characterRecall.dev']).toEqual({ value: 0, better: 'higher' });
     expect(parsed['pdnc.characterRecall.heldOut']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterPrecision']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterPrecision.dev']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterPrecision.heldOut']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterF1']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterF1.dev']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.characterF1.heldOut']).toEqual({ value: 0, better: 'higher' });
   });
 });
