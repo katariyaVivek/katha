@@ -1398,6 +1398,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         if (activeBookId) {
           void positionStore.savePosition(activeBookId, position);
         }
+        scheduleWhosWhoRefresh(session, activeBookId, position, false);
         readerView.closeTocIfNarrow();
         ensureFocusInsideViewport();
         announceStatus(`Moved to heading level ${moved.level}: "${moved.text}".`);
@@ -1432,6 +1433,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         if (activeBookId) {
           void positionStore.savePosition(activeBookId, position);
         }
+        scheduleWhosWhoRefresh(session, activeBookId, position, false);
         ensureFocusInsideViewport();
         announceStatus(`Moved to heading level ${moved.level}: "${moved.text}".`);
       } else {
@@ -1466,6 +1468,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         if (activeBookId) {
           void positionStore.savePosition(activeBookId, nextPosition);
         }
+        scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
         readerView.closeTocIfNarrow();
         ensureFocusInsideViewport();
         announceStatus(`Moved to print page "${item.label}".`);

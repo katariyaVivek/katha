@@ -21,6 +21,16 @@ let capturedReaderHandlers:
       onBackToLibrary: () => void;
       onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
       onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
+      onSelectHeading?: (heading: {
+        id: string;
+        sectionIndex: number;
+        level: 1 | 2 | 3 | 4 | 5 | 6;
+        text: string;
+        indexInSection: number;
+      }) => void;
+      onNavigateHeading?: (direction: 'next' | 'previous') => void;
+      onSelectPageListItem?: (item: { label: string; href: string }) => void;
+      onJumpToPageQuery?: (query: string) => void;
       onGoToFootnote?: (href: string) => void;
       onConfirmExternalLink?: (link: { url: string; kind: 'web' | 'email'; restoreFocus: () => boolean }) => void;
       onSearchSubmit?: (query: string) => void;
@@ -87,8 +97,20 @@ let bookmarksPanelMock = {
   focusBookmarkAt: vi.fn(),
   clear: vi.fn(),
 };
+let tocPanelMock = {
+  setActivePageHref: vi.fn(),
+  focusPageJumpInput: vi.fn(),
+};
+let whosWhoPanelMock = {
+  setCharacters: vi.fn(),
+  setLoading: vi.fn(),
+  setActiveCharacter: vi.fn(),
+  focusCharacter: vi.fn(),
+  clear: vi.fn(),
+};
 let setBookmarkedCalls: boolean[] = [];
 let bookmarksOpenState = false;
+let whosWhoOpenState = false;
 let statusCalls: string[] = [];
 let errorCalls: string[] = [];
 let readAloudStates: string[] = [];
@@ -140,6 +162,16 @@ vi.mock('./reader-view', () => ({
       onBackToLibrary: () => void;
       onLayoutChange: (layout: 'paginated' | 'scrolled') => void;
       onSelectTocItem: (item: { label: string; href: string | null; subitems: readonly [] }) => void;
+      onSelectHeading?: (heading: {
+        id: string;
+        sectionIndex: number;
+        level: 1 | 2 | 3 | 4 | 5 | 6;
+        text: string;
+        indexInSection: number;
+      }) => void;
+      onNavigateHeading?: (direction: 'next' | 'previous') => void;
+      onSelectPageListItem?: (item: { label: string; href: string }) => void;
+      onJumpToPageQuery?: (query: string) => void;
       onGoToFootnote?: (href: string) => void;
       onConfirmExternalLink?: (link: { url: string; kind: 'web' | 'email'; restoreFocus: () => boolean }) => void;
       onSearchSubmit?: (query: string) => void;
@@ -180,6 +212,9 @@ vi.mock('./reader-view', () => ({
       root: {} as HTMLElement,
       searchPanel: searchPanelMock,
       bookmarksPanel: bookmarksPanelMock,
+      tocPanel: tocPanelMock,
+      whosWhoPanel: whosWhoPanelMock,
+      isWhosWhoOpen: () => whosWhoOpenState,
       viewport: {
         root: {} as HTMLElement,
         clear: vi.fn(),
@@ -1466,5 +1501,156 @@ describe('initKathaApp search coordination', () => {
     });
     const secondCallOptions = (openSpy.mock.calls[1] as unknown[] | undefined)?.[1] as { layout?: string } | undefined;
     expect(secondCallOptions?.layout).toBe('paginated');
+  });
+
+  it("refreshes Who's who on heading selection, next/previous heading, page-list selection, and go-to-page jump", async () => {
+    setupControllerDom();
+    whosWhoOpenState = true;
+    whosWhoPanelMock.setCharacters.mockClear();
+    tocPanelMock.setActivePageHref.mockClear();
+
+    let currentPos = { sectionIndex: 0, characterOffset: 0 };
+    const readPrefixTextSpy = vi.fn(async (upTo?: { sectionIndex: number; characterOffset: number }) => {
+      const target = upTo ?? currentPos;
+      const text =
+        target.sectionIndex === 0
+          ? 'Jim Hawkins met Billy Bones at the Benbow Inn. "Rum," said Billy Bones.'
+          : 'Jim Hawkins met Billy Bones at the Benbow Inn. Long John Silver greeted Squire Trelawney.';
+      return {
+        text,
+        sections: [
+          {
+            sectionIndex: 0,
+            startOffset: 0,
+            endOffset: text.length,
+          },
+        ],
+      };
+    });
+
+    const baseSession = createFakeSession('Treasure Island Semantics');
+    const session = {
+      ...baseSession,
+      sections: [
+        { index: 0, id: 'ch1', href: 'chapter1.xhtml', title: 'Chapter 1', linear: true },
+        { index: 1, id: 'ch2', href: 'chapter2.xhtml', title: 'Chapter 2', linear: true },
+      ],
+      pageList: [
+        { label: '1', href: 'chapter1.xhtml#p1' },
+        { label: '2', href: 'chapter2.xhtml#p2' },
+      ],
+      currentPosition: () => currentPos,
+      readPrefixText: readPrefixTextSpy,
+      goToHeading: vi.fn(async (heading: { id: string; sectionIndex: number; level: 1 | 2 | 3 | 4 | 5 | 6; text: string; indexInSection: number }) => {
+        currentPos = { sectionIndex: heading.sectionIndex, characterOffset: heading.indexInSection * 100 };
+        return heading;
+      }),
+      navigateHeading: vi.fn(async (direction: 'next' | 'previous') => {
+        currentPos =
+          direction === 'next'
+            ? { sectionIndex: 1, characterOffset: 0 }
+            : { sectionIndex: 0, characterOffset: 0 };
+        return {
+          id: direction === 'next' ? 'h-ch2' : 'h-ch1',
+          sectionIndex: currentPos.sectionIndex,
+          level: 1 as const,
+          text: direction === 'next' ? 'Chapter 2' : 'Chapter 1',
+          indexInSection: 0,
+        };
+      }),
+      goToPageListItem: vi.fn(async (item: { label: string; href: string }) => {
+        currentPos = item.label === '2' ? { sectionIndex: 1, characterOffset: 50 } : { sectionIndex: 0, characterOffset: 10 };
+        return currentPos;
+      }),
+    } as unknown as BookSession;
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'ti-sem-1',
+          title: 'Treasure Island Semantics',
+          authors: ['Robert Louis Stevenson'],
+          fileName: 'ti-sem.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    try {
+      initKathaApp({ store, positionStore });
+      capturedLibraryHandlers!.onReadBook('ti-sem-1');
+      await vi.waitFor(() => {
+        expect(readPrefixTextSpy).toHaveBeenCalledWith({ sectionIndex: 0, characterOffset: 0 });
+      });
+
+      // 1. Select a heading -> refreshes Who's who to the heading's position
+      readPrefixTextSpy.mockClear();
+      capturedReaderHandlers!.onSelectHeading?.({
+        id: 'h2',
+        sectionIndex: 0,
+        level: 2,
+        text: 'Heading 2',
+        indexInSection: 1,
+      });
+      await vi.waitFor(() => {
+        expect(readPrefixTextSpy).toHaveBeenCalledWith({ sectionIndex: 0, characterOffset: 100 });
+      });
+
+      // 2. Next heading -> refreshes Who's who to Chapter 2; previous heading -> refreshes back to Chapter 1
+      readPrefixTextSpy.mockClear();
+      capturedReaderHandlers!.onNavigateHeading?.('next');
+      await vi.waitFor(() => {
+        expect(readPrefixTextSpy).toHaveBeenCalledWith({ sectionIndex: 1, characterOffset: 0 });
+      });
+
+      readPrefixTextSpy.mockClear();
+      capturedReaderHandlers!.onNavigateHeading?.('previous');
+      await vi.waitFor(() => {
+        expect(readPrefixTextSpy).toHaveBeenCalledWith({ sectionIndex: 0, characterOffset: 0 });
+      });
+
+      // 3. Go to page-list page -> refreshes Who's who to Page 2
+      readPrefixTextSpy.mockClear();
+      capturedReaderHandlers!.onSelectPageListItem?.({ label: '2', href: 'chapter2.xhtml#p2' });
+      await vi.waitFor(() => {
+        expect(readPrefixTextSpy).toHaveBeenCalledWith({ sectionIndex: 1, characterOffset: 50 });
+      });
+
+      // 4. Go to page N -> refreshes Who's who back to Page 1
+      readPrefixTextSpy.mockClear();
+      capturedReaderHandlers!.onJumpToPageQuery?.('1');
+      await vi.waitFor(() => {
+        expect(readPrefixTextSpy).toHaveBeenCalledWith({ sectionIndex: 0, characterOffset: 10 });
+      });
+    } finally {
+      whosWhoOpenState = false;
+    }
   });
 });
