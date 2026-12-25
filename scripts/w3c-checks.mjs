@@ -73,6 +73,58 @@ async function getChapterFrameText(frame) {
   return frame.evaluate(() => (document.documentElement?.textContent ?? '').replace(/\s+/g, ' ').trim());
 }
 
+/**
+ * Captures a screenshot of `locatorSelector` as rendered, temporarily overrides a CSS property
+ * on `targetSelector` to `overrideValue`, captures a second screenshot, restores the property,
+ * and returns whether the two rendered PNGs differ.
+ */
+async function screenshotDiffsWhenStyleOverridden(
+  frame,
+  locatorSelector,
+  targetSelector,
+  property,
+  overrideValue,
+) {
+  const loc = frame.locator(locatorSelector).first();
+  if (typeof loc.scrollIntoViewIfNeeded === 'function') {
+    await loc.scrollIntoViewIfNeeded();
+  }
+  const onBuf = await loc.screenshot();
+  const prev = await frame.evaluate(
+    ({ sel, prop, val }) => {
+      const el = sel === ':root' ? document.documentElement : document.querySelector(sel);
+      if (!el) return { found: false, value: '', priority: '' };
+      const value = el.style.getPropertyValue(prop);
+      const priority = el.style.getPropertyPriority(prop);
+      el.style.setProperty(prop, val, 'important');
+      return { found: true, value, priority };
+    },
+    { sel: targetSelector, prop: property, val: overrideValue },
+  );
+  if (!prev?.found) {
+    return { found: false, differs: false };
+  }
+  try {
+    const offBuf = await loc.screenshot();
+    return { found: true, differs: Buffer.compare(onBuf, offBuf) !== 0 };
+  } finally {
+    await frame
+      .evaluate(
+        ({ sel, prop, value, priority }) => {
+          const el = sel === ':root' ? document.documentElement : document.querySelector(sel);
+          if (!el) return;
+          if (value) {
+            el.style.setProperty(prop, value, priority);
+          } else {
+            el.style.removeProperty(prop);
+          }
+        },
+        { sel: targetSelector, prop: property, value: prev.value, priority: prev.priority },
+      )
+      .catch(() => undefined);
+  }
+}
+
 async function checkOpensWithExpectedText(ctx, expectedText, forbiddenText = null) {
   const settled = await waitForReaderSettled(ctx.page);
   if (!settled) {
@@ -1148,6 +1200,269 @@ export const W3C_CHECKS = [
       return {
         pass: true,
         detail: 'Verified combined digit spans render horizontally within a single vertical character advance',
+      };
+    },
+  },
+  {
+    id: 'css-epub-text-emphasis',
+    group: 'css',
+    description:
+      'Verifies `-epub-text-emphasis-style`, `-color`, and `-position` paint visible emphasis marks, blue color, and under/left/right placement via screenshot comparison against property-off references.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+
+      const sec1Checks = [
+        ['.emphasis-filled-dot', 'text-emphasis-style', 'none'],
+        ['.emphasis-filled-circle', 'text-emphasis-style', 'none'],
+        ['.emphasis-filled-double-circle', 'text-emphasis-style', 'none'],
+        ['.emphasis-filled-triangle', 'text-emphasis-style', 'none'],
+        ['.emphasis-filled-sesame', 'text-emphasis-style', 'none'],
+        ['.emphasis-a', 'text-emphasis-style', 'none'],
+        ['.emphasis-open-dot', 'text-emphasis-style', 'none'],
+        ['.emphasis-filled-dot-blue', 'text-emphasis-color', 'currentColor'],
+        ['.emphasis-filled-dot-under', 'text-emphasis-position', 'over'],
+      ];
+
+      for (const [sel, prop, offVal] of sec1Checks) {
+        const cmp = await screenshotDiffsWhenStyleOverridden(
+          settled.frame,
+          `p:has(${sel})`,
+          sel,
+          prop,
+          offVal,
+        );
+        if (!cmp.found || !cmp.differs) {
+          return {
+            pass: false,
+            detail: `Section 1 text-emphasis rendered output did not differ when ${sel} ${prop} was overridden to "${offVal}"`,
+          };
+        }
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame2 = await waitForChapterFrameWithText(ctx.page, 'forces from the rest of the Greeks', 5000);
+      if (!frame2) {
+        return { pass: false, detail: 'Section 2 of css-epub-text-emphasis did not render' };
+      }
+      const sec2Style = await screenshotDiffsWhenStyleOverridden(
+        frame2,
+        'p:has(.emphasis-filled-dot-over-left)',
+        '.emphasis-filled-dot-over-left',
+        'text-emphasis-style',
+        'none',
+      );
+      const sec2Pos = await screenshotDiffsWhenStyleOverridden(
+        frame2,
+        'p:has(.emphasis-filled-dot-over-left)',
+        '.emphasis-filled-dot-over-left',
+        'text-emphasis-position',
+        'over right',
+      );
+      if (!sec2Style.found || !sec2Style.differs || !sec2Pos.found || !sec2Pos.differs) {
+        return { pass: false, detail: 'Section 2 vertical-lr over-left text-emphasis did not differ from reference' };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame3 = await waitForChapterFrameWithText(ctx.page, 'right of the text next page', 5000);
+      if (!frame3) {
+        return { pass: false, detail: 'Section 3 of css-epub-text-emphasis did not render' };
+      }
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame4 = await waitForChapterFrameWithText(ctx.page, 'supplicates Jupiter', 5000);
+      if (!frame4) {
+        return { pass: false, detail: 'Section 4 of css-epub-text-emphasis did not render' };
+      }
+      const sec4Style = await screenshotDiffsWhenStyleOverridden(
+        frame4,
+        'p:has(.emphasis-filled-dot-over-right)',
+        '.emphasis-filled-dot-over-right',
+        'text-emphasis-style',
+        'none',
+      );
+      const sec4Pos = await screenshotDiffsWhenStyleOverridden(
+        frame4,
+        'p:has(.emphasis-filled-dot-over-right)',
+        '.emphasis-filled-dot-over-right',
+        'text-emphasis-position',
+        'over left',
+      );
+      if (!sec4Style.found || !sec4Style.differs || !sec4Pos.found || !sec4Pos.differs) {
+        return { pass: false, detail: 'Section 4 vertical-rl over-right text-emphasis did not differ from reference' };
+      }
+
+      return {
+        pass: true,
+        detail: 'Verified -epub-text-emphasis style, blue color, and under/left/right rendered pixels against property-off references',
+      };
+    },
+  },
+  {
+    id: 'css-epub-text-orientation',
+    group: 'css',
+    description:
+      'Verifies `-epub-text-orientation` (`mixed`, `upright`, `sideways`, `sideways-right`) via vertical-rl Range geometry and screenshot comparison against `mixed`.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame2 = await waitForChapterFrameWithText(ctx.page, 'This test passes if the English text appears', 5000);
+      if (!frame2) {
+        return { pass: false, detail: 'Section 2 of css-epub-text-orientation did not render' };
+      }
+
+      const geom = await frame2.evaluate(() => {
+        const measure = (sel) => {
+          const p = document.querySelector(sel);
+          const node = p?.firstChild;
+          if (!p || !node || node.nodeType !== Node.TEXT_NODE) return null;
+          const txt = node.textContent ?? '';
+          const enIdx = txt.indexOf('This test passes');
+          const jpIdx = txt.indexOf('これはテストです');
+          if (enIdx < 0 || jpIdx < 0) return null;
+          const rEn = document.createRange();
+          rEn.setStart(node, enIdx);
+          rEn.setEnd(node, enIdx + 16);
+          const rJp = document.createRange();
+          rJp.setStart(node, jpIdx);
+          rJp.setEnd(node, jpIdx + 8);
+          const bEn = rEn.getBoundingClientRect();
+          const bJp = rJp.getBoundingClientRect();
+          return { enH: bEn.height, enW: bEn.width, jpH: bJp.height, jpW: bJp.width };
+        };
+        return {
+          mixed: measure('.text-orientation-mixed'),
+          upright: measure('.text-orientation-upright'),
+          sideways: measure('.text-orientation-sideways'),
+          sidewaysRight: measure('.text-orientation-sideways-right'),
+        };
+      });
+
+      if (
+        !geom.mixed ||
+        !geom.upright ||
+        !geom.sideways ||
+        !geom.sidewaysRight ||
+        geom.mixed.enH <= 0 ||
+        geom.upright.enH < geom.mixed.enH * 1.8 ||
+        Math.abs(geom.sideways.enH - geom.mixed.enH) > 4 ||
+        Math.abs(geom.sideways.jpH - geom.mixed.jpH) < 4 ||
+        Math.abs(geom.sidewaysRight.jpH - geom.sideways.jpH) > 2 ||
+        Math.abs(geom.sidewaysRight.enH - geom.sideways.enH) > 2
+      ) {
+        return { pass: false, detail: `Text-orientation geometry mismatch (${JSON.stringify(geom)})` };
+      }
+
+      const uprightDiff = await screenshotDiffsWhenStyleOverridden(
+        frame2,
+        '.text-orientation-upright',
+        '.text-orientation-upright',
+        'text-orientation',
+        'mixed',
+      );
+      const sidewaysDiff = await screenshotDiffsWhenStyleOverridden(
+        frame2,
+        '.text-orientation-sideways',
+        '.text-orientation-sideways',
+        'text-orientation',
+        'mixed',
+      );
+      if (!uprightDiff.found || !uprightDiff.differs || !sidewaysDiff.found || !sidewaysDiff.differs) {
+        return {
+          pass: false,
+          detail: 'Text-orientation upright/sideways screenshots did not differ from text-orientation: mixed',
+        };
+      }
+
+      return {
+        pass: true,
+        detail: `Verified -epub-text-orientation geometry and screenshots (upright enH=${geom.upright.enH.toFixed(1)} vs mixed ${geom.mixed.enH.toFixed(1)}, sideways jpH=${geom.sideways.jpH.toFixed(1)} vs mixed ${geom.mixed.jpH.toFixed(1)})`,
+      };
+    },
+  },
+  {
+    id: 'css-epub-text-underline-position',
+    group: 'css',
+    description:
+      'Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) alters rendered underline placement across horizontal and vertical sections via screenshot comparison.',
+    run: async (ctx) => {
+      const settled = await waitForReaderSettled(ctx.page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
+      }
+
+      const sec1 = await screenshotDiffsWhenStyleOverridden(
+        settled.frame,
+        '.underline',
+        ':root',
+        'text-underline-position',
+        'under',
+      );
+      if (!sec1.found || !sec1.differs) {
+        return { pass: false, detail: 'Section 1 auto underline did not differ from text-underline-position: under' };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame2 = await waitForChapterFrameWithText(ctx.page, 'sits below the descenders', 5000);
+      if (!frame2) {
+        return { pass: false, detail: 'Section 2 of css-epub-text-underline-position did not render' };
+      }
+      const sec2 = await screenshotDiffsWhenStyleOverridden(
+        frame2,
+        '.underline',
+        ':root',
+        'text-underline-position',
+        'auto',
+      );
+      if (!sec2.found || !sec2.differs) {
+        return { pass: false, detail: 'Section 2 under underline did not differ from text-underline-position: auto' };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame3 = await waitForChapterFrameWithText(ctx.page, '或日の暮方の事である。', 5000);
+      if (!frame3) {
+        return { pass: false, detail: 'Section 3 of css-epub-text-underline-position did not render' };
+      }
+      const sec3 = await screenshotDiffsWhenStyleOverridden(
+        frame3,
+        '.underline',
+        ':root',
+        'text-underline-position',
+        'under right',
+      );
+      if (!sec3.found || !sec3.differs) {
+        return { pass: false, detail: 'Section 3 under-left underline did not differ from under-right' };
+      }
+
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame4 = await waitForChapterFrameWithText(ctx.page, 'right of the text next page', 5000);
+      if (!frame4) {
+        return { pass: false, detail: 'Section 4 of css-epub-text-underline-position did not render' };
+      }
+      await ctx.page.locator('#next-section').click({ timeout: 4000 });
+      const frame5 = await waitForChapterFrameWithText(ctx.page, '羅生門の下で雨やみを待っていた。', 5000);
+      if (!frame5) {
+        return { pass: false, detail: 'Section 5 of css-epub-text-underline-position did not render' };
+      }
+      const sec5 = await screenshotDiffsWhenStyleOverridden(
+        frame5,
+        '.underline',
+        ':root',
+        'text-underline-position',
+        'under left',
+      );
+      if (!sec5.found || !sec5.differs) {
+        return { pass: false, detail: 'Section 5 under-right underline did not differ from under-left' };
+      }
+
+      return {
+        pass: true,
+        detail: 'Verified -epub-text-underline-position rendered placement across auto, under, under-left, and under-right',
       };
     },
   },

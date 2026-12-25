@@ -27,6 +27,13 @@ interface W3cChecksModule {
 interface MockFrame {
   url: () => string;
   evaluate: (fn: unknown, arg?: unknown) => Promise<unknown>;
+  locator?: (selector: string) => {
+    first: () => {
+      scrollIntoViewIfNeeded: () => Promise<void>;
+      screenshot: () => Promise<Buffer>;
+    };
+    click: () => Promise<void>;
+  };
 }
 
 interface LibraryCardMeta {
@@ -70,7 +77,12 @@ async function getCheck(id: string): Promise<W3cCheck> {
 function createMockFrame(
   evaluateHandler: (fnSource: string, arg?: unknown) => unknown | Promise<unknown>,
   url = 'blob:http://127.0.0.1/chapter-1',
+  options: {
+    screenshotHandler?: (selector: string, callIndex: number) => Buffer | Promise<Buffer>;
+    onLinkClick?: (selector: string) => void;
+  } = {},
 ): MockFrame {
+  const shotCounts = new Map<string, number>();
   return {
     url: () => url,
     evaluate: async (fn: unknown, arg?: unknown) => {
@@ -80,6 +92,22 @@ function createMockFrame(
       }
       return evaluateHandler(fnSource, arg);
     },
+    locator: (selector: string) => ({
+      first: () => ({
+        scrollIntoViewIfNeeded: async () => undefined,
+        screenshot: async () => {
+          const idx = shotCounts.get(selector) ?? 0;
+          shotCounts.set(selector, idx + 1);
+          if (options.screenshotHandler) {
+            return options.screenshotHandler(selector, idx);
+          }
+          return Buffer.from(`${selector}-${idx}`);
+        },
+      }),
+      click: async () => {
+        options.onLinkClick?.(selector);
+      },
+    }),
   };
 }
 
@@ -542,13 +570,164 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       });
     }
 
-    it('omits visually unverifiable css-epub-* checks so they report as not_covered', async () => {
+    it('omits css-epub-hyphens so it reports as not_covered', async () => {
       const mod = await loadChecksModule();
       const ids = new Set(mod.W3C_CHECKS.map((c) => c.id));
       expect(ids.has('css-epub-hyphens')).toBe(false);
-      expect(ids.has('css-epub-text-emphasis')).toBe(false);
-      expect(ids.has('css-epub-text-orientation')).toBe(false);
-      expect(ids.has('css-epub-text-underline-position')).toBe(false);
+    });
+
+    it('css-epub-text-emphasis passes when rendered emphasis differs from property-off reference and fails when identical', async () => {
+      const check = await getCheck('css-epub-text-emphasis');
+      const makePage = (identicalForSelector: string | null = null) => {
+        let idx = 0;
+        const texts = [
+          'emphasis-filled-dot',
+          'forces from the rest of the Greeks',
+          'right of the text next page',
+          'supplicates Jupiter',
+        ];
+        let overridden = false;
+        const frame = createMockFrame(
+          (fnSource, arg) => {
+            if (fnSource.includes('document.documentElement?.textContent')) {
+              return texts[idx] ?? texts[texts.length - 1];
+            }
+            if (fnSource.includes('setProperty') && arg && typeof arg === 'object' && 'val' in arg) {
+              overridden = true;
+              return { found: true, value: '', priority: '' };
+            }
+            if (fnSource.includes('removeProperty')) {
+              overridden = false;
+              return undefined;
+            }
+            return undefined;
+          },
+          'blob:http://127.0.0.1/chapter-1',
+          {
+            screenshotHandler: (sel) => {
+              if (identicalForSelector && sel.includes(identicalForSelector)) {
+                return Buffer.from('same-pixels');
+              }
+              return Buffer.from(overridden ? 'off-pixels' : 'on-pixels');
+            },
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          onNextSection: () => {
+            idx += 1;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage(null)))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('emphasis-filled-dot')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('emphasis-filled-dot-over-right')))).pass).toBe(false);
+    });
+
+    it('css-epub-text-orientation passes on vertical-rl geometry + screenshot diff and fails when collapsed to mixed', async () => {
+      const check = await getCheck('css-epub-text-orientation');
+      const passGeom = {
+        mixed: { enH: 99.5, enW: 17, jpH: 146.2, jpW: 17 },
+        upright: { enH: 366.2, enW: 43.4, jpH: 146.2, jpW: 17 },
+        sideways: { enH: 99.5, enW: 17, jpH: 131, jpW: 17 },
+        sidewaysRight: { enH: 99.5, enW: 17, jpH: 131, jpW: 17 },
+      };
+      const makePage = (geom: typeof passGeom, identicalScreenshot = false) => {
+        let idx = 0;
+        let overridden = false;
+        const frame = createMockFrame(
+          (fnSource, arg) => {
+            if (fnSource.includes('document.documentElement?.textContent')) {
+              return idx === 0 ? 'tests are next page' : 'This test passes if the English text appears';
+            }
+            if (fnSource.includes('setProperty') && arg && typeof arg === 'object' && 'val' in arg) {
+              overridden = true;
+              return { found: true, value: '', priority: '' };
+            }
+            if (fnSource.includes('removeProperty')) {
+              overridden = false;
+              return undefined;
+            }
+            return geom;
+          },
+          'blob:http://127.0.0.1/chapter-1',
+          {
+            screenshotHandler: () => Buffer.from(identicalScreenshot || overridden ? 'mixed-png' : 'oriented-png'),
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          onNextSection: () => {
+            idx += 1;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage(passGeom, false)))).pass).toBe(true);
+
+      // Negative control: property removed collapses all 4 paragraphs to mixed geometry.
+      const allMixedGeom = {
+        mixed: passGeom.mixed,
+        upright: passGeom.mixed,
+        sideways: passGeom.mixed,
+        sidewaysRight: passGeom.mixed,
+      };
+      expect((await check.run(createCtx(makePage(allMixedGeom, false)))).pass).toBe(false);
+
+      // Negative control: identical rendered pixels against mixed reference must fail.
+      expect((await check.run(createCtx(makePage(passGeom, true)))).pass).toBe(false);
+    });
+
+    it('css-epub-text-underline-position passes when underline shifts across modes and fails when unchanged', async () => {
+      const check = await getCheck('css-epub-text-underline-position');
+      const makePage = (failSectionIdx: number | null = null) => {
+        let idx = 0;
+        const texts = [
+          'sits at the baseline',
+          'sits below the descenders',
+          '或日の暮方の事である。',
+          'right of the text next page',
+          '羅生門の下で雨やみを待っていた。',
+        ];
+        let overridden = false;
+        const frame = createMockFrame(
+          (fnSource, arg) => {
+            if (fnSource.includes('document.documentElement?.textContent')) {
+              return texts[idx] ?? texts[texts.length - 1];
+            }
+            if (fnSource.includes('setProperty') && arg && typeof arg === 'object' && 'val' in arg) {
+              overridden = true;
+              return { found: true, value: '', priority: '' };
+            }
+            if (fnSource.includes('removeProperty')) {
+              overridden = false;
+              return undefined;
+            }
+            return undefined;
+          },
+          'blob:http://127.0.0.1/chapter-1',
+          {
+            screenshotHandler: () => {
+              if (failSectionIdx === idx) {
+                return Buffer.from('unchanged-underline');
+              }
+              return Buffer.from(overridden ? 'off-underline' : 'on-underline');
+            },
+          },
+        );
+        return createMockPage({
+          frames: [frame],
+          onNextSection: () => {
+            idx += 1;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage(null)))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage(1)))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage(2)))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage(4)))).pass).toBe(false);
     });
 
     it('css-epub-line-break passes on valid wrapping geometry and fails on overflow or unnormalized breaks', async () => {

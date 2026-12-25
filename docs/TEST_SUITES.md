@@ -88,6 +88,9 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `css-epub-line-break` | `css` | Verifies `-epub-line-break` (`auto`, `loose`, `normal`, `strict`) updates line breaks around `々` and `ぁ` with zero horizontal viewport overflow. |
 | `css-epub-text-align-last` | `css` | Verifies `-epub-text-align-last` (`auto`, `start`, `end`, `left`, `right`, `center`, `justify`) via last-line bounding box geometry against its container. |
 | `css-epub-text-combine-horizontal` | `css` | Verifies `-epub-text-combine-horizontal` and legacy `-epub-text-combine` render combined digit pairs horizontally within a single vertical character advance. |
+| `css-epub-text-emphasis` | `css` | Verifies `-epub-text-emphasis-style`, `-color`, and `-position` paint visible emphasis marks, blue color, and under/left/right placement via screenshot comparison against property-off references. |
+| `css-epub-text-orientation` | `css` | Verifies `-epub-text-orientation` (`mixed`, `upright`, `sideways`, `sideways-right`) via vertical-rl Range geometry and screenshot comparison against `mixed`. |
+| `css-epub-text-underline-position` | `css` | Verifies `-epub-text-underline-position` (`auto`, `under`, `under left`, `under right`) alters rendered underline placement across horizontal and vertical sections via screenshot comparison. |
 | `css-epub-text-transform` | `css` | Verifies `text-transform: -epub-fullwidth` renders Latin characters (`123456abcdef`) with full-width character advance in vertical mode. |
 | `css-epub-word-break` | `css` | Verifies `-epub-word-break` (`normal`, `keep-all`, `break-all`) via rendered line-wrap counts and mid-word break positions. |
 | `css-epub-writing-mode` | `css` | Verifies `-epub-writing-mode` (`horizontal-tb`, `vertical-rl`, `vertical-lr`) via inline character progression and column/block progression across all 3 sections. |
