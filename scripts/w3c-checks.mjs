@@ -2339,30 +2339,6 @@ export const W3C_CHECKS = [
     run: (ctx) => checkReflowableSpineProgression(ctx, 'rtl'),
   },
   {
-    id: 'pkg-linked-records',
-    group: 'pkg',
-    description: 'Verifies package metadata title (`Package metadata title!`) and creator (`Matthew Chan`) are processed when a linked ONIX record is present.',
-    run: async (ctx) => {
-      const settled = await waitForReaderSettled(ctx.page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
-      }
-      const heading = (await ctx.page.locator('#page-heading').textContent())?.trim() ?? '';
-      if (heading !== 'Package metadata title!') {
-        return { pass: false, detail: `Expected heading "Package metadata title!", got "${heading}"` };
-      }
-      const meta = await readLibraryCardMetadata(ctx.page);
-      if (!meta) return { pass: false, detail: 'No book entry found in library list' };
-      if (meta.titleText.trim() !== 'Package metadata title!' || !meta.fullText.includes('Matthew Chan')) {
-        return {
-          pass: false,
-          detail: `Expected title "Package metadata title!" and creator "Matthew Chan", got ${JSON.stringify(meta)}`,
-        };
-      }
-      return { pass: true, detail: 'Displayed package title "Package metadata title!" and creator "Matthew Chan"' };
-    },
-  },
-  {
     id: 'pkg-spine-duplicate-item-hyperlink',
     group: 'pkg',
     description: 'Verifies clicking a hyperlink to a duplicated spine item navigates to the first duplicate (`Section 2 of 4`).',

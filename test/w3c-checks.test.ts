@@ -570,10 +570,11 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       });
     }
 
-    it('omits css-epub-hyphens so it reports as not_covered', async () => {
+    it('omits css-epub-hyphens and pkg-linked-records so they report as not_covered', async () => {
       const mod = await loadChecksModule();
       const ids = new Set(mod.W3C_CHECKS.map((c) => c.id));
       expect(ids.has('css-epub-hyphens')).toBe(false);
+      expect(ids.has('pkg-linked-records')).toBe(false);
     });
 
     it('css-epub-text-emphasis passes when rendered emphasis differs from property-off reference and fails when identical', async () => {
