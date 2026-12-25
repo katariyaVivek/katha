@@ -4,6 +4,7 @@ export interface ReaderToolbarCallbacks {
   readonly onBackToLibrary: () => void;
   readonly onToggleToc: () => void;
   readonly onToggleSettings?: () => void;
+  readonly onToggleSearch?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
@@ -29,6 +30,8 @@ export interface ReaderToolbar {
   setSettingsExpanded(expanded: boolean): void;
   setSettingsDisabled(disabled: boolean): void;
   focusSettingsToggle(): void;
+  setSearchExpanded(expanded: boolean): void;
+  focusSearchToggle(): void;
   updateNavigationState(state: ToolbarNavigationState): void;
 }
 
@@ -64,6 +67,14 @@ export function createReaderToolbar(
   settingsToggleButton.setAttribute('aria-expanded', 'false');
   settingsToggleButton.setAttribute('aria-controls', 'typography-panel');
   settingsToggleButton.textContent = 'Reading settings';
+
+  const searchToggleButton = document.createElement('button');
+  searchToggleButton.id = 'search-toggle';
+  searchToggleButton.type = 'button';
+  searchToggleButton.className = 'button';
+  searchToggleButton.setAttribute('aria-expanded', 'false');
+  searchToggleButton.setAttribute('aria-controls', 'search-panel');
+  searchToggleButton.textContent = 'Search';
 
   const modeGroup = document.createElement('div');
   modeGroup.className = 'reader-mode-group';
@@ -116,12 +127,15 @@ export function createReaderToolbar(
   nextSectionButton.textContent = 'Next section';
 
   navGroup.append(prevSectionButton, sectionIndicator, nextSectionButton);
-  root.append(backToLibraryButton, tocToggleButton, settingsToggleButton, modeGroup, navGroup);
+  root.append(backToLibraryButton, tocToggleButton, settingsToggleButton, searchToggleButton, modeGroup, navGroup);
 
   backToLibraryButton.addEventListener('click', callbacks.onBackToLibrary);
   tocToggleButton.addEventListener('click', callbacks.onToggleToc);
   settingsToggleButton.addEventListener('click', () => {
     callbacks.onToggleSettings?.();
+  });
+  searchToggleButton.addEventListener('click', () => {
+    callbacks.onToggleSearch?.();
   });
   readingModeSelect.addEventListener('change', () => {
     const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
@@ -165,6 +179,12 @@ export function createReaderToolbar(
     },
     focusSettingsToggle(): void {
       settingsToggleButton.focus();
+    },
+    setSearchExpanded(expanded: boolean): void {
+      searchToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    },
+    focusSearchToggle(): void {
+      searchToggleButton.focus();
     },
     updateNavigationState(state: ToolbarNavigationState): void {
       sectionIndicator.textContent = `Section ${state.currentSection} of ${state.totalSections}`;

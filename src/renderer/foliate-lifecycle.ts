@@ -10,6 +10,7 @@ import type {
 import { resolveFootnoteFromLink } from './foliate-footnotes';
 import { resolveInitialTarget } from './foliate-position';
 import { isElementNode, type ScrollController } from './foliate-scroll';
+import type { CreateOverlayerDetail } from './foliate-search';
 import { getPaginatorMarginAttributes, type ReaderStylesManager } from './foliate-styles';
 import { isUnsafeUri } from './sanitizer';
 import type { EPUB } from './vendor/foliate-js/epub.js';
@@ -161,6 +162,7 @@ export interface MountFoliateViewOptions {
   readonly scroll: ScrollController;
   readonly onContentKeydown?: ContentKeydownHandler;
   readonly onFootnoteActivate?: FootnoteActivateHandler;
+  readonly onCreateOverlayer?: (detail: CreateOverlayerDetail) => void;
   readonly onRelocate: (
     detail: { index?: number; range?: Range | null; fraction?: number } | undefined,
   ) => void;
@@ -189,6 +191,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     scroll,
     onContentKeydown,
     onFootnoteActivate,
+    onCreateOverlayer,
     onRelocate,
     setRendererEl,
     getRendererEl,
@@ -241,6 +244,15 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
 
       attachChapterLinkHandler(doc, book, detail.index, getRendererEl, onFootnoteActivate);
     });
+
+    if (!isFixedLayout && onCreateOverlayer) {
+      rendererEl.addEventListener('create-overlayer', (event) => {
+        const detail = (event as CustomEvent<CreateOverlayerDetail | undefined>).detail;
+        if (detail?.doc && typeof detail.index === 'number' && typeof detail.attach === 'function') {
+          onCreateOverlayer(detail);
+        }
+      });
+    }
 
     rendererEl.addEventListener('relocate', (event) => {
       const detail = (
