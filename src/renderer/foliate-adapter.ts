@@ -29,6 +29,7 @@ import {
 import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
 import { createNavigationController } from './foliate-navigation';
 import { createPositionTracker, type ResolvedNavigationTarget } from './foliate-position';
+import { createReadAloudHighlightController } from './foliate-read-aloud';
 import type { FoliateRollMode } from './foliate-roll';
 import { createScrollController } from './foliate-scroll';
 import { createSearchController } from './foliate-search';
@@ -249,6 +250,12 @@ export class FoliateBookRenderer implements BookRenderer {
       assertOpen,
     });
 
+    const readAloudHighlight = createReadAloudHighlightController({
+      getRendererEl: () => rendererEl,
+      getCurrentEngine: () => currentEngine,
+      isClosed: () => closed,
+    });
+
     if (isMixedLayout) {
       const switchToTarget = async (target: ResolvedNavigationTarget): Promise<void> => {
         if (closed || !container) {
@@ -274,6 +281,7 @@ export class FoliateBookRenderer implements BookRenderer {
 
         layoutSwitchToken += 1;
         const switchToken = layoutSwitchToken;
+        readAloudHighlight.clearHighlight();
         unmountFoliateView({ rendererEl, detachContainerKeydown });
         rendererEl = null;
         detachContainerKeydown = null;
@@ -540,6 +548,15 @@ export class FoliateBookRenderer implements BookRenderer {
       readPrefixText: positions.readPrefixText,
       readSnippetAt: positions.readSnippetAt,
       readSectionSentences: positions.readSectionSentences,
+      highlightReadAloudSentence: async (sentence) => {
+        assertOpen();
+        return readAloudHighlight.highlightSentence(sentence);
+      },
+      clearReadAloudHighlight: () => {
+        if (!closed) {
+          readAloudHighlight.clearHighlight();
+        }
+      },
       search: searchController.search,
       goToSearchMatch: searchController.goToSearchMatch,
       clearSearchHighlights: () => {
@@ -550,6 +567,7 @@ export class FoliateBookRenderer implements BookRenderer {
       async close(): Promise<void> {
         if (closed) return;
         closed = true;
+        readAloudHighlight.destroy();
         searchController.destroy();
         await closeFoliateSession({
           getRendererEl: () => rendererEl,

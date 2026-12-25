@@ -398,12 +398,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
     onStateChange: (snapshot) => {
       readerView.setReadAloudState(snapshot.state);
       status.setPoliteAnnouncementsSuppressed(snapshot.state === 'playing');
+      if (snapshot.state === 'playing' && snapshot.currentSentence !== null) {
+        void activeSession?.highlightReadAloudSentence?.(snapshot.currentSentence)?.catch(() => {});
+      } else {
+        activeSession?.clearReadAloudHighlight?.();
+      }
     },
     onComplete: () => {
+      activeSession?.clearReadAloudHighlight?.();
       status.setPoliteAnnouncementsSuppressed(false);
       announceStatus('Finished reading section.');
     },
     onError: (message) => {
+      activeSession?.clearReadAloudHighlight?.();
       status.setPoliteAnnouncementsSuppressed(false);
       announceError(message);
     },
@@ -596,6 +603,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (activeSession) {
       const session = activeSession;
       activeSession = null;
+      session.clearReadAloudHighlight?.();
       session.clearSearchHighlights();
       await session.close().catch(() => {});
     }

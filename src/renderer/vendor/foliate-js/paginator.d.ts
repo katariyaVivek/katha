@@ -19,6 +19,7 @@ export class Paginator extends HTMLElement {
   next(): Promise<void>;
   prev(): Promise<void>;
   scrollContent(options?: PaginatorScrollOptions): boolean;
+  scrollRangeIntoView?(range: Range, options?: { readonly instant?: boolean }): Promise<boolean>;
   setStyles(styles: string | [string, string]): void;
   setFrameTitle(title: string): void;
   getContents(): Array<{ index: number; doc: Document; overlayer?: unknown }>;
