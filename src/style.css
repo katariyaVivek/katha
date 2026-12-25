@@ -304,6 +304,18 @@ main#app:focus-visible {
 .button[aria-expanded='true'],
 .button[aria-pressed='true'] {
   background: var(--surface-strong);
+  border-color: currentColor;
+}
+
+.bookmark-toggle-button[aria-pressed='true'] {
+  color: var(--button-primary-fg);
+  background: var(--button-primary-bg);
+  border-color: var(--button-primary-bg);
+}
+
+.bookmark-toggle-button[aria-pressed='true']:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--button-primary-bg);
 }
 
 .button:hover:not(:disabled) {
@@ -778,6 +790,135 @@ main#app:focus-visible {
   font-weight: 600;
 }
 
+.bookmarks-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(100vh - 9rem);
+  max-height: calc(100dvh - 9rem);
+  padding: 0.875rem;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.bookmarks-panel[hidden] {
+  display: none;
+}
+
+.bookmarks-header {
+  flex: 0 0 auto;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid var(--border);
+}
+
+.bookmarks-heading {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.3;
+}
+
+.bookmarks-count {
+  margin: 0.15rem 0 0;
+  font-size: 0.85rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.bookmarks-empty {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.bookmarks-empty[hidden] {
+  display: none;
+}
+
+.bookmarks-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: -0.25rem;
+  padding: 0.25rem;
+  gap: 0.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.bookmarks-list[hidden] {
+  display: none;
+}
+
+.bookmark-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.5rem;
+  min-width: 0;
+  padding: 0.5rem;
+  background: var(--button-bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.bookmark-item.is-active {
+  background: var(--surface-strong);
+  border-inline-start: 4px solid currentColor;
+}
+
+.bookmark-jump-button {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 2.75rem;
+  padding: 0.25rem 0.35rem;
+  gap: 0.2rem;
+  font: inherit;
+  text-align: left;
+  color: var(--button-fg);
+  background: transparent;
+  border: 0;
+  border-radius: 0.3rem;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.bookmark-jump-button:hover {
+  background: var(--surface);
+}
+
+.bookmark-chapter {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--button-fg);
+}
+
+.bookmark-snippet {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
+.bookmark-remove-button {
+  flex: 0 0 auto;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.825rem;
+}
+
 .reader-viewport {
   display: flex;
   flex-direction: column;
@@ -892,10 +1033,24 @@ main#app:focus-visible {
 
   .toc-panel,
   .typography-panel,
-  .search-panel {
+  .search-panel,
+  .bookmarks-panel {
     flex: 0 0 auto;
     max-height: min(21rem, 52dvh);
     padding: 0.5rem;
+  }
+
+  .bookmarks-panel {
+    gap: 0.4rem;
+  }
+
+  .bookmarks-heading {
+    font-size: 0.925rem;
+  }
+
+  .bookmarks-count,
+  .bookmarks-empty {
+    font-size: 0.8125rem;
   }
 
   .search-panel {
@@ -1048,16 +1203,59 @@ main#app:focus-visible {
 
   .toc-panel,
   .typography-panel,
-  .search-panel {
+  .search-panel,
+  .bookmarks-panel {
     max-height: 100%;
     padding: 0.5rem;
   }
 
   .toc-heading,
   .typography-heading,
-  .search-heading {
+  .search-heading,
+  .bookmarks-heading {
     margin-bottom: 0.35rem;
     font-size: 0.875rem;
+  }
+
+  .bookmarks-panel {
+    gap: 0.35rem;
+  }
+
+  .bookmarks-header {
+    padding-bottom: 0.3rem;
+  }
+
+  .bookmarks-heading {
+    margin-bottom: 0;
+  }
+
+  .bookmarks-count,
+  .bookmarks-empty {
+    font-size: 0.75rem;
+  }
+
+  .bookmark-item {
+    padding: 0.35rem;
+  }
+
+  .bookmark-jump-button {
+    min-height: 2.25rem;
+    padding: 0.2rem 0.3rem;
+  }
+
+  .bookmark-chapter {
+    font-size: 0.8rem;
+  }
+
+  .bookmark-snippet {
+    font-size: 0.78rem;
+    line-height: 1.35;
+  }
+
+  .bookmark-remove-button {
+    min-height: 2rem;
+    padding: 0.2rem 0.45rem;
+    font-size: 0.78rem;
   }
 
   .search-panel {
@@ -1266,12 +1464,31 @@ main#app:focus-visible {
   .toc-panel,
   .typography-panel,
   .search-panel,
+  .bookmarks-panel,
   .reader-viewport,
   .footnote-dialog,
   .status-banner {
     background: Canvas;
     color: CanvasText;
     border: 2px solid CanvasText;
+  }
+  .bookmark-toggle-button[aria-pressed='true'] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    border-color: Highlight;
+  }
+  .bookmark-item {
+    background: Canvas;
+    color: CanvasText;
+    border: 1.5px solid CanvasText;
+  }
+  .bookmark-item.is-active {
+    border-inline-start: 4px solid Highlight;
+  }
+  .bookmark-jump-button {
+    color: ButtonText;
+    background: ButtonFace;
   }
   .search-input {
     background: Field;

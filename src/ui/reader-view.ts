@@ -10,6 +10,8 @@ import {
   type TocItem,
 } from '../renderer';
 import type { ReadAloudState } from '../speech/read-aloud';
+import type { StoredBookmark } from '../storage';
+import { createBookmarksPanel, type BookmarksPanel } from './bookmarks-panel';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
@@ -58,6 +60,9 @@ export interface ReaderViewCallbacks {
   readonly onSearchClear?: () => void;
   readonly onSelectSearchMatch?: (match: SearchMatch) => void;
   readonly onSearchClose?: () => void;
+  readonly onToggleBookmark?: () => void;
+  readonly onSelectBookmark?: (bookmark: StoredBookmark) => void;
+  readonly onRemoveBookmark?: (bookmark: StoredBookmark) => void;
   readonly onToggleReadAloud?: () => void;
 }
 
@@ -67,6 +72,7 @@ export interface ReaderView {
   readonly tocPanel: TocPanel;
   readonly typographyPanel: TypographyPanel;
   readonly searchPanel: SearchPanel;
+  readonly bookmarksPanel: BookmarksPanel;
   readonly viewport: ReaderViewport;
   readonly footnoteDialog: FootnoteDialog;
   isHidden(): boolean;
@@ -80,6 +86,10 @@ export interface ReaderView {
   isSearchOpen(): boolean;
   setSearchOpen(open: boolean, options?: { readonly restoreFocus?: boolean; readonly preserveHighlights?: boolean }): void;
   toggleSearch(): void;
+  isBookmarksOpen(): boolean;
+  setBookmarksOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
+  toggleBookmarks(): void;
+  setBookmarked(bookmarked: boolean): void;
   isFootnoteOpen(): boolean;
   showFootnote(footnote: FootnoteContent): void;
   closeFootnote(options?: { readonly restoreFocus?: boolean }): void;
@@ -93,6 +103,7 @@ export interface ReaderView {
   resetForLibrary(): void;
   closeTocIfNarrow(): void;
   closeSearchIfNarrow(): void;
+  closeBookmarksIfNarrow(): void;
   handleContentKeydown(event: KeyboardEvent): void;
   bindKeyboardShortcuts(getActiveSession: () => BookSession | null): void;
 }
@@ -111,6 +122,7 @@ export function createReaderView(
   let tocOpen = false;
   let settingsOpen = false;
   let searchOpen = false;
+  let bookmarksOpen = false;
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
   let selectedTocHref: string | null = null;
@@ -147,19 +159,59 @@ export function createReaderView(
       callbacks.onSelectSearchMatch?.(match);
     },
   });
+  const bookmarksPanel = createBookmarksPanel({
+    onSelectBookmark: (bookmark) => {
+      callbacks.onSelectBookmark?.(bookmark);
+    },
+    onRemoveBookmark: (bookmark) => {
+      callbacks.onRemoveBookmark?.(bookmark);
+    },
+  });
   const viewport = createReaderViewport();
 
   const readerBody = document.createElement('div');
   readerBody.id = 'reader-body';
   readerBody.className = 'reader-body';
-  readerBody.append(tocPanel.root, typographyPanel.root, searchPanel.root, viewport.root);
+  readerBody.append(
+    tocPanel.root,
+    typographyPanel.root,
+    searchPanel.root,
+    bookmarksPanel.root,
+    viewport.root,
+  );
 
   const syncPanelLayoutClasses = (): void => {
-    const anyPanelOpen = tocOpen || settingsOpen || searchOpen;
+    const anyPanelOpen = tocOpen || settingsOpen || searchOpen || bookmarksOpen;
     readerBody.classList.toggle('is-toc-open', anyPanelOpen);
     readerBody.classList.toggle('is-panel-open', anyPanelOpen);
     mainEl.classList.toggle('has-toc-open', anyPanelOpen);
     mainEl.classList.toggle('has-panel-open', anyPanelOpen);
+  };
+
+  const setBookmarksOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
+    if (open && tocOpen) {
+      tocOpen = false;
+      tocPanel.setHidden(true);
+      toolbar.setTocExpanded(false);
+    }
+    if (open && settingsOpen) {
+      settingsOpen = false;
+      typographyPanel.setHidden(true);
+      toolbar.setSettingsExpanded(false);
+    }
+    if (open && searchOpen) {
+      searchOpen = false;
+      searchPanel.setHidden(true);
+      toolbar.setSearchExpanded(false);
+      callbacks.onSearchClose?.();
+    }
+    bookmarksOpen = open;
+    bookmarksPanel.setHidden(!open);
+    toolbar.setBookmarksExpanded(open);
+    syncPanelLayoutClasses();
+    if (!open && options?.restoreFocus) {
+      toolbar.focusBookmarksToggle();
+    }
   };
 
   const setSearchOpen = (
@@ -176,6 +228,11 @@ export function createReaderView(
       settingsOpen = false;
       typographyPanel.setHidden(true);
       toolbar.setSettingsExpanded(false);
+    }
+    if (open && bookmarksOpen) {
+      bookmarksOpen = false;
+      bookmarksPanel.setHidden(true);
+      toolbar.setBookmarksExpanded(false);
     }
     searchOpen = open;
     searchPanel.setHidden(!open);
@@ -203,6 +260,11 @@ export function createReaderView(
       toolbar.setSearchExpanded(false);
       callbacks.onSearchClose?.();
     }
+    if (open && bookmarksOpen) {
+      bookmarksOpen = false;
+      bookmarksPanel.setHidden(true);
+      toolbar.setBookmarksExpanded(false);
+    }
     settingsOpen = open;
     typographyPanel.setHidden(!open);
     toolbar.setSettingsExpanded(open);
@@ -223,6 +285,11 @@ export function createReaderView(
       searchPanel.setHidden(true);
       toolbar.setSearchExpanded(false);
       callbacks.onSearchClose?.();
+    }
+    if (open && bookmarksOpen) {
+      bookmarksOpen = false;
+      bookmarksPanel.setHidden(true);
+      toolbar.setBookmarksExpanded(false);
     }
     tocOpen = open;
     tocPanel.setHidden(!open);
@@ -252,6 +319,18 @@ export function createReaderView(
         return;
       }
       setSearchOpen(!searchOpen);
+    },
+    onToggleBookmark: () => {
+      if (root.hidden) {
+        return;
+      }
+      callbacks.onToggleBookmark?.();
+    },
+    onToggleBookmarks: () => {
+      if (root.hidden) {
+        return;
+      }
+      setBookmarksOpen(!bookmarksOpen);
     },
     onToggleReadAloud: () => {
       if (root.hidden) {
@@ -339,6 +418,7 @@ export function createReaderView(
     setTocOpen(false);
     setSettingsOpen(false);
     setSearchOpen(false);
+    setBookmarksOpen(false);
     searchPanel.clear();
     mainEl.classList.add('is-reading');
     root.hidden = false;
@@ -361,7 +441,10 @@ export function createReaderView(
     setTocOpen(false);
     setSettingsOpen(false);
     setSearchOpen(false);
+    setBookmarksOpen(false);
     searchPanel.clear();
+    bookmarksPanel.clear();
+    toolbar.setBookmarked(false);
     tocPanel.clear();
     toolbar.setReadAloudState('idle');
     mainEl.classList.remove('is-reading');
@@ -378,6 +461,11 @@ export function createReaderView(
     if (footnoteOpen && event.key === 'Escape') {
       event.preventDefault();
       closeFootnote({ restoreFocus: true });
+      return;
+    }
+    if (bookmarksOpen && event.key === 'Escape') {
+      event.preventDefault();
+      setBookmarksOpen(false, { restoreFocus: true });
       return;
     }
     if (searchOpen && event.key === 'Escape') {
@@ -400,6 +488,21 @@ export function createReaderView(
       setSearchOpen(true);
       return;
     }
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      event.code === 'KeyB' &&
+      !isFormControlTarget(event.target)
+    ) {
+      event.preventDefault();
+      if (event.shiftKey) {
+        setBookmarksOpen(!bookmarksOpen);
+      } else {
+        callbacks.onToggleBookmark?.();
+      }
+      return;
+    }
     if (!isPaginatedNavigation(activeSession)) {
       return;
     }
@@ -411,6 +514,7 @@ export function createReaderView(
       tocPanel.containsTarget(event.target) ||
       typographyPanel.containsTarget(event.target) ||
       searchPanel.containsTarget(event.target) ||
+      bookmarksPanel.containsTarget(event.target) ||
       footnoteDialog.containsTarget(event.target)
     ) {
       return;
@@ -437,6 +541,7 @@ export function createReaderView(
     tocPanel,
     typographyPanel,
     searchPanel,
+    bookmarksPanel,
     viewport,
     footnoteDialog,
     isHidden: () => root.hidden,
@@ -457,6 +562,14 @@ export function createReaderView(
     setSearchOpen,
     toggleSearch(): void {
       setSearchOpen(!searchOpen);
+    },
+    isBookmarksOpen: () => bookmarksOpen,
+    setBookmarksOpen,
+    toggleBookmarks(): void {
+      setBookmarksOpen(!bookmarksOpen);
+    },
+    setBookmarked(bookmarked: boolean): void {
+      toolbar.setBookmarked(bookmarked);
     },
     isFootnoteOpen: () => footnoteOpen,
     showFootnote,
@@ -485,6 +598,11 @@ export function createReaderView(
     closeSearchIfNarrow(): void {
       if (isNarrowViewport()) {
         setSearchOpen(false, { preserveHighlights: true });
+      }
+    },
+    closeBookmarksIfNarrow(): void {
+      if (isNarrowViewport()) {
+        setBookmarksOpen(false);
       }
     },
     handleContentKeydown,

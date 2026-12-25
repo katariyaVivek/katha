@@ -126,6 +126,19 @@ class InMemoryBookRenderer implements BookRenderer {
         position = { sectionIndex: idx, characterOffset: 0 };
         return position;
       },
+      async goToCfi(cfi: string, fallbackSectionIndex?: number): Promise<BookPosition | null> {
+        assertOpen();
+        const trimmed = cfi.trim();
+        if (trimmed.length === 0 && fallbackSectionIndex === undefined) {
+          return null;
+        }
+        const idx =
+          fallbackSectionIndex !== undefined && fallbackSectionIndex >= 0 && fallbackSectionIndex < sections.length
+            ? fallbackSectionIndex
+            : 0;
+        position = { sectionIndex: idx, characterOffset: 0, ...(trimmed ? { cfi: trimmed } : {}) };
+        return position;
+      },
       nextSection,
       previousSection,
       nextPage: nextSection,

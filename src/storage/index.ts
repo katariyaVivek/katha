@@ -1,4 +1,5 @@
 export {
+  BOOKMARK_LIMITS,
   createIndexedDbLibraryStore,
   DEFAULT_LIBRARY_STORAGE_LIMITS,
   LIBRARY_METADATA_LIMITS,
@@ -7,6 +8,8 @@ export {
   type LibraryStorageLimits,
   type LibraryStore,
   type SaveBookInput,
+  type SaveBookmarkInput,
+  type StoredBookmark,
   type StoredBookMetadata,
   type StoredBookRecord,
   type StoredReadingPosition,

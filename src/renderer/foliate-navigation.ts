@@ -79,6 +79,47 @@ export function resolveHrefTarget(
   return { index: sectionIndex };
 }
 
+export function resolveCfiTarget(
+  book: EPUB,
+  sections: readonly SectionInfo[],
+  rawCfi: string,
+  fallbackSectionIndex?: number,
+): ResolvedNavigationTarget | null {
+  const trimmedCfi = rawCfi.trim();
+  if (trimmedCfi.length > 0 && typeof book.resolveCFI === 'function') {
+    try {
+      const resolved = book.resolveCFI(trimmedCfi);
+      if (
+        resolved &&
+        Number.isInteger(resolved.index) &&
+        resolved.index >= 0 &&
+        resolved.index < sections.length
+      ) {
+        const safeAnchor = (doc: Document): Element | Range | number => {
+          try {
+            return resolved.anchor(doc) ?? 0;
+          } catch {
+            return 0;
+          }
+        };
+        return { index: resolved.index, anchor: safeAnchor };
+      }
+    } catch {
+      // Fall back to fallbackSectionIndex below
+    }
+  }
+
+  if (
+    fallbackSectionIndex !== undefined &&
+    Number.isInteger(fallbackSectionIndex) &&
+    fallbackSectionIndex >= 0 &&
+    fallbackSectionIndex < sections.length
+  ) {
+    return { index: fallbackSectionIndex };
+  }
+  return null;
+}
+
 export interface NavigationControllerOptions {
   readonly book: EPUB;
   readonly sections: readonly SectionInfo[];
@@ -93,6 +134,7 @@ export interface NavigationControllerOptions {
 export interface NavigationController {
   goToSection(sectionIndex: number): Promise<BookPosition>;
   goToHref(href: string): Promise<BookPosition | null>;
+  goToCfi(cfi: string, fallbackSectionIndex?: number): Promise<BookPosition | null>;
   nextSection(): Promise<BookPosition | null>;
   previousSection(): Promise<BookPosition | null>;
   nextPage(): Promise<BookPosition | null>;
@@ -145,6 +187,32 @@ export function createNavigationController(options: NavigationControllerOptions)
       sectionIndex: target.index,
       characterOffset: 0,
       ...(sectionCfi !== undefined ? { cfi: sectionCfi } : {}),
+    });
+  };
+
+  const goToCfi = async (
+    cfi: string,
+    fallbackSectionIndex?: number,
+  ): Promise<BookPosition | null> => {
+    assertOpen();
+    const target = resolveCfiTarget(book, sections, cfi, fallbackSectionIndex);
+    if (!target) {
+      return null;
+    }
+    const rendererEl = getRendererEl();
+    if (rendererEl) {
+      await rendererEl.goTo(target);
+      const current = getPosition();
+      if (current.sectionIndex === target.index) {
+        return current;
+      }
+    }
+    const trimmedCfi = cfi.trim();
+    const fallbackCfi = target.anchor ? trimmedCfi : book.sections[target.index]?.cfi;
+    return setPosition({
+      sectionIndex: target.index,
+      characterOffset: 0,
+      ...(fallbackCfi !== undefined && fallbackCfi.length > 0 ? { cfi: fallbackCfi } : {}),
     });
   };
 
@@ -201,6 +269,7 @@ export function createNavigationController(options: NavigationControllerOptions)
   return {
     goToSection,
     goToHref,
+    goToCfi,
     nextSection,
     previousSection,
     nextPage,

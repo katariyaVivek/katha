@@ -91,6 +91,7 @@ export interface PositionTracker {
   refreshBoundaries(): BookPosition;
   handleRelocate(detail: RelocateDetail | undefined): void;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
+  readSnippetAt(targetPosition?: BookPosition, maxChars?: number): Promise<string>;
   readSectionSentences(from?: BookPosition): Promise<readonly BookSentence[]>;
 }
 
@@ -223,6 +224,49 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
     return extractPrefixText(texts, target);
   };
 
+  const readSnippetAt = async (targetPosition?: BookPosition, maxChars = 160): Promise<string> => {
+    assertOpen();
+    const target = targetPosition ?? position;
+    if (
+      !Number.isInteger(target.sectionIndex) ||
+      target.sectionIndex < 0 ||
+      target.sectionIndex >= sections.length
+    ) {
+      return '';
+    }
+    const sectionText = await getSectionPlainText(target.sectionIndex);
+    if (sectionText.length === 0) {
+      return '';
+    }
+    const safeOffset = Math.max(0, Math.min(target.characterOffset, sectionText.length));
+    const windowLength = Math.max(maxChars * 2, 320);
+    let rawSlice = sectionText.slice(safeOffset, safeOffset + windowLength);
+    if (rawSlice.trim().length === 0 && safeOffset > 0) {
+      rawSlice = sectionText.slice(Math.max(0, safeOffset - windowLength), safeOffset);
+    }
+    let normalized = rawSlice.replace(/\s+/g, ' ').trim();
+    const sectionTitle = sections[target.sectionIndex]?.title?.trim();
+    if (
+      safeOffset === 0 &&
+      sectionTitle &&
+      sectionTitle.length > 0 &&
+      normalized.startsWith(sectionTitle) &&
+      normalized.length > sectionTitle.length
+    ) {
+      const afterTitle = normalized.slice(sectionTitle.length).trim();
+      if (afterTitle.length > 0) {
+        normalized = afterTitle;
+      }
+    }
+    if (normalized.length <= maxChars) {
+      return normalized;
+    }
+    const cut = normalized.slice(0, maxChars);
+    const lastSpace = cut.lastIndexOf(' ');
+    const clipped = (lastSpace > maxChars * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd();
+    return `${clipped}...`;
+  };
+
   const readSectionSentences = async (from?: BookPosition): Promise<readonly BookSentence[]> => {
     assertOpen();
     const target = from ?? position;
@@ -255,6 +299,7 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
     refreshBoundaries,
     handleRelocate,
     readPrefixText,
+    readSnippetAt,
     readSectionSentences,
   };
 }
