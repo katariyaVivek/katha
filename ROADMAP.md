@@ -37,7 +37,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 
 - [x] Find the characters in the text read so far: names, titles, nicknames merged ("Elizabeth", "Lizzy",
       "Miss Bennet")
-- [ ] Attribute each quotation to its speaker with rules alone (explicit "said X", turn-taking, addressee cues)
+- [x] Attribute each quotation to its speaker with rules alone (explicit "said X", turn-taking, addressee cues)
 - [ ] Tap a name: who they are so far, first appearance, last appearance, how they relate to others
 - [x] The no-spoiler guarantee as a test: analysis of a prefix never changes when text after it is added
 - [ ] Score: **PDNC speaker accuracy** on its public-domain novels, reported per novel and overall; and character
