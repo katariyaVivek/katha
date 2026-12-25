@@ -20,6 +20,7 @@ import {
 import {
   createIndexedDbLibraryStore,
   createReadingPositionStore,
+  DEFAULT_READ_ALOUD_RATE,
   LibraryStorageError,
   loadExplicitLayoutPreference,
   loadReadingPreferences,
@@ -32,6 +33,7 @@ import {
   type StoredHighlight,
   type StoredReadingPosition,
 } from '../storage';
+import { createReadAloudMediaSession } from '../speech/media-session';
 import { createReadAloudController } from '../speech/read-aloud';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
@@ -140,6 +142,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let openRequestToken = 0;
   let searchRequestToken = 0;
   let readAloudRequestToken = 0;
+  let readAloudNavigatingSection = false;
   let activeSearchAbort: AbortController | null = null;
   const initialPrefs = loadReadingPreferences();
   let preferredLayout: ReadingLayout = initialPrefs.layout;
@@ -151,6 +154,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     margins: initialPrefs.margins,
   };
   let preferredTheme: ReadingTheme | undefined = initialPrefs.theme;
+  let preferredReadAloudRate: number = initialPrefs.readAloudRate ?? DEFAULT_READ_ALOUD_RATE;
+  let preferredReadAloudVoiceURI: string | undefined = initialPrefs.readAloudVoiceURI;
   applyShellTheme(preferredTheme);
   let currentBooks: StoredBookMetadata[] = [];
   let currentBookmarks: StoredBookmark[] = [];
@@ -418,6 +423,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onToggleReadAloud: () => {
         void handleToggleReadAloud();
       },
+      onStopReadAloud: () => {
+        handleStopReadAloud();
+      },
+      onReadAloudPreviousSentence: () => {
+        void handleReadAloudPreviousSentence();
+      },
+      onReadAloudNextSentence: () => {
+        void handleReadAloudNextSentence();
+      },
+      onReadAloudRateChange: (rate) => {
+        handleReadAloudRateChange(rate);
+      },
+      onReadAloudVoiceChange: (voiceURI) => {
+        handleReadAloudVoiceChange(voiceURI);
+      },
     },
     preferredTypography,
     resolveEffectiveTheme(preferredTheme),
@@ -425,31 +445,254 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   mainEl.replaceChildren(...status.elements, libraryView.root, readerView.root);
 
+  const syncReadAloudMediaMetadata = (session: BookSession | null, sectionIndex?: number): void => {
+    if (!session) {
+      readAloudMediaSession.setMetadata(null);
+      return;
+    }
+    const idx = sectionIndex ?? session.currentPosition().sectionIndex;
+    const sectionTitle = session.sections[idx]?.title?.trim();
+    const artist = session.metadata.authors.filter((a) => a.trim().length > 0).join(', ');
+    readAloudMediaSession.setMetadata({
+      title: sectionTitle && sectionTitle.length > 0 ? sectionTitle : session.metadata.title,
+      ...(artist.length > 0 ? { artist } : {}),
+      album: session.metadata.title,
+    });
+  };
+
+  const readAloudMediaSession = createReadAloudMediaSession({
+    onPlay: () => {
+      if (!activeSession) {
+        return;
+      }
+      const state = readAloud.getState();
+      if (state === 'paused') {
+        readAloud.resume();
+      } else if (state === 'idle') {
+        void handleToggleReadAloud();
+      }
+    },
+    onPause: () => {
+      if (readAloud.getState() === 'playing') {
+        readAloud.pause();
+        announceStatus('Read aloud paused.');
+      }
+    },
+    onPreviousSentence: () => {
+      void handleReadAloudPreviousSentence();
+    },
+    onNextSentence: () => {
+      void handleReadAloudNextSentence();
+    },
+    onStop: () => {
+      handleStopReadAloud();
+    },
+  });
+
+  const navigateReadAloudToSection = async (
+    session: BookSession,
+    targetSectionIndex: number,
+    token: number,
+  ): Promise<boolean> => {
+    readAloudNavigatingSection = true;
+    try {
+      const nextPosition = await session.goToSection(targetSectionIndex);
+      if (activeSession !== session || token !== readAloudRequestToken) {
+        return false;
+      }
+      readerView.closeExternalLink();
+      readerView.closeFootnote();
+      setPendingHighlightSelection(null);
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      return true;
+    } finally {
+      readAloudNavigatingSection = false;
+    }
+  };
+
+  const continueReadAloudToNextChapter = async (fromSectionIndex?: number): Promise<boolean> => {
+    const session = activeSession;
+    if (!session) {
+      return false;
+    }
+    const token = ++readAloudRequestToken;
+    const currentIdx =
+      fromSectionIndex ??
+      readAloud.getSnapshot().currentSentence?.sectionIndex ??
+      session.currentPosition().sectionIndex;
+
+    for (let nextIdx = currentIdx + 1; nextIdx < session.sections.length; nextIdx += 1) {
+      const sectionInfo = session.sections[nextIdx];
+      if (!sectionInfo || !sectionInfo.linear) {
+        continue;
+      }
+      let nextSentences;
+      try {
+        nextSentences = await session.readSectionSentences({
+          sectionIndex: nextIdx,
+          characterOffset: 0,
+        });
+      } catch {
+        continue;
+      }
+      if (activeSession !== session || token !== readAloudRequestToken) {
+        return false;
+      }
+      const speakable = nextSentences.filter((s) => s.text.trim().length > 0);
+      if (speakable.length === 0) {
+        continue;
+      }
+      const navigated = await navigateReadAloudToSection(session, nextIdx, token);
+      if (!navigated || activeSession !== session || token !== readAloudRequestToken) {
+        return false;
+      }
+      return readAloud.play(speakable);
+    }
+
+    return false;
+  };
+
+  const stepReadAloudToPreviousChapter = async (): Promise<boolean> => {
+    const session = activeSession;
+    if (!session) {
+      return false;
+    }
+    const token = ++readAloudRequestToken;
+    const currentIdx =
+      readAloud.getSnapshot().currentSentence?.sectionIndex ?? session.currentPosition().sectionIndex;
+
+    for (let prevIdx = currentIdx - 1; prevIdx >= 0; prevIdx -= 1) {
+      const sectionInfo = session.sections[prevIdx];
+      if (!sectionInfo || !sectionInfo.linear) {
+        continue;
+      }
+      let prevSentences;
+      try {
+        prevSentences = await session.readSectionSentences({
+          sectionIndex: prevIdx,
+          characterOffset: 0,
+        });
+      } catch {
+        continue;
+      }
+      if (activeSession !== session || token !== readAloudRequestToken) {
+        return false;
+      }
+      const speakable = prevSentences.filter((s) => s.text.trim().length > 0);
+      if (speakable.length === 0) {
+        continue;
+      }
+      const navigated = await navigateReadAloudToSection(session, prevIdx, token);
+      if (!navigated || activeSession !== session || token !== readAloudRequestToken) {
+        return false;
+      }
+      return readAloud.play(speakable, { startIndex: speakable.length - 1 });
+    }
+
+    return false;
+  };
+
   const readAloud = createReadAloudController({
+    initialRate: preferredReadAloudRate,
+    initialVoiceURI: preferredReadAloudVoiceURI,
     onStateChange: (snapshot) => {
       readerView.setReadAloudState(snapshot.state);
       status.setPoliteAnnouncementsSuppressed(snapshot.state === 'playing');
+      readAloudMediaSession.setPlaybackState(
+        snapshot.state === 'playing' ? 'playing' : snapshot.state === 'paused' ? 'paused' : 'none',
+      );
       if (snapshot.state === 'playing' && snapshot.currentSentence !== null) {
+        syncReadAloudMediaMetadata(activeSession, snapshot.currentSentence.sectionIndex);
         void activeSession?.highlightReadAloudSentence?.(snapshot.currentSentence)?.catch(() => {});
       } else {
         activeSession?.clearReadAloudHighlight?.();
       }
     },
+    onWordBoundary: (sentence, boundary) => {
+      activeSession?.highlightReadAloudWord?.(sentence, boundary);
+    },
+    onVoicesChange: (voices) => {
+      readerView.setReadAloudVoices?.(voices, preferredReadAloudVoiceURI);
+    },
+    onSectionComplete: (completedSectionIndex) => continueReadAloudToNextChapter(completedSectionIndex),
     onComplete: () => {
       activeSession?.clearReadAloudHighlight?.();
+      readAloudMediaSession.setPlaybackState('none');
       status.setPoliteAnnouncementsSuppressed(false);
-      announceStatus('Finished reading section.');
+      announceStatus('Finished reading book.');
     },
     onError: (message) => {
       activeSession?.clearReadAloudHighlight?.();
+      readAloudMediaSession.setPlaybackState('none');
       status.setPoliteAnnouncementsSuppressed(false);
       announceError(message);
     },
   });
 
+  readerView.setReadAloudRate?.(preferredReadAloudRate);
+  readerView.setReadAloudVoices?.(readAloud.getVoices(), preferredReadAloudVoiceURI);
+
   const stopReadAloud = (): void => {
     readAloudRequestToken += 1;
     readAloud.stop();
+  };
+
+  const handleStopReadAloud = (): void => {
+    if (readAloud.getState() === 'idle') {
+      return;
+    }
+    stopReadAloud();
+    announceStatus('Read aloud stopped.');
+  };
+
+  const handleReadAloudNextSentence = async (): Promise<void> => {
+    if (!activeSession || readAloud.getState() === 'idle') {
+      return;
+    }
+    if (readAloud.nextSentence()) {
+      return;
+    }
+    const continued = await continueReadAloudToNextChapter();
+    if (!continued && readAloud.getState() !== 'idle') {
+      stopReadAloud();
+      announceStatus('Finished reading book.');
+    }
+  };
+
+  const handleReadAloudPreviousSentence = async (): Promise<void> => {
+    if (!activeSession || readAloud.getState() === 'idle') {
+      return;
+    }
+    if (readAloud.previousSentence()) {
+      return;
+    }
+    await stepReadAloudToPreviousChapter();
+  };
+
+  const handleReadAloudRateChange = (nextRate: number): void => {
+    const saved = saveReadingPreferences({ readAloudRate: nextRate });
+    const applied = readAloud.setRate(saved.readAloudRate ?? DEFAULT_READ_ALOUD_RATE);
+    preferredReadAloudRate = applied;
+    readerView.setReadAloudRate?.(applied);
+    announceStatus(`Read aloud speed set to ${applied}×.`);
+  };
+
+  const handleReadAloudVoiceChange = (nextVoiceURI: string | undefined): void => {
+    const saved = saveReadingPreferences({ readAloudVoiceURI: nextVoiceURI });
+    const applied = readAloud.setVoiceURI(saved.readAloudVoiceURI);
+    preferredReadAloudVoiceURI = applied;
+    const voices = readAloud.getVoices();
+    readerView.setReadAloudVoices?.(voices, applied);
+    if (applied) {
+      const matched = voices.find((v) => v.voiceURI === applied);
+      announceStatus(`Read aloud voice set to ${matched ? matched.name : applied}.`);
+    } else {
+      announceStatus('Read aloud voice set to automatic.');
+    }
   };
 
   const handleToggleReadAloud = async (): Promise<void> => {
@@ -564,11 +807,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
         : null;
 
     if (lastSectionIndex !== null && lastSectionIndex !== position.sectionIndex) {
-      stopReadAloud();
+      if (!readAloudNavigatingSection) {
+        stopReadAloud();
+      }
       readerView.closeExternalLink();
       readerView.closeFootnote();
       setPendingHighlightSelection(null);
-      announceStatus(formatSectionAnnouncement(session, position));
+      if (!readAloudNavigatingSection) {
+        announceStatus(formatSectionAnnouncement(session, position));
+      }
     } else if (lastSectionIndex !== null && isPaginatedNavigation(session)) {
       const fractionChanged =
         nextFraction !== null &&
@@ -654,6 +901,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const closeActiveSession = async (): Promise<void> => {
     stopReadAloud();
+    readAloud.setBookLanguage(undefined);
+    readAloudMediaSession.clear();
     cancelInFlightSearch();
     resetTrackedPosition();
     currentBookmarks = [];
@@ -1259,12 +1508,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const showReaderView = (session: BookSession): void => {
     syncTrackedPosition(session.currentPosition());
+    readAloud.setBookLanguage(session.metadata.language);
     libraryView.setHidden(true);
     skipLink.setAttribute('href', '#reader-viewport');
     const title = session.metadata.title;
     status.setHeading(title, session.metadata.titleDir);
     document.title = `${title} — ${appTitle()}`;
     readerView.showSession(session);
+    readerView.setReadAloudRate?.(preferredReadAloudRate);
+    readerView.setReadAloudVoices?.(readAloud.getVoices(), preferredReadAloudVoiceURI);
   };
 
   const openStoredBook = async (id: string, isStartupRestore = false): Promise<void> => {

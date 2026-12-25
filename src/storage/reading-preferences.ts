@@ -13,8 +13,20 @@ import {
 /** Schema version for persisted reading preferences. */
 export const READING_PREFERENCES_VERSION = 1 as const;
 
-/** Single localStorage key reserved for reading preferences (layout, typography, and themes). */
+/** Single localStorage key reserved for reading preferences (layout, typography, themes, and read-aloud). */
 export const READING_PREFERENCES_STORAGE_KEY = 'katha:reading-preferences';
+
+/** Minimum supported read-aloud speech rate multiplier. */
+export const READ_ALOUD_RATE_MIN = 0.5;
+
+/** Maximum supported read-aloud speech rate multiplier. */
+export const READ_ALOUD_RATE_MAX = 2.0;
+
+/** Default read-aloud speech rate multiplier. */
+export const DEFAULT_READ_ALOUD_RATE = 1;
+
+/** Preset read-aloud speech rate multipliers exposed in the reader UI. */
+export const READ_ALOUD_RATE_PRESETS: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 /** Minimal Storage subset needed to read and write preferences. */
 export interface PreferencesStorageLike {
@@ -27,11 +39,17 @@ export interface ReadingPreferences extends ReadingTypography {
   readonly version: typeof READING_PREFERENCES_VERSION;
   readonly layout: ReadingLayout;
   readonly theme?: ReadingTheme;
+  readonly readAloudRate?: number;
+  readonly readAloudVoiceURI?: string;
 }
 
-/** Partial update accepted by `saveReadingPreferences`. Passing `theme: undefined` clears the saved theme. */
-export type ReadingPreferencesUpdate = Partial<Omit<ReadingPreferences, 'version' | 'theme'>> & {
+/** Partial update accepted by `saveReadingPreferences`. Passing `theme: undefined` or `readAloudVoiceURI: undefined` clears the saved value. */
+export type ReadingPreferencesUpdate = Partial<
+  Omit<ReadingPreferences, 'version' | 'theme' | 'readAloudRate' | 'readAloudVoiceURI'>
+> & {
   readonly theme?: ReadingTheme | undefined;
+  readonly readAloudRate?: number | undefined;
+  readonly readAloudVoiceURI?: string | undefined;
 };
 
 export const DEFAULT_READING_PREFERENCES: ReadingPreferences = {
@@ -62,6 +80,30 @@ export function isReadingMargins(value: unknown): value is ReadingMargins {
 
 export function isReadingTheme(value: unknown): value is ReadingTheme {
   return value === 'light' || value === 'sepia' || value === 'dark' || value === 'high-contrast';
+}
+
+export function isReadAloudRate(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value >= READ_ALOUD_RATE_MIN &&
+    value <= READ_ALOUD_RATE_MAX
+  );
+}
+
+export function normalizeReadAloudRate(value: unknown): number {
+  if (!isReadAloudRate(value)) {
+    return DEFAULT_READ_ALOUD_RATE;
+  }
+  return Math.round(value * 100) / 100;
+}
+
+export function normalizeReadAloudVoiceURI(value: unknown): string | undefined {
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 function resolveStorage(storage?: PreferencesStorageLike | null): PreferencesStorageLike | null {
@@ -110,6 +152,7 @@ export function loadReadingPreferences(storage?: PreferencesStorageLike | null):
       return { ...DEFAULT_READING_PREFERENCES };
     }
 
+    const loadedVoiceURI = normalizeReadAloudVoiceURI(record.readAloudVoiceURI);
     return {
       version: READING_PREFERENCES_VERSION,
       layout: isReadingLayout(record.layout) ? record.layout : DEFAULT_READING_PREFERENCES.layout,
@@ -118,6 +161,10 @@ export function loadReadingPreferences(storage?: PreferencesStorageLike | null):
       lineHeight: isReadingLineHeight(record.lineHeight) ? record.lineHeight : DEFAULT_READING_PREFERENCES.lineHeight,
       margins: isReadingMargins(record.margins) ? record.margins : DEFAULT_READING_PREFERENCES.margins,
       ...(isReadingTheme(record.theme) ? { theme: record.theme } : {}),
+      ...(isReadAloudRate(record.readAloudRate)
+        ? { readAloudRate: normalizeReadAloudRate(record.readAloudRate) }
+        : {}),
+      ...(loadedVoiceURI !== undefined ? { readAloudVoiceURI: loadedVoiceURI } : {}),
     };
   } catch {
     return { ...DEFAULT_READING_PREFERENCES };
@@ -188,6 +235,18 @@ export function saveReadingPreferences(
         : undefined
       : current.theme;
 
+  const nextReadAloudRate: number | undefined =
+    'readAloudRate' in update
+      ? isReadAloudRate(update.readAloudRate)
+        ? normalizeReadAloudRate(update.readAloudRate)
+        : undefined
+      : current.readAloudRate;
+
+  const nextReadAloudVoiceURI: string | undefined =
+    'readAloudVoiceURI' in update
+      ? normalizeReadAloudVoiceURI(update.readAloudVoiceURI)
+      : current.readAloudVoiceURI;
+
   const next: ReadingPreferences = {
     version: READING_PREFERENCES_VERSION,
     layout: isReadingLayout(update.layout) ? update.layout : current.layout,
@@ -196,6 +255,8 @@ export function saveReadingPreferences(
     lineHeight: isReadingLineHeight(update.lineHeight) ? update.lineHeight : current.lineHeight,
     margins: isReadingMargins(update.margins) ? update.margins : current.margins,
     ...(nextTheme !== undefined ? { theme: nextTheme } : {}),
+    ...(nextReadAloudRate !== undefined ? { readAloudRate: nextReadAloudRate } : {}),
+    ...(nextReadAloudVoiceURI !== undefined ? { readAloudVoiceURI: nextReadAloudVoiceURI } : {}),
   };
 
   const target = resolveStorage(storage);

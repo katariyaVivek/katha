@@ -27,7 +27,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 
 - [ ] Every control reachable and usable from the keyboard and with a screen reader (tested through the accessibility
       tree in Playwright)
-- [ ] Read-aloud with sentence and word highlight, speed, voice, across chapters, with media session controls
+- [x] Read-aloud with sentence and word highlight, speed, voice, across chapters, with media session controls
 - [ ] Book semantics exposed: headings, lists, tables, image descriptions, language changes, page-list navigation
 - [ ] Score: **DAISY / epubtest.org accessibility test books**: at least 80% of their pass criteria checked
       automatically and passing

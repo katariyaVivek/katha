@@ -3,13 +3,56 @@ import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/se
 import { assertKeyboardTabTraversal, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
 
+interface StubVoiceDescriptor {
+  readonly voiceURI: string;
+  readonly name: string;
+  readonly lang: string;
+  readonly localService?: boolean;
+  readonly default?: boolean;
+}
+
+interface SpeechUtteranceRecord {
+  readonly text: string;
+  readonly lang: string;
+  readonly rate: number;
+  readonly voiceURI: string | null;
+}
+
 interface SpeechStubSnapshot {
   readonly spoken: readonly { readonly text: string; readonly lang: string }[];
+  readonly utterances: readonly SpeechUtteranceRecord[];
   readonly events: readonly string[];
   readonly hasActive: boolean;
 }
 
-function createReadAloudEpub(): Buffer {
+interface MediaSessionStubSnapshot {
+  readonly playbackState: string;
+  readonly metadata: { readonly title: string; readonly artist: string; readonly album: string } | null;
+  readonly actions: readonly string[];
+}
+
+const DEFAULT_STUB_VOICES: readonly StubVoiceDescriptor[] = [
+  { voiceURI: 'voice-en-us', name: 'English US', lang: 'en-US', localService: true, default: true },
+  { voiceURI: 'voice-fr-fr', name: 'French France', lang: 'fr-FR', localService: true, default: false },
+  { voiceURI: 'voice-de-de', name: 'German Germany', lang: 'de-DE', localService: true, default: false },
+];
+
+function createReadAloudEpub(options?: {
+  readonly id?: string;
+  readonly title?: string;
+  readonly lang?: string;
+  readonly ch1Body?: string;
+  readonly ch2Body?: string;
+}): Buffer {
+  const id = options?.id ?? 'urn:uuid:77777777-1111-4222-8333-444444444444';
+  const title = options?.title ?? 'The Harbor Signals';
+  const lang = options?.lang ?? 'en';
+  const ch1Body =
+    options?.ch1Body ??
+    '<p>First sentence on the pier. Second sentence by the lighthouse! Third sentence before the storm?</p>';
+  const ch2Body =
+    options?.ch2Body ?? '<p>Fourth sentence in the harbor. Fifth sentence along the seawall.</p>';
+
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
@@ -20,10 +63,10 @@ function createReadAloudEpub(): Buffer {
   const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="bookid">urn:uuid:77777777-1111-4222-8333-444444444444</dc:identifier>
-    <dc:title>The Harbor Signals</dc:title>
+    <dc:identifier id="bookid">${id}</dc:identifier>
+    <dc:title>${title}</dc:title>
     <dc:creator>Mira Solis</dc:creator>
-    <dc:language>en</dc:language>
+    <dc:language>${lang}</dc:language>
     <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
   </metadata>
   <manifest>
@@ -38,7 +81,7 @@ function createReadAloudEpub(): Buffer {
 </package>`;
 
   const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${lang}">
   <head><title>Navigation</title></head>
   <body>
     <nav epub:type="toc">
@@ -52,18 +95,18 @@ function createReadAloudEpub(): Buffer {
 </html>`;
 
   const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="${lang}">
   <head><title>Chapter 1: Morning Watch</title></head>
   <body>
-    <p>First sentence on the pier. Second sentence by the lighthouse! Third sentence before the storm?</p>
+    ${ch1Body}
   </body>
 </html>`;
 
   const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" lang="${lang}">
   <head><title>Chapter 2: Evening Bell</title></head>
   <body>
-    <p>Fourth sentence in the harbor. Fifth sentence along the seawall.</p>
+    ${ch2Body}
   </body>
 </html>`;
 
@@ -77,22 +120,41 @@ function createReadAloudEpub(): Buffer {
   ]);
 }
 
-async function installDeterministicSpeechStub(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+async function installDeterministicSpeechStub(
+  page: Page,
+  voices: readonly StubVoiceDescriptor[] = DEFAULT_STUB_VOICES,
+): Promise<void> {
+  await page.addInitScript((initialVoices: readonly StubVoiceDescriptor[]) => {
     const spoken: Array<{ text: string; lang: string }> = [];
+    const utterances: Array<{ text: string; lang: string; rate: number; voiceURI: string | null }> = [];
     const events: string[] = [];
+    const voiceList = initialVoices.map((v) => ({
+      voiceURI: v.voiceURI,
+      name: v.name,
+      lang: v.lang,
+      localService: v.localService ?? true,
+      default: v.default ?? false,
+    }));
+    const listeners = new Set<() => void>();
+
     let activeUtterance: {
       text: string;
       lang: string;
+      rate: number;
+      voice: { voiceURI: string; name: string; lang: string } | null;
       onend: ((ev: Event) => void) | null;
       onerror: ((ev: Event) => void) | null;
+      onboundary: ((ev: Event) => void) | null;
     } | null = null;
 
     class StubSpeechSynthesisUtterance {
       text: string;
       lang = '';
+      rate = 1;
+      voice: { voiceURI: string; name: string; lang: string } | null = null;
       onend: ((ev: Event) => void) | null = null;
       onerror: ((ev: Event) => void) | null = null;
+      onboundary: ((ev: Event) => void) | null = null;
       constructor(text = '') {
         this.text = text;
       }
@@ -102,6 +164,12 @@ async function installDeterministicSpeechStub(page: Page): Promise<void> {
       speak(utterance: StubSpeechSynthesisUtterance) {
         activeUtterance = utterance;
         spoken.push({ text: utterance.text, lang: utterance.lang });
+        utterances.push({
+          text: utterance.text,
+          lang: utterance.lang,
+          rate: utterance.rate,
+          voiceURI: utterance.voice?.voiceURI ?? null,
+        });
         events.push(`speak:${utterance.text}`);
       },
       pause() {
@@ -113,6 +181,19 @@ async function installDeterministicSpeechStub(page: Page): Promise<void> {
       cancel() {
         events.push('cancel');
         activeUtterance = null;
+      },
+      getVoices() {
+        return [...voiceList];
+      },
+      addEventListener(type: string, listener: () => void) {
+        if (type === 'voiceschanged') {
+          listeners.add(listener);
+        }
+      },
+      removeEventListener(type: string, listener: () => void) {
+        if (type === 'voiceschanged') {
+          listeners.delete(listener);
+        }
       },
     };
 
@@ -130,6 +211,7 @@ async function installDeterministicSpeechStub(page: Page): Promise<void> {
       getSnapshot() {
         return {
           spoken: [...spoken],
+          utterances: [...utterances],
           events: [...events],
           hasActive: activeUtterance !== null,
         };
@@ -139,6 +221,90 @@ async function installDeterministicSpeechStub(page: Page): Promise<void> {
         if (!current) return false;
         activeUtterance = null;
         current.onend?.(new Event('end'));
+        return true;
+      },
+      triggerBoundary(charIndex: number, charLength?: number, name = 'word') {
+        const current = activeUtterance;
+        if (!current) return false;
+        const ev = new Event('boundary') as Event & {
+          charIndex: number;
+          charLength?: number;
+          name: string;
+        };
+        ev.charIndex = charIndex;
+        if (typeof charLength === 'number') {
+          ev.charLength = charLength;
+        }
+        ev.name = name;
+        current.onboundary?.(ev);
+        return true;
+      },
+    };
+  }, voices);
+}
+
+async function installMediaSessionStub(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const handlers = new Map<string, () => void>();
+    let currentPlaybackState = 'none';
+    let currentMetadata: { title: string; artist: string; album: string } | null = null;
+
+    class StubMediaMetadata {
+      title: string;
+      artist: string;
+      album: string;
+      constructor(init: { title?: string; artist?: string; album?: string } = {}) {
+        this.title = init.title ?? '';
+        this.artist = init.artist ?? '';
+        this.album = init.album ?? '';
+      }
+    }
+
+    const stubMediaSession = {
+      get playbackState() {
+        return currentPlaybackState;
+      },
+      set playbackState(value: string) {
+        currentPlaybackState = value;
+      },
+      get metadata() {
+        return currentMetadata;
+      },
+      set metadata(value: { title: string; artist: string; album: string } | null) {
+        currentMetadata = value
+          ? { title: value.title ?? '', artist: value.artist ?? '', album: value.album ?? '' }
+          : null;
+      },
+      setActionHandler(action: string, handler: (() => void) | null) {
+        if (handler) {
+          handlers.set(action, handler);
+        } else {
+          handlers.delete(action);
+        }
+      },
+    };
+
+    Object.defineProperty(window, 'MediaMetadata', {
+      configurable: true,
+      writable: true,
+      value: StubMediaMetadata,
+    });
+    Object.defineProperty(navigator, 'mediaSession', {
+      configurable: true,
+      value: stubMediaSession,
+    });
+    (window as unknown as Record<string, unknown>).__kathaMediaSessionStub = {
+      getSnapshot() {
+        return {
+          playbackState: currentPlaybackState,
+          metadata: currentMetadata ? { ...currentMetadata } : null,
+          actions: Array.from(handlers.keys()),
+        };
+      },
+      trigger(action: string) {
+        const handler = handlers.get(action);
+        if (!handler) return false;
+        handler();
         return true;
       },
     };
@@ -169,6 +335,42 @@ async function finishCurrentUtterance(page: Page): Promise<boolean> {
       .__kathaSpeechStub;
     return stub.finishCurrent();
   });
+}
+
+async function triggerWordBoundary(
+  page: Page,
+  charIndex: number,
+  charLength?: number,
+  name = 'word',
+): Promise<boolean> {
+  return page.evaluate(
+    ([idx, len, boundaryName]) => {
+      const stub = (
+        window as unknown as {
+          __kathaSpeechStub: { triggerBoundary(i: number, l?: number, n?: string): boolean };
+        }
+      ).__kathaSpeechStub;
+      return stub.triggerBoundary(idx, len, boundaryName);
+    },
+    [charIndex, charLength, name] as const,
+  );
+}
+
+async function getMediaSessionSnapshot(page: Page): Promise<MediaSessionStubSnapshot> {
+  return page.evaluate(() => {
+    const stub = (
+      window as unknown as { __kathaMediaSessionStub: { getSnapshot(): MediaSessionStubSnapshot } }
+    ).__kathaMediaSessionStub;
+    return stub.getSnapshot();
+  });
+}
+
+async function triggerMediaSessionAction(page: Page, action: string): Promise<boolean> {
+  return page.evaluate((act) => {
+    const stub = (window as unknown as { __kathaMediaSessionStub: { trigger(a: string): boolean } })
+      .__kathaMediaSessionStub;
+    return stub.trigger(act);
+  }, action);
 }
 
 async function openReadAloudBook(page: Page): Promise<void> {
@@ -226,7 +428,7 @@ test.describe('On-device read-aloud controller', () => {
     await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
     await expect(statusRegion).toHaveAttribute('aria-live', 'off');
 
-    // Finish second and third sentences -> returns to idle and announces completion
+    // Finish second and third sentences -> continues seamlessly into chapter 2
     expect(await finishCurrentUtterance(page)).toBe(true);
     snap = await getSpeechStubSnapshot(page);
     expect(snap.spoken.map((item) => item.text)).toEqual([
@@ -236,10 +438,33 @@ test.describe('On-device read-aloud controller', () => {
     ]);
 
     expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).spoken.map((item) => item.text))
+      .toEqual([
+        'First sentence on the pier.',
+        'Second sentence by the lighthouse!',
+        'Third sentence before the storm?',
+        'Fourth sentence in the harbor.',
+      ]);
+
+    expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).spoken.map((item) => item.text))
+      .toEqual([
+        'First sentence on the pier.',
+        'Second sentence by the lighthouse!',
+        'Third sentence before the storm?',
+        'Fourth sentence in the harbor.',
+        'Fifth sentence along the seawall.',
+      ]);
+
+    // Finish last sentence of the book -> returns to idle and announces completion
+    expect(await finishCurrentUtterance(page)).toBe(true);
     await expect(readAloudBtn).toHaveText('Read aloud');
     await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
     await expect(statusRegion).toHaveAttribute('aria-live', 'polite');
-    await expect(statusRegion).toHaveText('Finished reading section.');
+    await expect(statusRegion).toHaveText('Finished reading book.');
   });
 
   test('stops active speech on section navigation, TOC jump, layout switch, and returning to library', async ({
@@ -967,5 +1192,288 @@ test.describe('Read-aloud sentence highlight and follow', () => {
         await context.close();
       }
     }
+  });
+});
+
+async function inspectActiveWordHighlight(page: Page): Promise<{ readonly count: number; readonly text: string }> {
+  for (const frame of page.frames()) {
+    if (!frame.url().startsWith('blob:')) continue;
+    try {
+      const result = await frame.evaluate(() => {
+        const spans = Array.from(document.querySelectorAll<HTMLElement>('[data-katha-read-aloud-word="true"]'));
+        if (spans.length === 0) return null;
+        return {
+          count: spans.length,
+          text: spans.map((el) => el.textContent ?? '').join(''),
+        };
+      });
+      if (result) return result;
+    } catch {
+      // Frame may be navigating
+    }
+  }
+  return { count: 0, text: '' };
+}
+
+test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media Session', () => {
+  test('prefers book language for default voice, lets reader change speed and voice, and persists preferences across reload', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'signaux-du-port.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReadAloudEpub({
+        id: 'urn:uuid:77777777-aaaa-4222-8333-444444444444',
+        title: 'Les Signaux du Port',
+        lang: 'fr',
+        ch1Body: '<p>Première phrase sur le quai. Deuxième phrase près du phare.</p>',
+        ch2Body: '<p>Troisième phrase dans le port.</p>',
+      }),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Les Signaux du Port' })).toBeVisible();
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    const controlsBar = page.locator('#read-aloud-controls');
+    const rateSelect = page.locator('#read-aloud-rate');
+    const voiceSelect = page.locator('#read-aloud-voice');
+
+    // Start read-aloud -> Automatic voice picks the French voice matching the book's language
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(controlsBar).toBeVisible();
+
+    let snap = await getSpeechStubSnapshot(page);
+    expect(snap.utterances[0]).toMatchObject({
+      text: 'Première phrase sur le quai.',
+      lang: 'fr',
+      rate: 1,
+      voiceURI: 'voice-fr-fr',
+    });
+
+    // Change speed to 1.5x and voice to German without stealing focus
+    await rateSelect.focus();
+    await rateSelect.selectOption('1.5');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('read-aloud-rate');
+
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.at(-1))
+      .toMatchObject({
+        text: 'Première phrase sur le quai.',
+        rate: 1.5,
+        voiceURI: 'voice-fr-fr',
+      });
+
+    await voiceSelect.focus();
+    await voiceSelect.selectOption('voice-de-de');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('read-aloud-voice');
+
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.at(-1))
+      .toMatchObject({
+        text: 'Première phrase sur le quai.',
+        rate: 1.5,
+        voiceURI: 'voice-de-de',
+      });
+
+    // Reload the page -> Katha restores the open book and persisted rate/voice preferences
+    await page.reload();
+    await expect(page.getByRole('heading', { level: 1, name: 'Les Signaux du Port' })).toBeVisible();
+
+    await readAloudBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await expect(rateSelect).toHaveValue('1.5');
+    await expect(voiceSelect).toHaveValue('voice-de-de');
+
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.at(-1))
+      .toMatchObject({
+        rate: 1.5,
+        voiceURI: 'voice-de-de',
+      });
+  });
+
+  test('continues across chapters without a gap, keeps highlight and view in step, and supports previous/next sentence across chapters', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    const statusRegion = page.locator('#status-region');
+    const sectionIndicator = page.locator('#section-indicator');
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(sectionIndicator).toHaveText('Section 1 of 2');
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('First sentence on the pier.');
+
+    // Keep focus on another toolbar button to ensure chapter continuation never steals focus
+    await page.locator('#toc-toggle').focus();
+
+    // Advance through chapter 1 into chapter 2
+    expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('Second sentence by the lighthouse!');
+
+    expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('Third sentence before the storm?');
+
+    expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect(sectionIndicator).toHaveText('Section 2 of 2');
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('Fourth sentence in the harbor.');
+    const ch2Highlight = await inspectActiveHighlight(page);
+    expect(ch2Highlight.inViewport).toBe(true);
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('toc-toggle');
+    await expect(statusRegion).toHaveAttribute('aria-live', 'off');
+
+    // Spoken sequence flows directly from end of chapter 1 to start of chapter 2
+    const snap = await getSpeechStubSnapshot(page);
+    expect(snap.spoken.map((item) => item.text)).toEqual([
+      'First sentence on the pier.',
+      'Second sentence by the lighthouse!',
+      'Third sentence before the storm?',
+      'Fourth sentence in the harbor.',
+    ]);
+
+    // Previous sentence from start of chapter 2 steps back to last sentence of chapter 1
+    await page.locator('#read-aloud-prev').click();
+    await expect(sectionIndicator).toHaveText('Section 1 of 2');
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('Third sentence before the storm?');
+
+    // Next sentence from end of chapter 1 steps forward into chapter 2
+    await page.locator('#read-aloud-next').click();
+    await expect(sectionIndicator).toHaveText('Section 2 of 2');
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('Fourth sentence in the harbor.');
+  });
+
+  test('wires Media Session play, pause, previoustrack, nexttrack, metadata, and playbackState', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+    await installMediaSessionStub(page);
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const playingSnap = await getMediaSessionSnapshot(page);
+    expect(playingSnap.playbackState).toBe('playing');
+    expect(playingSnap.metadata).toMatchObject({
+      title: 'Chapter 1: Morning Watch',
+      artist: 'Mira Solis',
+      album: 'The Harbor Signals',
+    });
+    expect(playingSnap.actions).toEqual(
+      expect.arrayContaining(['play', 'pause', 'previoustrack', 'nexttrack']),
+    );
+
+    // Next sentence via Media Session
+    expect(await triggerMediaSessionAction(page, 'nexttrack')).toBe(true);
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('Second sentence by the lighthouse!');
+
+    // Previous sentence via Media Session
+    expect(await triggerMediaSessionAction(page, 'previoustrack')).toBe(true);
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('First sentence on the pier.');
+
+    // Pause via Media Session
+    expect(await triggerMediaSessionAction(page, 'pause')).toBe(true);
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+    expect((await getMediaSessionSnapshot(page)).playbackState).toBe('paused');
+    await expect.poll(async () => (await inspectActiveHighlight(page)).count).toBe(0);
+
+    // Resume via Media Session
+    expect(await triggerMediaSessionAction(page, 'play')).toBe(true);
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    expect((await getMediaSessionSnapshot(page)).playbackState).toBe('playing');
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('First sentence on the pier.');
+
+    // Stop clears playbackState
+    await page.locator('#read-aloud-stop').click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+    expect((await getMediaSessionSnapshot(page)).playbackState).toBe('none');
+  });
+
+  test('highlights spoken word on boundary events and falls back cleanly to sentence highlight when unavailable', async ({
+    page,
+  }, testInfo) => {
+    await installDeterministicSpeechStub(page);
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('First sentence on the pier.');
+
+    // Before boundary events fire, sentence highlight is active and word highlight is absent (clean fallback)
+    expect((await inspectActiveWordHighlight(page)).count).toBe(0);
+
+    // Trigger boundary for "sentence" (offset 6, length 8)
+    expect(await triggerWordBoundary(page, 6, 8)).toBe(true);
+    await expect.poll(async () => await inspectActiveWordHighlight(page)).toEqual({
+      count: 1,
+      text: 'sentence',
+    });
+    expect((await inspectActiveHighlight(page)).text).toBe('First sentence on the pier.');
+
+    // Passes axe with both sentence and word highlight active across themes
+    for (const theme of ['light', 'dark', 'high-contrast'] as const) {
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-theme').selectOption(theme);
+      await page.locator('#typography-toggle').click();
+      await runAxeScan(page, testInfo, `read-aloud word highlight (${theme})`);
+    }
+
+    // Trigger next word boundary for "pier" (offset 22, length 4) -> unwraps previous word cleanly
+    expect(await triggerWordBoundary(page, 22, 4)).toBe(true);
+    await expect.poll(async () => await inspectActiveWordHighlight(page)).toEqual({
+      count: 1,
+      text: 'pier',
+    });
+
+    // Advance to next sentence without firing boundary events -> word highlight clears, sentence highlight stays active
+    expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect.poll(async () => (await inspectActiveHighlight(page)).text).toBe('Second sentence by the lighthouse!');
+    expect((await inspectActiveWordHighlight(page)).count).toBe(0);
+  });
+
+  test('supports keyboard-only operation and Escape on read-aloud controls without stealing focus', async ({
+    page,
+  }, testInfo) => {
+    await installDeterministicSpeechStub(page);
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    const settingsBtn = page.locator('#read-aloud-settings-toggle');
+    const controlsBar = page.locator('#read-aloud-controls');
+    const rateSelect = page.locator('#read-aloud-rate');
+
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toBeHidden();
+
+    // Starting read-aloud via keyboard reveals controls without stealing focus from #read-aloud-toggle
+    await readAloudBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(controlsBar).toBeVisible();
+    await expect(settingsBtn).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('read-aloud-toggle');
+
+    await runAxeScan(page, testInfo, 'read-aloud controls panel open');
+
+    // Escape inside controls closes panel and returns focus to #read-aloud-settings-toggle
+    await rateSelect.focus();
+    await page.keyboard.press('Escape');
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('read-aloud-settings-toggle');
+
+    // Enter on #read-aloud-settings-toggle reopens controls without stealing focus
+    await page.keyboard.press('Enter');
+    await expect(controlsBar).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(await page.evaluate(() => document.activeElement?.id)).toBe('read-aloud-settings-toggle');
   });
 });
