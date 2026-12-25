@@ -1,5 +1,11 @@
-import type { BookMetadata, BookSource, SectionInfo, TextDirection, TocItem } from './contract';
-import { buildFallbackSpineToc, flattenTocLabels, normalizeTocTree, stripHrefFragment } from './foliate-toc';
+import type { BookMetadata, BookSource, PageListItem, SectionInfo, TextDirection, TocItem } from './contract';
+import {
+  buildFallbackSpineToc,
+  flattenTocLabels,
+  normalizePageList,
+  normalizeTocTree,
+  stripHrefFragment,
+} from './foliate-toc';
 import { attachSecurityTransforms } from './sanitizer';
 import {
   EPUB_ARCHIVE_LIMITS,
@@ -189,6 +195,7 @@ export interface LoadedEpub {
   readonly metadata: BookMetadata;
   readonly sections: SectionInfo[];
   readonly toc: TocItem[];
+  readonly pageList: PageListItem[];
 }
 
 export async function loadValidatedEpub(source: BookSource): Promise<LoadedEpub> {
@@ -236,8 +243,9 @@ export async function loadValidatedEpub(source: BookSource): Promise<LoadedEpub>
     }
 
     const toc = normalizedToc.length > 0 ? normalizedToc : buildFallbackSpineToc(sections);
+    const pageList = normalizePageList(book.pageList);
 
-    return { book, closeZip: loader.close, metadata, sections, toc };
+    return { book, closeZip: loader.close, metadata, sections, toc, pageList };
   } catch (err) {
     await loader.close().catch(() => {});
     throw err;

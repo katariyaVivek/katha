@@ -154,6 +154,22 @@ export interface TocItem {
   readonly subitems: readonly TocItem[];
 }
 
+/** A single print-page entry from an EPUB 3 `page-list` or EPUB 2 NCX `pageList`. */
+export interface PageListItem {
+  readonly label: string;
+  readonly href: string;
+}
+
+/** A heading discovered in the currently rendered book content. */
+export interface BookHeading {
+  readonly id: string;
+  readonly sectionIndex: number;
+  readonly level: 1 | 2 | 3 | 4 | 5 | 6;
+  readonly text: string;
+  /** 0-based order of this heading within its section document. */
+  readonly indexInSection: number;
+}
+
 /** Text base direction extracted from EPUB package metadata. */
 export type TextDirection = 'ltr' | 'rtl' | 'auto';
 
@@ -258,6 +274,7 @@ export interface BookSession {
   readonly metadata: BookMetadata;
   readonly sections: readonly SectionInfo[];
   readonly toc: readonly TocItem[];
+  readonly pageList?: readonly PageListItem[];
   readonly pageProgressionDirection: PageProgressionDirection;
   readonly renditionOrientation: RenditionOrientation;
   readonly supportsLayoutSwitching: boolean;
@@ -274,6 +291,10 @@ export interface BookSession {
   goToSection(sectionIndex: number): Promise<BookPosition>;
   goToHref(href: string): Promise<BookPosition | null>;
   goToCfi(cfi: string, fallbackSectionIndex?: number): Promise<BookPosition | null>;
+  goToPageListItem?(item: PageListItem): Promise<BookPosition | null>;
+  getHeadings?(): readonly BookHeading[];
+  goToHeading?(heading: Pick<BookHeading, 'sectionIndex' | 'indexInSection'>): Promise<BookHeading | null>;
+  navigateHeading?(direction: 'next' | 'previous'): Promise<BookHeading | null>;
   nextSection(): Promise<BookPosition | null>;
   previousSection(): Promise<BookPosition | null>;
   nextPage(): Promise<BookPosition | null>;

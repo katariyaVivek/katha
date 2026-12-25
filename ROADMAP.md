@@ -20,7 +20,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 - [x] Table of contents, footnotes as pop-ups, search in the book, bookmarks and highlights
 - [x] The reading position is never lost (reload, close, crash), down to the sentence
 - [x] Installable PWA that works offline
-- [ ] Score: **W3C EPUB 3 reading-system tests** at least 60% of the tests that have an automated check, and each
+- [x] Score: **W3C EPUB 3 reading-system tests** at least 60% of the tests that have an automated check, and each
       automated check listed with the test it covers
 
 ## M2: Works for blind and low-vision readers
@@ -28,7 +28,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 - [ ] Every control reachable and usable from the keyboard and with a screen reader (tested through the accessibility
       tree in Playwright)
 - [x] Read-aloud with sentence and word highlight, speed, voice, across chapters, with media session controls
-- [ ] Book semantics exposed: headings, lists, tables, image descriptions, language changes, page-list navigation
+- [x] Book semantics exposed: headings, lists, tables, image descriptions, language changes, page-list navigation
 - [ ] Score: **DAISY / epubtest.org accessibility test books**: at least 80% of their pass criteria checked
       automatically and passing
 - [ ] Score: zero axe-core violations on every screen, in every theme

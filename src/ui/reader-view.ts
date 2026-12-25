@@ -1,6 +1,7 @@
 import {
   DEFAULT_FIXED_LAYOUT_ZOOM,
   DEFAULT_READING_TYPOGRAPHY,
+  type BookHeading,
   type BookPosition,
   type BookSession,
   type ExternalLinkActivation,
@@ -8,6 +9,7 @@ import {
   type FootnoteContent,
   type HighlightSelection,
   type HighlightSentenceStep,
+  type PageListItem,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
@@ -84,6 +86,11 @@ export interface ReaderViewCallbacks {
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
   readonly onSelectTocItem: (item: TocItem) => void;
+  readonly onSelectHeading?: (heading: BookHeading) => void;
+  readonly onNavigateHeading?: (direction: 'next' | 'previous') => void;
+  readonly onSelectPageListItem?: (item: PageListItem) => void;
+  readonly onJumpToPageQuery?: (query: string) => void;
+  readonly onOpenPageJumpShortcut?: () => void;
   readonly onGoToFootnote?: (href: string) => void;
   readonly onConfirmExternalLink?: (link: ExternalLinkActivation) => void;
   readonly onSearchSubmit?: (query: string) => void;
@@ -125,6 +132,8 @@ export interface ReaderView {
   isTocOpen(): boolean;
   setTocOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleToc(): void;
+  openPagesTab?(): void;
+  syncHeadings?(session: BookSession, activeHeadingIndex?: number | null): void;
   isSettingsOpen(): boolean;
   setSettingsOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleSettings(): void;
@@ -198,7 +207,23 @@ export function createReaderView(
   root.setAttribute('aria-label', 'Book reader');
   root.hidden = true;
 
-  const tocPanel = createTocPanel();
+  const tocPanel = createTocPanel({
+    onSelectHeading: (item) => {
+      callbacks.onSelectHeading?.(item);
+    },
+    onPreviousHeading: () => {
+      callbacks.onNavigateHeading?.('previous');
+    },
+    onNextHeading: () => {
+      callbacks.onNavigateHeading?.('next');
+    },
+    onSelectPage: (item) => {
+      callbacks.onSelectPageListItem?.(item);
+    },
+    onJumpToPageQuery: (query) => {
+      callbacks.onJumpToPageQuery?.(query);
+    },
+  });
   const typographyPanel = createTypographyPanel(
     initialTypography,
     {
@@ -855,6 +880,20 @@ export function createReaderView(
     syncActiveTocItem(tocPanel.list, activeHref);
   };
 
+  const syncHeadings = (session: BookSession, activeHeadingIndex: number | null = null): void => {
+    const headings = session.getHeadings?.() ?? [];
+    tocPanel.setHeadings(headings, activeHeadingIndex);
+  };
+
+  const openPagesTab = (): void => {
+    if (root.hidden) {
+      return;
+    }
+    setTocOpen(true);
+    tocPanel.setActiveTab('pages');
+    tocPanel.focusPageJumpInput();
+  };
+
   const updateSectionControls = (session: BookSession, position: BookPosition): void => {
     const total = session.sections.length;
     const current = position.sectionIndex + 1;
@@ -868,6 +907,7 @@ export function createReaderView(
       ...(position.atEnd !== undefined ? { atEnd: position.atEnd } : {}),
     });
     syncTocLocation(session, position);
+    syncHeadings(session);
   };
 
   const showSession = (session: BookSession): void => {
@@ -901,6 +941,8 @@ export function createReaderView(
     renderTocList(tocPanel.list, session.toc, (item) => {
       callbacks.onSelectTocItem(item);
     });
+    tocPanel.setPageList(session.pageList ?? []);
+    tocPanel.setActiveTab('contents');
     updateSectionControls(session, session.currentPosition());
     viewport.focus();
   };
@@ -1033,6 +1075,30 @@ export function createReaderView(
       }
       return;
     }
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      (event.code === 'BracketRight' || event.code === 'BracketLeft') &&
+      !isFormControlTarget(event.target)
+    ) {
+      event.preventDefault();
+      callbacks.onNavigateHeading?.(event.code === 'BracketRight' ? 'next' : 'previous');
+      return;
+    }
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      event.code === 'KeyG' &&
+      !isFormControlTarget(event.target)
+    ) {
+      event.preventDefault();
+      callbacks.onOpenPageJumpShortcut?.();
+      return;
+    }
     if (!isPaginatedNavigation(activeSession)) {
       return;
     }
@@ -1088,6 +1154,8 @@ export function createReaderView(
     toggleToc(): void {
       setTocOpen(!tocOpen);
     },
+    openPagesTab,
+    syncHeadings,
     isSettingsOpen: () => settingsOpen,
     setSettingsOpen,
     toggleSettings(): void {
