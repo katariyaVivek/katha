@@ -404,8 +404,67 @@ describe('read-aloud highlight styles across themes, high-contrast, forced-color
     }
 
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('span[data-katha-read-aloud="true"]');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('span[data-katha-read-aloud-word="true"]');
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('outline: 2px solid');
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('background-color: Highlight !important;');
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color: HighlightText !important;');
+  });
+
+  it('highlights and updates words inside an active sentence highlight and falls back cleanly on clear', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('First sentence on the pier.'));
+    const { doc, body } = createFakeDocument([p]);
+    const sentence = extractSectionSentences(0, body.textContent.trim(), 0, 'en')[0]!;
+
+    const controller = createReadAloudHighlightController({
+      getRendererEl: () => ({ getContents: () => [{ index: 0, doc }], scrollRangeIntoView: vi.fn() }) as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => false,
+    });
+
+    expect(await controller.highlightSentence(sentence)).toBe(true);
+    expect(collectHighlightedSpans(body)).toHaveLength(1);
+
+    // Highlight word "sentence" (charIndex 6, charLength 8)
+    expect(controller.highlightWord(sentence, { charIndex: 6, charLength: 8 })).toBe(true);
+    const collectWordSpans = (root: FakeElement): FakeElement[] => {
+      const found: FakeElement[] = [];
+      const walk = (node: FakeNode): void => {
+        if (node.nodeType === 1) {
+          const el = node as FakeElement;
+          if (el.getAttribute('data-katha-read-aloud-word') === 'true') {
+            found.push(el);
+          }
+          for (const child of el.childNodes) {
+            walk(child);
+          }
+        }
+      };
+      walk(root);
+      return found;
+    };
+
+    const firstWordSpans = collectWordSpans(body);
+    expect(firstWordSpans).toHaveLength(1);
+    expect(firstWordSpans[0]?.textContent).toBe('sentence');
+    // Sentence highlight remains intact around the word highlight
+    expect(collectHighlightedSpans(body)).toHaveLength(1);
+
+    // Move to next word "pier" -> previous word span is unwrapped cleanly
+    expect(controller.highlightWord(sentence, { charIndex: 22, charLength: 4 })).toBe(true);
+    const secondWordSpans = collectWordSpans(body);
+    expect(secondWordSpans).toHaveLength(1);
+    expect(secondWordSpans[0]?.textContent).toBe('pier');
+
+    // Clearing word highlight with null leaves sentence highlight intact
+    expect(controller.highlightWord(sentence, null)).toBe(false);
+    expect(collectWordSpans(body)).toHaveLength(0);
+    expect(collectHighlightedSpans(body)).toHaveLength(1);
+
+    // Clearing full highlight restores original DOM cleanly
+    controller.clearHighlight();
+    expect(collectWordSpans(body)).toHaveLength(0);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    expect(p.textContent).toBe('First sentence on the pier.');
   });
 });

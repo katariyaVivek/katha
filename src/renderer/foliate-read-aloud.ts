@@ -1,4 +1,4 @@
-import type { BookSentence } from './contract';
+import type { BookSentence, ReadAloudWordBoundary } from './contract';
 import type { FoliateEngineKind, FoliateRendererElement } from './foliate-lifecycle';
 import type { FoliateRoll } from './foliate-roll';
 import { resolveSentenceRangeInDocument } from './sentence-anchor';
@@ -6,6 +6,7 @@ import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
 
 export const READ_ALOUD_HIGHLIGHT_ATTR = 'data-katha-read-aloud';
+export const READ_ALOUD_WORD_HIGHLIGHT_ATTR = 'data-katha-read-aloud-word';
 
 const NODE_TYPE_ELEMENT = 1;
 const NODE_TYPE_TEXT = 3;
@@ -102,12 +103,12 @@ function collectRangeTextSlices(range: Range): TextSlice[] {
   return slices;
 }
 
-function createHighlightSpan(doc: Document): HTMLElement {
+function createHighlightSpan(doc: Document, attr: string = READ_ALOUD_HIGHLIGHT_ATTR): HTMLElement {
   const span =
     typeof doc.createElementNS === 'function'
       ? (doc.createElementNS(XHTML_NS, 'span') as HTMLElement)
       : doc.createElement('span');
-  span.setAttribute(READ_ALOUD_HIGHLIGHT_ATTR, 'true');
+  span.setAttribute(attr, 'true');
   return span;
 }
 
@@ -171,6 +172,108 @@ export function clearSentenceHighlightSpans(spans: readonly Element[]): void {
   }
 }
 
+/**
+ * Wraps the text slices covered by `boundary` inside the active sentence highlight
+ * `sentenceSpans` with `<span data-katha-read-aloud-word="true">`, preserving the
+ * enclosing sentence highlight as a fallback.
+ */
+export function applyWordHighlightInSpans(
+  doc: Document,
+  sentenceSpans: readonly Element[],
+  sentenceText: string,
+  boundary: ReadAloudWordBoundary,
+): HTMLElement[] {
+  if (sentenceSpans.length === 0 || boundary.charLength <= 0 || boundary.charIndex < 0) {
+    return [];
+  }
+
+  const textNodes: Text[] = [];
+  for (const span of sentenceSpans) {
+    textNodes.push(...collectTextNodesInSubtree(span));
+  }
+  if (textNodes.length === 0) {
+    return [];
+  }
+
+  let combined = '';
+  for (const node of textNodes) {
+    combined += node.nodeValue ?? '';
+  }
+
+  const expectedWord = sentenceText.slice(boundary.charIndex, boundary.charIndex + boundary.charLength);
+  if (expectedWord.trim().length === 0) {
+    return [];
+  }
+
+  let wordStart = boundary.charIndex;
+  let wordEnd = boundary.charIndex + boundary.charLength;
+  if (wordEnd > combined.length || combined.slice(wordStart, wordEnd) !== expectedWord) {
+    // Fall back to nearest occurrence of the word in the highlighted spans
+    let bestIndex = -1;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    let searchFrom = 0;
+    while (searchFrom <= combined.length - expectedWord.length) {
+      const idx = combined.indexOf(expectedWord, searchFrom);
+      if (idx === -1) break;
+      const dist = Math.abs(idx - boundary.charIndex);
+      if (dist < bestDistance) {
+        bestDistance = dist;
+        bestIndex = idx;
+      }
+      searchFrom = idx + 1;
+    }
+    if (bestIndex === -1) {
+      return [];
+    }
+    wordStart = bestIndex;
+    wordEnd = bestIndex + expectedWord.length;
+  }
+
+  const slices: TextSlice[] = [];
+  let cursor = 0;
+  for (const node of textNodes) {
+    const len = (node.nodeValue ?? '').length;
+    const nodeStart = cursor;
+    const nodeEnd = cursor + len;
+    const overlapStart = Math.max(wordStart, nodeStart);
+    const overlapEnd = Math.min(wordEnd, nodeEnd);
+    if (overlapEnd > overlapStart && isHighlightableTextNode(node)) {
+      slices.push({
+        node,
+        start: overlapStart - nodeStart,
+        end: overlapEnd - nodeStart,
+      });
+    }
+    cursor = nodeEnd;
+    if (cursor >= wordEnd) {
+      break;
+    }
+  }
+
+  const created: HTMLElement[] = [];
+  for (const slice of slices) {
+    const parent = slice.node.parentNode;
+    if (!parent) continue;
+
+    let targetNode = slice.node;
+    let sliceEnd = slice.end;
+    if (slice.start > 0 && typeof targetNode.splitText === 'function') {
+      targetNode = targetNode.splitText(slice.start);
+      sliceEnd -= slice.start;
+    }
+    if (sliceEnd < (targetNode.nodeValue ?? '').length && typeof targetNode.splitText === 'function') {
+      targetNode.splitText(sliceEnd);
+    }
+
+    const span = createHighlightSpan(doc, READ_ALOUD_WORD_HIGHLIGHT_ATTR);
+    parent.insertBefore(span, targetNode);
+    span.appendChild(targetNode);
+    created.push(span);
+  }
+
+  return created;
+}
+
 export interface ReadAloudHighlightControllerOptions {
   readonly getRendererEl: () => FoliateRendererElement | null;
   readonly getCurrentEngine: () => FoliateEngineKind | null;
@@ -179,6 +282,7 @@ export interface ReadAloudHighlightControllerOptions {
 
 export interface ReadAloudHighlightController {
   highlightSentence(sentence: BookSentence): Promise<boolean>;
+  highlightWord(sentence: BookSentence, boundary: ReadAloudWordBoundary | null): boolean;
   clearHighlight(): void;
   destroy(): void;
 }
@@ -189,14 +293,28 @@ export function createReadAloudHighlightController(
   const { getRendererEl, getCurrentEngine, isClosed } = options;
 
   let activeSpans: HTMLElement[] = [];
+  let activeWordSpans: HTMLElement[] = [];
+  let activeDoc: Document | null = null;
+  let activeSentence: BookSentence | null = null;
   let highlightToken = 0;
 
+  const clearWordHighlightInternal = (): void => {
+    if (activeWordSpans.length > 0) {
+      const spansToClear = activeWordSpans;
+      activeWordSpans = [];
+      clearSentenceHighlightSpans(spansToClear);
+    }
+  };
+
   const clearHighlightInternal = (): void => {
+    clearWordHighlightInternal();
     if (activeSpans.length > 0) {
       const spansToClear = activeSpans;
       activeSpans = [];
       clearSentenceHighlightSpans(spansToClear);
     }
+    activeDoc = null;
+    activeSentence = null;
   };
 
   const findLoadedSectionDocument = (
@@ -243,6 +361,8 @@ export function createReadAloudHighlightController(
 
     const spans = applySentenceHighlightInDocument(doc, range);
     activeSpans = spans;
+    activeDoc = spans.length > 0 ? doc : null;
+    activeSentence = spans.length > 0 ? sentence : null;
 
     let followRange: Range = range;
     if (spans.length > 0 && typeof doc.createRange === 'function') {
@@ -280,6 +400,26 @@ export function createReadAloudHighlightController(
     return spans.length > 0;
   };
 
+  const highlightWord = (
+    sentence: BookSentence,
+    boundary: ReadAloudWordBoundary | null,
+  ): boolean => {
+    clearWordHighlightInternal();
+    if (isClosed() || !boundary || !activeDoc || activeSpans.length === 0 || !activeSentence) {
+      return false;
+    }
+    if (
+      activeSentence.sectionIndex !== sentence.sectionIndex ||
+      activeSentence.startOffset !== sentence.startOffset ||
+      activeSentence.endOffset !== sentence.endOffset
+    ) {
+      return false;
+    }
+    const wordSpans = applyWordHighlightInSpans(activeDoc, activeSpans, sentence.text, boundary);
+    activeWordSpans = wordSpans;
+    return wordSpans.length > 0;
+  };
+
   const clearHighlight = (): void => {
     highlightToken += 1;
     clearHighlightInternal();
@@ -291,6 +431,7 @@ export function createReadAloudHighlightController(
 
   return {
     highlightSentence,
+    highlightWord,
     clearHighlight,
     destroy,
   };
