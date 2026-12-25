@@ -5,6 +5,7 @@
  * across reloads and restarts with zero server dependency.
  */
 
+import type { WhosWhoCharacter } from '../analysis/whos-who';
 import type { TextDirection } from '../renderer/contract';
 
 export interface StoredBookMetadata {
@@ -137,6 +138,38 @@ export interface SaveHighlightInput {
   readonly updatedAt?: number;
 }
 
+export const ANALYSIS_CACHE_VERSION = 1;
+export const MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK = 24;
+
+export interface StoredStoryAnalysisEntry {
+  readonly key: string;
+  readonly bookId: string;
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly textLength: number;
+  readonly analysisVersion: number;
+  readonly characters: readonly WhosWhoCharacter[];
+  readonly updatedAt: number;
+}
+
+export interface SaveStoryAnalysisInput {
+  readonly bookId: string;
+  readonly sectionIndex: number;
+  readonly characterOffset: number;
+  readonly textLength: number;
+  readonly analysisVersion?: number;
+  readonly characters: readonly WhosWhoCharacter[];
+  readonly updatedAt?: number;
+}
+
+export function buildStoryAnalysisCacheKey(
+  bookId: string,
+  sectionIndex: number,
+  characterOffset: number,
+): string {
+  return `${bookId}:${sectionIndex}:${characterOffset}`;
+}
+
 export interface ActiveSessionState {
   readonly key: 'active';
   readonly activeBookId: string | null;
@@ -154,7 +187,7 @@ export class LibraryStorageError extends Error {
 }
 
 const DEFAULT_DB_NAME = 'katha-library';
-const DB_VERSION = 4;
+const DB_VERSION = 5;
 const STORE_BOOKS = 'books';
 const STORE_BLOBS = 'blobs';
 const STORE_POSITIONS = 'positions';
@@ -163,6 +196,8 @@ const STORE_BOOKMARKS = 'bookmarks';
 const BOOKMARKS_BY_BOOK_INDEX = 'by_bookId';
 const STORE_HIGHLIGHTS = 'highlights';
 const HIGHLIGHTS_BY_BOOK_INDEX = 'by_bookId';
+const STORE_ANALYSIS_CACHE = 'analysisCache';
+const ANALYSIS_CACHE_BY_BOOK_INDEX = 'by_bookId';
 const ACTIVE_SESSION_KEY = 'active' as const;
 
 function classifyStorageError(err: unknown, fallbackMessage: string): LibraryStorageError {
@@ -478,12 +513,26 @@ export interface LibraryStore {
   listHighlights?(bookId: string): Promise<StoredHighlight[]>;
   saveHighlight?(input: SaveHighlightInput): Promise<StoredHighlight>;
   deleteHighlight?(id: string): Promise<void>;
+  getStoryAnalysis?(
+    bookId: string,
+    sectionIndex: number,
+    characterOffset: number,
+  ): Promise<StoredStoryAnalysisEntry | null>;
+  saveStoryAnalysis?(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
+  deleteStoryAnalysisForBook?(bookId: string): Promise<void>;
 }
 
 export interface IndexedDbLibraryStore extends LibraryStore {
   listHighlights(bookId: string): Promise<StoredHighlight[]>;
   saveHighlight(input: SaveHighlightInput): Promise<StoredHighlight>;
   deleteHighlight(id: string): Promise<void>;
+  getStoryAnalysis(
+    bookId: string,
+    sectionIndex: number,
+    characterOffset: number,
+  ): Promise<StoredStoryAnalysisEntry | null>;
+  saveStoryAnalysis(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
+  deleteStoryAnalysisForBook(bookId: string): Promise<void>;
 }
 
 /**
@@ -547,6 +596,15 @@ export function createIndexedDbLibraryStore(
           const highlightStore = request.transaction?.objectStore(STORE_HIGHLIGHTS);
           if (highlightStore && !highlightStore.indexNames.contains(HIGHLIGHTS_BY_BOOK_INDEX)) {
             highlightStore.createIndex(HIGHLIGHTS_BY_BOOK_INDEX, 'bookId', { unique: false });
+          }
+        }
+        if (!db.objectStoreNames.contains(STORE_ANALYSIS_CACHE)) {
+          const analysisStore = db.createObjectStore(STORE_ANALYSIS_CACHE, { keyPath: 'key' });
+          analysisStore.createIndex(ANALYSIS_CACHE_BY_BOOK_INDEX, 'bookId', { unique: false });
+        } else {
+          const analysisStore = request.transaction?.objectStore(STORE_ANALYSIS_CACHE);
+          if (analysisStore && !analysisStore.indexNames.contains(ANALYSIS_CACHE_BY_BOOK_INDEX)) {
+            analysisStore.createIndex(ANALYSIS_CACHE_BY_BOOK_INDEX, 'bookId', { unique: false });
           }
         }
       };
@@ -736,7 +794,15 @@ export function createIndexedDbLibraryStore(
       try {
         const db = await openDb();
         const tx = db.transaction(
-          [STORE_BOOKS, STORE_BLOBS, STORE_POSITIONS, STORE_SESSION, STORE_BOOKMARKS, STORE_HIGHLIGHTS],
+          [
+            STORE_BOOKS,
+            STORE_BLOBS,
+            STORE_POSITIONS,
+            STORE_SESSION,
+            STORE_BOOKMARKS,
+            STORE_HIGHLIGHTS,
+            STORE_ANALYSIS_CACHE,
+          ],
           'readwrite',
         );
         const done = transactionComplete(tx);
@@ -756,6 +822,13 @@ export function createIndexedDbLibraryStore(
         );
         for (const key of highlightKeys) {
           highlightsStore.delete(key);
+        }
+        const analysisStore = tx.objectStore(STORE_ANALYSIS_CACHE);
+        const analysisKeys = await requestToPromise<IDBValidKey[]>(
+          analysisStore.index(ANALYSIS_CACHE_BY_BOOK_INDEX).getAllKeys(id),
+        );
+        for (const key of analysisKeys) {
+          analysisStore.delete(key);
         }
         const sessionStore = tx.objectStore(STORE_SESSION);
         const currentSession = await requestToPromise<ActiveSessionState | undefined>(
@@ -983,6 +1056,138 @@ export function createIndexedDbLibraryStore(
         await done;
       } catch (err) {
         throw classifyStorageError(err, 'Could not remove highlight from browser storage.');
+      }
+    },
+
+    async getStoryAnalysis(
+      bookId: string,
+      sectionIndex: number,
+      characterOffset: number,
+    ): Promise<StoredStoryAnalysisEntry | null> {
+      try {
+        const trimmedBookId = typeof bookId === 'string' ? bookId.trim() : '';
+        if (
+          trimmedBookId.length === 0 ||
+          !Number.isInteger(sectionIndex) ||
+          sectionIndex < 0 ||
+          !Number.isInteger(characterOffset) ||
+          characterOffset < 0
+        ) {
+          return null;
+        }
+        const key = buildStoryAnalysisCacheKey(trimmedBookId, sectionIndex, characterOffset);
+        const db = await openDb();
+        const tx = db.transaction(STORE_ANALYSIS_CACHE, 'readonly');
+        const done = transactionComplete(tx);
+        const record = await requestToPromise<StoredStoryAnalysisEntry | undefined>(
+          tx.objectStore(STORE_ANALYSIS_CACHE).get(key) as IDBRequest<
+            StoredStoryAnalysisEntry | undefined
+          >,
+        );
+        await done;
+        if (
+          !record ||
+          typeof record !== 'object' ||
+          record.bookId !== trimmedBookId ||
+          record.analysisVersion !== ANALYSIS_CACHE_VERSION ||
+          !Array.isArray(record.characters)
+        ) {
+          return null;
+        }
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read cached story analysis from browser storage.');
+      }
+    },
+
+    async saveStoryAnalysis(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry> {
+      try {
+        const bookId = typeof input.bookId === 'string' ? input.bookId.trim() : '';
+        if (bookId.length === 0) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache story analysis: missing book identifier.');
+        }
+        if (!Number.isInteger(input.sectionIndex) || input.sectionIndex < 0) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache story analysis: invalid section index.');
+        }
+        if (!Number.isInteger(input.characterOffset) || input.characterOffset < 0) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache story analysis: invalid character offset.');
+        }
+        if (!Number.isInteger(input.textLength) || input.textLength < 0) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache story analysis: invalid text length.');
+        }
+
+        const key = buildStoryAnalysisCacheKey(bookId, input.sectionIndex, input.characterOffset);
+        const updatedAt =
+          typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt)
+            ? input.updatedAt
+            : Date.now();
+        const record: StoredStoryAnalysisEntry = {
+          key,
+          bookId,
+          sectionIndex: input.sectionIndex,
+          characterOffset: input.characterOffset,
+          textLength: input.textLength,
+          analysisVersion: input.analysisVersion ?? ANALYSIS_CACHE_VERSION,
+          characters: input.characters.map((character) => ({
+            id: character.id,
+            mainName: character.mainName,
+            aliases: [...character.aliases],
+            firstAppearanceOffset: character.firstAppearanceOffset,
+            lastAppearanceOffset: character.lastAppearanceOffset,
+            mentionCount: character.mentionCount,
+            firstAppearance: { ...character.firstAppearance },
+            lastAppearance: { ...character.lastAppearance },
+          })),
+          updatedAt,
+        };
+
+        const db = await openDb();
+        const readTx = db.transaction(STORE_ANALYSIS_CACHE, 'readonly');
+        const readDone = transactionComplete(readTx);
+        const existingEntries = await requestToPromise<StoredStoryAnalysisEntry[]>(
+          readTx.objectStore(STORE_ANALYSIS_CACHE).index(ANALYSIS_CACHE_BY_BOOK_INDEX).getAll(bookId),
+        );
+        await readDone;
+
+        const keysToEvict: string[] = [];
+        const otherEntries = existingEntries
+          .filter((entry) => entry && typeof entry.key === 'string' && entry.key !== key)
+          .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+        if (otherEntries.length >= MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK) {
+          for (const stale of otherEntries.slice(MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK - 1)) {
+            keysToEvict.push(stale.key);
+          }
+        }
+
+        const tx = db.transaction(STORE_ANALYSIS_CACHE, 'readwrite');
+        const done = transactionComplete(tx);
+        const store = tx.objectStore(STORE_ANALYSIS_CACHE);
+        store.put(record);
+        for (const staleKey of keysToEvict) {
+          store.delete(staleKey);
+        }
+        await done;
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not cache story analysis in browser storage.');
+      }
+    },
+
+    async deleteStoryAnalysisForBook(bookId: string): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_ANALYSIS_CACHE, 'readwrite');
+        const done = transactionComplete(tx);
+        const analysisStore = tx.objectStore(STORE_ANALYSIS_CACHE);
+        const keys = await requestToPromise<IDBValidKey[]>(
+          analysisStore.index(ANALYSIS_CACHE_BY_BOOK_INDEX).getAllKeys(bookId),
+        );
+        for (const key of keys) {
+          analysisStore.delete(key);
+        }
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not remove cached story analysis from browser storage.');
       }
     },
   };

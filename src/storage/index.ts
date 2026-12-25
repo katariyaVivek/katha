@@ -1,10 +1,13 @@
 export {
+  ANALYSIS_CACHE_VERSION,
   BOOKMARK_LIMITS,
+  buildStoryAnalysisCacheKey,
   createIndexedDbLibraryStore,
   DEFAULT_LIBRARY_STORAGE_LIMITS,
   HIGHLIGHT_LIMITS,
   LIBRARY_METADATA_LIMITS,
   LibraryStorageError,
+  MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK,
   type ActiveSessionState,
   type IndexedDbLibraryStore,
   type LibraryStorageLimits,
@@ -12,11 +15,13 @@ export {
   type SaveBookInput,
   type SaveBookmarkInput,
   type SaveHighlightInput,
+  type SaveStoryAnalysisInput,
   type StoredBookmark,
   type StoredBookMetadata,
   type StoredBookRecord,
   type StoredHighlight,
   type StoredReadingPosition,
+  type StoredStoryAnalysisEntry,
 } from './library-db';
 export {
   createReadingPositionStore,
