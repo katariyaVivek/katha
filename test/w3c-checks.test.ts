@@ -1936,13 +1936,44 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       text: string;
       innerWidth: number;
       innerHeight: number;
-      img?: { complete: boolean; naturalWidth: number; naturalHeight: number; width: number; height: number } | null;
+      img?: {
+        complete: boolean;
+        naturalWidth: number;
+        naturalHeight: number;
+        width: number;
+        height: number;
+        src?: string;
+      } | null;
       svgImage?: { href: string; width: number; height: number } | null;
+      csp?: string;
+      rootLocalName?: string;
     }): MockFrame {
       return createMockFrame(
         (fnSource) => {
           if (fnSource.includes('innerWidth')) {
             return { text: opts.text, innerWidth: opts.innerWidth, innerHeight: opts.innerHeight };
+          }
+          if (fnSource.includes('Content-Security-Policy')) {
+            if (!opts.img) {
+              return {
+                hasImg: false,
+                csp: opts.csp ?? '',
+                rootLocalName: opts.rootLocalName ?? 'html',
+                text: opts.text,
+              };
+            }
+            return {
+              hasImg: true,
+              csp: opts.csp ?? '',
+              rootLocalName: opts.rootLocalName ?? 'html',
+              text: opts.text,
+              src: opts.img.src ?? 'blob:http://127.0.0.1/image.png',
+              complete: opts.img.complete,
+              naturalWidth: opts.img.naturalWidth,
+              naturalHeight: opts.img.naturalHeight,
+              width: opts.img.width,
+              height: opts.img.height,
+            };
           }
           if (fnSource.includes('svg image')) {
             return opts.svgImage ?? null;
@@ -1957,7 +1988,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       );
     }
 
-    it('registers all 37 automatable FXL tests and excludes duplication validation tests', async () => {
+    it('registers all 39 automatable FXL tests and excludes duplication validation tests', async () => {
       const mod = await loadChecksModule();
       const ids = new Set(mod.W3C_CHECKS.map((c) => c.id));
       expect(ids.has('fxl-page-spread-break')).toBe(true);
@@ -1966,6 +1997,8 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect(ids.has('lay-fxl-xhtml-icb_device_sizes')).toBe(true);
       expect(ids.has('lay-pp-embedded-images')).toBe(true);
       expect(ids.has('lay-pp-embedded-images-svg')).toBe(true);
+      expect(ids.has('lay-pp-images-in-spine')).toBe(true);
+      expect(ids.has('lay-pp-images-mixed')).toBe(true);
       // Authoring/EPUBCheck validation tests must remain not_covered.
       expect(ids.has('fxl-layout-duplication')).toBe(false);
       expect(ids.has('lay-pp-layout-duplication')).toBe(false);
@@ -2186,6 +2219,191 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await svgCheck.run(createCtx(makeEmbeddedPage('svg', true)))).pass).toBe(true);
       expect((await svgCheck.run(createCtx(makeEmbeddedPage('svg', false)))).pass).toBe(false);
     }, 15_000);
+
+    it('lay-pp-images-in-spine passes on CSP-wrapped spine PNGs and fails on missing CSP or fallback text', async () => {
+      const check = await getCheck('lay-pp-images-in-spine');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+      const paintedPng = buildSolidPng(30, 30, 40, 80, 120);
+      const validCsp =
+        "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; style-src blob:; font-src blob: data:; media-src blob:";
+
+      const makeSpineImgPage = (opts: { csp?: string; text?: string }) => {
+        let idx = 0;
+        const spreads = [
+          [
+            createFxlFrame({
+              url: 'blob:title-png',
+              box: { x: 640, y: 300, width: 360, height: 296 },
+              text: opts.text ?? '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              csp: opts.csp ?? validCsp,
+              img: {
+                complete: true,
+                naturalWidth: 1674,
+                naturalHeight: 1378,
+                width: 360,
+                height: 296,
+                src: 'blob:http://127.0.0.1/title.png',
+              },
+            }),
+          ],
+          [
+            createFxlFrame({
+              url: 'blob:a-png',
+              box: { x: 280, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              csp: validCsp,
+              img: {
+                complete: true,
+                naturalWidth: 1674,
+                naturalHeight: 1378,
+                width: 360,
+                height: 296,
+                src: 'blob:http://127.0.0.1/a.png',
+              },
+            }),
+            createFxlFrame({
+              url: 'blob:b-png',
+              box: { x: 640, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              csp: validCsp,
+              img: {
+                complete: true,
+                naturalWidth: 1674,
+                naturalHeight: 1378,
+                width: 360,
+                height: 296,
+                src: 'blob:http://127.0.0.1/b.png',
+              },
+            }),
+          ],
+        ];
+        return createMockPage({
+          hasFxl: true,
+          fxlHostBox: hostBox,
+          getFrames: () => spreads[idx] ?? [],
+          onKeyPress: (key) => {
+            if (key === 'ArrowRight') idx = 1;
+          },
+          onScreenshot: () => paintedPng,
+        });
+      };
+
+      expect((await check.run(createCtx(makeSpineImgPage({})))).pass).toBe(true);
+      expect((await check.run(createCtx(makeSpineImgPage({ csp: '' })))).pass).toBe(false);
+      expect((await check.run(createCtx(makeSpineImgPage({ text: 'A APPLE PIE fallback' })))).pass).toBe(false);
+    }, 10_000);
+
+    it('lay-pp-images-mixed passes on XHTML + direct spine PNG spreads and fails if spine PNGs render fallback text', async () => {
+      const check = await getCheck('lay-pp-images-mixed');
+      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
+      const paintedPng = buildSolidPng(30, 30, 40, 80, 120);
+      const validCsp =
+        "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; style-src blob:; font-src blob: data:; media-src blob:";
+
+      const makeMixedPage = (cFallbackText: string) => {
+        let idx = 0;
+        const spreads = [
+          [
+            createFxlFrame({
+              url: 'blob:title',
+              box: { x: 300, y: 200, width: 680, height: 560 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              img: { complete: true, naturalWidth: 1674, naturalHeight: 1378, width: 680, height: 560 },
+            }),
+          ],
+          [
+            createFxlFrame({
+              url: 'blob:a',
+              box: { x: 280, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              img: { complete: true, naturalWidth: 1674, naturalHeight: 1378, width: 360, height: 296 },
+            }),
+            createFxlFrame({
+              url: 'blob:b',
+              box: { x: 640, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              img: { complete: true, naturalWidth: 1674, naturalHeight: 1378, width: 360, height: 296 },
+            }),
+          ],
+          [
+            createFxlFrame({
+              url: 'blob:c-png',
+              box: { x: 280, y: 300, width: 360, height: 296 },
+              text: cFallbackText,
+              innerWidth: 1674,
+              innerHeight: 1378,
+              csp: validCsp,
+              img: {
+                complete: true,
+                naturalWidth: 1674,
+                naturalHeight: 1378,
+                width: 360,
+                height: 296,
+                src: 'blob:http://127.0.0.1/c.png',
+              },
+            }),
+            createFxlFrame({
+              url: 'blob:d-png',
+              box: { x: 640, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              csp: validCsp,
+              img: {
+                complete: true,
+                naturalWidth: 1674,
+                naturalHeight: 1378,
+                width: 360,
+                height: 296,
+                src: 'blob:http://127.0.0.1/d.png',
+              },
+            }),
+          ],
+          [
+            createFxlFrame({
+              url: 'blob:e',
+              box: { x: 280, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              img: { complete: true, naturalWidth: 1674, naturalHeight: 1378, width: 360, height: 296 },
+            }),
+            createFxlFrame({
+              url: 'blob:f',
+              box: { x: 640, y: 300, width: 360, height: 296 },
+              text: '',
+              innerWidth: 1674,
+              innerHeight: 1378,
+              img: { complete: true, naturalWidth: 1674, naturalHeight: 1378, width: 360, height: 296 },
+            }),
+          ],
+        ];
+        return createMockPage({
+          hasFxl: true,
+          fxlHostBox: hostBox,
+          getFrames: () => spreads[idx] ?? [],
+          onKeyPress: (key) => {
+            if (key === 'ArrowRight') idx = Math.min(idx + 1, spreads.length - 1);
+          },
+          onScreenshot: () => paintedPng,
+        });
+      };
+
+      expect((await check.run(createCtx(makeMixedPage('')))).pass).toBe(true);
+      expect((await check.run(createCtx(makeMixedPage('Fallback text for C')))).pass).toBe(false);
+    }, 10_000);
 
     it('lay-fxl-orientation-default passes when banner stays hidden and fails if banner appears', async () => {
       const check = await getCheck('lay-fxl-orientation-default');

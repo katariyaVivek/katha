@@ -226,4 +226,70 @@ describe('fixed-layout.js viewport parsing and device-size resolution', () => {
 
     fxl.destroy();
   });
+
+  it('waits for wrapped raster <img> load and sizes fixed-layout iframe from naturalWidth and naturalHeight', async () => {
+    const { FixedLayout, getViewport } = await import('./vendor/foliate-js/fixed-layout.js');
+
+    let imgComplete = false;
+    let imgNaturalWidth = 0;
+    let imgNaturalHeight = 0;
+    const imgListeners = new Map<string, Array<() => void>>();
+
+    const fakeImg = {
+      get complete() {
+        return imgComplete;
+      },
+      get naturalWidth() {
+        return imgNaturalWidth;
+      },
+      get naturalHeight() {
+        return imgNaturalHeight;
+      },
+      addEventListener(type: string, cb: () => void) {
+        const list = imgListeners.get(type) ?? [];
+        list.push(cb);
+        imgListeners.set(type, list);
+      },
+    };
+
+    nextIframeDoc = {
+      documentElement: { localName: 'html' },
+      querySelector(selector: string) {
+        if (selector === 'img') return fakeImg;
+        return null;
+      },
+    } as unknown as Document;
+
+    // Before image finishes loading (0x0), getViewport falls back safely instead of returning 0x0
+    expect(getViewport(nextIframeDoc)).toEqual({ width: 1000, height: 2000 });
+
+    const fxl = new FixedLayout();
+    const section = { load: async () => 'blob:http://127.0.0.1/raster-page-1' };
+    fxl.open({
+      dir: 'ltr',
+      rendition: { layout: 'pre-paginated', spread: 'none' },
+      sections: [section],
+    });
+
+    const goToPromise = fxl.goTo({ index: 0 });
+    // Flush microtasks so section.load() resolves, iframe.src triggers 'load', and #createFrame attaches the img listener
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(imgListeners.get('load')?.length).toBe(1);
+
+    // Complete image decode with natural dimensions
+    imgComplete = true;
+    imgNaturalWidth = 1674;
+    imgNaturalHeight = 1378;
+    for (const cb of imgListeners.get('load') ?? []) {
+      cb();
+    }
+
+    await goToPromise;
+    const iframe = lastCreatedIframes.find((el) => el.src === 'blob:http://127.0.0.1/raster-page-1');
+    expect(iframe).toBeDefined();
+    expect(iframe?.style.width).toBe('1674px');
+    expect(iframe?.style.height).toBe('1378px');
+
+    fxl.destroy();
+  });
 });

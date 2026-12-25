@@ -1619,6 +1619,226 @@ async function checkFxlEmbeddedImages(ctx, { mode }) {
   };
 }
 
+async function inspectWrappedSpineRasterFrame(page, frameInfo, label) {
+  const inspected = await pollUntil(async () => {
+    const res = await frameInfo.frame
+      .evaluate(() => {
+        const cspMeta = document.querySelector('meta[http-equiv="Content-Security-Policy"]');
+        const csp = cspMeta?.getAttribute('content') ?? '';
+        const img = document.querySelector('img');
+        const text = (document.body?.textContent ?? '').trim();
+        if (!img) {
+          return {
+            hasImg: false,
+            csp,
+            rootLocalName: document.documentElement?.localName ?? '',
+            text,
+          };
+        }
+        const rect = img.getBoundingClientRect();
+        return {
+          hasImg: true,
+          csp,
+          rootLocalName: document.documentElement?.localName ?? '',
+          text,
+          src: img.getAttribute('src') ?? '',
+          complete: img.complete,
+          naturalWidth: img.naturalWidth,
+          naturalHeight: img.naturalHeight,
+          width: rect.width,
+          height: rect.height,
+        };
+      })
+      .catch(() => null);
+    if (!res || !res.hasImg) return null;
+    if (!res.complete || res.naturalWidth <= 0 || res.naturalHeight <= 0 || res.width <= 0 || res.height <= 0) {
+      return null;
+    }
+    return res;
+  }, 4000);
+
+  if (!inspected) {
+    return {
+      ok: false,
+      result: { pass: false, detail: `${label} did not render a loaded wrapped spine <img> with non-zero natural dimensions` },
+    };
+  }
+  if (inspected.rootLocalName !== 'html') {
+    return {
+      ok: false,
+      result: { pass: false, detail: `${label} was not wrapped in an XHTML document (root=${inspected.rootLocalName})` },
+    };
+  }
+  if (
+    !inspected.csp.includes("default-src 'none'") ||
+    !inspected.csp.includes("script-src 'none'") ||
+    !inspected.csp.includes('img-src blob: data:') ||
+    !inspected.csp.includes('style-src blob:')
+  ) {
+    return {
+      ok: false,
+      result: { pass: false, detail: `${label} missing STRICT_EPUB_CSP meta tag (got "${inspected.csp}")` },
+    };
+  }
+  if (!inspected.src.startsWith('blob:')) {
+    return {
+      ok: false,
+      result: { pass: false, detail: `${label} <img> src was not a blob: URL (got "${inspected.src}")` },
+    };
+  }
+  if (inspected.text.length > 0) {
+    return {
+      ok: false,
+      result: { pass: false, detail: `${label} rendered unexpected fallback text ("${inspected.text.slice(0, 60)}")` },
+    };
+  }
+  if (
+    Math.abs(frameInfo.innerWidth - inspected.naturalWidth) > 2 ||
+    Math.abs(frameInfo.innerHeight - inspected.naturalHeight) > 2
+  ) {
+    return {
+      ok: false,
+      result: {
+        pass: false,
+        detail: `${label} viewport (${frameInfo.innerWidth}x${frameInfo.innerHeight}) did not match image natural size (${inspected.naturalWidth}x${inspected.naturalHeight})`,
+      },
+    };
+  }
+
+  const png = await screenshotBox(page, frameInfo.box);
+  const painted = countMatchingPixels(png, isNonWhitePixel);
+  if (painted.matches < 500) {
+    return {
+      ok: false,
+      result: {
+        pass: false,
+        detail: `${label} rendered blank/unpainted (${painted.matches} non-white pixels)`,
+      },
+    };
+  }
+
+  return { ok: true, inspected };
+}
+
+async function checkFxlImagesInSpine(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  if (init.frames.length !== 1) {
+    return { pass: false, detail: `Expected single Title spine image frame, got ${init.frames.length} frame(s)` };
+  }
+  const titleCheck = await inspectWrappedSpineRasterFrame(ctx.page, init.frames[0], 'Title spine image');
+  if (!titleCheck.ok) return titleCheck.result;
+
+  const spread2 = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spread2 || spread2.length !== 2) {
+    return { pass: false, detail: `Expected 2-page spine image spread (A + B), got ${spread2?.length ?? 0} frame(s)` };
+  }
+  const flush = isFlushSpreadPair(spread2[0], spread2[1]);
+  if (!flush.ok) {
+    return { pass: false, detail: `Spine image spread A + B not flush (gap=${flush.gap.toFixed(1)}px)` };
+  }
+
+  const pageA = await inspectWrappedSpineRasterFrame(ctx.page, spread2[0], 'Spine image A');
+  if (!pageA.ok) return pageA.result;
+  const pageB = await inspectWrappedSpineRasterFrame(ctx.page, spread2[1], 'Spine image B');
+  if (!pageB.ok) return pageB.result;
+
+  return {
+    pass: true,
+    detail: `Rendered CSP-wrapped spine PNG Title (${titleCheck.inspected.naturalWidth}x${titleCheck.inspected.naturalHeight}) and flush A+B spread (${pageA.inspected.naturalWidth}x${pageA.inspected.naturalHeight}, ${pageB.inspected.naturalWidth}x${pageB.inspected.naturalHeight})`,
+  };
+}
+
+async function checkFxlImagesMixed(ctx) {
+  const init = await ensureFxlSettled(ctx);
+  if (!init.ok) return init.result;
+
+  if (init.frames.length !== 1) {
+    return { pass: false, detail: `Expected single centered XHTML Title page, got ${init.frames.length} frame(s)` };
+  }
+  const centered = isHorizontallyCentered(init.frames[0].box, init.hostBox);
+  if (!centered.ok) {
+    return { pass: false, detail: `Title page was not centered (diff=${centered.diff.toFixed(1)}px)` };
+  }
+
+  const checkEmbeddedImg = async (frameInfo, label) => {
+    const img = await pollUntil(async () => {
+      const res = await frameInfo.frame
+        .evaluate(() => {
+          const el = document.querySelector('img');
+          if (!el) return null;
+          const r = el.getBoundingClientRect();
+          return {
+            complete: el.complete,
+            naturalWidth: el.naturalWidth,
+            naturalHeight: el.naturalHeight,
+            width: r.width,
+            height: r.height,
+          };
+        })
+        .catch(() => null);
+      return res && res.complete && res.naturalWidth > 0 && res.naturalHeight > 0 && res.width > 0 && res.height > 0
+        ? res
+        : null;
+    }, 4000);
+    if (!img) {
+      return { ok: false, result: { pass: false, detail: `${label} embedded <img> did not load` } };
+    }
+    return { ok: true, img };
+  };
+
+  const titleImg = await checkEmbeddedImg(init.frames[0], 'Title XHTML page');
+  if (!titleImg.ok) return titleImg.result;
+
+  // Spread 2: XHTML A + B
+  const spreadAB = await advanceFxlSpread(ctx.page, init.frames);
+  if (!spreadAB || spreadAB.length !== 2) {
+    return { pass: false, detail: `Expected 2-page XHTML spread (A + B), got ${spreadAB?.length ?? 0} frame(s)` };
+  }
+  const flushAB = isFlushSpreadPair(spreadAB[0], spreadAB[1]);
+  if (!flushAB.ok) {
+    return { pass: false, detail: `XHTML spread A + B not flush (gap=${flushAB.gap.toFixed(1)}px)` };
+  }
+  for (let i = 0; i < 2; i += 1) {
+    const res = await checkEmbeddedImg(spreadAB[i], `XHTML spread page ${i === 0 ? 'A' : 'B'}`);
+    if (!res.ok) return res.result;
+  }
+
+  // Spread 3: Direct spine PNG C + D
+  const spreadCD = await advanceFxlSpread(ctx.page, spreadAB);
+  if (!spreadCD || spreadCD.length !== 2) {
+    return { pass: false, detail: `Expected 2-page direct spine PNG spread (C + D), got ${spreadCD?.length ?? 0} frame(s)` };
+  }
+  const flushCD = isFlushSpreadPair(spreadCD[0], spreadCD[1]);
+  if (!flushCD.ok) {
+    return { pass: false, detail: `Direct spine PNG spread C + D not flush (gap=${flushCD.gap.toFixed(1)}px)` };
+  }
+  const pageC = await inspectWrappedSpineRasterFrame(ctx.page, spreadCD[0], 'Direct spine image C');
+  if (!pageC.ok) return pageC.result;
+  const pageD = await inspectWrappedSpineRasterFrame(ctx.page, spreadCD[1], 'Direct spine image D');
+  if (!pageD.ok) return pageD.result;
+
+  // Spread 4: XHTML E + F (confirms seamless continuation after spine PNGs)
+  const spreadEF = await advanceFxlSpread(ctx.page, spreadCD);
+  if (!spreadEF || spreadEF.length !== 2) {
+    return { pass: false, detail: `Expected 2-page XHTML spread (E + F) after spine PNGs, got ${spreadEF?.length ?? 0} frame(s)` };
+  }
+  const flushEF = isFlushSpreadPair(spreadEF[0], spreadEF[1]);
+  if (!flushEF.ok) {
+    return { pass: false, detail: `XHTML spread E + F not flush (gap=${flushEF.gap.toFixed(1)}px)` };
+  }
+  for (let i = 0; i < 2; i += 1) {
+    const res = await checkEmbeddedImg(spreadEF[i], `XHTML spread page ${i === 0 ? 'E' : 'F'}`);
+    if (!res.ok) return res.result;
+  }
+
+  return {
+    pass: true,
+    detail: `Rendered mixed XHTML (Title, A+B, E+F) and CSP-wrapped direct spine PNG spread C+D (${pageC.inspected.naturalWidth}x${pageC.inspected.naturalHeight}, ${pageD.inspected.naturalWidth}x${pageD.inspected.naturalHeight})`,
+  };
+}
+
 async function checkFxlOrientationDefault(ctx) {
   const init = await ensureFxlSettled(ctx);
   if (!init.ok) return init.result;
@@ -4513,5 +4733,19 @@ export const W3C_CHECKS = [
     description:
       'Verifies a pre-paginated SVG-wrapped image book renders its centered Title image and flush 2-page SVG `<image>` spreads with painted pixels.',
     run: (ctx) => checkFxlEmbeddedImages(ctx, { mode: 'svg' }),
+  },
+  {
+    id: 'lay-pp-images-in-spine',
+    group: 'lay',
+    description:
+      'Verifies direct raster PNG spine items render inside STRICT_EPUB_CSP XHTML wrappers with natural fixed-layout dimensions and painted pixels instead of text fallbacks.',
+    run: (ctx) => checkFxlImagesInSpine(ctx),
+  },
+  {
+    id: 'lay-pp-images-mixed',
+    group: 'lay',
+    description:
+      'Verifies a mixed pre-paginated spine renders XHTML pages (Title, A+B, E+F) and direct spine PNG pages (C+D) in order with STRICT_EPUB_CSP and valid dimensions.',
+    run: (ctx) => checkFxlImagesMixed(ctx),
   },
 ];

@@ -23,10 +23,21 @@ const MIME = {
     JS: /\/(x-)?(javascript|ecmascript)/,
 }
 
+const RASTER_SPINE_MEDIA_TYPES = new Set([
+    'image/png',
+    'image/jpeg',
+    'image/jpg',
+    'image/gif',
+    'image/webp',
+    'image/avif',
+    'image/jxl',
+])
+
 const SUPPORTED_SPINE_MEDIA_TYPES = new Set([
     MIME.XHTML,
     MIME.HTML,
     MIME.SVG,
+    ...RASTER_SPINE_MEDIA_TYPES,
 ])
 
 const SUPPORTED_RESOURCE_MEDIA_TYPES = new Set([
@@ -1211,6 +1222,13 @@ ${doc.querySelector('parsererror').innerText}`)
         return this
     }
     async loadDocument(item) {
+        const mime = (item?.mediaType ?? '').split(';')[0].trim().toLowerCase()
+        if (RASTER_SPINE_MEDIA_TYPES.has(mime)) {
+            return this.parser.parseFromString(
+                `<html xmlns="${NS.XHTML}"><head></head><body></body></html>`,
+                MIME.XHTML,
+            )
+        }
         const str = await this.loadText(item.href)
         return this.parser.parseFromString(str, item.mediaType)
     }

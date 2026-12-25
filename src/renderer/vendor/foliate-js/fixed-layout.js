@@ -47,7 +47,9 @@ export const getViewport = (doc, viewport) => {
 
     // if no viewport (possibly with image directly in spine), get image size
     const img = doc.querySelector('img')
-    if (img) return { width: img.naturalWidth, height: img.naturalHeight }
+    if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
+        return { width: img.naturalWidth, height: img.naturalHeight }
+    }
 
     // just show *something*, i guess...
     console.warn(new Error('Missing viewport properties'))
@@ -122,8 +124,15 @@ export class FixedLayout extends HTMLElement {
         this.#root.append(element)
         if (!src) return { blank: true, element, iframe }
         return new Promise(resolve => {
-            iframe.addEventListener('load', () => {
+            iframe.addEventListener('load', async () => {
                 const doc = iframe.contentDocument
+                const img = doc?.querySelector('img')
+                if (img && !img.complete) {
+                    await new Promise(done => {
+                        img.addEventListener('load', done, { once: true })
+                        img.addEventListener('error', done, { once: true })
+                    })
+                }
                 this.dispatchEvent(new CustomEvent('load', { detail: { doc, index } }))
                 const { width, height } = getViewport(doc, this.defaultViewport)
                 resolve({

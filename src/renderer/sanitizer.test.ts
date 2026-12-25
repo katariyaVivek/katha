@@ -2136,6 +2136,135 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(outCss).not.toContain('evil.example');
   });
 
+  it('wraps spine and top-level raster images in STRICT_EPUB_CSP XHTML and revokes all created blob URLs', async () => {
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:raster-spine-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    const target = new EventTarget();
+    const handle = attachSecurityTransforms(target, { spineHrefs: new Set(['EPUB/images/A.png']) });
+
+    // 1. Spine raster image (isSpineItem = true, isTopLevel unset)
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const spineDetail: {
+      data: Blob | string | Promise<Blob | string>;
+      type: string | Promise<string>;
+      name: string;
+    } = {
+      data: new Blob([pngBytes], { type: 'image/png' }),
+      type: 'image/png',
+      name: 'EPUB/images/A.png',
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: spineDetail }));
+
+    const wrappedHtml = await spineDetail.data;
+    expect(await spineDetail.type).toBe('application/xhtml+xml');
+    expect(typeof wrappedHtml).toBe('string');
+    expect(wrappedHtml).toContain(`content="${STRICT_EPUB_CSP}"`);
+    expect(wrappedHtml).toContain('http-equiv="Content-Security-Policy"');
+    expect(wrappedHtml).toContain('href="blob:raster-spine-1"');
+    expect(wrappedHtml).toContain('src="blob:raster-spine-0"');
+    expect(wrappedHtml).not.toContain('style=');
+    expect(wrappedHtml).not.toContain('<style');
+
+    // Verify image blob preserves raw bytes and MIME, and reset stylesheet is text/css
+    expect(createdBlobs).toHaveLength(2);
+    expect(createdBlobs[0]!.blob.type).toBe('image/png');
+    expect(Array.from(new Uint8Array(await createdBlobs[0]!.blob.arrayBuffer()))).toEqual(Array.from(pngBytes));
+    expect(createdBlobs[1]!.blob.type).toBe('text/css');
+    const resetCss = await createdBlobs[1]!.blob.text();
+    expect(resetCss).toContain('max-width: 100%');
+    expect(resetCss).toContain('max-height: 100%');
+
+    // 2. Top-level raster image without spineHrefs match (isTopLevel = true)
+    const topLevelDetail: {
+      data: Blob | string | Promise<Blob | string>;
+      type: string | Promise<string>;
+      name: string;
+      isTopLevel: boolean;
+    } = {
+      data: new Blob([new Uint8Array([0xff, 0xd8, 0xff])], { type: 'image/jpeg' }),
+      type: 'IMAGE/JPEG; charset=binary',
+      name: 'EPUB/images/B.jpg',
+      isTopLevel: true,
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: topLevelDetail }));
+
+    const wrappedJpeg = await topLevelDetail.data;
+    expect(await topLevelDetail.type).toBe('application/xhtml+xml');
+    expect(wrappedJpeg).toContain(`content="${STRICT_EPUB_CSP}"`);
+    expect(wrappedJpeg).toContain('src="blob:raster-spine-2"');
+    expect(wrappedJpeg).toContain('href="blob:raster-spine-3"');
+    expect(createdBlobs[2]!.blob.type).toBe('image/jpeg');
+    expect(createdBlobs[3]!.blob.type).toBe('text/css');
+
+    // 3. Embedded subresource raster image (!isSpineItem && !isTopLevel) passes through untouched
+    const subresourceBlob = new Blob([pngBytes], { type: 'image/png' });
+    const subresourceDetail: {
+      data: Blob | string | Promise<Blob | string>;
+      type: string | Promise<string>;
+      name: string;
+      isTopLevel: boolean;
+    } = {
+      data: subresourceBlob,
+      type: 'image/png',
+      name: 'EPUB/images/inline.png',
+      isTopLevel: false,
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: subresourceDetail }));
+
+    expect(await subresourceDetail.data).toBe(subresourceBlob);
+    expect(await subresourceDetail.type).toBe('image/png');
+    expect(createdBlobs).toHaveLength(4);
+
+    // 4. Revoking handle revokes all image and stylesheet blob URLs cleanly
+    handle.revokeBlobUrls();
+    expect(revokedUrls).toEqual([
+      'blob:raster-spine-0',
+      'blob:raster-spine-1',
+      'blob:raster-spine-2',
+      'blob:raster-spine-3',
+    ]);
+
+    // 5. Async transform completing after revokeBlobUrls() immediately revokes its created URLs
+    let resolveDeferred!: (blob: Blob) => void;
+    const deferredData = new Promise<Blob>((resolve) => {
+      resolveDeferred = resolve;
+    });
+    const lateDetail: {
+      data: Blob | string | Promise<Blob | string>;
+      type: string | Promise<string>;
+      name: string;
+      isTopLevel: boolean;
+    } = {
+      data: deferredData,
+      type: 'image/webp',
+      name: 'EPUB/images/late.webp',
+      isTopLevel: true,
+    };
+    target.dispatchEvent(new CustomEvent('data', { detail: lateDetail }));
+    resolveDeferred(new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46])], { type: 'image/webp' }));
+    await lateDetail.data;
+    expect(revokedUrls).toEqual([
+      'blob:raster-spine-0',
+      'blob:raster-spine-1',
+      'blob:raster-spine-2',
+      'blob:raster-spine-3',
+      'blob:raster-spine-4',
+      'blob:raster-spine-5',
+    ]);
+
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+  });
+
   it('enforces ADR 001 adapter isolation: no file outside src/renderer/ imports from vendor/foliate-js', () => {
     const srcRoot = resolve(process.cwd(), 'src');
     const rendererRoot = resolve(srcRoot, 'renderer');
