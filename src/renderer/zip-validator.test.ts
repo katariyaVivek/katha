@@ -20,6 +20,8 @@ import {
   createPathTraversalEpub,
   createPercentEncodedOpfPathEpub,
   createQuotedGtXmlAttributeEpub,
+  createSpacePaddedOpfAbsoluteHrefEpub,
+  createSpacePaddedOpfTraversalEpub,
   createUnicodePathExtraFieldEpub,
   createValidEpub,
   createZip64SentinelEpub,
@@ -432,5 +434,105 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
       const res = await validateEpubArchive(containerZip);
       expect(res.ok, `container.xml full-path "${containerFullPath}" should be rejected`).toBe(false);
     }
+  });
+
+  it('trims leading and trailing spaces in XML reference paths before absolute, traversal, and emptiness checks', async () => {
+    const makeContainer = (fullPath: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="${fullPath}" media-type="application/oebps-package+xml"/></rootfiles></container>`;
+    const makeOpf = (extraHref: string) =>
+      `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/><item id="item2" href="${extraHref}" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/></spine></package>`;
+
+    const buildWithHref = (href: string, extraEntries: Array<{ name: string; data: string }> = []) =>
+      buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: makeContainer('OEBPS/content.opf'), method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/content.opf', data: makeOpf(href), method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+        ...extraEntries.map((entry) => ({ ...entry, method: ZIP_METHOD_DEFLATE as 0 | 8 })),
+      ]);
+
+    // 1. New SEC-04 fixtures fail with expected violation codes
+    const spacedAbsFixture = await validateEpubArchive(createSpacePaddedOpfAbsoluteHrefEpub());
+    expect(spacedAbsFixture.ok).toBe(false);
+    expect(spacedAbsFixture.violations.some((v) => v.code === 'ABSOLUTE_PATH')).toBe(true);
+
+    const spacedTravFixture = await validateEpubArchive(createSpacePaddedOpfTraversalEpub());
+    expect(spacedTravFixture.ok).toBe(false);
+    expect(spacedTravFixture.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
+
+    // 2. Space-padded absolute, protocol-relative, and drive paths fail with ABSOLUTE_PATH
+    for (const href of [
+      ' /nonexistent.xhtml',
+      '/nonexistent.xhtml ',
+      ' /nonexistent.xhtml ',
+      ' C:/Windows/win.ini',
+      ' //evil.example/ch.xhtml',
+    ]) {
+      const res = await validateEpubArchive(buildWithHref(href));
+      expect(res.ok, `OPF href "${href}" should fail`).toBe(false);
+      expect(
+        res.violations.some((v) => v.code === 'ABSOLUTE_PATH'),
+        `OPF href "${href}" expected ABSOLUTE_PATH, got ${res.violations.map((v) => v.code).join(', ')}`,
+      ).toBe(true);
+    }
+
+    // 3. Space-padded parent traversal fails with PATH_TRAVERSAL
+    for (const href of [' ../../outside.xhtml', '../../outside.xhtml ', '../.. ', ' ../.. ']) {
+      const res = await validateEpubArchive(buildWithHref(href));
+      expect(res.ok, `OPF href "${href}" should fail`).toBe(false);
+      expect(
+        res.violations.some((v) => v.code === 'PATH_TRAVERSAL'),
+        `OPF href "${href}" expected PATH_TRAVERSAL, got ${res.violations.map((v) => v.code).join(', ')}`,
+      ).toBe(true);
+    }
+
+    // 4. Percent-encoded %20-padded absolute and traversal paths fail even when target exists in archive
+    const existingTarget = [{ name: 'target.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>' }];
+    for (const href of ['%20/nonexistent.xhtml', '%20/target.xhtml', '%20C:/Windows/win.ini']) {
+      const res = await validateEpubArchive(buildWithHref(href, existingTarget));
+      expect(res.ok, `OPF href "${href}" should fail`).toBe(false);
+      expect(
+        res.violations.some((v) => v.code === 'ABSOLUTE_PATH'),
+        `OPF href "${href}" expected ABSOLUTE_PATH, got ${res.violations.map((v) => v.code).join(', ')}`,
+      ).toBe(true);
+    }
+    for (const href of ['%20../../outside.xhtml', '%20../../target.xhtml', '../..%20']) {
+      const res = await validateEpubArchive(buildWithHref(href, existingTarget));
+      expect(res.ok, `OPF href "${href}" should fail`).toBe(false);
+      expect(
+        res.violations.some((v) => v.code === 'PATH_TRAVERSAL'),
+        `OPF href "${href}" expected PATH_TRAVERSAL, got ${res.violations.map((v) => v.code).join(', ')}`,
+      ).toBe(true);
+    }
+
+    // 5. Whitespace-only and control-character references fail with INVALID_ENTRY_NAME
+    for (const href of ['   ', '%20%20', '   #section1', '\t../../outside.xhtml', '\n/outside.xhtml']) {
+      const res = await validateEpubArchive(buildWithHref(href));
+      expect(res.ok, `OPF href "${JSON.stringify(href)}" should fail`).toBe(false);
+      expect(
+        res.violations.some((v) => v.code === 'INVALID_ENTRY_NAME'),
+        `OPF href "${JSON.stringify(href)}" expected INVALID_ENTRY_NAME, got ${res.violations.map((v) => v.code).join(', ')}`,
+      ).toBe(true);
+    }
+
+    // 6. Space-padded META-INF/container.xml full-path escapes still fail
+    for (const containerFullPath of [' /OEBPS/content.opf', ' ../../OEBPS/content.opf', '../.. ', '   ']) {
+      const containerZip = buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: makeContainer(containerFullPath), method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/content.opf', data: makeOpf('chapter1.xhtml'), method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>', method: ZIP_METHOD_DEFLATE },
+      ]);
+      const res = await validateEpubArchive(containerZip);
+      expect(res.ok, `container.xml full-path "${containerFullPath}" should be rejected`).toBe(false);
+    }
+
+    // 7. Legitimate filenames with internal spaces still pass
+    const internalSpaceZip = buildWithHref('my folder/chapter 2.xhtml', [
+      { name: 'OEBPS/my folder/chapter 2.xhtml', data: '<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>' },
+    ]);
+    const internalSpaceRes = await validateEpubArchive(internalSpaceZip);
+    expect(internalSpaceRes.ok).toBe(true);
+    expect(internalSpaceRes.violations).toEqual([]);
   });
 });
