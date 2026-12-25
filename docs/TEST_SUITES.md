@@ -174,6 +174,43 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `scr-readingsystem-support` | `scr` | Verifies whether `navigator.epubReadingSystem` is exposed to spine-level scripts. |
 | `sec-untrusted-consent_network` | `sec` | Verifies chapter content renders while remote CSS/JS resources in an untrusted EPUB are not fetched or applied without reader consent. |
 | `sec-untrusted-consent_scripting` | `sec` | Verifies inline, external, and iframe scripts in an untrusted EPUB do not execute without reader consent. |
+| `fxl-page-spread-break` | `fxl` | Verifies `page-spread-left` and `page-spread-right` take precedence over CSS `page-break-before`, rendering two flush 2-page synthetic spreads. |
+| `fxl-page-spread-center` | `fxl` | Verifies `rendition:page-spread-center` displays Page 1 horizontally centered alone, followed by a 2-page synthetic spread. |
+| `lay-fxl-layout-default` | `lay` | Verifies omitted `rendition:layout` defaults to reflowable `<foliate-paginator>` and reflows text height on viewport resize. |
+| `lay-fxl-layout-pre-paginated` | `lay` | Verifies `rendition:layout=pre-paginated` displays all 4 spine items as fixed 900x600 pages in spine order. |
+| `lay-fxl-layout-pre-paginated-spreads` | `lay` | Verifies pre-paginated synthetic spreads display consecutive pages side-by-side with a flush 0px gap. |
+| `lay-fxl-spread-auto` | `lay` | Verifies `rendition:spread=auto` displays flush 2-page synthetic spreads in landscape (1280x800) and single pages in portrait (600x1000). |
+| `lay-fxl-spread-default` | `lay` | Verifies omitted `rendition:spread` defaults to `auto`, displaying flush 2-page spreads in landscape and single pages in portrait. |
+| `lay-fxl-spread-both` | `lay` | Verifies `rendition:spread=both` maintains flush 2-page synthetic spreads in both landscape (1280x800) and portrait (600x1000). |
+| `lay-fxl-spread-landscape` | `lay` | Verifies `rendition:spread=landscape` displays flush 2-page synthetic spreads in landscape (1280x800) and single pages in portrait (600x1000). |
+| `lay-fxl-spread-none` | `lay` | Verifies `rendition:spread=none` displays every spine item individually and centered without synthetic spreads. |
+| `lay-fxl-page-spread-left` | `lay` | Verifies `page-spread-left` places Page 2 on the left half of the synthetic spread. |
+| `lay-fxl-page-spread-right` | `lay` | Verifies `page-spread-right` places Page 1 on the right half of the synthetic spread. |
+| `lay-fxl-page-spread-combined` | `lay` | Verifies adjacent `page-spread-left` (Page 2) and `page-spread-right` (Page 3) spine items pair in a flush synthetic spread. |
+| `lay-fxl-xhtml-icb` | `lay` | Verifies XHTML content outside the 900x600 viewport ICB is clipped with zero visible red overflow pixels. |
+| `lay-fxl-xhtml-icb_multi` | `lay` | Verifies per-page XHTML ICB dimensions clip red overflow on Page 1 (900x600) and reveal the red band on Page 2 (1400x600). |
+| `lay-fxl-svg-icb_multi` | `lay` | Verifies per-page SVG `viewBox` ICB clips the green star band on Page 2 (900x600) and reveals it on Page 3 (1200x600). |
+| `lay-fxl-xhtml-icb_invalid_meta` | `lay` | Verifies valid `width` and `height` tokens are extracted despite invalid trailing viewport meta tokens, clipping red overflow on both pages. |
+| `lay-fxl-xhtml-icb_multi_declarations` | `lay` | Verifies only the first `<meta name="viewport">` tag is retained on Page 2, matching Page 1 at 1000x600 with identical geometry and red band. |
+| `lay-fxl-xhtml-icb_units` | `lay` | Verifies length units (`px`, `mm`) in viewport declarations are ignored as pixels, matching Page 1 at 1000x600 with identical geometry and red band. |
+| `lay-fxl-xhtml-icb_repeated-in-meta` | `lay` | Verifies first-wins resolution for repeated `width`/`height` keys inside a single viewport meta tag, clipping red overflow at 900x600 on both pages. |
+| `lay-fxl-xhtml-icb_device_sizes` | `lay` | Verifies `width=device-width, height=device-height` sizes the ICB to the host viewport, exposes the red overflow band, and updates dynamically on resize. |
+| `lay-pp-layout-default` | `lay` | Verifies omitted `rendition:layout` defaults to reflowable `<foliate-paginator>` and reflows text height on viewport resize. |
+| `lay-pp-layout-pre-paginated` | `lay` | Verifies `rendition:layout=pre-paginated` displays all 4 spine items as fixed 900x600 pages in spine order. |
+| `lay-pp-layout-pre-paginated-spreads` | `lay` | Verifies pre-paginated synthetic spreads display consecutive pages side-by-side with a flush 0px gap. |
+| `lay-pp-page-spread-combined` | `lay` | Verifies adjacent `page-spread-left` (Page 2) and `page-spread-right` (Page 3) spine items pair in a flush synthetic spread. |
+| `lay-pp-page-spread-left` | `lay` | Verifies `page-spread-left` places Page 2 on the left half of the synthetic spread. |
+| `lay-pp-page-spread-right` | `lay` | Verifies `page-spread-right` places Page 1 on the right half of the synthetic spread. |
+| `lay-pp-spread-none` | `lay` | Verifies `rendition:spread=none` displays every spine item individually and centered without synthetic spreads. |
+| `lay-pp-svg-icb_multi` | `lay` | Verifies per-page SVG `viewBox` ICB clips the green star band on Page 2 (900x600) and reveals it on Page 3 (1200x600). |
+| `lay-pp-xhtml-icb` | `lay` | Verifies XHTML content outside the 900x600 viewport ICB is clipped with zero visible red overflow pixels. |
+| `lay-pp-xhtml-icb_invalid_meta` | `lay` | Verifies valid `width` and `height` tokens are extracted despite invalid trailing viewport meta tokens, clipping red overflow on both pages. |
+| `lay-pp-xhtml-icb_multi` | `lay` | Verifies per-page XHTML ICB dimensions clip red overflow on Page 1 (900x600) and reveal the red band on Page 2 (1400x600). |
+| `lay-pp-xhtml-icb_multi_declarations` | `lay` | Verifies only the first `<meta name="viewport">` tag is retained on Page 2, matching Page 1 at 1000x600 with identical geometry and red band. |
+| `lay-pp-xhtml-icb_repeated-in-meta` | `lay` | Verifies first-wins resolution for repeated `width`/`height` keys inside a single viewport meta tag, clipping red overflow at 900x600 on both pages. |
+| `lay-pp-xhtml-icb_units` | `lay` | Verifies length units (`px`, `mm`) in viewport declarations are ignored as pixels, matching Page 1 at 1000x600 with identical geometry and red band. |
+| `lay-pp-embedded-images` | `lay` | Verifies a pre-paginated XHTML book renders its centered Title image and flush 2-page embedded-image spreads with valid natural dimensions. |
+| `lay-pp-embedded-images-svg` | `lay` | Verifies a pre-paginated SVG-wrapped image book renders its centered Title image and flush 2-page SVG `<image>` spreads with painted pixels. |
 
 ## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
 

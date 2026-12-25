@@ -945,6 +945,10 @@ main#app:focus-visible {
   min-height: 0;
 }
 
+foliate-fxl.katha-foliate-view {
+  display: flex;
+}
+
 .footnote-dialog {
   display: flex;
   flex-direction: column;
