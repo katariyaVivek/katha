@@ -8,6 +8,7 @@ import {
   createBackslashUrlMarkerAttributionsrcEpub,
   createContainerPathTraversalEpub,
   createCorruptedCrc32Epub,
+  createCyclicOpfRefinesEpub,
   createDuplicateEntryEpub,
   createExcessiveEntriesEpub,
   createExecutableDataUriEpub,
@@ -16,7 +17,9 @@ import {
   createInlineScriptEpub,
   createJavascriptLinkEpub,
   createLocalHeaderMismatchEpub,
+  createMalformedOpfPrefixEpub,
   createOpfManifestTraversalEpub,
+  createOpfRefinesDagEpub,
   createPathTraversalEpub,
   createRemoteResourceEpub,
   createRemoteSrcsetEpub,
@@ -170,6 +173,26 @@ describe('offline adversarial EPUB fixture generator', () => {
     const corruptedCrc = validateZipArchive(createCorruptedCrc32Epub());
     expect(corruptedCrc.ok).toBe(false);
     expect(corruptedCrc.violations.some((v) => v.code === 'CRC32_MISMATCH')).toBe(true);
+  });
+
+  it('builds structurally valid SEC-03 OPF metadata DoS fixtures', () => {
+    const cyclicEpub = createCyclicOpfRefinesEpub();
+    expect(validateZipArchive(cyclicEpub).ok).toBe(true);
+    const cyclicOpf = readEntryText(cyclicEpub, 'OEBPS/content.opf');
+    expect(cyclicOpf).toContain('refines="#self-ref"');
+    expect(cyclicOpf).toContain('refines="#cycle-a"');
+    expect(cyclicOpf).toContain('refines="#cycle-b"');
+
+    const dagEpub = createOpfRefinesDagEpub();
+    expect(validateZipArchive(dagEpub).ok).toBe(true);
+    const dagOpf = readEntryText(dagEpub, 'OEBPS/content.opf');
+    expect(dagOpf).toContain('id="dag-0"');
+    expect(dagOpf).toContain('id="dag-18"');
+
+    const prefixEpub = createMalformedOpfPrefixEpub();
+    expect(validateZipArchive(prefixEpub).ok).toBe(true);
+    const prefixOpf = readEntryText(prefixEpub, 'OEBPS/content.opf');
+    expect(prefixOpf).toContain('prefix="a: a: a: ');
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {

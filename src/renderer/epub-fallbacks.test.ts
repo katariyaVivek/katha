@@ -38,6 +38,10 @@ class MiniElement {
     return this.attributes.find((a) => a.name === name)?.value ?? null;
   }
 
+  hasAttribute(name: string): boolean {
+    return this.getAttribute(name) !== null;
+  }
+
   setAttribute(name: string, value: string): void {
     const existing = this.attributes.find((a) => a.name === name);
     if (existing) existing.value = value;
@@ -708,6 +712,244 @@ describe('EPUB OPF manifest fallbacks and malformed XHTML reporting', () => {
     expect(doc.documentElement.namespaceURI).toBe('http://www.w3.org/1999/xhtml');
     expect(doc.querySelector('parsererror')).toBeNull();
 
+    book.destroy();
+  });
+});
+
+describe('EPUB OPF metadata refines recursion and prefix parsing bounds', () => {
+  it('handles self-refining and mutually cyclic <meta refines> without overflowing the stack', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:cyclic-refines-1</dc:identifier>
+    <dc:title id="self-ref">Cyclic Title</dc:title>
+    <dc:language>en</dc:language>
+    <meta id="self-ref" refines="#self-ref" property="title-type">main</meta>
+    <meta id="cycle-a" property="belongs-to-collection">Cyclic Collection</meta>
+    <meta id="cycle-b" refines="#cycle-a" property="collection-type">set</meta>
+    <meta id="cycle-a" refines="#cycle-b" property="group-position">2</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello</p></body></html>',
+      }),
+    ).init();
+
+    const meta = book.metadata as Record<string, unknown>;
+    expect(meta.title).toBe('Cyclic Title');
+    expect(meta.language).toBe('en');
+    expect((meta.belongsTo as Record<string, unknown> | undefined)?.collection).toBe('Cyclic Collection');
+    book.destroy();
+  });
+
+  it('bounds duplicate-ID <meta refines> DAGs without exponential blowup', async () => {
+    stubXmlGlobals();
+
+    const levels = 20;
+    const dagMetas: string[] = [];
+    for (let level = 1; level <= levels; level++) {
+      dagMetas.push(`<meta id="dag-${level}" refines="#dag-${level - 1}" property="custom:a">a-${level}</meta>`);
+      dagMetas.push(`<meta id="dag-${level}" refines="#dag-${level - 1}" property="custom:b">b-${level}</meta>`);
+    }
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:dag-refines-1</dc:identifier>
+    <dc:title id="dag-0">DAG Title</dc:title>
+    <dc:language>en</dc:language>
+    ${dagMetas.join('\n    ')}
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const start = performance.now();
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello</p></body></html>',
+      }),
+    ).init();
+    const elapsedMs = performance.now() - start;
+
+    expect(book.metadata?.title).toBe('DAG Title');
+    expect(elapsedMs).toBeLessThan(250);
+    book.destroy();
+  });
+
+  it('parses long malformed OPF prefix attributes in bounded linear time and caps prefix count', async () => {
+    stubXmlGlobals();
+
+    const longMalformedPrefix = 'a: '.repeat(8_000);
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" prefix="${longMalformedPrefix}">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:malformed-prefix-1</dc:identifier>
+    <dc:title>Prefix Bound Book</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const start = performance.now();
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello</p></body></html>',
+      }),
+    ).init();
+    const elapsedMs = performance.now() - start;
+
+    expect(book.metadata?.title).toBe('Prefix Bound Book');
+    expect(elapsedMs).toBeLessThan(250);
+    book.destroy();
+
+    // Verify prefix entry cap (entries beyond 256 are ignored)
+    const manyPrefixes = Array.from({ length: 270 }, (_, i) => `p${i}: https://example.org/p${i}/`).join(' ');
+    const cappedOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" prefix="${manyPrefixes} rcap: http://www.idpf.org/vocab/rendition/#">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:capped-prefix-1</dc:identifier>
+    <dc:title>Capped Prefix Book</dc:title>
+    <meta property="rcap:layout">pre-paginated</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const cappedBook = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': cappedOpf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello</p></body></html>',
+      }),
+    ).init();
+
+    expect(cappedBook.rendition?.layout).toBeUndefined();
+    cappedBook.destroy();
+  });
+
+  it('does not attach #null or # refinements to elements with missing or empty id attributes', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:null-id-refines-1</dc:identifier>
+    <dc:title>No Id Title</dc:title>
+    <dc:creator id="">Empty Id Author</dc:creator>
+    <meta refines="#null" property="file-as">Injected Null Sort</meta>
+    <meta refines="#" property="file-as">Injected Empty Sort</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello</p></body></html>',
+      }),
+    ).init();
+
+    const meta = book.metadata as Record<string, unknown>;
+    expect(meta.title).toBe('No Id Title');
+    expect(meta.sortAs).toBeUndefined();
+    expect(meta.author).toBe('Empty Id Author');
+    book.destroy();
+  });
+
+  it('preserves valid EPUB 3 multi-line prefixes, URLs with colons, refinements, and shared acyclic nodes', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid"
+  prefix="
+    customr:
+      http://www.idpf.org/vocab/rendition/#
+    customm:   https://example.org:8443/vocab/
+  ">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xml:lang="en">
+    <dc:identifier id="uid">urn:uuid:valid-epub3-meta-1</dc:identifier>
+    <dc:title id="t-main">The Main Title</dc:title>
+    <meta refines="#t-main" property="title-type">main</meta>
+    <meta refines="#t-main" property="file-as">Main Title, The</meta>
+    <meta refines="#t-main" property="alternate-script" xml:lang="fr">Le Titre Principal</meta>
+    <dc:title id="t-sub">A Subtitle</dc:title>
+    <meta refines="#t-sub" property="title-type">subtitle</meta>
+    <dc:creator id="shared-c">Jane Doe</dc:creator>
+    <dc:creator id="shared-c">Author Two</dc:creator>
+    <meta refines="#shared-c" property="role" scheme="marc:relators">edt</meta>
+    <meta refines="#shared-c" property="file-as">Shared Sort</meta>
+    <meta property="customr:layout">pre-paginated</meta>
+    <meta property="dcterms:modified">2026-05-01T12:00:00Z</meta>
+    <meta id="col1" property="belongs-to-collection">Great Works</meta>
+    <meta refines="#col1" property="collection-type">set</meta>
+    <meta refines="#col1" property="group-position">3</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Hello</p></body></html>',
+      }),
+    ).init();
+
+    const meta = book.metadata as Record<string, unknown>;
+    expect(meta.title).toEqual({ en: 'The Main Title', fr: 'Le Titre Principal' });
+    expect(meta.sortAs).toBe('Main Title, The');
+    expect(meta.subtitle).toBe('A Subtitle');
+    expect(meta.modified).toBe('2026-05-01T12:00:00Z');
+    expect(meta.editor).toEqual([
+      { name: 'Jane Doe', sortAs: 'Shared Sort', role: 'edt' },
+      { name: 'Author Two', sortAs: 'Shared Sort', role: 'edt' },
+    ]);
+    expect((meta.belongsTo as Record<string, unknown> | undefined)?.collection).toEqual({
+      name: 'Great Works',
+      position: '3',
+    });
+    expect(book.rendition?.layout).toBe('pre-paginated');
     book.destroy();
   });
 });
