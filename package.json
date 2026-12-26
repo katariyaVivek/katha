@@ -26,6 +26,7 @@
     "scores:check": "node scripts/check-scores.mjs",
     "scores:report": "node scripts/scores-report.mjs",
     "scores:pdnc": "node scripts/pdnc-run.mjs",
+    "scores:pdnc:record": "node scripts/pdnc-record-ai.mjs",
     "scores:w3c": "node scripts/w3c-run.mjs",
     "scores:w3c:report": "node scripts/w3c-report.mjs",
     "scores:daisy": "node scripts/daisy-run.mjs"

@@ -1,10 +1,10 @@
-import { validateAiStoryAnalysisResponse } from './fixture-provider';
+import { validateAiStoryAnalysisResponse } from './fixture-provider.ts';
 import type {
   AiProvider,
   AiProviderRequestOptions,
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
-} from './types';
+} from './types.ts';
 
 export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_API_VERSION = '2023-06-01';

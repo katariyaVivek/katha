@@ -6,7 +6,7 @@ import type {
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
   AiSuggestionConfidence,
-} from './types';
+} from './types.ts';
 
 export interface RecordedAiFixture {
   readonly id: string;

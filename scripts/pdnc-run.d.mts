@@ -1,14 +1,18 @@
+import type { AiProvider } from '../src/ai/types.ts';
 import type {
   AnalyzeStoryInput,
   StoryAnalysisResult,
   TextSpan,
 } from '../src/analysis/types.ts';
+import type { NovelAiScoreResult } from './pdnc-ai.d.mts';
 
 export type PdncSplit = 'dev' | 'heldOut';
 
 export interface PdncRunArgs {
   corpusDir: string;
   scoreFile: string;
+  fixturesDir?: string;
+  strictFixtures?: boolean;
 }
 
 export interface PdncCharacterRecord {
@@ -116,4 +120,31 @@ export declare function parseQuotationInfoCsv(
 ): PdncQuotationRecord[];
 export declare function scoreNovel(input: ScoreNovelInput): NovelScoreResult;
 export declare function listPdncNovels(corpusDir?: string): string[];
+export interface RunPdncScoringWithAiOptions extends RunPdncScoringOptions {
+  fixturesDir?: string;
+  strictFixtures?: boolean;
+  maxChapterChars?: number;
+  providerForNovel?: (slug: string) => AiProvider | null;
+}
+
+export interface AiSplitTotals {
+  novels: number;
+  correctSpeakers: number;
+  totalQuotations: number;
+  chaptersWithAi: number;
+  chaptersFallback: number;
+}
+
+export interface RunPdncScoringWithAiResult extends RunPdncScoringResult {
+  aiNovelResults: NovelAiScoreResult[];
+  aiTotals: {
+    overall: AiSplitTotals;
+    dev: AiSplitTotals;
+    heldOut: AiSplitTotals;
+  };
+}
+
 export declare function runPdncScoring(options?: RunPdncScoringOptions): RunPdncScoringResult;
+export declare function runPdncScoringWithAi(
+  options?: RunPdncScoringWithAiOptions,
+): Promise<RunPdncScoringWithAiResult>;

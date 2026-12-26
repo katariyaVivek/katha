@@ -1,6 +1,6 @@
 // Pure, erasable TypeScript module for spoiler-free AI story refinement:
 // request building, strict validation, rule-preserving merging, and reader corrections.
-import { extractQuotations } from '../analysis/quotations';
+import { extractQuotations } from '../analysis/quotations.ts';
 import type {
   AnalysisQuotationInput,
   CharacterRelation,
@@ -8,13 +8,13 @@ import type {
   QuotationAttribution,
   StoryAnalysisResult,
   StoryItemSource,
-} from '../analysis/types';
+} from '../analysis/types.ts';
 import type {
   AiCharacterSuggestion,
   AiSpeakerSuggestion,
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
-} from './types';
+} from './types.ts';
 
 export const MAX_AI_DESCRIPTION_LENGTH = 240;
 

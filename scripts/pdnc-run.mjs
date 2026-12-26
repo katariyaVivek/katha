@@ -7,6 +7,11 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { analyzeStory, buildRelationshipMap } from '../src/analysis/index.ts';
 import { HELD_OUT_NOVEL_SLUGS, parseAliasesField, parseCsv } from './check-pdnc-leakage.mjs';
+import {
+  DEFAULT_PDNC_FIXTURES_DIR,
+  createPdncFixtureProviderForNovel,
+  evaluateNovelWithAi,
+} from './pdnc-ai.mjs';
 import { validateScoreMap } from './score-schema.mjs';
 
 export const DEFAULT_CORPUS_DIR = '.suites/pdnc/data';
@@ -46,6 +51,8 @@ function removeStaleScoreFile(scoreFile) {
 export function parsePdncRunArgs(argv = process.argv.slice(2)) {
   let corpusDir = DEFAULT_CORPUS_DIR;
   let scoreFile = DEFAULT_SCORE_FILE;
+  let fixturesDir;
+  let strictFixtures = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -75,12 +82,32 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
         throw new Error('--score-file requires a file path argument');
       }
       scoreFile = value;
+    } else if (arg === '--fixtures-dir') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) {
+        throw new Error('--fixtures-dir requires a directory path argument');
+      }
+      fixturesDir = next;
+      i += 1;
+    } else if (arg.startsWith('--fixtures-dir=')) {
+      const value = arg.slice('--fixtures-dir='.length);
+      if (!value) {
+        throw new Error('--fixtures-dir requires a directory path argument');
+      }
+      fixturesDir = value;
+    } else if (arg === '--strict-fixtures') {
+      strictFixtures = true;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
 
-  return { corpusDir, scoreFile };
+  return {
+    corpusDir,
+    scoreFile,
+    ...(fixturesDir !== undefined ? { fixturesDir } : {}),
+    ...(strictFixtures ? { strictFixtures } : {}),
+  };
 }
 
 export function parseQuoteByteSpans(raw, source) {
@@ -614,16 +641,143 @@ export function runPdncScoring(options = {}) {
   return { scores, novelResults, totals };
 }
 
-function main() {
-  const { corpusDir, scoreFile } = parsePdncRunArgs(process.argv.slice(2));
-  runPdncScoring({ corpusDir, scoreFile });
+export async function runPdncScoringWithAi(options = {}) {
+  const corpusDir = options.corpusDir ?? DEFAULT_CORPUS_DIR;
+  const scoreFile = options.scoreFile ?? DEFAULT_SCORE_FILE;
+  const fixturesDir = options.fixturesDir ?? DEFAULT_PDNC_FIXTURES_DIR;
+  const strictFixtures = options.strictFixtures === true;
+  const analyze = options.analyze ?? analyzeStory;
+  const providerForNovel =
+    options.providerForNovel ??
+    ((slug) => createPdncFixtureProviderForNovel(fixturesDir, slug));
+  const quiet = options.quiet ?? false;
+
+  // Run rule-based scoring first (also cleans stale scoreFile and validates corpus).
+  const ruleRun = runPdncScoring({
+    corpusDir,
+    scoreFile,
+    analyze,
+    quiet: true,
+  });
+
+  const slugs = listPdncNovels(corpusDir);
+  const aiTotals = {
+    overall: { novels: 0, correctSpeakers: 0, totalQuotations: 0, chaptersWithAi: 0, chaptersFallback: 0 },
+    dev: { novels: 0, correctSpeakers: 0, totalQuotations: 0, chaptersWithAi: 0, chaptersFallback: 0 },
+    heldOut: { novels: 0, correctSpeakers: 0, totalQuotations: 0, chaptersWithAi: 0, chaptersFallback: 0 },
+  };
+  const aiNovelResults = [];
+
+  for (const slug of slugs) {
+    const novelDir = join(corpusDir, slug);
+    const novelTextPath = join(novelDir, 'novel_text.txt');
+    const characterInfoPath = join(novelDir, 'character_info.csv');
+    const quotationInfoPath = join(novelDir, 'quotation_info.csv');
+
+    const novelText = readFileSync(novelTextPath, 'utf8');
+    const { aliasToCanonicalId } = parseCharacterInfoCsv(
+      readFileSync(characterInfoPath, 'utf8'),
+      characterInfoPath,
+    );
+    const quotations = parseQuotationInfoCsv(
+      readFileSync(quotationInfoPath, 'utf8'),
+      aliasToCanonicalId,
+      quotationInfoPath,
+    );
+
+    const provider = providerForNovel(slug);
+    const aiResult = await evaluateNovelWithAi({
+      slug,
+      novelText,
+      aliasToCanonicalId,
+      quotations,
+      provider,
+      analyze,
+      strictFixtures,
+      ...(options.maxChapterChars !== undefined ? { maxChapterChars: options.maxChapterChars } : {}),
+    });
+    aiNovelResults.push(aiResult);
+
+    for (const bucket of [aiTotals.overall, aiTotals[aiResult.split]]) {
+      bucket.novels += 1;
+      bucket.correctSpeakers += aiResult.correctSpeakers;
+      bucket.totalQuotations += aiResult.totalQuotations;
+      bucket.chaptersWithAi += aiResult.chaptersWithAi;
+      bucket.chaptersFallback += aiResult.chaptersFallback;
+    }
+  }
+
+  const scores = {
+    ...ruleRun.scores,
+    'pdnc.speakerAccuracy.ai': {
+      value: roundScore(aiTotals.overall.correctSpeakers, aiTotals.overall.totalQuotations),
+      better: 'higher',
+    },
+    'pdnc.speakerAccuracy.ai.dev': {
+      value: roundScore(aiTotals.dev.correctSpeakers, aiTotals.dev.totalQuotations),
+      better: 'higher',
+    },
+    'pdnc.speakerAccuracy.ai.heldOut': {
+      value: roundScore(aiTotals.heldOut.correctSpeakers, aiTotals.heldOut.totalQuotations),
+      better: 'higher',
+    },
+  };
+
+  validateScoreMap(scores, scoreFile);
+  mkdirSync(dirname(scoreFile), { recursive: true });
+  writeFileSync(scoreFile, JSON.stringify(scores, null, 2) + '\n');
+
+  if (!quiet) {
+    const { totals } = ruleRun;
+    console.log(
+      `PDNC overall (${totals.overall.novels} novels, ${totals.overall.totalQuotations} quotes, ${totals.overall.totalCharacters} characters): ` +
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai'].value}, ` +
+        `characterRecall=${scores['pdnc.characterRecall'].value}, ` +
+        `characterPrecision=${scores['pdnc.characterPrecision'].value}, characterF1=${scores['pdnc.characterF1'].value}, ` +
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement'].value}`,
+    );
+    console.log(
+      `PDNC dev     (${totals.dev.novels} novels, ${totals.dev.totalQuotations} quotes, ${totals.dev.totalCharacters} characters): ` +
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy.dev'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai.dev'].value}, ` +
+        `characterRecall=${scores['pdnc.characterRecall.dev'].value}, ` +
+        `characterPrecision=${scores['pdnc.characterPrecision.dev'].value}, characterF1=${scores['pdnc.characterF1.dev'].value}, ` +
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.dev'].value}`,
+    );
+    console.log(
+      `PDNC heldOut (${totals.heldOut.novels} novels, ${totals.heldOut.totalQuotations} quotes, ${totals.heldOut.totalCharacters} characters): ` +
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy.heldOut'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai.heldOut'].value}, ` +
+        `characterRecall=${scores['pdnc.characterRecall.heldOut'].value}, ` +
+        `characterPrecision=${scores['pdnc.characterPrecision.heldOut'].value}, characterF1=${scores['pdnc.characterF1.heldOut'].value}, ` +
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.heldOut'].value}`,
+    );
+    console.log(
+      `PDNC AI replay: ${aiTotals.overall.chaptersWithAi} chapter(s) replayed from fixtures, ${aiTotals.overall.chaptersFallback} chapter(s) rule fallback`,
+    );
+    console.log(`Wrote ${scoreFile} (${Object.keys(scores).length} metrics)`);
+  }
+
+  return {
+    scores,
+    novelResults: ruleRun.novelResults,
+    totals: ruleRun.totals,
+    aiNovelResults,
+    aiTotals,
+  };
+}
+
+async function main() {
+  const args = parsePdncRunArgs(process.argv.slice(2));
+  await runPdncScoringWithAi({
+    corpusDir: args.corpusDir,
+    scoreFile: args.scoreFile,
+    ...(args.fixturesDir !== undefined ? { fixturesDir: args.fixturesDir } : {}),
+    ...(args.strictFixtures ? { strictFixtures: args.strictFixtures } : {}),
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
-  }
+  });
 }

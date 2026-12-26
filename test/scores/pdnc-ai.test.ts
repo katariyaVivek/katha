@@ -1,0 +1,525 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { AiProvider, AiStoryAnalysisRequest, AiStoryAnalysisResponse } from '../../src/ai/types.ts';
+import type { AnalyzeStoryInput } from '../../src/analysis/types.ts';
+import { HELD_OUT_NOVEL_SLUGS } from '../../scripts/check-pdnc-leakage.mjs';
+import {
+  assertFixtureContainsNoSecrets,
+  buildPdncFixtureId,
+  createPdncFixtureProviderForNovel,
+  evaluateNovelWithAi,
+  loadNovelAiFixtures,
+  parseNovelAiFixtureFile,
+  splitNovelIntoChapters,
+} from '../../scripts/pdnc-ai.mjs';
+import { parseRecordArgs, recordPdncAiFixtures } from '../../scripts/pdnc-record-ai.mjs';
+import {
+  parseCharacterInfoCsv,
+  parsePdncRunArgs,
+  parseQuotationInfoCsv,
+  roundScore,
+  runPdncScoringWithAi,
+} from '../../scripts/pdnc-run.mjs';
+
+const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
+const RECORD_SCRIPT = join(REPO_ROOT, 'scripts', 'pdnc-record-ai.mjs');
+const RUN_SCRIPT = join(REPO_ROOT, 'scripts', 'pdnc-run.mjs');
+const CHECK_SCORES_SCRIPT = join(REPO_ROOT, 'scripts', 'check-scores.mjs');
+const LIVE_WORKFLOW_PATH = join(REPO_ROOT, '.github', 'workflows', 'pdnc-ai-eval.yml');
+
+const tempDirs: string[] = [];
+
+function createTempDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'katha-pdnc-ai-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function writeSyntheticNovel(
+  corpusDir: string,
+  slug: string,
+  options: {
+    text: string;
+    characterRows: string[];
+    quotationRows: string[];
+  },
+): void {
+  const novelDir = join(corpusDir, slug);
+  mkdirSync(novelDir, { recursive: true });
+  writeFileSync(join(novelDir, 'novel_text.txt'), options.text);
+  writeFileSync(
+    join(novelDir, 'character_info.csv'),
+    ['Character ID,Main Name,Aliases,Gender,Category', ...options.characterRows].join('\n') + '\n',
+  );
+  writeFileSync(
+    join(novelDir, 'quotation_info.csv'),
+    [
+      'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+      ...options.quotationRows,
+    ].join('\n') + '\n',
+  );
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('scripts/pdnc-ai.mjs chapter splitting and secret guard', () => {
+  it('splits novels deterministically on chapter headings with contiguous coverage', () => {
+    const ch1 = `CHAPTER I\n\n${'Captain Orlov watched the fog roll over the pier. '.repeat(10)}\n\n`;
+    const ch2 = `CHAPTER II\n\n${'Clara Vane checked the brass compass on deck. '.repeat(10)}\n`;
+    const novelText = ch1 + ch2;
+
+    const chapters = splitNovelIntoChapters(novelText);
+    expect(chapters).toHaveLength(2);
+    expect(chapters[0]).toEqual({ chapter: 1, startOffset: 0, endOffset: ch1.length });
+    expect(chapters[1]).toEqual({
+      chapter: 2,
+      startOffset: ch1.length,
+      endOffset: novelText.length,
+    });
+    expect(novelText.slice(chapters[0]!.startOffset, chapters[0]!.endOffset)).toBe(ch1);
+    expect(novelText.slice(chapters[1]!.startOffset, chapters[1]!.endOffset)).toBe(ch2);
+  });
+
+  it('splits oversized chapters at paragraph boundaries within maxChapterChars', () => {
+    const para = 'The harbor bells rang softly in the dusk. '.repeat(10);
+    const novelText = [para, para, para, para].join('\n\n');
+
+    const chapters = splitNovelIntoChapters(novelText, { maxChapterChars: 600 });
+    expect(chapters.length).toBeGreaterThan(1);
+    expect(chapters[0]!.startOffset).toBe(0);
+    expect(chapters[chapters.length - 1]!.endOffset).toBe(novelText.length);
+    for (let i = 1; i < chapters.length; i += 1) {
+      expect(chapters[i]!.startOffset).toBe(chapters[i - 1]!.endOffset);
+    }
+  });
+
+  it('rejects any fixture payload containing an API key or secret header', () => {
+    const dummyKey = ['sk', 'ant', 'placeholder1234'].join('-');
+    expect(() => assertFixtureContainsNoSecrets(`{"note":"${dummyKey}"}`)).toThrow(
+      /secret or API key pattern/i,
+    );
+    expect(() => assertFixtureContainsNoSecrets('{"header":"x-api-key"}')).toThrow(
+      /secret or API key pattern/i,
+    );
+    expect(() => assertFixtureContainsNoSecrets('{"env":"ANTHROPIC_API_KEY"}')).toThrow(
+      /secret or API key pattern/i,
+    );
+    expect(() => assertFixtureContainsNoSecrets('{"token":"live-secret-val"}', 'live-secret-val')).toThrow(
+      /live API key/i,
+    );
+    expect(() => assertFixtureContainsNoSecrets('{"provider":"anthropic","source":"ai"}')).not.toThrow();
+  });
+
+  it('rejects malformed fixture files with clear schema errors', () => {
+    expect(() => parseNovelAiFixtureFile('[]', 'bad.json')).toThrow(/expected a JSON object/);
+    expect(() =>
+      parseNovelAiFixtureFile(JSON.stringify({ schemaVersion: 99, novel: 'X', chapters: [] }), 'bad.json'),
+    ).toThrow(/unsupported schemaVersion/);
+    expect(() =>
+      parseNovelAiFixtureFile(
+        JSON.stringify({ schemaVersion: 1, novel: 'OtherNovel', chapters: [] }),
+        'bad.json',
+        'ExpectedNovel',
+      ),
+    ).toThrow(/novel slug mismatch/);
+  });
+});
+
+describe('no-spoiler chapter-by-chapter PDNC AI evaluation', () => {
+  it('sends strictly only text up to each chapter end; adding a later chapter never alters earlier requests', async () => {
+    const ch1Text =
+      'CHAPTER I\n\n' +
+      'Captain Orlov stood beside Clara Vane on the pier. '.repeat(5) +
+      '\n"Hold the lantern steady."\n"We sail before dawn."\n\n';
+    const ch2Text =
+      'CHAPTER II\n\n' +
+      'Doctor Corvus arrived at midnight with a secret map of the hidden lighthouse. '.repeat(5) +
+      '\n"The lighthouse is ours."\n';
+
+    const q1Start = ch1Text.indexOf('Hold the lantern steady.');
+    const q1End = q1Start + 'Hold the lantern steady.'.length;
+    const q2Start = ch1Text.indexOf('We sail before dawn.');
+    const q2End = q2Start + 'We sail before dawn.'.length;
+
+    const { aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+        `2,Doctor Corvus,"{'Doctor Corvus', 'Corvus'}",M,minor`,
+      ].join('\n'),
+    );
+
+    const ch1OnlyQuotes = parseQuotationInfoCsv(
+      [
+        'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+        `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${q1Start}, ${q1End}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+        `Q1,"We sail before dawn.","['We sail before dawn.']","[[${q2Start}, ${q2End}]]",Clara Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+      ].join('\n'),
+      aliasToCanonicalId,
+    );
+
+    const fullText = ch1Text + ch2Text;
+    const q3Start = fullText.indexOf('The lighthouse is ours.');
+    const q3End = q3Start + 'The lighthouse is ours.'.length;
+    const fullQuotes = parseQuotationInfoCsv(
+      [
+        'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+        `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${q1Start}, ${q1End}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+        `Q1,"We sail before dawn.","['We sail before dawn.']","[[${q2Start}, ${q2End}]]",Clara Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+        `Q2,"The lighthouse is ours.","['The lighthouse is ours.']","[[${q3Start}, ${q3End}]]",Doctor Corvus,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+      ].join('\n'),
+      aliasToCanonicalId,
+    );
+
+    const seenKeysCh1Only: string[] = [];
+    const seenRequestsCh1Only: AiStoryAnalysisRequest[] = [];
+    const seenKeysFull: string[] = [];
+    const seenRequestsFull: AiStoryAnalysisRequest[] = [];
+
+    const stubProvider: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Test Stub Provider',
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        return {
+          provider: 'anthropic',
+          model: 'test-model',
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [],
+        };
+      },
+    };
+
+    await evaluateNovelWithAi({
+      slug: 'ClockworkHarbor',
+      novelText: ch1Text,
+      aliasToCanonicalId,
+      quotations: ch1OnlyQuotes,
+      provider: stubProvider,
+      onChapter: (info) => {
+        seenKeysCh1Only.push(info.requestKey);
+        seenRequestsCh1Only.push(info.request);
+      },
+    });
+
+    await evaluateNovelWithAi({
+      slug: 'ClockworkHarbor',
+      novelText: fullText,
+      aliasToCanonicalId,
+      quotations: fullQuotes,
+      provider: stubProvider,
+      onChapter: (info) => {
+        seenKeysFull.push(info.requestKey);
+        seenRequestsFull.push(info.request);
+      },
+    });
+
+    // Chapter 1 request and requestKey must be byte-for-byte identical even when Chapter 2 exists.
+    expect(seenKeysCh1Only).toHaveLength(1);
+    expect(seenKeysFull).toHaveLength(2);
+    expect(seenKeysFull[0]).toBe(seenKeysCh1Only[0]);
+    expect(seenRequestsFull[0]).toEqual(seenRequestsCh1Only[0]);
+    expect(seenRequestsFull[0]!.chapterTextUpToPosition).not.toContain('Doctor Corvus');
+    expect(seenRequestsFull[0]!.chapterTextUpToPosition).not.toContain('hidden lighthouse');
+    expect(JSON.stringify(seenRequestsFull[0]!.ruleBasedCharacters)).not.toContain('Corvus');
+  });
+});
+
+describe('end-to-end record -> fixture file -> offline replay -> score pipeline', () => {
+  it('records synthetic sample fixtures, replays them offline with zero network calls, and raises AI speaker accuracy above rules', async () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const fixturesDir = join(dir, 'fixtures');
+    const scoreFile = join(dir, '.scores', 'pdnc.json');
+    const heldOutSlug = HELD_OUT_NOVEL_SLUGS[0]!;
+
+    const devText =
+      'CHAPTER I\n\n' +
+      'Captain Orlov stood with Clara Vane on the pier. '.repeat(5) +
+      '\n"Hold the lantern steady."\n"We sail before dawn."\n';
+    const d0Start = devText.indexOf('Hold the lantern steady.');
+    const d0End = d0Start + 'Hold the lantern steady.'.length;
+    const d1Start = devText.indexOf('We sail before dawn.');
+    const d1End = d1Start + 'We sail before dawn.'.length;
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text: devText,
+      characterRows: [
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+      ],
+      quotationRows: [
+        `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${d0Start}, ${d0End}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+        `Q1,"We sail before dawn.","['We sail before dawn.']","[[${d1Start}, ${d1End}]]",Clara Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+      ],
+    });
+
+    const heldOutText =
+      'CHAPTER I\n\n' +
+      'Doctor Corvus examined the brass astrolabe beside Inspector Hale. '.repeat(5) +
+      '\n"The tide is turning."\n';
+    const h0Start = heldOutText.indexOf('The tide is turning.');
+    const h0End = h0Start + 'The tide is turning.'.length;
+
+    writeSyntheticNovel(corpusDir, heldOutSlug, {
+      text: heldOutText,
+      characterRows: [
+        `0,Doctor Corvus,"{'Doctor Corvus', 'Corvus'}",M,major`,
+        `1,Inspector Hale,"{'Inspector Hale', 'Hale'}",M,major`,
+      ],
+      quotationRows: [
+        `Q0,"The tide is turning.","['The tide is turning.']","[[${h0Start}, ${h0End}]]",Doctor Corvus,"['Inspector Hale']",Implicit,nan,[[]],[[]],[[]]`,
+      ],
+    });
+
+    // Synthetic rule analyzer: discovers characters, leaves Q1 (dev) and Q0 (heldOut) unattributed.
+    const syntheticAnalyze = ({ text, quotations = [] }: AnalyzeStoryInput) => {
+      if (text.includes('Doctor Corvus')) {
+        return {
+          characters: [
+            {
+              id: 'char-corvus',
+              mainName: 'Doctor Corvus',
+              aliases: ['Corvus'],
+              firstAppearanceOffset: 0,
+              lastAppearanceOffset: 20,
+              mentionCount: 5,
+            },
+          ],
+          quotations: quotations.map((q) => ({ quoteId: q.id, speaker: null, characterId: null })),
+        };
+      }
+      return {
+        characters: [
+          {
+            id: 'char-orlov',
+            mainName: 'Captain Orlov',
+            aliases: ['Orlov'],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 20,
+            mentionCount: 5,
+          },
+          {
+            id: 'char-clara',
+            mainName: 'Clara Vane',
+            aliases: ['Clara'],
+            firstAppearanceOffset: 25,
+            lastAppearanceOffset: 40,
+            mentionCount: 5,
+          },
+        ],
+        quotations: quotations.map((q) =>
+          q.id === 'Q0'
+            ? { quoteId: 'Q0', speaker: 'Captain Orlov', characterId: 'char-orlov', confidence: 'high' as const }
+            : { quoteId: q.id, speaker: null, characterId: null },
+        ),
+      };
+    };
+
+    // Fake model provider used only during the recording step (zero network).
+    const fakeRecorderProvider: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Fake Recorded Model',
+      async suggestStoryAnalysis(request): Promise<AiStoryAnalysisResponse> {
+        const speakerSuggestions = request.ruleBasedAttributions
+          .filter((a) => a.characterId === null)
+          .map((a) => {
+            const clara = request.ruleBasedCharacters.find((c) => c.id === 'char-clara');
+            const corvus = request.ruleBasedCharacters.find((c) => c.id === 'char-corvus');
+            const target = clara ?? corvus ?? request.ruleBasedCharacters[0]!;
+            return {
+              quoteId: a.quoteId,
+              speaker: target.mainName,
+              characterId: target.id,
+              confidence: 'high' as const,
+              rationale: 'Contextual speaker attribution from chapter prefix.',
+            };
+          });
+        return {
+          provider: 'anthropic',
+          model: 'claude-sonnet-5-6',
+          source: 'ai',
+          speakerSuggestions,
+          characterSuggestions: [],
+        };
+      },
+    };
+
+    // 1. Record fixtures into versioned JSON files.
+    const recorded = await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir,
+      model: 'claude-sonnet-5-6',
+      provider: fakeRecorderProvider,
+      analyze: syntheticAnalyze,
+      recordedAt: '2026-01-01T00:00:00.000Z',
+      quiet: true,
+    });
+
+    expect(recorded.skipped).toBe(false);
+    expect(recorded.novelsRecorded).toBe(2);
+    expect(recorded.chaptersRecorded).toBe(2);
+    expect(existsSync(join(fixturesDir, 'manifest.json'))).toBe(true);
+    expect(existsSync(join(fixturesDir, 'ClockworkHarbor.json'))).toBe(true);
+    expect(existsSync(join(fixturesDir, `${heldOutSlug}.json`))).toBe(true);
+
+    // Verify recorded fixture structure (keyed by novel, chapter, requestKey; no novel text or API key).
+    const devFixture = loadNovelAiFixtures(fixturesDir, 'ClockworkHarbor');
+    expect(devFixture?.chapters).toHaveLength(1);
+    const chFixture = devFixture!.chapters[0]!;
+    expect(chFixture.id).toBe(buildPdncFixtureId('ClockworkHarbor', 1, chFixture.requestKey));
+    expect(readFileSync(join(fixturesDir, 'ClockworkHarbor.json'), 'utf8')).not.toContain(
+      'Hold the lantern steady.',
+    );
+
+    // 2. Replay strictly offline with a network guard that fails any globalThis.fetch call.
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw new Error('NETWORK GUARD: real network request attempted during offline fixture replay!');
+    });
+
+    try {
+      const replay = await runPdncScoringWithAi({
+        corpusDir,
+        scoreFile,
+        fixturesDir,
+        strictFixtures: true,
+        analyze: syntheticAnalyze,
+        quiet: true,
+      });
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      // Rule-based scores: dev = 1/2 (0.5), heldOut = 0/1 (0), overall = 1/3.
+      expect(replay.scores['pdnc.speakerAccuracy.dev']!.value).toBe(0.5);
+      expect(replay.scores['pdnc.speakerAccuracy.heldOut']!.value).toBe(0);
+      expect(replay.scores['pdnc.speakerAccuracy']!.value).toBe(roundScore(1, 3));
+
+      // AI-replayed scores: dev = 2/2 (1), heldOut = 1/1 (1), overall = 3/3 (1).
+      expect(replay.scores['pdnc.speakerAccuracy.ai.dev']).toEqual({ value: 1, better: 'higher' });
+      expect(replay.scores['pdnc.speakerAccuracy.ai.heldOut']).toEqual({ value: 1, better: 'higher' });
+      expect(replay.scores['pdnc.speakerAccuracy.ai']).toEqual({ value: 1, better: 'higher' });
+      expect(replay.aiTotals.overall.chaptersWithAi).toBe(2);
+      expect(replay.aiTotals.overall.chaptersFallback).toBe(0);
+
+      // Verify fixture provider returns null cleanly for an unrecorded novel.
+      expect(createPdncFixtureProviderForNovel(fixturesDir, 'UnrecordedNovel')).toBeNull();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});
+
+describe('CLI contracts, check-scores regression gate, and live workflow guardrails', () => {
+  it('exits 0 with "skipped: no key" when ANTHROPIC_API_KEY is unset', () => {
+    const env = { ...process.env };
+    delete env.ANTHROPIC_API_KEY;
+
+    const res = spawnSync(process.execPath, [RECORD_SCRIPT], {
+      cwd: REPO_ROOT,
+      encoding: 'utf8',
+      env,
+    });
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('skipped: no key');
+  });
+
+  it('parses optional --fixtures-dir and --strict-fixtures flags in pdnc-run.mjs and pdnc-record-ai.mjs', () => {
+    expect(parsePdncRunArgs(['--fixtures-dir', '/tmp/fx', '--strict-fixtures'])).toEqual({
+      corpusDir: '.suites/pdnc/data',
+      scoreFile: '.scores/pdnc.json',
+      fixturesDir: '/tmp/fx',
+      strictFixtures: true,
+    });
+    expect(parsePdncRunArgs(['--fixtures-dir=/tmp/fx2'])).toEqual({
+      corpusDir: '.suites/pdnc/data',
+      scoreFile: '.scores/pdnc.json',
+      fixturesDir: '/tmp/fx2',
+    });
+    expect(() => parsePdncRunArgs(['--fixtures-dir'])).toThrow(/requires a directory path/);
+
+    expect(parseRecordArgs(['--novels', 'Emma,DaisyMiller', '--max-chapters', '2'])).toMatchObject({
+      novels: ['Emma', 'DaisyMiller'],
+      maxChapters: 2,
+    });
+    expect(() => parseRecordArgs(['--max-chapters', '0'])).toThrow(/positive integer/);
+    expect(() => parseRecordArgs(['--unknown'])).toThrow(/Unknown argument/);
+  });
+
+  it('runs pdnc-run.mjs CLI with --strict-fixtures and fails clearly when fixtures are missing', () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const scoreFile = join(dir, '.scores', 'pdnc.json');
+    const fixturesDir = join(dir, 'empty-fixtures');
+    mkdirSync(fixturesDir, { recursive: true });
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text: '"Set sail," said Captain Orlov.',
+      characterRows: [`0,Captain Orlov,"{'Captain Orlov'}",M,major`],
+      quotationRows: [
+        `Q0,"Set sail,","['Set sail,']","[[1, 10]]",Captain Orlov,"[]",Explicit,said Orlov,[[]],[[]],[[]]`,
+      ],
+    });
+
+    const res = spawnSync(
+      process.execPath,
+      [RUN_SCRIPT, '--corpus-dir', corpusDir, '--score-file', scoreFile, '--fixtures-dir', fixturesDir, '--strict-fixtures'],
+      { cwd: dir, encoding: 'utf8' },
+    );
+
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('Missing recorded AI fixture');
+  });
+
+  it('causes check-scores.mjs to fail when pdnc.speakerAccuracy.ai drops below baseline', () => {
+    const dir = createTempDir();
+    mkdirSync(join(dir, 'scores'), { recursive: true });
+    writeFileSync(
+      join(dir, 'scores', 'baseline.json'),
+      JSON.stringify({
+        'pdnc.speakerAccuracy': { value: 0.56, better: 'higher' },
+        'pdnc.speakerAccuracy.ai': { value: 0.72, better: 'higher' },
+        'pdnc.speakerAccuracy.ai.dev': { value: 0.71, better: 'higher' },
+        'pdnc.speakerAccuracy.ai.heldOut': { value: 0.78, better: 'higher' },
+      }),
+    );
+    writeFileSync(
+      join(dir, 'scores', 'latest.json'),
+      JSON.stringify({
+        'pdnc.speakerAccuracy': { value: 0.56, better: 'higher' },
+        'pdnc.speakerAccuracy.ai': { value: 0.70, better: 'higher' },
+        'pdnc.speakerAccuracy.ai.dev': { value: 0.71, better: 'higher' },
+        'pdnc.speakerAccuracy.ai.heldOut': { value: 0.78, better: 'higher' },
+      }),
+    );
+
+    const res = spawnSync(process.execPath, [CHECK_SCORES_SCRIPT], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+
+    expect(res.status).not.toBe(0);
+    expect(res.stdout).toContain('FAIL pdnc.speakerAccuracy.ai');
+  });
+
+  it('configures .github/workflows/pdnc-ai-eval.yml as workflow_dispatch only and handles missing key safely', () => {
+    const workflow = readFileSync(LIVE_WORKFLOW_PATH, 'utf8');
+    expect(workflow).toContain('workflow_dispatch:');
+    expect(workflow).not.toMatch(/^\s*pull_request:/m);
+    expect(workflow).not.toMatch(/^\s*push:/m);
+    expect(workflow).toContain('ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}');
+    expect(workflow).toContain('skipped: no key');
+    // Ensure the secret value is never expanded in echo/printf commands
+    expect(workflow).not.toMatch(/echo\s+.*\$\{?ANTHROPIC_API_KEY/);
+    expect(workflow).not.toMatch(/echo\s+.*secrets\.ANTHROPIC_API_KEY/);
+  });
+});

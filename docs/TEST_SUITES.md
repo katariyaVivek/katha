@@ -393,6 +393,10 @@ begins, and the file is written only if all 28 novels complete cleanly.
 
 - **`pdnc.speakerAccuracy`**, **`pdnc.speakerAccuracy.dev`**, **`pdnc.speakerAccuracy.heldOut`**: micro-averaged
   quotation speaker accuracy across all 28 novels, the 25 development novels, and the 3 held-out novels.
+- **`pdnc.speakerAccuracy.ai`**, **`pdnc.speakerAccuracy.ai.dev`**, **`pdnc.speakerAccuracy.ai.heldOut`**: micro-averaged
+  quotation speaker accuracy across all 28 novels, the 25 development novels, and the 3 held-out novels after running
+  Katha's chapter-by-chapter AI story refinement (`src/ai/story-refinement.ts`) offline from recorded fixtures in
+  `scores/fixtures/pdnc/`.
 - **`pdnc.speakerAccuracy.<NovelSlug>`**: per-novel quotation speaker accuracy for each of the 28 PDNC novels.
 - **`pdnc.characterRecall`**, **`pdnc.characterRecall.dev`**, **`pdnc.characterRecall.heldOut`**: micro-averaged
   character recall against `character_info.csv` (`Main Name` or any listed alias matched by a discovered character)
@@ -438,6 +442,33 @@ begins, and the file is written only if all 28 novels complete cleanly.
   and `e2e/` outside `e2e/scores/`).
 - `npm run scores:report` (`scripts/scores-report.mjs`) regenerates the PDNC section of [`docs/SCORES.md`](SCORES.md)
   from `scores/baseline.json` (pass `-- --check` to verify it has not drifted).
+
+### PDNC AI evaluation, recorded fixtures, and live workflow (`scripts/pdnc-ai.mjs`, `scripts/pdnc-record-ai.mjs`)
+
+Katha evaluates optional AI speaker refinement on all 28 PDNC novels (25 development, 3 held-out) using the same
+story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
+
+1. **Chapter-by-chapter no-spoiler evaluation (`scripts/pdnc-ai.mjs`)**: Each novel is segmented deterministically into
+   contiguous chapters (`splitNovelIntoChapters`). For every chapter, only the text up to that chapter's end
+   (`novelText.slice(0, chapter.endOffset)`) is analyzed by rules and passed to `buildChapterAiAnalysisRequest`. Quotations
+   already attributed with high or medium rule confidence are preserved; only unattributed or low-confidence quotations are
+   refined via `validateAndFilterAiResponse` and `mergeAiAnalysisWithRules`.
+2. **Recorded fixtures (`scores/fixtures/pdnc/`)**: `npm run scores:pdnc:record` (`scripts/pdnc-record-ai.mjs`) runs the
+   Anthropic provider (`createAnthropicAiProvider`) chapter by chapter and saves only the validated structured
+   `AiStoryAnalysisResponse` per chapter into small, deterministic JSON files (`scores/fixtures/pdnc/<NovelSlug>.json` plus
+   `scores/fixtures/pdnc/manifest.json`), keyed by novel slug, chapter number, and `computeAiRequestKey(request)`. Every
+   file is checked by `assertFixtureContainsNoSecrets` so no API key or secret header can ever be written. Fixtures must
+   come from real model runs—never hand-written.
+3. **Free, offline CI replay**: CI's `scores` job runs `npm run scores:pdnc`, which replays recorded fixtures through
+   `createFixtureAiProvider` with zero network calls and emits `pdnc.speakerAccuracy.ai`, `pdnc.speakerAccuracy.ai.dev`,
+   and `pdnc.speakerAccuracy.ai.heldOut` alongside the rule-based scores. Any chapter without a recorded fixture falls back
+   deterministically to the chapter-prefix rule-based result (pass `--strict-fixtures` to require every chapter with target
+   quotations to have a recorded fixture). `npm run scores:check` fails if any AI score drops below `scores/baseline.json`.
+4. **Manual live evaluation workflow (`.github/workflows/pdnc-ai-eval.yml`)**: Triggered strictly by `workflow_dispatch`
+   (never on `pull_request` or `push`). When the repository secret `ANTHROPIC_API_KEY` is absent, both the workflow and
+   `npm run scores:pdnc:record` exit cleanly with `skipped: no key`. When present, the key is passed only in the
+   `x-api-key` HTTP request header and never printed; the workflow records real model fixtures and verifies offline replay.
+   Prompt design and tuning must never inspect or tune on the 3 held-out novels.
 
 ## Rules
 
