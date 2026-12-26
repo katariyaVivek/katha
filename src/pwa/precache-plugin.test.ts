@@ -168,4 +168,102 @@ describe('kathaPrecachePlugin helpers', () => {
       rmSync(tempPublicDir, { recursive: true, force: true });
     }
   });
+
+  it('resolves precache URLs and navigation requests under a /katha/ project subpath scope', async () => {
+    const source = generateServiceWorkerSource({
+      cacheName: `${CACHE_PREFIX}deadbeef1234`,
+      precacheUrls: ['./', './assets/index-123.js', './icons/icon.svg', './index.html', './manifest.webmanifest'],
+    });
+
+    const listeners = new Map<string, (event: unknown) => void>();
+    const addedRequests: string[] = [];
+    const matchedUrls: string[] = [];
+    const cachedResponses = new Map<string, { url: string }>([
+      ['https://katariyavivek.github.io/katha/', { url: 'https://katariyavivek.github.io/katha/' }],
+      ['https://katariyavivek.github.io/katha/index.html', { url: 'https://katariyavivek.github.io/katha/index.html' }],
+      [
+        'https://katariyavivek.github.io/katha/assets/index-123.js',
+        { url: 'https://katariyavivek.github.io/katha/assets/index-123.js' },
+      ],
+    ]);
+
+    const mockSelf = {
+      location: {
+        origin: 'https://katariyavivek.github.io',
+        href: 'https://katariyavivek.github.io/katha/sw.js',
+      },
+      registration: { scope: 'https://katariyavivek.github.io/katha/' },
+      addEventListener(type: string, handler: (event: unknown) => void) {
+        listeners.set(type, handler);
+      },
+      skipWaiting: async () => undefined,
+      clients: { claim: async () => undefined },
+    };
+    const mockCaches = {
+      open: async () => ({
+        addAll: async (requests: Array<{ url: string }>) => {
+          for (const req of requests) {
+            addedRequests.push(req.url);
+          }
+        },
+        match: async (url: string) => {
+          matchedUrls.push(url);
+          return cachedResponses.get(url);
+        },
+      }),
+      keys: async () => [],
+      delete: async () => true,
+    };
+
+    const runSw = new Function('self', 'caches', source);
+    runSw(mockSelf, mockCaches);
+
+    const installListener = listeners.get('install');
+    let installPromise: Promise<unknown> | undefined;
+    installListener!({
+      waitUntil(promise: Promise<unknown>) {
+        installPromise = promise;
+      },
+    });
+    await installPromise;
+
+    expect(addedRequests).toEqual([
+      'https://katariyavivek.github.io/katha/',
+      'https://katariyavivek.github.io/katha/assets/index-123.js',
+      'https://katariyavivek.github.io/katha/icons/icon.svg',
+      'https://katariyavivek.github.io/katha/index.html',
+      'https://katariyavivek.github.io/katha/manifest.webmanifest',
+    ]);
+
+    const fetchListener = listeners.get('fetch');
+    let assetResponse: Promise<unknown> | undefined;
+    fetchListener!({
+      request: {
+        method: 'GET',
+        url: 'https://katariyavivek.github.io/katha/assets/index-123.js',
+        mode: 'cors',
+      },
+      respondWith(promise: Promise<unknown>) {
+        assetResponse = promise;
+      },
+    });
+    expect(await assetResponse).toEqual({
+      url: 'https://katariyavivek.github.io/katha/assets/index-123.js',
+    });
+
+    // Requests outside /katha/ must not be intercepted
+    let rootIntercepted = false;
+    fetchListener!({
+      request: {
+        method: 'GET',
+        url: 'https://katariyavivek.github.io/other-app/',
+        mode: 'navigate',
+      },
+      respondWith() {
+        rootIntercepted = true;
+      },
+    });
+    expect(rootIntercepted).toBe(false);
+    expect(matchedUrls).toContain('https://katariyavivek.github.io/katha/assets/index-123.js');
+  });
 });

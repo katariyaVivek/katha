@@ -17,9 +17,26 @@ import {
 
 const ALLOWED_HTTP_ORIGINS = new Set(['http://localhost:4173', 'http://127.0.0.1:4173']);
 const ALLOWED_WS_ORIGINS = new Set(['ws://localhost:4173', 'ws://127.0.0.1:4173']);
+const EXTRA_ALLOWED_HTTP_ORIGINS = new Set<string>();
 const ALLOWED_ORIGINS = new Set([...ALLOWED_HTTP_ORIGINS, ...ALLOWED_WS_ORIGINS]);
 const ALLOWED_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
 const DEFAULT_BASE_URL = 'http://localhost:4173';
+
+/**
+ * Temporarily allows a loopback HTTP origin (e.g. an ephemeral local static server
+ * serving a project-subpath build) while keeping all external network access blocked.
+ */
+export function allowLocalOrigin(rawOrigin: string): () => void {
+  const parsed = new URL(rawOrigin);
+  if (parsed.protocol !== 'http:' || !isLoopbackHost(parsed.hostname)) {
+    throw new Error(`allowLocalOrigin only permits loopback http:// origins, received: "${rawOrigin}"`);
+  }
+  const normalized = parsed.origin;
+  EXTRA_ALLOWED_HTTP_ORIGINS.add(normalized);
+  return () => {
+    EXTRA_ALLOWED_HTTP_ORIGINS.delete(normalized);
+  };
+}
 
 const API_REQUEST_METHODS = ['fetch', 'get', 'post', 'put', 'patch', 'delete', 'head'] as const;
 type ApiRequestMethod = (typeof API_REQUEST_METHODS)[number];
@@ -59,7 +76,7 @@ export function isAllowedNetworkUrl(rawUrl: string): boolean {
     return true;
   }
 
-  return ALLOWED_ORIGINS.has(parsed.origin);
+  return ALLOWED_ORIGINS.has(parsed.origin) || EXTRA_ALLOWED_HTTP_ORIGINS.has(parsed.origin);
 }
 
 export function isAllowedWebSocketUrl(rawUrl: string): boolean {
@@ -81,7 +98,7 @@ function isAllowedApiRequestUrl(rawUrl: string, baseURL = DEFAULT_BASE_URL): boo
     return false;
   }
 
-  return ALLOWED_HTTP_ORIGINS.has(parsed.origin);
+  return ALLOWED_HTTP_ORIGINS.has(parsed.origin) || EXTRA_ALLOWED_HTTP_ORIGINS.has(parsed.origin);
 }
 
 function isLoopbackHost(hostname: string): boolean {

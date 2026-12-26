@@ -8,8 +8,27 @@ export interface ServiceWorkerContainerLike {
 export interface RegisterServiceWorkerOptions {
   readonly isProd?: boolean;
   readonly serviceWorker?: ServiceWorkerContainerLike | undefined;
+  readonly baseUrl?: string;
   readonly scriptUrl?: string;
   readonly scope?: string;
+}
+
+export function resolveServiceWorkerPaths(baseUrl?: string): {
+  readonly scriptUrl: string;
+  readonly scope: string;
+} {
+  const trimmed = baseUrl?.trim();
+  if (!trimmed || trimmed === '/' || trimmed === './') {
+    return {
+      scriptUrl: './sw.js',
+      scope: './',
+    };
+  }
+  const scope = trimmed.endsWith('/') ? trimmed : `${trimmed}/`;
+  return {
+    scriptUrl: `${scope}sw.js`,
+    scope,
+  };
 }
 
 export async function registerServiceWorker(
@@ -31,8 +50,9 @@ export async function registerServiceWorker(
     return null;
   }
 
-  const scriptUrl = options.scriptUrl ?? './sw.js';
-  const scope = options.scope ?? './';
+  const defaults = resolveServiceWorkerPaths(options.baseUrl ?? import.meta.env.BASE_URL);
+  const scriptUrl = options.scriptUrl ?? defaults.scriptUrl;
+  const scope = options.scope ?? defaults.scope;
 
   try {
     return await serviceWorker.register(scriptUrl, { scope });
