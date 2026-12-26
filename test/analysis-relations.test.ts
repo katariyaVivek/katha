@@ -1,0 +1,234 @@
+import { describe, expect, it } from 'vitest';
+import { analyzeStory } from '../src/analysis/index.ts';
+import type { CharacterRelation, DiscoveredCharacter } from '../src/analysis/index.ts';
+
+function findCharByName(
+  characters: readonly DiscoveredCharacter[],
+  needle: string,
+): DiscoveredCharacter | undefined {
+  const target = needle.toLowerCase();
+  return characters.find((c) =>
+    [c.mainName, ...c.aliases].some((name) => name.toLowerCase() === target),
+  );
+}
+
+function findRelation(
+  relations: readonly CharacterRelation[] | undefined,
+  sourceId: string,
+  targetId: string,
+  kind: CharacterRelation['kind'],
+  label?: string,
+): CharacterRelation | undefined {
+  return (relations ?? []).find(
+    (r) =>
+      r.sourceCharacterId === sourceId &&
+      r.targetCharacterId === targetId &&
+      r.kind === kind &&
+      (label === undefined || r.label === label),
+  );
+}
+
+describe('src/analysis/relations.ts character relation extraction', () => {
+  it('derives talks-to relations from attributed quotations, vocatives, and turn-taking', () => {
+    const text = [
+      'Dr. Elena Reyes and Inspector Hale sat across the oak table.',
+      'Elena Reyes opened the ledger while Inspector Hale sharpened his pencil.',
+      '',
+      '"Have you read the log, Inspector Hale?" asked Elena.',
+      '',
+      '"Every line of it."',
+      '',
+      '"What do you make of the tide chart, Hale?" said Elena.',
+      '',
+      '"It is a forgery, Elena," replied Inspector Hale.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const elena = findCharByName(result.characters, 'dr. elena reyes');
+    const hale = findCharByName(result.characters, 'inspector hale');
+    expect(elena).toBeDefined();
+    expect(hale).toBeDefined();
+
+    const elenaToHale = findRelation(result.relations, elena!.id, hale!.id, 'talks-to');
+    const haleToElena = findRelation(result.relations, hale!.id, elena!.id, 'talks-to');
+    expect(elenaToHale).toBeDefined();
+    expect(haleToElena).toBeDefined();
+    expect(elenaToHale!.label).toBe('talks with');
+    expect(elenaToHale!.count).toBeGreaterThanOrEqual(3);
+    expect(elenaToHale!.evidenceOffset).toBeGreaterThanOrEqual(0);
+    expect(elenaToHale!.evidenceOffset).toBeLessThan(text.length);
+  });
+
+  it('derives appears-with relations from paragraph co-mentions', () => {
+    const text = [
+      'Clara Vance walked along the pier with Julian Novak before sunrise.',
+      'Captain Orlov stood alone on the distant lighthouse steps.',
+      'Later, Clara Vance handed Julian Novak a brass compass near the dock.',
+      'Captain Orlov checked the lantern oil by himself.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const julian = findCharByName(result.characters, 'julian novak');
+    const orlov = findCharByName(result.characters, 'captain orlov');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+
+    const claraJulian = findRelation(result.relations, clara!.id, julian!.id, 'appears-with');
+    expect(claraJulian).toBeDefined();
+    expect(claraJulian!.count).toBe(2);
+    expect(claraJulian!.evidenceOffset).toBe(0);
+
+    // Captain Orlov never shared a paragraph with Clara or Julian
+    expect(findRelation(result.relations, clara!.id, orlov!.id, 'appears-with')).toBeUndefined();
+    expect(findRelation(result.relations, julian!.id, orlov!.id, 'appears-with')).toBeUndefined();
+  });
+
+  it('extracts explicit kinship and role relations from possessive, pronoun, and of-phrases', () => {
+    const text = [
+      "Mr. Vance's daughter, Miss Clara Vance, greeted the guests in the hall.",
+      'Mr. Vance smiled warmly while Miss Clara Vance poured the tea.',
+      'Thomas Mercer arrived with his sister, Abigail Sterling.',
+      'Abigail Sterling spoke with her husband, Julian Novak.',
+      'Thomas Mercer thanked Julian Novak, the old friend of Captain Orlov.',
+      'Captain Orlov nodded to Julian Novak across the parlor.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const mrVance = findCharByName(result.characters, 'mr. vance');
+    const clara = findCharByName(result.characters, 'miss clara vance');
+    const thomas = findCharByName(result.characters, 'thomas mercer');
+    const abigail = findCharByName(result.characters, 'abigail sterling');
+    const julian = findCharByName(result.characters, 'julian novak');
+    const orlov = findCharByName(result.characters, 'captain orlov');
+
+    expect(mrVance).toBeDefined();
+    expect(clara).toBeDefined();
+    expect(thomas).toBeDefined();
+    expect(abigail).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+
+    // Possessive appositive: "Mr. Vance's daughter, Clara Vance"
+    expect(findRelation(result.relations, clara!.id, mrVance!.id, 'explicit', 'daughter of')).toBeDefined();
+    expect(findRelation(result.relations, mrVance!.id, clara!.id, 'explicit', 'father of')).toBeDefined();
+
+    // Possessive pronoun (his): "Thomas Mercer arrived with his sister, Abigail Sterling"
+    expect(findRelation(result.relations, abigail!.id, thomas!.id, 'explicit', 'sister of')).toBeDefined();
+    expect(findRelation(result.relations, thomas!.id, abigail!.id, 'explicit', 'brother of')).toBeDefined();
+
+    // Possessive pronoun (her): "Abigail Sterling spoke with her husband, Julian Novak"
+    expect(findRelation(result.relations, julian!.id, abigail!.id, 'explicit', 'husband of')).toBeDefined();
+    expect(findRelation(result.relations, abigail!.id, julian!.id, 'explicit', 'wife of')).toBeDefined();
+
+    // Of-phrase: "Julian Novak, the old friend of Captain Orlov"
+    expect(findRelation(result.relations, julian!.id, orlov!.id, 'explicit', 'friend of')).toBeDefined();
+    expect(findRelation(result.relations, orlov!.id, julian!.id, 'explicit', 'friend of')).toBeDefined();
+  });
+
+  it('is strictly deterministic across repeated invocations', () => {
+    const text = [
+      "Mr. Vance's daughter Clara Vance met Julian Novak at the harbor.",
+      '"Good morning, Julian," said Clara Vance.',
+      '"Good morning, Clara," replied Julian Novak while Mr. Vance watched.',
+    ].join('\n');
+
+    const first = analyzeStory({ text });
+    const second = analyzeStory({ text });
+    expect(second.relations).toEqual(first.relations);
+    expect((first.relations ?? []).length).toBeGreaterThan(0);
+  });
+});
+
+describe('no-spoiler property for character relations', () => {
+  const storySegments = [
+    'Chapter One.\n\n',
+    "Mr. Vance's daughter, Clara Vance, waited beside the harbor gate with Julian Novak.\n",
+    'Mr. Vance checked his pocket watch while Clara Vance spoke with her friend Julian Novak.\n',
+    '"The tide is turning, Julian," said Clara Vance.\n',
+    '"Then we should board now, Clara," replied Julian Novak.\n\n',
+    'Chapter Two.\n\n',
+    'The next morning, Captain Orlov arrived with his sister, Elena Reyes.\n',
+    'Captain Orlov introduced Elena Reyes to Clara Vance along the quay.\n',
+    '"Welcome to the ship, Clara," said Captain Orlov.\n',
+    '"Thank you, Captain Orlov," answered Clara Vance.\n',
+    'Meanwhile, Inspector Hale questioned Thomas Mercer near the customs house.\n',
+    'Inspector Hale warned Thomas Mercer to keep the manifest sealed.\n',
+  ];
+
+  const fullText = storySegments.join('');
+
+  it('guarantees relations in any prefix never point past the prefix and never change identity or evidenceOffset when later text is appended', () => {
+    const fullResult = analyzeStory({ text: fullText });
+
+    const keyOf = (r: CharacterRelation): string =>
+      `${r.sourceCharacterId}|${r.targetCharacterId}|${r.kind}|${r.label}`;
+    const fullByKey = new Map((fullResult.relations ?? []).map((r) => [keyOf(r), r]));
+
+    let prefixLength = 0;
+    for (let segIdx = 0; segIdx < storySegments.length; segIdx += 1) {
+      prefixLength += storySegments[segIdx]!.length;
+      const prefix = fullText.slice(0, prefixLength);
+      const suffix = fullText.slice(prefixLength);
+      const prefixResult = analyzeStory({ text: prefix });
+      const prefixCharIds = new Set(prefixResult.characters.map((c) => c.id));
+
+      for (const prefixRel of prefixResult.relations ?? []) {
+        // Strict no-spoiler bounds: offsets and character IDs must belong strictly to the prefix
+        expect(prefixRel.evidenceOffset).toBeGreaterThanOrEqual(0);
+        expect(prefixRel.evidenceOffset).toBeLessThan(prefix.length);
+        expect(prefixCharIds.has(prefixRel.sourceCharacterId)).toBe(true);
+        expect(prefixCharIds.has(prefixRel.targetCharacterId)).toBe(true);
+        expect(prefixRel.sourceCharacterId).not.toBe(prefixRel.targetCharacterId);
+
+        // Every relation discovered in the prefix must remain in the full analysis
+        // with the exact same first evidence offset and monotonically non-decreasing count
+        const fullRel = fullByKey.get(keyOf(prefixRel));
+        expect(fullRel, `missing relation ${keyOf(prefixRel)} after appending suffix`).toBeDefined();
+        expect(fullRel!.evidenceOffset).toBe(prefixRel.evidenceOffset);
+        expect(fullRel!.count).toBeGreaterThanOrEqual(prefixRel.count);
+      }
+
+      // No relation referencing a character introduced solely in the unread suffix may appear in the prefix
+      const prefixNames = new Set(
+        prefixResult.characters.flatMap((c) => [c.mainName, ...c.aliases].map((n) => n.toLowerCase())),
+      );
+      if (!prefix.toLowerCase().includes('hale') && suffix.toLowerCase().includes('hale')) {
+        expect(prefixNames.has('inspector hale')).toBe(false);
+      }
+      if (!prefix.toLowerCase().includes('orlov') && suffix.toLowerCase().includes('orlov')) {
+        expect(prefixNames.has('captain orlov')).toBe(false);
+      }
+    }
+  });
+
+  it('keeps all prefix relations deeply identical when appended text introduces only unrelated characters', () => {
+    const prefix = [
+      "Mr. Vance's daughter, Clara Vance, greeted Julian Novak at the observatory.",
+      'Mr. Vance listened while Clara Vance spoke to Julian Novak.',
+      '"Are we early, Julian?" asked Clara Vance.',
+      '"Right on time, Clara," replied Julian Novak.',
+    ].join('\n');
+
+    const unrelatedAppendix = [
+      '\n\nChapter Two.\n\n',
+      'Far across the sea, Captain Orlov briefed his friend Inspector Hale on the storm.',
+      'Captain Orlov and Inspector Hale studied the barometer until midnight.',
+      '"Steady the helm, Inspector Hale," said Captain Orlov.',
+      '"Aye, Captain Orlov," replied Inspector Hale.',
+    ].join('\n');
+
+    const prefixResult = analyzeStory({ text: prefix });
+    const extendedResult = analyzeStory({ text: prefix + unrelatedAppendix });
+
+    expect((prefixResult.relations ?? []).length).toBeGreaterThan(0);
+
+    const prefixCharIds = new Set(prefixResult.characters.map((c) => c.id));
+    const extendedRelationsForPrefixChars = (extendedResult.relations ?? []).filter(
+      (r) => prefixCharIds.has(r.sourceCharacterId) || prefixCharIds.has(r.targetCharacterId),
+    );
+
+    expect(extendedRelationsForPrefixChars).toEqual(prefixResult.relations ?? []);
+  });
+});

@@ -2,7 +2,8 @@
 // Executed directly by Node 22 via native type-stripping (zero build step,
 // zero network calls, zero AI models, zero corpus data).
 import { analyzeCharactersPass } from './characters.ts';
-import { attributeQuotations, extractQuotations } from './quotations.ts';
+import { attributeQuotationsWithPairs, extractQuotations } from './quotations.ts';
+import { extractCharacterRelations } from './relations.ts';
 import type {
   AnalyzeStoryInput,
   StoryAnalysisResult,
@@ -10,9 +11,12 @@ import type {
 
 export { discoverCharacters } from './characters.ts';
 export { extractQuotations } from './quotations.ts';
+export { extractCharacterRelations } from './relations.ts';
 export type {
   AnalysisQuotationInput,
   AnalyzeStoryInput,
+  CharacterRelation,
+  CharacterRelationKind,
   DiscoveredCharacter,
   QuotationAttribution,
   StoryAnalysisResult,
@@ -21,15 +25,29 @@ export type {
 
 /**
  * Analyzes plain text up to the reader's current position and attributes
- * quotations (provided or extracted from `text`) to discovered characters.
+ * quotations (provided or extracted from `text`) and character relations
+ * to discovered characters.
  */
 export function analyzeStory(input: AnalyzeStoryInput): StoryAnalysisResult {
   const characterPass = analyzeCharactersPass(input.text);
   const inputQuotations = input.quotations ?? extractQuotations(input.text);
-  const quotations = attributeQuotations(input.text, inputQuotations, characterPass);
+  const { attributions: quotations, dialoguePairs } = attributeQuotationsWithPairs(
+    input.text,
+    inputQuotations,
+    characterPass,
+  );
+  const relations = extractCharacterRelations(input.text, characterPass, dialoguePairs);
+
+  if (relations.length === 0) {
+    return {
+      characters: characterPass.characters,
+      quotations,
+    };
+  }
 
   return {
     characters: characterPass.characters,
     quotations,
+    relations,
   };
 }

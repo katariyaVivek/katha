@@ -1,4 +1,8 @@
-import type { CharacterAppearanceLocation, WhosWhoCharacter } from '../analysis/whos-who';
+import type {
+  CharacterAppearanceLocation,
+  WhosWhoCharacter,
+  WhosWhoCharacterRelation,
+} from '../analysis/whos-who';
 
 export type AppearanceKind = 'first' | 'last';
 
@@ -7,6 +11,10 @@ export interface WhosWhoPanelCallbacks {
     character: WhosWhoCharacter,
     kind: AppearanceKind,
     location: CharacterAppearanceLocation,
+  ) => void;
+  readonly onSelectRelation?: (
+    character: WhosWhoCharacter,
+    relation: WhosWhoCharacterRelation,
   ) => void;
 }
 
@@ -34,10 +42,24 @@ export function formatWhosWhoCount(count: number): string {
   return count === 1 ? '1 character so far' : `${count} characters so far`;
 }
 
+export function formatWhosWhoRelationText(relation: WhosWhoCharacterRelation): string {
+  const rawLabel = relation.label.trim();
+  const capitalized =
+    rawLabel.length > 0 ? `${rawLabel[0]!.toUpperCase()}${rawLabel.slice(1)}` : 'Related to';
+  const base = `${capitalized} ${relation.targetName}`;
+  if (relation.kind === 'talks-to' && relation.count > 1) {
+    return `${base} (${relation.count} times)`;
+  }
+  if (relation.kind === 'appears-with' && relation.count > 1) {
+    return `${base} (${relation.count} paragraphs)`;
+  }
+  return base;
+}
+
 /**
  * Renders the docked "Who's who" side panel (`<aside id="whos-who-panel">`).
  *
- * Every character name, alias, and chapter title is rendered strictly via
+ * Every character name, alias, relation, and chapter title is rendered strictly via
  * `textContent` and `document.createTextNode()`—never `innerHTML`—to prevent
  * HTML injection from untrusted EPUB content.
  */
@@ -50,6 +72,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     readonly nameHeading: HTMLHeadingElement;
     readonly firstLink: HTMLAnchorElement;
     readonly lastLink: HTMLAnchorElement;
+    readonly relationLinks: HTMLAnchorElement[];
   }> = [];
 
   const root = document.createElement('aside');
@@ -130,10 +153,15 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       loadingState.hidden = true;
 
       const nextSignature = characters
-        .map(
-          (c) =>
-            `${c.id}|${c.mainName}|${c.aliases.join(',')}|${c.firstAppearance.sectionIndex}:${c.firstAppearance.characterOffset}:${c.firstAppearance.sectionTitle}|${c.lastAppearance.sectionIndex}:${c.lastAppearance.characterOffset}:${c.lastAppearance.sectionTitle}`,
-        )
+        .map((c) => {
+          const relSig = (c.relations ?? [])
+            .map(
+              (r) =>
+                `${r.kind}:${r.label}:${r.targetCharacterId}:${r.targetName}:${r.count}:${r.passage.sectionIndex}:${r.passage.characterOffset}:${r.passage.sectionTitle}`,
+            )
+            .join(';');
+          return `${c.id}|${c.mainName}|${c.aliases.join(',')}|${c.firstAppearance.sectionIndex}:${c.firstAppearance.characterOffset}:${c.firstAppearance.sectionTitle}|${c.lastAppearance.sectionIndex}:${c.lastAppearance.characterOffset}:${c.lastAppearance.sectionTitle}|${relSig}`;
+        })
         .join('\n');
 
       if (renderedSignature === nextSignature) {
@@ -143,7 +171,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
       // Capture focus if the user is currently focused inside the character list
       const currentActiveEl = typeof document !== 'undefined' ? document.activeElement : null;
-      let focusedTarget: { readonly id: string; readonly kind: 'heading' | 'first' | 'last' } | null = null;
+      let focusedTarget:
+        | { readonly id: string; readonly kind: 'heading' | 'first' | 'last' }
+        | { readonly id: string; readonly kind: 'relation'; readonly relationIndex: number }
+        | null = null;
       if (currentActiveEl) {
         for (const row of renderedRows) {
           if (currentActiveEl === row.nameHeading) {
@@ -156,6 +187,11 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           }
           if (currentActiveEl === row.lastLink) {
             focusedTarget = { id: row.id, kind: 'last' };
+            break;
+          }
+          const relIdx = row.relationLinks.indexOf(currentActiveEl as HTMLAnchorElement);
+          if (relIdx >= 0) {
+            focusedTarget = { id: row.id, kind: 'relation', relationIndex: relIdx };
             break;
           }
         }
@@ -246,8 +282,68 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         appearances.append(firstLink, lastLink);
         li.append(appearances);
 
+        const relationLinks: HTMLAnchorElement[] = [];
+        const relations = character.relations ?? [];
+        if (relations.length > 0) {
+          const relationsSection = document.createElement('div');
+          relationsSection.className = 'whos-who-relations';
+
+          const relationsHeading = document.createElement('h4');
+          const relHeadingId = `whos-who-relations-heading-${encodedId}`;
+          relationsHeading.id = relHeadingId;
+          relationsHeading.className = 'whos-who-relations-heading';
+          relationsHeading.textContent = 'Relations so far';
+
+          const relationsList = document.createElement('ul');
+          relationsList.className = 'whos-who-relations-list';
+          relationsList.setAttribute('aria-labelledby', relHeadingId);
+
+          for (let relIdx = 0; relIdx < relations.length; relIdx += 1) {
+            const relation = relations[relIdx]!;
+            const relItem = document.createElement('li');
+            relItem.className = 'whos-who-relation-item';
+
+            const relLink = document.createElement('a');
+            relLink.href = `#whos-who-relation-${encodedId}-${relIdx}`;
+            relLink.className = 'whos-who-relation-link';
+            relLink.dataset.characterId = character.id;
+            relLink.dataset.relationKind = relation.kind;
+            relLink.dataset.targetCharacterId = relation.targetCharacterId;
+
+            const relationText = formatWhosWhoRelationText(relation);
+            relLink.setAttribute(
+              'aria-label',
+              `${relationText} for ${character.mainName}, passage in ${relation.passage.sectionTitle}`,
+            );
+
+            const passageSpan = document.createElement('span');
+            passageSpan.className = 'whos-who-relation-passage';
+            passageSpan.append(document.createTextNode(` — ${relation.passage.sectionTitle}`));
+
+            relLink.append(document.createTextNode(relationText), passageSpan);
+            relLink.addEventListener('click', (event) => {
+              event.preventDefault();
+              callbacks.onSelectRelation?.(character, relation);
+            });
+
+            relItem.append(relLink);
+            relationsList.append(relItem);
+            relationLinks.push(relLink);
+          }
+
+          relationsSection.append(relationsHeading, relationsList);
+          li.append(relationsSection);
+        }
+
         items.push(li);
-        renderedRows.push({ id: character.id, item: li, nameHeading, firstLink, lastLink });
+        renderedRows.push({
+          id: character.id,
+          item: li,
+          nameHeading,
+          firstLink,
+          lastLink,
+          relationLinks,
+        });
       }
 
       list.replaceChildren(...items);
@@ -260,6 +356,13 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             replacement.firstLink.focus();
           } else if (focusedTarget.kind === 'last') {
             replacement.lastLink.focus();
+          } else if (focusedTarget.kind === 'relation') {
+            const relLink = replacement.relationLinks[focusedTarget.relationIndex];
+            if (relLink) {
+              relLink.focus();
+            } else {
+              replacement.nameHeading.focus();
+            }
           } else {
             replacement.nameHeading.focus();
           }
