@@ -4,6 +4,7 @@ import {
   createMediaOverlayController,
   DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS,
 } from './foliate-media-overlay';
+import type { SpeechSynthesisLike } from '../speech/read-aloud';
 import { READ_ALOUD_HIGHLIGHT_ATTR } from './foliate-read-aloud';
 import { EPUB } from './vendor/foliate-js/epub.js';
 import type { FoliateMediaOverlay, FoliateMediaOverlayItem } from './vendor/foliate-js/epub';
@@ -39,6 +40,8 @@ class FakeElement {
   readonly localName: string;
   readonly tagName: string;
   readonly children: FakeElement[];
+  textContent = '';
+  parentElement: FakeElement | null = null;
 
   constructor(id = '', localName = 'div', children: FakeElement[] = []) {
     this.id = id;
@@ -881,5 +884,422 @@ describe('foliate-js MediaOverlay SMIL lifecycle', () => {
     overlay.next();
     await new Promise((r) => setTimeout(r, 0));
     expect(endedCount).toBe(1);
+  });
+});
+
+interface FakeUtterance {
+  text: string;
+  lang: string;
+  rate: number;
+  voice: SpeechSynthesisVoice | null;
+  onend: ((ev: Event) => void) | null;
+  onerror: ((ev: Event) => void) | null;
+}
+
+function createFakeSpeechHarness(voices: SpeechSynthesisVoice[] = []) {
+  const spoken: FakeUtterance[] = [];
+  const events: string[] = [];
+  let active: FakeUtterance | null = null;
+
+  const synthesis: SpeechSynthesisLike = {
+    speak(utterance: SpeechSynthesisUtterance) {
+      const fake = utterance as unknown as FakeUtterance;
+      active = fake;
+      spoken.push(fake);
+      events.push(`speak:${fake.text}@${fake.rate}`);
+    },
+    pause() {
+      events.push('pause');
+    },
+    resume() {
+      events.push('resume');
+    },
+    cancel() {
+      events.push('cancel');
+      active = null;
+    },
+    getVoices() {
+      return [...voices];
+    },
+  };
+
+  const createUtterance = (text: string): SpeechSynthesisUtterance =>
+    ({
+      text,
+      lang: '',
+      rate: 1,
+      voice: null,
+      onend: null,
+      onerror: null,
+    }) as unknown as SpeechSynthesisUtterance;
+
+  const finishCurrent = (): boolean => {
+    const current = active;
+    if (!current) return false;
+    active = null;
+    current.onend?.(new Event('end'));
+    return true;
+  };
+
+  return {
+    synthesis,
+    createUtterance,
+    spoken,
+    events,
+    getActive: () => active,
+    finishCurrent,
+  };
+}
+
+describe('SMIL audio-free and mixed TTS fallback', () => {
+  const originalAudio = globalThis.Audio;
+  const originalDOMParser = globalThis.DOMParser;
+
+  afterEach(() => {
+    StubAudio.instances = [];
+    globalThis.Audio = originalAudio;
+    globalThis.DOMParser = originalDOMParser;
+    vi.restoreAllMocks();
+  });
+
+  function setupSmilTtsBook(options: {
+    smilDoc: SmilNode;
+    elements: Record<string, { text: string; lang?: string }>;
+    audioBlobs?: Record<string, string>;
+    media?: { activeClass?: string; playbackActiveClass?: string };
+    bookLanguage?: string;
+    voices?: SpeechSynthesisVoice[];
+    synthesis?: SpeechSynthesisLike | null;
+    createUtterance?: ((text: string) => SpeechSynthesisUtterance) | null;
+  }) {
+    StubAudio.instances = [];
+    globalThis.Audio = StubAudio as unknown as typeof Audio;
+    globalThis.DOMParser = class StubDOMParser {
+      parseFromString() {
+        return options.smilDoc;
+      }
+    } as unknown as typeof DOMParser;
+
+    let blobCounter = 0;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:audio-${blobCounter++}`);
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+    const sec = createFakeSectionDoc(Object.keys(options.elements));
+    for (const [id, spec] of Object.entries(options.elements)) {
+      const el = sec.elements.get(id)!;
+      el.textContent = spec.text;
+      if (spec.lang) {
+        el.setAttribute('lang', spec.lang);
+      }
+    }
+
+    const epub = new EPUB({
+      loadText: async () => '',
+      loadBlob: async (name: string) => new Blob([options.audioBlobs?.[name] ?? 'audio']),
+      getSize: () => 10,
+    });
+    epub.sections = [
+      {
+        id: 'EPUB/mobydick.xhtml',
+        mediaOverlay: { href: 'EPUB/mo/mobydick.smil' },
+      } as never,
+    ];
+    if (options.media) {
+      epub.media = options.media;
+    }
+    if (options.bookLanguage) {
+      epub.metadata = { language: options.bookLanguage };
+    }
+
+    const realOverlay = epub.getMediaOverlay!();
+    (realOverlay as unknown as { loadXML: (href: string) => Promise<SmilNode> }).loadXML = async () =>
+      options.smilDoc;
+    epub.getMediaOverlay = () => realOverlay;
+
+    const harness = createFakeSpeechHarness(options.voices ?? []);
+    const controller = createMediaOverlayController({
+      book: epub,
+      getRendererEl: () => ({ getContents: () => [{ index: 0, doc: sec.doc }] }) as never,
+      getCurrentEngine: () => 'paginator',
+      goToSection: vi.fn(async () => undefined),
+      isClosed: () => false,
+      ...(options.bookLanguage !== undefined ? { bookLanguage: options.bookLanguage } : {}),
+      synthesis: options.synthesis !== undefined ? options.synthesis : harness.synthesis,
+      createUtterance:
+        options.createUtterance !== undefined ? options.createUtterance : harness.createUtterance,
+    })!;
+
+    return { controller, sec, harness };
+  }
+
+  it('speaks single-fragment audio-free SMIL, applies active/playback classes, and returns to idle', async () => {
+    const smilDoc = makeSmilNode('smil', {}, [
+      makeSmilNode('body', {}, [
+        makeSmilNode('par', { id: 'first' }, [
+          makeSmilNode('text', { src: '../mobydick.xhtml#mobyexcerpt' }),
+        ]),
+      ]),
+    ]);
+
+    const { controller, sec, harness } = setupSmilTtsBook({
+      smilDoc,
+      elements: {
+        mobyexcerpt: { text: '  Call me Ishmael.  Some years ago. ' },
+      },
+      media: {
+        activeClass: 'active-item',
+        playbackActiveClass: 'rendered-with-mo',
+      },
+      bookLanguage: 'en',
+      voices: [
+        { voiceURI: 'v-en', name: 'English', lang: 'en-US', localService: true, default: true } as SpeechSynthesisVoice,
+      ],
+    });
+
+    const started = await controller.start(0);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(started).toBe(true);
+    expect(controller.getState()).toBe('playing');
+    expect(harness.spoken).toHaveLength(1);
+    expect(harness.spoken[0]?.text).toBe('Call me Ishmael. Some years ago.');
+    expect(harness.spoken[0]?.lang).toBe('en');
+    expect(harness.spoken[0]?.voice?.voiceURI).toBe('v-en');
+
+    const el = sec.elements.get('mobyexcerpt')!;
+    expect(el.classList.contains('active-item')).toBe(true);
+    expect(el.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(true);
+    expect(sec.documentElement.classList.contains('rendered-with-mo')).toBe(true);
+
+    // Finish utterance -> transitions back to idle and clears classes
+    expect(harness.finishCurrent()).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(controller.getState()).toBe('idle');
+    expect(el.classList.contains('active-item')).toBe(false);
+    expect(el.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(false);
+    expect(sec.documentElement.classList.contains('rendered-with-mo')).toBe(false);
+  });
+
+  it('speaks multi-fragment audio-free SMIL sequentially in SMIL order with highlight transitions', async () => {
+    const smilDoc = makeSmilNode('smil', {}, [
+      makeSmilNode('body', {}, [
+        makeSmilNode('par', { id: 'p1' }, [makeSmilNode('text', { src: '../mobydick.xhtml#first' })]),
+        makeSmilNode('par', { id: 'p2' }, [makeSmilNode('text', { src: '../mobydick.xhtml#second' })]),
+        makeSmilNode('par', { id: 'p3' }, [makeSmilNode('text', { src: '../mobydick.xhtml#third' })]),
+        makeSmilNode('par', { id: 'p4' }, [makeSmilNode('text', { src: '../mobydick.xhtml#fourth' })]),
+      ]),
+    ]);
+
+    const { controller, sec, harness } = setupSmilTtsBook({
+      smilDoc,
+      elements: {
+        first: { text: 'First fragment.' },
+        second: { text: 'Second fragment.' },
+        third: { text: 'Third fragment.' },
+        fourth: { text: 'Fourth fragment.' },
+      },
+      bookLanguage: 'en',
+    });
+
+    await controller.start(0);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // When playbackActiveClass is omitted, root document classes are not mutated
+    expect(sec.documentElement.classList.values()).toEqual([]);
+
+    const ids = ['first', 'second', 'third', 'fourth'] as const;
+    for (let i = 0; i < ids.length; i += 1) {
+      const id = ids[i]!;
+      expect(sec.elements.get(id)!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(true);
+      for (const otherId of ids) {
+        if (otherId !== id) {
+          expect(sec.elements.get(otherId)!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(false);
+        }
+      }
+      expect(harness.finishCurrent()).toBe(true);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    expect(harness.spoken.map((u) => u.text)).toEqual([
+      'First fragment.',
+      'Second fragment.',
+      'Third fragment.',
+      'Fourth fragment.',
+    ]);
+    expect(controller.getState()).toBe('idle');
+    expect(sec.documentElement.classList.values()).toEqual([]);
+  });
+
+  it('plays mixed audio and TTS SMIL entries in exact SMIL order', async () => {
+    const smilDoc = makeSmilNode('smil', {}, [
+      makeSmilNode('body', {}, [
+        makeSmilNode('par', { id: 'p1' }, [
+          makeSmilNode('text', { src: '../mobydick.xhtml#first' }),
+          makeSmilNode('audio', { src: '../audio/clip1.mp3', clipBegin: '0:00:00', clipEnd: '0:00:05' }),
+        ]),
+        makeSmilNode('par', { id: 'p2' }, [
+          makeSmilNode('text', { src: '../mobydick.xhtml#second' }),
+        ]),
+        makeSmilNode('par', { id: 'p3' }, [
+          makeSmilNode('text', { src: '../mobydick.xhtml#third' }),
+          makeSmilNode('audio', { src: '../audio/clip2.mp3', clipBegin: '0:00:00', clipEnd: '0:00:04' }),
+        ]),
+      ]),
+    ]);
+
+    const { controller, sec, harness } = setupSmilTtsBook({
+      smilDoc,
+      elements: {
+        first: { text: 'Audio clip one.' },
+        second: { text: 'Spoken via TTS fallback.' },
+        third: { text: 'Audio clip two.' },
+      },
+      audioBlobs: {
+        'EPUB/audio/clip1.mp3': 'mp3-1',
+        'EPUB/audio/clip2.mp3': 'mp3-2',
+      },
+    });
+
+    await controller.start(0);
+    await new Promise((r) => setTimeout(r, 0));
+
+    // Entry 0: audio clip 1
+    expect(StubAudio.instances).toHaveLength(1);
+    expect(harness.spoken).toHaveLength(0);
+    StubAudio.instances[0]!.triggerCanPlayThrough();
+    await Promise.resolve();
+    expect(sec.elements.get('first')!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(true);
+
+    // Finish audio clip 1 -> advances to Entry 1 (TTS)
+    StubAudio.instances[0]!.triggerEnded();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.spoken).toHaveLength(1);
+    expect(harness.spoken[0]?.text).toBe('Spoken via TTS fallback.');
+    expect(sec.elements.get('second')!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(true);
+
+    // Finish Entry 1 (TTS) -> advances to Entry 2 (audio clip 2)
+    expect(harness.finishCurrent()).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(StubAudio.instances).toHaveLength(2);
+    StubAudio.instances[1]!.triggerCanPlayThrough();
+    await Promise.resolve();
+    expect(sec.elements.get('third')!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(true);
+
+    // Finish audio clip 2 -> ends cleanly
+    StubAudio.instances[1]!.triggerEnded();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(controller.getState()).toBe('idle');
+  });
+
+  it('supports pause, resume, rate updates, phrase stepping, and stop cleanup during TTS fallback', async () => {
+    const smilDoc = makeSmilNode('smil', {}, [
+      makeSmilNode('body', {}, [
+        makeSmilNode('par', { id: 'p1' }, [makeSmilNode('text', { src: '../mobydick.xhtml#first' })]),
+        makeSmilNode('par', { id: 'p2' }, [makeSmilNode('text', { src: '../mobydick.xhtml#second' })]),
+        makeSmilNode('par', { id: 'p3' }, [makeSmilNode('text', { src: '../mobydick.xhtml#third' })]),
+      ]),
+    ]);
+
+    const { controller, sec, harness } = setupSmilTtsBook({
+      smilDoc,
+      elements: {
+        first: { text: 'Alpha phrase.' },
+        second: { text: 'Beta phrase.', lang: 'fr-FR' },
+        third: { text: 'Gamma phrase.' },
+      },
+      bookLanguage: 'en',
+      voices: [
+        { voiceURI: 'v-en', name: 'English', lang: 'en-US', localService: true, default: true } as SpeechSynthesisVoice,
+        { voiceURI: 'v-fr', name: 'French', lang: 'fr-FR', localService: true, default: false } as SpeechSynthesisVoice,
+      ],
+    });
+
+    await controller.start(0);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.spoken.at(-1)?.text).toBe('Alpha phrase.');
+    expect(harness.spoken.at(-1)?.rate).toBe(1);
+
+    // Pause preserves active highlight
+    expect(controller.pause()).toBe(true);
+    expect(controller.getState()).toBe('paused');
+    expect(harness.events.at(-1)).toBe('pause');
+    expect(sec.elements.get('first')!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(true);
+
+    // Rate change while paused applies on resume
+    expect(controller.setRate(1.5)).toBe(1.5);
+    expect(controller.resume()).toBe(true);
+    expect(controller.getState()).toBe('playing');
+    expect(harness.spoken.at(-1)?.text).toBe('Alpha phrase.');
+    expect(harness.spoken.at(-1)?.rate).toBe(1.5);
+
+    // Rate change while playing restarts utterance with updated rate
+    expect(controller.setRate(2)).toBe(2);
+    expect(harness.spoken.at(-1)?.text).toBe('Alpha phrase.');
+    expect(harness.spoken.at(-1)?.rate).toBe(2);
+
+    // nextPhrase steps to #second (canceling active utterance) and honors element lang
+    await controller.nextPhrase();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.spoken.at(-1)?.text).toBe('Beta phrase.');
+    expect(harness.spoken.at(-1)?.lang).toBe('fr-FR');
+    expect(harness.spoken.at(-1)?.voice?.voiceURI).toBe('v-fr');
+    expect(harness.spoken.at(-1)?.rate).toBe(2);
+
+    // previousPhrase steps back to #first
+    await controller.previousPhrase();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(harness.spoken.at(-1)?.text).toBe('Alpha phrase.');
+
+    // stop() cancels active utterance and prevents stale onend from advancing
+    const staleUtterance = harness.getActive()!;
+    const staleOnEnd = staleUtterance.onend;
+    controller.stop();
+    expect(controller.getState()).toBe('idle');
+    expect(harness.events.at(-1)).toBe('cancel');
+    staleOnEnd?.(new Event('end'));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(controller.getState()).toBe('idle');
+  });
+
+  it('skips empty fragments cleanly and returns to idle when speech synthesis is unavailable', async () => {
+    const smilDoc = makeSmilNode('smil', {}, [
+      makeSmilNode('body', {}, [
+        makeSmilNode('par', { id: 'p1' }, [makeSmilNode('text', { src: '../mobydick.xhtml#empty' })]),
+        makeSmilNode('par', { id: 'p2' }, [makeSmilNode('text', { src: '../mobydick.xhtml#spoken' })]),
+      ]),
+    ]);
+
+    const { controller, harness } = setupSmilTtsBook({
+      smilDoc,
+      elements: {
+        empty: { text: '   \n\t  ' },
+        spoken: { text: 'Only spoken fragment.' },
+      },
+    });
+
+    await controller.start(0);
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(harness.spoken).toHaveLength(1);
+    expect(harness.spoken[0]?.text).toBe('Only spoken fragment.');
+    expect(harness.finishCurrent()).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(controller.getState()).toBe('idle');
+
+    // When speech synthesis is unavailable, controller transitions cleanly to idle
+    const { controller: unsupportedController } = setupSmilTtsBook({
+      smilDoc,
+      elements: {
+        empty: { text: 'Text' },
+        spoken: { text: 'More text' },
+      },
+      synthesis: null,
+      createUtterance: null,
+    });
+
+    const started = await unsupportedController.start(0);
+    expect(started).toBe(false);
+    expect(unsupportedController.getState()).toBe('idle');
   });
 });

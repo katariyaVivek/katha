@@ -8,11 +8,11 @@
     "better": "higher"
   },
   "w3c.passRate": {
-    "value": 0.983516,
+    "value": 0.983696,
     "better": "higher"
   },
   "w3c.covered": {
-    "value": 0.883495,
+    "value": 0.893204,
     "better": "higher"
   },
   "daisy.passRate": {

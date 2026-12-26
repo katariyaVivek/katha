@@ -260,6 +260,8 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `mol-support_xhtml-load-next` | `mol` | Verifies reflowable separate-SMIL Media Overlays automatically switch from `mobydick_1.xhtml` (`mobydick_1.smil`) to `mobydick_2.xhtml#c01p0002` (`mobydick_2.smil`) without interrupting playback. |
 | `mol-support_xhtml-load-next-fxl` | `mol` | Verifies fixed-layout (`pre-paginated`) separate-SMIL Media Overlays in `<foliate-fxl>` automatically switch from `mobydick_1.xhtml` (`mobydick_1.smil`) to `mobydick_2.xhtml#c01p0002` (`mobydick_2.smil`). |
 | `mol-navigation` | `mol` | Verifies clicking `Chapter 2` in `#toc-list` during active Media Overlays playback switches from `ch1.xhtml` (`ch1.smil`) to `ch2.xhtml` (`ch2.smil`) with a new audio track and active highlights in `ch2.xhtml`. |
+| `mol-tts_single` | `mol` | Verifies audio-free single-fragment SMIL falls back to `SpeechSynthesisUtterance` for `#mobyexcerpt`, applies `active-item` and `rendered-with-mo`, and returns to `idle` after speech ends. |
+| `mol-tts_multi` | `mol` | Verifies audio-free multi-fragment SMIL falls back to `SpeechSynthesisUtterance` sequentially for `#first`, `#second`, `#third`, and `#fourth` in SMIL order with highlight transitions and returns to `idle`. |
 
 ## Automated DAISY accessibility check inventory (`scripts/daisy-checks.mjs`)
 
