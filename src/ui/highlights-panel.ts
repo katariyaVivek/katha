@@ -180,6 +180,29 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
   body.append(composer, emptyState, list);
   root.append(header, body);
 
+  body.addEventListener('focusin', (event) => {
+    const target = event.target;
+    if (
+      !target ||
+      typeof target !== 'object' ||
+      typeof (target as HTMLElement).getBoundingClientRect !== 'function' ||
+      typeof body.getBoundingClientRect !== 'function'
+    ) {
+      return;
+    }
+    if (body.scrollHeight <= body.clientHeight) {
+      return;
+    }
+    const bodyRect = body.getBoundingClientRect();
+    const targetRect = (target as HTMLElement).getBoundingClientRect();
+    const pad = 6;
+    if (targetRect.bottom + pad > bodyRect.bottom) {
+      body.scrollTop += targetRect.bottom + pad - bodyRect.bottom;
+    } else if (targetRect.top - pad < bodyRect.top) {
+      body.scrollTop -= bodyRect.top - (targetRect.top - pad);
+    }
+  });
+
   selectCurrentBtn.addEventListener('click', () => {
     callbacks.onSelectSentence('current', false);
   });
