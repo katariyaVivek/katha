@@ -24,17 +24,21 @@ interface StubElement {
   className: string;
   textContent: string;
   value: string;
+  checked: boolean;
+  tabIndex: number;
   htmlFor: string;
   hidden: boolean;
   disabled: boolean;
   title: string;
   readonly children: StubElement[];
   readonly attributes: Record<string, string>;
+  readonly listeners: Map<string, Array<(event?: unknown) => void>>;
   setAttribute(name: string, value: string): void;
   getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
   append(...nodes: StubElement[]): void;
-  addEventListener(event: string, listener: () => void): void;
+  addEventListener(event: string, listener: (event?: unknown) => void): void;
+  dispatch(event: string, payload?: unknown): void;
   focus(): void;
 }
 
@@ -54,6 +58,7 @@ function installStubDocument(): {
       let id = '';
       let disabled = false;
       const attributes: Record<string, string> = {};
+      const listeners = new Map<string, Array<(event?: unknown) => void>>();
       const el: StubElement = {
         tagName: tag.toUpperCase(),
         get id(): string {
@@ -69,6 +74,8 @@ function installStubDocument(): {
         className: '',
         textContent: '',
         value: '',
+        checked: false,
+        tabIndex: 0,
         htmlFor: '',
         hidden: false,
         get disabled(): boolean {
@@ -88,6 +95,7 @@ function installStubDocument(): {
         },
         children: [],
         attributes,
+        listeners,
         setAttribute(name: string, value: string): void {
           attributes[name] = value;
         },
@@ -100,7 +108,16 @@ function installStubDocument(): {
         append(...nodes: StubElement[]): void {
           el.children.push(...nodes);
         },
-        addEventListener(): void {},
+        addEventListener(event: string, listener: (event?: unknown) => void): void {
+          const list = listeners.get(event) ?? [];
+          list.push(listener);
+          listeners.set(event, list);
+        },
+        dispatch(event: string, payload?: unknown): void {
+          for (const listener of listeners.get(event) ?? []) {
+            listener(payload);
+          }
+        },
         focus(): void {
           if (!disabled) {
             activeElement = el;
@@ -256,5 +273,117 @@ describe('TypographyPanel fixed-layout disabled hint', () => {
     expect(resetButton.disabled).toBe(false);
     expect(resetButton.getAttribute('aria-describedby')).toBeNull();
     expect(resetButton.getAttribute('title')).toBeNull();
+  });
+});
+
+describe('TypographyPanel Settings › AI section', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function collectText(el: StubElement): string {
+    return [el.textContent, ...el.children.map((child) => collectText(child))].join('');
+  }
+
+  it('defaults to Display tab, starts AI off with plain-language disclosure, and switches tabs via keyboard', () => {
+    const dom = installStubDocument();
+    const panel = createPanel();
+
+    const displayTab = dom.elementsById.get('settings-tab-display')!;
+    const aiTab = dom.elementsById.get('settings-tab-ai')!;
+    const displayPanel = dom.elementsById.get('settings-tabpanel-display')!;
+    const aiPanel = dom.elementsById.get('settings-tabpanel-ai')!;
+    const enableToggle = dom.elementsById.get('ai-enabled-toggle')!;
+    const keyInput = dom.elementsById.get('ai-api-key-input')!;
+    const removeButton = dom.elementsById.get('ai-remove-key')!;
+    const disclosure = dom.elementsById.get('ai-disclosure-summary')!;
+    const status = dom.elementsById.get('ai-settings-status')!;
+
+    expect(panel.getActiveTab()).toBe('display');
+    expect(displayTab.getAttribute('aria-selected')).toBe('true');
+    expect(aiTab.getAttribute('aria-selected')).toBe('false');
+    expect(displayPanel.hidden).toBe(false);
+    expect(aiPanel.hidden).toBe(true);
+
+    // Switch to AI tab via ArrowRight keyboard navigation
+    const preventDefault = vi.fn();
+    displayTab.dispatch('keydown', { key: 'ArrowRight', preventDefault });
+    expect(preventDefault).toHaveBeenCalledTimes(1);
+    expect(panel.getActiveTab()).toBe('ai');
+    expect(displayPanel.hidden).toBe(true);
+    expect(aiPanel.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(aiTab);
+
+    // Off by default, masked password input, remove hidden
+    expect(status.textContent).toContain('Off');
+    expect(enableToggle.checked).toBe(false);
+    expect(enableToggle.disabled).toBe(true);
+    expect(keyInput.type).toBe('password');
+    expect(removeButton.hidden).toBe(true);
+
+    // Disclosure explains what is sent, to whom, cost, and browser-only storage
+    const disclosureText = collectText(disclosure);
+    expect(disclosureText).toMatch(/chapter text up to your reading position/i);
+    expect(disclosureText).toMatch(/Anthropic/i);
+    expect(disclosureText).toMatch(/cost you money/i);
+    expect(disclosureText).toMatch(/only in this browser/i);
+  });
+
+  it('validates empty keys, clears input on save, displays masked key, toggles enabled, and removes in one step', () => {
+    const dom = installStubDocument();
+    const onSaveAiKey = vi.fn();
+    const onRemoveAiKey = vi.fn();
+    const onToggleAiEnabled = vi.fn();
+
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onThemeChange: vi.fn(),
+      onReset: vi.fn(),
+      onSaveAiKey,
+      onRemoveAiKey,
+      onToggleAiEnabled,
+    });
+
+    const form = dom.elementsById.get('ai-key-form')!;
+    const keyInput = dom.elementsById.get('ai-api-key-input')!;
+    const keyError = dom.elementsById.get('ai-key-error')!;
+    const removeButton = dom.elementsById.get('ai-remove-key')!;
+    const savedKeyBox = dom.elementsById.get('ai-saved-key-box')!;
+    const savedKeyMask = dom.elementsById.get('ai-saved-key-mask')!;
+    const enableToggle = dom.elementsById.get('ai-enabled-toggle')!;
+
+    // Submitting blank key shows accessible error and does not invoke callback
+    keyInput.value = '   ';
+    form.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveAiKey).not.toHaveBeenCalled();
+    expect(keyError.hidden).toBe(false);
+    expect(keyInput.getAttribute('aria-invalid')).toBe('true');
+
+    // Submitting a real key clears the input and invokes callback with trimmed key
+    const secretKey = 'sk-ant-api03-secret-4321';
+    keyInput.value = `  ${secretKey}  `;
+    form.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveAiKey).toHaveBeenCalledWith(secretKey);
+    expect(keyInput.value).toBe('');
+    expect(keyError.hidden).toBe(true);
+
+    // Updating panel state masks the key and reveals one-step Remove button
+    panel.setAiSettings({ enabled: false, hasKey: true, maskedKey: '••••••••4321' });
+    expect(savedKeyBox.hidden).toBe(false);
+    expect(savedKeyMask.textContent).toBe('Saved key: ••••••••4321');
+    expect(savedKeyMask.textContent).not.toContain(secretKey);
+    expect(removeButton.hidden).toBe(false);
+    expect(enableToggle.disabled).toBe(false);
+    expect(enableToggle.checked).toBe(false);
+
+    // Toggling enable checkbox invokes callback
+    enableToggle.checked = true;
+    enableToggle.dispatch('change');
+    expect(onToggleAiEnabled).toHaveBeenCalledWith(true);
+
+    // One-step remove invokes callback and returns focus to input
+    removeButton.dispatch('click');
+    expect(onRemoveAiKey).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(keyInput);
   });
 });

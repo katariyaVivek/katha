@@ -37,7 +37,7 @@ import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
 import { createSearchPanel, type SearchPanel } from './search-panel';
 import { createTocPanel, findActiveTocHref, renderTocList, syncActiveTocItem, type TocPanel } from './toc-panel';
-import { createTypographyPanel, type TypographyPanel } from './typography-panel';
+import { createTypographyPanel, type AiSettingsViewState, type TypographyPanel } from './typography-panel';
 import { createWhosWhoPanel, type AppearanceKind, type WhosWhoPanel } from './whos-who-panel';
 
 function isNarrowViewport(): boolean {
@@ -89,6 +89,9 @@ export interface ReaderViewCallbacks {
   readonly onTypographyChange?: (update: Partial<ReadingTypography>) => void;
   readonly onThemeChange?: (theme: ReadingTheme) => void;
   readonly onTypographyReset?: () => void;
+  readonly onSaveAiKey?: (apiKey: string) => void;
+  readonly onRemoveAiKey?: () => void;
+  readonly onToggleAiEnabled?: (enabled: boolean) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
   readonly onSelectTocItem: (item: TocItem) => void;
@@ -176,6 +179,7 @@ export interface ReaderView {
   closeExternalLink(options?: { readonly restoreFocus?: boolean }): void;
   setTypographyValues(typography: ReadingTypography): void;
   setThemeValue(theme: ReadingTheme): void;
+  setAiSettings?(state: AiSettingsViewState): void;
   setZoomValue(zoom: FixedLayoutZoom): void;
   setReadAloudState(state: ReadAloudState): void;
   setReadAloudRate?(rate: number): void;
@@ -259,6 +263,15 @@ export function createReaderView(
       },
       onReset: () => {
         callbacks.onTypographyReset?.();
+      },
+      onSaveAiKey: (apiKey) => {
+        callbacks.onSaveAiKey?.(apiKey);
+      },
+      onRemoveAiKey: () => {
+        callbacks.onRemoveAiKey?.();
+      },
+      onToggleAiEnabled: (enabled) => {
+        callbacks.onToggleAiEnabled?.(enabled);
       },
     },
     initialTheme,
@@ -1439,6 +1452,9 @@ export function createReaderView(
     },
     setThemeValue(theme: ReadingTheme): void {
       typographyPanel.setThemeValue(theme);
+    },
+    setAiSettings(state: AiSettingsViewState): void {
+      typographyPanel.setAiSettings(state);
     },
     setZoomValue(zoom: FixedLayoutZoom): void {
       toolbar.setZoomValue(zoom);
