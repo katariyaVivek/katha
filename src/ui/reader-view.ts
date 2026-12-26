@@ -202,6 +202,7 @@ export function createReaderView(
   let searchOpen = false;
   let bookmarksOpen = false;
   let highlightsOpen = false;
+  let activeHighlightSelection: HighlightSelection | null = null;
   let whosWhoOpen = false;
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
@@ -319,6 +320,7 @@ export function createReaderView(
     readerBody.classList.toggle('is-panel-open', anyPanelOpen);
     mainEl.classList.toggle('has-toc-open', anyPanelOpen);
     mainEl.classList.toggle('has-panel-open', anyPanelOpen);
+    syncHighlightSelectionBar();
   };
 
   const setWhosWhoOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
@@ -1030,25 +1032,35 @@ export function createReaderView(
     return selectionBar.contains(target as Node);
   };
 
-  const setHighlightSelection = (
-    selection: HighlightSelection | null,
-    options?: { readonly focusNote?: boolean },
-  ): void => {
+  const syncHighlightSelectionBar = (): void => {
+    const wasVisible = !selectionBar.hidden;
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const focusWasInSelectionBar = isTargetInsideSelectionBar(activeEl);
-    highlightsPanel.setSelection(selection, options);
-    if (!selection || root.hidden) {
+    if (!activeHighlightSelection || root.hidden || highlightsOpen) {
       selectionBar.hidden = true;
-      selectionBarText.textContent = '';
-      if (focusWasInSelectionBar && !root.hidden) {
+      if (!activeHighlightSelection || root.hidden) {
+        selectionBarText.textContent = '';
+      }
+      if (wasVisible && focusWasInSelectionBar && !root.hidden) {
         viewport.focus();
       }
       return;
     }
     const preview =
-      selection.text.length > 100 ? `${selection.text.slice(0, 97).trimEnd()}…` : selection.text;
+      activeHighlightSelection.text.length > 100
+        ? `${activeHighlightSelection.text.slice(0, 97).trimEnd()}…`
+        : activeHighlightSelection.text;
     selectionBarText.textContent = `Selected: “${preview}”`;
     selectionBar.hidden = false;
+  };
+
+  const setHighlightSelection = (
+    selection: HighlightSelection | null,
+    options?: { readonly focusNote?: boolean },
+  ): void => {
+    activeHighlightSelection = selection;
+    highlightsPanel.setSelection(selection, options);
+    syncHighlightSelectionBar();
   };
 
   root.append(
@@ -1200,7 +1212,7 @@ export function createReaderView(
       setWhosWhoOpen(false, { restoreFocus: true });
       return;
     }
-    if (!selectionBar.hidden && event.key === 'Escape') {
+    if (activeHighlightSelection !== null && event.key === 'Escape') {
       event.preventDefault();
       callbacks.onClearHighlightSelection?.();
       return;
@@ -1367,6 +1379,7 @@ export function createReaderView(
     isHidden: () => root.hidden,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
+      syncHighlightSelectionBar();
     },
     isTocOpen: () => tocOpen,
     setTocOpen,

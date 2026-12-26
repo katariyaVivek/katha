@@ -69,6 +69,9 @@ export function createExternalLinkDialog(callbacks: ExternalLinkDialogCallbacks)
   const body = document.createElement('div');
   body.id = 'external-link-dialog-body';
   body.className = 'external-link-dialog-body';
+  body.setAttribute('role', 'region');
+  body.setAttribute('aria-labelledby', 'external-link-dialog-heading');
+  body.tabIndex = 0;
 
   const description = document.createElement('p');
   description.id = 'external-link-dialog-description';

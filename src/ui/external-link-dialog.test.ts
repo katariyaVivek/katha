@@ -108,6 +108,9 @@ describe('createExternalLinkDialog', () => {
     ]);
     expect(root.children[0]?.children).toEqual([dialog.heading as unknown as StubElement]);
     expect(root.children[1]?.id).toBe('external-link-dialog-body');
+    expect(root.children[1]?.attributes['role']).toBe('region');
+    expect(root.children[1]?.attributes['aria-labelledby']).toBe('external-link-dialog-heading');
+    expect(root.children[1]?.tabIndex).toBe(0);
     expect(root.children[2]?.children).toEqual([
       dialog.confirmButton as unknown as StubElement,
       dialog.cancelButton as unknown as StubElement,
