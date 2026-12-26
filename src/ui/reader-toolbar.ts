@@ -363,6 +363,29 @@ export function createReaderToolbar(
   prevSectionButton.addEventListener('click', callbacks.onNavigatePrevious);
   nextSectionButton.addEventListener('click', callbacks.onNavigateNext);
 
+  root.addEventListener('focusin', (event) => {
+    const target = event.target;
+    if (
+      !target ||
+      typeof target !== 'object' ||
+      typeof (target as HTMLElement).getBoundingClientRect !== 'function' ||
+      typeof root.getBoundingClientRect !== 'function'
+    ) {
+      return;
+    }
+    if (root.scrollWidth <= root.clientWidth) {
+      return;
+    }
+    const toolbarRect = root.getBoundingClientRect();
+    const targetRect = (target as HTMLElement).getBoundingClientRect();
+    const pad = 8;
+    if (targetRect.right + pad > toolbarRect.right) {
+      root.scrollLeft += targetRect.right + pad - toolbarRect.right;
+    } else if (targetRect.left - pad < toolbarRect.left) {
+      root.scrollLeft -= toolbarRect.left - (targetRect.left - pad);
+    }
+  });
+
   return {
     root,
     setLayoutValue(layout: ReadingLayout): void {

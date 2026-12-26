@@ -1,0 +1,512 @@
+import type { Frame, Page } from '@playwright/test';
+import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
+import { checkAccessibility, runAxeScan } from './a11y';
+import { expect, installOfflineGuard, test } from './fixtures';
+
+function createReflowableWithExternalLinkEpub(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:679c025c-e64c-459f-9e47-4e1dd6b603a7</dc:identifier>
+    <dc:title>The Lantern Harbor</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Fog at the Pier</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Bell Tower</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Fog at the Pier</h1>
+    <p id="opening">The harbor bells rang softly across the water at dusk. A warm lantern glowed above the pier.</p>
+    <p>See the <a id="ext-link" href="https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links">EPUB specification</a> for details.</p>
+  </body>
+</html>`;
+
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2</title></head>
+  <body>
+    <h1>Chapter 2: The Bell Tower</h1>
+    <p>Lanterns flickered along the stone steps above the quay.</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+function createFixedLayoutEpub(orientation: 'landscape' | 'portrait'): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-8888-4999-8aaa-bbbbbbbbbbbc</dc:identifier>
+    <dc:title>Atlas of Lanterns</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="rendition:layout">pre-paginated</meta>
+    <meta property="rendition:orientation">${orientation}</meta>
+  </metadata>
+  <manifest>
+    <item id="p1" href="page1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p2" href="page2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="p1"/>
+    <itemref idref="p2"/>
+  </spine>
+</package>`;
+
+  const makePage = (num: number, text: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Plate ${num}</title>
+    <meta name="viewport" content="width=600, height=800"/>
+  </head>
+  <body>
+    <h1>Plate ${num}</h1>
+    <p>${text}</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page1.xhtml', data: makePage(1, 'First fixed-layout plate.'), method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page2.xhtml', data: makePage(2, 'Second fixed-layout plate.'), method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+async function waitForChapterFrameWithText(page: Page, expectedText: string): Promise<Frame> {
+  let matchedFrame: Frame | null = null;
+  await expect
+    .poll(
+      async () => {
+        for (const frame of page.frames()) {
+          if (!frame.url().startsWith('blob:')) continue;
+          try {
+            const text = await frame.evaluate(() => document.body?.textContent ?? '');
+            if (text.includes(expectedText)) {
+              matchedFrame = frame;
+              return true;
+            }
+          } catch {
+            // Frame may still be navigating
+          }
+        }
+        return false;
+      },
+      { timeout: 10_000, message: `Expected blob: chapter iframe containing "${expectedText}"` },
+    )
+    .toBe(true);
+  return matchedFrame!;
+}
+
+async function selectTextInContentFrame(
+  page: Page,
+  selector: string,
+  startOffset: number,
+  endOffset: number,
+): Promise<void> {
+  const frame = await waitForChapterFrameWithText(page, 'harbor bells');
+  await frame.evaluate(
+    ({ sel, start, end }) => {
+      const el = document.querySelector(sel);
+      if (!el || !el.firstChild) {
+        throw new Error(`Unable to find text node inside ${sel}`);
+      }
+      const range = document.createRange();
+      range.setStart(el.firstChild, start);
+      range.setEnd(el.firstChild, end);
+      const selection = window.getSelection();
+      selection?.removeAllRanges();
+      selection?.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+      el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    },
+    { sel: selector, start: startOffset, end: endOffset },
+  );
+}
+
+interface LayoutMetrics {
+  readonly scrollWidth: number;
+  readonly innerWidth: number;
+  readonly innerHeight: number;
+  readonly toolbarHeight: number;
+  readonly toolbarScrollWidth: number;
+  readonly toolbarClientWidth: number;
+  readonly minControlHeight: number;
+  readonly viewportTop: number;
+  readonly viewportBottom: number;
+  readonly viewportHeight: number;
+}
+
+async function measureReaderLayout(page: Page): Promise<LayoutMetrics> {
+  return page.evaluate(() => {
+    const toolbar = document.querySelector<HTMLElement>('.reader-toolbar');
+    const viewport = document.getElementById('reader-viewport');
+    if (!toolbar || !viewport) {
+      throw new Error('Expected .reader-toolbar and #reader-viewport to be present');
+    }
+    const toolbarRect = toolbar.getBoundingClientRect();
+    const viewportRect = viewport.getBoundingClientRect();
+    const controlHeights = Array.from(
+      toolbar.querySelectorAll<HTMLElement>('.button, .select-control'),
+    )
+      .filter((el) => {
+        const style = getComputedStyle(el);
+        return style.display !== 'none' && style.visibility !== 'hidden' && !el.closest('[hidden]');
+      })
+      .map((el) => el.getBoundingClientRect().height);
+
+    return {
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+      innerHeight: window.innerHeight,
+      toolbarHeight: toolbarRect.height,
+      toolbarScrollWidth: toolbar.scrollWidth,
+      toolbarClientWidth: toolbar.clientWidth,
+      minControlHeight: Math.min(...controlHeights),
+      viewportTop: viewportRect.top,
+      viewportBottom: viewportRect.bottom,
+      viewportHeight: viewportRect.height,
+    };
+  });
+}
+
+test.describe('Compact scrollable reader toolbar and responsive viewport bounds', () => {
+  test('360x640 reflowable: single-row scrollable toolbar, non-redundant selection bar, and bounded viewport', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 360, height: 640 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'lantern-harbor.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableWithExternalLinkEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+
+      const defaultMetrics = await measureReaderLayout(page);
+      expect(defaultMetrics.scrollWidth).toBeLessThanOrEqual(360);
+      expect(defaultMetrics.toolbarHeight).toBeLessThan(64);
+      expect(defaultMetrics.toolbarScrollWidth).toBeGreaterThan(defaultMetrics.toolbarClientWidth);
+      expect(defaultMetrics.minControlHeight).toBeGreaterThanOrEqual(44);
+      expect(defaultMetrics.viewportBottom).toBeLessThanOrEqual(640);
+      expect(defaultMetrics.viewportHeight).toBeGreaterThanOrEqual(140);
+
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: '360x640 reflowable default',
+        viewport: { width: 360, height: 640 },
+        colorScheme: 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      // Selecting text shows #highlight-selection-bar while #highlights-panel is closed
+      const selectionBar = page.locator('#highlight-selection-bar');
+      const highlightsPanel = page.locator('#highlights-panel');
+      await selectTextInContentFrame(page, '#opening', 0, 26);
+      await expect(selectionBar).toBeVisible();
+
+      const selectionMetrics = await measureReaderLayout(page);
+      expect(selectionMetrics.scrollWidth).toBeLessThanOrEqual(360);
+      expect(selectionMetrics.viewportBottom).toBeLessThanOrEqual(640);
+      expect(selectionMetrics.viewportHeight).toBeGreaterThanOrEqual(140);
+
+      // Opening #highlights-panel hides the redundant #highlight-selection-bar
+      await page.locator('#highlights-toggle').click();
+      await expect(highlightsPanel).toBeVisible();
+      await expect(selectionBar).toBeHidden();
+
+      const panelMetrics = await measureReaderLayout(page);
+      expect(panelMetrics.scrollWidth).toBeLessThanOrEqual(360);
+      expect(panelMetrics.viewportBottom).toBeLessThanOrEqual(640);
+      expect(panelMetrics.viewportHeight).toBeGreaterThanOrEqual(140);
+      await runAxeScan(page, testInfo, '360x640 highlights panel with active selection');
+
+      // Closing #highlights-panel restores #highlight-selection-bar since selection is still active
+      await page.locator('#highlights-toggle').click();
+      await expect(highlightsPanel).toBeHidden();
+      await expect(selectionBar).toBeVisible();
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('360x640 fixed-layout portrait with orientation banner, zoom controls, and highlights panel keeps viewport >= 140px', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 360, height: 640 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'atlas-landscape.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createFixedLayoutEpub('landscape'),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+      await expect(page.locator('#orientation-hint-banner')).toBeVisible();
+      await expect(page.locator('#fxl-zoom-group')).toBeVisible();
+
+      await page.locator('#highlights-toggle').click();
+      await expect(page.locator('#highlights-panel')).toBeVisible();
+
+      const metrics = await measureReaderLayout(page);
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(360);
+      expect(metrics.toolbarHeight).toBeLessThan(64);
+      expect(metrics.minControlHeight).toBeGreaterThanOrEqual(44);
+      expect(metrics.viewportBottom).toBeLessThanOrEqual(640);
+      expect(metrics.viewportHeight).toBeGreaterThanOrEqual(140);
+
+      await runAxeScan(page, testInfo, '360x640 fixed-layout banner + highlights panel');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('640x360 (200% zoom) keeps single-row toolbar and >= 130px reading height across default, highlights, orientation-banner, and external-link states', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 640, height: 360 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'lantern-harbor.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableWithExternalLinkEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+      const chapterFrame = await waitForChapterFrameWithText(
+        page,
+        'The harbor bells rang softly across the water at dusk.',
+      );
+
+      // 1. Default state
+      const defaultMetrics = await measureReaderLayout(page);
+      expect(defaultMetrics.scrollWidth).toBeLessThanOrEqual(640);
+      expect(defaultMetrics.toolbarHeight).toBeLessThan(64);
+      expect(defaultMetrics.minControlHeight).toBeGreaterThanOrEqual(44);
+      expect(defaultMetrics.viewportBottom).toBeLessThanOrEqual(360);
+      expect(defaultMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
+
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: '640x360 reflowable default',
+        viewport: { width: 640, height: 360 },
+        colorScheme: 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      // 2. Highlights panel open
+      await page.locator('#highlights-toggle').click();
+      await expect(page.locator('#highlights-panel')).toBeVisible();
+      const highlightsMetrics = await measureReaderLayout(page);
+      expect(highlightsMetrics.scrollWidth).toBeLessThanOrEqual(640);
+      expect(highlightsMetrics.viewportBottom).toBeLessThanOrEqual(360);
+      expect(highlightsMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
+      await runAxeScan(page, testInfo, '640x360 highlights panel');
+
+      await page.locator('#highlights-toggle').click();
+      await expect(page.locator('#highlights-panel')).toBeHidden();
+
+      // 3. External link dialog open
+      await chapterFrame.locator('#ext-link').click();
+      await expect(page.locator('#external-link-dialog')).toBeVisible();
+      const dialogMetrics = await measureReaderLayout(page);
+      expect(dialogMetrics.scrollWidth).toBeLessThanOrEqual(640);
+      expect(dialogMetrics.viewportBottom).toBeLessThanOrEqual(360);
+      expect(dialogMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
+      await runAxeScan(page, testInfo, '640x360 external link dialog');
+
+      await page.locator('#external-link-cancel-button').click();
+      await expect(page.locator('#external-link-dialog')).toBeHidden();
+
+      // 4. Fixed-layout portrait EPUB in landscape 640x360 -> orientation banner + zoom controls
+      await page.locator('#back-to-library').click();
+      await expect(page.locator('#library-view')).toBeVisible();
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'atlas-portrait.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createFixedLayoutEpub('portrait'),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+      await expect(page.locator('#orientation-hint-banner')).toBeVisible();
+      await expect(page.locator('#fxl-zoom-group')).toBeVisible();
+
+      const fxlMetrics = await measureReaderLayout(page);
+      expect(fxlMetrics.scrollWidth).toBeLessThanOrEqual(640);
+      expect(fxlMetrics.toolbarHeight).toBeLessThan(64);
+      expect(fxlMetrics.minControlHeight).toBeGreaterThanOrEqual(44);
+      expect(fxlMetrics.viewportBottom).toBeLessThanOrEqual(360);
+      expect(fxlMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
+      await runAxeScan(page, testInfo, '640x360 fixed-layout orientation banner');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('does not throw when Paginator resizes while an XHTML chapter iframe is mid-load', async ({
+    page,
+  }) => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const paginatorCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/renderer/vendor/foliate-js/paginator.js'),
+      'utf8',
+    );
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.route('**/__paginator-midload-test/index.html', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><html><head><script type="module" src="/__paginator-midload-test/paginator.js"></script></head><body></body></html>',
+      });
+    });
+    await page.route('**/__paginator-midload-test/paginator.js', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript; charset=utf-8',
+        body: paginatorCode,
+      });
+    });
+    await page.route('**/__paginator-midload-test/chapter.xhtml', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/xhtml+xml; charset=utf-8',
+        body:
+          '<?xml version="1.0" encoding="UTF-8"?>' +
+          '<html xmlns="http://www.w3.org/1999/xhtml">' +
+          '<head><title>Mid-load</title><script>window.parent.__onHeadParsed?.(document.body === null);</script></head>' +
+          '<body><p>Loaded after resize.</p></body></html>',
+      });
+    });
+
+    await page.goto('/__paginator-midload-test/index.html');
+    const result = await page.evaluate(async () => {
+      await customElements.whenDefined('foliate-paginator');
+      const paginator = document.createElement('foliate-paginator') as HTMLElement & {
+        open: (book: unknown) => void;
+        goTo: (target: { index: number }) => Promise<void>;
+        render: () => void;
+        getContents: () => Array<{ doc: Document }>;
+      };
+      paginator.style.display = 'block';
+      paginator.style.width = '600px';
+      paginator.style.height = '400px';
+      document.body.append(paginator);
+
+      let sawNullBodyOnRender = false;
+      (window as Window & { __onHeadParsed?: (bodyIsNull: boolean) => void }).__onHeadParsed = (
+        bodyIsNull: boolean,
+      ) => {
+        sawNullBodyOnRender = bodyIsNull;
+        paginator.style.width = '480px';
+        paginator.render();
+      };
+
+      paginator.open({
+        dir: 'ltr',
+        sections: [
+          { load: async () => '/__paginator-midload-test/chapter.xhtml', unload: () => {}, linear: 'yes' },
+        ],
+      });
+
+      await paginator.goTo({ index: 0 });
+      return {
+        sawNullBodyOnRender,
+        text: paginator.getContents()[0]?.doc?.body?.textContent?.trim() ?? '',
+      };
+    });
+
+    expect(result.sawNullBodyOnRender).toBe(true);
+    expect(result.text).toBe('Loaded after resize.');
+    expect(pageErrors).toEqual([]);
+  });
+});
