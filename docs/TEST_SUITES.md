@@ -246,6 +246,8 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `mol-audio-no-clipend` | `mol` | Verifies omitted `clipEnd` plays until the end of the audio track and transitions cleanly to `idle` with overlay classes removed. |
 | `mol-audio-exceeding-clipend` | `mol` | Verifies `clipEnd` exceeding audio duration advances to the next audio file on `ended` and on `next()` across multi-audio SMIL entries. |
 | `mol-ignore` | `mol` | Verifies the Moby Dick extract renders cleanly without unintended Media Overlays styling or audio interference when Media Overlays are inactive. |
+| `mol-timing-synchronization_svg` | `mol` | Verifies reflowable standalone SVG Media Overlays (`mobydick.svg`) load `style.css` via `@import`, apply `rendered-with-mo` on both `<html>` and `<svg>` and `active-item` on `#first`, advance `#first` to `#second`, and clear classes on stop. |
+| `mol-timing-synchronization_svg-fxl` | `mol` | Verifies fixed-layout (`pre-paginated`) SVG Media Overlays mount `<foliate-fxl>`, load `style.css` via `@import`, apply `rendered-with-mo` and `active-item`, advance `#first` to `#second`, and clear classes on stop. |
 
 ## Automated DAISY accessibility check inventory (`scripts/daisy-checks.mjs`)
 

@@ -5276,6 +5276,20 @@ export const W3C_CHECKS = [
       'Verifies the Moby Dick extract renders cleanly without unintended Media Overlays styling or audio interference when Media Overlays are inactive.',
     run: (ctx) => checkMolIgnore(ctx),
   },
+  {
+    id: 'mol-timing-synchronization_svg',
+    group: 'mol',
+    description:
+      'Verifies reflowable standalone SVG Media Overlays (`mobydick.svg`) load `style.css` via `@import`, apply `rendered-with-mo` on both `<html>` and `<svg>` and `active-item` on `#first`, advance `#first` to `#second`, and clear classes on stop.',
+    run: (ctx) => checkMolTimingSyncSvg(ctx, { expectFxl: false }),
+  },
+  {
+    id: 'mol-timing-synchronization_svg-fxl',
+    group: 'mol',
+    description:
+      'Verifies fixed-layout (`pre-paginated`) SVG Media Overlays mount `<foliate-fxl>`, load `style.css` via `@import`, apply `rendered-with-mo` and `active-item`, advance `#first` to `#second`, and clear classes on stop.',
+    run: (ctx) => checkMolTimingSyncSvg(ctx, { expectFxl: true }),
+  },
 ];
 
 async function getStackedRollFrames(page) {
@@ -6182,10 +6196,16 @@ async function waitForMolIdle(page, frame, playbackClass, activeClass, timeoutMs
     const domClean = await frame
       .evaluate(
         ({ pbClass, actClass }) => {
-          const hasPb = pbClass ? document.documentElement.classList.contains(pbClass) : false;
+          const hasHtmlPb = pbClass ? document.documentElement.classList.contains(pbClass) : false;
+          const wrappedSvg =
+            document.body?.children?.length === 1 &&
+            document.body.children[0]?.localName?.toLowerCase() === 'svg'
+              ? document.body.children[0]
+              : null;
+          const hasSvgPb = pbClass && wrappedSvg ? wrappedSvg.classList.contains(pbClass) : false;
           const hasMo = Boolean(document.querySelector('.-epub-media-overlay-active'));
           const hasAct = actClass ? Boolean(document.querySelector(`.${actClass}`)) : false;
-          return !hasPb && !hasMo && !hasAct;
+          return !hasHtmlPb && !hasSvgPb && !hasMo && !hasAct;
         },
         { pbClass: playbackClass, actClass: activeClass },
       )
@@ -6473,6 +6493,216 @@ async function checkMolIgnore(ctx) {
   return {
     pass: true,
     detail: 'Rendered mobydick.xhtml cleanly with no unintended Media Overlays styling or audio interference',
+  };
+}
+
+async function navigateToMolSvgFrame(page) {
+  const settled = await waitForReaderSettled(page);
+  if (!settled || settled.kind !== 'frame') {
+    return null;
+  }
+
+  const findSvgFrame = async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const hasSvgExcerpt = await frame.evaluate(() => {
+          const excerpt = document.getElementById('mobyexcerpt');
+          if (!excerpt) return false;
+          const root = document.documentElement;
+          const svg =
+            root?.localName?.toLowerCase() === 'svg'
+              ? root
+              : document.body?.children?.length === 1 &&
+                  document.body.children[0]?.localName?.toLowerCase() === 'svg'
+                ? document.body.children[0]
+                : document.querySelector('svg');
+          return Boolean(svg && svg.contains(excerpt));
+        });
+        if (hasSvgExcerpt) return frame;
+      } catch {
+        // Frame navigating
+      }
+    }
+    return null;
+  };
+
+  const already = await findSvgFrame();
+  if (already) return already;
+
+  await page.locator('#next-section').click();
+  return pollUntil(findSvgFrame, 6000);
+}
+
+async function waitForMolSvgActiveState(page, expectedId, timeoutMs = 8000) {
+  return pollUntil(async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const info = await frame.evaluate((targetId) => {
+          const el = document.querySelector('.-epub-media-overlay-active');
+          if (!el || (targetId && el.id !== targetId)) return null;
+          const root = document.documentElement;
+          const svg =
+            root?.localName?.toLowerCase() === 'svg'
+              ? root
+              : document.body?.children?.length === 1 &&
+                  document.body.children[0]?.localName?.toLowerCase() === 'svg'
+                ? document.body.children[0]
+                : document.querySelector('svg');
+          const elStyle = getComputedStyle(el);
+          const textEl = el.querySelector('text');
+          const textStyle = textEl ? getComputedStyle(textEl) : null;
+          const firstEl = document.getElementById('first');
+          return {
+            id: el.id || null,
+            classes: [...el.classList],
+            htmlClasses: root ? [...root.classList] : [],
+            svgClasses: svg ? [...svg.classList] : [],
+            bg: elStyle.backgroundColor,
+            textFontWeight: textStyle ? textStyle.fontWeight : '',
+            firstStillActive: Boolean(
+              firstEl &&
+                (firstEl.classList.contains('active-item') ||
+                  firstEl.classList.contains('-epub-media-overlay-active')),
+            ),
+            hasReadAloudAttr: el.hasAttribute('data-katha-read-aloud'),
+          };
+        }, expectedId);
+        if (info) {
+          return { ...info, frame };
+        }
+      } catch {
+        // Frame navigating
+      }
+    }
+    return null;
+  }, timeoutMs);
+}
+
+async function checkMolTimingSyncSvg(ctx, { expectFxl = false } = {}) {
+  const frame = await navigateToMolSvgFrame(ctx.page);
+  if (!frame) {
+    return { pass: false, detail: 'Could not navigate to mobydick.svg (#mobyexcerpt)' };
+  }
+
+  if (expectFxl) {
+    const hasFxl = await pollUntil(
+      async () => (await ctx.page.evaluate(() => Boolean(document.querySelector('foliate-fxl')))) || null,
+      4000,
+    );
+    if (!hasFxl) {
+      return { pass: false, detail: 'Expected <foliate-fxl> engine for pre-paginated SVG Media Overlays' };
+    }
+  }
+
+  const initialStyle = await frame.evaluate(() => {
+    const root = document.documentElement;
+    const svg =
+      root?.localName?.toLowerCase() === 'svg'
+        ? root
+        : document.body?.children?.length === 1 &&
+            document.body.children[0]?.localName?.toLowerCase() === 'svg'
+          ? document.body.children[0]
+          : document.querySelector('svg');
+    const svgRect = svg ? svg.getBoundingClientRect() : null;
+    const textEl = document.querySelector('#first text');
+    const textCs = textEl ? getComputedStyle(textEl) : null;
+    return {
+      hasSvg: Boolean(svg),
+      width: svgRect?.width ?? 0,
+      height: svgRect?.height ?? 0,
+      fontSize: textCs?.fontSize ?? '',
+      fill: textCs?.fill ?? '',
+    };
+  });
+
+  if (
+    !initialStyle.hasSvg ||
+    initialStyle.width <= 0 ||
+    initialStyle.height <= 0 ||
+    initialStyle.fontSize !== '5px' ||
+    initialStyle.fill !== 'rgb(0, 0, 0)'
+  ) {
+    return {
+      pass: false,
+      detail: `mobydick.svg did not render with @import style.css applied (${JSON.stringify(initialStyle)})`,
+    };
+  }
+
+  await installMutedMolAudioTracker(ctx.page);
+  await ctx.page.locator('#read-aloud-toggle').click();
+
+  const first = await waitForMolSvgActiveState(ctx.page, 'first', 8000);
+  if (!first) {
+    return { pass: false, detail: 'SVG Media Overlay did not highlight #first on playback start' };
+  }
+  if (!first.htmlClasses.includes('rendered-with-mo') || !first.svgClasses.includes('rendered-with-mo')) {
+    return {
+      pass: false,
+      detail: `Expected rendered-with-mo on both <html> and <svg>, got html=[${first.htmlClasses.join(', ')}] svg=[${first.svgClasses.join(', ')}]`,
+    };
+  }
+  if (!first.classes.includes('active-item') || first.bg !== 'rgb(251, 244, 239)') {
+    return {
+      pass: false,
+      detail: `Expected #first to have active-item with bg rgb(251, 244, 239), got classes=[${first.classes.join(', ')}] bg=${first.bg}`,
+    };
+  }
+  if (first.textFontWeight !== '700' && first.textFontWeight !== 'bold') {
+    return {
+      pass: false,
+      detail: `Expected .rendered-with-mo bold font-weight on SVG text, got ${first.textFontWeight}`,
+    };
+  }
+  if (first.hasReadAloudAttr) {
+    return { pass: false, detail: 'SVG Media Overlay target must not carry data-katha-read-aloud="true"' };
+  }
+
+  // Wait for audio readiness and advance past #first clipEnd (44.783s) to verify synchronization to #second
+  const audioReady = await pollUntil(async () => {
+    const info = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    if (info && info.src.startsWith('blob:') && info.readyState >= 2 && info.error === null) {
+      return info;
+    }
+    return null;
+  }, 6000);
+  if (!audioReady) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `SVG Media Overlay audio did not become ready: ${JSON.stringify(latest)}` };
+  }
+
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(44.9, true));
+  const second = await waitForMolSvgActiveState(ctx.page, 'second', 6000);
+  if (!second) {
+    return { pass: false, detail: 'SVG Media Overlay did not advance from #first to #second' };
+  }
+  if (
+    !second.classes.includes('active-item') ||
+    second.firstStillActive ||
+    !second.htmlClasses.includes('rendered-with-mo') ||
+    !second.svgClasses.includes('rendered-with-mo')
+  ) {
+    return {
+      pass: false,
+      detail: `Unexpected #second state after advancing: ${JSON.stringify({
+        classes: second.classes,
+        firstStillActive: second.firstStillActive,
+        htmlClasses: second.htmlClasses,
+        svgClasses: second.svgClasses,
+      })}`,
+    };
+  }
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  const cleaned = await waitForMolIdle(ctx.page, second.frame, 'rendered-with-mo', 'active-item', 5000);
+  if (!cleaned) {
+    return { pass: false, detail: 'Stopping SVG Media Overlay did not clear rendered-with-mo and active-item classes' };
+  }
+
+  return {
+    pass: true,
+    detail: `${expectFxl ? '<foliate-fxl> ' : ''}SVG Media Overlay loaded @import style.css, applied rendered-with-mo (font-weight ${first.textFontWeight}) and active-item (${first.bg}), advanced #first -> #second, and cleared classes on stop`,
   };
 }
 
