@@ -1,5 +1,6 @@
 import type {
   BookPosition,
+  ReadingTheme,
   SearchMatch,
   SearchOptions,
   SearchResult,
@@ -15,8 +16,155 @@ import { Overlayer } from './vendor/foliate-js/overlayer.js';
 export const DEFAULT_MAX_SEARCH_RESULTS = 200;
 export const DEFAULT_SNIPPET_CONTEXT_CHARS = 45;
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
 const SEARCH_HIGHLIGHT_KEY = 'katha-search-match';
-const SEARCH_HIGHLIGHT_COLOR = '#f59e0b';
+const FORCED_COLORS_QUERY = '(forced-colors: active)';
+
+function getForcedColorsMediaQuery(): MediaQueryList | null {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return null;
+  }
+  try {
+    return window.matchMedia(FORCED_COLORS_QUERY);
+  } catch {
+    return null;
+  }
+}
+
+export function isSearchForcedColorsActive(): boolean {
+  return Boolean(getForcedColorsMediaQuery()?.matches);
+}
+
+export interface SearchHighlightPalette {
+  readonly fill: string;
+  readonly fillOpacity: string;
+  readonly stroke: string;
+}
+
+/**
+ * Returns theme-aware SVG fill/stroke values for active search match highlights.
+ *
+ * Opacities are tuned so body text and unvisited/visited links over the
+ * translucent SVG rect remain >= 4.5:1 in light/sepia/dark and >= 7:1 in
+ * high-contrast, while forced-colors mode uses CSS system colors.
+ */
+export function getSearchHighlightPalette(
+  theme?: ReadingTheme,
+  forcedColors: boolean = isSearchForcedColorsActive(),
+): SearchHighlightPalette {
+  if (forcedColors) {
+    return {
+      fill: 'Mark',
+      fillOpacity: '0.20',
+      stroke: 'Highlight',
+    };
+  }
+  if (theme === 'high-contrast') {
+    return {
+      fill: '#fde047',
+      fillOpacity: '0.20',
+      stroke: '#ffffff',
+    };
+  }
+  if (theme === 'dark') {
+    return {
+      fill: '#fbbf24',
+      fillOpacity: '0.24',
+      stroke: '#fcd34d',
+    };
+  }
+  if (theme === 'sepia') {
+    return {
+      fill: '#f59e0b',
+      fillOpacity: '0.22',
+      stroke: '#78350f',
+    };
+  }
+  return {
+    fill: '#f59e0b',
+    fillOpacity: '0.24',
+    stroke: '#92400e',
+  };
+}
+
+export interface DrawSearchMatchHighlightOptions {
+  readonly theme?: ReadingTheme;
+  readonly writingMode?: string;
+  readonly forcedColors?: boolean;
+}
+
+function createSvgElement(tag: string): SVGElement {
+  if (typeof document === 'undefined' || typeof document.createElementNS !== 'function') {
+    throw new Error('SVG creation requires document.createElementNS');
+  }
+  return document.createElementNS(SVG_NS, tag);
+}
+
+function readWritingMode(doc: Document): string | undefined {
+  try {
+    const target = doc.body ?? doc.documentElement;
+    if (!target) return undefined;
+    const computed = doc.defaultView?.getComputedStyle?.(target);
+    return computed?.writingMode || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Draws an active search match highlight using both translucent fill and a
+ * solid 2px bottom (or inline-end in vertical writing mode) underline stroke.
+ */
+export function drawSearchMatchHighlight(
+  rects: Iterable<DOMRectReadOnly>,
+  options: DrawSearchMatchHighlightOptions = {},
+): SVGElement {
+  const forcedColors = options.forcedColors ?? isSearchForcedColorsActive();
+  const palette = getSearchHighlightPalette(options.theme, forcedColors);
+  const isVertical = options.writingMode === 'vertical-rl' || options.writingMode === 'vertical-lr';
+  const g = createSvgElement('g');
+  g.setAttribute('data-katha-search-highlight', 'true');
+  if (forcedColors && g.style && typeof g.style.setProperty === 'function') {
+    g.style.setProperty('forced-color-adjust', 'none');
+  }
+
+  for (const rect of rects) {
+    if (rect.width <= 0 || rect.height <= 0) {
+      continue;
+    }
+
+    const fillRect = createSvgElement('rect');
+    fillRect.setAttribute('data-katha-search-part', 'fill');
+    fillRect.setAttribute('x', String(rect.left));
+    fillRect.setAttribute('y', String(rect.top));
+    fillRect.setAttribute('width', String(rect.width));
+    fillRect.setAttribute('height', String(rect.height));
+    fillRect.setAttribute('fill', palette.fill);
+    fillRect.setAttribute('fill-opacity', palette.fillOpacity);
+    g.append(fillRect);
+
+    const underline = createSvgElement('line');
+    underline.setAttribute('data-katha-search-part', 'underline');
+    if (isVertical) {
+      const edgeX = rect.right - 1;
+      underline.setAttribute('x1', String(edgeX));
+      underline.setAttribute('y1', String(rect.top));
+      underline.setAttribute('x2', String(edgeX));
+      underline.setAttribute('y2', String(rect.bottom));
+    } else {
+      const edgeY = rect.bottom - 1;
+      underline.setAttribute('x1', String(rect.left));
+      underline.setAttribute('y1', String(edgeY));
+      underline.setAttribute('x2', String(rect.right));
+      underline.setAttribute('y2', String(edgeY));
+    }
+    underline.setAttribute('stroke', palette.stroke);
+    underline.setAttribute('stroke-width', '2');
+    g.append(underline);
+  }
+
+  return g;
+}
 
 const NODE_TYPE_ELEMENT = 1;
 const NODE_TYPE_TEXT = 3;
@@ -459,6 +607,7 @@ export interface SearchControllerOptions {
   readonly navigateToTarget?: (target: ResolvedNavigationTarget) => Promise<void>;
   readonly getPosition: () => BookPosition;
   readonly setPosition: (next: BookPosition, notify?: boolean) => BookPosition;
+  readonly getTheme?: () => ReadingTheme | undefined;
   readonly isClosed: () => boolean;
   readonly assertOpen: () => void;
 }
@@ -467,6 +616,7 @@ export interface SearchController {
   search(query: string, options?: SearchOptions): Promise<SearchResult>;
   goToSearchMatch(match: SearchMatch): Promise<BookPosition | null>;
   clearSearchHighlights(): void;
+  redraw(theme?: ReadingTheme): void;
   clearAttachedOverlayers(): void;
   attachOverlayer(index: number, doc: Document, overlayer: Overlayer): void;
   handleCreateOverlayer(detail: CreateOverlayerDetail): void;
@@ -482,6 +632,7 @@ export function createSearchController(options: SearchControllerOptions): Search
     navigateToTarget,
     getPosition,
     setPosition,
+    getTheme,
     isClosed,
     assertOpen,
   } = options;
@@ -490,7 +641,9 @@ export function createSearchController(options: SearchControllerOptions): Search
     typeof isFixedLayout === 'function' ? isFixedLayout(sectionIndex) : isFixedLayout;
 
   let searchToken = 0;
+  let activeTheme: ReadingTheme | undefined = getTheme?.();
   let activeHighlight: { readonly cfi: string; readonly sectionIndex: number } | null = null;
+  let pendingRedrawFrame: number | null = null;
   const attachedOverlayers = new Map<number, { readonly doc: Document; readonly overlayer: Overlayer }>();
 
   const removeHighlightFromOverlayer = (overlayer: unknown): void => {
@@ -537,9 +690,14 @@ export function createSearchController(options: SearchControllerOptions): Search
       if (!range) {
         return;
       }
-      overlayer.add(SEARCH_HIGHLIGHT_KEY, range, Overlayer.highlight, {
-        color: SEARCH_HIGHLIGHT_COLOR,
-      });
+      const writingMode = readWritingMode(doc);
+      overlayer.add(SEARCH_HIGHLIGHT_KEY, range, (rects) =>
+        drawSearchMatchHighlight(rects, {
+          ...(activeTheme !== undefined ? { theme: activeTheme } : {}),
+          ...(writingMode !== undefined ? { writingMode } : {}),
+          forcedColors: isSearchForcedColorsActive(),
+        }),
+      );
     } catch {
       // Non-fatal: navigation still succeeds even if highlight geometry cannot be drawn
     }
@@ -723,12 +881,60 @@ export function createSearchController(options: SearchControllerOptions): Search
     });
   };
 
+  const redraw = (theme?: ReadingTheme): void => {
+    if (isClosed()) {
+      return;
+    }
+    if (theme !== undefined) {
+      activeTheme = theme;
+    } else if (getTheme) {
+      activeTheme = getTheme();
+    }
+    applyActiveHighlight(getRendererEl());
+    if (typeof requestAnimationFrame === 'function') {
+      if (pendingRedrawFrame !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(pendingRedrawFrame);
+      }
+      pendingRedrawFrame = requestAnimationFrame(() => {
+        pendingRedrawFrame = null;
+        if (isClosed()) return;
+        applyActiveHighlight(getRendererEl());
+      });
+    }
+  };
+
+  const forcedColorsMql = getForcedColorsMediaQuery();
+  const handleForcedColorsChange = (): void => {
+    if (isClosed()) {
+      return;
+    }
+    redraw();
+  };
+  if (forcedColorsMql) {
+    if (typeof forcedColorsMql.addEventListener === 'function') {
+      forcedColorsMql.addEventListener('change', handleForcedColorsChange);
+    } else if (typeof forcedColorsMql.addListener === 'function') {
+      forcedColorsMql.addListener(handleForcedColorsChange);
+    }
+  }
+
   const clearAttachedOverlayers = (): void => {
     attachedOverlayers.clear();
   };
 
   const destroy = (): void => {
     searchToken += 1;
+    if (forcedColorsMql) {
+      if (typeof forcedColorsMql.removeEventListener === 'function') {
+        forcedColorsMql.removeEventListener('change', handleForcedColorsChange);
+      } else if (typeof forcedColorsMql.removeListener === 'function') {
+        forcedColorsMql.removeListener(handleForcedColorsChange);
+      }
+    }
+    if (pendingRedrawFrame !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(pendingRedrawFrame);
+      pendingRedrawFrame = null;
+    }
     clearSearchHighlights();
     attachedOverlayers.clear();
   };
@@ -737,6 +943,7 @@ export function createSearchController(options: SearchControllerOptions): Search
     search,
     goToSearchMatch,
     clearSearchHighlights,
+    redraw,
     clearAttachedOverlayers,
     attachOverlayer,
     handleCreateOverlayer,
