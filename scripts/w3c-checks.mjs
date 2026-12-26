@@ -5290,6 +5290,93 @@ export const W3C_CHECKS = [
       'Verifies fixed-layout (`pre-paginated`) SVG Media Overlays mount `<foliate-fxl>`, load `style.css` via `@import`, apply `rendered-with-mo` and `active-item`, advance `#first` to `#second`, and clear classes on stop.',
     run: (ctx) => checkMolTimingSyncSvg(ctx, { expectFxl: true }),
   },
+  {
+    id: 'mol-timing-synchronization',
+    group: 'mol',
+    description:
+      'Verifies reflowable XHTML Media Overlays start playback via `#read-aloud-toggle`, advance real `blob:` audio `currentTime`, transition active highlights across distinct `<par>` elements, and clean up on stop.',
+    run: (ctx) => checkMolTimingSyncXhtml(ctx, { expectFxl: false, activeClass: null, playbackClass: null }),
+  },
+  {
+    id: 'mol-timing-synchronization_fxl',
+    group: 'mol',
+    description:
+      'Verifies fixed-layout (`pre-paginated`) Media Overlays mount `<foliate-fxl>`, advance real `blob:` audio, and turn pages/spreads across `page_001.xhtml#first`, `page_002.xhtml#second`, and `page_003.xhtml#third`.',
+    run: (ctx) => checkMolTimingSyncFxlPages(ctx),
+  },
+  {
+    id: 'mol-timing-synchronization_multiple_audio',
+    group: 'mol',
+    description:
+      'Verifies reflowable Media Overlays transition cleanly from `mobydick_1.mp3` (`#first`..`#third`) to a new `blob:` audio instance for `mobydick_2.mp3` (`#fourth`) with real playback progression.',
+    run: (ctx) => checkMolMultipleAudio(ctx, { expectFxl: false }),
+  },
+  {
+    id: 'mol-timing-synchronization_multiple_audio-fxl',
+    group: 'mol',
+    description:
+      'Verifies fixed-layout (`pre-paginated`) Media Overlays in `<foliate-fxl>` transition cleanly from `mobydick_1.mp3` (`#first`..`#third`) to `mobydick_2.mp3` (`#fourth`) with real playback progression.',
+    run: (ctx) => checkMolMultipleAudio(ctx, { expectFxl: true }),
+  },
+  {
+    id: 'mol-support_xhtml',
+    group: 'mol',
+    description:
+      'Verifies reflowable XHTML Media Overlays apply `rendered-with-mo` and `active-item`, advance real `blob:` audio `currentTime`, transition highlights across `<par>` elements, and clear classes on stop.',
+    run: (ctx) =>
+      checkMolTimingSyncXhtml(ctx, {
+        expectFxl: false,
+        activeClass: 'active-item',
+        playbackClass: 'rendered-with-mo',
+      }),
+  },
+  {
+    id: 'mol-support_xhtml-fxl',
+    group: 'mol',
+    description:
+      'Verifies fixed-layout (`pre-paginated`) XHTML Media Overlays mount `<foliate-fxl>`, apply `rendered-with-mo` and `active-item`, advance real `blob:` audio `currentTime`, transition highlights, and clear classes on stop.',
+    run: (ctx) =>
+      checkMolTimingSyncXhtml(ctx, {
+        expectFxl: true,
+        activeClass: 'active-item',
+        playbackClass: 'rendered-with-mo',
+      }),
+  },
+  {
+    id: 'mol-support_xhtml-load',
+    group: 'mol',
+    description:
+      'Verifies reflowable shared-SMIL multi-document Media Overlays advance from `mobydick_1.xhtml` into `mobydick_2.xhtml#c01p0002` and start directly at `#c01p0002` when playback is initiated on `mobydick_2.xhtml`.',
+    run: (ctx) => checkMolMultiDocument(ctx, { expectFxl: false, separateSmil: false }),
+  },
+  {
+    id: 'mol-support_xhtml-load-fxl',
+    group: 'mol',
+    description:
+      'Verifies fixed-layout (`pre-paginated`) shared-SMIL multi-document Media Overlays in `<foliate-fxl>` advance from `mobydick_1.xhtml` into `mobydick_2.xhtml#c01p0002` and start directly at `#c01p0002` on `mobydick_2.xhtml`.',
+    run: (ctx) => checkMolMultiDocument(ctx, { expectFxl: true, separateSmil: false }),
+  },
+  {
+    id: 'mol-support_xhtml-load-next',
+    group: 'mol',
+    description:
+      'Verifies reflowable separate-SMIL Media Overlays automatically switch from `mobydick_1.xhtml` (`mobydick_1.smil`) to `mobydick_2.xhtml#c01p0002` (`mobydick_2.smil`) without interrupting playback.',
+    run: (ctx) => checkMolMultiDocument(ctx, { expectFxl: false, separateSmil: true }),
+  },
+  {
+    id: 'mol-support_xhtml-load-next-fxl',
+    group: 'mol',
+    description:
+      'Verifies fixed-layout (`pre-paginated`) separate-SMIL Media Overlays in `<foliate-fxl>` automatically switch from `mobydick_1.xhtml` (`mobydick_1.smil`) to `mobydick_2.xhtml#c01p0002` (`mobydick_2.smil`).',
+    run: (ctx) => checkMolMultiDocument(ctx, { expectFxl: true, separateSmil: true }),
+  },
+  {
+    id: 'mol-navigation',
+    group: 'mol',
+    description:
+      'Verifies clicking `Chapter 2` in `#toc-list` during active Media Overlays playback switches from `ch1.xhtml` (`ch1.smil`) to `ch2.xhtml` (`ch2.smil`) with a new audio track and active highlights in `ch2.xhtml`.',
+    run: (ctx) => checkMolNavigation(ctx),
+  },
 ];
 
 async function getStackedRollFrames(page) {
@@ -6703,6 +6790,509 @@ async function checkMolTimingSyncSvg(ctx, { expectFxl = false } = {}) {
   return {
     pass: true,
     detail: `${expectFxl ? '<foliate-fxl> ' : ''}SVG Media Overlay loaded @import style.css, applied rendered-with-mo (font-weight ${first.textFontWeight}) and active-item (${first.bg}), advanced #first -> #second, and cleared classes on stop`,
+  };
+}
+
+async function waitForFxlEngine(page, timeoutMs = 4000) {
+  return pollUntil(
+    async () => (await page.evaluate(() => Boolean(document.querySelector('foliate-fxl')))) || null,
+    timeoutMs,
+  );
+}
+
+async function navigateToMolFrameWithId(page, targetId, maxNextClicks = 2) {
+  const settled = await waitForReaderSettled(page);
+  if (!settled || settled.kind !== 'frame') {
+    return null;
+  }
+
+  const findFrame = async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const found = await frame.evaluate((id) => Boolean(document.getElementById(id)), targetId);
+        if (found) return frame;
+      } catch {
+        // Frame navigating
+      }
+    }
+    return null;
+  };
+
+  const already = await findFrame();
+  if (already) return already;
+
+  for (let i = 0; i < maxNextClicks; i += 1) {
+    await page.locator('#next-section').click();
+    const frame = await pollUntil(findFrame, 4000);
+    if (frame) return frame;
+  }
+  return null;
+}
+
+async function waitForMolAudioProgression(
+  page,
+  { minCount = 1, excludeSrc = null, minTime = 0, timeoutMs = 8000 } = {},
+) {
+  let firstSample = null;
+  return pollUntil(async () => {
+    const info = await page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    if (
+      !info ||
+      info.count < minCount ||
+      !info.src.startsWith('blob:') ||
+      (excludeSrc && info.src === excludeSrc) ||
+      info.readyState < 2 ||
+      info.error !== null ||
+      info.paused ||
+      !Number.isFinite(info.currentTime) ||
+      info.currentTime < minTime
+    ) {
+      return null;
+    }
+    if (!firstSample || firstSample.src !== info.src) {
+      firstSample = info;
+      return null;
+    }
+    if (info.currentTime > firstSample.currentTime + 0.01) {
+      return {
+        ...info,
+        startTime: firstSample.currentTime,
+      };
+    }
+    return null;
+  }, timeoutMs);
+}
+
+async function waitForMolActiveStateMatching(page, predicate, timeoutMs = 8000) {
+  return pollUntil(async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const info = await frame.evaluate(() => {
+          const el = document.querySelector('.-epub-media-overlay-active');
+          if (!el) return null;
+          const style = getComputedStyle(el);
+          return {
+            id: el.id || null,
+            text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
+            docText: (document.body?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+            classes: [...el.classList],
+            htmlClasses: [...document.documentElement.classList],
+            bg: style.backgroundColor,
+            color: style.color,
+            hasReadAloudAttr: el.hasAttribute('data-katha-read-aloud'),
+          };
+        });
+        if (info && predicate(info, frame)) {
+          return { ...info, frame };
+        }
+      } catch {
+        // Frame navigating
+      }
+    }
+    return null;
+  }, timeoutMs);
+}
+
+function validateMolOverlayClasses(state, activeClass, playbackClass) {
+  if (state.hasReadAloudAttr) {
+    return 'Media overlay active element must not carry data-katha-read-aloud="true"';
+  }
+  if (activeClass && !state.classes.includes(activeClass)) {
+    return `Expected active element #${state.id} to have class "${activeClass}", got [${state.classes.join(', ')}]`;
+  }
+  if (playbackClass && !state.htmlClasses.includes(playbackClass)) {
+    return `Expected <html> to have class "${playbackClass}", got [${state.htmlClasses.join(', ')}]`;
+  }
+  return null;
+}
+
+async function checkMolTimingSyncXhtml(ctx, { expectFxl = false, activeClass = null, playbackClass = null } = {}) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) {
+    return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+  }
+
+  if (expectFxl && !(await waitForFxlEngine(ctx.page))) {
+    return { pass: false, detail: 'Expected <foliate-fxl> engine for fixed-layout XHTML Media Overlays' };
+  }
+
+  await installMutedMolAudioTracker(ctx.page);
+  await ctx.page.locator('#read-aloud-toggle').click();
+
+  const pressed = await pollUntil(async () => {
+    const val = await ctx.page.locator('#read-aloud-toggle').getAttribute('aria-pressed').catch(() => null);
+    return val === 'true' ? true : null;
+  }, 4000);
+  if (!pressed) {
+    return { pass: false, detail: '#read-aloud-toggle did not enter aria-pressed="true" playing state' };
+  }
+
+  const first = await waitForMolActiveStateMatching(ctx.page, (info) => Boolean(info.id), 8000);
+  if (!first) {
+    return { pass: false, detail: 'Media Overlay playback did not activate any .-epub-media-overlay-active element' };
+  }
+  const classError = validateMolOverlayClasses(first, activeClass, playbackClass);
+  if (classError) return { pass: false, detail: classError };
+
+  const audio = await waitForMolAudioProgression(ctx.page, { timeoutMs: 8000 });
+  if (!audio) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `Media Overlay audio did not progress in real time: ${JSON.stringify(latest)}` };
+  }
+
+  let next = await waitForMolActiveStateMatching(ctx.page, (info) => Boolean(info.id && info.id !== first.id), 4000);
+  if (!next) {
+    await ctx.page.locator('#read-aloud-next').click();
+    next = await waitForMolActiveStateMatching(ctx.page, (info) => Boolean(info.id && info.id !== first.id), 5000);
+  }
+  if (!next) {
+    return { pass: false, detail: `Media Overlay highlight did not transition away from #${first.id}` };
+  }
+  const nextClassError = validateMolOverlayClasses(next, activeClass, playbackClass);
+  if (nextClassError) return { pass: false, detail: nextClassError };
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  const cleaned = await waitForMolIdle(ctx.page, next.frame, playbackClass, activeClass, 5000);
+  if (!cleaned) {
+    return { pass: false, detail: 'Stopping Media Overlay playback did not return to idle and clear classes' };
+  }
+
+  return {
+    pass: true,
+    detail: `${expectFxl ? '<foliate-fxl> ' : ''}XHTML Media Overlay played blob: audio (${audio.startTime.toFixed(2)}s -> ${audio.currentTime.toFixed(2)}s), transitioned #${first.id} -> #${next.id}, and cleared classes on stop`,
+  };
+}
+
+async function checkMolTimingSyncFxlPages(ctx) {
+  await ctx.page.setViewportSize({ width: 1280, height: 800 });
+  const page1Frame = await navigateToMolFrameWithId(ctx.page, 'first', 2);
+  if (!page1Frame) {
+    return { pass: false, detail: 'Could not navigate to page_001.xhtml (#first)' };
+  }
+  if (!(await waitForFxlEngine(ctx.page))) {
+    return { pass: false, detail: 'Expected <foliate-fxl> engine for mol-timing-synchronization_fxl' };
+  }
+
+  await installMutedMolAudioTracker(ctx.page);
+  await ctx.page.locator('#read-aloud-toggle').click();
+
+  const pressed = await pollUntil(async () => {
+    const val = await ctx.page.locator('#read-aloud-toggle').getAttribute('aria-pressed').catch(() => null);
+    return val === 'true' ? true : null;
+  }, 4000);
+  if (!pressed) {
+    return { pass: false, detail: '#read-aloud-toggle did not enter playing state for FXL Media Overlays' };
+  }
+
+  const first = await waitForMolActiveState(ctx.page, 'first', 8000);
+  if (!first) {
+    return { pass: false, detail: 'FXL Media Overlay did not highlight #first on page_001.xhtml' };
+  }
+  const err1 = validateMolOverlayClasses(first, 'active-item', 'rendered-with-mo');
+  if (err1) return { pass: false, detail: err1 };
+
+  const audio = await waitForMolAudioProgression(ctx.page, { minTime: 29.0, timeoutMs: 8000 });
+  if (!audio) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `FXL Media Overlay audio did not progress from clipBegin: ${JSON.stringify(latest)}` };
+  }
+
+  // Advance past #first clipEnd (44.783s) to page_002.xhtml#second
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(44.9, true));
+  const second = await waitForMolActiveState(ctx.page, 'second', 8000);
+  if (!second) {
+    return { pass: false, detail: 'FXL Media Overlay did not advance from page_001.xhtml#first to page_002.xhtml#second' };
+  }
+  const err2 = validateMolOverlayClasses(second, 'active-item', 'rendered-with-mo');
+  if (err2) return { pass: false, detail: err2 };
+
+  // Advance past #second clipEnd (50.450s) to page_003.xhtml#third (crosses spread boundary)
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(50.6, true));
+  const third = await waitForMolActiveState(ctx.page, 'third', 8000);
+  if (!third) {
+    return { pass: false, detail: 'FXL Media Overlay did not advance to page_003.xhtml#third across spread boundary' };
+  }
+  const err3 = validateMolOverlayClasses(third, 'active-item', 'rendered-with-mo');
+  if (err3) return { pass: false, detail: err3 };
+
+  const page3Visible = await pollUntil(async () => {
+    try {
+      const frameEl = await third.frame.frameElement();
+      const box = await frameEl.boundingBox();
+      return box && box.width > 0 && box.height > 0 ? box : null;
+    } catch {
+      return null;
+    }
+  }, 4000);
+  if (!page3Visible) {
+    return { pass: false, detail: 'page_003.xhtml frame was not visibly mounted in <foliate-fxl> when #third activated' };
+  }
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  const cleaned = await waitForMolIdle(ctx.page, third.frame, 'rendered-with-mo', 'active-item', 5000);
+  if (!cleaned) {
+    return { pass: false, detail: 'Stopping FXL Media Overlay did not return to idle and clear classes' };
+  }
+
+  return {
+    pass: true,
+    detail: `Mounted <foliate-fxl>, progressed audio (${audio.startTime.toFixed(2)}s -> ${audio.currentTime.toFixed(2)}s), and synchronized #first (page_001) -> #second (page_002) -> #third (page_003)`,
+  };
+}
+
+async function checkMolMultipleAudio(ctx, { expectFxl = false } = {}) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) {
+    return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+  }
+  if (expectFxl && !(await waitForFxlEngine(ctx.page))) {
+    return { pass: false, detail: 'Expected <foliate-fxl> engine for fixed-layout multiple-audio Media Overlays' };
+  }
+
+  await installMutedMolAudioTracker(ctx.page);
+  await ctx.page.locator('#read-aloud-toggle').click();
+
+  const first = await waitForMolActiveState(ctx.page, 'first', 8000);
+  if (!first) {
+    return { pass: false, detail: 'Media Overlay did not highlight #first on mobydick_1.mp3' };
+  }
+  const err1 = validateMolOverlayClasses(first, 'active-item', 'rendered-with-mo');
+  if (err1) return { pass: false, detail: err1 };
+
+  const audio1 = await waitForMolAudioProgression(ctx.page, { minTime: 29.0, timeoutMs: 8000 });
+  if (!audio1) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `First audio track (mobydick_1.mp3) did not progress: ${JSON.stringify(latest)}` };
+  }
+
+  // Advance to #third (last par on mobydick_1.mp3: 50.450..87.850)
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(51.0, true));
+  const third = await waitForMolActiveState(ctx.page, 'third', 8000);
+  if (!third) {
+    return { pass: false, detail: 'Media Overlay did not advance to #third on mobydick_1.mp3' };
+  }
+
+  // Seek past #third clipEnd (87.850s) to trigger transition to mobydick_2.mp3 (#fourth)
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(88.0, true));
+  const fourth = await waitForMolActiveState(ctx.page, 'fourth', 8000);
+  if (!fourth) {
+    return { pass: false, detail: 'Media Overlay did not transition from #third (mobydick_1.mp3) to #fourth (mobydick_2.mp3)' };
+  }
+  const err4 = validateMolOverlayClasses(fourth, 'active-item', 'rendered-with-mo');
+  if (err4) return { pass: false, detail: err4 };
+
+  const audio2 = await waitForMolAudioProgression(ctx.page, {
+    minCount: audio1.count + 1,
+    excludeSrc: audio1.src,
+    timeoutMs: 8000,
+  });
+  if (!audio2) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return {
+      pass: false,
+      detail: `Second audio track (mobydick_2.mp3) did not load as a distinct blob: audio resource and progress: ${JSON.stringify(latest)}`,
+    };
+  }
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  const cleaned = await waitForMolIdle(ctx.page, fourth.frame, 'rendered-with-mo', 'active-item', 5000);
+  if (!cleaned) {
+    return { pass: false, detail: 'Stopping multiple-audio Media Overlay did not return to idle and clear classes' };
+  }
+
+  return {
+    pass: true,
+    detail: `${expectFxl ? '<foliate-fxl> ' : ''}Transitioned across distinct audio tracks (track #${audio1.count} ${audio1.startTime.toFixed(2)}s->${audio1.currentTime.toFixed(2)}s -> track #${audio2.count} ${audio2.startTime.toFixed(2)}s->${audio2.currentTime.toFixed(2)}s) for #first -> #third -> #fourth`,
+  };
+}
+
+async function checkMolMultiDocument(ctx, { expectFxl = false, separateSmil = false } = {}) {
+  if (expectFxl) {
+    // Use portrait viewport so mobydick_1.xhtml and mobydick_2.xhtml render as separate single pages.
+    await ctx.page.setViewportSize({ width: 600, height: 1000 });
+  }
+  const doc1Frame = await navigateToMolFrameWithId(ctx.page, 'c01s0008', 2);
+  if (!doc1Frame) {
+    return { pass: false, detail: 'Could not navigate to mobydick_1.xhtml (#c01s0008)' };
+  }
+  if (expectFxl && !(await waitForFxlEngine(ctx.page))) {
+    return { pass: false, detail: 'Expected <foliate-fxl> engine for fixed-layout multi-document Media Overlays' };
+  }
+
+  await installMutedMolAudioTracker(ctx.page);
+  await ctx.page.locator('#read-aloud-toggle').click();
+
+  const first = await waitForMolActiveStateMatching(ctx.page, (info) => Boolean(info.id), 8000);
+  if (!first) {
+    return { pass: false, detail: 'Media Overlay did not activate highlight in mobydick_1.xhtml' };
+  }
+  const err1 = validateMolOverlayClasses(first, 'active-item', 'rendered-with-mo');
+  if (err1) return { pass: false, detail: err1 };
+
+  const audio1 = await waitForMolAudioProgression(ctx.page, { timeoutMs: 8000 });
+  if (!audio1) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `Audio did not progress in mobydick_1.xhtml: ${JSON.stringify(latest)}` };
+  }
+
+  // Advance to the final par of mobydick_1.xhtml (#c01s0008: 97.500..106.450), then cross 106.450 into mobydick_2.xhtml#c01p0002
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(98.0, true));
+  const lastInDoc1 = await waitForMolActiveState(ctx.page, 'c01s0008', 8000);
+  if (!lastInDoc1) {
+    return { pass: false, detail: 'Media Overlay did not reach final clip #c01s0008 in mobydick_1.xhtml' };
+  }
+
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(106.6, true));
+  const doc2Active = await waitForMolActiveState(ctx.page, 'c01p0002', 8000);
+  if (!doc2Active) {
+    return {
+      pass: false,
+      detail: `Media Overlay did not auto-advance from mobydick_1.xhtml (${separateSmil ? 'mobydick_1.smil -> mobydick_2.smil' : 'shared mobydick.smil'}) to mobydick_2.xhtml#c01p0002`,
+    };
+  }
+  const err2 = validateMolOverlayClasses(doc2Active, 'active-item', 'rendered-with-mo');
+  if (err2) return { pass: false, detail: err2 };
+
+  // For shared-SMIL (mol-support_xhtml-load*), also verify starting playback directly on mobydick_2.xhtml starts in the middle of mobydick.smil (#c01p0002)
+  if (!separateSmil) {
+    await ctx.page.locator('#read-aloud-stop').click();
+    const idleMid = await waitForMolIdle(ctx.page, doc2Active.frame, 'rendered-with-mo', 'active-item', 5000);
+    if (!idleMid) {
+      return { pass: false, detail: 'Stopping playback on mobydick_2.xhtml did not return to idle' };
+    }
+
+    await ctx.page.locator('#read-aloud-toggle').click();
+    const directDoc2 = await waitForMolActiveState(ctx.page, 'c01p0002', 8000);
+    if (!directDoc2) {
+      return {
+        pass: false,
+        detail: 'Starting playback directly on mobydick_2.xhtml did not start at #c01p0002 in the middle of mobydick.smil',
+      };
+    }
+    const audioMid = await waitForMolAudioProgression(ctx.page, { minTime: 106.0, timeoutMs: 8000 });
+    if (!audioMid) {
+      const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+      return {
+        pass: false,
+        detail: `Starting playback on mobydick_2.xhtml did not start audio at ~106.45s: ${JSON.stringify(latest)}`,
+      };
+    }
+
+    await ctx.page.locator('#read-aloud-stop').click();
+    const cleaned = await waitForMolIdle(ctx.page, directDoc2.frame, 'rendered-with-mo', 'active-item', 5000);
+    if (!cleaned) {
+      return { pass: false, detail: 'Stopping playback after mid-SMIL start did not clear classes' };
+    }
+
+    return {
+      pass: true,
+      detail: `${expectFxl ? '<foliate-fxl> ' : ''}Shared-SMIL multi-document playback advanced mobydick_1.xhtml#c01s0008 -> mobydick_2.xhtml#c01p0002 and started mid-SMIL directly at ${audioMid.startTime.toFixed(2)}s`,
+    };
+  }
+
+  const audio2 = await waitForMolAudioProgression(ctx.page, {
+    minCount: audio1.count + 1,
+    minTime: 106.0,
+    timeoutMs: 8000,
+  });
+  if (!audio2) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return {
+      pass: false,
+      detail: `Separate-SMIL handoff to mobydick_2.smil did not load and progress audio at ~106.45s: ${JSON.stringify(latest)}`,
+    };
+  }
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  const cleaned = await waitForMolIdle(ctx.page, doc2Active.frame, 'rendered-with-mo', 'active-item', 5000);
+  if (!cleaned) {
+    return { pass: false, detail: 'Stopping separate-SMIL playback did not return to idle and clear classes' };
+  }
+
+  return {
+    pass: true,
+    detail: `${expectFxl ? '<foliate-fxl> ' : ''}Separate-SMIL playback auto-advanced mobydick_1.smil (#c01s0008) -> mobydick_2.smil (#c01p0002, ${audio2.startTime.toFixed(2)}s -> ${audio2.currentTime.toFixed(2)}s)`,
+  };
+}
+
+async function checkMolNavigation(ctx) {
+  const ch1Frame = await navigateToMolFrameWithId(ctx.page, 'mo-1', 0);
+  if (!ch1Frame) {
+    return { pass: false, detail: 'Could not open ch1.xhtml (#mo-1)' };
+  }
+
+  await installMutedMolAudioTracker(ctx.page);
+  await ctx.page.locator('#read-aloud-toggle').click();
+
+  const ch1Active = await waitForMolActiveStateMatching(
+    ctx.page,
+    (info) => Boolean(info.id && info.docText.includes('Chapter 1')),
+    8000,
+  );
+  if (!ch1Active) {
+    return { pass: false, detail: 'Media Overlay did not highlight an active element in ch1.xhtml' };
+  }
+  const err1 = validateMolOverlayClasses(ch1Active, 'my-active-item', 'my-document-playing');
+  if (err1) return { pass: false, detail: err1 };
+
+  const audio1 = await waitForMolAudioProgression(ctx.page, { timeoutMs: 8000 });
+  if (!audio1) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `ch1.mp3 audio did not progress during active playback: ${JSON.stringify(latest)}` };
+  }
+
+  // Open TOC if hidden and click "Chapter 2" while playback is active
+  const tocHidden = await ctx.page.evaluate(() => {
+    const panel = document.querySelector('#toc-panel');
+    return !panel || panel.hasAttribute('hidden');
+  });
+  if (tocHidden) {
+    await ctx.page.locator('#toc-toggle').click();
+  }
+  const ch2Link = ctx.page.locator('#toc-list a, #toc-list button').filter({ hasText: 'Chapter 2' }).first();
+  await ch2Link.waitFor({ state: 'visible', timeout: 5000 });
+  await ch2Link.click();
+
+  const ch2Active = await waitForMolActiveStateMatching(
+    ctx.page,
+    (info) => Boolean(info.id && info.docText.includes('Chapter 2')),
+    8000,
+  );
+  if (!ch2Active) {
+    return { pass: false, detail: 'Clicking "Chapter 2" in TOC during active playback did not highlight ch2.xhtml' };
+  }
+  const err2 = validateMolOverlayClasses(ch2Active, 'my-active-item', 'my-document-playing');
+  if (err2) return { pass: false, detail: err2 };
+
+  const pressedAfterNav = await ctx.page.locator('#read-aloud-toggle').getAttribute('aria-pressed').catch(() => null);
+  if (pressedAfterNav !== 'true') {
+    return { pass: false, detail: `Expected #read-aloud-toggle to remain playing after TOC navigation, got aria-pressed="${pressedAfterNav}"` };
+  }
+
+  const audio2 = await waitForMolAudioProgression(ctx.page, {
+    minCount: audio1.count + 1,
+    excludeSrc: audio1.src,
+    timeoutMs: 8000,
+  });
+  if (!audio2) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return {
+      pass: false,
+      detail: `ch2.mp3 did not start and progress as a new blob: audio resource after TOC navigation: ${JSON.stringify(latest)}`,
+    };
+  }
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  const cleaned = await waitForMolIdle(ctx.page, ch2Active.frame, 'my-document-playing', 'my-active-item', 5000);
+  if (!cleaned) {
+    return { pass: false, detail: 'Stopping playback in ch2.xhtml did not return to idle and clear classes' };
+  }
+
+  return {
+    pass: true,
+    detail: `TOC navigation during active playback switched ch1.xhtml (#${ch1Active.id}, track #${audio1.count}) -> ch2.xhtml (#${ch2Active.id}, track #${audio2.count}, ${audio2.startTime.toFixed(2)}s -> ${audio2.currentTime.toFixed(2)}s)`,
   };
 }
 
