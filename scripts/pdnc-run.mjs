@@ -313,7 +313,9 @@ export function scoreNovel({
     }
   }
 
-  // M5: Compare relationship map edges against ground-truth PDNC speaker-addressee pairs.
+  // M5: Compare relationship map 'talks-to' edges against ground-truth PDNC speaker-addressee pairs.
+  // Co-appearance ('appears-with') and kinship/role ('explicit') edges remain separate edge types
+  // in the relationship map and are excluded so the score compares like with like.
   const validCharacterIds = new Set(characters.map((c) => c.id));
   const gtAddresseePairs = new Set();
   for (const quotation of quotations) {
@@ -332,6 +334,7 @@ export function scoreNovel({
   const relationshipMap = buildRelationshipMap({
     characters: analysisResult?.characters ?? [],
     relations: analysisResult?.relations,
+    kinds: ['talks-to'],
   });
   const totalMapEdges = relationshipMap.edges.length;
   const agreeingPairs = new Set();

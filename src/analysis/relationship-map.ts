@@ -53,6 +53,12 @@ export interface RelationshipMapInput {
     'id' | 'mainName' | 'mentionCount' | 'firstAppearanceOffset' | 'source' | 'descriptionSource' | 'aiMergedFrom'
   >[];
   readonly relations?: readonly CharacterRelation[] | undefined;
+  /**
+   * Optional allowlist of relation kinds to include as edges in the map.
+   * When omitted, all relation kinds (`explicit`, `talks-to`, `appears-with`) are included
+   * with precedence `explicit` > `talks-to` > `appears-with`.
+   */
+  readonly kinds?: readonly CharacterRelationKind[] | undefined;
 }
 
 const KIND_PRIORITY: Record<CharacterRelationKind, number> = {
@@ -298,8 +304,14 @@ export function buildRelationshipMap(
     source?: StoryItemSource;
   }
 
+  const allowedKinds =
+    'kinds' in input && input.kinds !== undefined ? new Set<CharacterRelationKind>(input.kinds) : null;
+
   const buckets = new Map<string, PairBucket>();
   for (const rel of input.relations ?? []) {
+    if (allowedKinds !== null && !allowedKinds.has(rel.kind)) {
+      continue;
+    }
     if (rel.sourceCharacterId === rel.targetCharacterId) {
       continue;
     }

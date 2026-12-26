@@ -383,11 +383,14 @@ begins, and the file is written only if all 28 novels complete cleanly.
 - **`pdnc.characterF1`**, **`pdnc.characterF1.dev`**, **`pdnc.characterF1.heldOut`**: harmonic mean of
   `pdnc.characterPrecision` and `pdnc.characterRecall` across overall, development, and held-out splits.
 - **`pdnc.mapEdgeAgreement`**, **`pdnc.mapEdgeAgreement.dev`**, **`pdnc.mapEdgeAgreement.heldOut`**: micro-averaged
-  Sørensen–Dice F1 agreement between undirected relationship map edges (`buildRelationshipMap`) and unique unordered
-  PDNC speaker-addressee pairs from `quotation_info.csv` (`2 × agreeingEdges / (totalMapEdges + totalAddresseePairs)`),
-  evaluated across all 28 novels, the 25 development novels, and the 3 held-out novels. A map edge agrees only when
-  both endpoints resolve to distinct, unambiguous ground-truth character clusters whose canonical pair appears in the
-  novel's ground-truth speaker-addressee pairs.
+  Sørensen–Dice F1 agreement between undirected `'talks-to'` relationship map edges
+  (`buildRelationshipMap({ ..., kinds: ['talks-to'] })`) and unique unordered PDNC speaker-addressee pairs from
+  `quotation_info.csv` (`2 × agreeingEdges / (totalTalksToMapEdges + totalAddresseePairs)`), evaluated across all 28
+  novels, the 25 development novels, and the 3 held-out novels. Co-appearance (`'appears-with'`) and kinship/role
+  (`'explicit'`) remain separate edge types in the relationship map and are excluded from this score so that
+  speaker-to-addressee edges are compared like with like against PDNC addressee pairs. A `'talks-to'` edge agrees only
+  when both endpoints resolve to distinct, unambiguous ground-truth character clusters whose canonical pair appears in
+  the novel's ground-truth speaker-addressee pairs.
 
 ### Development vs. held-out split
 
