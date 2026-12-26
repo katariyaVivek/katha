@@ -680,11 +680,11 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     const bookmarksSnapshot = await bookmarksPanel.ariaSnapshot();
     expect(bookmarksSnapshot).toContain('heading "Bookmarks"');
     expect(bookmarksSnapshot).toContain('button "Chapter 1: Morning Beacon');
-    expect(bookmarksSnapshot).toContain('button "Remove bookmark in Chapter 1: Morning Beacon"');
+    expect(bookmarksSnapshot).toContain('button "Remove bookmark in Chapter 1: Morning Beacon: “');
 
     const jumpBookmark = bookmarksPanel.getByRole('button', { name: /Chapter 1: Morning Beacon/i }).first();
     const removeBookmark = bookmarksPanel.getByRole('button', {
-      name: 'Remove bookmark in Chapter 1: Morning Beacon',
+      name: /^Remove bookmark in Chapter 1: Morning Beacon: “.*”$/,
     });
 
     await jumpBookmark.focus();
@@ -808,8 +808,8 @@ test.describe('Keyboard and accessibility tree coverage', () => {
 
     // 3. Saved highlight item actions: jump, edit (cancel + save), and remove via keyboard
     const listSnapshot = await highlightsPanel.ariaSnapshot();
-    expect(listSnapshot).toContain('button "Edit note for highlight in Chapter 1: Morning Beacon"');
-    expect(listSnapshot).toContain('button "Remove highlight in Chapter 1: Morning Beacon"');
+    expect(listSnapshot).toContain('button "Edit note for highlight in Chapter 1: Morning Beacon: “');
+    expect(listSnapshot).toContain('button "Remove highlight in Chapter 1: Morning Beacon: “');
 
     const firstJumpBtn = highlightsPanel.locator('.highlight-jump-button').first();
     const firstEditBtn = highlightsPanel.locator('.highlight-edit-button').first();
@@ -825,7 +825,7 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await page.keyboard.press('Enter');
 
     const editForm = highlightsPanel.getByRole('form', {
-      name: 'Edit note for highlight in Chapter 1: Morning Beacon',
+      name: /^Edit note for highlight in Chapter 1: Morning Beacon: “.*”$/,
     });
     await expect(editForm).toBeVisible();
     const editFormSnapshot = await editForm.ariaSnapshot();
