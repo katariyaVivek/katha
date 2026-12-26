@@ -192,7 +192,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     });
     expect(consoleMessages.some((msg) => msg.includes(testPlaceholderKey))).toBe(false);
 
-    // Verify stored in IndexedDB katha-library v6 aiSettings store
+    // Verify stored in IndexedDB katha-library v7 aiSettings store
     const storedRecord = await page.evaluate(
       () =>
         new Promise<{ version: number; record: Record<string, unknown> | null }>((resolve, reject) => {
@@ -215,7 +215,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
           };
         }),
     );
-    expect(storedRecord.version).toBe(6);
+    expect(storedRecord.version).toBe(7);
     expect(storedRecord.record?.apiKey).toBe(testPlaceholderKey);
     expect(storedRecord.record?.enabled).toBe(false);
     expect(storedRecord.record?.provider).toBe('anthropic');

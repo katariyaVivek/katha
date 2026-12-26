@@ -421,4 +421,83 @@ describe("Who's who panel", () => {
     expect(panel.getActiveTab()).toBe('list');
     expect(dom.getActiveElement()?.tagName).toBe('H3');
   });
+
+  it('lists saved AI-made scene illustrations in the Map view timeline grouped by chapter', () => {
+    installStubDom();
+    const onSelectIllustration = vi.fn();
+    const onRemoveIllustration = vi.fn();
+
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+      onSelectIllustration,
+      onRemoveIllustration,
+    });
+
+    // Even with zero characters, having saved illustrations enables the Map tab and shows them in the timeline
+    panel.setCharacters([], 'Chapter 1: The Harbor');
+    panel.setIllustrations?.([
+      {
+        id: 'ill-ch2',
+        bookId: 'book-1',
+        sectionIndex: 1,
+        sectionTitle: 'Chapter 2: The Lighthouse',
+        altText: 'Beam of light sweeping the rocky coast.',
+        passage: 'The lighthouse beam swept the coast.',
+        promptUsed: 'Book illustration: Beam of light',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: new Uint8Array([1, 2, 3, 4]).buffer,
+        characterOffset: 240,
+        source: 'ai',
+        createdAt: 2000,
+      },
+      {
+        id: 'ill-ch1',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1: The Harbor',
+        altText: 'Lantern light across the misty harbor pier.',
+        passage: 'Captain Rowan stood at the pier.',
+        promptUsed: 'Book illustration: Lantern light',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: new Uint8Array([5, 6, 7, 8]).buffer,
+        characterOffset: 120,
+        source: 'ai',
+        createdAt: 1000,
+      },
+    ]);
+
+    const rootEl = panel.root as unknown as StubElement;
+    const timelineList = panel.timelineList as unknown as StubElement;
+    expect(timelineList.hidden).toBe(false);
+    // Grouped into 2 chapters in reading order (Chapter 1 before Chapter 2)
+    expect(timelineList.children).toHaveLength(2);
+    const firstChapterText = collectText(timelineList.children[0]!);
+    const secondChapterText = collectText(timelineList.children[1]!);
+    expect(firstChapterText).toContain('Chapter 1: The Harbor');
+    expect(firstChapterText).toContain('AI-made');
+    expect(firstChapterText).toContain('Lantern light across the misty harbor pier.');
+    expect(secondChapterText).toContain('Chapter 2: The Lighthouse');
+
+    // View and Remove buttons invoke their callbacks
+    const buttons = findElementsByTag(timelineList, 'BUTTON');
+    const viewBtn = buttons.find((b) => b.textContent === 'View');
+    const removeBtn = buttons.find((b) => b.textContent === 'Remove');
+    expect(viewBtn).toBeDefined();
+    expect(removeBtn).toBeDefined();
+
+    viewBtn?.listeners.click?.[0]?.({});
+    expect(onSelectIllustration).toHaveBeenCalledWith(expect.objectContaining({ id: 'ill-ch1' }));
+
+    removeBtn?.listeners.click?.[0]?.({});
+    expect(onRemoveIllustration).toHaveBeenCalledWith(expect.objectContaining({ id: 'ill-ch1' }));
+
+    // Clearing illustrations hides the list and restores empty message
+    panel.setIllustrations?.([]);
+    expect(timelineList.hidden).toBe(true);
+    expect(collectText(rootEl)).toContain('No saved scene illustrations yet');
+  });
 });

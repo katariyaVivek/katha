@@ -5,6 +5,7 @@ import type {
   WhosWhoCharacter,
   WhosWhoCharacterRelation,
 } from '../analysis/whos-who';
+import type { StoredSceneIllustration } from '../storage';
 
 export type AppearanceKind = 'first' | 'last';
 export type WhosWhoViewTab = 'list' | 'map';
@@ -22,6 +23,8 @@ export interface WhosWhoPanelCallbacks {
     character: WhosWhoCharacter,
     relation: WhosWhoCharacterRelation,
   ) => void;
+  readonly onSelectIllustration?: (illustration: StoredSceneIllustration) => void;
+  readonly onRemoveIllustration?: (illustration: StoredSceneIllustration) => void;
 }
 
 export interface WhosWhoPanel {
@@ -33,11 +36,13 @@ export interface WhosWhoPanel {
   readonly list: HTMLOListElement;
   readonly mapSvg: SVGSVGElement;
   readonly mapList: HTMLOListElement;
+  readonly timelineList?: HTMLOListElement;
   getActiveTab(): WhosWhoViewTab;
   setActiveTab(tab: WhosWhoViewTab, options?: { readonly focusTab?: boolean }): void;
   setHidden(hidden: boolean): void;
   setLoading(loading: boolean): void;
   setCharacters(characters: readonly WhosWhoCharacter[], activeCharacterId?: string | null): void;
+  setIllustrations?(illustrations: readonly StoredSceneIllustration[]): void;
   setActiveCharacter(characterId: string | null): void;
   focusHeading(): void;
   focusCharacter(characterId: string): boolean;
@@ -148,6 +153,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   let activeCharacterId: string | null = null;
   let renderedSignature: string | null = null;
   let currentCharacters: readonly WhosWhoCharacter[] = [];
+  let currentIllustrations: readonly StoredSceneIllustration[] = [];
+  let timelineObjectUrls: string[] = [];
   let renderedRows: Array<{
     readonly id: string;
     readonly item: HTMLLIElement;
@@ -312,12 +319,157 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   mapList.className = 'whos-who-map-list';
   mapList.setAttribute('aria-labelledby', mapListHeading.id);
 
-  mapPanel.append(mapLegend, mapCanvas, mapNoEdges, mapListHeading, mapList);
+  // Timeline section inside Map view (lists saved AI-made scene illustrations at their chapter)
+  const timelineSection = document.createElement('section');
+  timelineSection.id = 'whos-who-timeline-section';
+  timelineSection.className = 'whos-who-timeline-section';
+  timelineSection.setAttribute('aria-labelledby', 'whos-who-timeline-heading');
+
+  const timelineHeading = document.createElement('h3');
+  timelineHeading.id = 'whos-who-timeline-heading';
+  timelineHeading.className = 'whos-who-timeline-heading';
+  timelineHeading.textContent = 'Timeline';
+
+  const timelineEmpty = document.createElement('p');
+  timelineEmpty.id = 'whos-who-timeline-empty';
+  timelineEmpty.className = 'whos-who-empty';
+  timelineEmpty.textContent = 'No saved scene illustrations yet.';
+
+  const timelineList = document.createElement('ol');
+  timelineList.id = 'whos-who-timeline-list';
+  timelineList.className = 'whos-who-timeline-list';
+  timelineList.setAttribute('aria-labelledby', timelineHeading.id);
+  timelineList.hidden = true;
+
+  timelineSection.append(timelineHeading, timelineEmpty, timelineList);
+
+  mapPanel.append(mapLegend, mapCanvas, mapNoEdges, mapListHeading, mapList, timelineSection);
 
   root.append(header, tablist, loadingState, emptyState, listPanel, mapPanel);
 
+  const revokeTimelineUrls = (): void => {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      for (const url of timelineObjectUrls) {
+        URL.revokeObjectURL(url);
+      }
+    }
+    timelineObjectUrls = [];
+  };
+
+  const renderTimeline = (illustrations: readonly StoredSceneIllustration[]): void => {
+    revokeTimelineUrls();
+    currentIllustrations = illustrations;
+
+    if (illustrations.length === 0) {
+      timelineEmpty.hidden = false;
+      timelineList.hidden = true;
+      timelineList.replaceChildren();
+      return;
+    }
+
+    timelineEmpty.hidden = true;
+    timelineList.hidden = false;
+
+    // Group saved illustrations by chapter in reading order
+    const sortedIllustrations = [...illustrations].sort((a, b) => {
+      if (a.sectionIndex !== b.sectionIndex) return a.sectionIndex - b.sectionIndex;
+      return a.createdAt - b.createdAt;
+    });
+    const chapterGroups: Array<{
+      readonly sectionIndex: number;
+      readonly sectionTitle: string;
+      readonly items: StoredSceneIllustration[];
+    }> = [];
+    for (const ill of sortedIllustrations) {
+      const lastGroup = chapterGroups[chapterGroups.length - 1];
+      if (lastGroup && lastGroup.sectionIndex === ill.sectionIndex) {
+        lastGroup.items.push(ill);
+      } else {
+        chapterGroups.push({
+          sectionIndex: ill.sectionIndex,
+          sectionTitle: ill.sectionTitle,
+          items: [ill],
+        });
+      }
+    }
+
+    const chapterElements: HTMLLIElement[] = [];
+    for (const group of chapterGroups) {
+      const chapterLi = document.createElement('li');
+      chapterLi.className = 'whos-who-timeline-chapter';
+      chapterLi.dataset.sectionIndex = String(group.sectionIndex);
+
+      const chapterHeading = document.createElement('h4');
+      chapterHeading.className = 'whos-who-timeline-chapter-heading';
+      chapterHeading.append(document.createTextNode(group.sectionTitle));
+
+      const itemsList = document.createElement('ol');
+      itemsList.className = 'whos-who-timeline-items';
+      itemsList.setAttribute('aria-label', `Scene illustrations in ${group.sectionTitle}`);
+
+      for (const ill of group.items) {
+        const itemLi = document.createElement('li');
+        itemLi.className = 'whos-who-timeline-item';
+        itemLi.dataset.illustrationId = ill.id;
+
+        if (
+          typeof Blob !== 'undefined' &&
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function'
+        ) {
+          const url = URL.createObjectURL(new Blob([ill.imageData], { type: ill.mimeType }));
+          timelineObjectUrls.push(url);
+          const thumb = document.createElement('img');
+          thumb.className = 'whos-who-timeline-thumb';
+          thumb.src = url;
+          thumb.alt = ill.altText;
+          itemLi.append(thumb);
+        }
+
+        const badge = document.createElement('span');
+        badge.className = 'illustration-ai-badge whos-who-timeline-badge';
+        badge.textContent = 'AI-made';
+
+        const caption = document.createElement('p');
+        caption.className = 'whos-who-timeline-caption';
+        caption.append(document.createTextNode(ill.altText));
+
+        const itemActions = document.createElement('div');
+        itemActions.className = 'whos-who-timeline-actions';
+
+        const viewBtn = document.createElement('button');
+        viewBtn.type = 'button';
+        viewBtn.className = 'button whos-who-timeline-view-button';
+        viewBtn.textContent = 'View';
+        viewBtn.setAttribute('aria-label', `View scene illustration from ${group.sectionTitle}`);
+        viewBtn.addEventListener('click', () => {
+          callbacks.onSelectIllustration?.(ill);
+        });
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'button whos-who-timeline-remove-button';
+        removeBtn.textContent = 'Remove';
+        removeBtn.setAttribute('aria-label', `Remove scene illustration from ${group.sectionTitle}`);
+        removeBtn.addEventListener('click', () => {
+          callbacks.onRemoveIllustration?.(ill);
+        });
+
+        itemActions.append(viewBtn, removeBtn);
+        itemLi.append(badge, caption, itemActions);
+        itemsList.append(itemLi);
+      }
+
+      chapterLi.append(chapterHeading, itemsList);
+      chapterElements.push(chapterLi);
+    }
+
+    timelineList.replaceChildren(...chapterElements);
+  };
+
   const syncPanelVisibility = (): void => {
     const hasCharacters = currentCharacters.length > 0;
+    const hasIllustrations = currentIllustrations.length > 0;
     const isList = activeTab === 'list';
 
     listTab.setAttribute('aria-selected', String(isList));
@@ -325,16 +477,31 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     mapTab.setAttribute('aria-selected', String(!isList));
     mapTab.tabIndex = isList ? -1 : 0;
 
-    if (!hasCharacters) {
-      listPanel.hidden = true;
+    if (isList) {
       mapPanel.hidden = true;
-      list.hidden = true;
+      emptyState.hidden = hasCharacters;
+      listPanel.hidden = !hasCharacters;
+      list.hidden = !hasCharacters;
       return;
     }
 
-    listPanel.hidden = !isList;
-    list.hidden = !isList;
-    mapPanel.hidden = isList;
+    listPanel.hidden = true;
+    list.hidden = true;
+    if (!hasCharacters && !hasIllustrations) {
+      emptyState.hidden = false;
+      mapPanel.hidden = true;
+      return;
+    }
+
+    emptyState.hidden = true;
+    mapPanel.hidden = false;
+    mapLegend.hidden = !hasCharacters;
+    mapCanvas.hidden = !hasCharacters;
+    mapListHeading.hidden = !hasCharacters;
+    mapList.hidden = !hasCharacters;
+    if (!hasCharacters) {
+      mapNoEdges.hidden = true;
+    }
   };
 
   const syncActiveRows = (): void => {
@@ -572,6 +739,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     list,
     mapSvg,
     mapList,
+    timelineList,
     getActiveTab(): WhosWhoViewTab {
       return activeTab;
     },
@@ -857,6 +1025,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       activeCharacterId = characterId;
       syncActiveRows();
     },
+    setIllustrations(illustrations: readonly StoredSceneIllustration[]): void {
+      renderTimeline(illustrations);
+      syncPanelVisibility();
+    },
     focusHeading(): void {
       heading.focus();
     },
@@ -890,6 +1062,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       list.replaceChildren();
       mapSvg.replaceChildren();
       mapList.replaceChildren();
+      renderTimeline([]);
       syncPanelVisibility();
     },
     containsTarget(target: EventTarget | null): boolean {

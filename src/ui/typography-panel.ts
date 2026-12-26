@@ -1,7 +1,16 @@
 import {
   ANTHROPIC_MODEL_OPTIONS,
   DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_IMAGE_PROVIDER,
+  IMAGE_PROVIDER_OPTIONS,
+  getImageModelsForProvider,
+  getImageProviderDisplayName,
+  getImageProviderOption,
   normalizeAnthropicModel,
+  normalizeImageModelForProvider,
+  normalizeImageProvider,
+  type SelectableImageProviderId,
 } from '../ai';
 import {
   FONT_SIZE_MAX,
@@ -29,6 +38,14 @@ export interface AiSettingsViewState {
   readonly testState?: AiKeyTestViewState;
 }
 
+export interface IllustrationSettingsViewState {
+  readonly enabled: boolean;
+  readonly hasKey: boolean;
+  readonly maskedKey: string;
+  readonly provider?: SelectableImageProviderId;
+  readonly model?: string;
+}
+
 export interface TypographyPanelCallbacks {
   readonly onChange: (update: Partial<ReadingTypography>) => void;
   readonly onThemeChange?: (theme: ReadingTheme) => void;
@@ -38,6 +55,11 @@ export interface TypographyPanelCallbacks {
   readonly onToggleAiEnabled?: (enabled: boolean) => void;
   readonly onSelectAiModel?: (model: string) => void;
   readonly onTestAiKey?: () => void;
+  readonly onSaveIllustrationKey?: (apiKey: string) => void;
+  readonly onRemoveIllustrationKey?: () => void;
+  readonly onToggleIllustrationsEnabled?: (enabled: boolean) => void;
+  readonly onSelectIllustrationProvider?: (provider: SelectableImageProviderId) => void;
+  readonly onSelectIllustrationModel?: (model: string) => void;
 }
 
 export interface TypographyPanel {
@@ -48,6 +70,7 @@ export interface TypographyPanel {
   setValues(typography: ReadingTypography): void;
   setThemeValue(theme: ReadingTheme): void;
   setAiSettings(state: AiSettingsViewState): void;
+  setIllustrationSettings?(state: IllustrationSettingsViewState): void;
   setTypographyDisabled(disabled: boolean): void;
   setDisabled(disabled: boolean): void;
   containsTarget(target: EventTarget | null): boolean;
@@ -141,6 +164,19 @@ export function createTypographyPanel(
     maskedKey: '',
     model: DEFAULT_ANTHROPIC_MODEL,
     testState: { status: 'idle', message: '' },
+  };
+  let illustrationState: {
+    enabled: boolean;
+    hasKey: boolean;
+    maskedKey: string;
+    provider: SelectableImageProviderId;
+    model: string;
+  } = {
+    enabled: false,
+    hasKey: false,
+    maskedKey: '',
+    provider: DEFAULT_IMAGE_PROVIDER,
+    model: DEFAULT_IMAGE_MODEL,
   };
 
   const root = document.createElement('aside');
@@ -463,6 +499,241 @@ export function createTypographyPanel(
   aiKeyForm.append(aiKeyLabel, aiKeyInput, aiKeyError, aiKeyActions);
 
   aiSettings.append(aiEnableField, aiDisclosure, aiSavedKeyBox, aiKeyForm, aiModelField.group);
+
+  // Illustrations subsection inside Settings › AI (off by default, reader chooses provider & model + BYO key)
+  const illustrationsSection = document.createElement('section');
+  illustrationsSection.id = 'ai-illustrations-section';
+  illustrationsSection.className = 'ai-illustrations-section';
+  illustrationsSection.setAttribute('aria-labelledby', 'ai-illustrations-heading');
+
+  let illustrationsExpanded = false;
+  const illustrationsHeading = document.createElement('button');
+  illustrationsHeading.id = 'ai-illustrations-heading';
+  illustrationsHeading.type = 'button';
+  illustrationsHeading.className = 'button ai-subsection-heading';
+  illustrationsHeading.textContent = 'Illustrations';
+  illustrationsHeading.setAttribute('aria-expanded', 'false');
+  illustrationsHeading.setAttribute('aria-controls', 'ai-illustrations-content');
+
+  const illustrationsContent = document.createElement('div');
+  illustrationsContent.id = 'ai-illustrations-content';
+  illustrationsContent.className = 'ai-illustrations-content';
+  illustrationsContent.hidden = true;
+
+  illustrationsHeading.addEventListener('click', () => {
+    illustrationsExpanded = !illustrationsExpanded;
+    illustrationsHeading.setAttribute('aria-expanded', illustrationsExpanded ? 'true' : 'false');
+    illustrationsContent.hidden = !illustrationsExpanded;
+  });
+
+  const illustrationsStatus = document.createElement('p');
+  illustrationsStatus.id = 'ai-illustrations-status';
+  illustrationsStatus.className = 'ai-status';
+
+  const illustrationsEnableField = document.createElement('div');
+  illustrationsEnableField.className = 'ai-enable-field';
+
+  const illustrationsEnableCheckbox = document.createElement('input');
+  illustrationsEnableCheckbox.id = 'ai-illustrations-enabled-toggle';
+  illustrationsEnableCheckbox.type = 'checkbox';
+  illustrationsEnableCheckbox.className = 'ai-enable-checkbox';
+  illustrationsEnableCheckbox.checked = false;
+  illustrationsEnableCheckbox.disabled = true;
+  illustrationsEnableCheckbox.setAttribute('aria-describedby', 'ai-illustrations-disclosure');
+
+  const illustrationsEnableLabel = document.createElement('label');
+  illustrationsEnableLabel.htmlFor = illustrationsEnableCheckbox.id;
+  illustrationsEnableLabel.className = 'ai-enable-label';
+  illustrationsEnableLabel.textContent = 'Enable scene illustrations';
+
+  illustrationsEnableField.append(illustrationsEnableCheckbox, illustrationsEnableLabel);
+
+  const illustrationsDisclosure = document.createElement('div');
+  illustrationsDisclosure.id = 'ai-illustrations-disclosure';
+  illustrationsDisclosure.className = 'ai-disclosure';
+
+  const illustrationsDisclosureTitle = document.createElement('p');
+  illustrationsDisclosureTitle.className = 'ai-disclosure-title';
+  illustrationsDisclosureTitle.textContent = 'Before you save an illustration key:';
+
+  const illustrationsDisclosureList = document.createElement('ul');
+  illustrationsDisclosureList.className = 'ai-disclosure-list';
+
+  const illustrationsRecipientDetail = document.createElement('span');
+  illustrationsRecipientDetail.id = 'ai-illustrations-recipient';
+
+  const illustrationDisclosureItems: ReadonlyArray<{
+    readonly lead: string;
+    readonly detail?: string;
+    readonly detailEl?: HTMLSpanElement;
+  }> = [
+    {
+      lead: 'What is sent: ',
+      detail:
+        'Only a short scene description built from the book text up to your reading position (plus style and size) — never unread pages.',
+    },
+    {
+      lead: 'To whom: ',
+      detailEl: illustrationsRecipientDetail,
+    },
+    {
+      lead: 'Cost: ',
+      detail: 'Generating images bills your own account with the image provider you chose and costs you money.',
+    },
+    {
+      lead: 'Stored locally: ',
+      detail: 'Your key stays only in this browser (IndexedDB). Saving makes no network request.',
+    },
+  ];
+
+  for (const item of illustrationDisclosureItems) {
+    const li = document.createElement('li');
+    const strong = document.createElement('strong');
+    strong.textContent = item.lead;
+    const textSpan = item.detailEl ?? document.createElement('span');
+    if (item.detail !== undefined) {
+      textSpan.textContent = item.detail;
+    }
+    li.append(strong, textSpan);
+    illustrationsDisclosureList.append(li);
+  }
+
+  illustrationsDisclosure.append(illustrationsDisclosureTitle, illustrationsDisclosureList);
+
+  const populateIllustrationModels = (
+    select: HTMLSelectElement,
+    provider: SelectableImageProviderId,
+    selectedModel: string,
+  ): void => {
+    const models = getImageModelsForProvider(provider);
+    const optionNodes = models.map((m) => {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      return opt;
+    });
+    if (typeof select.replaceChildren === 'function') {
+      select.replaceChildren(...optionNodes);
+    } else {
+      const stubChildren = (select as unknown as { children?: unknown[] }).children;
+      if (Array.isArray(stubChildren)) {
+        stubChildren.length = 0;
+      }
+      select.append(...optionNodes);
+    }
+    select.value = normalizeImageModelForProvider(provider, selectedModel);
+  };
+
+  const illustrationProviderField = createSelectField(
+    'ai-illustrations-provider',
+    'Image provider',
+    IMAGE_PROVIDER_OPTIONS.map((option) => ({ value: option.id, label: option.label })),
+    DEFAULT_IMAGE_PROVIDER,
+    (provider) => {
+      const normalizedProvider = normalizeImageProvider(provider);
+      const nextModel = normalizeImageModelForProvider(normalizedProvider, undefined);
+      illustrationState = {
+        ...illustrationState,
+        provider: normalizedProvider,
+        model: nextModel,
+      };
+      syncIllustrationStates();
+      callbacks.onSelectIllustrationProvider?.(normalizedProvider);
+    },
+  );
+
+  const illustrationModelField = createSelectField(
+    'ai-illustrations-model',
+    'Image model',
+    getImageModelsForProvider(DEFAULT_IMAGE_PROVIDER).map((option) => ({
+      value: option.id,
+      label: option.label,
+    })),
+    DEFAULT_IMAGE_MODEL,
+    (model) => {
+      const normalizedModel = normalizeImageModelForProvider(illustrationState.provider, model);
+      illustrationState = {
+        ...illustrationState,
+        model: normalizedModel,
+      };
+      callbacks.onSelectIllustrationModel?.(normalizedModel);
+    },
+  );
+
+  const illustrationsSavedKeyBox = document.createElement('div');
+  illustrationsSavedKeyBox.id = 'ai-illustrations-saved-key-box';
+  illustrationsSavedKeyBox.className = 'ai-saved-key-box';
+  illustrationsSavedKeyBox.hidden = true;
+
+  const illustrationsSavedKeyMask = document.createElement('p');
+  illustrationsSavedKeyMask.id = 'ai-illustrations-saved-key-mask';
+  illustrationsSavedKeyMask.className = 'ai-saved-key-mask';
+
+  illustrationsSavedKeyBox.append(illustrationsSavedKeyMask);
+
+  const illustrationsKeyForm = document.createElement('form');
+  illustrationsKeyForm.id = 'ai-illustrations-key-form';
+  illustrationsKeyForm.className = 'ai-key-form';
+  illustrationsKeyForm.setAttribute('novalidate', '');
+
+  const illustrationsKeyLabel = document.createElement('label');
+  illustrationsKeyLabel.htmlFor = 'ai-illustrations-api-key-input';
+  illustrationsKeyLabel.className = 'typography-label';
+  illustrationsKeyLabel.textContent = 'Image provider API key';
+
+  const illustrationsKeyInput = document.createElement('input');
+  illustrationsKeyInput.id = 'ai-illustrations-api-key-input';
+  illustrationsKeyInput.type = 'text';
+  illustrationsKeyInput.className = 'ai-key-input';
+  illustrationsKeyInput.setAttribute('autocomplete', 'off');
+  illustrationsKeyInput.setAttribute('spellcheck', 'false');
+  illustrationsKeyInput.setAttribute('autocapitalize', 'off');
+  illustrationsKeyInput.setAttribute('placeholder', getImageProviderOption(DEFAULT_IMAGE_PROVIDER).keyPlaceholder);
+  illustrationsKeyInput.setAttribute('aria-describedby', 'ai-illustrations-disclosure');
+
+  const illustrationsKeyError = document.createElement('p');
+  illustrationsKeyError.id = 'ai-illustrations-key-error';
+  illustrationsKeyError.className = 'ai-key-error';
+  illustrationsKeyError.setAttribute('role', 'alert');
+  illustrationsKeyError.hidden = true;
+
+  const illustrationsKeyActions = document.createElement('div');
+  illustrationsKeyActions.className = 'ai-key-actions';
+
+  const illustrationsSaveButton = document.createElement('button');
+  illustrationsSaveButton.id = 'ai-illustrations-save-key';
+  illustrationsSaveButton.type = 'submit';
+  illustrationsSaveButton.className = 'button primary-button ai-save-button';
+  illustrationsSaveButton.textContent = 'Save illustration key';
+
+  const illustrationsRemoveButton = document.createElement('button');
+  illustrationsRemoveButton.id = 'ai-illustrations-remove-key';
+  illustrationsRemoveButton.type = 'button';
+  illustrationsRemoveButton.className = 'button ai-remove-button';
+  illustrationsRemoveButton.textContent = 'Remove illustration key';
+  illustrationsRemoveButton.hidden = true;
+
+  illustrationsKeyActions.append(illustrationsSaveButton, illustrationsRemoveButton);
+  illustrationsKeyForm.append(
+    illustrationsKeyLabel,
+    illustrationsKeyInput,
+    illustrationsKeyError,
+    illustrationsKeyActions,
+  );
+
+  illustrationsContent.append(
+    illustrationsStatus,
+    illustrationsEnableField,
+    illustrationsDisclosure,
+    illustrationProviderField.group,
+    illustrationModelField.group,
+    illustrationsSavedKeyBox,
+    illustrationsKeyForm,
+  );
+
+  illustrationsSection.append(illustrationsHeading, illustrationsContent);
+
+  aiSettings.append(illustrationsSection);
   aiPanel.append(aiStatus, aiSettings);
 
   root.append(header, displayPanel, aiPanel);
@@ -480,8 +751,11 @@ export function createTypographyPanel(
     if (isDisplay) {
       aiKeyInput.value = '';
       aiKeyInput.type = 'text';
+      illustrationsKeyInput.value = '';
+      illustrationsKeyInput.type = 'text';
     } else {
       aiKeyInput.type = 'password';
+      illustrationsKeyInput.type = 'password';
     }
 
     if (focusTab) {
@@ -582,6 +856,70 @@ export function createTypographyPanel(
       }
     }
   };
+
+  const syncIllustrationStates = (): void => {
+    const providerOption = getImageProviderOption(illustrationState.provider);
+    const normalizedModel = normalizeImageModelForProvider(illustrationState.provider, illustrationState.model);
+    illustrationState = { ...illustrationState, model: normalizedModel };
+
+    const effectiveEnabled = illustrationState.hasKey && illustrationState.enabled;
+    illustrationsEnableCheckbox.checked = effectiveEnabled;
+    illustrationsEnableCheckbox.disabled = !illustrationState.hasKey;
+
+    illustrationProviderField.select.value = illustrationState.provider;
+    populateIllustrationModels(illustrationModelField.select, illustrationState.provider, normalizedModel);
+    illustrationsKeyInput.setAttribute('placeholder', providerOption.keyPlaceholder);
+    illustrationsRecipientDetail.textContent = `Directly from this browser to ${providerOption.hostLabel}. Katha has no server.`;
+
+    const providerName = getImageProviderDisplayName(illustrationState.provider);
+    if (!illustrationState.hasKey) {
+      illustrationsStatus.textContent = 'Status: Off — no illustration key saved.';
+      illustrationsSavedKeyBox.hidden = true;
+      illustrationsSavedKeyMask.textContent = '';
+      illustrationsRemoveButton.hidden = true;
+    } else {
+      illustrationsStatus.textContent = effectiveEnabled
+        ? `Status: On — ${providerName} (${illustrationState.maskedKey}).`
+        : `Status: Off — ${providerName} key saved (${illustrationState.maskedKey}).`;
+      illustrationsSavedKeyMask.textContent = `Saved illustration key: ${illustrationState.maskedKey}`;
+      illustrationsSavedKeyBox.hidden = false;
+      illustrationsRemoveButton.hidden = false;
+    }
+  };
+
+  illustrationsEnableCheckbox.addEventListener('change', () => {
+    if (!illustrationState.hasKey) {
+      illustrationsEnableCheckbox.checked = false;
+      return;
+    }
+    callbacks.onToggleIllustrationsEnabled?.(illustrationsEnableCheckbox.checked);
+  });
+
+  illustrationsKeyForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const trimmed = illustrationsKeyInput.value.trim();
+    if (trimmed.length === 0) {
+      illustrationsKeyError.textContent = 'Enter an image provider API key before saving.';
+      illustrationsKeyError.hidden = false;
+      illustrationsKeyInput.setAttribute('aria-invalid', 'true');
+      illustrationsKeyInput.focus();
+      return;
+    }
+    illustrationsKeyError.textContent = '';
+    illustrationsKeyError.hidden = true;
+    illustrationsKeyInput.removeAttribute('aria-invalid');
+    illustrationsKeyInput.value = '';
+    callbacks.onSaveIllustrationKey?.(trimmed);
+  });
+
+  illustrationsRemoveButton.addEventListener('click', () => {
+    illustrationsKeyError.textContent = '';
+    illustrationsKeyError.hidden = true;
+    illustrationsKeyInput.removeAttribute('aria-invalid');
+    illustrationsKeyInput.value = '';
+    callbacks.onRemoveIllustrationKey?.();
+    illustrationsKeyInput.focus();
+  });
 
   aiTestButton.addEventListener('click', () => {
     if (!aiState.hasKey || aiState.testState.status === 'testing') {
@@ -699,6 +1037,7 @@ export function createTypographyPanel(
   syncTabs(false);
   syncControlStates();
   syncAiStates();
+  syncIllustrationStates();
 
   return {
     root,
@@ -707,8 +1046,11 @@ export function createTypographyPanel(
       if (hidden) {
         aiKeyInput.value = '';
         aiKeyInput.type = 'text';
+        illustrationsKeyInput.value = '';
+        illustrationsKeyInput.type = 'text';
       } else {
         aiKeyInput.type = activeTab === 'ai' ? 'password' : 'text';
+        illustrationsKeyInput.type = activeTab === 'ai' ? 'password' : 'text';
       }
     },
     getActiveTab(): SettingsPanelTab {
@@ -734,6 +1076,18 @@ export function createTypographyPanel(
           : { status: 'idle', message: '' },
       };
       syncAiStates();
+    },
+    setIllustrationSettings(state: IllustrationSettingsViewState): void {
+      const provider = normalizeImageProvider(state.provider ?? illustrationState.provider);
+      const model = normalizeImageModelForProvider(provider, state.model ?? illustrationState.model);
+      illustrationState = {
+        enabled: state.hasKey && state.enabled,
+        hasKey: state.hasKey,
+        maskedKey: state.hasKey ? state.maskedKey : '',
+        provider,
+        model,
+      };
+      syncIllustrationStates();
     },
     setTypographyDisabled(disabled: boolean): void {
       typographyDisabled = disabled;

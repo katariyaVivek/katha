@@ -1,3 +1,4 @@
+import type { SelectableImageProviderId } from '../ai';
 import {
   DEFAULT_FIXED_LAYOUT_ZOOM,
   DEFAULT_READING_TYPOGRAPHY,
@@ -31,16 +32,27 @@ import {
   READ_ALOUD_RATE_PRESETS,
   type StoredBookmark,
   type StoredHighlight,
+  type StoredSceneIllustration,
 } from '../storage';
 import { createBookmarksPanel, type BookmarksPanel } from './bookmarks-panel';
 import { createExternalLinkDialog, type ExternalLinkDialog } from './external-link-dialog';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createHighlightsPanel, type HighlightsPanel } from './highlights-panel';
+import {
+  createIllustrationDialog,
+  type IllustrationDialog,
+  type SceneIllustrationDialogPayload,
+} from './illustration-dialog';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
 import { createSearchPanel, type SearchPanel } from './search-panel';
 import { createTocPanel, findActiveTocHref, renderTocList, syncActiveTocItem, type TocPanel } from './toc-panel';
-import { createTypographyPanel, type AiSettingsViewState, type TypographyPanel } from './typography-panel';
+import {
+  createTypographyPanel,
+  type AiSettingsViewState,
+  type IllustrationSettingsViewState,
+  type TypographyPanel,
+} from './typography-panel';
 import { createWhosWhoPanel, type AppearanceKind, type WhosWhoPanel } from './whos-who-panel';
 
 function isNarrowViewport(): boolean {
@@ -98,6 +110,17 @@ export interface ReaderViewCallbacks {
   readonly onToggleAiEnabled?: (enabled: boolean) => void;
   readonly onSelectAiModel?: (model: string) => void;
   readonly onTestAiKey?: () => void;
+  readonly onSaveIllustrationKey?: (apiKey: string) => void;
+  readonly onRemoveIllustrationKey?: () => void;
+  readonly onToggleIllustrationsEnabled?: (enabled: boolean) => void;
+  readonly onSelectIllustrationProvider?: (provider: SelectableImageProviderId) => void;
+  readonly onSelectIllustrationModel?: (model: string) => void;
+  readonly onIllustrateScene?: () => void;
+  readonly onSaveIllustration?: (altText: string) => void;
+  readonly onDiscardIllustration?: () => void;
+  readonly onDeleteIllustration?: () => void;
+  readonly onSelectSavedIllustration?: (illustration: StoredSceneIllustration) => void;
+  readonly onRemoveSavedIllustration?: (illustration: StoredSceneIllustration) => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
   readonly onSelectTocItem: (item: TocItem) => void;
@@ -156,6 +179,7 @@ export interface ReaderView {
   readonly viewport: ReaderViewport;
   readonly footnoteDialog: FootnoteDialog;
   readonly externalLinkDialog: ExternalLinkDialog;
+  readonly illustrationDialog?: IllustrationDialog;
   isHidden(): boolean;
   setHidden(hidden: boolean): void;
   isTocOpen(): boolean;
@@ -186,9 +210,15 @@ export interface ReaderView {
   isExternalLinkOpen(): boolean;
   showExternalLink(link: ExternalLinkActivation): void;
   closeExternalLink(options?: { readonly restoreFocus?: boolean }): void;
+  isIllustrationOpen?(): boolean;
+  showIllustration?(payload: SceneIllustrationDialogPayload): void;
+  closeIllustration?(options?: { readonly restoreFocus?: boolean }): void;
   setTypographyValues(typography: ReadingTypography): void;
   setThemeValue(theme: ReadingTheme): void;
   setAiSettings?(state: AiSettingsViewState): void;
+  setIllustrationSettings?(state: IllustrationSettingsViewState): void;
+  setIllustrateSceneEnabled?(enabled: boolean): void;
+  setSavedIllustrations?(illustrations: readonly StoredSceneIllustration[]): void;
   setZoomValue(zoom: FixedLayoutZoom): void;
   setReadAloudState(state: ReadAloudState): void;
   setReadAloudRate?(rate: number): void;
@@ -232,6 +262,8 @@ export function createReaderView(
   let activeFootnote: FootnoteContent | null = null;
   let externalLinkOpen = false;
   let activeExternalLink: ExternalLinkActivation | null = null;
+  let illustrationOpen = false;
+  let illustrationReturnFocusEl: HTMLElement | null = null;
   let selectedTocHref: string | null = null;
   let activeIsFixedLayout = false;
   let activeRenditionOrientation: RenditionOrientation = 'auto';
@@ -292,6 +324,21 @@ export function createReaderView(
       onTestAiKey: () => {
         callbacks.onTestAiKey?.();
       },
+      onSaveIllustrationKey: (apiKey) => {
+        callbacks.onSaveIllustrationKey?.(apiKey);
+      },
+      onRemoveIllustrationKey: () => {
+        callbacks.onRemoveIllustrationKey?.();
+      },
+      onToggleIllustrationsEnabled: (enabled) => {
+        callbacks.onToggleIllustrationsEnabled?.(enabled);
+      },
+      onSelectIllustrationProvider: (provider) => {
+        callbacks.onSelectIllustrationProvider?.(provider);
+      },
+      onSelectIllustrationModel: (model) => {
+        callbacks.onSelectIllustrationModel?.(model);
+      },
     },
     initialTheme,
   );
@@ -346,6 +393,12 @@ export function createReaderView(
     },
     onSelectRelation: (character, relation) => {
       callbacks.onSelectCharacterRelation?.(character, relation);
+    },
+    onSelectIllustration: (illustration) => {
+      callbacks.onSelectSavedIllustration?.(illustration);
+    },
+    onRemoveIllustration: (illustration) => {
+      callbacks.onRemoveSavedIllustration?.(illustration);
     },
   });
   const viewport = createReaderViewport();
@@ -650,6 +703,12 @@ export function createReaderView(
       }
       setWhosWhoOpen(!whosWhoOpen);
     },
+    onIllustrateScene: () => {
+      if (root.hidden) {
+        return;
+      }
+      callbacks.onIllustrateScene?.();
+    },
     onToggleReadAloud: () => {
       if (root.hidden) {
         return;
@@ -756,6 +815,55 @@ export function createReaderView(
       if (targetHref) {
         callbacks.onGoToFootnote?.(targetHref);
       }
+    },
+  });
+
+  const closeIllustration = (options?: { readonly restoreFocus?: boolean }): void => {
+    if (!illustrationOpen) {
+      return;
+    }
+    const previousFocus = illustrationReturnFocusEl;
+    illustrationReturnFocusEl = null;
+    illustrationOpen = false;
+    illustrationDialog.hide();
+    root.classList.remove('has-illustration-open');
+    if (options?.restoreFocus) {
+      if (
+        previousFocus &&
+        typeof previousFocus.focus === 'function' &&
+        (typeof document === 'undefined' || document.contains(previousFocus))
+      ) {
+        previousFocus.focus();
+      } else {
+        toolbar.focusIllustrateSceneButton?.();
+      }
+    }
+  };
+
+  const showIllustration = (payload: SceneIllustrationDialogPayload): void => {
+    if (root.hidden) {
+      return;
+    }
+    closeExternalLink({ restoreFocus: false });
+    closeFootnote({ restoreFocus: false });
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    illustrationReturnFocusEl = activeEl instanceof HTMLElement ? activeEl : null;
+    illustrationOpen = true;
+    illustrationDialog.show(payload);
+    root.classList.add('has-illustration-open');
+    illustrationDialog.focus();
+  };
+
+  const illustrationDialog = createIllustrationDialog({
+    onSave: (altText) => {
+      callbacks.onSaveIllustration?.(altText);
+    },
+    onDiscard: () => {
+      closeIllustration({ restoreFocus: true });
+      callbacks.onDiscardIllustration?.();
+    },
+    onDelete: () => {
+      callbacks.onDeleteIllustration?.();
     },
   });
 
@@ -1183,6 +1291,7 @@ export function createReaderView(
     readerBody,
     footnoteDialog.root,
     externalLinkDialog.root,
+    illustrationDialog.root,
   );
 
   const syncTocLocation = (session: BookSession, position: BookPosition): void => {
@@ -1273,6 +1382,7 @@ export function createReaderView(
     syncScreenOrientationLock();
     closeExternalLink();
     closeFootnote();
+    closeIllustration();
     setTocOpen(false);
     setSettingsOpen(false);
     setSearchOpen(false);
@@ -1304,6 +1414,12 @@ export function createReaderView(
   const handleContentKeydown = (event: KeyboardEvent): void => {
     const activeSession = getActiveSession?.() ?? null;
     if (!activeSession || root.hidden || event.defaultPrevented) {
+      return;
+    }
+    if (illustrationOpen && event.key === 'Escape') {
+      event.preventDefault();
+      closeIllustration({ restoreFocus: true });
+      callbacks.onDiscardIllustration?.();
       return;
     }
     if (externalLinkOpen && event.key === 'Escape') {
@@ -1472,7 +1588,8 @@ export function createReaderView(
       highlightsPanel.containsTarget(event.target) ||
       whosWhoPanel.containsTarget(event.target) ||
       footnoteDialog.containsTarget(event.target) ||
-      externalLinkDialog.containsTarget(event.target)
+      externalLinkDialog.containsTarget(event.target) ||
+      illustrationDialog.containsTarget(event.target)
     ) {
       return;
     }
@@ -1504,6 +1621,7 @@ export function createReaderView(
     viewport,
     footnoteDialog,
     externalLinkDialog,
+    illustrationDialog,
     isHidden: () => root.hidden,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
@@ -1551,6 +1669,9 @@ export function createReaderView(
     isExternalLinkOpen: () => externalLinkOpen,
     showExternalLink,
     closeExternalLink,
+    isIllustrationOpen: () => illustrationOpen,
+    showIllustration,
+    closeIllustration,
     setTypographyValues(typography: ReadingTypography): void {
       typographyPanel.setValues(typography);
     },
@@ -1559,6 +1680,15 @@ export function createReaderView(
     },
     setAiSettings(state: AiSettingsViewState): void {
       typographyPanel.setAiSettings(state);
+    },
+    setIllustrationSettings(state: IllustrationSettingsViewState): void {
+      typographyPanel.setIllustrationSettings?.(state);
+    },
+    setIllustrateSceneEnabled(enabled: boolean): void {
+      toolbar.setIllustrateSceneEnabled?.(enabled);
+    },
+    setSavedIllustrations(illustrations: readonly StoredSceneIllustration[]): void {
+      whosWhoPanel.setIllustrations?.(illustrations);
     },
     setZoomValue(zoom: FixedLayoutZoom): void {
       toolbar.setZoomValue(zoom);

@@ -1,9 +1,21 @@
 import {
   AnthropicProviderError,
   DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_IMAGE_PROVIDER,
+  DEFAULT_SCENE_ILLUSTRATION_SIZE,
+  buildSceneDescription,
+  createDefaultFixtureImageProvider,
+  getImageProviderDisplayName,
   normalizeAnthropicModel,
+  normalizeImageModelForProvider,
+  normalizeImageProvider,
   redactApiKey,
   testAnthropicApiKey,
+  type ImageProvider,
+  type ImageProviderId,
+  type SceneIllustrationMimeType,
+  type SelectableImageProviderId,
 } from '../ai';
 import { appTitle } from '../app';
 import { createStoryAnalysisRunner } from '../analysis/analysis-runner';
@@ -57,7 +69,9 @@ import {
   type StoredBookMetadata,
   type StoredBookRecord,
   type StoredHighlight,
+  type StoredIllustrationSettings,
   type StoredReadingPosition,
+  type StoredSceneIllustration,
 } from '../storage';
 import { createReadAloudMediaSession } from '../speech/media-session';
 import { createReadAloudController } from '../speech/read-aloud';
@@ -78,6 +92,7 @@ function getRequiredElement<T extends HTMLElement>(id: string): T {
 export interface AppControllerOptions {
   readonly store?: LibraryStore;
   readonly positionStore?: ReadingPositionStore;
+  readonly imageProvider?: ImageProvider;
 }
 
 export type PageTurnDirection = 'next' | 'previous';
@@ -195,6 +210,26 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let preferredReadAloudRate: number = initialPrefs.readAloudRate ?? DEFAULT_READ_ALOUD_RATE;
   let preferredReadAloudVoiceURI: string | undefined = initialPrefs.readAloudVoiceURI;
   let currentAiSettings: StoredAiSettings | null = null;
+  let currentIllustrationSettings: StoredIllustrationSettings | null = null;
+  let selectedImageProvider: SelectableImageProviderId = DEFAULT_IMAGE_PROVIDER;
+  let selectedImageModel: string = DEFAULT_IMAGE_MODEL;
+  let currentIllustrations: StoredSceneIllustration[] = [];
+  let activeIllustrationDraft: {
+    readonly savedId?: string;
+    readonly bookId: string;
+    readonly sectionIndex: number;
+    readonly sectionTitle: string;
+    readonly characterOffset: number;
+    readonly cfi?: string;
+    readonly passage: string;
+    readonly promptUsed: string;
+    readonly provider: ImageProviderId;
+    readonly model: string;
+    readonly mimeType: SceneIllustrationMimeType;
+    readonly imageBytes: Uint8Array;
+    readonly createdAt?: number;
+  } | null = null;
+  let illustrationRequestToken = 0;
   let preferredReadAloudAnnounceImages: boolean =
     initialPrefs.readAloudAnnounceImages ?? DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES;
   let preferredReadAloudHighlightStyle: ReadAloudHighlightStyle =
@@ -513,6 +548,39 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onTestAiKey: () => {
         void handleTestAiKey();
+      },
+      onSaveIllustrationKey: (apiKey) => {
+        void handleSaveIllustrationKey(apiKey);
+      },
+      onRemoveIllustrationKey: () => {
+        void handleRemoveIllustrationKey();
+      },
+      onToggleIllustrationsEnabled: (enabled) => {
+        void handleToggleIllustrationsEnabled(enabled);
+      },
+      onSelectIllustrationProvider: (provider) => {
+        void handleSelectIllustrationProvider(provider);
+      },
+      onSelectIllustrationModel: (model) => {
+        void handleSelectIllustrationModel(model);
+      },
+      onIllustrateScene: () => {
+        void handleIllustrateScene();
+      },
+      onSaveIllustration: (altText) => {
+        void handleSaveIllustration(altText);
+      },
+      onDiscardIllustration: () => {
+        handleDiscardIllustration();
+      },
+      onDeleteIllustration: () => {
+        void handleDeleteActiveIllustration();
+      },
+      onSelectSavedIllustration: (illustration) => {
+        handleSelectSavedIllustration(illustration);
+      },
+      onRemoveSavedIllustration: (illustration) => {
+        void handleRemoveSavedIllustration(illustration);
       },
       onNavigatePrevious: () => {
         navigatePrevious();
@@ -1520,8 +1588,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
     inFlightWhosWhoKey = null;
     currentWhosWhoCharacters = [];
     lastWhosWhoPositionKey = null;
+    currentIllustrations = [];
+    activeIllustrationDraft = null;
+    illustrationRequestToken += 1;
     readerView.whosWhoPanel?.clear();
     readerView.setHighlightSelection?.(null);
+    readerView.closeIllustration?.();
     readerView.closeExternalLink();
     readerView.closeFootnote();
     if (activeSession) {
@@ -2533,9 +2605,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
         await session.close().catch(() => {});
         return;
       }
-      const [bookmarks, highlights] = await Promise.all([
+      const [bookmarks, highlights, illustrations] = await Promise.all([
         typeof store.listBookmarks === 'function' ? store.listBookmarks(id).catch(() => []) : Promise.resolve([]),
         typeof store.listHighlights === 'function' ? store.listHighlights(id).catch(() => []) : Promise.resolve([]),
+        typeof store.listIllustrations === 'function'
+          ? store.listIllustrations(id).catch(() => [])
+          : Promise.resolve([]),
       ]);
       if (requestToken !== openRequestToken) {
         await session.close().catch(() => {});
@@ -2545,10 +2620,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       activeBookId = id;
       currentBookmarks = bookmarks;
       currentHighlights = sortBookHighlights(highlights);
+      currentIllustrations = illustrations;
       void positionStore.savePosition(id, session.currentPosition());
       showReaderView(session);
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
+      readerView.setSavedIllustrations?.(currentIllustrations);
       scheduleWhosWhoRefresh(session, id, session.currentPosition(), false);
       const layoutNote = session.supportsLayoutSwitching
         ? ''
@@ -2718,12 +2795,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
 
-      const [bookmarks, highlights] = await Promise.all([
+      const [bookmarks, highlights, illustrations] = await Promise.all([
         savedId && typeof store.listBookmarks === 'function'
           ? store.listBookmarks(savedId).catch(() => [])
           : Promise.resolve([]),
         savedId && typeof store.listHighlights === 'function'
           ? store.listHighlights(savedId).catch(() => [])
+          : Promise.resolve([]),
+        savedId && typeof store.listIllustrations === 'function'
+          ? store.listIllustrations(savedId).catch(() => [])
           : Promise.resolve([]),
       ]);
       if (requestToken !== openRequestToken) {
@@ -2735,12 +2815,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
       activeBookId = savedId;
       currentBookmarks = bookmarks;
       currentHighlights = sortBookHighlights(highlights);
+      currentIllustrations = illustrations;
       if (savedId) {
         void positionStore.savePosition(savedId, session.currentPosition());
       }
       showReaderView(session);
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
+      readerView.setSavedIllustrations?.(currentIllustrations);
       scheduleWhosWhoRefresh(session, savedId, session.currentPosition(), false);
       const layoutNote = session.supportsLayoutSwitching
         ? ''
@@ -3029,12 +3111,388 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const isIllustrationsEnabled = (): boolean =>
+    Boolean(currentIllustrationSettings?.apiKey && currentIllustrationSettings.enabled === true);
+
+  const syncIllustrationSettingsView = (): void => {
+    const hasKey =
+      currentIllustrationSettings?.apiKey !== null && currentIllustrationSettings?.apiKey !== undefined;
+    const enabled = hasKey && currentIllustrationSettings?.enabled === true;
+    readerView.setIllustrationSettings?.({
+      enabled,
+      hasKey,
+      maskedKey: hasKey ? maskApiKey(currentIllustrationSettings?.apiKey) : '',
+      provider: selectedImageProvider,
+      model: selectedImageModel,
+    });
+    readerView.setIllustrateSceneEnabled?.(enabled);
+  };
+
+  const loadIllustrationSettingsFromStorage = async (): Promise<void> => {
+    if (typeof store.getIllustrationSettings !== 'function') {
+      currentIllustrationSettings = null;
+      selectedImageProvider = DEFAULT_IMAGE_PROVIDER;
+      selectedImageModel = DEFAULT_IMAGE_MODEL;
+      syncIllustrationSettingsView();
+      return;
+    }
+    try {
+      currentIllustrationSettings = await store.getIllustrationSettings();
+      selectedImageProvider = normalizeImageProvider(currentIllustrationSettings?.provider);
+      selectedImageModel = normalizeImageModelForProvider(
+        selectedImageProvider,
+        currentIllustrationSettings?.model,
+      );
+    } catch {
+      currentIllustrationSettings = null;
+      selectedImageProvider = DEFAULT_IMAGE_PROVIDER;
+      selectedImageModel = DEFAULT_IMAGE_MODEL;
+    }
+    syncIllustrationSettingsView();
+  };
+
+  const handleSaveIllustrationKey = async (apiKey: string): Promise<void> => {
+    const trimmed = apiKey.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    if (typeof store.saveIllustrationSettings !== 'function') {
+      announceError('Could not save illustration API key because browser storage is unavailable.');
+      return;
+    }
+    try {
+      const nextEnabled = currentIllustrationSettings?.enabled === true;
+      currentIllustrationSettings = await store.saveIllustrationSettings({
+        enabled: nextEnabled,
+        provider: selectedImageProvider,
+        model: selectedImageModel,
+        apiKey: trimmed,
+      });
+      selectedImageProvider = normalizeImageProvider(currentIllustrationSettings.provider);
+      selectedImageModel = normalizeImageModelForProvider(
+        selectedImageProvider,
+        currentIllustrationSettings.model,
+      );
+      syncIllustrationSettingsView();
+      const providerName = getImageProviderDisplayName(selectedImageProvider);
+      announceStatus(`Saved ${providerName} illustration key in this browser. No network call was made.`);
+    } catch {
+      announceError('Could not save illustration API key to browser storage.');
+    }
+  };
+
+  const handleToggleIllustrationsEnabled = async (enabled: boolean): Promise<void> => {
+    if (!currentIllustrationSettings?.apiKey) {
+      syncIllustrationSettingsView();
+      return;
+    }
+    if (typeof store.saveIllustrationSettings !== 'function') {
+      announceError('Could not update illustration settings because browser storage is unavailable.');
+      syncIllustrationSettingsView();
+      return;
+    }
+    try {
+      currentIllustrationSettings = await store.saveIllustrationSettings({
+        enabled,
+        provider: selectedImageProvider,
+        model: selectedImageModel,
+        apiKey: currentIllustrationSettings.apiKey,
+      });
+      syncIllustrationSettingsView();
+      announceStatus(
+        currentIllustrationSettings.enabled
+          ? 'Scene illustrations enabled.'
+          : 'Scene illustrations turned off.',
+      );
+    } catch {
+      syncIllustrationSettingsView();
+      announceError('Could not update illustration settings in browser storage.');
+    }
+  };
+
+  const handleSelectIllustrationProvider = async (provider: SelectableImageProviderId): Promise<void> => {
+    const normalizedProvider = normalizeImageProvider(provider);
+    const normalizedModel = normalizeImageModelForProvider(normalizedProvider, undefined);
+    selectedImageProvider = normalizedProvider;
+    selectedImageModel = normalizedModel;
+    if (!currentIllustrationSettings?.apiKey) {
+      syncIllustrationSettingsView();
+      return;
+    }
+    if (typeof store.saveIllustrationSettings !== 'function') {
+      syncIllustrationSettingsView();
+      announceError('Could not save image provider choice because browser storage is unavailable.');
+      return;
+    }
+    try {
+      currentIllustrationSettings = await store.saveIllustrationSettings({
+        enabled: currentIllustrationSettings.enabled,
+        provider: normalizedProvider,
+        model: normalizedModel,
+        apiKey: currentIllustrationSettings.apiKey,
+      });
+      syncIllustrationSettingsView();
+      announceStatus(
+        `Selected image provider ${getImageProviderDisplayName(normalizedProvider)} (${normalizedModel}).`,
+      );
+    } catch {
+      syncIllustrationSettingsView();
+      announceError('Could not save image provider choice to browser storage.');
+    }
+  };
+
+  const handleSelectIllustrationModel = async (model: string): Promise<void> => {
+    const normalizedModel = normalizeImageModelForProvider(selectedImageProvider, model);
+    selectedImageModel = normalizedModel;
+    if (!currentIllustrationSettings?.apiKey) {
+      syncIllustrationSettingsView();
+      return;
+    }
+    if (typeof store.saveIllustrationSettings !== 'function') {
+      syncIllustrationSettingsView();
+      announceError('Could not save image model choice because browser storage is unavailable.');
+      return;
+    }
+    try {
+      currentIllustrationSettings = await store.saveIllustrationSettings({
+        enabled: currentIllustrationSettings.enabled,
+        provider: selectedImageProvider,
+        model: normalizedModel,
+        apiKey: currentIllustrationSettings.apiKey,
+      });
+      syncIllustrationSettingsView();
+      announceStatus(`Selected image model ${normalizedModel}.`);
+    } catch {
+      syncIllustrationSettingsView();
+      announceError('Could not save image model choice to browser storage.');
+    }
+  };
+
+  const handleRemoveIllustrationKey = async (): Promise<void> => {
+    if (typeof store.clearIllustrationSettings !== 'function') {
+      currentIllustrationSettings = null;
+      syncIllustrationSettingsView();
+      return;
+    }
+    try {
+      await store.clearIllustrationSettings();
+      currentIllustrationSettings = null;
+      syncIllustrationSettingsView();
+      announceStatus('Removed illustration API key from this browser. Scene illustrations are off.');
+    } catch {
+      announceError('Could not remove illustration API key from browser storage.');
+    }
+  };
+
+  const refreshSavedIllustrations = async (bookId: string): Promise<void> => {
+    if (typeof store.listIllustrations !== 'function') {
+      currentIllustrations = [];
+      readerView.setSavedIllustrations?.([]);
+      return;
+    }
+    try {
+      currentIllustrations = await store.listIllustrations(bookId);
+    } catch {
+      currentIllustrations = [];
+    }
+    if (activeBookId === bookId) {
+      readerView.setSavedIllustrations?.(currentIllustrations);
+    }
+  };
+
+  const handleIllustrateScene = async (): Promise<void> => {
+    const session = activeSession;
+    const bookId = activeBookId;
+    if (!session || !bookId || !isIllustrationsEnabled()) {
+      return;
+    }
+    const token = ++illustrationRequestToken;
+    const position = session.currentPosition();
+    const section = session.sections[position.sectionIndex];
+    const sectionTitle = section?.title?.trim() || `Section ${position.sectionIndex + 1}`;
+    const safeOffset = Math.max(0, position.visibleEndOffset ?? position.characterOffset);
+
+    try {
+      const prefix =
+        typeof session.readPrefixText === 'function'
+          ? await session.readPrefixText({
+              sectionIndex: position.sectionIndex,
+              characterOffset: safeOffset,
+            })
+          : { position, sections: [], text: '' };
+      if (activeSession !== session || token !== illustrationRequestToken) {
+        return;
+      }
+
+      const { sceneDescription, passage } = buildSceneDescription({
+        prefixText: prefix.text,
+        chapterTitle: sectionTitle,
+      });
+
+      // Step 1 uses the offline recorded-fixture image provider (zero network calls).
+      const provider =
+        options?.imageProvider ??
+        createDefaultFixtureImageProvider({
+          providerOverride: selectedImageProvider,
+          modelOverride: selectedImageModel,
+        });
+
+      const response = await provider.generateSceneIllustration({
+        sceneDescription,
+        styleHint: 'book-illustration',
+        size: DEFAULT_SCENE_ILLUSTRATION_SIZE,
+      });
+      if (activeSession !== session || token !== illustrationRequestToken) {
+        return;
+      }
+
+      activeIllustrationDraft = {
+        bookId,
+        sectionIndex: position.sectionIndex,
+        sectionTitle,
+        characterOffset: safeOffset,
+        ...(position.cfi ? { cfi: position.cfi } : {}),
+        passage,
+        promptUsed: response.promptUsed,
+        provider: response.provider,
+        model: response.model,
+        mimeType: response.mimeType,
+        imageBytes: response.imageBytes,
+      };
+
+      readerView.showIllustration?.({
+        sectionTitle,
+        altText: sceneDescription,
+        passage,
+        provider: response.provider,
+        model: response.model,
+        mimeType: response.mimeType,
+        imageBytes: response.imageBytes,
+      });
+      announceStatus(`Generated AI-made scene illustration for ${sectionTitle}.`);
+    } catch {
+      if (activeSession === session && token === illustrationRequestToken) {
+        announceError('Could not generate a scene illustration right now.');
+      }
+    }
+  };
+
+  const handleSaveIllustration = async (altText: string): Promise<void> => {
+    const draft = activeIllustrationDraft;
+    if (!draft) {
+      return;
+    }
+    if (typeof store.saveIllustration !== 'function') {
+      announceError('Could not save scene illustration because browser storage is unavailable.');
+      return;
+    }
+    try {
+      await store.saveIllustration({
+        ...(draft.savedId ? { id: draft.savedId } : {}),
+        bookId: draft.bookId,
+        sectionIndex: draft.sectionIndex,
+        sectionTitle: draft.sectionTitle,
+        characterOffset: draft.characterOffset,
+        ...(draft.cfi ? { cfi: draft.cfi } : {}),
+        altText,
+        passage: draft.passage,
+        promptUsed: draft.promptUsed,
+        provider: draft.provider,
+        model: draft.model,
+        source: 'ai',
+        mimeType: draft.mimeType,
+        imageData: draft.imageBytes,
+        ...(draft.createdAt !== undefined ? { createdAt: draft.createdAt } : {}),
+      });
+      activeIllustrationDraft = null;
+      readerView.closeIllustration?.({ restoreFocus: true });
+      await refreshSavedIllustrations(draft.bookId);
+      announceStatus(
+        draft.savedId
+          ? `Updated scene illustration in ${draft.sectionTitle}.`
+          : `Saved AI-made scene illustration to ${draft.sectionTitle}.`,
+      );
+    } catch (err) {
+      announceError(describeError(err));
+    }
+  };
+
+  const handleDiscardIllustration = (): void => {
+    const wasDraft = activeIllustrationDraft !== null && !activeIllustrationDraft.savedId;
+    activeIllustrationDraft = null;
+    if (wasDraft) {
+      announceStatus('Discarded scene illustration.');
+    }
+  };
+
+  const handleDeleteActiveIllustration = async (): Promise<void> => {
+    const draft = activeIllustrationDraft;
+    if (!draft?.savedId || typeof store.deleteIllustration !== 'function') {
+      return;
+    }
+    try {
+      await store.deleteIllustration(draft.savedId);
+      activeIllustrationDraft = null;
+      readerView.closeIllustration?.({ restoreFocus: true });
+      await refreshSavedIllustrations(draft.bookId);
+      announceStatus(`Removed scene illustration from ${draft.sectionTitle}.`);
+    } catch {
+      announceError('Could not remove scene illustration from browser storage.');
+    }
+  };
+
+  const handleSelectSavedIllustration = (illustration: StoredSceneIllustration): void => {
+    activeIllustrationDraft = {
+      savedId: illustration.id,
+      bookId: illustration.bookId,
+      sectionIndex: illustration.sectionIndex,
+      sectionTitle: illustration.sectionTitle,
+      characterOffset: illustration.characterOffset,
+      ...(illustration.cfi ? { cfi: illustration.cfi } : {}),
+      passage: illustration.passage,
+      promptUsed: illustration.promptUsed,
+      provider: illustration.provider,
+      model: illustration.model,
+      mimeType: illustration.mimeType,
+      imageBytes: new Uint8Array(illustration.imageData),
+      createdAt: illustration.createdAt,
+    };
+    readerView.showIllustration?.({
+      savedId: illustration.id,
+      sectionTitle: illustration.sectionTitle,
+      altText: illustration.altText,
+      passage: illustration.passage,
+      provider: illustration.provider,
+      model: illustration.model,
+      mimeType: illustration.mimeType,
+      imageBytes: new Uint8Array(illustration.imageData),
+    });
+  };
+
+  const handleRemoveSavedIllustration = async (illustration: StoredSceneIllustration): Promise<void> => {
+    if (typeof store.deleteIllustration !== 'function') {
+      return;
+    }
+    try {
+      await store.deleteIllustration(illustration.id);
+      if (activeIllustrationDraft?.savedId === illustration.id) {
+        activeIllustrationDraft = null;
+        readerView.closeIllustration?.({ restoreFocus: false });
+      }
+      await refreshSavedIllustrations(illustration.bookId);
+      announceStatus(`Removed scene illustration from ${illustration.sectionTitle}.`);
+    } catch {
+      announceError('Could not remove scene illustration from browser storage.');
+    }
+  };
+
   // Initialize title, reconcile persisted reading state, and restore active book if present
   const initializeApp = async (): Promise<void> => {
     const [reconciled] = await Promise.all([
       positionStore.reconcileOnStartup().catch(() => ({ activeBookId: null, positions: new Map() })),
       refreshLibraryList(),
       loadAiSettingsFromStorage(),
+      loadIllustrationSettingsFromStorage(),
     ]);
     if (reconciled.activeBookId && openRequestToken === 0) {
       await openStoredBook(reconciled.activeBookId, true);
