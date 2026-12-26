@@ -140,6 +140,9 @@ function installStubDom() {
 
   vi.stubGlobal('document', {
     createElement,
+    createElementNS(_ns: string, tag: string): StubElement {
+      return createElement(tag);
+    },
     createTextNode(text: string): StubNode {
       return { nodeType: 3, textContent: text };
     },
@@ -284,5 +287,138 @@ describe("Who's who panel", () => {
     relLinks[1]?.listeners.click?.[0]?.(clickEvent);
     expect(clickEvent.preventDefault).toHaveBeenCalledTimes(1);
     expect(onSelectRelation).toHaveBeenCalledWith(characters[0], characters[0]!.relations![1]);
+  });
+
+  it('defaults to List view, switches to Map view via click and keyboard, and renders accessible SVG plus connections list without innerHTML', () => {
+    const dom = installStubDom();
+    const onSelectAppearance = vi.fn();
+    const onSelectRelation = vi.fn();
+    const panel = createWhosWhoPanel({ onSelectAppearance, onSelectRelation });
+
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'char-1',
+        mainName: 'Jim Hawkins',
+        aliases: ['Jim'],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 120,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1: Benbow Inn' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 20, sectionTitle: 'Chapter 2: Bristol Docks' },
+        relations: [
+          {
+            targetCharacterId: 'char-2',
+            targetName: 'Billy Bones',
+            kind: 'talks-to',
+            label: 'talks with',
+            count: 2,
+            evidenceOffset: 30,
+            passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1: Benbow Inn' },
+          },
+          {
+            targetCharacterId: 'char-3',
+            targetName: 'Mrs. Sarah Hawkins',
+            kind: 'explicit',
+            label: 'son of',
+            count: 1,
+            evidenceOffset: 10,
+            passage: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Benbow Inn' },
+          },
+        ],
+      },
+      {
+        id: 'char-2',
+        mainName: 'Billy Bones',
+        aliases: ['Captain Bones'],
+        firstAppearanceOffset: 20,
+        lastAppearanceOffset: 80,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 0, characterOffset: 20, sectionTitle: 'Chapter 1: Benbow Inn' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 80, sectionTitle: 'Chapter 1: Benbow Inn' },
+        relations: [
+          {
+            targetCharacterId: 'char-1',
+            targetName: 'Jim Hawkins',
+            kind: 'talks-to',
+            label: 'talks with',
+            count: 2,
+            evidenceOffset: 30,
+            passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1: Benbow Inn' },
+          },
+        ],
+      },
+      {
+        id: 'char-3',
+        mainName: 'Mrs. Sarah Hawkins',
+        aliases: [],
+        firstAppearanceOffset: 5,
+        lastAppearanceOffset: 50,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 5, sectionTitle: 'Chapter 1: Benbow Inn' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 50, sectionTitle: 'Chapter 1: Benbow Inn' },
+        relations: [
+          {
+            targetCharacterId: 'char-1',
+            targetName: 'Jim Hawkins',
+            kind: 'explicit',
+            label: 'mother of',
+            count: 1,
+            evidenceOffset: 10,
+            passage: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Benbow Inn' },
+          },
+        ],
+      },
+    ];
+
+    panel.setCharacters(characters);
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
+    expect(panel.getActiveTab()).toBe('list');
+
+    const rootEl = panel.root as unknown as StubElement;
+    const buttons = findElementsByTag(rootEl, 'BUTTON');
+    const listTab = buttons.find((b) => b.id === 'whos-who-tab-list');
+    const mapTab = buttons.find((b) => b.id === 'whos-who-tab-map');
+    expect(listTab?.attributes['aria-selected']).toBe('true');
+    expect(mapTab?.attributes['aria-selected']).toBe('false');
+
+    // Switch to Map via keyboard ArrowRight on tablist
+    const tablist = findElementsByTag(rootEl, 'DIV').find((d) => d.attributes.role === 'tablist');
+    const keyEvent = { key: 'ArrowRight', preventDefault: vi.fn() };
+    tablist?.listeners.keydown?.[0]?.(keyEvent);
+    expect(keyEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(panel.getActiveTab()).toBe('map');
+    expect(mapTab?.attributes['aria-selected']).toBe('true');
+    expect(dom.getActiveElement()?.id).toBe('whos-who-tab-map');
+
+    // Verify accessible SVG structure: role="img", title, desc, nodes, labelled edges
+    const svgEl = panel.mapSvg as unknown as StubElement;
+    expect(svgEl.attributes.role).toBe('img');
+    expect(svgEl.attributes['aria-labelledby']).toBe('whos-who-map-title');
+    expect(svgEl.attributes['aria-describedby']).toBe('whos-who-map-desc');
+    expect(findElementsByTag(svgEl, 'TITLE')[0]?.textContent).toBe('Character relationship map so far');
+    expect(findElementsByTag(svgEl, 'DESC')[0]?.textContent).toContain('3 characters and 2 connections');
+
+    const svgText = collectText(svgEl);
+    expect(svgText).toContain('Jim Hawkins');
+    expect(svgText).toContain('Billy Bones');
+    expect(svgText).toContain('talks with');
+    expect(svgText).toContain('son / mother');
+
+    // Verify equivalent screen-reader/keyboard connections list with passage links
+    const mapListEl = panel.mapList as unknown as StubElement;
+    expect(mapListEl.children).toHaveLength(3);
+    const mapLinks = findElementsByTag(mapListEl, 'A');
+    expect(mapLinks.length).toBeGreaterThanOrEqual(3);
+
+    const clickEvent = { preventDefault: vi.fn() };
+    mapLinks[0]?.listeners.click?.[0]?.(clickEvent);
+    expect(clickEvent.preventDefault).toHaveBeenCalledTimes(1);
+    expect(onSelectRelation).toHaveBeenCalledTimes(1);
+
+    // focusCharacter switches back to list tab and focuses the character heading
+    expect(panel.focusCharacter('char-2')).toBe(true);
+    expect(panel.getActiveTab()).toBe('list');
+    expect(dom.getActiveElement()?.tagName).toBe('H3');
   });
 });

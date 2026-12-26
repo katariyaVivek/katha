@@ -1634,6 +1634,249 @@ main#app:focus-visible {
   font-weight: 400;
 }
 
+.whos-who-tabs {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+}
+
+.whos-who-tab {
+  flex: 1 1 auto;
+  min-height: 2.75rem;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--button-fg);
+  background: var(--button-bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+.whos-who-tab:hover {
+  background: var(--surface-strong);
+}
+
+.whos-who-tab[aria-selected='true'] {
+  color: var(--button-primary-fg);
+  background: var(--button-primary-bg);
+  border-color: var(--button-primary-bg);
+}
+
+.whos-who-tabpanel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0.5rem;
+}
+
+.whos-who-tabpanel[hidden] {
+  display: none;
+}
+
+.whos-who-map-panel {
+  overflow: hidden;
+}
+
+.whos-who-map-legend {
+  list-style: none;
+  display: flex;
+  flex-wrap: wrap;
+  flex: 0 0 auto;
+  gap: 0.45rem 0.75rem;
+  margin: 0;
+  padding: 0;
+  font-size: 0.78rem;
+  line-height: 1.3;
+  color: var(--muted);
+}
+
+.whos-who-map-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.whos-who-map-swatch {
+  display: inline-block;
+  width: 1.35rem;
+  height: 0;
+  border-top-width: 2px;
+}
+
+.whos-who-map-swatch--explicit {
+  border-top-style: solid;
+  border-top-color: var(--fg);
+}
+
+.whos-who-map-swatch--talks-to {
+  border-top-style: dashed;
+  border-top-color: var(--fg);
+}
+
+.whos-who-map-swatch--appears-with {
+  border-top-style: dotted;
+  border-top-color: var(--muted);
+}
+
+.whos-who-map-canvas {
+  flex: 0 0 auto;
+  width: 100%;
+  background: var(--bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.35rem;
+  overflow-x: auto;
+}
+
+.whos-who-map-svg {
+  display: block;
+  width: 100%;
+  max-height: 15rem;
+  height: auto;
+}
+
+.whos-who-map-edge-line {
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.75;
+  pointer-events: none;
+}
+
+.whos-who-map-edge--explicit .whos-who-map-edge-line {
+  stroke: var(--fg);
+  stroke-width: 2.25;
+}
+
+.whos-who-map-edge--talks-to .whos-who-map-edge-line {
+  stroke: var(--fg);
+  stroke-width: 1.9;
+  stroke-dasharray: 6 3;
+}
+
+.whos-who-map-edge--appears-with .whos-who-map-edge-line {
+  stroke: var(--muted);
+  stroke-width: 1.5;
+  stroke-dasharray: 2 3;
+}
+
+.whos-who-map-edge.is-connected .whos-who-map-edge-line {
+  stroke: var(--fg);
+  stroke-width: 2.75;
+}
+
+.whos-who-map-edge-label-pill {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 4px;
+  box-sizing: border-box;
+  background: var(--surface);
+  color: var(--fg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.whos-who-map-node {
+  cursor: pointer;
+}
+
+.whos-who-map-node-pill {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 8px;
+  box-sizing: border-box;
+  background: var(--button-bg);
+  color: var(--button-fg);
+  border: 1.5px solid var(--fg);
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.whos-who-map-node.is-active .whos-who-map-node-pill {
+  background: var(--button-primary-bg);
+  color: var(--button-primary-fg);
+  border-color: var(--button-primary-bg);
+  border-width: 2px;
+}
+
+.whos-who-map-list-heading {
+  flex: 0 0 auto;
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--fg);
+}
+
+.whos-who-map-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0.45rem;
+  margin: -0.25rem;
+  padding: 0.25rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.whos-who-map-list-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+  padding: 0.5rem 0.6rem;
+  background: var(--button-bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.whos-who-map-list-item.is-active {
+  background: var(--surface-strong);
+  border-inline-start: 4px solid currentColor;
+}
+
+.whos-who-map-list-name {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--button-fg);
+  overflow-wrap: anywhere;
+}
+
+.whos-who-map-list-none {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 .reader-viewport {
   position: relative;
   display: flex;
@@ -2434,11 +2677,60 @@ foliate-fxl.katha-foliate-view {
   }
   .bookmark-item.is-active,
   .highlight-item.is-active,
-  .whos-who-item.is-active {
+  .whos-who-item.is-active,
+  .whos-who-map-list-item.is-active {
     border-inline-start: 4px solid Highlight;
   }
-  .whos-who-appearance-link {
+  .whos-who-appearance-link,
+  .whos-who-relation-link {
     color: LinkText;
+  }
+  .whos-who-tab {
+    color: ButtonText;
+    background: ButtonFace;
+    border: 1.5px solid ButtonText;
+  }
+  .whos-who-tab[aria-selected='true'] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    border: 2px solid Highlight;
+  }
+  .whos-who-map-canvas,
+  .whos-who-map-list-item {
+    background: Canvas;
+    color: CanvasText;
+    border: 1.5px solid CanvasText;
+  }
+  .whos-who-map-swatch--explicit,
+  .whos-who-map-swatch--talks-to,
+  .whos-who-map-swatch--appears-with {
+    border-top-color: CanvasText;
+  }
+  .whos-who-map-edge-line,
+  .whos-who-map-edge--explicit .whos-who-map-edge-line,
+  .whos-who-map-edge--talks-to .whos-who-map-edge-line,
+  .whos-who-map-edge--appears-with .whos-who-map-edge-line {
+    stroke: CanvasText;
+  }
+  .whos-who-map-edge.is-connected .whos-who-map-edge-line {
+    stroke: Highlight;
+  }
+  .whos-who-map-edge-label-pill {
+    background: Canvas;
+    color: CanvasText;
+    border: 1px solid CanvasText;
+  }
+  .whos-who-map-node-pill {
+    background: ButtonFace;
+    color: ButtonText;
+    border: 1.5px solid ButtonText;
+  }
+  .whos-who-map-node.is-active .whos-who-map-node-pill {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
   }
   .bookmark-jump-button,
   .highlight-jump-button {

@@ -152,8 +152,10 @@ describe('scripts/pdnc-run.mjs CSV parsing and alias-aware scoring', () => {
     const quotations = parseQuotationInfoCsv(quoteCsv, aliasToCanonicalId);
     expect(quotations).toHaveLength(2);
     expect(quotations[0]?.canonicalSpeakerId).toBe('0');
+    expect(quotations[0]?.canonicalAddresseeIds).toEqual(['1']);
     expect(quotations[0]?.spans).toEqual([{ start: 1, end: 19 }]);
     expect(quotations[1]?.canonicalSpeakerId).toBe('1');
+    expect(quotations[1]?.canonicalAddresseeIds).toEqual(['0']);
   });
 
   it('scores speaker accuracy and character recall via Main Name and Aliases', () => {
@@ -377,6 +379,109 @@ describe('scripts/pdnc-run.mjs CSV parsing and alias-aware scoring', () => {
     expect(result.characterF1).toBe(expectedF1);
   });
 
+  it('scores relationship map edge agreement against PDNC speaker-addressee pairs', () => {
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"['Clara Vane', 'Miss Vane']",F,major`,
+        `2,Doctor Corvus,"{'Doctor Corvus', 'Corvus'}",M,minor`,
+      ].join('\n'),
+    );
+
+    const quotations = parseQuotationInfoCsv(
+      [
+        'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+        `Q0,"Ready.","['Ready.']","[[0, 6]]",Captain Orlov,"['Clara Vane']",Explicit,said Orlov,[[]],[[]],[[]]`,
+        `Q1,"Confirmed.","['Confirmed.']","[[10, 20]]",Miss Vane,"['Captain Orlov']",Explicit,said Clara,[[]],[[]],[[]]`,
+        `Q2,"Wait.","['Wait.']","[[25, 30]]",Doctor Corvus,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+      ].join('\n'),
+      aliasToCanonicalId,
+    );
+
+    // GT unordered addressee pairs: (0,1) and (0,2) => 2 pairs.
+    // Predicted map edges:
+    // - (c0, c1) => agrees with (0,1)
+    // - (c1, c2) => does not match any GT pair (false positive)
+    // - (c0, cNoise) => noise edge (false positive)
+    const result = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'Ready. Confirmed. Wait.',
+      characters,
+      aliasToCanonicalId,
+      quotations,
+      analyze: () => ({
+        characters: [
+          {
+            id: 'c0',
+            mainName: 'Captain Orlov',
+            aliases: [],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 5,
+            mentionCount: 2,
+          },
+          {
+            id: 'c1',
+            mainName: 'Clara Vane',
+            aliases: [],
+            firstAppearanceOffset: 10,
+            lastAppearanceOffset: 15,
+            mentionCount: 2,
+          },
+          {
+            id: 'c2',
+            mainName: 'Doctor Corvus',
+            aliases: [],
+            firstAppearanceOffset: 20,
+            lastAppearanceOffset: 25,
+            mentionCount: 1,
+          },
+          {
+            id: 'cNoise',
+            mainName: 'Unknown Harbor',
+            aliases: [],
+            firstAppearanceOffset: 30,
+            lastAppearanceOffset: 35,
+            mentionCount: 1,
+          },
+        ],
+        quotations: [],
+        relations: [
+          {
+            sourceCharacterId: 'c0',
+            targetCharacterId: 'c1',
+            kind: 'talks-to',
+            label: 'talks with',
+            evidenceOffset: 0,
+            count: 2,
+          },
+          {
+            sourceCharacterId: 'c1',
+            targetCharacterId: 'c2',
+            kind: 'appears-with',
+            label: 'appears with',
+            evidenceOffset: 10,
+            count: 1,
+          },
+          {
+            sourceCharacterId: 'c0',
+            targetCharacterId: 'cNoise',
+            kind: 'appears-with',
+            label: 'appears with',
+            evidenceOffset: 20,
+            count: 1,
+          },
+        ],
+      }),
+    });
+
+    // 1 agreeing edge, 3 total map edges, 2 GT addressee pairs => F1 = 2*1 / (3 + 2) = 0.4
+    expect(result.agreeingMapEdges).toBe(1);
+    expect(result.totalMapEdges).toBe(3);
+    expect(result.totalGtAddresseePairs).toBe(2);
+    expect(result.mapEdgeAgreement).toBe(roundScore(2, 5));
+  });
+
   it('rejects malformed quoteByteSpans and invalid score ratios', () => {
     expect(() => parseQuoteByteSpans('not-json', 'test')).toThrow(/invalid quoteByteSpans JSON/);
     expect(() => parseQuoteByteSpans('{}', 'test')).toThrow(/must be a JSON array/);
@@ -517,6 +622,9 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
       value: computeF1(1, roundScore(2, 3)),
       better: 'higher',
     });
+    expect(scores['pdnc.mapEdgeAgreement.dev']).toEqual({ value: 0, better: 'higher' });
+    expect(scores['pdnc.mapEdgeAgreement.heldOut']).toEqual({ value: 0, better: 'higher' });
+    expect(scores['pdnc.mapEdgeAgreement']).toEqual({ value: 0, better: 'higher' });
   });
 
   it('runs directly via Node 22 CLI against synthetic corpus and produces deterministic output', () => {
@@ -568,5 +676,8 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
     expect(parsed['pdnc.characterF1']).toEqual({ value: 0, better: 'higher' });
     expect(parsed['pdnc.characterF1.dev']).toEqual({ value: 0, better: 'higher' });
     expect(parsed['pdnc.characterF1.heldOut']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.mapEdgeAgreement']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.mapEdgeAgreement.dev']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.mapEdgeAgreement.heldOut']).toEqual({ value: 0, better: 'higher' });
   });
 });

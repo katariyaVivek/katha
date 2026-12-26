@@ -9,7 +9,7 @@ fails any change that lowers one (`npm run scores:check`).
 |---|---|---|---|---|
 | W3C EPUB 3 reading-system tests | github.com/w3c/epub-tests (`tests/`, 211 tests) | W3C Software and Document License | That books render as the EPUB 3.3 spec requires | `w3c.passRate`: passing automated checks ÷ tests with an automated check, and `w3c.covered`: tests with an automated check ÷ all tests |
 | DAISY accessibility test books (used by epubtest.org) | github.com/daisy/epub-accessibility-tests (`content/`) | see the repository | Screen-reader, read-aloud, navigation and semantics support | `daisy.passRate`, `daisy.covered`, as above |
-| Project Dialogism Novel Corpus (PDNC) | github.com/Priya22/project-dialogism-novel-corpus (`data/`, 28 novels) | CC BY 4.0 | Who speaks each quotation; the characters of each novel | `pdnc.speakerAccuracy` (overall and per novel), `pdnc.characterRecall`, `pdnc.characterPrecision`, `pdnc.characterF1` |
+| Project Dialogism Novel Corpus (PDNC) | github.com/Priya22/project-dialogism-novel-corpus (`data/`, 28 novels) | CC BY 4.0 | Who speaks each quotation; the characters of each novel; speaker-addressee relationship pairs | `pdnc.speakerAccuracy` (overall and per novel), `pdnc.characterRecall`, `pdnc.characterPrecision`, `pdnc.characterF1`, `pdnc.mapEdgeAgreement` |
 | LitBank | github.com/dbamman/litbank | CC BY 4.0 | Character mentions and coreference in 100 novels | `litbank.entityF1` (from M3 on, optional) |
 | axe-core | npm `@axe-core/playwright` | MPL 2.0 | Accessibility violations and scan coverage per screen | `axe.violations` (lower is better), `axe.scans` (higher is better) |
 
@@ -389,6 +389,12 @@ begins, and the file is written only if all 28 novels complete cleanly.
   zero characters (noise) or multiple characters (conflation) count as false positives.
 - **`pdnc.characterF1`**, **`pdnc.characterF1.dev`**, **`pdnc.characterF1.heldOut`**: harmonic mean of
   `pdnc.characterPrecision` and `pdnc.characterRecall` across overall, development, and held-out splits.
+- **`pdnc.mapEdgeAgreement`**, **`pdnc.mapEdgeAgreement.dev`**, **`pdnc.mapEdgeAgreement.heldOut`**: micro-averaged
+  Sørensen–Dice F1 agreement between undirected relationship map edges (`buildRelationshipMap`) and unique unordered
+  PDNC speaker-addressee pairs from `quotation_info.csv` (`2 × agreeingEdges / (totalMapEdges + totalAddresseePairs)`),
+  evaluated across all 28 novels, the 25 development novels, and the 3 held-out novels. A map edge agrees only when
+  both endpoints resolve to distinct, unambiguous ground-truth character clusters whose canonical pair appears in the
+  novel's ground-truth speaker-addressee pairs.
 
 ### Development vs. held-out split
 
@@ -405,10 +411,10 @@ begins, and the file is written only if all 28 novels complete cleanly.
 ### Split reporting and tuning rules
 
 - Tune rules and heuristics exclusively against the **25 development novels** (`pdnc.speakerAccuracy.dev`,
-  `pdnc.characterRecall.dev`, `pdnc.characterPrecision.dev`, and `pdnc.characterF1.dev`).
+  `pdnc.characterRecall.dev`, `pdnc.characterPrecision.dev`, `pdnc.characterF1.dev`, and `pdnc.mapEdgeAgreement.dev`).
 - Never inspect or tune on held-out novel annotations (`AnneOfGreenGables`, `PrideAndPrejudice`, `TheSignOfTheFour`);
   only the score runner reads them to report `pdnc.speakerAccuracy.heldOut`, `pdnc.characterRecall.heldOut`,
-  `pdnc.characterPrecision.heldOut`, `pdnc.characterF1.heldOut`, and overall scores.
+  `pdnc.characterPrecision.heldOut`, `pdnc.characterF1.heldOut`, `pdnc.mapEdgeAgreement.heldOut`, and overall scores.
 - `npm run check:pdnc -- --require-corpus` enforces zero leakage of PDNC novel slugs, titles, `.suites/pdnc` paths, or
   distinctive character names into application code (`src/`, `public/`, `index.html`, `test/` outside `test/scores/`,
   and `e2e/` outside `e2e/scores/`).
