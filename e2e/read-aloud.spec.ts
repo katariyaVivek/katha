@@ -1476,4 +1476,90 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
     expect(await page.evaluate(() => document.activeElement?.id)).toBe('read-aloud-settings-toggle');
   });
+
+  test('styles paused read-aloud button (aria-pressed="mixed") distinctly from idle and playing across themes and forced-colors mode', async ({
+    page,
+  }) => {
+    const readButtonStyle = () =>
+      page.locator('#read-aloud-toggle').evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          pressed: el.getAttribute('aria-pressed'),
+          bg: cs.backgroundColor,
+          fg: cs.color,
+          borderStyle: cs.borderTopStyle,
+          borderWidth: cs.borderTopWidth,
+          borderColor: cs.borderTopColor,
+        };
+      });
+
+    await installDeterministicSpeechStub(page);
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+
+    for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-theme').selectOption(theme);
+      await page.locator('#typography-toggle').click();
+
+      // Idle state
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+      const idle = await readButtonStyle();
+      expect(idle.borderStyle).toBe('solid');
+
+      // Playing state
+      await readAloudBtn.click();
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+      const playing = await readButtonStyle();
+      expect(playing.borderStyle).toBe('solid');
+      expect(playing.bg).not.toBe(idle.bg);
+
+      // Paused (mixed) state
+      await readAloudBtn.click();
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+      const paused = await readButtonStyle();
+      expect(paused.borderStyle).toBe('dashed');
+      expect(paused.borderWidth).toBe('2px');
+      expect(paused.bg).not.toBe(playing.bg);
+      expect(paused.borderStyle).not.toBe(idle.borderStyle);
+
+      // Stop playback to return to idle before next theme
+      await page.locator('#read-aloud-stop').click();
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+    }
+
+    // Verify forced-colors: active gives dashed Highlight border for paused state
+    await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'active' });
+    const forcedProbe = await page.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.style.forcedColorAdjust = 'none';
+      probe.style.borderTopColor = 'Highlight';
+      probe.style.backgroundColor = 'Highlight';
+      probe.style.backgroundColor = 'rgb(from Highlight r g b / 1)';
+      document.body.appendChild(probe);
+      const cs = getComputedStyle(probe);
+      const highlightBg = cs.backgroundColor;
+      const highlightBorder = cs.borderTopColor;
+      probe.style.backgroundColor = 'Canvas';
+      const canvas = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { highlightBg, highlightBorder, canvas };
+    });
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    const forcedPlaying = await readButtonStyle();
+    expect(forcedPlaying.bg).toBe(forcedProbe.highlightBg);
+    expect(forcedPlaying.borderStyle).toBe('solid');
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+    const forcedPaused = await readButtonStyle();
+    expect(forcedPaused.borderStyle).toBe('dashed');
+    expect(forcedPaused.borderWidth).toBe('2px');
+    expect(forcedPaused.borderColor).toBe(forcedProbe.highlightBorder);
+    expect(forcedPaused.bg).toBe(forcedProbe.canvas);
+    expect(forcedPaused.bg).not.toBe(forcedPlaying.bg);
+  });
 });

@@ -897,4 +897,76 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('renders 3px accent borders on highlight previews and saved quotes across all themes and forced-colors mode', async ({
+    page,
+  }) => {
+    const readBorderStyles = () =>
+      page.evaluate(() => {
+        const preview = document.querySelector('#highlight-selection-preview');
+        const quote = document.querySelector('#highlights-list .highlight-quote');
+        const previewStyle = preview ? getComputedStyle(preview) : null;
+        const quoteStyle = quote ? getComputedStyle(quote) : null;
+        return {
+          hasSelection: preview?.classList.contains('has-selection') ?? null,
+          previewWidth: previewStyle?.borderInlineStartWidth ?? null,
+          previewStyle: previewStyle?.borderInlineStartStyle ?? null,
+          previewColor: previewStyle?.borderInlineStartColor ?? null,
+          quoteWidth: quoteStyle?.borderInlineStartWidth ?? null,
+          quoteStyle: quoteStyle?.borderInlineStartStyle ?? null,
+          quoteColor: quoteStyle?.borderInlineStartColor ?? null,
+        };
+      });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-borders.epub');
+
+    // Save one highlight so .highlight-quote is rendered
+    await page.keyboard.press('Alt+h');
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+    for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-theme').selectOption(theme);
+      await page.locator('#highlights-toggle').click();
+      await expect(page.locator('#highlights-panel')).toBeVisible();
+
+      // Active sentence preview and saved quote both render 3px solid --accent border
+      await page.locator('#highlight-select-next').click();
+      await expect(page.locator('#highlight-selection-preview')).toHaveClass(/has-selection/);
+      const activeStyles = await readBorderStyles();
+      expect(activeStyles.hasSelection).toBe(true);
+      expect(activeStyles.previewWidth).toBe('3px');
+      expect(activeStyles.previewStyle).toBe('solid');
+      expect(activeStyles.previewColor).not.toBe('rgba(0, 0, 0, 0)');
+      expect(activeStyles.quoteWidth).toBe('3px');
+      expect(activeStyles.quoteStyle).toBe('solid');
+      expect(activeStyles.quoteColor).toBe(activeStyles.previewColor);
+
+      // Clear selection before next theme iteration
+      await page.locator('#highlight-clear-selection').click();
+      await expect(page.locator('#highlight-selection-preview')).not.toHaveClass(/has-selection/);
+    }
+
+    // Verify forced-colors: active uses 3px solid Highlight for preview and saved quote
+    await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'active' });
+    const forcedProbe = await page.evaluate(() => {
+      const probe = document.createElement('div');
+      probe.style.borderLeftColor = 'Highlight';
+      document.body.appendChild(probe);
+      const highlight = getComputedStyle(probe).borderLeftColor;
+      probe.remove();
+      return { highlight };
+    });
+
+    await page.locator('#highlight-select-next').click();
+    await expect(page.locator('#highlight-selection-preview')).toHaveClass(/has-selection/);
+    const forcedActive = await readBorderStyles();
+    expect(forcedActive.previewWidth).toBe('3px');
+    expect(forcedActive.previewStyle).toBe('solid');
+    expect(forcedActive.previewColor).toBe(forcedProbe.highlight);
+    expect(forcedActive.quoteWidth).toBe('3px');
+    expect(forcedActive.quoteStyle).toBe('solid');
+    expect(forcedActive.quoteColor).toBe(forcedProbe.highlight);
+  });
 });
