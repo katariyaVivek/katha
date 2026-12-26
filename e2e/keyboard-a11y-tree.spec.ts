@@ -417,14 +417,15 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await page.keyboard.press('Enter');
     await expect(libraryRegion).toBeVisible();
 
-    const populatedLibSnapshot = await libraryRegion.ariaSnapshot();
-    expect(populatedLibSnapshot).toContain('button "Read Harbor Keyboard Almanac"');
-    expect(populatedLibSnapshot).toContain('button "Remove Harbor Keyboard Almanac"');
-
     const readBtn = libraryRegion.getByRole('button', { name: 'Read Harbor Keyboard Almanac' });
     const removeBtn = libraryRegion.getByRole('button', { name: 'Remove Harbor Keyboard Almanac' });
     await expect(readBtn).toBeVisible();
     await expect(removeBtn).toBeVisible();
+    await expect(readBtn).toBeFocused();
+
+    const populatedLibSnapshot = await libraryRegion.ariaSnapshot();
+    expect(populatedLibSnapshot).toContain('button "Read Harbor Keyboard Almanac"');
+    expect(populatedLibSnapshot).toContain('button "Remove Harbor Keyboard Almanac"');
     await assertKeyboardTabTraversal(page, 'populated library');
 
     // Re-open book via keyboard Enter, then return and remove via keyboard Space
@@ -435,6 +436,7 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await backToLibrary.focus();
     await page.keyboard.press('Space');
     await expect(libraryRegion).toBeVisible();
+    await expect(readBtn).toBeFocused();
 
     await removeBtn.focus();
     await page.keyboard.press('Space');
