@@ -559,6 +559,14 @@ export function validateEntryName(name: string): { normalized: string | null; vi
   return { normalized: normalizedSegments.join('/'), violations };
 }
 
+function decodeUriOnce(rawPath: string): string {
+  try {
+    return decodeURI(rawPath);
+  } catch {
+    return rawPath;
+  }
+}
+
 function decodePercentEncodedPath(rawPath: string): string {
   let current = rawPath;
   for (let pass = 0; pass < 3; pass++) {
@@ -612,7 +620,12 @@ function validateXmlReferencePath(
   sourceEntry: string,
   attributeLabel: string,
   options?: XmlReferencePathOptions,
-): { resolved: string | null; rawResolved: string | null; violations: ZipViolation[] } {
+): {
+  resolved: string | null;
+  singleDecodedResolved: string | null;
+  rawResolved: string | null;
+  violations: ZipViolation[];
+} {
   const violations: ZipViolation[] = [];
   const allowClamp = options?.allowContainerRootClamp === true && options.validatedEntries !== undefined;
   const validatedEntries = options?.validatedEntries;
@@ -623,12 +636,14 @@ function validateXmlReferencePath(
       entry: sourceEntry,
       message: `${sourceEntry} ${attributeLabel} reference must not be empty.`,
     });
-    return { resolved: null, rawResolved: null, violations };
+    return { resolved: null, singleDecodedResolved: null, rawResolved: null, violations };
   }
 
   const hashIndex = rawRef.indexOf('#');
   const rawWithoutFragment = hashIndex === -1 ? rawRef : rawRef.slice(0, hashIndex);
-  const decoded = decodePercentEncodedPath(rawWithoutFragment);
+  const queryIndex = rawWithoutFragment.indexOf('?');
+  const rawWithoutQueryOrFragment = queryIndex === -1 ? rawWithoutFragment : rawWithoutFragment.slice(0, queryIndex);
+  const decoded = decodePercentEncodedPath(rawWithoutQueryOrFragment);
 
   for (const candidate of [rawRef, decoded]) {
     let hasControl = false;
@@ -647,7 +662,8 @@ function validateXmlReferencePath(
     if (hasControl) break;
   }
 
-  const rawTrimmed = rawWithoutFragment.trim();
+  const rawTrimmed = rawWithoutQueryOrFragment.trim();
+  const singleDecodedTrimmed = decodeUriOnce(rawTrimmed).trim();
   const decodedTrimmed = decoded.trim();
 
   if (rawTrimmed.length === 0 || decodedTrimmed.length === 0) {
@@ -658,7 +674,7 @@ function validateXmlReferencePath(
         message: `${sourceEntry} ${attributeLabel} reference must not be empty.`,
       });
     }
-    return { resolved: null, rawResolved: null, violations };
+    return { resolved: null, singleDecodedResolved: null, rawResolved: null, violations };
   }
 
   if (rawTrimmed.includes('\\') || decodedTrimmed.includes('\\')) {
@@ -701,8 +717,10 @@ function validateXmlReferencePath(
 
   const effectiveBaseDir = isClampableLeadingSlash ? [] : baseDirSegments;
   const decodedResolution = resolveRelativeSegments(decodedTrimmed, effectiveBaseDir);
+  const singleDecodedResolution = resolveRelativeSegments(singleDecodedTrimmed, effectiveBaseDir);
   const rawResolution = resolveRelativeSegments(rawTrimmed, effectiveBaseDir);
-  const escapedRoot = decodedResolution.escapedRoot || rawResolution.escapedRoot;
+  const escapedRoot =
+    decodedResolution.escapedRoot || singleDecodedResolution.escapedRoot || rawResolution.escapedRoot;
 
   if (allowClamp && hasPercentEncodedDotOrSlash && violations.length === 0) {
     violations.push({
@@ -719,6 +737,7 @@ function validateXmlReferencePath(
     !(decodedResolution.escapedRoot && !rawResolution.escapedRoot) &&
     violations.length === 0 &&
     ((decodedResolution.resolved !== null && validatedEntries.has(decodedResolution.resolved)) ||
+      (singleDecodedResolution.resolved !== null && validatedEntries.has(singleDecodedResolution.resolved)) ||
       (rawResolution.resolved !== null && validatedEntries.has(rawResolution.resolved)));
 
   if (isClampableLeadingSlash && !clampTargetExists) {
@@ -736,7 +755,7 @@ function validateXmlReferencePath(
   }
 
   if (violations.length > 0) {
-    return { resolved: null, rawResolved: null, violations };
+    return { resolved: null, singleDecodedResolved: null, rawResolved: null, violations };
   }
 
   if (decodedResolution.resolved === null || rawResolution.resolved === null) {
@@ -745,10 +764,15 @@ function validateXmlReferencePath(
       entry: sourceEntry,
       message: `${sourceEntry} ${attributeLabel} "${rawRef}" resolves to an empty path.`,
     });
-    return { resolved: null, rawResolved: null, violations };
+    return { resolved: null, singleDecodedResolved: null, rawResolved: null, violations };
   }
 
-  return { resolved: decodedResolution.resolved, rawResolved: rawResolution.resolved, violations };
+  return {
+    resolved: decodedResolution.resolved,
+    singleDecodedResolved: singleDecodedResolution.resolved,
+    rawResolved: rawResolution.resolved,
+    violations,
+  };
 }
 
 function decodeXmlEntities(raw: string): string {
@@ -983,9 +1007,20 @@ type OpfStructureResult =
       readonly manifestItems: OpfManifestItem[];
       readonly manifestItemCount: number;
       readonly spineItemCount: number;
-      readonly spineTocId: string | null;
+      readonly spineTocIds: ReadonlySet<string>;
     }
   | { readonly ok: false; readonly reason: string };
+
+function recordSpineTocId(tocIds: Set<string>, rawToc: string | null | undefined): void {
+  if (rawToc === null || rawToc === undefined) return;
+  if (rawToc.length > 0) {
+    tocIds.add(rawToc);
+  }
+  const trimmed = rawToc.trim();
+  if (trimmed.length > 0) {
+    tocIds.add(trimmed);
+  }
+}
 
 function splitXmlTokens(raw: string | null | undefined): string[] {
   if (!raw) return [];
@@ -1040,7 +1075,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
     const manifestItems: OpfManifestItem[] = [];
     const seenManifestItems = new Set<Element>();
     const seenSpineItemrefs = new Set<Element>();
-    let spineTocId: string | null = null;
+    const spineTocIds = new Set<string>();
 
     for (const el of Array.from(doc.getElementsByTagName('*'))) {
       const localName = el.localName.toLowerCase();
@@ -1056,12 +1091,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
           });
         }
       } else if (localName === 'spine') {
-        if (spineTocId === null) {
-          const tocAttr = el.getAttribute('toc')?.trim();
-          if (tocAttr && tocAttr.length > 0) {
-            spineTocId = tocAttr;
-          }
-        }
+        recordSpineTocId(spineTocIds, el.getAttribute('toc'));
         for (const refEl of Array.from(el.getElementsByTagName('*'))) {
           if (refEl.localName.toLowerCase() !== 'itemref' || seenSpineItemrefs.has(refEl)) continue;
           seenSpineItemrefs.add(refEl);
@@ -1074,7 +1104,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
       manifestItems,
       manifestItemCount: seenManifestItems.size,
       spineItemCount: seenSpineItemrefs.size,
-      spineTocId,
+      spineTocIds,
     };
   }
 
@@ -1086,7 +1116,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
   let manifestDepth = 0;
   let spineDepth = 0;
   let spineItemCount = 0;
-  let spineTocId: string | null = null;
+  const spineTocIds = new Set<string>();
 
   for (const tag of scanned.tags) {
     if (tag.localName === 'manifest') {
@@ -1103,11 +1133,8 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
       } else if (tag.kind === 'end') {
         spineDepth = Math.max(0, spineDepth - 1);
       }
-      if (tag.kind !== 'end' && spineTocId === null) {
-        const tocAttr = tag.attributes.get('toc')?.trim();
-        if (tocAttr && tocAttr.length > 0) {
-          spineTocId = tocAttr;
-        }
+      if (tag.kind !== 'end') {
+        recordSpineTocId(spineTocIds, tag.attributes.get('toc'));
       }
       continue;
     }
@@ -1127,7 +1154,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
     manifestItems,
     manifestItemCount: manifestItems.length,
     spineItemCount,
-    spineTocId,
+    spineTocIds,
   };
 }
 
@@ -1136,7 +1163,7 @@ function isMetaInfControlXml(entryPath: string): boolean {
   return lower.startsWith('meta-inf/') && lower.endsWith('.xml');
 }
 
-function isNavOrNcxItem(item: OpfManifestItem, spineTocId: string | null): boolean {
+function isNavOrNcxItem(item: OpfManifestItem, spineTocIds: ReadonlySet<string>): boolean {
   if (item.properties.some((prop) => prop.toLowerCase() === 'nav')) {
     return true;
   }
@@ -1144,8 +1171,14 @@ function isNavOrNcxItem(item: OpfManifestItem, spineTocId: string | null): boole
   if (normalizedMediaType === 'application/x-dtbncx+xml') {
     return true;
   }
-  if (spineTocId !== null && item.id === spineTocId) {
-    return true;
+  if (item.id !== null) {
+    if (spineTocIds.has(item.id)) {
+      return true;
+    }
+    const trimmedId = item.id.trim();
+    if (trimmedId.length > 0 && spineTocIds.has(trimmedId)) {
+      return true;
+    }
   }
   return false;
 }
@@ -1219,6 +1252,7 @@ export function validateEpubXmlReferences(
 
     const candidateKeys = new Set<string>();
     if (check.rawResolved !== null) candidateKeys.add(check.rawResolved);
+    if (check.singleDecodedResolved !== null) candidateKeys.add(check.singleDecodedResolved);
     if (check.resolved !== null) candidateKeys.add(check.resolved);
     const rawNameCheck = validateEntryName(rawFullPath);
     if (rawNameCheck.normalized !== null) candidateKeys.add(rawNameCheck.normalized);
@@ -1292,9 +1326,10 @@ export function validateEpubXmlReferences(
         });
         violations.push(...hrefCheck.violations);
 
-        if (hrefCheck.violations.length === 0 && isNavOrNcxItem(item, opfStructure.spineTocId)) {
+        if (hrefCheck.violations.length === 0 && isNavOrNcxItem(item, opfStructure.spineTocIds)) {
           const controlCandidates = new Set<string>();
           if (hrefCheck.rawResolved !== null) controlCandidates.add(hrefCheck.rawResolved);
+          if (hrefCheck.singleDecodedResolved !== null) controlCandidates.add(hrefCheck.singleDecodedResolved);
           if (hrefCheck.resolved !== null) controlCandidates.add(hrefCheck.resolved);
           for (const controlPath of controlCandidates) {
             const controlBytes = entries.get(controlPath);

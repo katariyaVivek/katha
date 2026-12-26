@@ -1520,6 +1520,179 @@ export function createOversizedOpfEpub(
   ]);
 }
 
+function buildOversizedNavXhtml(targetBytes: number): string {
+  const prefix = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <!-- `;
+  const suffix = ` -->
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol><li><a href="chapter1.xhtml">Chapter 1</a></li></ol>
+    </nav>
+  </body>
+</html>
+`;
+  const padLength = Math.max(0, targetBytes - Buffer.byteLength(prefix, 'utf8') - Buffer.byteLength(suffix, 'utf8'));
+  return prefix + 'n'.repeat(padLength) + suffix;
+}
+
+function buildOversizedNcxXml(targetBytes: number): string {
+  const prefix = `<?xml version="1.0" encoding="UTF-8"?>
+<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+  <head><meta name="dtb:uid" content="urn:uuid:00000000-0000-4000-8000-000000000001"/></head>
+  <docTitle><text>Katha Oversized NCX Fixture</text></docTitle>
+  <!-- `;
+  const suffix = ` -->
+  <navMap>
+    <navPoint id="np1" playOrder="1">
+      <navLabel><text>Chapter 1</text></navLabel>
+      <content src="chapter1.xhtml"/>
+    </navPoint>
+  </navMap>
+</ncx>
+`;
+  const padLength = Math.max(0, targetBytes - Buffer.byteLength(prefix, 'utf8') - Buffer.byteLength(suffix, 'utf8'));
+  return prefix + 'c'.repeat(padLength) + suffix;
+}
+
+/**
+ * SEC-03 fixture: EPUB archive whose oversized nav document (> 2 MiB) is referenced with a
+ * `?query` string (`nav.xhtml?x=1`), exploiting parsers that fail to strip query parameters.
+ */
+export function createOversizedQueryNavEpub(
+  targetNavBytes = ARCHIVE_LIMITS.maxControlXmlBytes + 64 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Oversized query-string nav control XML fixture.</p>');
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Oversized Query Nav Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml?x=1" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: buildOversizedNavXhtml(targetNavBytes), method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: EPUB archive whose oversized nav document (`OEBPS/nav%201.xhtml`, > 2 MiB) is
+ * referenced via double percent-encoding (`nav%25201.xhtml`), exploiting single-pass vs multi-pass
+ * URI decoding differentials.
+ */
+export function createOversizedDoubleEncodedNavEpub(
+  targetNavBytes = ARCHIVE_LIMITS.maxControlXmlBytes + 64 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Oversized double-encoded nav control XML fixture.</p>');
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Oversized Double-Encoded Nav Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav%25201.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav%201.xhtml', data: buildOversizedNavXhtml(targetNavBytes), method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: EPUB archive whose oversized NCX document (> 2 MiB) is referenced via
+ * space-padded `spine/@toc` and `item/@id` (`" ncx "`) with non-NCX media-type.
+ */
+export function createOversizedPaddedSpineTocNcxEpub(
+  targetNcxBytes = ARCHIVE_LIMITS.maxControlXmlBytes + 64 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Oversized padded spine/@toc NCX fixture.</p>');
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Oversized Padded Spine TOC Fixture</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id=" ncx " href="toc.ncx" media-type="application/xml"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc=" ncx ">
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/toc.ncx', data: buildOversizedNcxXml(targetNcxBytes), method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: EPUB archive whose oversized NCX document (> 2 MiB) is hidden behind a
+ * decoy `<dc:spine toc="decoy"/>` element ahead of the real OPF `<spine toc="ncx">`.
+ */
+export function createOversizedShadowedSpineTocNcxEpub(
+  targetNcxBytes = ARCHIVE_LIMITS.maxControlXmlBytes + 64 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p>Oversized shadowed spine/@toc NCX fixture.</p>');
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Oversized Shadowed Spine TOC Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <dc:spine toc="decoy"/>
+  </metadata>
+  <manifest>
+    <item id="ncx" href="toc.ncx" media-type="application/xml"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine toc="ncx">
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/toc.ncx', data: buildOversizedNcxXml(targetNcxBytes), method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 /**
  * SEC-03 fixture: EPUB archive whose OPF spine declares more than ARCHIVE_LIMITS.maxSpineItems
  * `<itemref>` elements in a compact OPF under ARCHIVE_LIMITS.maxControlXmlBytes and under 100:1 ratio.
@@ -2189,6 +2362,34 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Oversized OPF package document exceeding control XML byte limit',
     expectArchiveValid: false,
     build: () => createOversizedOpfEpub(),
+  },
+  {
+    id: 'oversized-query-nav',
+    invariantId: 'SEC-03',
+    threatCategory: 'Oversized nav document referenced with ?query parameter bypassing control XML byte limit',
+    expectArchiveValid: false,
+    build: () => createOversizedQueryNavEpub(),
+  },
+  {
+    id: 'oversized-double-encoded-nav',
+    invariantId: 'SEC-03',
+    threatCategory: 'Oversized nav document referenced with double percent-encoding bypassing control XML byte limit',
+    expectArchiveValid: false,
+    build: () => createOversizedDoubleEncodedNavEpub(),
+  },
+  {
+    id: 'oversized-padded-spine-toc-ncx',
+    invariantId: 'SEC-03',
+    threatCategory: 'Oversized NCX document referenced with space-padded spine/@toc and item/@id bypassing control XML byte limit',
+    expectArchiveValid: false,
+    build: () => createOversizedPaddedSpineTocNcxEpub(),
+  },
+  {
+    id: 'oversized-shadowed-spine-toc-ncx',
+    invariantId: 'SEC-03',
+    threatCategory: 'Oversized NCX document shadowed by decoy <dc:spine toc="decoy"/> bypassing control XML byte limit',
+    expectArchiveValid: false,
+    build: () => createOversizedShadowedSpineTocNcxEpub(),
   },
   {
     id: 'excessive-spine-items',
