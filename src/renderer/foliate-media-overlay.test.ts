@@ -36,9 +36,15 @@ class FakeElement {
   readonly classList = new FakeClassList();
   readonly attrs = new Map<string, string>();
   readonly id: string;
+  readonly localName: string;
+  readonly tagName: string;
+  readonly children: FakeElement[];
 
-  constructor(id = '') {
+  constructor(id = '', localName = 'div', children: FakeElement[] = []) {
     this.id = id;
+    this.localName = localName;
+    this.tagName = localName.toUpperCase();
+    this.children = children;
   }
 
   setAttribute(name: string, value: string): void {
@@ -62,19 +68,33 @@ class FakeElement {
   }
 }
 
-function createFakeSectionDoc(elementIds: string[]): {
+function createFakeSectionDoc(
+  elementIds: string[],
+  options: {
+    wrapSvg?: boolean;
+    rangeRects?: Record<
+      string,
+      {
+        clientRects?: Array<{ left: number; top: number; width: number; height: number }>;
+        boundingRect?: { left: number; top: number; width: number; height: number };
+      }
+    >;
+  } = {},
+): {
   doc: Document;
   documentElement: FakeElement;
   body: FakeElement;
+  svgRoot: FakeElement | null;
   elements: Map<string, FakeElement>;
 } {
-  const documentElement = new FakeElement('html');
-  const body = new FakeElement('body');
+  const documentElement = new FakeElement('html', 'html');
   const elements = new Map<string, FakeElement>();
   for (const id of elementIds) {
-    elements.set(id, new FakeElement(id));
+    elements.set(id, new FakeElement(id, options.wrapSvg ? 'g' : 'span'));
   }
-  const doc = {
+  const svgRoot = options.wrapSvg ? new FakeElement('svg-root', 'svg', [...elements.values()]) : null;
+  const body = new FakeElement('body', 'body', svgRoot ? [svgRoot] : [...elements.values()]);
+  const doc: Record<string, unknown> = {
     documentElement,
     body,
     defaultView: {
@@ -84,8 +104,27 @@ function createFakeSectionDoc(elementIds: string[]): {
     getElementById(id: string) {
       return elements.get(id) ?? null;
     },
-  } as unknown as Document;
-  return { doc, documentElement, body, elements };
+  };
+  if (options.rangeRects) {
+    const rectsMap = options.rangeRects;
+    doc.createRange = () => {
+      let selectedEl: FakeElement | null = null;
+      return {
+        selectNodeContents(node: FakeElement) {
+          selectedEl = node;
+        },
+        getClientRects() {
+          const entry = selectedEl ? rectsMap[selectedEl.id] : undefined;
+          return entry?.clientRects ?? [];
+        },
+        getBoundingClientRect() {
+          const entry = selectedEl ? rectsMap[selectedEl.id] : undefined;
+          return entry?.boundingRect ?? { left: 0, top: 0, width: 0, height: 0 };
+        },
+      };
+    };
+  }
+  return { doc: doc as unknown as Document, documentElement, body, svgRoot, elements };
 }
 
 class FakeOverlay extends EventTarget implements FoliateMediaOverlay {
@@ -279,6 +318,201 @@ describe('createMediaOverlayController', () => {
     controller.destroy();
     expect(sec0.documentElement.classList.contains('my-document-playing')).toBe(false);
     expect(firstEl.classList.contains('my-active-class')).toBe(false);
+  });
+
+  it('toggles playbackActiveClass on both <html> and wrapped <svg> roots and activeClass on <g> targets across lifecycle', async () => {
+    const overlay = new FakeOverlay();
+    const svgSec = createFakeSectionDoc(['first', 'second', 'third'], { wrapSvg: true });
+    const xhtmlSec = createFakeSectionDoc(['p1']);
+    const loadedDocs = new Map<number, Document>([[0, svgSec.doc]]);
+
+    const goToSection = vi.fn(async (index: number) => {
+      if (index === 1) {
+        loadedDocs.set(1, xhtmlSec.doc);
+      }
+    });
+
+    const book = {
+      sections: [
+        { id: 'EPUB/mobydick.svg', mediaOverlay: { href: 'EPUB/mo/mobydick.smil' } },
+        { id: 'EPUB/ch2.xhtml', mediaOverlay: { href: 'EPUB/mo/ch2.smil' } },
+      ],
+      media: {
+        activeClass: 'active-item',
+        playbackActiveClass: 'rendered-with-mo',
+      },
+      getMediaOverlay: () => overlay,
+    } as unknown as EPUB;
+
+    const controller = createMediaOverlayController({
+      book,
+      getRendererEl: () =>
+        ({
+          getContents: () => [...loadedDocs.entries()].map(([index, doc]) => ({ index, doc })),
+        }) as never,
+      getCurrentEngine: () => 'paginator',
+      goToSection,
+      isClosed: () => false,
+    })!;
+
+    await controller.start(0);
+    expect(svgSec.documentElement.classList.contains('rendered-with-mo')).toBe(true);
+    expect(svgSec.svgRoot!.classList.contains('rendered-with-mo')).toBe(true);
+
+    // Highlight #first, then #second, then #third
+    overlay.emitHighlight({ text: 'EPUB/mobydick.svg#first', begin: 29.268, end: 44.783 });
+    await Promise.resolve();
+    expect(svgSec.elements.get('first')!.classList.contains('active-item')).toBe(true);
+    expect(svgSec.elements.get('first')!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(true);
+
+    expect(controller.pause()).toBe(true);
+    expect(controller.getState()).toBe('paused');
+    expect(svgSec.svgRoot!.classList.contains('rendered-with-mo')).toBe(true);
+
+    expect(controller.resume()).toBe(true);
+    expect(controller.getState()).toBe('playing');
+
+    overlay.emitHighlight({ text: 'EPUB/mobydick.svg#second', begin: 44.783, end: 50.45 });
+    await Promise.resolve();
+    expect(svgSec.elements.get('first')!.classList.contains('active-item')).toBe(false);
+    expect(svgSec.elements.get('second')!.classList.contains('active-item')).toBe(true);
+
+    overlay.emitHighlight({ text: 'EPUB/mobydick.svg#third', begin: 50.45, end: 87.85 });
+    await Promise.resolve();
+    expect(svgSec.elements.get('second')!.classList.contains('active-item')).toBe(false);
+    expect(svgSec.elements.get('third')!.classList.contains('active-item')).toBe(true);
+
+    // Section transition clears playbackActiveClass on both <html> and wrapped <svg>
+    overlay.emitHighlight({ text: 'EPUB/ch2.xhtml#p1', begin: 0, end: 2 });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(svgSec.documentElement.classList.contains('rendered-with-mo')).toBe(false);
+    expect(svgSec.svgRoot!.classList.contains('rendered-with-mo')).toBe(false);
+    expect(xhtmlSec.documentElement.classList.contains('rendered-with-mo')).toBe(true);
+
+    // stop(), error, and destroy() all clear wrapped <svg> playbackActiveClass
+    controller.stop();
+    expect(xhtmlSec.documentElement.classList.contains('rendered-with-mo')).toBe(false);
+
+    await controller.start(0);
+    overlay.emitHighlight({ text: 'EPUB/mobydick.svg#first', begin: 29.268, end: 44.783 });
+    await Promise.resolve();
+    expect(svgSec.svgRoot!.classList.contains('rendered-with-mo')).toBe(true);
+    overlay.emitError(new Error('svg audio error'));
+    expect(svgSec.documentElement.classList.contains('rendered-with-mo')).toBe(false);
+    expect(svgSec.svgRoot!.classList.contains('rendered-with-mo')).toBe(false);
+    expect(svgSec.elements.get('first')!.classList.contains('active-item')).toBe(false);
+
+    await controller.start(0);
+    overlay.emitHighlight({ text: 'EPUB/mobydick.svg#second', begin: 44.783, end: 50.45 });
+    await Promise.resolve();
+    expect(svgSec.svgRoot!.classList.contains('rendered-with-mo')).toBe(true);
+    controller.destroy();
+    expect(svgSec.documentElement.classList.contains('rendered-with-mo')).toBe(false);
+    expect(svgSec.svgRoot!.classList.contains('rendered-with-mo')).toBe(false);
+    expect(svgSec.elements.get('second')!.classList.contains('active-item')).toBe(false);
+  });
+
+  it('skips root class mutations when playbackActiveClass is omitted or whitespace-only and ignores detached documents', async () => {
+    for (const playbackActiveClass of [undefined, '   ']) {
+      const overlay = new FakeOverlay();
+      const svgSec = createFakeSectionDoc(['first'], { wrapSvg: true });
+      const book = {
+        sections: [{ id: 'EPUB/mobydick.svg', mediaOverlay: { href: 'EPUB/mo/mobydick.smil' } }],
+        media: { activeClass: 'active-item', playbackActiveClass },
+        getMediaOverlay: () => overlay,
+      } as unknown as EPUB;
+
+      const controller = createMediaOverlayController({
+        book,
+        getRendererEl: () => ({ getContents: () => [{ index: 0, doc: svgSec.doc }] }) as never,
+        getCurrentEngine: () => 'paginator',
+        goToSection: vi.fn(async () => undefined),
+        isClosed: () => false,
+      })!;
+
+      await controller.start(0);
+      overlay.emitHighlight({ text: 'EPUB/mobydick.svg#first', begin: 0, end: 5 });
+      await Promise.resolve();
+      expect(svgSec.documentElement.classList.values()).toEqual([]);
+      expect(svgSec.svgRoot!.classList.values()).toEqual([]);
+      expect(svgSec.elements.get('first')!.classList.contains('active-item')).toBe(true);
+      controller.destroy();
+    }
+
+    // Detached iframe document throwing on classList.remove does not throw
+    const overlay = new FakeOverlay();
+    const svgSec = createFakeSectionDoc(['first'], { wrapSvg: true });
+    const book = {
+      sections: [{ id: 'EPUB/mobydick.svg', mediaOverlay: { href: 'EPUB/mo/mobydick.smil' } }],
+      media: { activeClass: 'active-item', playbackActiveClass: 'rendered-with-mo' },
+      getMediaOverlay: () => overlay,
+    } as unknown as EPUB;
+    const controller = createMediaOverlayController({
+      book,
+      getRendererEl: () => ({ getContents: () => [{ index: 0, doc: svgSec.doc }] }) as never,
+      getCurrentEngine: () => 'paginator',
+      goToSection: vi.fn(async () => undefined),
+      isClosed: () => false,
+    })!;
+    await controller.start(0);
+    vi.spyOn(svgSec.documentElement.classList, 'remove').mockImplementation(() => {
+      throw new Error('detached iframe');
+    });
+    expect(() => controller.stop()).not.toThrow();
+    expect(svgSec.svgRoot!.classList.contains('rendered-with-mo')).toBe(false);
+  });
+
+  it('guards scrollRangeIntoView in paginator and fxl modes when SVG <g> ranges have zero-area or non-finite rects', async () => {
+    for (const engine of ['paginator', 'fxl'] as const) {
+      const overlay = new FakeOverlay();
+      const svgSec = createFakeSectionDoc(['empty', 'nanRect', 'visible'], {
+        wrapSvg: true,
+        rangeRects: {
+          empty: {
+            clientRects: [{ left: 0, top: 0, width: 0, height: 0 }],
+            boundingRect: { left: 0, top: 0, width: 0, height: 0 },
+          },
+          nanRect: {
+            clientRects: [],
+            boundingRect: { left: Number.NaN, top: 10, width: 100, height: 20 },
+          },
+          visible: {
+            clientRects: [],
+            boundingRect: { left: 20, top: 20, width: 180, height: 24 },
+          },
+        },
+      });
+      const scrollRangeIntoView = vi.fn();
+      const book = {
+        sections: [{ id: 'EPUB/mobydick.svg', mediaOverlay: { href: 'EPUB/mo/mobydick.smil' } }],
+        media: { activeClass: 'active-item', playbackActiveClass: 'rendered-with-mo' },
+        getMediaOverlay: () => overlay,
+      } as unknown as EPUB;
+
+      const controller = createMediaOverlayController({
+        book,
+        getRendererEl: () =>
+          ({
+            getContents: () => [{ index: 0, doc: svgSec.doc }],
+            scrollRangeIntoView,
+          }) as never,
+        getCurrentEngine: () => engine,
+        goToSection: vi.fn(async () => undefined),
+        isClosed: () => false,
+      })!;
+
+      await controller.start(0);
+      overlay.emitHighlight({ text: 'EPUB/mobydick.svg#empty', begin: 0, end: 1 });
+      await Promise.resolve();
+      overlay.emitHighlight({ text: 'EPUB/mobydick.svg#nanRect', begin: 1, end: 2 });
+      await Promise.resolve();
+      expect(scrollRangeIntoView).not.toHaveBeenCalled();
+
+      overlay.emitHighlight({ text: 'EPUB/mobydick.svg#visible', begin: 2, end: 3 });
+      await Promise.resolve();
+      expect(scrollRangeIntoView).toHaveBeenCalledTimes(1);
+      controller.destroy();
+    }
   });
 });
 
