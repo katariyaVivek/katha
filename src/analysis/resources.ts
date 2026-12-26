@@ -957,6 +957,19 @@ export const ADDRESSEE_PREPOSITIONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Speech verbs that explicitly mark a reply to the previous speaker
+ * (e.g. `"Yes," replied Clara`, `"No," answered Julian`).
+ */
+export const REPLY_SPEECH_VERBS: ReadonlySet<string> = new Set([
+  'replied', 'replies', 'replying',
+  'answered', 'answers', 'answering',
+  'responded', 'responds', 'responding',
+  'returned', 'returns', 'returning',
+  'retorted', 'retorts', 'retorting',
+  'rejoined', 'rejoins', 'rejoining',
+]);
+
+/**
  * Generic lead-in words that commonly precede a vocative inside a quotation
  * (e.g. "Oh, Clara,", "My dear Julian,", "Well, Miss Vance,").
  */

@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.565269,
+    "value": 0.565296,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.552623,
+    "value": 0.552652,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -72,15 +72,15 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.207539,
+    "value": 0.26564,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.213271,
+    "value": 0.27,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
-    "value": 0.161351,
+    "value": 0.217391,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
@@ -92,7 +92,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
-    "value": 0.598531,
+    "value": 0.599143,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AlicesAdventuresInWonderland": {

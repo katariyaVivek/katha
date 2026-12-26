@@ -112,6 +112,34 @@ describe('src/analysis/relationship-map.ts', () => {
     expect(byId.get('c1--c4')?.label).toBe('appears with');
   });
 
+  it('filters edges by relation kind when kinds is specified without losing talks-to edges shadowed by explicit kinship', () => {
+    const map = buildRelationshipMap({
+      characters: [
+        { id: 'c1', mainName: 'Mr. Vance', mentionCount: 5, firstAppearanceOffset: 0 },
+        { id: 'c2', mainName: 'Clara Vance', mentionCount: 6, firstAppearanceOffset: 12 },
+        { id: 'c3', mainName: 'Julian Novak', mentionCount: 4, firstAppearanceOffset: 30 },
+        { id: 'c4', mainName: 'Captain Orlov', mentionCount: 3, firstAppearanceOffset: 60 },
+      ],
+      relations: [
+        // c1 <-> c2 has BOTH explicit kinship and talks-to
+        { sourceCharacterId: 'c1', targetCharacterId: 'c2', kind: 'explicit', label: 'father of', count: 1, evidenceOffset: 10 },
+        { sourceCharacterId: 'c1', targetCharacterId: 'c2', kind: 'talks-to', label: 'talks with', count: 2, evidenceOffset: 20 },
+        // c2 <-> c3 has talks-to and appears-with
+        { sourceCharacterId: 'c2', targetCharacterId: 'c3', kind: 'appears-with', label: 'appears with', count: 3, evidenceOffset: 30 },
+        { sourceCharacterId: 'c2', targetCharacterId: 'c3', kind: 'talks-to', label: 'talks with', count: 1, evidenceOffset: 50 },
+        // c3 <-> c4 has explicit only
+        { sourceCharacterId: 'c3', targetCharacterId: 'c4', kind: 'explicit', label: 'friend of', count: 1, evidenceOffset: 65 },
+        // c1 <-> c4 has appears-with only
+        { sourceCharacterId: 'c1', targetCharacterId: 'c4', kind: 'appears-with', label: 'appears with', count: 1, evidenceOffset: 70 },
+      ],
+      kinds: ['talks-to'],
+    });
+
+    expect(map.edges).toHaveLength(2);
+    expect(map.edges.map((e) => e.id)).toEqual(['c1--c2', 'c2--c3']);
+    expect(map.edges.every((e) => e.kind === 'talks-to')).toBe(true);
+  });
+
   it('produces strictly identical layout coordinates across repeated calls and large concentric casts', () => {
     const characters = Array.from({ length: 15 }, (_, idx) => ({
       id: `char-${idx}`,

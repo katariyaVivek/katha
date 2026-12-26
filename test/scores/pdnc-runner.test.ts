@@ -400,10 +400,12 @@ describe('scripts/pdnc-run.mjs CSV parsing and alias-aware scoring', () => {
     );
 
     // GT unordered addressee pairs: (0,1) and (0,2) => 2 pairs.
-    // Predicted map edges:
-    // - (c0, c1) => agrees with (0,1)
-    // - (c1, c2) => does not match any GT pair (false positive)
-    // - (c0, cNoise) => noise edge (false positive)
+    // Predicted relations:
+    // - (c0, c1) talks-to (+ explicit kinship) => talks-to edge agrees with (0,1)
+    // - (c1, c2) talks-to => does not match any GT pair (false positive)
+    // - (c0, cNoise) talks-to => noise edge (false positive)
+    // - (c0, c2) appears-with only => NOT counted by score (co-appearance is excluded)
+    // - (c1, cNoise) explicit only => NOT counted by score (kinship is excluded)
     const result = scoreNovel({
       slug: 'ClockworkHarbor',
       novelText: 'Ready. Confirmed. Wait.',
@@ -450,6 +452,14 @@ describe('scripts/pdnc-run.mjs CSV parsing and alias-aware scoring', () => {
           {
             sourceCharacterId: 'c0',
             targetCharacterId: 'c1',
+            kind: 'explicit',
+            label: 'father of',
+            evidenceOffset: 0,
+            count: 1,
+          },
+          {
+            sourceCharacterId: 'c0',
+            targetCharacterId: 'c1',
             kind: 'talks-to',
             label: 'talks with',
             evidenceOffset: 0,
@@ -458,24 +468,41 @@ describe('scripts/pdnc-run.mjs CSV parsing and alias-aware scoring', () => {
           {
             sourceCharacterId: 'c1',
             targetCharacterId: 'c2',
-            kind: 'appears-with',
-            label: 'appears with',
+            kind: 'talks-to',
+            label: 'talks with',
             evidenceOffset: 10,
             count: 1,
           },
           {
             sourceCharacterId: 'c0',
             targetCharacterId: 'cNoise',
+            kind: 'talks-to',
+            label: 'talks with',
+            evidenceOffset: 20,
+            count: 1,
+          },
+          {
+            sourceCharacterId: 'c0',
+            targetCharacterId: 'c2',
             kind: 'appears-with',
             label: 'appears with',
-            evidenceOffset: 20,
+            evidenceOffset: 25,
+            count: 3,
+          },
+          {
+            sourceCharacterId: 'c1',
+            targetCharacterId: 'cNoise',
+            kind: 'explicit',
+            label: 'friend of',
+            evidenceOffset: 30,
             count: 1,
           },
         ],
       }),
     });
 
-    // 1 agreeing edge, 3 total map edges, 2 GT addressee pairs => F1 = 2*1 / (3 + 2) = 0.4
+    // 1 agreeing talks-to edge, 3 total talks-to map edges (appears-with and explicit excluded),
+    // 2 GT addressee pairs => F1 = 2*1 / (3 + 2) = 0.4
     expect(result.agreeingMapEdges).toBe(1);
     expect(result.totalMapEdges).toBe(3);
     expect(result.totalGtAddresseePairs).toBe(2);
