@@ -650,7 +650,7 @@ export function createReaderView(
   const externalLinkDialog = createExternalLinkDialog({
     onConfirm: () => {
       const link = activeExternalLink;
-      closeExternalLink({ restoreFocus: false });
+      closeExternalLink({ restoreFocus: true });
       if (link) {
         callbacks.onConfirmExternalLink?.(link);
       }

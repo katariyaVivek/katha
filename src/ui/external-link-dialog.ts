@@ -31,7 +31,7 @@ export function createExternalLinkDialog(callbacks: ExternalLinkDialogCallbacks)
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'false');
   root.setAttribute('aria-labelledby', 'external-link-dialog-heading');
-  root.setAttribute('aria-describedby', 'external-link-dialog-description');
+  root.setAttribute('aria-describedby', 'external-link-dialog-description external-link-dialog-url');
   root.tabIndex = -1;
   root.hidden = true;
 
@@ -64,8 +64,7 @@ export function createExternalLinkDialog(callbacks: ExternalLinkDialogCallbacks)
     callbacks.onCancel();
   });
 
-  actions.append(confirmButton, cancelButton);
-  header.append(heading, actions);
+  header.append(heading);
 
   const body = document.createElement('div');
   body.id = 'external-link-dialog-body';
@@ -81,7 +80,8 @@ export function createExternalLinkDialog(callbacks: ExternalLinkDialogCallbacks)
   destination.className = 'external-link-dialog-url';
 
   body.append(description, destination);
-  root.append(header, body);
+  actions.append(confirmButton, cancelButton);
+  root.append(header, body, actions);
 
   return {
     root,
