@@ -422,7 +422,7 @@ describe("Who's who panel", () => {
     expect(dom.getActiveElement()?.tagName).toBe('H3');
   });
 
-  it('lists saved AI-made scene illustrations in the Map view timeline grouped by chapter', () => {
+  it('lists saved AI-made scene illustrations in the Map view grouped by chapter', () => {
     installStubDom();
     const onSelectIllustration = vi.fn();
     const onRemoveIllustration = vi.fn();
@@ -433,7 +433,7 @@ describe("Who's who panel", () => {
       onRemoveIllustration,
     });
 
-    // Even with zero characters, having saved illustrations enables the Map tab and shows them in the timeline
+    // Even with zero characters, having saved illustrations enables the Map tab and shows them in the section
     panel.setCharacters([], 'Chapter 1: The Harbor');
     panel.setIllustrations?.([
       {
@@ -471,19 +471,19 @@ describe("Who's who panel", () => {
     ]);
 
     const rootEl = panel.root as unknown as StubElement;
-    const timelineList = panel.timelineList as unknown as StubElement;
-    expect(timelineList.hidden).toBe(false);
+    const illustrationsList = panel.illustrationsList as unknown as StubElement;
+    expect(illustrationsList.hidden).toBe(false);
     // Grouped into 2 chapters in reading order (Chapter 1 before Chapter 2)
-    expect(timelineList.children).toHaveLength(2);
-    const firstChapterText = collectText(timelineList.children[0]!);
-    const secondChapterText = collectText(timelineList.children[1]!);
+    expect(illustrationsList.children).toHaveLength(2);
+    const firstChapterText = collectText(illustrationsList.children[0]!);
+    const secondChapterText = collectText(illustrationsList.children[1]!);
     expect(firstChapterText).toContain('Chapter 1: The Harbor');
     expect(firstChapterText).toContain('AI-made');
     expect(firstChapterText).toContain('Lantern light across the misty harbor pier.');
     expect(secondChapterText).toContain('Chapter 2: The Lighthouse');
 
     // View and Remove buttons invoke their callbacks
-    const buttons = findElementsByTag(timelineList, 'BUTTON');
+    const buttons = findElementsByTag(illustrationsList, 'BUTTON');
     const viewBtn = buttons.find((b) => b.textContent === 'View');
     const removeBtn = buttons.find((b) => b.textContent === 'Remove');
     expect(viewBtn).toBeDefined();
@@ -497,7 +497,178 @@ describe("Who's who panel", () => {
 
     // Clearing illustrations hides the list and restores empty message
     panel.setIllustrations?.([]);
-    expect(timelineList.hidden).toBe(true);
+    expect(illustrationsList.hidden).toBe(true);
     expect(collectText(rootEl)).toContain('No saved scene illustrations yet');
+  });
+
+  it('shows Family tab only when explicit families exist, renders accessible SVG and list with passage links, and renders Timeline without innerHTML', () => {
+    const dom = installStubDom();
+    const onSelectAppearance = vi.fn();
+    const onSelectPassage = vi.fn();
+    const panel = createWhosWhoPanel({ onSelectAppearance, onSelectPassage });
+
+    const rootEl = panel.root as unknown as StubElement;
+    const buttons = findElementsByTag(rootEl, 'BUTTON');
+    const familyTab = buttons.find((b) => b.id === 'whos-who-tab-family')!;
+    const timelineTab = buttons.find((b) => b.id === 'whos-who-tab-timeline')!;
+    const tablist = findElementsByTag(rootEl, 'DIV').find((d) => d.attributes.role === 'tablist')!;
+
+    // Initially no families -> Family tab is hidden
+    expect(familyTab.hidden).toBe(true);
+
+    // Characters WITHOUT explicit kinship -> Family tab remains hidden
+    panel.setCharacters([
+      {
+        id: 'c1',
+        mainName: 'Jim Hawkins',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 40,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 40, sectionTitle: 'Chapter 1' },
+        relations: [
+          {
+            targetCharacterId: 'c2',
+            targetName: 'Billy Bones',
+            kind: 'talks-to',
+            label: 'talks with',
+            count: 1,
+            evidenceOffset: 20,
+            passage: { sectionIndex: 0, characterOffset: 20, sectionTitle: 'Chapter 1' },
+          },
+        ],
+      },
+      {
+        id: 'c2',
+        mainName: 'Billy Bones',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 30,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+      },
+    ]);
+    expect(familyTab.hidden).toBe(true);
+
+    // Keyboard End skips hidden Family tab and lands on Timeline
+    tablist.listeners.keydown?.[0]?.({ key: 'End', preventDefault: vi.fn() });
+    expect(panel.getActiveTab()).toBe('timeline');
+    expect(timelineTab.attributes['aria-selected']).toBe('true');
+
+    // Supply an explicit family -> Family tab becomes visible
+    panel.setCharacters([
+      {
+        id: 'c1',
+        mainName: 'Jim Hawkins',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 40,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1: Benbow Inn' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 40, sectionTitle: 'Chapter 1: Benbow Inn' },
+        relations: [
+          {
+            targetCharacterId: 'c3',
+            targetName: 'Mrs. Sarah Hawkins',
+            kind: 'explicit',
+            label: 'son of',
+            count: 1,
+            evidenceOffset: 12,
+            passage: { sectionIndex: 0, characterOffset: 12, sectionTitle: 'Chapter 1: Benbow Inn' },
+          },
+        ],
+      },
+      {
+        id: 'c3',
+        mainName: 'Mrs. Sarah Hawkins',
+        aliases: [],
+        firstAppearanceOffset: 12,
+        lastAppearanceOffset: 35,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 12, sectionTitle: 'Chapter 1: Benbow Inn' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 35, sectionTitle: 'Chapter 1: Benbow Inn' },
+        relations: [
+          {
+            targetCharacterId: 'c1',
+            targetName: 'Jim Hawkins',
+            kind: 'explicit',
+            label: 'mother of',
+            count: 1,
+            evidenceOffset: 12,
+            passage: { sectionIndex: 0, characterOffset: 12, sectionTitle: 'Chapter 1: Benbow Inn' },
+          },
+        ],
+      },
+    ]);
+    expect(familyTab.hidden).toBe(false);
+
+    // Switch to Family tab and inspect SVG + accessible list
+    panel.setActiveTab('family', { focusTab: true });
+    expect(panel.getActiveTab()).toBe('family');
+    const famSvg = panel.familySvg as unknown as StubElement;
+    expect(famSvg.attributes.role).toBe('img');
+    expect(findElementsByTag(famSvg, 'TITLE')[0]?.textContent).toBe('Family tree so far');
+    expect(collectText(famSvg)).toContain('Hawkins family');
+    expect(collectText(famSvg)).toContain('Jim Hawkins');
+    expect(collectText(famSvg)).toContain('Mrs. Sarah Hawkins');
+
+    const famListEl = panel.familyList as unknown as StubElement;
+    const famLinks = findElementsByTag(famListEl, 'A');
+    expect(famLinks).toHaveLength(1);
+    expect(collectText(famLinks[0]!)).toContain('Chapter 1: Benbow Inn');
+    famLinks[0]?.listeners.click?.[0]?.({ preventDefault: vi.fn() });
+    expect(onSelectPassage).toHaveBeenCalledTimes(1);
+
+    // Supply Timeline and verify chapters, first appearances, speakers, and verbatim events
+    panel.setTimeline?.({
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1: Benbow Inn',
+          firstAppearances: [
+            {
+              characterId: 'c1',
+              name: 'Jim Hawkins',
+              passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1: Benbow Inn' },
+            },
+          ],
+          mainSpeakers: [
+            {
+              characterId: 'c1',
+              name: 'Jim Hawkins',
+              quoteCount: 2,
+              passage: { sectionIndex: 0, characterOffset: 15, sectionTitle: 'Chapter 1: Benbow Inn' },
+            },
+          ],
+          events: [
+            {
+              text: 'Billy Bones arrived at the Benbow Inn with his heavy sea-chest.',
+              passage: { sectionIndex: 0, characterOffset: 25, sectionTitle: 'Chapter 1: Benbow Inn' },
+            },
+          ],
+        },
+      ],
+    });
+    panel.setActiveTab('timeline');
+    const tlEl = panel.timelineList as unknown as StubElement;
+    expect(tlEl.children).toHaveLength(1);
+    const tlText = collectText(tlEl);
+    expect(tlText).toContain('Chapter 1: Benbow Inn');
+    expect(tlText).toContain('Jim Hawkins (2 quotes)');
+    expect(tlText).toContain('Billy Bones arrived at the Benbow Inn with his heavy sea-chest.');
+
+    const tlLinks = findElementsByTag(tlEl, 'A');
+    expect(tlLinks).toHaveLength(3);
+    tlLinks[2]?.listeners.click?.[0]?.({ preventDefault: vi.fn() });
+    expect(onSelectPassage).toHaveBeenCalledTimes(2);
+
+    // Clearing families while on Family tab falls back cleanly to List tab
+    panel.setActiveTab('family');
+    panel.setFamilyTree?.({ families: [] });
+    expect(familyTab.hidden).toBe(true);
+    expect(panel.getActiveTab()).toBe('list');
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
   });
 });

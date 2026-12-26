@@ -1,0 +1,485 @@
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildAiRelationCorrectionKey,
+  buildChapterAiAnalysisRequest,
+  computeAiRequestKey,
+  createFixtureAiProvider,
+  EMPTY_AI_BOOK_CORRECTIONS,
+  getTargetQuotationsForAi,
+  mergeAiAnalysisWithRules,
+  normalizeSingleSentenceDescription,
+  validateAndFilterAiResponse,
+  type AiBookCorrections,
+  type AiStoryAnalysisResponse,
+  type RecordedAiFixture,
+} from '../src/ai';
+import { analyzeStory, extractQuotations } from '../src/analysis';
+
+const CHAPTER_1 = [
+  'Jim Hawkins kept watch by the hearth of the Benbow Inn when Billy Bones arrived with his heavy sea-chest.',
+  '"Bring me a glass of rum, lad," said Billy Bones, and Jim Hawkins hurried to obey.',
+  '"We have only cider left tonight."',
+  'The fire crackled softly in the parlor.',
+  'Doctor Livesey stepped through the doorway and examined the innkeeper.',
+  '"Keep your temper in check," said Doctor Livesey.',
+  '"You have no authority over me here."',
+].join('\n\n');
+
+const CHAPTER_2_SPOILER = [
+  'Weeks later, Long John Silver betrayed Squire Trelawney aboard the Hispaniola and seized the hidden gold.',
+  '"The treasure belongs to me," cried Long John Silver.',
+  'Ben Gunn emerged from the pines on Skeleton Island.',
+].join('\n');
+
+function makeAiResponse(
+  partial: Pick<AiStoryAnalysisResponse, 'speakerSuggestions' | 'characterSuggestions'>,
+): AiStoryAnalysisResponse {
+  return {
+    provider: 'fixture',
+    model: 'fixture-v1',
+    source: 'ai',
+    speakerSuggestions: partial.speakerSuggestions,
+    characterSuggestions: partial.characterSuggestions,
+  };
+}
+
+describe('AI chapter request building (no-spoiler boundary)', () => {
+  it('sends only chapter text up to positionOffset and filters out later quotations and characters', () => {
+    const fullChapter = `${CHAPTER_1}\n${CHAPTER_2_SPOILER}`;
+    const cutoff = CHAPTER_1.length;
+
+    const fullAnalysis = analyzeStory({ text: fullChapter });
+    const fullQuotations = extractQuotations(fullChapter);
+
+    const request = buildChapterAiAnalysisRequest({
+      chapterText: fullChapter,
+      positionOffset: cutoff,
+      prefixText: CHAPTER_1,
+      quotations: fullQuotations,
+      ruleBasedCharacters: fullAnalysis.characters,
+      ruleBasedAttributions: fullAnalysis.quotations,
+    });
+
+    expect(request.chapterTextUpToPosition).toBe(CHAPTER_1);
+    expect(request.chapterTextUpToPosition).not.toContain('Long John Silver');
+    expect(request.chapterTextUpToPosition).not.toContain('Skeleton Island');
+    expect(request.chapterTextUpToPosition).not.toContain('Ben Gunn');
+
+    // Every quotation span must stay within chapterTextUpToPosition
+    for (const q of request.quotations ?? []) {
+      for (const span of q.spans) {
+        expect(span.start).toBeGreaterThanOrEqual(0);
+        expect(span.end).toBeLessThanOrEqual(request.chapterTextUpToPosition.length);
+      }
+      expect(q.text).not.toContain('treasure belongs to me');
+    }
+
+    // No character first appearing past cutoff may be included
+    const charNames = request.ruleBasedCharacters.map((c) => c.mainName);
+    expect(charNames).not.toContain('Long John Silver');
+    expect(charNames).not.toContain('Ben Gunn');
+    expect(charNames).not.toContain('Squire Trelawney');
+
+    // Every attribution must refer to an included quotation ID
+    const includedQuoteIds = new Set((request.quotations ?? []).map((q) => q.id));
+    for (const attr of request.ruleBasedAttributions) {
+      expect(includedQuoteIds.has(attr.quoteId)).toBe(true);
+    }
+  });
+
+  it('selects only unattributed and low-confidence quotations as AI targets', () => {
+    const targets = getTargetQuotationsForAi([
+      { quoteId: 'quote-1', speaker: 'Billy Bones', characterId: 'char-1', confidence: 'high' },
+      { quoteId: 'quote-2', speaker: 'Doctor Livesey', characterId: 'char-2', confidence: 'medium' },
+      { quoteId: 'quote-3', speaker: 'Jim Hawkins', characterId: 'char-3', confidence: 'low' },
+      { quoteId: 'quote-4', speaker: null, characterId: null },
+    ]);
+
+    expect(targets.map((t) => t.quoteId)).toEqual(['quote-3', 'quote-4']);
+  });
+});
+
+describe('strict AI response validation', () => {
+  it('drops unknown quote IDs, unknown characters, high-confidence overrides, ungrounded aliases, and spoiler descriptions', () => {
+    const ruleResult = analyzeStory({ text: CHAPTER_1 });
+    const quotations = extractQuotations(CHAPTER_1);
+    const request = buildChapterAiAnalysisRequest({
+      chapterText: CHAPTER_1,
+      positionOffset: CHAPTER_1.length,
+      prefixText: CHAPTER_1,
+      quotations,
+      ruleBasedCharacters: ruleResult.characters,
+      ruleBasedAttributions: ruleResult.quotations,
+    });
+
+    const jim = ruleResult.characters.find((c) => c.mainName.includes('Jim'))!;
+    const billy = ruleResult.characters.find((c) => c.mainName.includes('Billy'))!;
+    const livesey = ruleResult.characters.find((c) => c.mainName.includes('Livesey'))!;
+    expect(jim).toBeDefined();
+    expect(billy).toBeDefined();
+    expect(livesey).toBeDefined();
+
+    const highConfQuote = ruleResult.quotations.find((q) => q.confidence === 'high')!;
+    expect(highConfQuote).toBeDefined();
+
+    const targetQuote = getTargetQuotationsForAi(ruleResult.quotations)[0]!;
+    expect(targetQuote).toBeDefined();
+
+    const maliciousResponse = makeAiResponse({
+      speakerSuggestions: [
+        // Attempt to override a high-confidence rule-based attribution -> MUST DROP
+        { quoteId: highConfQuote.quoteId, speaker: jim.mainName, characterId: jim.id, confidence: 'high' },
+        // Unknown quote ID -> MUST DROP
+        { quoteId: 'quote-999', speaker: jim.mainName, characterId: jim.id, confidence: 'high' },
+        // Unknown character ID -> MUST DROP
+        { quoteId: targetQuote.quoteId, speaker: 'Ghost', characterId: 'char-nonexistent', confidence: 'high' },
+        // Valid improvement on low/unattributed quote -> KEEP
+        { quoteId: targetQuote.quoteId, speaker: jim.mainName, characterId: jim.id, confidence: 'medium' },
+      ],
+      characterSuggestions: [
+        {
+          characterId: jim.id,
+          mainName: jim.mainName,
+          // Multi-sentence description with only grounded names -> normalized to 1 sentence
+          descriptionSoFar:
+            'Keeps watch by the hearth of the Benbow Inn. He later sails away.',
+          // Mix of grounded alias and ungrounded spoiler alias
+          aliases: ['Jim', 'Captain Flint'],
+        },
+        {
+          characterId: billy.id,
+          mainName: billy.mainName,
+          // Spoiler description mentioning a future character not in prefix -> MUST DROP description
+          descriptionSoFar: 'Hides a map from Long John Silver on Skeleton Island.',
+        },
+        {
+          characterId: livesey.id,
+          mainName: livesey.mainName,
+          // Self-merge -> MUST DROP mergeWithCharacterId
+          mergeWithCharacterId: livesey.id,
+          descriptionSoFar: 'A doctor who warns Billy Bones to keep his temper in check.',
+        },
+        {
+          // Unknown character without valid splitFromCharacterId -> MUST DROP
+          characterId: 'char-hallucinated',
+          mainName: 'Long John Silver',
+          descriptionSoFar: 'A pirate cook.',
+        },
+      ],
+    });
+
+    const validated = validateAndFilterAiResponse(request, maliciousResponse, {
+      prefixText: CHAPTER_1,
+    });
+
+    // Only the valid target quote speaker survives
+    expect(validated.speakerSuggestions).toEqual([
+      { quoteId: targetQuote.quoteId, speaker: jim.mainName, characterId: jim.id, confidence: 'medium' },
+    ]);
+
+    const jimSuggestion = validated.characterSuggestions.find((c) => c.characterId === jim.id);
+    expect(jimSuggestion?.descriptionSoFar).toBe('Keeps watch by the hearth of the Benbow Inn.');
+    expect(jimSuggestion?.aliases).toEqual(['Jim']);
+
+    // Spoiler description on Billy Bones was stripped
+    const billySuggestion = validated.characterSuggestions.find((c) => c.characterId === billy.id);
+    expect(billySuggestion?.descriptionSoFar).toBeUndefined();
+
+    // Self-merge stripped, grounded description kept
+    const liveseySuggestion = validated.characterSuggestions.find((c) => c.characterId === livesey.id);
+    expect(liveseySuggestion?.mergeWithCharacterId).toBeUndefined();
+    expect(liveseySuggestion?.descriptionSoFar).toBe(
+      'A doctor who warns Billy Bones to keep his temper in check.',
+    );
+
+    // Hallucinated character dropped completely
+    expect(validated.characterSuggestions.some((c) => c.characterId === 'char-hallucinated')).toBe(false);
+  });
+
+  it('normalizes multi-sentence descriptions to a single concise sentence', () => {
+    expect(
+      normalizeSingleSentenceDescription(
+        'Dr. Livesey is the local physician. He also serves as magistrate.',
+      ),
+    ).toBe('Dr. Livesey is the local physician.');
+    expect(normalizeSingleSentenceDescription('   ')).toBeNull();
+  });
+});
+
+describe('rule-preserving merging and reader corrections', () => {
+  it('never overrides high-confidence rule attributions, applies AI speakers, merges, splits, descriptions, and relations', () => {
+    const text = [
+      'Clara Vance met Captain Rowan at the pier while Captain Rowan watched the harbor.',
+      '"Check the lantern," said Clara Vance.',
+      '"The fog is lifting already."',
+      'Rain drummed across the timber pier.',
+      'Clara Vance and Captain Rowan waited by the dock.',
+    ].join('\n\n');
+
+    const ruleResult = analyzeStory({ text });
+    const quotations = extractQuotations(text);
+
+    const clara = ruleResult.characters.find((c) => c.mainName.includes('Clara'))!;
+    const captainRowan = ruleResult.characters.find((c) => c.mainName.includes('Rowan'))!;
+    expect(clara).toBeDefined();
+    expect(captainRowan).toBeDefined();
+
+    const highQuote = ruleResult.quotations.find((q) => q.confidence === 'high')!;
+    const targetQuote = getTargetQuotationsForAi(ruleResult.quotations)[0]!;
+    expect(highQuote).toBeDefined();
+    expect(targetQuote).toBeDefined();
+
+    const rawAi = makeAiResponse({
+      speakerSuggestions: [
+        // Even if passed directly to merge without pre-filter, high-confidence rule attribution must NOT be overridden
+        { quoteId: highQuote.quoteId, speaker: captainRowan.mainName, characterId: captainRowan.id, confidence: 'high' },
+        { quoteId: targetQuote.quoteId, speaker: captainRowan.mainName, characterId: captainRowan.id, confidence: 'high' },
+      ],
+      characterSuggestions: [
+        {
+          characterId: clara.id,
+          mainName: clara.mainName,
+          descriptionSoFar: 'Meets Captain Rowan at the pier to check the lantern.',
+        },
+        {
+          characterId: 'ai-split-harbor-watch',
+          splitFromCharacterId: captainRowan.id,
+          mainName: 'Rowan',
+          descriptionSoFar: 'Watches the harbor from the dock.',
+        },
+      ],
+    });
+
+    const merged = mergeAiAnalysisWithRules(ruleResult, rawAi, {
+      prefixText: text,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    // High-confidence rule attribution is preserved intact
+    const mergedHigh = merged.quotations.find((q) => q.quoteId === highQuote.quoteId)!;
+    expect(mergedHigh.characterId).toBe(highQuote.characterId);
+    expect(mergedHigh.source).toBe('rules');
+
+    // Target quotation was improved by AI
+    const mergedTarget = merged.quotations.find((q) => q.quoteId === targetQuote.quoteId)!;
+    expect(mergedTarget.characterId).toBe(captainRowan.id);
+    expect(mergedTarget.source).toBe('ai');
+
+    // Description is tagged as AI
+    const mergedClara = merged.characters.find((c) => c.id === clara.id)!;
+    expect(mergedClara.descriptionSoFar).toBe('Meets Captain Rowan at the pier to check the lantern.');
+    expect(mergedClara.descriptionSource).toBe('ai');
+
+    // Split character is added and tagged as AI
+    const splitChar = merged.characters.find((c) => c.id === 'ai-split-harbor-watch');
+    expect(splitChar).toBeDefined();
+    expect(splitChar?.source).toBe('ai');
+    expect(splitChar?.descriptionSource).toBe('ai');
+
+    // AI-derived talks-to relation exists between Clara and Captain Rowan
+    const aiRel = (merged.relations ?? []).find(
+      (r) =>
+        (r.sourceCharacterId === clara.id && r.targetCharacterId === captainRowan.id) ||
+        (r.sourceCharacterId === captainRowan.id && r.targetCharacterId === clara.id),
+    );
+    expect(aiRel).toBeDefined();
+
+    // Apply reader corrections: edit description, remove split character, remove AI relation
+    const relKey = buildAiRelationCorrectionKey(clara.id, captainRowan.id);
+    const corrections: AiBookCorrections = {
+      descriptions: {
+        [clara.id]: { action: 'edit', text: 'Harbor keeper inspecting the pier lantern.' },
+      },
+      removedCharacterIds: ['ai-split-harbor-watch'],
+      renamedCharacters: {},
+      undoneMergeIds: [],
+      relations: aiRel?.source === 'ai' ? { [relKey]: { action: 'remove' } } : {},
+    };
+
+    const corrected = mergeAiAnalysisWithRules(ruleResult, rawAi, {
+      prefixText: text,
+      quotations,
+      corrections,
+    });
+
+    const correctedClara = corrected.characters.find((c) => c.id === clara.id)!;
+    expect(correctedClara.descriptionSoFar).toBe('Harbor keeper inspecting the pier lantern.');
+    expect(correctedClara.descriptionSource).toBe('user');
+    expect(corrected.characters.some((c) => c.id === 'ai-split-harbor-watch')).toBe(false);
+    if (aiRel?.source === 'ai') {
+      expect(
+        (corrected.relations ?? []).some(
+          (r) =>
+            r.source === 'ai' &&
+            ((r.sourceCharacterId === clara.id && r.targetCharacterId === captainRowan.id) ||
+              (r.sourceCharacterId === captainRowan.id && r.targetCharacterId === clara.id)),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it('supports AI character merge and reader undo of AI merge', () => {
+    const text = [
+      'When Alice Vance walked into the garden, the gardener bowed to Lady Ashford.',
+      '"What a fine morning," said Alice Vance, while Lady Ashford smiled across the terrace.',
+      'The gardener spoke again with Alice Vance and Lady Ashford beside the roses.',
+    ].join('\n\n');
+
+    const ruleResult = analyzeStory({ text });
+    const quotations = extractQuotations(text);
+    expect(ruleResult.characters.length).toBeGreaterThanOrEqual(2);
+    const first = ruleResult.characters[0]!;
+    const second = ruleResult.characters[1]!;
+
+    const mergeResponse = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: second.id,
+          mainName: second.mainName,
+          mergeWithCharacterId: first.id,
+          descriptionSoFar: 'Walks in the garden and greets the gardener.',
+        },
+      ],
+    });
+
+    const merged = mergeAiAnalysisWithRules(ruleResult, mergeResponse, {
+      prefixText: text,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    expect(merged.characters.some((c) => c.id === second.id)).toBe(false);
+    const mergedFirst = merged.characters.find((c) => c.id === first.id)!;
+    expect(mergedFirst.aiMergedFrom).toContain(second.id);
+    expect(mergedFirst.aliases).toContain(second.mainName);
+
+    // Undo the AI merge via reader correction
+    const undone = mergeAiAnalysisWithRules(ruleResult, mergeResponse, {
+      prefixText: text,
+      quotations,
+      corrections: {
+        ...EMPTY_AI_BOOK_CORRECTIONS,
+        undoneMergeIds: [first.id],
+      },
+    });
+
+    expect(undone.characters.some((c) => c.id === first.id)).toBe(true);
+    expect(undone.characters.some((c) => c.id === second.id)).toBe(true);
+  });
+});
+
+describe('no-spoiler property test with AI on (fixture provider only, zero network)', () => {
+  it('produces identical requests and merged results regardless of future text appended past the reader position', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw new Error('Network call must never happen during fixture AI tests');
+    });
+
+    try {
+      const cutoffs = [
+        CHAPTER_1.indexOf('\n') + 1,
+        Math.floor(CHAPTER_1.length * 0.6),
+        CHAPTER_1.length,
+      ];
+
+      for (const cutoff of cutoffs) {
+        const prefixOnly = CHAPTER_1.slice(0, cutoff);
+        const withFutureBook = `${prefixOnly}\n${CHAPTER_2_SPOILER}`;
+
+        const rulePrefix = analyzeStory({ text: prefixOnly });
+        const quotesPrefix = extractQuotations(prefixOnly);
+        const reqPrefix = buildChapterAiAnalysisRequest({
+          chapterText: prefixOnly,
+          positionOffset: prefixOnly.length,
+          prefixText: prefixOnly,
+          quotations: quotesPrefix,
+          ruleBasedCharacters: rulePrefix.characters,
+          ruleBasedAttributions: rulePrefix.quotations,
+        });
+
+        const ruleFull = analyzeStory({ text: withFutureBook });
+        const quotesFull = extractQuotations(withFutureBook);
+        const reqFromFull = buildChapterAiAnalysisRequest({
+          chapterText: withFutureBook,
+          positionOffset: cutoff,
+          prefixText: prefixOnly,
+          quotations: quotesFull,
+          ruleBasedCharacters: ruleFull.characters,
+          ruleBasedAttributions: ruleFull.quotations,
+        });
+
+        // Request built from prefix alone vs full book at cutoff must be identical
+        expect(reqFromFull).toEqual(reqPrefix);
+        expect(computeAiRequestKey(reqFromFull)).toBe(computeAiRequestKey(reqPrefix));
+
+        // Even if the fixture tries to return a spoiler description, validation strips it
+        const firstChar = reqPrefix.ruleBasedCharacters[0];
+        const targetQuote = getTargetQuotationsForAi(reqPrefix.ruleBasedAttributions)[0];
+        const recordedResponse = makeAiResponse({
+          speakerSuggestions:
+            firstChar && targetQuote
+              ? [{ quoteId: targetQuote.quoteId, speaker: firstChar.mainName, characterId: firstChar.id, confidence: 'medium' }]
+              : [],
+          characterSuggestions: firstChar
+            ? [
+                {
+                  characterId: firstChar.id,
+                  mainName: firstChar.mainName,
+                  descriptionSoFar: `${firstChar.mainName} appears at the Benbow Inn.`,
+                },
+                {
+                  characterId: 'char-future-leak',
+                  mainName: 'Long John Silver',
+                  descriptionSoFar: 'Seizes the gold on Skeleton Island.',
+                },
+              ]
+            : [],
+        });
+
+        const fixtures: RecordedAiFixture[] = [
+          {
+            id: `no-spoiler-${cutoff}`,
+            requestKey: computeAiRequestKey(reqPrefix),
+            response: recordedResponse,
+          },
+        ];
+        const provider = createFixtureAiProvider(fixtures);
+
+        const rawPrefix = await provider.suggestStoryAnalysis(reqPrefix);
+        const rawFull = await provider.suggestStoryAnalysis(reqFromFull);
+
+        const validatedPrefix = validateAndFilterAiResponse(reqPrefix, rawPrefix, {
+          prefixText: prefixOnly,
+        });
+        const validatedFull = validateAndFilterAiResponse(reqFromFull, rawFull, {
+          prefixText: prefixOnly,
+        });
+
+        const mergedPrefix = mergeAiAnalysisWithRules(rulePrefix, validatedPrefix, {
+          prefixText: prefixOnly,
+          quotations: quotesPrefix,
+        });
+        const mergedFull = mergeAiAnalysisWithRules(
+          rulePrefix,
+          validatedFull,
+          {
+            prefixText: prefixOnly,
+            quotations: quotesPrefix,
+          },
+        );
+
+        expect(mergedFull).toEqual(mergedPrefix);
+        const serialized = JSON.stringify(mergedFull);
+        expect(serialized).not.toContain('Long John Silver');
+        expect(serialized).not.toContain('Skeleton Island');
+        expect(serialized).not.toContain('Ben Gunn');
+        expect(serialized).not.toContain('Squire Trelawney');
+      }
+
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+});

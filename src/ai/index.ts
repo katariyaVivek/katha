@@ -69,6 +69,22 @@ export {
   type SceneDescriptionInput,
   type SceneDescriptionResult,
 } from './scene-description';
+export {
+  buildAiRelationCorrectionKey,
+  buildChapterAiAnalysisRequest,
+  EMPTY_AI_BOOK_CORRECTIONS,
+  getTargetQuotationsForAi,
+  MAX_AI_DESCRIPTION_LENGTH,
+  mergeAiAnalysisWithRules,
+  normalizeSingleSentenceDescription,
+  validateAndFilterAiResponse,
+  type AiBookCorrections,
+  type AiDescriptionCorrection,
+  type AiRelationCorrection,
+  type BuildChapterAiRequestInput,
+  type MergeAiAnalysisOptions,
+  type ValidateAiResponseOptions,
+} from './story-refinement';
 export type {
   AiCharacterSuggestion,
   AiProvider,

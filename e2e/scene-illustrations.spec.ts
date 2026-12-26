@@ -318,14 +318,14 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(dialog).toBeHidden();
     expect(await countStoredIllustrations(page)).toBe(1);
 
-    // Open Who's who › Map tab and confirm Timeline lists saved illustration under Chapter 1
+    // Open Who's who › Map tab and confirm Scene illustrations lists saved illustration under Chapter 1
     await page.getByRole('button', { name: "Who's who" }).click();
     await expect(page.locator('#whos-who-panel')).toBeVisible();
     await page.getByRole('tab', { name: 'Map' }).click();
-    await expect(page.locator('#whos-who-timeline-list')).toBeVisible();
-    await expect(page.locator('#whos-who-timeline-list')).toContainText('Chapter 1: Fog at the Pier');
-    await expect(page.locator('#whos-who-timeline-list')).toContainText('AI-made');
-    await expect(page.locator('#whos-who-timeline-list')).toContainText(editedAlt);
+    await expect(page.locator('#whos-who-illustrations-list')).toBeVisible();
+    await expect(page.locator('#whos-who-illustrations-list')).toContainText('Chapter 1: Fog at the Pier');
+    await expect(page.locator('#whos-who-illustrations-list')).toContainText('AI-made');
+    await expect(page.locator('#whos-who-illustrations-list')).toContainText(editedAlt);
 
     // Persists across reload and View reopens saved illustration dialog
     await page.reload();
@@ -334,8 +334,8 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     await page.getByRole('button', { name: "Who's who" }).click();
     await page.getByRole('tab', { name: 'Map' }).click();
-    await expect(page.locator('#whos-who-timeline-list')).toContainText(editedAlt);
-    await page.locator('#whos-who-timeline-list').getByRole('button', { name: 'View' }).click();
+    await expect(page.locator('#whos-who-illustrations-list')).toContainText(editedAlt);
+    await page.locator('#whos-who-illustrations-list').getByRole('button', { name: 'View' }).click();
     await expect(dialog).toBeVisible();
     await expect(page.locator('#illustration-alt-input')).toHaveValue(editedAlt);
     await dialog.getByRole('button', { name: 'Close' }).click();
@@ -409,11 +409,11 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     await page.getByRole('button', { name: "Who's who" }).click();
     await page.getByRole('tab', { name: 'Map' }).click();
-    await expect(page.locator('#whos-who-timeline-list')).toBeVisible();
+    await expect(page.locator('#whos-who-illustrations-list')).toBeVisible();
 
     await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Map Timeline (saved illustration)', {
       beforeScan: async (p) => {
-        await expect(p.locator('#whos-who-timeline-list')).toBeVisible();
+        await expect(p.locator('#whos-who-illustrations-list')).toBeVisible();
       },
     });
 

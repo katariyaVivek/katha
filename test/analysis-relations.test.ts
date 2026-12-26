@@ -59,6 +59,42 @@ describe('src/analysis/relations.ts character relation extraction', () => {
     expect(elenaToHale!.evidenceOffset).toBeLessThan(text.length);
   });
 
+  it('resolves pronoun addressees, reply verbs, and pre-quote addressees into talks-to relations', () => {
+    const text = [
+      'Clara Vance and Julian Novak stood on the quiet pier.',
+      'Clara Vance folded the chart while Julian Novak watched the harbor lights.',
+      '',
+      '"The lantern is fading," Clara Vance said to him.',
+      '',
+      '"We have time," replied Julian Novak.',
+      '',
+      'Clara Vance turned to Julian Novak. "Then let us hurry," she said.',
+      '',
+      'Later, Captain Orlov arrived beside Dr. Elena Reyes at the quay.',
+      'Dr. Elena Reyes checked the compass while Captain Orlov asked her, "Is the boat moored?"',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const julian = findCharByName(result.characters, 'julian novak');
+    const orlov = findCharByName(result.characters, 'captain orlov');
+    const elena = findCharByName(result.characters, 'dr. elena reyes');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+    expect(elena).toBeDefined();
+
+    const claraJulian = findRelation(result.relations, clara!.id, julian!.id, 'talks-to');
+    expect(claraJulian).toBeDefined();
+    // Covers: "said to him" (pronoun), "replied Julian Novak" (reply verb), and "turned to Julian Novak" (pre-quote)
+    expect(claraJulian!.count).toBeGreaterThanOrEqual(3);
+
+    // "Captain Orlov asked her" resolves "her" to Dr. Elena Reyes
+    const orlovElena = findRelation(result.relations, orlov!.id, elena!.id, 'talks-to');
+    expect(orlovElena).toBeDefined();
+    expect(orlovElena!.count).toBeGreaterThanOrEqual(1);
+  });
+
   it('derives appears-with relations from paragraph co-mentions', () => {
     const text = [
       'Clara Vance walked along the pier with Julian Novak before sunrise.',

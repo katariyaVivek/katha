@@ -42,10 +42,12 @@ export interface AiCharacterSuggestion {
   readonly characterId: string;
   readonly mainName: string;
   readonly aliases?: readonly string[];
-  /** Short spoiler-free description based only on text read so far. */
+  /** Short spoiler-free one-sentence description based only on text read so far. */
   readonly descriptionSoFar?: string;
   /** Optional merge target when two rule-based clusters represent the same character. */
   readonly mergeWithCharacterId?: string | null;
+  /** Optional source cluster ID when one rule-based cluster should be split into two distinct characters. */
+  readonly splitFromCharacterId?: string | null;
 }
 
 export interface AiStoryAnalysisResponse {
