@@ -37,7 +37,8 @@ rejected if used as runtime dependencies.
   - `reader-toolbar.ts` — reader navigation, TOC toggle, and layout selector toolbar
   - `toc-panel.ts` — `#toc-panel` landmark, nested TOC rendering, and active-item synchronization
   - `reader-viewport.ts` — `#reader-viewport` book content region
-- **`src/storage/`**: Local IndexedDB library store, reading position store, and reading preferences.
+- **`src/storage/`**: Local IndexedDB library store (including browser-only AI settings), reading position store, and reading preferences.
+- **`src/ai/`**: Optional AI story-analysis provider contract (`types.ts`) and deterministic offline recorded-fixture provider (`fixture-provider.ts`) backed by `test/fixtures/ai/`.
 
 ## Commands
 

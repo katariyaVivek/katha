@@ -9,17 +9,31 @@ import {
   type ReadingTypography,
 } from '../renderer';
 
+export type SettingsPanelTab = 'display' | 'ai';
+
+export interface AiSettingsViewState {
+  readonly enabled: boolean;
+  readonly hasKey: boolean;
+  readonly maskedKey: string;
+}
+
 export interface TypographyPanelCallbacks {
   readonly onChange: (update: Partial<ReadingTypography>) => void;
   readonly onThemeChange?: (theme: ReadingTheme) => void;
   readonly onReset: () => void;
+  readonly onSaveAiKey?: (apiKey: string) => void;
+  readonly onRemoveAiKey?: () => void;
+  readonly onToggleAiEnabled?: (enabled: boolean) => void;
 }
 
 export interface TypographyPanel {
   readonly root: HTMLElement;
   setHidden(hidden: boolean): void;
+  getActiveTab(): SettingsPanelTab;
+  setActiveTab(tab: SettingsPanelTab, options?: { readonly focusTab?: boolean }): void;
   setValues(typography: ReadingTypography): void;
   setThemeValue(theme: ReadingTheme): void;
+  setAiSettings(state: AiSettingsViewState): void;
   setTypographyDisabled(disabled: boolean): void;
   setDisabled(disabled: boolean): void;
   containsTarget(target: EventTarget | null): boolean;
@@ -100,6 +114,12 @@ export function createTypographyPanel(
   let current: ReadingTypography = { ...initialTypography };
   let currentTheme: ReadingTheme = initialTheme;
   let typographyDisabled = false;
+  let activeTab: SettingsPanelTab = 'display';
+  let aiState: AiSettingsViewState = {
+    enabled: false,
+    hasKey: false,
+    maskedKey: '',
+  };
 
   const root = document.createElement('aside');
   root.id = 'typography-panel';
@@ -107,9 +127,47 @@ export function createTypographyPanel(
   root.setAttribute('aria-label', 'Reading settings');
   root.hidden = true;
 
+  const header = document.createElement('div');
+  header.className = 'typography-header';
+
   const heading = document.createElement('h2');
   heading.className = 'typography-heading';
   heading.textContent = 'Reading settings';
+
+  const tablist = document.createElement('div');
+  tablist.className = 'settings-tabs';
+  tablist.setAttribute('role', 'tablist');
+  tablist.setAttribute('aria-label', 'Settings sections');
+
+  const displayTab = document.createElement('button');
+  displayTab.id = 'settings-tab-display';
+  displayTab.type = 'button';
+  displayTab.className = 'settings-tab';
+  displayTab.setAttribute('role', 'tab');
+  displayTab.setAttribute('aria-selected', 'true');
+  displayTab.setAttribute('aria-controls', 'settings-tabpanel-display');
+  displayTab.tabIndex = 0;
+  displayTab.textContent = 'Display';
+
+  const aiTab = document.createElement('button');
+  aiTab.id = 'settings-tab-ai';
+  aiTab.type = 'button';
+  aiTab.className = 'settings-tab';
+  aiTab.setAttribute('role', 'tab');
+  aiTab.setAttribute('aria-selected', 'false');
+  aiTab.setAttribute('aria-controls', 'settings-tabpanel-ai');
+  aiTab.tabIndex = -1;
+  aiTab.textContent = 'AI';
+
+  tablist.append(displayTab, aiTab);
+  header.append(heading, tablist);
+
+  // Tabpanel 1: Display (Theme & Typography)
+  const displayPanel = document.createElement('div');
+  displayPanel.id = 'settings-tabpanel-display';
+  displayPanel.className = 'settings-tabpanel';
+  displayPanel.setAttribute('role', 'tabpanel');
+  displayPanel.setAttribute('aria-labelledby', displayTab.id);
 
   const controls = document.createElement('div');
   controls.className = 'typography-controls';
@@ -204,7 +262,254 @@ export function createTypographyPanel(
     marginsField.group,
     footer,
   );
-  root.append(heading, disabledHint, controls);
+  displayPanel.append(disabledHint, controls);
+
+  // Tabpanel 2: AI (optional, off by default)
+  const aiPanel = document.createElement('div');
+  aiPanel.id = 'settings-tabpanel-ai';
+  aiPanel.className = 'settings-tabpanel';
+  aiPanel.setAttribute('role', 'tabpanel');
+  aiPanel.setAttribute('aria-labelledby', aiTab.id);
+  aiPanel.hidden = true;
+
+  const aiSettings = document.createElement('div');
+  aiSettings.className = 'ai-settings';
+
+  const aiStatus = document.createElement('p');
+  aiStatus.id = 'ai-settings-status';
+  aiStatus.className = 'ai-status';
+
+  const aiEnableField = document.createElement('div');
+  aiEnableField.className = 'ai-enable-field';
+
+  const aiEnableCheckbox = document.createElement('input');
+  aiEnableCheckbox.id = 'ai-enabled-toggle';
+  aiEnableCheckbox.type = 'checkbox';
+  aiEnableCheckbox.className = 'ai-enable-checkbox';
+  aiEnableCheckbox.checked = false;
+  aiEnableCheckbox.disabled = true;
+  aiEnableCheckbox.setAttribute('aria-describedby', 'ai-disclosure-summary');
+
+  const aiEnableLabel = document.createElement('label');
+  aiEnableLabel.htmlFor = aiEnableCheckbox.id;
+  aiEnableLabel.className = 'ai-enable-label';
+  aiEnableLabel.textContent = 'Enable AI assistance';
+
+  aiEnableField.append(aiEnableCheckbox, aiEnableLabel);
+
+  const aiDisclosure = document.createElement('div');
+  aiDisclosure.id = 'ai-disclosure-summary';
+  aiDisclosure.className = 'ai-disclosure';
+
+  const aiDisclosureTitle = document.createElement('p');
+  aiDisclosureTitle.className = 'ai-disclosure-title';
+  aiDisclosureTitle.textContent = 'Before you save a key:';
+
+  const aiDisclosureList = document.createElement('ul');
+  aiDisclosureList.className = 'ai-disclosure-list';
+
+  const disclosureItems: ReadonlyArray<{ readonly lead: string; readonly detail: string }> = [
+    {
+      lead: 'What is sent: ',
+      detail: 'Only chapter text up to your reading position and characters found so far — never unread pages.',
+    },
+    {
+      lead: 'To whom: ',
+      detail: 'Directly from this browser to Anthropic (api.anthropic.com). Katha has no server.',
+    },
+    {
+      lead: 'Cost: ',
+      detail: 'Requests bill your own Anthropic account and cost you money.',
+    },
+    {
+      lead: 'Stored locally: ',
+      detail: 'Your key stays only in this browser (IndexedDB). Saving makes no network request.',
+    },
+  ];
+
+  for (const item of disclosureItems) {
+    const li = document.createElement('li');
+    const strong = document.createElement('strong');
+    strong.textContent = item.lead;
+    const textSpan = document.createElement('span');
+    textSpan.textContent = item.detail;
+    li.append(strong, textSpan);
+    aiDisclosureList.append(li);
+  }
+
+  aiDisclosure.append(aiDisclosureTitle, aiDisclosureList);
+
+  const aiSavedKeyBox = document.createElement('div');
+  aiSavedKeyBox.id = 'ai-saved-key-box';
+  aiSavedKeyBox.className = 'ai-saved-key-box';
+  aiSavedKeyBox.hidden = true;
+
+  const aiSavedKeyMask = document.createElement('p');
+  aiSavedKeyMask.id = 'ai-saved-key-mask';
+  aiSavedKeyMask.className = 'ai-saved-key-mask';
+
+  const aiSavedKeyNote = document.createElement('p');
+  aiSavedKeyNote.className = 'ai-saved-key-note';
+  aiSavedKeyNote.textContent = 'Stored only in this browser (IndexedDB). No network test was performed.';
+
+  aiSavedKeyBox.append(aiSavedKeyMask, aiSavedKeyNote);
+
+  const aiKeyForm = document.createElement('form');
+  aiKeyForm.id = 'ai-key-form';
+  aiKeyForm.className = 'ai-key-form';
+  aiKeyForm.setAttribute('novalidate', '');
+
+  const aiKeyLabel = document.createElement('label');
+  aiKeyLabel.htmlFor = 'ai-api-key-input';
+  aiKeyLabel.className = 'typography-label';
+  aiKeyLabel.textContent = 'Anthropic API key';
+
+  const aiKeyInput = document.createElement('input');
+  aiKeyInput.id = 'ai-api-key-input';
+  aiKeyInput.type = 'text';
+  aiKeyInput.className = 'ai-key-input';
+  aiKeyInput.setAttribute('autocomplete', 'off');
+  aiKeyInput.setAttribute('spellcheck', 'false');
+  aiKeyInput.setAttribute('autocapitalize', 'off');
+  aiKeyInput.setAttribute('placeholder', 'sk-ant-...');
+  aiKeyInput.setAttribute('aria-describedby', 'ai-disclosure-summary');
+
+  const aiKeyError = document.createElement('p');
+  aiKeyError.id = 'ai-key-error';
+  aiKeyError.className = 'ai-key-error';
+  aiKeyError.setAttribute('role', 'alert');
+  aiKeyError.hidden = true;
+
+  const aiKeyActions = document.createElement('div');
+  aiKeyActions.className = 'ai-key-actions';
+
+  const aiSaveButton = document.createElement('button');
+  aiSaveButton.id = 'ai-save-key';
+  aiSaveButton.type = 'submit';
+  aiSaveButton.className = 'button primary-button ai-save-button';
+  aiSaveButton.textContent = 'Save key';
+
+  const aiRemoveButton = document.createElement('button');
+  aiRemoveButton.id = 'ai-remove-key';
+  aiRemoveButton.type = 'button';
+  aiRemoveButton.className = 'button ai-remove-button';
+  aiRemoveButton.textContent = 'Remove key';
+  aiRemoveButton.hidden = true;
+
+  aiKeyActions.append(aiSaveButton, aiRemoveButton);
+  aiKeyForm.append(aiKeyLabel, aiKeyInput, aiKeyError, aiKeyActions);
+
+  aiSettings.append(aiEnableField, aiDisclosure, aiSavedKeyBox, aiKeyForm);
+  aiPanel.append(aiStatus, aiSettings);
+
+  root.append(header, displayPanel, aiPanel);
+
+  const syncTabs = (focusTab = false): void => {
+    const isDisplay = activeTab === 'display';
+    displayTab.setAttribute('aria-selected', isDisplay ? 'true' : 'false');
+    displayTab.tabIndex = isDisplay ? 0 : -1;
+    displayPanel.hidden = !isDisplay;
+
+    aiTab.setAttribute('aria-selected', isDisplay ? 'false' : 'true');
+    aiTab.tabIndex = isDisplay ? -1 : 0;
+    aiPanel.hidden = isDisplay;
+
+    if (isDisplay) {
+      aiKeyInput.value = '';
+      aiKeyInput.type = 'text';
+    } else {
+      aiKeyInput.type = 'password';
+    }
+
+    if (focusTab) {
+      if (isDisplay) {
+        displayTab.focus();
+      } else {
+        aiTab.focus();
+      }
+    }
+  };
+
+  const setActiveTab = (tab: SettingsPanelTab, options?: { readonly focusTab?: boolean }): void => {
+    activeTab = tab;
+    syncTabs(options?.focusTab === true);
+  };
+
+  const handleTabKeydown = (event: KeyboardEvent): void => {
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      event.preventDefault();
+      setActiveTab(activeTab === 'display' ? 'ai' : 'display', { focusTab: true });
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setActiveTab('display', { focusTab: true });
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setActiveTab('ai', { focusTab: true });
+    }
+  };
+
+  displayTab.addEventListener('click', () => {
+    setActiveTab('display');
+  });
+  aiTab.addEventListener('click', () => {
+    setActiveTab('ai');
+  });
+  displayTab.addEventListener('keydown', handleTabKeydown);
+  aiTab.addEventListener('keydown', handleTabKeydown);
+
+  const syncAiStates = (): void => {
+    const effectiveEnabled = aiState.hasKey && aiState.enabled;
+    aiEnableCheckbox.checked = effectiveEnabled;
+    aiEnableCheckbox.disabled = !aiState.hasKey;
+
+    if (!aiState.hasKey) {
+      aiStatus.textContent = 'Status: Off — no API key saved.';
+      aiSavedKeyBox.hidden = true;
+      aiSavedKeyMask.textContent = '';
+      aiRemoveButton.hidden = true;
+    } else {
+      aiStatus.textContent = effectiveEnabled
+        ? `Status: On — Anthropic (${aiState.maskedKey}).`
+        : `Status: Off — Anthropic key saved (${aiState.maskedKey}).`;
+      aiSavedKeyMask.textContent = `Saved key: ${aiState.maskedKey}`;
+      aiSavedKeyBox.hidden = false;
+      aiRemoveButton.hidden = false;
+    }
+  };
+
+  aiEnableCheckbox.addEventListener('change', () => {
+    if (!aiState.hasKey) {
+      aiEnableCheckbox.checked = false;
+      return;
+    }
+    callbacks.onToggleAiEnabled?.(aiEnableCheckbox.checked);
+  });
+
+  aiKeyForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const trimmed = aiKeyInput.value.trim();
+    if (trimmed.length === 0) {
+      aiKeyError.textContent = 'Enter an Anthropic API key before saving.';
+      aiKeyError.hidden = false;
+      aiKeyInput.setAttribute('aria-invalid', 'true');
+      aiKeyInput.focus();
+      return;
+    }
+    aiKeyError.textContent = '';
+    aiKeyError.hidden = true;
+    aiKeyInput.removeAttribute('aria-invalid');
+    aiKeyInput.value = '';
+    callbacks.onSaveAiKey?.(trimmed);
+  });
+
+  aiRemoveButton.addEventListener('click', () => {
+    aiKeyError.textContent = '';
+    aiKeyError.hidden = true;
+    aiKeyInput.removeAttribute('aria-invalid');
+    aiKeyInput.value = '';
+    callbacks.onRemoveAiKey?.();
+    aiKeyInput.focus();
+  });
 
   const typographyControls: readonly HTMLElement[] = [
     fontField.select,
@@ -278,13 +583,25 @@ export function createTypographyPanel(
     callbacks.onReset();
   });
 
+  syncTabs(false);
   syncControlStates();
+  syncAiStates();
 
   return {
     root,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
+      if (hidden) {
+        aiKeyInput.value = '';
+        aiKeyInput.type = 'text';
+      } else {
+        aiKeyInput.type = activeTab === 'ai' ? 'password' : 'text';
+      }
     },
+    getActiveTab(): SettingsPanelTab {
+      return activeTab;
+    },
+    setActiveTab,
     setValues(typography: ReadingTypography): void {
       current = { ...typography };
       syncControlStates();
@@ -292,6 +609,14 @@ export function createTypographyPanel(
     setThemeValue(theme: ReadingTheme): void {
       currentTheme = theme;
       syncControlStates();
+    },
+    setAiSettings(state: AiSettingsViewState): void {
+      aiState = {
+        enabled: state.hasKey && state.enabled,
+        hasKey: state.hasKey,
+        maskedKey: state.hasKey ? state.maskedKey : '',
+      };
+      syncAiStates();
     },
     setTypographyDisabled(disabled: boolean): void {
       typographyDisabled = disabled;

@@ -3,8 +3,10 @@ import {
   ANALYSIS_CACHE_VERSION,
   createIndexedDbLibraryStore,
   DEFAULT_LIBRARY_STORAGE_LIMITS,
+  LIBRARY_DB_VERSION,
   LIBRARY_METADATA_LIMITS,
   LibraryStorageError,
+  maskApiKey,
   MAX_CFI_LENGTH,
 } from './library-db';
 
@@ -1438,5 +1440,172 @@ describe('IndexedDB library storage', () => {
     expect((await store.listBookmarks('kept-book')).map((b) => b.id)).toEqual(['bm-kept']);
     expect((await store.listHighlights('kept-book')).map((h) => h.id)).toEqual(['hl-kept']);
     expect(await store.getStoryAnalysis('kept-book', 0, 50)).not.toBeNull();
+  });
+
+  it('migrates an existing v5 database to v6 with aiSettings store while preserving all existing data', async () => {
+    const factory = createMockIdbFactory({
+      seedV5Db: {
+        name: 'katha-v5-upgrade-db',
+        books: [
+          {
+            id: 'book-v5',
+            title: 'Harbor Chronicle',
+            authors: ['Mira Solis'],
+            byteSize: 4,
+            fileName: 'harbor.epub',
+            addedAt: 100,
+            lastOpenedAt: 200,
+          },
+        ],
+        blobs: [{ id: 'book-v5', data: new Uint8Array([1, 2, 3, 4]).buffer }],
+        positions: [{ bookId: 'book-v5', sectionIndex: 1, characterOffset: 42, updatedAt: 300 }],
+        session: [{ key: 'active', activeBookId: 'book-v5', updatedAt: 300 }],
+        bookmarks: [
+          {
+            id: 'bm-v5',
+            bookId: 'book-v5',
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            sectionIndex: 1,
+            characterOffset: 42,
+            sectionTitle: 'Chapter 1',
+            snippet: 'Fog rolled in',
+            createdAt: 300,
+          },
+        ],
+        highlights: [
+          {
+            id: 'hl-v5',
+            bookId: 'book-v5',
+            cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:12)',
+            sectionIndex: 1,
+            characterOffset: 42,
+            sectionTitle: 'Chapter 1',
+            text: 'Fog rolled in',
+            note: 'Opening line',
+            createdAt: 300,
+            updatedAt: 300,
+          },
+        ],
+        analysisCache: [
+          {
+            key: 'book-v5:1:42',
+            bookId: 'book-v5',
+            sectionIndex: 1,
+            characterOffset: 42,
+            textLength: 42,
+            analysisVersion: ANALYSIS_CACHE_VERSION,
+            characters: [],
+            updatedAt: 300,
+          },
+        ],
+      },
+    });
+
+    expect(LIBRARY_DB_VERSION).toBe(6);
+    const store = createIndexedDbLibraryStore('katha-v5-upgrade-db', factory);
+
+    // Default AI settings is null (off by default) after v5 -> v6 upgrade
+    expect(await store.getAiSettings()).toBeNull();
+
+    // All existing v5 records remain intact
+    const books = await store.listBooks();
+    expect(books.map((b) => b.id)).toEqual(['book-v5']);
+    expect((await store.getReadingPosition('book-v5'))?.characterOffset).toBe(42);
+    expect((await store.getActiveSession())?.activeBookId).toBe('book-v5');
+    expect((await store.listBookmarks('book-v5')).map((b) => b.id)).toEqual(['bm-v5']);
+    expect((await store.listHighlights('book-v5')).map((h) => h.id)).toEqual(['hl-v5']);
+    expect(await store.getStoryAnalysis('book-v5', 1, 42)).not.toBeNull();
+
+    // New aiSettings store works immediately after upgrade
+    const saved = await store.saveAiSettings({
+      enabled: false,
+      provider: 'anthropic',
+      apiKey: '  example-key-trim-9876  ',
+      updatedAt: 1000,
+    });
+    expect(saved).toEqual({
+      key: 'ai',
+      enabled: false,
+      provider: 'anthropic',
+      apiKey: 'example-key-trim-9876',
+      updatedAt: 1000,
+    });
+    expect(await store.getAiSettings()).toEqual(saved);
+  });
+
+  it('persists, toggles, and clears AI settings while enforcing off-when-no-key and preserving settings across book deletion and pruning', async () => {
+    const store = createIndexedDbLibraryStore('katha-ai-settings-db', createMockIdbFactory());
+
+    // Off by default
+    expect(await store.getAiSettings()).toBeNull();
+
+    // Cannot enable AI without a key
+    const withoutKey = await store.saveAiSettings({
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: '   ',
+      updatedAt: 100,
+    });
+    expect(withoutKey.apiKey).toBeNull();
+    expect(withoutKey.enabled).toBe(false);
+
+    // Save a key (off by default until toggled on)
+    const withKeyOff = await store.saveAiSettings({
+      enabled: false,
+      provider: 'anthropic',
+      apiKey: 'example-key-sample-1234',
+      updatedAt: 200,
+    });
+    expect(withKeyOff.apiKey).toBe('example-key-sample-1234');
+    expect(withKeyOff.enabled).toBe(false);
+
+    // Enable AI with the saved key
+    const withKeyOn = await store.saveAiSettings({
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'example-key-sample-1234',
+      updatedAt: 300,
+    });
+    expect(withKeyOn.enabled).toBe(true);
+    expect(await store.getAiSettings()).toEqual(withKeyOn);
+
+    // Book deletion and orphan pruning must never remove AI settings
+    const book = await store.saveBook({
+      id: 'temp-book',
+      title: 'Temp Book',
+      authors: ['Author'],
+      fileName: 'temp.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+    await store.deleteBook(book.id);
+    await store.pruneOrphanedRecords();
+    expect(await store.getAiSettings()).toEqual(withKeyOn);
+
+    // One-step removal clears the key completely
+    await store.clearAiSettings();
+    expect(await store.getAiSettings()).toBeNull();
+  });
+
+  it('masks API keys safely and never leaks the key in storage errors', async () => {
+    expect(maskApiKey(null)).toBe('');
+    expect(maskApiKey(undefined)).toBe('');
+    expect(maskApiKey('   ')).toBe('');
+    expect(maskApiKey('short')).toBe('••••••••');
+    expect(maskApiKey('12345678')).toBe('••••••••');
+    expect(maskApiKey('example-key-mask-5678')).toBe('••••••••5678');
+
+    const testPlaceholderKey = 'example-key-no-leak-9999';
+    const failingStore = createIndexedDbLibraryStore('katha-ai-fail-db', undefined);
+    try {
+      await failingStore.saveAiSettings({
+        enabled: true,
+        provider: 'anthropic',
+        apiKey: testPlaceholderKey,
+      });
+      expect.unreachable('Expected LibraryStorageError');
+    } catch (err) {
+      expect(err).toBeInstanceOf(LibraryStorageError);
+      expect((err as Error).message).not.toContain(testPlaceholderKey);
+    }
   });
 });
