@@ -20,6 +20,21 @@ export interface BookmarksPanel {
   containsTarget(target: EventTarget | null): boolean;
 }
 
+const MAX_ACTION_EXCERPT_LENGTH = 48;
+
+function normalizeActionExcerpt(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= MAX_ACTION_EXCERPT_LENGTH) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, MAX_ACTION_EXCERPT_LENGTH - 1).trimEnd()}…`;
+}
+
+function buildBookmarkBaseDescriptor(bookmark: StoredBookmark): string {
+  const excerpt = normalizeActionExcerpt(bookmark.snippet);
+  return excerpt.length > 0 ? `${bookmark.sectionTitle}: “${excerpt}”` : bookmark.sectionTitle;
+}
+
 export function formatBookmarkCount(count: number): string {
   if (count === 0) {
     return '0 bookmarks';
@@ -115,8 +130,24 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
       emptyState.hidden = true;
       list.hidden = false;
 
+      const baseDescriptors = bookmarks.map(buildBookmarkBaseDescriptor);
+      const baseCounts = new Map<string, number>();
+      for (const base of baseDescriptors) {
+        baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+      }
+      const seenCounts = new Map<string, number>();
+
       const items: HTMLLIElement[] = [];
-      for (const bookmark of bookmarks) {
+      for (let i = 0; i < bookmarks.length; i += 1) {
+        const bookmark = bookmarks[i]!;
+        const base = baseDescriptors[i]!;
+        let descriptor = base;
+        if ((baseCounts.get(base) ?? 0) > 1) {
+          const ordinal = (seenCounts.get(base) ?? 0) + 1;
+          seenCounts.set(base, ordinal);
+          descriptor = `${base} (${ordinal})`;
+        }
+
         const li = document.createElement('li');
         li.className = 'bookmark-item';
 
@@ -146,7 +177,7 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
         removeButton.className = 'button bookmark-remove-button';
         removeButton.dataset.bookmarkId = bookmark.id;
         removeButton.textContent = 'Remove';
-        removeButton.setAttribute('aria-label', `Remove bookmark in ${bookmark.sectionTitle}`);
+        removeButton.setAttribute('aria-label', `Remove bookmark in ${descriptor}`);
         removeButton.addEventListener('click', () => {
           callbacks.onRemoveBookmark(bookmark);
         });

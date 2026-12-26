@@ -843,6 +843,20 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(escape.isDefaultPrevented()).toBe(true);
     expect(readerView.isBookmarksOpen()).toBe(false);
     expect(dom.getActiveElement()).toBe(dom.elementsById.get('bookmarks-toggle'));
+
+    // Alt+Shift+B opens Bookmarks, and pressing Alt+Shift+B again closes it and restores focus to #bookmarks-toggle
+    const reopenBookmarks = makeKeyEvent({ key: 'B', code: 'KeyB', altKey: true, shiftKey: true });
+    readerView.handleContentKeydown(reopenBookmarks.event);
+    expect(readerView.isBookmarksOpen()).toBe(true);
+    dom.elementsById.get('bookmarks-heading')!.focus();
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('bookmarks-heading'));
+
+    const closeBookmarks = makeKeyEvent({ key: 'B', code: 'KeyB', altKey: true, shiftKey: true });
+    readerView.handleContentKeydown(closeBookmarks.event);
+    expect(closeBookmarks.isDefaultPrevented()).toBe(true);
+    expect(readerView.isBookmarksOpen()).toBe(false);
+    expect(dom.elementsById.get('bookmarks-toggle')?.attributes['aria-expanded']).toBe('false');
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('bookmarks-toggle'));
   });
 
   it('shows dismissible orientation hint banner for mismatched fixed-layout orientation and hides on resize, dismiss, auto, and resetForLibrary', () => {

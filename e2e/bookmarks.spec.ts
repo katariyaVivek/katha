@@ -273,6 +273,63 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     await expect(page.locator('#bookmarks-panel')).toBeHidden();
   });
 
+  test('disambiguates same-chapter bookmark remove labels and restores focus to #bookmarks-toggle on Alt+Shift+B close', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createBookmarkableEpub(), 'moby-bookmarks-same-chapter.epub');
+
+    // Switch to paginated mode so we can create two bookmarks at different places in Chapter 1
+    await page.locator('#reading-mode').selectOption('paginated');
+
+    const bookmarkToggle = page.locator('#bookmark-toggle');
+    const bookmarksToggle = page.locator('#bookmarks-toggle');
+    const bookmarksPanel = page.locator('#bookmarks-panel');
+
+    await bookmarkToggle.click();
+    await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => countStoredBookmarksInIdb(page)).toBe(1);
+
+    // Advance one page within Chapter 1 and add a second bookmark in the same chapter
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'false');
+    await bookmarkToggle.click();
+    await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => countStoredBookmarksInIdb(page)).toBe(2);
+
+    // Open #bookmarks-panel via Alt+Shift+B
+    await page.keyboard.press('Alt+Shift+b');
+    await expect(bookmarksPanel).toBeVisible();
+    await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'true');
+
+    const removeButtons = page.locator('#bookmarks-list .bookmark-remove-button');
+    await expect(removeButtons).toHaveCount(2);
+
+    const firstLabel = await removeButtons.nth(0).getAttribute('aria-label');
+    const secondLabel = await removeButtons.nth(1).getAttribute('aria-label');
+    expect(firstLabel).toBeTruthy();
+    expect(secondLabel).toBeTruthy();
+    expect(firstLabel).toContain('Remove bookmark in Chapter 1: Loomings');
+    expect(secondLabel).toContain('Remove bookmark in Chapter 1: Loomings');
+    expect(firstLabel).not.toBe(secondLabel);
+
+    // Focus a bookmark jump button inside the panel and close via Alt+Shift+B -> focus restores to #bookmarks-toggle
+    const firstJumpButton = page.locator('#bookmarks-list .bookmark-jump-button').first();
+    await firstJumpButton.focus();
+    await expect(firstJumpButton).toBeFocused();
+
+    await page.keyboard.press('Alt+Shift+b');
+    await expect(bookmarksPanel).toBeHidden();
+    await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(bookmarksToggle).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
+
   for (const mode of A11Y_MODES) {
     test(`passes accessibility checks with bookmarks panel open in ${mode.name}`, async ({ page }, testInfo) => {
       await page.setViewportSize(mode.viewport);
