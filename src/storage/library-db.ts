@@ -217,6 +217,7 @@ export interface StoredAiSettings {
   readonly enabled: boolean;
   readonly provider: AiProviderId;
   readonly apiKey: string | null;
+  readonly model?: string;
   readonly updatedAt: number;
 }
 
@@ -224,6 +225,7 @@ export interface SaveAiSettingsInput {
   readonly enabled: boolean;
   readonly provider?: AiProviderId;
   readonly apiKey: string | null;
+  readonly model?: string;
   readonly updatedAt?: number;
 }
 
@@ -255,6 +257,14 @@ function normalizeAiApiKey(apiKey: unknown): string | null {
   }
   const trimmed = apiKey.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeAiModel(model: unknown): string | undefined {
+  if (typeof model !== 'string') {
+    return undefined;
+  }
+  const trimmed = model.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
 }
 
 export class LibraryStorageError extends Error {
@@ -1561,6 +1571,7 @@ export function createIndexedDbLibraryStore(
         }
         const apiKey = normalizeAiApiKey(record.apiKey);
         const enabled = apiKey !== null && record.enabled === true;
+        const model = normalizeAiModel(record.model);
         const updatedAt =
           typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0;
         return {
@@ -1568,6 +1579,7 @@ export function createIndexedDbLibraryStore(
           enabled,
           provider: normalizeAiProvider(record.provider),
           apiKey,
+          ...(model !== undefined ? { model } : {}),
           updatedAt,
         };
       } catch (err) {
@@ -1579,6 +1591,7 @@ export function createIndexedDbLibraryStore(
       try {
         const apiKey = normalizeAiApiKey(input.apiKey);
         const enabled = apiKey !== null && input.enabled === true;
+        const model = normalizeAiModel(input.model);
         const updatedAt =
           typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : Date.now();
         const record: StoredAiSettings = {
@@ -1586,6 +1599,7 @@ export function createIndexedDbLibraryStore(
           enabled,
           provider: normalizeAiProvider(input.provider),
           apiKey,
+          ...(model !== undefined ? { model } : {}),
           updatedAt,
         };
         const db = await openDb();

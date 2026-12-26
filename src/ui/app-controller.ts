@@ -1,3 +1,10 @@
+import {
+  AnthropicProviderError,
+  DEFAULT_ANTHROPIC_MODEL,
+  normalizeAnthropicModel,
+  redactApiKey,
+  testAnthropicApiKey,
+} from '../ai';
 import { appTitle } from '../app';
 import { createStoryAnalysisRunner } from '../analysis/analysis-runner';
 import {
@@ -497,6 +504,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onToggleAiEnabled: (enabled) => {
         void handleToggleAiEnabled(enabled);
+      },
+      onSelectAiModel: (model) => {
+        void handleSelectAiModel(model);
+      },
+      onTestAiKey: () => {
+        void handleTestAiKey();
       },
       onNavigatePrevious: () => {
         navigatePrevious();
@@ -2782,25 +2795,44 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   });
 
+  let selectedAiModel: string = DEFAULT_ANTHROPIC_MODEL;
+  let aiTestState: { status: 'idle' | 'testing' | 'success' | 'error'; message: string } = {
+    status: 'idle',
+    message: '',
+  };
+  let aiTestAbortController: AbortController | null = null;
+
+  const cancelInFlightAiTest = (): void => {
+    if (aiTestAbortController) {
+      aiTestAbortController.abort();
+      aiTestAbortController = null;
+    }
+  };
+
   const syncAiSettingsView = (): void => {
     const hasKey = currentAiSettings?.apiKey !== null && currentAiSettings?.apiKey !== undefined;
     readerView.setAiSettings?.({
       enabled: hasKey && currentAiSettings?.enabled === true,
       hasKey,
       maskedKey: hasKey ? maskApiKey(currentAiSettings?.apiKey) : '',
+      model: selectedAiModel,
+      testState: hasKey ? aiTestState : { status: 'idle', message: '' },
     });
   };
 
   const loadAiSettingsFromStorage = async (): Promise<void> => {
     if (typeof store.getAiSettings !== 'function') {
       currentAiSettings = null;
+      selectedAiModel = DEFAULT_ANTHROPIC_MODEL;
       syncAiSettingsView();
       return;
     }
     try {
       currentAiSettings = await store.getAiSettings();
+      selectedAiModel = normalizeAnthropicModel(currentAiSettings?.model);
     } catch {
       currentAiSettings = null;
+      selectedAiModel = DEFAULT_ANTHROPIC_MODEL;
     }
     syncAiSettingsView();
   };
@@ -2810,6 +2842,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (trimmed.length === 0) {
       return;
     }
+    cancelInFlightAiTest();
+    aiTestState = { status: 'idle', message: '' };
     if (typeof store.saveAiSettings !== 'function') {
       announceError('Could not save Anthropic API key because browser storage is unavailable.');
       return;
@@ -2820,7 +2854,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         enabled: nextEnabled,
         provider: 'anthropic',
         apiKey: trimmed,
+        model: selectedAiModel,
       });
+      selectedAiModel = normalizeAnthropicModel(currentAiSettings.model ?? selectedAiModel);
       syncAiSettingsView();
       announceStatus('Saved Anthropic API key in this browser. No network call was made.');
     } catch {
@@ -2843,6 +2879,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         enabled,
         provider: currentAiSettings.provider,
         apiKey: currentAiSettings.apiKey,
+        model: selectedAiModel,
       });
       syncAiSettingsView();
       announceStatus(currentAiSettings.enabled ? 'AI assistance enabled.' : 'AI assistance turned off.');
@@ -2852,7 +2889,98 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const handleSelectAiModel = async (model: string): Promise<void> => {
+    const normalized = normalizeAnthropicModel(model);
+    cancelInFlightAiTest();
+    aiTestState = { status: 'idle', message: '' };
+    selectedAiModel = normalized;
+    if (!currentAiSettings?.apiKey) {
+      syncAiSettingsView();
+      return;
+    }
+    if (typeof store.saveAiSettings !== 'function') {
+      syncAiSettingsView();
+      announceError('Could not save AI model choice because browser storage is unavailable.');
+      return;
+    }
+    try {
+      currentAiSettings = await store.saveAiSettings({
+        enabled: currentAiSettings.enabled,
+        provider: currentAiSettings.provider,
+        apiKey: currentAiSettings.apiKey,
+        model: normalized,
+      });
+      selectedAiModel = normalizeAnthropicModel(currentAiSettings.model ?? normalized);
+      syncAiSettingsView();
+      announceStatus(`Selected Anthropic model ${selectedAiModel}.`);
+    } catch {
+      syncAiSettingsView();
+      announceError('Could not save AI model choice to browser storage.');
+    }
+  };
+
+  const handleTestAiKey = async (): Promise<void> => {
+    const apiKey = currentAiSettings?.apiKey ?? null;
+    if (!apiKey) {
+      aiTestState = {
+        status: 'error',
+        message: 'Save an Anthropic API key before testing the connection.',
+      };
+      syncAiSettingsView();
+      return;
+    }
+
+    cancelInFlightAiTest();
+    const controller = new AbortController();
+    aiTestAbortController = controller;
+    const modelToTest = selectedAiModel;
+
+    aiTestState = {
+      status: 'testing',
+      message: `Testing Anthropic API key with ${modelToTest}…`,
+    };
+    syncAiSettingsView();
+
+    try {
+      const result = await testAnthropicApiKey({
+        apiKey,
+        model: modelToTest,
+        signal: controller.signal,
+      });
+      if (aiTestAbortController !== controller) {
+        return;
+      }
+      aiTestAbortController = null;
+      aiTestState = {
+        status: 'success',
+        message: `Connection succeeded with ${result.model}.`,
+      };
+      syncAiSettingsView();
+    } catch (err) {
+      if (aiTestAbortController !== controller) {
+        return;
+      }
+      aiTestAbortController = null;
+      if (err instanceof AnthropicProviderError && err.code === 'ABORTED') {
+        aiTestState = { status: 'idle', message: '' };
+        syncAiSettingsView();
+        return;
+      }
+      const message =
+        err instanceof AnthropicProviderError
+          ? err.message
+          : redactApiKey('Could not verify your Anthropic API key. Please try again.', apiKey);
+      aiTestState = {
+        status: 'error',
+        message,
+      };
+      syncAiSettingsView();
+    }
+  };
+
   const handleRemoveAiKey = async (): Promise<void> => {
+    cancelInFlightAiTest();
+    aiTestState = { status: 'idle', message: '' };
     if (typeof store.clearAiSettings !== 'function') {
       currentAiSettings = null;
       syncAiSettingsView();
