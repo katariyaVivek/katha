@@ -496,6 +496,7 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await ch2Button.focus();
     await page.keyboard.press('Enter');
     await waitForChapterFrameWithText(page, 'Fourth tide sentence near the breakwater.');
+    await expect(page.locator('#reader-viewport')).toBeFocused();
 
     await page.keyboard.press('Escape');
     await expect(tocPanel).toBeHidden();
@@ -600,6 +601,8 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await expect(firstSearchResult).toBeFocused();
     await page.keyboard.press('Enter');
     await waitForChapterFrameWithText(page, 'First beacon sentence on the stone pier.');
+    await expect(firstSearchResult).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('#reader-viewport')).toBeFocused();
 
     // Clear search via keyboard Space on Clear button
     await searchClear.focus();
@@ -642,6 +645,7 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await expect(jumpBookmark).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(jumpBookmark).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('#reader-viewport')).toBeFocused();
 
     await removeBookmark.focus();
     await page.keyboard.press('Space');
@@ -765,6 +769,7 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await firstJumpBtn.focus();
     await page.keyboard.press('Enter');
     await expect(firstJumpBtn).toHaveAttribute('aria-current', 'true');
+    await expect(page.locator('#reader-viewport')).toBeFocused();
 
     // Open inline note editor via Enter, verify ariaSnapshot() and getByRole(), cancel via keyboard
     await firstEditBtn.focus();
