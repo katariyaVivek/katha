@@ -25,6 +25,7 @@ import {
   createPreHeadSiblingCspBypassEpub,
   createQuotedGtXmlAttributeEpub,
   createRemoteResourceEpub,
+  createRollLazyImageExternalLinkEpub,
   createScriptedSvgSpineFallbackHostileEpub,
   createStandaloneSvgSpineHostileEpub,
   createStyleImportMxssHtmlCharsetEpub,
@@ -881,6 +882,52 @@ test.describe('chapter iframe external link blocking', () => {
 
     expect(page.url()).toBe(pageUrlBefore);
     expect(chapterFrame.url()).toBe(frameUrlBefore);
+    expect(popups).toEqual([]);
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('gates external link clicks in scrolled-continuous FoliateRoll with offscreen loading="lazy" image without 4s stall or remote requests', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const popups: string[] = [];
+    page.on('popup', (popup) => {
+      popups.push(popup.url());
+    });
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'roll-lazy-image-external-link.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createRollLazyImageExternalLinkEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Roll Lazy Image Link Race Fixture' })).toBeVisible();
+    await expect(page.locator('foliate-roll')).toBeVisible();
+    await expect(page.locator('foliate-roll')).toHaveAttribute('mode', 'continuous');
+
+    // Wait for chapter 2's blob: frame to mount with the external link while its offscreen lazy image is still unloaded
+    const chapter2Frame = await waitForBlobChapterFrame(page, '#roll-external-link');
+
+    const pageUrlBefore = page.url();
+    const frameUrlBefore = chapter2Frame.url();
+
+    // Middle-clicking immediately after mount must not navigate, open a popup, or bypass consent
+    await chapter2Frame.locator('#roll-external-link').click({ button: 'middle' });
+    await expect(page.locator('#external-link-dialog')).toBeHidden();
+    expect(page.url()).toBe(pageUrlBefore);
+    expect(chapter2Frame.url()).toBe(frameUrlBefore);
+
+    // Primary clicking immediately after mount must open the consent dialog with zero navigation or remote requests
+    await chapter2Frame.locator('#roll-external-link').click();
+    const dialog = page.locator('#external-link-dialog');
+    await expect(dialog).toBeVisible();
+    await expect(page.locator('#external-link-dialog-url')).toHaveText('https://evil.example/roll-race');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    expect(page.url()).toBe(pageUrlBefore);
+    expect(chapter2Frame.url()).toBe(frameUrlBefore);
     expect(popups).toEqual([]);
     offlineGuard.assertNoBlockedRequests();
   });

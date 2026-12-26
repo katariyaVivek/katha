@@ -1710,6 +1710,88 @@ export function createMalformedOpfPrefixEpub(repetitions = 4_000): Buffer {
   ]);
 }
 
+/**
+ * SEC-02 fixture: `rendition:flow = scrolled-continuous` EPUB (rendered by `FoliateRoll`)
+ * whose chapter contains an external `https://` link above the fold and an offscreen
+ * `<img loading="lazy">` far below the viewport to expose any race between iframe mount,
+ * `waitForDocumentImages`, and `load` / `attachChapterLinkHandler` attachment.
+ */
+export function createRollLazyImageExternalLinkEpub(): Buffer {
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000099</dc:identifier>
+    <dc:title>Roll Lazy Image Link Race Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="rendition:flow">scrolled-continuous</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="pixel" href="pixel.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>
+`;
+
+  const nav = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>
+`;
+
+  const ch1 = wrapChapterXhtml(
+    '',
+    '<h1>Chapter 1</h1><p>Opening section in scrolled-continuous mode.</p>',
+  );
+
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Chapter 2</title>
+    <style>
+      .lazy-spacer { height: 5000px; }
+    </style>
+  </head>
+  <body>
+    <h1>Chapter 2</h1>
+    <p><a id="roll-external-link" href="https://evil.example/roll-race">Open external target</a></p>
+    <div class="lazy-spacer">Offscreen spacer</div>
+    <img id="offscreen-lazy-img" loading="lazy" src="pixel.png" width="10" height="10" alt="Offscreen lazy image" />
+  </body>
+</html>
+`;
+
+  const tinyPng = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    'base64',
+  );
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: nav, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/pixel.png', data: tinyPng, method: ZIP_METHOD_STORE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2120,5 +2202,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Long malformed OPF prefix attribute triggering quadratic regex backtracking',
     expectArchiveValid: true,
     build: () => createMalformedOpfPrefixEpub(),
+  },
+  {
+    id: 'roll-lazy-image-external-link',
+    invariantId: 'SEC-02',
+    threatCategory: 'Scrolled-continuous FoliateRoll chapter with offscreen loading="lazy" image and external link race',
+    expectArchiveValid: true,
+    build: createRollLazyImageExternalLinkEpub,
   },
 ];
