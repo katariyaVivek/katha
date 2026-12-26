@@ -219,13 +219,39 @@ const tidy = obj => {
     return obj
 }
 
+const MAX_PREFIX_ENTRIES = 256
+const MAX_REFINES_DEPTH = 16
+const MAX_REFINES_NODES = 2048
+
+const isAsciiWhitespace = code =>
+    code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d || code === 0x0c
+
 // https://www.w3.org/TR/epub/#sec-prefix-attr
 const getPrefixes = doc => {
     const map = new Map(Object.entries(PREFIX))
     const value = doc.documentElement.getAttributeNS(NS.EPUB, 'prefix')
         || doc.documentElement.getAttribute('prefix')
-    if (value) for (const [, prefix, url] of value
-        .matchAll(/(.+): +(.+)[ \t\r\n]*/g)) map.set(prefix, url)
+    if (!value) return map
+    const len = value.length
+    let i = 0
+    let count = 0
+    const nextToken = () => {
+        while (i < len && isAsciiWhitespace(value.charCodeAt(i))) i++
+        if (i >= len) return null
+        const start = i
+        while (i < len && !isAsciiWhitespace(value.charCodeAt(i))) i++
+        return value.slice(start, i)
+    }
+    let token = nextToken()
+    while (token !== null && count < MAX_PREFIX_ENTRIES) {
+        if (token.length > 1 && token.endsWith(':') && token.indexOf(':') === token.length - 1) {
+            const url = nextToken()
+            if (url === null) break
+            map.set(token.slice(0, -1), url)
+            count++
+        }
+        token = nextToken()
+    }
     return map
 }
 
@@ -267,30 +293,57 @@ const getMetadata = opf => {
     const baseDir = normalizeDir($metadata.getAttribute('dir'))
         ?? normalizeDir(opf.documentElement.getAttribute('dir'))
     const prefixes = getPrefixes(opf)
-    const parse = el => {
+    const refines = Map.groupBy(els.meta ?? [], el => el.getAttribute('refines'))
+    const active = new Set()
+    const cache = new Map()
+    let refinedCount = 0
+    const parse = (el, depth = 0) => {
+        if (active.has(el)) return null
+        if (cache.has(el)) return cache.get(el)
+        if (depth > 0 && (depth > MAX_REFINES_DEPTH || refinedCount >= MAX_REFINES_NODES))
+            return null
+        if (depth > 0) refinedCount++
+        active.add(el)
         const property = el.getAttribute('property')
         const scheme = el.getAttribute('scheme')
-        return {
+        const props = depth < MAX_REFINES_DEPTH && refinedCount < MAX_REFINES_NODES
+            ? getProperties(el, depth + 1) : null
+        active.delete(el)
+        const parsed = {
             property: getPropertyURL(property, prefixes) ?? property,
             scheme: getPropertyURL(scheme, prefixes) ?? scheme,
             lang: el.getAttribute('xml:lang'),
             dir: normalizeDir(el.getAttribute('dir')) ?? baseDir,
             value: getElementText(el),
-            props: getProperties(el),
+            props,
             // `opf:` attributes from EPUB 2 & EPUB 3.1 (removed in EPUB 3.2)
             attrs: Object.fromEntries(Array.from(el.attributes)
                 .filter(attr => attr.namespaceURI === NS.OPF)
                 .map(attr => [attr.localName, attr.value])),
         }
+        cache.set(el, parsed)
+        return parsed
     }
-    const refines = Map.groupBy(els.meta ?? [], el => el.getAttribute('refines'))
-    const getProperties = el => {
-        const els = refines.get(el ? '#' + el.getAttribute('id') : null)
-        if (!els) return null
-        return Object.groupBy(els.map(parse), x => x.property)
+    const getProperties = (el, depth = 0) => {
+        let key = null
+        if (el) {
+            const id = el.getAttribute('id')
+            if (!id) return null
+            key = '#' + id
+        }
+        const list = refines.get(key)
+        if (!list) return null
+        const parsed = []
+        for (const child of list) {
+            if (depth > 0 && refinedCount >= MAX_REFINES_NODES) break
+            const item = parse(child, depth)
+            if (item) parsed.push(item)
+        }
+        if (!parsed.length) return null
+        return Object.groupBy(parsed, x => x.property)
     }
-    const dc = Object.fromEntries(Object.entries(Object.groupBy(els.dc, el => el.localName))
-        .map(([name, els]) => [name, els.map(parse)]))
+    const dc = Object.fromEntries(Object.entries(Object.groupBy(els.dc ?? [], el => el.localName))
+        .map(([name, list]) => [name, list.map(el => parse(el, 0))]))
     const properties = getProperties() ?? {}
     const legacyMeta = Object.fromEntries(els.legacyMeta?.map(el =>
         [el.getAttribute('name'), el.getAttribute('content')]) ?? [])

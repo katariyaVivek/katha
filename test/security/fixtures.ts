@@ -1597,6 +1597,119 @@ export function createUnboundedTocEpub(
   ]);
 }
 
+/**
+ * SEC-03 fixture: structurally valid EPUB whose OPF metadata contains cyclic `<meta refines>`
+ * edges (both self-refining and mutual 2-node cycles) plus a `#null` refinement.
+ */
+export function createCyclicOpfRefinesEpub(): Buffer {
+  const chapter = wrapChapterXhtml('', '<h1>Chapter 1</h1><p>Cyclic OPF metadata refines fixture.</p>');
+  const cyclicOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title id="self-ref">Katha Cyclic Refines Fixture</dc:title>
+    <dc:creator>Idless Author</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta id="self-ref" refines="#self-ref" property="title-type">main</meta>
+    <meta id="cycle-a" property="belongs-to-collection">Cycle Series</meta>
+    <meta id="cycle-b" refines="#cycle-a" property="collection-type">series</meta>
+    <meta id="cycle-a" refines="#cycle-b" property="group-position">1</meta>
+    <meta refines="#null" property="file-as">Should Not Match Missing Id</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: cyclicOpf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: structurally valid EPUB whose OPF metadata forms a duplicate-ID `<meta refines>`
+ * DAG (2 elements per level across `levels` levels), triggering O(2^levels) recursion without memoization.
+ */
+export function createOpfRefinesDagEpub(levels = 18): Buffer {
+  const chapter = wrapChapterXhtml('', '<h1>Chapter 1</h1><p>Duplicate-ID OPF refines DAG fixture.</p>');
+  const metaLines: string[] = [];
+  for (let level = 1; level <= levels; level++) {
+    const target = `#dag-${level - 1}`;
+    metaLines.push(`    <meta id="dag-${level}" refines="${target}" property="custom:branch-a">a-${level}</meta>`);
+    metaLines.push(`    <meta id="dag-${level}" refines="${target}" property="custom:branch-b">b-${level}</meta>`);
+  }
+  const dagOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title id="dag-0">Katha OPF Refines DAG Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+${metaLines.join('\n')}
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: dagOpf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: structurally valid EPUB whose OPF `<package prefix="...">` attribute carries a
+ * long malformed prefix string that triggers quadratic regex backtracking in unguarded parsers.
+ */
+export function createMalformedOpfPrefixEpub(repetitions = 4_000): Buffer {
+  const chapter = wrapChapterXhtml('', '<h1>Chapter 1</h1><p>Long malformed OPF prefix fixture.</p>');
+  const malformedPrefix = 'a: '.repeat(repetitions);
+  const prefixOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid" prefix="${malformedPrefix}">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Malformed OPF Prefix Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: prefixOpf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -1986,5 +2099,26 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Unbounded TOC tree with excessive nodes, deep nesting, and oversized labels',
     expectArchiveValid: true,
     build: () => createUnboundedTocEpub(),
+  },
+  {
+    id: 'cyclic-opf-refines',
+    invariantId: 'SEC-03',
+    threatCategory: 'Cyclic OPF <meta refines> graph triggering unbounded recursion',
+    expectArchiveValid: true,
+    build: createCyclicOpfRefinesEpub,
+  },
+  {
+    id: 'opf-refines-dag',
+    invariantId: 'SEC-03',
+    threatCategory: 'Duplicate-ID OPF <meta refines> DAG causing exponential recursion blowup',
+    expectArchiveValid: true,
+    build: () => createOpfRefinesDagEpub(),
+  },
+  {
+    id: 'malformed-opf-prefix',
+    invariantId: 'SEC-03',
+    threatCategory: 'Long malformed OPF prefix attribute triggering quadratic regex backtracking',
+    expectArchiveValid: true,
+    build: () => createMalformedOpfPrefixEpub(),
   },
 ];
