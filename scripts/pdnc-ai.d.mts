@@ -75,6 +75,11 @@ export function assertFixtureContainsNoSecrets(
   apiKey?: string | null,
 ): void;
 
+export function verifyFilesContainNoSecrets(
+  targets: readonly string[],
+  options?: { cwd?: string; apiKey?: string | null },
+): { filesChecked: string[] };
+
 export function buildPdncFixtureId(
   slug: string,
   chapterNumber: number,

@@ -27,6 +27,9 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+    outputs:
+      has_key: ${{ steps.check-key.outputs.has_key }}
+      artifact_name: ${{ steps.artifact-meta.outputs.artifact_name }}
     steps:
       - name: Check ANTHROPIC_API_KEY secret
         id: check-key
@@ -83,4 +86,113 @@ jobs:
           else
             npm run scores:pdnc -- --strict-fixtures
           fi
-          cat .scores/pdnc.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update baseline, SCORES.md, and ROADMAP.md from replayed scores
+        if: steps.check-key.outputs.has_key == 'true'
+        run: |
+          node scripts/pdnc-record-ai.mjs \
+            --apply-replayed-scores \
+            --replayed-scores .scores/pdnc.json \
+            --baseline scores/baseline.json \
+            --scores-doc docs/SCORES.md \
+            --roadmap ROADMAP.md \
+            --report .scores/pdnc-ai-report.md
+          {
+            echo '```json'
+            cat .scores/pdnc.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify recorded files contain no secrets
+        if: steps.check-key.outputs.has_key == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          node scripts/pdnc-record-ai.mjs \
+            --verify-no-secrets \
+            --fixtures-dir scores/fixtures/pdnc \
+            --check-file scores/baseline.json \
+            --check-file docs/SCORES.md
+
+      - name: Prepare artifact metadata
+        id: artifact-meta
+        if: steps.check-key.outputs.has_key == 'true'
+        run: |
+          echo "artifact_name=pdnc-ai-fixtures-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload recorded fixtures and report artifact
+        if: steps.check-key.outputs.has_key == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.artifact-meta.outputs.artifact_name }}
+          path: |
+            scores/fixtures/pdnc/
+            scores/baseline.json
+            docs/SCORES.md
+            ROADMAP.md
+            .scores/pdnc.json
+            .scores/pdnc-ai-report.md
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 30
+
+  publish-fixtures:
+    name: Commit and push recorded fixtures branch
+    needs: [live-eval]
+    if: needs.live-eval.outputs.has_key == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: true
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: Download recorded fixtures and report artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.live-eval.outputs.artifact_name }}
+          path: /tmp/pdnc-ai-artifact
+
+      - name: Copy recorded fixtures and updated files into workspace
+        run: |
+          rm -rf scores/fixtures/pdnc
+          mkdir -p scores/fixtures/pdnc
+          cp -R /tmp/pdnc-ai-artifact/scores/fixtures/pdnc/. scores/fixtures/pdnc/
+          cp /tmp/pdnc-ai-artifact/scores/baseline.json scores/baseline.json
+          cp /tmp/pdnc-ai-artifact/docs/SCORES.md docs/SCORES.md
+          cp /tmp/pdnc-ai-artifact/ROADMAP.md ROADMAP.md
+
+      - name: Verify every file contains no secrets before committing
+        run: |
+          node scripts/pdnc-record-ai.mjs \
+            --verify-no-secrets \
+            --fixtures-dir scores/fixtures/pdnc \
+            --check-file scores/baseline.json \
+            --check-file docs/SCORES.md
+
+      - name: Commit and push to pdnc-ai-fixtures/<run id>
+        env:
+          BRANCH_NAME: pdnc-ai-fixtures/${{ github.run_id }}
+        run: |
+          if [ "$BRANCH_NAME" = "main" ] || [ "${BRANCH_NAME#pdnc-ai-fixtures/}" = "$BRANCH_NAME" ]; then
+            echo "Refusing to push to invalid branch: $BRANCH_NAME" >&2
+            exit 1
+          fi
+          git checkout -b "$BRANCH_NAME"
+          git add scores/fixtures/pdnc scores/baseline.json docs/SCORES.md ROADMAP.md
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+            echo "No fixture or score changes to commit for branch \`${BRANCH_NAME}\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(scores): record PDNC AI fixtures (run ${GITHUB_RUN_ID})"
+          git push origin "HEAD:refs/heads/${BRANCH_NAME}"
+          echo "Pushed recorded fixtures to branch \`${BRANCH_NAME}\` (no pull request opened automatically)." >> "$GITHUB_STEP_SUMMARY"
