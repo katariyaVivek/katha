@@ -18,7 +18,11 @@ import {
   createNumericXmlEntityTraversalEpub,
   createOpfManifestTraversalEpub,
   createOverlappingRangeEpub,
+  createOversizedDoubleEncodedNavEpub,
   createOversizedOpfEpub,
+  createOversizedPaddedSpineTocNcxEpub,
+  createOversizedQueryNavEpub,
+  createOversizedShadowedSpineTocNcxEpub,
   createPathTraversalEpub,
   createPercentEncodedOpfPathEpub,
   createQuotedGtXmlAttributeEpub,
@@ -30,6 +34,8 @@ import {
   createZipBombEpub,
 } from '../../test/security/fixtures';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../../test/security/zip-builder';
+import { TOC_LIMITS } from './foliate-toc';
+import { EPUB, parseNav, parseNCX, type FoliateTocItem } from './vendor/foliate-js/epub.js';
 import { EPUB_ARCHIVE_LIMITS, validateEpubArchive } from './zip-validator';
 
 describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
@@ -735,5 +741,445 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('rejects all four parser-differential oversized control XML fixtures in both fallback and DOMParser paths', async () => {
+    const cases = [
+      {
+        name: 'query-string nav (nav.xhtml?x=1)',
+        build: () => createOversizedQueryNavEpub(),
+        expectedEntry: 'OEBPS/nav.xhtml',
+      },
+      {
+        name: 'double-encoded nav (nav%25201.xhtml)',
+        build: () => createOversizedDoubleEncodedNavEpub(),
+        expectedEntry: 'OEBPS/nav%201.xhtml',
+      },
+      {
+        name: 'padded spine/@toc (id=" ncx ")',
+        build: () => createOversizedPaddedSpineTocNcxEpub(),
+        expectedEntry: 'OEBPS/toc.ncx',
+      },
+      {
+        name: 'shadowed <dc:spine toc="decoy"/>',
+        build: () => createOversizedShadowedSpineTocNcxEpub(),
+        expectedEntry: 'OEBPS/toc.ncx',
+      },
+    ];
+
+    // 1. Fallback XML scanner path (Node environment without DOMParser)
+    for (const tc of cases) {
+      const res = await validateEpubArchive(tc.build());
+      expect(res.ok, `${tc.name} should fail in fallback path`).toBe(false);
+      expect(
+        res.violations.some((v) => v.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED' && v.entry === tc.expectedEntry),
+        `${tc.name} expected MAX_CONTROL_XML_BYTES_EXCEEDED on ${tc.expectedEntry}, got ${JSON.stringify(res.violations)}`,
+      ).toBe(true);
+    }
+
+    // 2. DOMParser path with full attribute and multi-<*:spine> fidelity
+    class MockDomElement {
+      readonly localName: string;
+      readonly attrs: Map<string, string>;
+      readonly children: MockDomElement[] = [];
+      constructor(localName: string, attrs: Record<string, string> = {}) {
+        this.localName = localName;
+        this.attrs = new Map(Object.entries(attrs));
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      getElementsByTagName(tag: string): MockDomElement[] {
+        const out: MockDomElement[] = [];
+        const walk = (el: MockDomElement): void => {
+          for (const child of el.children) {
+            if (tag === '*' || child.localName === tag) out.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    }
+
+    const parseTagAttrs = (attrText: string): Record<string, string> => {
+      const attrs: Record<string, string> = {};
+      for (const m of attrText.matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g)) {
+        attrs[m[1]!] = m[2]!;
+      }
+      return attrs;
+    };
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(xml: string): { getElementsByTagName: (tag: string) => MockDomElement[] } {
+          const root = new MockDomElement('root');
+          if (xml.includes('<container')) {
+            for (const m of xml.matchAll(/<rootfile\b([^>]*)\/?>/g)) {
+              root.children.push(new MockDomElement('rootfile', parseTagAttrs(m[1]!)));
+            }
+          } else if (xml.includes('<package')) {
+            const manifest = new MockDomElement('manifest');
+            for (const m of xml.matchAll(/<item\b([^>]*)\/?>/g)) {
+              manifest.children.push(new MockDomElement('item', parseTagAttrs(m[1]!)));
+            }
+            root.children.push(manifest);
+            for (const m of xml.matchAll(/<(?:[A-Za-z_][\w.-]*:)?spine\b([^>]*)\/?>/g)) {
+              root.children.push(new MockDomElement('spine', parseTagAttrs(m[1]!)));
+            }
+          }
+          return { getElementsByTagName: (tag: string) => root.getElementsByTagName(tag) };
+        }
+      },
+    );
+    try {
+      for (const tc of cases) {
+        const res = await validateEpubArchive(tc.build());
+        expect(res.ok, `${tc.name} should fail in DOMParser path`).toBe(false);
+        expect(
+          res.violations.some((v) => v.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED' && v.entry === tc.expectedEntry),
+          `${tc.name} (DOMParser) expected MAX_CONTROL_XML_BYTES_EXCEEDED on ${tc.expectedEntry}, got ${JSON.stringify(res.violations)}`,
+        ).toBe(true);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // 3. Valid under-limit EPUBs with query-string nav or percent-encoded nav still pass without false rejections
+    const validQueryNav = createOversizedQueryNavEpub(1024);
+    const validQueryRes = await validateEpubArchive(validQueryNav);
+    expect(validQueryRes.ok).toBe(true);
+    expect(validQueryRes.violations).toEqual([]);
+
+    const validDoubleEncodedNav = createOversizedDoubleEncodedNavEpub(1024);
+    const validDoubleEncodedRes = await validateEpubArchive(validDoubleEncodedNav);
+    expect(validDoubleEncodedRes.ok).toBe(true);
+    expect(validDoubleEncodedRes.violations).toEqual([]);
+  });
+
+  it('rejects oversized control XML in EPUB.#loadXML before DOMParser even when bypassing zip-validator', async () => {
+    const parseCalls: string[] = [];
+    const OPF_NS = 'http://www.idpf.org/2007/opf';
+    const CONTAINER_NS = 'urn:oasis:names:tc:opendocument:xmlns:container';
+
+    class MiniEl {
+      readonly nodeType = 1;
+      readonly localName: string;
+      readonly namespaceURI: string | null;
+      readonly attrs: Map<string, string>;
+      readonly children: MiniEl[] = [];
+      parentNode: MiniEl | null = null;
+      ownerDocument: { documentElement: MiniEl } | null = null;
+      constructor(localName: string, attrs: Record<string, string> = {}, ns: string | null = OPF_NS) {
+        this.localName = localName;
+        this.namespaceURI = ns;
+        this.attrs = new Map(Object.entries(attrs));
+      }
+      append(...nodes: MiniEl[]): this {
+        for (const node of nodes) {
+          node.parentNode = this;
+          this.children.push(node);
+        }
+        return this;
+      }
+      setOwnerDocument(doc: { documentElement: MiniEl }): void {
+        this.ownerDocument = doc;
+        for (const child of this.children) child.setOwnerDocument(doc);
+      }
+      get id(): string {
+        return this.attrs.get('id') ?? '';
+      }
+      get childNodes(): MiniEl[] {
+        return this.children;
+      }
+      get textContent(): string {
+        return '';
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      getAttributeNS(_ns: string, name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      getElementsByTagNameNS(_ns: string, name: string): MiniEl[] {
+        const out: MiniEl[] = [];
+        const walk = (el: MiniEl): void => {
+          for (const child of el.children) {
+            if (name === '*' || child.localName === name) out.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      getElementsByTagName(name: string): MiniEl[] {
+        return this.getElementsByTagNameNS('*', name);
+      }
+    }
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(xml: string): unknown {
+          parseCalls.push(xml.slice(0, 64));
+          if (xml.includes('<container')) {
+            const root = new MiniEl('container', {}, CONTAINER_NS).append(
+              new MiniEl(
+                'rootfile',
+                { 'full-path': 'OEBPS/content.opf', 'media-type': 'application/oebps-package+xml' },
+                CONTAINER_NS,
+              ),
+            );
+            return {
+              documentElement: root,
+              querySelector: () => null,
+              getElementsByTagNameNS: (ns: string, name: string) => root.getElementsByTagNameNS(ns, name),
+            };
+          }
+          if (xml.includes('<package')) {
+            const manifest = new MiniEl('manifest', {}, OPF_NS).append(
+              new MiniEl('item', {
+                id: 'nav',
+                href: 'nav.xhtml',
+                'media-type': 'application/xhtml+xml',
+                properties: 'nav',
+              }),
+              new MiniEl('item', {
+                id: 'ch1',
+                href: 'chapter1.xhtml',
+                'media-type': 'application/xhtml+xml',
+              }),
+            );
+            const spine = new MiniEl('spine', {}, OPF_NS).append(new MiniEl('itemref', { idref: 'ch1' }));
+            const pkg = new MiniEl('package', { version: '3.0' }, OPF_NS).append(manifest, spine);
+            const doc = {
+              documentElement: pkg,
+              querySelector: () => null,
+              lookupNamespaceURI: (p: string | null) => (p === null ? OPF_NS : null),
+              lookupPrefix: () => null,
+              getElementsByTagNameNS: (ns: string, name: string) => pkg.getElementsByTagNameNS(ns, name),
+              getElementsByTagName: (name: string) => pkg.getElementsByTagName(name),
+            };
+            pkg.setOwnerDocument(doc);
+            return doc;
+          }
+          throw new Error('DOMParser must not be called on oversized control XML');
+        }
+      },
+    );
+
+    try {
+      const oversizedPayload = `<html xmlns="http://www.w3.org/1999/xhtml"><!-- ${'x'.repeat(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes + 1024)} --></html>`;
+
+      // 1. Oversized nav.xhtml with honest getSize rejects before loadText and DOMParser
+      parseCalls.length = 0;
+      const loadNavSpy = vi.fn(async (name: string) => {
+        if (name === 'META-INF/container.xml') return '<container/>';
+        if (name === 'OEBPS/content.opf') return '<package/>';
+        if (name === 'OEBPS/nav.xhtml') return oversizedPayload;
+        return null;
+      });
+      const epubWithSize = new EPUB({
+        loadText: loadNavSpy,
+        loadBlob: async () => null,
+        getSize: (name) => (name === 'OEBPS/nav.xhtml' ? Buffer.byteLength(oversizedPayload, 'utf8') : 128),
+      });
+      await expect(epubWithSize.init()).rejects.toMatchObject({ code: 'MAX_CONTROL_XML_BYTES_EXCEEDED' });
+      expect(loadNavSpy).not.toHaveBeenCalledWith('OEBPS/nav.xhtml');
+      expect(parseCalls).toHaveLength(2); // Only container.xml and content.opf
+
+      // 2. Oversized nav.xhtml when getSize lies (returns 0) still rejects before DOMParser
+      parseCalls.length = 0;
+      const epubLyingSize = new EPUB({
+        loadText: async (name) => {
+          if (name === 'META-INF/container.xml') return '<container/>';
+          if (name === 'OEBPS/content.opf') return '<package/>';
+          if (name === 'OEBPS/nav.xhtml') return oversizedPayload;
+          return null;
+        },
+        loadBlob: async () => null,
+        getSize: () => 0,
+      });
+      await expect(epubLyingSize.init()).rejects.toMatchObject({ code: 'MAX_CONTROL_XML_BYTES_EXCEEDED' });
+      expect(parseCalls).toHaveLength(2);
+
+      // 3. Multi-byte UTF-8 control XML whose char length < limit but byte length > limit still rejects before DOMParser
+      parseCalls.length = 0;
+      const multibyteContainer = `<container><!-- ${'€'.repeat(Math.floor(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes / 3) + 1024)} --></container>`;
+      expect(multibyteContainer.length).toBeLessThan(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes);
+      expect(Buffer.byteLength(multibyteContainer, 'utf8')).toBeGreaterThan(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes);
+      const epubMultibyte = new EPUB({
+        loadText: async (name) => (name === 'META-INF/container.xml' ? multibyteContainer : null),
+        loadBlob: async () => null,
+        getSize: () => 0,
+      });
+      await expect(epubMultibyte.init()).rejects.toMatchObject({ code: 'MAX_CONTROL_XML_BYTES_EXCEEDED' });
+      expect(parseCalls).toHaveLength(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('caps node count and nesting depth in parseNav and parseNCX to TOC_LIMITS', () => {
+    const XHTML_NS = 'http://www.w3.org/1999/xhtml';
+    const EPUB_NS = 'http://www.idpf.org/2007/ops';
+    const NCX_NS = 'http://www.daisy.org/z3986/2005/ncx/';
+
+    class SimpleNode {
+      readonly nodeType = 1;
+      readonly localName: string;
+      readonly tagName: string;
+      readonly namespaceURI: string;
+      readonly attrs: Map<string, string>;
+      readonly children: SimpleNode[] = [];
+      readonly text: string;
+      constructor(tagName: string, attrs: Record<string, string> = {}, ns = XHTML_NS, text = '') {
+        this.tagName = tagName;
+        this.localName = tagName.includes(':') ? tagName.split(':')[1]! : tagName;
+        this.namespaceURI = ns;
+        this.attrs = new Map(Object.entries(attrs));
+        this.text = text;
+      }
+      get firstElementChild(): SimpleNode | null {
+        return this.children[0] ?? null;
+      }
+      get textContent(): string {
+        return this.text + this.children.map((c) => c.textContent).join('');
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      getAttributeNS(_ns: string, local: string): string | null {
+        for (const [k, v] of this.attrs.entries()) {
+          if (k === local || k.endsWith(`:${local}`)) return v;
+        }
+        return null;
+      }
+      getElementsByTagNameNS(ns: string, localName: string): SimpleNode[] {
+        const out: SimpleNode[] = [];
+        const walk = (el: SimpleNode): void => {
+          for (const child of el.children) {
+            if ((ns === '*' || child.namespaceURI === ns) && (localName === '*' || child.localName === localName)) {
+              out.push(child);
+            }
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      getElementsByTagName(name: string): SimpleNode[] {
+        return this.getElementsByTagNameNS('*', name);
+      }
+    }
+
+    const countNodes = (items: readonly FoliateTocItem[] | null | undefined): number => {
+      if (!items) return 0;
+      let total = 0;
+      for (const item of items) {
+        total += 1 + countNodes(item.subitems);
+      }
+      return total;
+    };
+
+    const measureDepth = (items: readonly FoliateTocItem[] | null | undefined): number => {
+      if (!items || items.length === 0) return 0;
+      let max = 0;
+      for (const item of items) {
+        max = Math.max(max, 1 + measureDepth(item.subitems));
+      }
+      return max;
+    };
+
+    // 1. parseNav enforces TOC_LIMITS.maxNodes
+    const wideOl = new SimpleNode('ol');
+    for (let i = 0; i < TOC_LIMITS.maxNodes + 500; i++) {
+      const li = new SimpleNode('li');
+      li.children.push(new SimpleNode('a', { href: `ch${i}.xhtml` }, XHTML_NS, `Chapter ${i}`));
+      wideOl.children.push(li);
+    }
+    const wideNav = new SimpleNode('nav', { 'epub:type': 'toc' });
+    wideNav.children.push(wideOl);
+    const wideHtml = new SimpleNode('html');
+    wideHtml.children.push(wideNav);
+    const wideNavDoc = {
+      documentElement: wideHtml,
+      lookupNamespaceURI: (p: string | null) => (p === null ? XHTML_NS : p === 'epub' ? EPUB_NS : null),
+      lookupPrefix: (ns: string) => (ns === EPUB_NS ? 'epub' : null),
+      getElementsByTagNameNS: (ns: string, name: string) => wideHtml.getElementsByTagNameNS(ns, name),
+      getElementsByTagName: (name: string) => wideHtml.getElementsByTagName(name),
+    } as unknown as Document;
+
+    const wideNavResult = parseNav(wideNavDoc);
+    expect(countNodes(wideNavResult.toc)).toBe(TOC_LIMITS.maxNodes);
+
+    // 2. parseNav enforces TOC_LIMITS.maxDepth
+    let deepOl = new SimpleNode('ol');
+    for (let d = 0; d < TOC_LIMITS.maxDepth + 20; d++) {
+      const li = new SimpleNode('li');
+      li.children.push(new SimpleNode('a', { href: `d${d}.xhtml` }, XHTML_NS, `Depth ${d}`));
+      if (d > 0) li.children.push(deepOl);
+      const parentOl = new SimpleNode('ol');
+      parentOl.children.push(li);
+      deepOl = parentOl;
+    }
+    const deepNav = new SimpleNode('nav', { 'epub:type': 'toc' });
+    deepNav.children.push(deepOl);
+    const deepHtml = new SimpleNode('html');
+    deepHtml.children.push(deepNav);
+    const deepNavDoc = {
+      documentElement: deepHtml,
+      lookupNamespaceURI: (p: string | null) => (p === null ? XHTML_NS : p === 'epub' ? EPUB_NS : null),
+      lookupPrefix: (ns: string) => (ns === EPUB_NS ? 'epub' : null),
+      getElementsByTagNameNS: (ns: string, name: string) => deepHtml.getElementsByTagNameNS(ns, name),
+      getElementsByTagName: (name: string) => deepHtml.getElementsByTagName(name),
+    } as unknown as Document;
+
+    const deepNavResult = parseNav(deepNavDoc);
+    expect(measureDepth(deepNavResult.toc)).toBe(TOC_LIMITS.maxDepth);
+
+    // 3. parseNCX enforces TOC_LIMITS.maxNodes
+    const makeNavPoint = (label: string, src: string, child?: SimpleNode): SimpleNode => {
+      const np = new SimpleNode('navPoint', {}, NCX_NS);
+      const navLabel = new SimpleNode('navLabel', {}, NCX_NS);
+      navLabel.children.push(new SimpleNode('text', {}, NCX_NS, label));
+      np.children.push(navLabel, new SimpleNode('content', { src }, NCX_NS));
+      if (child) np.children.push(child);
+      return np;
+    };
+
+    const wideNavMap = new SimpleNode('navMap', {}, NCX_NS);
+    for (let i = 0; i < TOC_LIMITS.maxNodes + 500; i++) {
+      wideNavMap.children.push(makeNavPoint(`Chapter ${i}`, `ch${i}.xhtml`));
+    }
+    const wideNcxRoot = new SimpleNode('ncx', {}, NCX_NS);
+    wideNcxRoot.children.push(wideNavMap);
+    const wideNcxDoc = {
+      documentElement: wideNcxRoot,
+      lookupNamespaceURI: (p: string | null) => (p === null ? NCX_NS : null),
+      lookupPrefix: () => null,
+    } as unknown as Document;
+
+    const wideNcxResult = parseNCX(wideNcxDoc);
+    expect(countNodes(wideNcxResult.toc)).toBe(TOC_LIMITS.maxNodes);
+
+    // 4. parseNCX enforces TOC_LIMITS.maxDepth
+    let deepNavPoint = makeNavPoint('Leaf', 'leaf.xhtml');
+    for (let d = 0; d < TOC_LIMITS.maxDepth + 20; d++) {
+      deepNavPoint = makeNavPoint(`Level ${d}`, `l${d}.xhtml`, deepNavPoint);
+    }
+    const deepNavMap = new SimpleNode('navMap', {}, NCX_NS);
+    deepNavMap.children.push(deepNavPoint);
+    const deepNcxRoot = new SimpleNode('ncx', {}, NCX_NS);
+    deepNcxRoot.children.push(deepNavMap);
+    const deepNcxDoc = {
+      documentElement: deepNcxRoot,
+      lookupNamespaceURI: (p: string | null) => (p === null ? NCX_NS : null),
+      lookupPrefix: () => null,
+    } as unknown as Document;
+
+    const deepNcxResult = parseNCX(deepNcxDoc);
+    expect(measureDepth(deepNcxResult.toc)).toBe(TOC_LIMITS.maxDepth);
   });
 });

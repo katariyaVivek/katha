@@ -506,62 +506,100 @@ const getNavLabel = $a => {
     return normalizeWhitespace(parts.join('')) || normalizeWhitespace($a.getAttribute('title'))
 }
 
-export const parseNav = (doc, resolve = f => f) => {
+const NAV_LIMITS = {
+    maxNodes: 2_000,
+    maxDepth: 16,
+}
+
+export const parseNav = (doc, resolve = f => f, limits = NAV_LIMITS) => {
     const { $, $$, $$$ } = childGetter(doc, NS.XHTML)
     const resolveHref = href => href ? decodeURI(resolve(href)) : null
-    const parseLI = getType => $li => {
-        const $a = $($li, 'a') ?? $($li, 'span')
-        const $ol = $($li, 'ol')
-        const href = resolveHref($a?.getAttribute('href'))
-        const label = getNavLabel($a)
-        const result = { label, href, subitems: parseOL($ol) }
-        if (getType) result.type = $a?.getAttributeNS(NS.EPUB, 'type')?.split(/\s/)
-        return result
+    const maxNodes = limits?.maxNodes ?? NAV_LIMITS.maxNodes
+    const maxDepth = limits?.maxDepth ?? NAV_LIMITS.maxDepth
+    const parseOL = ($ol, getType, depth, state) => {
+        if (!$ol || depth > maxDepth || state.count >= maxNodes) return null
+        const items = []
+        for (const $li of $$($ol, 'li')) {
+            if (state.count >= maxNodes) break
+            state.count += 1
+            const $a = $($li, 'a') ?? $($li, 'span')
+            const $olChild = $($li, 'ol')
+            const href = resolveHref($a?.getAttribute('href'))
+            const label = getNavLabel($a)
+            const subitems = depth < maxDepth && state.count < maxNodes
+                ? parseOL($olChild, false, depth + 1, state)
+                : null
+            const result = { label, href, subitems }
+            if (getType) result.type = $a?.getAttributeNS(NS.EPUB, 'type')?.split(/\s/)
+            items.push(result)
+        }
+        return items
     }
-    const parseOL = ($ol, getType) => $ol ? $$($ol, 'li').map(parseLI(getType)) : null
-    const parseNav = ($nav, getType) => parseOL($($nav, 'ol'), getType)
+    const parseNavElement = ($nav, getType, state = { count: 0 }) =>
+        parseOL($($nav, 'ol'), getType, 1, state)
 
     const $$nav = $$$(doc, 'nav')
-    let toc = null, pageList = null, landmarks = null, others = []
+    let toc = null, pageList = null, landmarks = null
+    const others = []
+    const othersState = { count: 0 }
     for (const $nav of $$nav) {
         const type = $nav.getAttributeNS(NS.EPUB, 'type')?.split(/\s/) ?? []
-        if (type.includes('toc')) toc ??= parseNav($nav)
-        else if (type.includes('page-list')) pageList ??= parseNav($nav)
-        else if (type.includes('landmarks')) landmarks ??= parseNav($nav, true)
-        else others.push({
-            label: getElementText($nav.firstElementChild), type,
-            list: parseNav($nav),
-        })
+        if (type.includes('toc')) toc ??= parseNavElement($nav)
+        else if (type.includes('page-list')) pageList ??= parseNavElement($nav)
+        else if (type.includes('landmarks')) landmarks ??= parseNavElement($nav, true)
+        else if (othersState.count < maxNodes) {
+            others.push({
+                label: getElementText($nav.firstElementChild), type,
+                list: parseNavElement($nav, false, othersState),
+            })
+        }
     }
     return { toc, pageList, landmarks, others }
 }
 
-const parseNCX = (doc, resolve = f => f) => {
+export const parseNCX = (doc, resolve = f => f, limits = NAV_LIMITS) => {
     const { $, $$ } = childGetter(doc, NS.NCX)
     const resolveHref = href => href ? decodeURI(resolve(href)) : null
-    const parseItem = el => {
-        const $label = $(el, 'navLabel')
-        const $content = $(el, 'content')
-        const label = getElementText($label)
-        const href = resolveHref($content.getAttribute('src'))
-        if (el.localName === 'navPoint') {
-            const els = $$(el, 'navPoint')
-            return { label, href, subitems: els.length ? els.map(parseItem) : null }
+    const maxNodes = limits?.maxNodes ?? NAV_LIMITS.maxNodes
+    const maxDepth = limits?.maxDepth ?? NAV_LIMITS.maxDepth
+    const parseItems = (container, itemName, depth, state) => {
+        if (depth > maxDepth || state.count >= maxNodes) return []
+        const items = []
+        for (const el of $$(container, itemName)) {
+            if (state.count >= maxNodes) break
+            state.count += 1
+            const $label = $(el, 'navLabel')
+            const $content = $(el, 'content')
+            const label = getElementText($label)
+            const href = resolveHref($content?.getAttribute('src'))
+            if (el.localName === 'navPoint') {
+                const subitems = depth < maxDepth && state.count < maxNodes
+                    ? parseItems(el, 'navPoint', depth + 1, state)
+                    : []
+                items.push({ label, href, subitems: subitems.length ? subitems : null })
+            } else {
+                items.push({ label, href })
+            }
         }
-        return { label, href }
+        return items
     }
-    const parseList = (el, itemName) => $$(el, itemName).map(parseItem)
     const getSingle = (container, itemName) => {
         const $container = $(doc.documentElement, container)
-        return $container ? parseList($container, itemName) : null
+        return $container ? parseItems($container, itemName, 1, { count: 0 }) : null
+    }
+    const othersState = { count: 0 }
+    const others = []
+    for (const el of $$(doc.documentElement, 'navList')) {
+        if (othersState.count >= maxNodes) break
+        others.push({
+            label: getElementText($(el, 'navLabel')),
+            list: parseItems(el, 'navTarget', 1, othersState),
+        })
     }
     return {
         toc: getSingle('navMap', 'navPoint'),
         pageList: getSingle('pageList', 'pageTarget'),
-        others: $$(doc.documentElement, 'navList').map(el => ({
-            label: getElementText($(el, 'navLabel')),
-            list: parseList(el, 'navTarget'),
-        })),
+        others,
     }
 }
 
@@ -1177,19 +1215,45 @@ const getDisplayOptions = doc => {
     }
 }
 
+const DEFAULT_MAX_CONTROL_XML_BYTES = 2 * 1024 * 1024
+const xmlTextEncoder = new TextEncoder()
+
+const createControlXmlSizeError = (uri, byteLength, limit) => {
+    const err = new Error(`Control XML entry "${uri}" (${byteLength} bytes) exceeds limit (${limit} bytes).`)
+    err.code = 'MAX_CONTROL_XML_BYTES_EXCEEDED'
+    return err
+}
+
 export class EPUB {
     parser = new DOMParser()
     #loader
     #encryption
-    constructor({ loadText, loadBlob, getSize, sha1 }) {
+    #maxControlXmlBytes
+    constructor({ loadText, loadBlob, getSize, sha1, maxControlXmlBytes = DEFAULT_MAX_CONTROL_XML_BYTES }) {
         this.loadText = loadText
         this.loadBlob = loadBlob
         this.getSize = getSize
         this.#encryption = new Encryption(deobfuscators(sha1))
+        this.#maxControlXmlBytes = maxControlXmlBytes
     }
     async #loadXML(uri) {
+        if (typeof this.getSize === 'function') {
+            const declaredSize = this.getSize(uri)
+            if (typeof declaredSize === 'number' && declaredSize > this.#maxControlXmlBytes) {
+                throw createControlXmlSizeError(uri, declaredSize, this.#maxControlXmlBytes)
+            }
+        }
         const str = await this.loadText(uri)
         if (!str) return null
+        if (str.length > this.#maxControlXmlBytes) {
+            throw createControlXmlSizeError(uri, str.length, this.#maxControlXmlBytes)
+        }
+        if (str.length * 3 > this.#maxControlXmlBytes) {
+            const byteLength = xmlTextEncoder.encode(str).byteLength
+            if (byteLength > this.#maxControlXmlBytes) {
+                throw createControlXmlSizeError(uri, byteLength, this.#maxControlXmlBytes)
+            }
+        }
         const doc = this.parser.parseFromString(str, MIME.XML)
         if (doc.querySelector('parsererror'))
             throw new Error(`XML parsing error: ${uri}
@@ -1267,6 +1331,7 @@ ${doc.querySelector('parsererror').innerText}`)
             this.pageList = nav.pageList
             this.landmarks = nav.landmarks
         } catch(e) {
+            if (e?.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED') throw e
             console.warn(e)
         }
         if (!this.toc && ncxPath) try {
@@ -1275,6 +1340,7 @@ ${doc.querySelector('parsererror').innerText}`)
             this.toc = ncx.toc
             this.pageList = ncx.pageList
         } catch(e) {
+            if (e?.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED') throw e
             console.warn(e)
         }
         this.landmarks ??= this.resources.guide
