@@ -6,7 +6,7 @@ import type {
   AnalysisQuotationInput,
   DiscoveredCharacter,
   QuotationAttribution,
-} from '../analysis/types';
+} from '../analysis/types.ts';
 
 export type AiProviderId = 'anthropic' | 'fixture';
 

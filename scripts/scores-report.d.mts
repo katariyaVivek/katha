@@ -7,6 +7,7 @@ export const PDNC_SECTION_END: string;
 export interface PdncSplitSummary {
   novels: number;
   speakerAccuracy: number;
+  aiSpeakerAccuracy?: number;
   characterRecall: number;
   characterPrecision: number;
   characterF1: number;

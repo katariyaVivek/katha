@@ -4,14 +4,14 @@ import {
   isAnthropicModelId,
   normalizeAnthropicModel,
   type AnthropicModelOption,
-} from './anthropic-models';
-import { validateAiStoryAnalysisResponse } from './fixture-provider';
+} from './anthropic-models.ts';
+import { validateAiStoryAnalysisResponse } from './fixture-provider.ts';
 import type {
   AiProvider,
   AiProviderRequestOptions,
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
-} from './types';
+} from './types.ts';
 
 export {
   ANTHROPIC_MODEL_OPTIONS,

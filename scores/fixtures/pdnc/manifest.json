@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "provider": "anthropic",
+  "model": null,
+  "recordedAt": null,
+  "note": "No live model run has been recorded yet. Add the ANTHROPIC_API_KEY repository secret and run the manual 'PDNC AI Live Evaluation' workflow once to record real model fixtures.",
+  "novels": {}
+}

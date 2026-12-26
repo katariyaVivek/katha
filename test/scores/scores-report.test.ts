@@ -236,4 +236,30 @@ describe('scripts/scores-report.mjs unit behavior', () => {
     expect(res.markdown).toContain('| `Emma` | dev | 55.0% | `0.55` |');
     expect(res.markdown).toContain(PDNC_SECTION_END);
   });
+
+  it('includes Speaker Accuracy (AI) column and excludes ai split keys from per-novel rows', () => {
+    const withAi = {
+      ...syntheticScores,
+      'pdnc.speakerAccuracy.ai': { value: 0.72, better: 'higher' as const },
+      'pdnc.speakerAccuracy.ai.dev': { value: 0.7, better: 'higher' as const },
+      'pdnc.speakerAccuracy.ai.heldOut': { value: 0.8, better: 'higher' as const },
+    };
+
+    const pdnc = extractPdncScores(withAi, 'with-ai.json');
+    expect(pdnc.overall.novels).toBe(2);
+    expect(pdnc.overall.aiSpeakerAccuracy).toBe(0.72);
+    expect(pdnc.dev.aiSpeakerAccuracy).toBe(0.7);
+    expect(pdnc.heldOut.aiSpeakerAccuracy).toBe(0.8);
+    expect(pdnc.novels.map((n) => n.slug)).toEqual(['Emma', 'PrideAndPrejudice']);
+
+    const md = buildPdncScoresMarkdown({
+      pdnc,
+      commitSha: 'deadbeef',
+      sourcePath: 'with-ai.json',
+    });
+    expect(md).toContain('| Split | Novels | Speaker Accuracy | Speaker Accuracy (AI) |');
+    expect(md).toContain('| **Overall** | 2 | 60.0% (`0.6`) | 72.0% (`0.72`) |');
+    expect(md).toContain('| Dev | 1 | 55.0% (`0.55`) | 70.0% (`0.7`) |');
+    expect(md).toContain('| Held-out | 1 | 70.0% (`0.7`) | 80.0% (`0.8`) |');
+  });
 });

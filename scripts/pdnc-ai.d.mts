@@ -1,0 +1,122 @@
+import type {
+  AiProvider,
+  AiStoryAnalysisRequest,
+  AiStoryAnalysisResponse,
+} from '../src/ai/types.ts';
+import type { AnalyzeStoryInput, StoryAnalysisResult } from '../src/analysis/types.ts';
+import type { PdncQuotationRecord, PdncSplit } from './pdnc-run.d.mts';
+
+export const DEFAULT_PDNC_FIXTURES_DIR: string;
+export const DEFAULT_MAX_CHAPTER_CHARS: number;
+export const PDNC_FIXTURE_SCHEMA_VERSION: number;
+
+export interface NovelChapterSlice {
+  chapter: number;
+  startOffset: number;
+  endOffset: number;
+}
+
+export interface RecordedPdncChapterFixture {
+  id: string;
+  novel: string;
+  chapter: number;
+  startOffset?: number;
+  endOffset?: number;
+  requestKey: string;
+  response: AiStoryAnalysisResponse;
+}
+
+export interface RecordedPdncNovelFixtureFile {
+  schemaVersion: number;
+  novel: string;
+  chapters: RecordedPdncChapterFixture[];
+}
+
+export interface PdncAiChapterCallbackPayload {
+  slug: string;
+  chapter: number;
+  startOffset: number;
+  endOffset: number;
+  request: AiStoryAnalysisRequest;
+  requestKey: string;
+  targetCount: number;
+  response: AiStoryAnalysisResponse | null;
+  usedAi: boolean;
+  usedFallback: boolean;
+}
+
+export interface EvaluateNovelWithAiInput {
+  slug: string;
+  novelText: string;
+  aliasToCanonicalId: ReadonlyMap<string, string>;
+  quotations: readonly PdncQuotationRecord[];
+  provider?: AiProvider | null;
+  analyze?: (input: AnalyzeStoryInput) => StoryAnalysisResult;
+  maxChapterChars?: number;
+  maxChapters?: number | null;
+  strictFixtures?: boolean;
+  onChapter?: ((payload: PdncAiChapterCallbackPayload) => void) | null;
+}
+
+export interface NovelAiScoreResult {
+  slug: string;
+  split: PdncSplit;
+  correctSpeakers: number;
+  totalQuotations: number;
+  speakerAccuracy: number;
+  chaptersTotal: number;
+  chaptersEvaluated: number;
+  chaptersWithAi: number;
+  chaptersFallback: number;
+}
+
+export function assertFixtureContainsNoSecrets(
+  serializedText: string,
+  apiKey?: string | null,
+): void;
+
+export function buildPdncFixtureId(
+  slug: string,
+  chapterNumber: number,
+  requestKey: string,
+): string;
+
+export function splitNovelIntoChapters(
+  novelText: string,
+  options?: { maxChapterChars?: number },
+): NovelChapterSlice[];
+
+export function parseNovelAiFixtureFile(
+  rawJson: string,
+  source?: string,
+  expectedSlug?: string | null,
+): RecordedPdncNovelFixtureFile;
+
+export function loadNovelAiFixtures(
+  fixturesDir: string,
+  slug: string,
+): RecordedPdncNovelFixtureFile | null;
+
+export function writeNovelAiFixtures(
+  fixturesDir: string,
+  record: {
+    novel: string;
+    chapters: readonly (Omit<RecordedPdncChapterFixture, 'id'> & { id?: string })[];
+  },
+  options?: { apiKey?: string | null },
+): string;
+
+export function writePdncFixtureManifest(
+  fixturesDir: string,
+  manifest: Record<string, unknown>,
+  options?: { apiKey?: string | null },
+): string;
+
+export function createPdncFixtureProviderForNovel(
+  fixturesDir: string,
+  slug: string,
+): AiProvider | null;
+
+export function evaluateNovelWithAi(
+  input: EvaluateNovelWithAiInput,
+): Promise<NovelAiScoreResult>;
