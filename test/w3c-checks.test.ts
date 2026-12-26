@@ -107,6 +107,8 @@ interface MockPageOptions {
   isReadAloudPressed?: () => boolean;
   onReadAloudToggle?: () => void;
   onReadAloudStop?: () => void;
+  onReadAloudNext?: () => void;
+  onTocLinkClick?: (text: string) => void;
   getMolAudioLatest?: () => Record<string, unknown> | null;
   onMolAudioSeek?: (time: number, dispatchTimeUpdate: boolean) => boolean;
 }
@@ -212,6 +214,8 @@ function createMockPage(options: MockPageOptions = {}) {
     isReadAloudPressed,
     onReadAloudToggle,
     onReadAloudStop,
+    onReadAloudNext,
+    onTocLinkClick,
     getMolAudioLatest,
     onMolAudioSeek,
   } = options;
@@ -269,6 +273,16 @@ function createMockPage(options: MockPageOptions = {}) {
       },
       waitFor: async () => undefined,
       focus: async () => undefined,
+      filter: (opts?: { hasText?: string }) => ({
+        first: () => ({
+          waitFor: async () => undefined,
+          click: async () => {
+            if (opts?.hasText) {
+              onTocLinkClick?.(opts.hasText);
+            }
+          },
+        }),
+      }),
       click: async () => {
         if (selector === '#next-section') {
           onNextSection?.();
@@ -280,6 +294,10 @@ function createMockPage(options: MockPageOptions = {}) {
           onReadAloudToggle?.();
         } else if (selector === '#read-aloud-stop') {
           onReadAloudStop?.();
+        } else if (selector === '#read-aloud-next') {
+          onReadAloudNext?.();
+        } else if (selector === '#toc-toggle') {
+          tocPanelVisible = !tocPanelVisible;
         } else if (selector === '#orientation-hint-dismiss') {
           onOrientationDismiss?.();
         } else if (selector === '#fxl-zoom-in' || selector === '#fxl-zoom-out' || selector === '#fxl-zoom-reset') {
@@ -343,11 +361,17 @@ function createMockPage(options: MockPageOptions = {}) {
           return undefined;
         }
         if (src.includes('seekLatest')) {
-          return onMolAudioSeek ? onMolAudioSeek(44.9, true) : true;
+          const match = src.match(/seekLatest\(\s*([0-9.]+)\s*,\s*(true|false)\s*\)/);
+          const seekTime = match ? Number(match[1]) : 44.9;
+          const dispatch = match ? match[2] === 'true' : true;
+          return onMolAudioSeek ? onMolAudioSeek(seekTime, dispatch) : true;
         }
         if (src.includes('getLatest')) {
           return getMolAudioLatest ? getMolAudioLatest() : null;
         }
+      }
+      if (src.includes('#toc-panel')) {
+        return !tocPanelVisible;
       }
       if (src.includes('#toc-list')) {
         return tocResult;
@@ -3032,5 +3056,487 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
         }
       }, 15_000);
     }
+  });
+
+  describe('Media Overlays XHTML, FXL, multi-audio, multi-document, and navigation factories', () => {
+    it('registers all eleven core mol-* checks under group mol', async () => {
+      const mod = await loadChecksModule();
+      const expectedIds = [
+        'mol-timing-synchronization',
+        'mol-timing-synchronization_fxl',
+        'mol-timing-synchronization_multiple_audio',
+        'mol-timing-synchronization_multiple_audio-fxl',
+        'mol-support_xhtml',
+        'mol-support_xhtml-fxl',
+        'mol-support_xhtml-load',
+        'mol-support_xhtml-load-fxl',
+        'mol-support_xhtml-load-next',
+        'mol-support_xhtml-load-next-fxl',
+        'mol-navigation',
+      ];
+      for (const id of expectedIds) {
+        const entry = mod.W3C_CHECKS.find((c) => c.id === id);
+        expect(entry, `missing ${id}`).toBeDefined();
+        expect(entry?.group).toBe('mol');
+      }
+    });
+
+    for (const { id, expectFxl, activeClass, playbackClass } of [
+      { id: 'mol-timing-synchronization', expectFxl: false, activeClass: null, playbackClass: null },
+      { id: 'mol-support_xhtml', expectFxl: false, activeClass: 'active-item', playbackClass: 'rendered-with-mo' },
+      { id: 'mol-support_xhtml-fxl', expectFxl: true, activeClass: 'active-item', playbackClass: 'rendered-with-mo' },
+    ] as const) {
+      it(`${id} passes on real audio progression + highlight transition + clean stop, and fails on stalled audio or missing class/engine`, async () => {
+        const check = await getCheck(id);
+
+        const makePage = (mode: 'pass' | 'stalled-audio' | 'no-transition' | 'missing-fxl' | 'missing-class') => {
+          let onExcerpt = false;
+          let playing = false;
+          let activeId: string | null = null;
+          let pollCount = 0;
+
+          const introFrame = createMockFrame(() => false, 'blob:http://127.0.0.1/content_001.xhtml');
+          const excerptFrame = createMockFrame((fnSource: string) => {
+            if (fnSource.includes("getElementById('mobyexcerpt')")) return true;
+            if (fnSource.includes('hasSvgPb')) return !playing && activeId === null;
+            if (fnSource.includes('.-epub-media-overlay-active')) {
+              if (!activeId) return null;
+              const classes = ['-epub-media-overlay-active'];
+              if (activeClass && mode !== 'missing-class') classes.push(activeClass);
+              const htmlClasses = playbackClass && mode !== 'missing-class' ? [playbackClass] : [];
+              return {
+                id: activeId,
+                text: activeId === 'c01w00001' ? 'Call' : 'me',
+                docText: 'Call me Ishmael.',
+                classes,
+                htmlClasses,
+                bg: 'rgb(13, 146, 95)',
+                color: 'rgb(241, 241, 220)',
+                hasReadAloudAttr: false,
+              };
+            }
+            return null;
+          }, 'blob:http://127.0.0.1/mobydick.xhtml');
+
+          return createMockPage({
+            hasFxl: expectFxl && mode !== 'missing-fxl',
+            getFrames: () => (onExcerpt ? [excerptFrame] : [introFrame]),
+            onNextSection: () => {
+              onExcerpt = true;
+            },
+            isReadAloudPressed: () => playing,
+            onReadAloudToggle: () => {
+              playing = true;
+              activeId = 'c01w00001';
+            },
+            onReadAloudNext: () => {
+              if (mode !== 'no-transition') {
+                activeId = 'c01w00002';
+              }
+            },
+            onReadAloudStop: () => {
+              playing = false;
+              activeId = null;
+            },
+            getMolAudioLatest: () => {
+              pollCount += 1;
+              if (pollCount >= 3 && mode !== 'no-transition') {
+                activeId = 'c01w00002';
+              }
+              return {
+                count: 1,
+                src: 'blob:http://127.0.0.1/mobydick.mp4',
+                readyState: 4,
+                duration: 182,
+                currentTime: mode === 'stalled-audio' ? 29.27 : 29.27 + pollCount * 0.1,
+                paused: false,
+                ended: false,
+                decodedBytes: 2048,
+                error: null,
+              };
+            },
+          });
+        };
+
+        const [passRes, stalledRes, noTransRes, missingClassRes, missingFxlRes] = await Promise.all([
+          check.run(createCtx(makePage('pass'))),
+          check.run(createCtx(makePage('stalled-audio'))),
+          check.run(createCtx(makePage('no-transition'))),
+          activeClass ? check.run(createCtx(makePage('missing-class'))) : Promise.resolve(null),
+          expectFxl ? check.run(createCtx(makePage('missing-fxl'))) : Promise.resolve(null),
+        ]);
+
+        expect(passRes.pass).toBe(true);
+        expect(stalledRes.pass).toBe(false);
+        expect(noTransRes.pass).toBe(false);
+        if (missingClassRes) expect(missingClassRes.pass).toBe(false);
+        if (missingFxlRes) expect(missingFxlRes.pass).toBe(false);
+      }, 20_000);
+    }
+
+    it('mol-timing-synchronization_fxl passes across page_001 -> page_002 -> page_003 and fails if page_003 never activates or FXL is missing', async () => {
+      const check = await getCheck('mol-timing-synchronization_fxl');
+
+      const makePage = (mode: 'pass' | 'stuck-page2' | 'missing-fxl') => {
+        let onPages = false;
+        let playing = false;
+        let activeId: 'first' | 'second' | 'third' | null = null;
+        let pollCount = 0;
+
+        const makeMolFrame = (pageId: 'first' | 'second' | 'third', url: string) =>
+          createMockFrame(
+            (fnSource: string, arg?: unknown) => {
+              if (fnSource.includes('document.getElementById(id)')) return arg === pageId;
+              if (fnSource.includes('hasSvgPb')) return !playing && activeId === null;
+              if (fnSource.includes('.-epub-media-overlay-active')) {
+                if (activeId !== pageId) return null;
+                return {
+                  id: pageId,
+                  classes: ['-epub-media-overlay-active', 'active-item'],
+                  htmlClasses: ['rendered-with-mo'],
+                  bg: 'rgb(13, 146, 95)',
+                  color: 'rgb(241, 241, 220)',
+                  hasReadAloudAttr: false,
+                };
+              }
+              return null;
+            },
+            url,
+            { box: { x: 100, y: 100, width: 500, height: 350 } },
+          );
+
+        const intro = createMockFrame(() => false, 'blob:http://127.0.0.1/content_001.xhtml');
+        const p1 = makeMolFrame('first', 'blob:http://127.0.0.1/page_001.xhtml');
+        const p2 = makeMolFrame('second', 'blob:http://127.0.0.1/page_002.xhtml');
+        const p3 = makeMolFrame('third', 'blob:http://127.0.0.1/page_003.xhtml');
+
+        return createMockPage({
+          hasFxl: mode !== 'missing-fxl',
+          getFrames: () => {
+            if (!onPages) return [intro];
+            if (activeId === 'third') return [p3];
+            return [p1, p2];
+          },
+          onNextSection: () => {
+            onPages = true;
+          },
+          isReadAloudPressed: () => playing,
+          onReadAloudToggle: () => {
+            playing = true;
+            activeId = 'first';
+          },
+          onReadAloudStop: () => {
+            playing = false;
+            activeId = null;
+          },
+          getMolAudioLatest: () => {
+            pollCount += 1;
+            return {
+              count: 1,
+              src: 'blob:http://127.0.0.1/mobydick.mp3',
+              readyState: 4,
+              duration: 87.85,
+              currentTime: 29.3 + pollCount * 0.1,
+              paused: false,
+              ended: false,
+              decodedBytes: 2048,
+              error: null,
+            };
+          },
+          onMolAudioSeek: (t) => {
+            if (t >= 50.5) {
+              if (mode !== 'stuck-page2') activeId = 'third';
+            } else if (t >= 44.8) {
+              activeId = 'second';
+            }
+            return true;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('stuck-page2')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('missing-fxl')))).pass).toBe(false);
+    }, 20_000);
+
+    for (const { id, expectFxl } of [
+      { id: 'mol-timing-synchronization_multiple_audio', expectFxl: false },
+      { id: 'mol-timing-synchronization_multiple_audio-fxl', expectFxl: true },
+    ] as const) {
+      it(`${id} passes on track 1 -> track 2 transition and fails when second audio resource does not change`, async () => {
+        const check = await getCheck(id);
+
+        const makePage = (mode: 'pass' | 'same-src' | 'missing-fxl') => {
+          let onExcerpt = false;
+          let playing = false;
+          let activeId: 'first' | 'third' | 'fourth' | null = null;
+          let trackCount = 1;
+          let trackSrc = 'blob:http://127.0.0.1/mobydick_1.mp3';
+          let pollCount = 0;
+
+          const intro = createMockFrame(() => false, 'blob:http://127.0.0.1/content_001.xhtml');
+          const excerpt = createMockFrame((fnSource: string) => {
+            if (fnSource.includes("getElementById('mobyexcerpt')")) return true;
+            if (fnSource.includes('hasSvgPb')) return !playing && activeId === null;
+            if (fnSource.includes('.-epub-media-overlay-active')) {
+              if (!activeId) return null;
+              return {
+                id: activeId,
+                classes: ['-epub-media-overlay-active', 'active-item'],
+                htmlClasses: ['rendered-with-mo'],
+                bg: 'rgb(13, 146, 95)',
+                color: 'rgb(241, 241, 220)',
+                hasReadAloudAttr: false,
+              };
+            }
+            return null;
+          }, 'blob:http://127.0.0.1/mobydick.xhtml');
+
+          return createMockPage({
+            hasFxl: expectFxl && mode !== 'missing-fxl',
+            getFrames: () => (onExcerpt ? [excerpt] : [intro]),
+            onNextSection: () => {
+              onExcerpt = true;
+            },
+            isReadAloudPressed: () => playing,
+            onReadAloudToggle: () => {
+              playing = true;
+              activeId = 'first';
+            },
+            onReadAloudStop: () => {
+              playing = false;
+              activeId = null;
+            },
+            getMolAudioLatest: () => {
+              pollCount += 1;
+              return {
+                count: trackCount,
+                src: trackSrc,
+                readyState: 4,
+                duration: 87.85,
+                currentTime: (trackCount === 1 ? 29.3 : 0.05) + pollCount * 0.1,
+                paused: false,
+                ended: false,
+                decodedBytes: 2048,
+                error: null,
+              };
+            },
+            onMolAudioSeek: (t) => {
+              if (t >= 87.9) {
+                activeId = 'fourth';
+                if (mode !== 'same-src') {
+                  trackCount = 2;
+                  trackSrc = 'blob:http://127.0.0.1/mobydick_2.mp3';
+                }
+              } else if (t >= 50.5) {
+                activeId = 'third';
+              }
+              return true;
+            },
+          });
+        };
+
+        expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+        expect((await check.run(createCtx(makePage('same-src')))).pass).toBe(false);
+        if (expectFxl) {
+          expect((await check.run(createCtx(makePage('missing-fxl')))).pass).toBe(false);
+        }
+      }, 20_000);
+    }
+
+    for (const { id, expectFxl, separateSmil } of [
+      { id: 'mol-support_xhtml-load', expectFxl: false, separateSmil: false },
+      { id: 'mol-support_xhtml-load-fxl', expectFxl: true, separateSmil: false },
+      { id: 'mol-support_xhtml-load-next', expectFxl: false, separateSmil: true },
+      { id: 'mol-support_xhtml-load-next-fxl', expectFxl: true, separateSmil: true },
+    ] as const) {
+      it(`${id} passes on cross-document handoff and fails when doc2 never activates`, async () => {
+        const check = await getCheck(id);
+
+        const makePage = (mode: 'pass' | 'no-doc2' | 'missing-fxl') => {
+          let section = 0;
+          let playing = false;
+          let activeId: string | null = null;
+          let trackCount = 1;
+          let baseTime = 29.3;
+          let pollCount = 0;
+
+          const intro = createMockFrame(() => false, 'blob:http://127.0.0.1/content_001.xhtml');
+          const doc1 = createMockFrame((fnSource: string, arg?: unknown) => {
+            if (fnSource.includes('document.getElementById(id)')) return arg === 'c01s0008';
+            if (fnSource.includes('hasSvgPb')) return !playing && activeId === null;
+            if (fnSource.includes('.-epub-media-overlay-active')) {
+              if (!activeId || section !== 1) return null;
+              return {
+                id: activeId,
+                text: 'Call me Ishmael.',
+                docText: 'Call me Ishmael.',
+                classes: ['-epub-media-overlay-active', 'active-item'],
+                htmlClasses: ['rendered-with-mo'],
+                bg: 'rgb(13, 146, 95)',
+                color: 'rgb(241, 241, 220)',
+                hasReadAloudAttr: false,
+              };
+            }
+            return null;
+          }, 'blob:http://127.0.0.1/mobydick_1.xhtml');
+
+          const doc2 = createMockFrame((fnSource: string, arg?: unknown) => {
+            if (fnSource.includes('document.getElementById(id)')) return arg === 'c01p0002';
+            if (fnSource.includes('hasSvgPb')) return !playing && activeId === null;
+            if (fnSource.includes('.-epub-media-overlay-active')) {
+              if (!activeId || section !== 2) return null;
+              return {
+                id: activeId,
+                text: 'There now is your insular city.',
+                docText: 'There now is your insular city.',
+                classes: ['-epub-media-overlay-active', 'active-item'],
+                htmlClasses: ['rendered-with-mo'],
+                bg: 'rgb(13, 146, 95)',
+                color: 'rgb(241, 241, 220)',
+                hasReadAloudAttr: false,
+              };
+            }
+            return null;
+          }, 'blob:http://127.0.0.1/mobydick_2.xhtml');
+
+          return createMockPage({
+            hasFxl: expectFxl && mode !== 'missing-fxl',
+            getFrames: () => (section === 0 ? [intro] : section === 1 ? [doc1] : [doc2]),
+            onNextSection: () => {
+              section = 1;
+            },
+            isReadAloudPressed: () => playing,
+            onReadAloudToggle: () => {
+              playing = true;
+              if (section === 2) {
+                activeId = 'c01p0002';
+                baseTime = 106.5;
+                trackCount += 1;
+              } else {
+                activeId = 'c01w00001';
+                baseTime = 29.3;
+              }
+            },
+            onReadAloudStop: () => {
+              playing = false;
+              activeId = null;
+            },
+            getMolAudioLatest: () => {
+              pollCount += 1;
+              return {
+                count: trackCount,
+                src: `blob:http://127.0.0.1/mobydick_${trackCount}.mp4`,
+                readyState: 4,
+                duration: 182,
+                currentTime: baseTime + pollCount * 0.1,
+                paused: false,
+                ended: false,
+                decodedBytes: 2048,
+                error: null,
+              };
+            },
+            onMolAudioSeek: (t) => {
+              if (t >= 106.5) {
+                if (mode !== 'no-doc2') {
+                  section = 2;
+                  activeId = 'c01p0002';
+                  baseTime = 106.5;
+                  if (separateSmil) trackCount += 1;
+                }
+              } else if (t >= 97.5) {
+                activeId = 'c01s0008';
+                baseTime = 98.0;
+              }
+              return true;
+            },
+          });
+        };
+
+        expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+        expect((await check.run(createCtx(makePage('no-doc2')))).pass).toBe(false);
+        if (expectFxl) {
+          expect((await check.run(createCtx(makePage('missing-fxl')))).pass).toBe(false);
+        }
+      }, 20_000);
+    }
+
+    it('mol-navigation passes when TOC click switches playback from ch1 to ch2 and fails if playback stops on navigation', async () => {
+      const check = await getCheck('mol-navigation');
+
+      const makePage = (mode: 'pass' | 'stops-on-nav') => {
+        let chapter = 1;
+        let playing = false;
+        let activeId: string | null = null;
+        let trackCount = 1;
+        let pollCount = 0;
+
+        const makeChapterFrame = (ch: 1 | 2) =>
+          createMockFrame((fnSource: string, arg?: unknown) => {
+            if (fnSource.includes('document.getElementById(id)')) return arg === 'mo-1';
+            if (fnSource.includes('hasSvgPb')) return !playing && activeId === null;
+            if (fnSource.includes('.-epub-media-overlay-active')) {
+              if (!activeId || chapter !== ch) return null;
+              return {
+                id: activeId,
+                text: `Chapter ${ch}`,
+                docText: `Chapter ${ch} content`,
+                classes: ['-epub-media-overlay-active', 'my-active-item'],
+                htmlClasses: ['my-document-playing'],
+                bg: 'rgb(13, 146, 95)',
+                color: 'rgb(241, 241, 220)',
+                hasReadAloudAttr: false,
+              };
+            }
+            return null;
+          }, `blob:http://127.0.0.1/ch${ch}.xhtml`);
+
+        const ch1 = makeChapterFrame(1);
+        const ch2 = makeChapterFrame(2);
+
+        return createMockPage({
+          getFrames: () => [chapter === 1 ? ch1 : ch2],
+          isReadAloudPressed: () => playing,
+          onReadAloudToggle: () => {
+            playing = true;
+            activeId = 'mo-1';
+          },
+          onReadAloudStop: () => {
+            playing = false;
+            activeId = null;
+          },
+          onTocLinkClick: (text) => {
+            if (text === 'Chapter 2') {
+              chapter = 2;
+              if (mode === 'stops-on-nav') {
+                playing = false;
+                activeId = null;
+              } else {
+                playing = true;
+                activeId = 'mo-1';
+                trackCount = 2;
+              }
+            }
+          },
+          getMolAudioLatest: () => {
+            pollCount += 1;
+            return {
+              count: trackCount,
+              src: `blob:http://127.0.0.1/ch${trackCount}.mp3`,
+              readyState: 4,
+              duration: 29,
+              currentTime: 0.05 + pollCount * 0.1,
+              paused: !playing,
+              ended: false,
+              decodedBytes: 2048,
+              error: null,
+            };
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('stops-on-nav')))).pass).toBe(false);
+    }, 20_000);
   });
 });

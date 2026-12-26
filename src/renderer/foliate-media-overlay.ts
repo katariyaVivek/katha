@@ -107,6 +107,21 @@ function hasScrollableRangeRect(range: Range): boolean {
   return false;
 }
 
+function isSectionDocumentHidden(doc: Document): boolean {
+  try {
+    const frameEl = doc.defaultView?.frameElement as HTMLElement | null | undefined;
+    if (!frameEl) {
+      return false;
+    }
+    if (frameEl.style?.display === 'none' || frameEl.parentElement?.style?.display === 'none') {
+      return true;
+    }
+  } catch {
+    // Ignore cross-frame or detached errors
+  }
+  return false;
+}
+
 function findLoadedSectionDocument(
   rendererEl: FoliateRendererElement,
   sectionIndex: number,
@@ -232,6 +247,7 @@ export function createMediaOverlayController(
   let highlightedElement: Element | null = null;
   let playbackActiveDoc: Document | null = null;
   let highlightToken = 0;
+  let inFlightHighlightHref: string | null = null;
   let activeTtsRestart: (() => void) | null = null;
 
   const listeners = new Set<(snapshot: MediaOverlaySnapshot) => void>();
@@ -336,78 +352,87 @@ export function createMediaOverlayController(
     const token = ++highlightToken;
     clearElementHighlight();
     if (!item || typeof item.text !== 'string' || isClosed()) {
+      inFlightHighlightHref = null;
       return;
     }
 
     const { path, fragment } = splitHrefFragment(item.text);
     const sectionIndex = resolveSectionIndexForPath(path);
     if (sectionIndex < 0) {
+      inFlightHighlightHref = null;
       return;
     }
 
+    inFlightHighlightHref = item.text;
     activeSectionIndex = sectionIndex;
     activeHref = item.text;
     emit();
 
-    let rendererEl = getRendererEl();
-    if (!rendererEl) {
-      return;
-    }
-
-    let doc = findLoadedSectionDocument(rendererEl, sectionIndex);
-    if (!doc) {
-      try {
-        await goToSection(sectionIndex);
-      } catch {
-        return;
-      }
-      if (token !== highlightToken || isClosed()) {
-        return;
-      }
-      rendererEl = getRendererEl();
+    try {
+      let rendererEl = getRendererEl();
       if (!rendererEl) {
         return;
       }
-      doc = findLoadedSectionDocument(rendererEl, sectionIndex);
-    }
-    if (!doc || token !== highlightToken || isClosed()) {
-      return;
-    }
 
-    applyPlaybackActiveClass(doc);
-
-    const targetEl = fragment
-      ? (doc.getElementById(fragment) ?? book.getTOCFragment?.(doc, fragment) ?? null)
-      : doc.body;
-    if (!targetEl) {
-      return;
-    }
-
-    targetEl.classList.add(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS);
-    if (customActiveClass && customActiveClass !== DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS) {
-      targetEl.classList.add(customActiveClass);
-    }
-    highlightedElement = targetEl;
-
-    if (typeof doc.createRange === 'function') {
-      try {
-        const range = doc.createRange();
-        range.selectNodeContents(targetEl);
-        if (hasScrollableRangeRect(range)) {
-          const engine = getCurrentEngine();
-          if (engine === 'paginator') {
-            const paginator = rendererEl as Paginator;
-            await paginator.scrollRangeIntoView?.(range);
-          } else if (engine === 'roll') {
-            const roll = rendererEl as FoliateRoll;
-            roll.scrollRangeIntoView?.(sectionIndex, range);
-          } else if (engine === 'fxl') {
-            const fxl = rendererEl as FixedLayout;
-            fxl.scrollRangeIntoView?.(sectionIndex, range);
-          }
+      let doc = findLoadedSectionDocument(rendererEl, sectionIndex);
+      if (!doc || isSectionDocumentHidden(doc)) {
+        try {
+          await goToSection(sectionIndex);
+        } catch {
+          return;
         }
-      } catch {
-        // Non-fatal in minimal DOM environments
+        if (token !== highlightToken || isClosed()) {
+          return;
+        }
+        rendererEl = getRendererEl();
+        if (!rendererEl) {
+          return;
+        }
+        doc = findLoadedSectionDocument(rendererEl, sectionIndex);
+      }
+      if (!doc || token !== highlightToken || isClosed()) {
+        return;
+      }
+
+      applyPlaybackActiveClass(doc);
+
+      const targetEl = fragment
+        ? (doc.getElementById(fragment) ?? book.getTOCFragment?.(doc, fragment) ?? null)
+        : doc.body;
+      if (!targetEl) {
+        return;
+      }
+
+      targetEl.classList.add(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS);
+      if (customActiveClass && customActiveClass !== DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS) {
+        targetEl.classList.add(customActiveClass);
+      }
+      highlightedElement = targetEl;
+
+      if (typeof doc.createRange === 'function') {
+        try {
+          const range = doc.createRange();
+          range.selectNodeContents(targetEl);
+          if (hasScrollableRangeRect(range)) {
+            const engine = getCurrentEngine();
+            if (engine === 'paginator') {
+              const paginator = rendererEl as Paginator;
+              await paginator.scrollRangeIntoView?.(range);
+            } else if (engine === 'roll') {
+              const roll = rendererEl as FoliateRoll;
+              roll.scrollRangeIntoView?.(sectionIndex, range);
+            } else if (engine === 'fxl') {
+              const fxl = rendererEl as FixedLayout;
+              fxl.scrollRangeIntoView?.(sectionIndex, range);
+            }
+          }
+        } catch {
+          // Non-fatal in minimal DOM environments
+        }
+      }
+    } finally {
+      if (token === highlightToken) {
+        inFlightHighlightHref = null;
       }
     }
   };
@@ -417,6 +442,9 @@ export function createMediaOverlayController(
       return;
     }
     const detail = (event as CustomEvent<FoliateMediaOverlayItem | undefined>).detail;
+    if (detail?.text && detail.text === inFlightHighlightHref) {
+      return;
+    }
     void applyHighlightForItem(detail);
   };
 
@@ -431,6 +459,7 @@ export function createMediaOverlayController(
     // Keep going cleanly if an individual audio resource fails; if idle, ignore.
     if (state !== 'idle') {
       highlightToken += 1;
+      inFlightHighlightHref = null;
       state = 'idle';
       clearElementHighlight();
       clearPlaybackActiveClass();
@@ -443,6 +472,7 @@ export function createMediaOverlayController(
       return;
     }
     highlightToken += 1;
+    inFlightHighlightHref = null;
     clearElementHighlight();
     clearPlaybackActiveClass();
     if (state !== 'idle' || activeHref !== null) {
@@ -844,6 +874,7 @@ export function createMediaOverlayController(
 
   const stop = (): void => {
     highlightToken += 1;
+    inFlightHighlightHref = null;
     clearElementHighlight();
     clearPlaybackActiveClass();
     if (state === 'idle') {

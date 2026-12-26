@@ -517,6 +517,111 @@ describe('createMediaOverlayController', () => {
       controller.destroy();
     }
   });
+
+  it('ignores duplicate highlight events for the same href while goToSection is in flight', async () => {
+    const overlay = new FakeOverlay();
+    const page1 = createFakeSectionDoc(['first']);
+    const page3 = createFakeSectionDoc(['third']);
+    let currentIndex = 0;
+    let resolveNav!: () => void;
+    const goToSection = vi.fn(
+      (idx: number) =>
+        new Promise<void>((resolve) => {
+          resolveNav = () => {
+            currentIndex = idx;
+            resolve();
+          };
+        }),
+    );
+
+    const book = {
+      sections: [
+        { id: 'EPUB/page_001.xhtml', mediaOverlay: { href: 'EPUB/mo/mobydick.smil' } },
+        { id: 'EPUB/page_003.xhtml', mediaOverlay: { href: 'EPUB/mo/mobydick.smil' } },
+      ],
+      media: { activeClass: 'active-item', playbackActiveClass: 'rendered-with-mo' },
+      getMediaOverlay: () => overlay,
+    } as unknown as EPUB;
+
+    const controller = createMediaOverlayController({
+      book,
+      getRendererEl: () =>
+        ({
+          getContents: () => [{ index: currentIndex, doc: currentIndex === 0 ? page1.doc : page3.doc }],
+        }) as never,
+      getCurrentEngine: () => 'fxl',
+      goToSection,
+      isClosed: () => false,
+    })!;
+
+    await controller.start(0);
+    overlay.emitHighlight({ text: 'EPUB/page_003.xhtml#third', begin: 50.45, end: 87.85 });
+    // Duplicate highlight event (e.g. from audio 'playing') arrives before goToSection resolves
+    overlay.emitHighlight({ text: 'EPUB/page_003.xhtml#third', begin: 50.45, end: 87.85 });
+
+    expect(goToSection).toHaveBeenCalledTimes(1);
+    expect(goToSection).toHaveBeenCalledWith(1);
+
+    resolveNav();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(page3.elements.get('third')!.classList.contains('-epub-media-overlay-active')).toBe(true);
+    expect(page3.elements.get('third')!.classList.contains('active-item')).toBe(true);
+    expect(page3.documentElement.classList.contains('rendered-with-mo')).toBe(true);
+    controller.destroy();
+  });
+
+  it('navigates via goToSection when a loaded FXL portrait document wrapper is hidden (display: none)', async () => {
+    const overlay = new FakeOverlay();
+    const doc1 = createFakeSectionDoc(['c01s0008']);
+    const doc2 = createFakeSectionDoc(['c01p0002']);
+    const wrapperStyle = { display: 'none' };
+    (doc2.doc as unknown as Record<string, unknown>).defaultView = {
+      frameElement: {
+        style: { display: 'block' },
+        parentElement: { style: wrapperStyle },
+      },
+    };
+
+    const goToSection = vi.fn(async () => {
+      wrapperStyle.display = 'block';
+    });
+
+    const book = {
+      sections: [
+        { id: 'EPUB/mobydick_1.xhtml', mediaOverlay: { href: 'EPUB/mo/mobydick.smil' } },
+        { id: 'EPUB/mobydick_2.xhtml', mediaOverlay: { href: 'EPUB/mo/mobydick.smil' } },
+      ],
+      media: { activeClass: 'active-item', playbackActiveClass: 'rendered-with-mo' },
+      getMediaOverlay: () => overlay,
+    } as unknown as EPUB;
+
+    const controller = createMediaOverlayController({
+      book,
+      getRendererEl: () =>
+        ({
+          getContents: () => [
+            { index: 0, doc: doc1.doc },
+            { index: 1, doc: doc2.doc },
+          ],
+        }) as never,
+      getCurrentEngine: () => 'fxl',
+      goToSection,
+      isClosed: () => false,
+    })!;
+
+    await controller.start(0);
+    overlay.emitHighlight({ text: 'EPUB/mobydick_2.xhtml#c01p0002', begin: 106.45, end: 134.13 });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(goToSection).toHaveBeenCalledTimes(1);
+    expect(goToSection).toHaveBeenCalledWith(1);
+    expect(wrapperStyle.display).toBe('block');
+    expect(doc2.elements.get('c01p0002')!.classList.contains('active-item')).toBe(true);
+    controller.destroy();
+  });
 });
 
 interface SmilNode {
