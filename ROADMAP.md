@@ -45,7 +45,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 
 ## M4: Who's who with the reader's AI
 
-- [ ] Settings › AI: the reader adds their own key (Anthropic first), stored only in the browser; off by default
+- [x] Settings › AI: the reader adds their own key (Anthropic first), stored only in the browser; off by default
 - [ ] AI improves speaker attribution and character descriptions, sent only the text up to the reader's position
 - [ ] Recorded AI answers (fixtures) make every test deterministic and free in CI; a live evaluation runs only when the
       `ANTHROPIC_API_KEY` secret exists
@@ -53,7 +53,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 
 ## M5: Draws the story
 
-- [ ] Relationship map that grows as the reader reads, readable by a screen reader as a list
+- [x] Relationship map that grows as the reader reads, readable by a screen reader as a list
 - [ ] Family tree where the book has families; timeline of events read so far
 - [ ] Illustration of the current scene from the reader's image model, marked as AI-made, with alt text
 - [ ] Score: relationship map edges agree with PDNC addressee pairs at least 70%

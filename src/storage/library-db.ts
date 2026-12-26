@@ -25,11 +25,46 @@ export interface StoredBookMetadata {
 export interface LibraryStorageLimits {
   readonly maxTotalBytes: number;
   readonly maxBookCount: number;
+  readonly maxBookmarksPerBook: number;
+  readonly maxTotalBookmarks: number;
+  readonly maxHighlightsPerBook: number;
+  readonly maxTotalHighlights: number;
+  readonly maxAnalysisCacheEntriesPerBook: number;
+  readonly maxAnalysisCacheEntries: number;
+  readonly maxAnalysisCacheEntryBytes: number;
+  readonly maxAnalysisCacheBytes: number;
 }
+
+export const ANALYSIS_CACHE_VERSION = 2;
+export const MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK = 24;
+
+/** Maximum allowed length (in UTF-16 code units) for persisted record and book identifiers. */
+export const MAX_STORAGE_ID_LENGTH = 128;
+
+export const ANALYSIS_CACHE_LIMITS = {
+  maxIdLength: MAX_STORAGE_ID_LENGTH,
+  maxCharactersPerEntry: 200,
+  maxAliasesPerCharacter: 16,
+  maxMainNameLength: 128,
+  maxAliasLength: 128,
+  maxSectionTitleLength: 256,
+  maxEntryBytes: 64 * 1024, // 64 KiB
+  maxEntriesPerBook: MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK,
+  maxTotalEntries: 200,
+  maxTotalBytes: 4 * 1024 * 1024, // 4 MiB
+} as const;
 
 export const DEFAULT_LIBRARY_STORAGE_LIMITS: LibraryStorageLimits = {
   maxTotalBytes: 500 * 1024 * 1024, // 500 MiB
   maxBookCount: 200,
+  maxBookmarksPerBook: 500,
+  maxTotalBookmarks: 5_000,
+  maxHighlightsPerBook: 1_000,
+  maxTotalHighlights: 10_000,
+  maxAnalysisCacheEntriesPerBook: ANALYSIS_CACHE_LIMITS.maxEntriesPerBook,
+  maxAnalysisCacheEntries: ANALYSIS_CACHE_LIMITS.maxTotalEntries,
+  maxAnalysisCacheEntryBytes: ANALYSIS_CACHE_LIMITS.maxEntryBytes,
+  maxAnalysisCacheBytes: ANALYSIS_CACHE_LIMITS.maxTotalBytes,
 };
 
 export const LIBRARY_METADATA_LIMITS = {
@@ -41,11 +76,13 @@ export const LIBRARY_METADATA_LIMITS = {
 } as const;
 
 export const BOOKMARK_LIMITS = {
+  maxIdLength: MAX_STORAGE_ID_LENGTH,
   maxSectionTitleLength: 256,
   maxSnippetLength: 240,
 } as const;
 
 export const HIGHLIGHT_LIMITS = {
+  maxIdLength: MAX_STORAGE_ID_LENGTH,
   maxSectionTitleLength: 256,
   maxTextLength: 1000,
   maxNoteLength: 4000,
@@ -138,9 +175,6 @@ export interface SaveHighlightInput {
   readonly updatedAt?: number;
 }
 
-export const ANALYSIS_CACHE_VERSION = 2;
-export const MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK = 24;
-
 export interface StoredStoryAnalysisEntry {
   readonly key: string;
   readonly bookId: string;
@@ -176,6 +210,53 @@ export interface ActiveSessionState {
   readonly updatedAt: number;
 }
 
+export type AiProviderId = 'anthropic';
+
+export interface StoredAiSettings {
+  readonly key: 'ai';
+  readonly enabled: boolean;
+  readonly provider: AiProviderId;
+  readonly apiKey: string | null;
+  readonly updatedAt: number;
+}
+
+export interface SaveAiSettingsInput {
+  readonly enabled: boolean;
+  readonly provider?: AiProviderId;
+  readonly apiKey: string | null;
+  readonly updatedAt?: number;
+}
+
+/**
+ * Masks an API key for safe display in the UI.
+ * Never returns the full plaintext key; reveals at most the last 4 characters for keys > 8 characters.
+ */
+export function maskApiKey(apiKey: string | null | undefined): string {
+  if (typeof apiKey !== 'string') {
+    return '';
+  }
+  const trimmed = apiKey.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  if (trimmed.length <= 8) {
+    return '••••••••';
+  }
+  return `••••••••${trimmed.slice(-4)}`;
+}
+
+function normalizeAiProvider(provider: unknown): AiProviderId {
+  return provider === 'anthropic' ? 'anthropic' : 'anthropic';
+}
+
+function normalizeAiApiKey(apiKey: unknown): string | null {
+  if (typeof apiKey !== 'string') {
+    return null;
+  }
+  const trimmed = apiKey.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export class LibraryStorageError extends Error {
   readonly code: 'UNAVAILABLE' | 'QUOTA_EXCEEDED' | 'STORAGE_ERROR';
 
@@ -187,7 +268,8 @@ export class LibraryStorageError extends Error {
 }
 
 const DEFAULT_DB_NAME = 'katha-library';
-const DB_VERSION = 5;
+export const LIBRARY_DB_VERSION = 6;
+const DB_VERSION = LIBRARY_DB_VERSION;
 const STORE_BOOKS = 'books';
 const STORE_BLOBS = 'blobs';
 const STORE_POSITIONS = 'positions';
@@ -198,7 +280,9 @@ const STORE_HIGHLIGHTS = 'highlights';
 const HIGHLIGHTS_BY_BOOK_INDEX = 'by_bookId';
 const STORE_ANALYSIS_CACHE = 'analysisCache';
 const ANALYSIS_CACHE_BY_BOOK_INDEX = 'by_bookId';
+const STORE_AI_SETTINGS = 'aiSettings';
 const ACTIVE_SESSION_KEY = 'active' as const;
+const AI_SETTINGS_KEY = 'ai' as const;
 
 function classifyStorageError(err: unknown, fallbackMessage: string): LibraryStorageError {
   if (err instanceof LibraryStorageError) {
@@ -254,6 +338,9 @@ function validateAndNormalizeBookmarkInput(input: SaveBookmarkInput): StoredBook
   if (bookId.length === 0) {
     throw new LibraryStorageError('STORAGE_ERROR', 'Could not save bookmark: missing book identifier.');
   }
+  if (bookId.length > BOOKMARK_LIMITS.maxIdLength) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save bookmark: book identifier is too long.');
+  }
 
   const trimmedCfi = typeof input.cfi === 'string' ? input.cfi.trim() : '';
   const safeCfi = normalizeReadingPositionCfi(trimmedCfi);
@@ -272,6 +359,9 @@ function validateAndNormalizeBookmarkInput(input: SaveBookmarkInput): StoredBook
   }
 
   const rawId = typeof input.id === 'string' ? input.id.trim() : '';
+  if (rawId.length > BOOKMARK_LIMITS.maxIdLength) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save bookmark: bookmark identifier is too long.');
+  }
   const id = rawId.length > 0 ? rawId : createBookmarkId();
   const clampedTitle =
     typeof input.sectionTitle === 'string'
@@ -338,6 +428,9 @@ function validateAndNormalizeHighlightInput(input: SaveHighlightInput): StoredHi
   if (bookId.length === 0) {
     throw new LibraryStorageError('STORAGE_ERROR', 'Could not save highlight: missing book identifier.');
   }
+  if (bookId.length > HIGHLIGHT_LIMITS.maxIdLength) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save highlight: book identifier is too long.');
+  }
 
   const trimmedCfi = typeof input.cfi === 'string' ? input.cfi.trim() : '';
   const safeCfi = normalizeReadingPositionCfi(trimmedCfi);
@@ -361,6 +454,9 @@ function validateAndNormalizeHighlightInput(input: SaveHighlightInput): StoredHi
   }
 
   const rawId = typeof input.id === 'string' ? input.id.trim() : '';
+  if (rawId.length > HIGHLIGHT_LIMITS.maxIdLength) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save highlight: highlight identifier is too long.');
+  }
   const id = rawId.length > 0 ? rawId : createHighlightId();
   const clampedTitle =
     typeof input.sectionTitle === 'string'
@@ -396,6 +492,110 @@ function sortHighlights(highlights: readonly StoredHighlight[]): StoredHighlight
       a.createdAt - b.createdAt ||
       a.id.localeCompare(b.id),
   );
+}
+
+const UTF8_ENCODER = new TextEncoder();
+
+function estimateSerializedBytes(value: unknown): number {
+  return UTF8_ENCODER.encode(JSON.stringify(value)).byteLength;
+}
+
+function normalizeNonNegativeInt(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : 0;
+}
+
+function normalizeAnalysisLocation(
+  location: WhosWhoCharacter['firstAppearance'] | undefined,
+): WhosWhoCharacter['firstAppearance'] {
+  const sectionIndex = normalizeNonNegativeInt(location?.sectionIndex);
+  const characterOffset = normalizeNonNegativeInt(location?.characterOffset);
+  const clampedTitle =
+    typeof location?.sectionTitle === 'string'
+      ? clampMetadataString(location.sectionTitle, ANALYSIS_CACHE_LIMITS.maxSectionTitleLength)
+      : '';
+  const sectionTitle = clampedTitle.length > 0 ? clampedTitle : `Section ${sectionIndex + 1}`;
+  return {
+    sectionIndex,
+    characterOffset,
+    sectionTitle,
+  };
+}
+
+function normalizeAnalysisCharacter(character: WhosWhoCharacter, index: number): WhosWhoCharacter {
+  const clampedId =
+    typeof character.id === 'string'
+      ? clampMetadataString(character.id, ANALYSIS_CACHE_LIMITS.maxIdLength)
+      : '';
+  const id = clampedId.length > 0 ? clampedId : `char-${index}`;
+  const mainName =
+    typeof character.mainName === 'string'
+      ? clampMetadataString(character.mainName, ANALYSIS_CACHE_LIMITS.maxMainNameLength)
+      : '';
+
+  const aliases: string[] = [];
+  if (Array.isArray(character.aliases)) {
+    for (const rawAlias of character.aliases) {
+      if (aliases.length >= ANALYSIS_CACHE_LIMITS.maxAliasesPerCharacter) {
+        break;
+      }
+      if (typeof rawAlias !== 'string') {
+        continue;
+      }
+      const clampedAlias = clampMetadataString(rawAlias, ANALYSIS_CACHE_LIMITS.maxAliasLength);
+      if (clampedAlias.length > 0) {
+        aliases.push(clampedAlias);
+      }
+    }
+  }
+
+  return {
+    id,
+    mainName,
+    aliases,
+    firstAppearanceOffset: normalizeNonNegativeInt(character.firstAppearanceOffset),
+    lastAppearanceOffset: normalizeNonNegativeInt(character.lastAppearanceOffset),
+    mentionCount: normalizeNonNegativeInt(character.mentionCount),
+    firstAppearance: normalizeAnalysisLocation(character.firstAppearance),
+    lastAppearance: normalizeAnalysisLocation(character.lastAppearance),
+  };
+}
+
+function buildBoundedStoryAnalysisRecord(
+  base: Omit<StoredStoryAnalysisEntry, 'characters'>,
+  rawCharacters: readonly WhosWhoCharacter[],
+  maxEntryBytes: number,
+): StoredStoryAnalysisEntry {
+  const capped = rawCharacters
+    .slice(0, ANALYSIS_CACHE_LIMITS.maxCharactersPerEntry)
+    .map((character, index) => normalizeAnalysisCharacter(character, index));
+
+  const fullRecord: StoredStoryAnalysisEntry = {
+    ...base,
+    characters: capped,
+  };
+  if (estimateSerializedBytes(fullRecord) <= maxEntryBytes) {
+    return fullRecord;
+  }
+
+  let low = 0;
+  let high = capped.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    const candidate: StoredStoryAnalysisEntry = {
+      ...base,
+      characters: capped.slice(0, mid),
+    };
+    if (estimateSerializedBytes(candidate) <= maxEntryBytes) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+
+  return {
+    ...base,
+    characters: capped.slice(0, low),
+  };
 }
 
 function clampMetadataString(value: string, maxLength: number): string {
@@ -520,6 +720,9 @@ export interface LibraryStore {
   ): Promise<StoredStoryAnalysisEntry | null>;
   saveStoryAnalysis?(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
   deleteStoryAnalysisForBook?(bookId: string): Promise<void>;
+  getAiSettings?(): Promise<StoredAiSettings | null>;
+  saveAiSettings?(input: SaveAiSettingsInput): Promise<StoredAiSettings>;
+  clearAiSettings?(): Promise<void>;
   pruneOrphanedRecords?(): Promise<void>;
 }
 
@@ -534,6 +737,9 @@ export interface IndexedDbLibraryStore extends LibraryStore {
   ): Promise<StoredStoryAnalysisEntry | null>;
   saveStoryAnalysis(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
   deleteStoryAnalysisForBook(bookId: string): Promise<void>;
+  getAiSettings(): Promise<StoredAiSettings | null>;
+  saveAiSettings(input: SaveAiSettingsInput): Promise<StoredAiSettings>;
+  clearAiSettings(): Promise<void>;
   pruneOrphanedRecords(): Promise<void>;
 }
 
@@ -548,6 +754,18 @@ export function createIndexedDbLibraryStore(
   const effectiveLimits: LibraryStorageLimits = {
     maxTotalBytes: limits?.maxTotalBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalBytes,
     maxBookCount: limits?.maxBookCount ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookCount,
+    maxBookmarksPerBook: limits?.maxBookmarksPerBook ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxBookmarksPerBook,
+    maxTotalBookmarks: limits?.maxTotalBookmarks ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalBookmarks,
+    maxHighlightsPerBook: limits?.maxHighlightsPerBook ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxHighlightsPerBook,
+    maxTotalHighlights: limits?.maxTotalHighlights ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalHighlights,
+    maxAnalysisCacheEntriesPerBook:
+      limits?.maxAnalysisCacheEntriesPerBook ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAnalysisCacheEntriesPerBook,
+    maxAnalysisCacheEntries:
+      limits?.maxAnalysisCacheEntries ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAnalysisCacheEntries,
+    maxAnalysisCacheEntryBytes:
+      limits?.maxAnalysisCacheEntryBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAnalysisCacheEntryBytes,
+    maxAnalysisCacheBytes:
+      limits?.maxAnalysisCacheBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAnalysisCacheBytes,
   };
   let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -608,6 +826,9 @@ export function createIndexedDbLibraryStore(
           if (analysisStore && !analysisStore.indexNames.contains(ANALYSIS_CACHE_BY_BOOK_INDEX)) {
             analysisStore.createIndex(ANALYSIS_CACHE_BY_BOOK_INDEX, 'bookId', { unique: false });
           }
+        }
+        if (!db.objectStoreNames.contains(STORE_AI_SETTINGS)) {
+          db.createObjectStore(STORE_AI_SETTINGS, { keyPath: 'key' });
         }
       };
 
@@ -987,7 +1208,29 @@ export function createIndexedDbLibraryStore(
               'Could not save bookmark because the book is no longer in the library.',
             );
           }
-          tx.objectStore(STORE_BOOKMARKS).put(record);
+          const bookmarksStore = tx.objectStore(STORE_BOOKMARKS);
+          const existingBookmarks = await requestToPromise<StoredBookmark[]>(bookmarksStore.getAll());
+          const existingRecord = existingBookmarks.find(
+            (item) => item && typeof item === 'object' && item.id === record.id,
+          );
+          if (!existingRecord && existingBookmarks.length >= effectiveLimits.maxTotalBookmarks) {
+            throw new LibraryStorageError(
+              'QUOTA_EXCEEDED',
+              `You have reached the limit of ${effectiveLimits.maxTotalBookmarks} saved bookmarks. Remove an existing bookmark to save a new one.`,
+            );
+          }
+          if (!existingRecord || existingRecord.bookId !== record.bookId) {
+            const bookBookmarkCount = existingBookmarks.filter(
+              (item) => item && typeof item === 'object' && item.bookId === record.bookId,
+            ).length;
+            if (bookBookmarkCount >= effectiveLimits.maxBookmarksPerBook) {
+              throw new LibraryStorageError(
+                'QUOTA_EXCEEDED',
+                `This book has reached its limit of ${effectiveLimits.maxBookmarksPerBook} bookmarks. Remove an existing bookmark to save a new one.`,
+              );
+            }
+          }
+          bookmarksStore.put(record);
           await done;
           return record;
         } catch (err) {
@@ -1077,7 +1320,29 @@ export function createIndexedDbLibraryStore(
               'Could not save highlight because the book is no longer in the library.',
             );
           }
-          tx.objectStore(STORE_HIGHLIGHTS).put(record);
+          const highlightsStore = tx.objectStore(STORE_HIGHLIGHTS);
+          const existingHighlights = await requestToPromise<StoredHighlight[]>(highlightsStore.getAll());
+          const existingRecord = existingHighlights.find(
+            (item) => item && typeof item === 'object' && item.id === record.id,
+          );
+          if (!existingRecord && existingHighlights.length >= effectiveLimits.maxTotalHighlights) {
+            throw new LibraryStorageError(
+              'QUOTA_EXCEEDED',
+              `You have reached the limit of ${effectiveLimits.maxTotalHighlights} saved highlights. Remove an existing highlight to save a new one.`,
+            );
+          }
+          if (!existingRecord || existingRecord.bookId !== record.bookId) {
+            const bookHighlightCount = existingHighlights.filter(
+              (item) => item && typeof item === 'object' && item.bookId === record.bookId,
+            ).length;
+            if (bookHighlightCount >= effectiveLimits.maxHighlightsPerBook) {
+              throw new LibraryStorageError(
+                'QUOTA_EXCEEDED',
+                `This book has reached its limit of ${effectiveLimits.maxHighlightsPerBook} highlights. Remove an existing highlight to save a new one.`,
+              );
+            }
+          }
+          highlightsStore.put(record);
           await done;
           return record;
         } catch (err) {
@@ -1117,6 +1382,7 @@ export function createIndexedDbLibraryStore(
         const trimmedBookId = typeof bookId === 'string' ? bookId.trim() : '';
         if (
           trimmedBookId.length === 0 ||
+          trimmedBookId.length > ANALYSIS_CACHE_LIMITS.maxIdLength ||
           !Number.isInteger(sectionIndex) ||
           sectionIndex < 0 ||
           !Number.isInteger(characterOffset) ||
@@ -1155,6 +1421,9 @@ export function createIndexedDbLibraryStore(
         if (bookId.length === 0) {
           throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache story analysis: missing book identifier.');
         }
+        if (bookId.length > ANALYSIS_CACHE_LIMITS.maxIdLength) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache story analysis: book identifier is too long.');
+        }
         if (!Number.isInteger(input.sectionIndex) || input.sectionIndex < 0) {
           throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache story analysis: invalid section index.');
         }
@@ -1170,55 +1439,91 @@ export function createIndexedDbLibraryStore(
           typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt)
             ? input.updatedAt
             : Date.now();
-        const record: StoredStoryAnalysisEntry = {
-          key,
-          bookId,
-          sectionIndex: input.sectionIndex,
-          characterOffset: input.characterOffset,
-          textLength: input.textLength,
-          analysisVersion: input.analysisVersion ?? ANALYSIS_CACHE_VERSION,
-          characters: input.characters.map((character) => ({
-            id: character.id,
-            mainName: character.mainName,
-            aliases: [...character.aliases],
-            firstAppearanceOffset: character.firstAppearanceOffset,
-            lastAppearanceOffset: character.lastAppearanceOffset,
-            mentionCount: character.mentionCount,
-            firstAppearance: { ...character.firstAppearance },
-            lastAppearance: { ...character.lastAppearance },
-          })),
-          updatedAt,
-        };
+        const maxEntryBytes = Math.min(
+          effectiveLimits.maxAnalysisCacheEntryBytes,
+          effectiveLimits.maxAnalysisCacheBytes,
+        );
+        const record = buildBoundedStoryAnalysisRecord(
+          {
+            key,
+            bookId,
+            sectionIndex: input.sectionIndex,
+            characterOffset: input.characterOffset,
+            textLength: input.textLength,
+            analysisVersion: input.analysisVersion ?? ANALYSIS_CACHE_VERSION,
+            updatedAt,
+          },
+          Array.isArray(input.characters) ? input.characters : [],
+          maxEntryBytes,
+        );
 
         const db = await openDb();
         const tx = db.transaction([STORE_BOOKS, STORE_ANALYSIS_CACHE], 'readwrite');
         const done = transactionComplete(tx);
-        const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
-          tx.objectStore(STORE_BOOKS).get(bookId) as IDBRequest<StoredBookMetadata | undefined>,
-        );
-        if (existingBook) {
-          const store = tx.objectStore(STORE_ANALYSIS_CACHE);
-          const existingEntries = await requestToPromise<StoredStoryAnalysisEntry[]>(
-            store.index(ANALYSIS_CACHE_BY_BOOK_INDEX).getAll(bookId),
+        try {
+          const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
+            tx.objectStore(STORE_BOOKS).get(bookId) as IDBRequest<StoredBookMetadata | undefined>,
           );
+          if (existingBook) {
+            const store = tx.objectStore(STORE_ANALYSIS_CACHE);
+            const allEntries = await requestToPromise<StoredStoryAnalysisEntry[]>(store.getAll());
 
-          const keysToEvict: string[] = [];
-          const otherEntries = existingEntries
-            .filter((entry) => entry && typeof entry.key === 'string' && entry.key !== key)
-            .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-          if (otherEntries.length >= MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK) {
-            for (const stale of otherEntries.slice(MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK - 1)) {
-              keysToEvict.push(stale.key);
+            const compareNewestFirst = (a: StoredStoryAnalysisEntry, b: StoredStoryAnalysisEntry): number =>
+              (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || b.key.localeCompare(a.key);
+
+            const otherEntries = allEntries.filter(
+              (entry) => entry && typeof entry.key === 'string' && entry.key !== key,
+            );
+            const keysToEvict = new Set<string>();
+
+            // Per-book entry count cap
+            const maxPerBook = Math.max(1, effectiveLimits.maxAnalysisCacheEntriesPerBook);
+            const otherBookEntries = otherEntries
+              .filter((entry) => entry.bookId === bookId)
+              .sort(compareNewestFirst);
+            if (otherBookEntries.length >= maxPerBook) {
+              for (const stale of otherBookEntries.slice(maxPerBook - 1)) {
+                keysToEvict.add(stale.key);
+              }
+            }
+
+            // Global entry count and serialized byte caps across all books
+            const maxTotalEntries = Math.max(1, effectiveLimits.maxAnalysisCacheEntries);
+            const maxTotalBytes = effectiveLimits.maxAnalysisCacheBytes;
+            const remainingGlobalEntries = otherEntries
+              .filter((entry) => !keysToEvict.has(entry.key))
+              .sort(compareNewestFirst);
+
+            let keptCount = 1; // reserve slot for `record`
+            let keptBytes = estimateSerializedBytes(record);
+            for (const entry of remainingGlobalEntries) {
+              const entryBytes = estimateSerializedBytes(entry);
+              if (keptCount + 1 > maxTotalEntries || keptBytes + entryBytes > maxTotalBytes) {
+                keysToEvict.add(entry.key);
+              } else {
+                keptCount += 1;
+                keptBytes += entryBytes;
+              }
+            }
+
+            store.put(record);
+            for (const staleKey of keysToEvict) {
+              store.delete(staleKey);
             }
           }
-
-          store.put(record);
-          for (const staleKey of keysToEvict) {
-            store.delete(staleKey);
+          await done;
+          return record;
+        } catch (err) {
+          done.catch(() => undefined);
+          if (typeof tx.abort === 'function') {
+            try {
+              tx.abort();
+            } catch {
+              // Ignore InvalidStateError if the transaction already finished or aborted.
+            }
           }
+          throw err;
         }
-        await done;
-        return record;
       } catch (err) {
         throw classifyStorageError(err, 'Could not cache story analysis in browser storage.');
       }
@@ -1239,6 +1544,70 @@ export function createIndexedDbLibraryStore(
         await done;
       } catch (err) {
         throw classifyStorageError(err, 'Could not remove cached story analysis from browser storage.');
+      }
+    },
+
+    async getAiSettings(): Promise<StoredAiSettings | null> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readonly');
+        const done = transactionComplete(tx);
+        const record = await requestToPromise<StoredAiSettings | undefined>(
+          tx.objectStore(STORE_AI_SETTINGS).get(AI_SETTINGS_KEY) as IDBRequest<StoredAiSettings | undefined>,
+        );
+        await done;
+        if (!record || typeof record !== 'object') {
+          return null;
+        }
+        const apiKey = normalizeAiApiKey(record.apiKey);
+        const enabled = apiKey !== null && record.enabled === true;
+        const updatedAt =
+          typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0;
+        return {
+          key: AI_SETTINGS_KEY,
+          enabled,
+          provider: normalizeAiProvider(record.provider),
+          apiKey,
+          updatedAt,
+        };
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read AI settings from browser storage.');
+      }
+    },
+
+    async saveAiSettings(input: SaveAiSettingsInput): Promise<StoredAiSettings> {
+      try {
+        const apiKey = normalizeAiApiKey(input.apiKey);
+        const enabled = apiKey !== null && input.enabled === true;
+        const updatedAt =
+          typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : Date.now();
+        const record: StoredAiSettings = {
+          key: AI_SETTINGS_KEY,
+          enabled,
+          provider: normalizeAiProvider(input.provider),
+          apiKey,
+          updatedAt,
+        };
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_AI_SETTINGS).put(record);
+        await done;
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save AI settings to browser storage.');
+      }
+    },
+
+    async clearAiSettings(): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_AI_SETTINGS).delete(AI_SETTINGS_KEY);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not remove AI settings from browser storage.');
       }
     },
 

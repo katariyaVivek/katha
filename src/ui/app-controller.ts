@@ -38,9 +38,11 @@ import {
   LibraryStorageError,
   loadExplicitLayoutPreference,
   loadReadingPreferences,
+  maskApiKey,
   saveReadingPreferences,
   type LibraryStore,
   type ReadingPositionStore,
+  type StoredAiSettings,
   type StoredBookmark,
   type StoredBookMetadata,
   type StoredBookRecord,
@@ -182,6 +184,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let preferredTheme: ReadingTheme | undefined = initialPrefs.theme;
   let preferredReadAloudRate: number = initialPrefs.readAloudRate ?? DEFAULT_READ_ALOUD_RATE;
   let preferredReadAloudVoiceURI: string | undefined = initialPrefs.readAloudVoiceURI;
+  let currentAiSettings: StoredAiSettings | null = null;
   let preferredReadAloudAnnounceImages: boolean =
     initialPrefs.readAloudAnnounceImages ?? DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES;
   let preferredReadAloudHighlightStyle: ReadAloudHighlightStyle =
@@ -485,6 +488,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onTypographyReset: () => {
         resetReadingSettings();
+      },
+      onSaveAiKey: (apiKey) => {
+        void handleSaveAiKey(apiKey);
+      },
+      onRemoveAiKey: () => {
+        void handleRemoveAiKey();
+      },
+      onToggleAiEnabled: (enabled) => {
+        void handleToggleAiEnabled(enabled);
       },
       onNavigatePrevious: () => {
         navigatePrevious();
@@ -2757,11 +2769,98 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   });
 
+  const syncAiSettingsView = (): void => {
+    const hasKey = currentAiSettings?.apiKey !== null && currentAiSettings?.apiKey !== undefined;
+    readerView.setAiSettings?.({
+      enabled: hasKey && currentAiSettings?.enabled === true,
+      hasKey,
+      maskedKey: hasKey ? maskApiKey(currentAiSettings?.apiKey) : '',
+    });
+  };
+
+  const loadAiSettingsFromStorage = async (): Promise<void> => {
+    if (typeof store.getAiSettings !== 'function') {
+      currentAiSettings = null;
+      syncAiSettingsView();
+      return;
+    }
+    try {
+      currentAiSettings = await store.getAiSettings();
+    } catch {
+      currentAiSettings = null;
+    }
+    syncAiSettingsView();
+  };
+
+  const handleSaveAiKey = async (apiKey: string): Promise<void> => {
+    const trimmed = apiKey.trim();
+    if (trimmed.length === 0) {
+      return;
+    }
+    if (typeof store.saveAiSettings !== 'function') {
+      announceError('Could not save Anthropic API key because browser storage is unavailable.');
+      return;
+    }
+    try {
+      const nextEnabled = currentAiSettings?.enabled === true;
+      currentAiSettings = await store.saveAiSettings({
+        enabled: nextEnabled,
+        provider: 'anthropic',
+        apiKey: trimmed,
+      });
+      syncAiSettingsView();
+      announceStatus('Saved Anthropic API key in this browser. No network call was made.');
+    } catch {
+      announceError('Could not save Anthropic API key to browser storage.');
+    }
+  };
+
+  const handleToggleAiEnabled = async (enabled: boolean): Promise<void> => {
+    if (!currentAiSettings?.apiKey) {
+      syncAiSettingsView();
+      return;
+    }
+    if (typeof store.saveAiSettings !== 'function') {
+      announceError('Could not update AI settings because browser storage is unavailable.');
+      syncAiSettingsView();
+      return;
+    }
+    try {
+      currentAiSettings = await store.saveAiSettings({
+        enabled,
+        provider: currentAiSettings.provider,
+        apiKey: currentAiSettings.apiKey,
+      });
+      syncAiSettingsView();
+      announceStatus(currentAiSettings.enabled ? 'AI assistance enabled.' : 'AI assistance turned off.');
+    } catch {
+      syncAiSettingsView();
+      announceError('Could not update AI settings in browser storage.');
+    }
+  };
+
+  const handleRemoveAiKey = async (): Promise<void> => {
+    if (typeof store.clearAiSettings !== 'function') {
+      currentAiSettings = null;
+      syncAiSettingsView();
+      return;
+    }
+    try {
+      await store.clearAiSettings();
+      currentAiSettings = null;
+      syncAiSettingsView();
+      announceStatus('Removed Anthropic API key from this browser. AI assistance is off.');
+    } catch {
+      announceError('Could not remove Anthropic API key from browser storage.');
+    }
+  };
+
   // Initialize title, reconcile persisted reading state, and restore active book if present
   const initializeApp = async (): Promise<void> => {
     const [reconciled] = await Promise.all([
       positionStore.reconcileOnStartup().catch(() => ({ activeBookId: null, positions: new Map() })),
       refreshLibraryList(),
+      loadAiSettingsFromStorage(),
     ]);
     if (reconciled.activeBookId && openRequestToken === 0) {
       await openStoredBook(reconciled.activeBookId, true);

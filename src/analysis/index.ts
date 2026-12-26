@@ -12,6 +12,13 @@ import type {
 export { discoverCharacters } from './characters.ts';
 export { extractQuotations } from './quotations.ts';
 export { extractCharacterRelations } from './relations.ts';
+export {
+  buildRelationshipMap,
+  type RelationshipMap,
+  type RelationshipMapEdge,
+  type RelationshipMapInput,
+  type RelationshipMapNode,
+} from './relationship-map.ts';
 export type {
   AnalysisQuotationInput,
   AnalyzeStoryInput,

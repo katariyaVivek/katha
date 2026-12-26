@@ -3,6 +3,7 @@ export interface FoliateLoader {
   loadBlob: (name: string, type?: string) => Promise<Blob | null>;
   getSize: (name: string) => number;
   sha1?: (data: Uint8Array) => Promise<Uint8Array>;
+  maxControlXmlBytes?: number;
 }
 
 export type FoliateTextDirection = 'ltr' | 'rtl' | 'auto';
@@ -82,7 +83,28 @@ export interface FoliateNavResult {
   others: Array<{ label: string; type: string[]; list: FoliateTocItem[] | null }>;
 }
 
-export function parseNav(doc: Document, resolve?: (href: string) => string): FoliateNavResult;
+export interface FoliateNavLimits {
+  readonly maxNodes?: number;
+  readonly maxDepth?: number;
+}
+
+export interface FoliateNcxResult {
+  toc: FoliateTocItem[] | null;
+  pageList: FoliateTocItem[] | null;
+  others: Array<{ label: string; list: FoliateTocItem[] }>;
+}
+
+export function parseNav(
+  doc: Document,
+  resolve?: (href: string) => string,
+  limits?: FoliateNavLimits,
+): FoliateNavResult;
+
+export function parseNCX(
+  doc: Document,
+  resolve?: (href: string) => string,
+  limits?: FoliateNavLimits,
+): FoliateNcxResult;
 
 export class EPUB {
   constructor(loader: FoliateLoader);

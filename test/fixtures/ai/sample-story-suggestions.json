@@ -1,0 +1,49 @@
+[
+  {
+    "id": "harbor-pier-prefix-1",
+    "description": "Recorded offline AI suggestion for a two-speaker harbor pier dialogue prefix.",
+    "requestKey": "req-1d33897787061f93",
+    "response": {
+      "provider": "fixture",
+      "model": "recorded-fixture-v1",
+      "source": "ai",
+      "speakerSuggestions": [
+        {
+          "quoteId": "q1",
+          "speaker": "Captain Rowan",
+          "characterId": "char-rowan",
+          "confidence": "high",
+          "rationale": "Explicitly attributed to Rowan."
+        },
+        {
+          "quoteId": "q2",
+          "speaker": "Clara Vance",
+          "characterId": "char-clara",
+          "confidence": "high",
+          "rationale": "Explicitly attributed to Clara."
+        },
+        {
+          "quoteId": "q3",
+          "speaker": "Captain Rowan",
+          "characterId": "char-rowan",
+          "confidence": "medium",
+          "rationale": "Turn-taking continuation after Clara answers Rowan's question."
+        }
+      ],
+      "characterSuggestions": [
+        {
+          "characterId": "char-rowan",
+          "mainName": "Captain Rowan",
+          "aliases": ["Rowan"],
+          "descriptionSoFar": "A captain standing at the pier who is looking for the lantern keeper's logbook."
+        },
+        {
+          "characterId": "char-clara",
+          "mainName": "Clara Vance",
+          "aliases": ["Clara"],
+          "descriptionSoFar": "Accompanying Captain Rowan at the pier; knows the logbook is locked in the boathouse."
+        }
+      ]
+    }
+  }
+]

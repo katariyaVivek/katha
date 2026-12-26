@@ -4,7 +4,7 @@
     "better": "lower"
   },
   "axe.scans": {
-    "value": 276,
+    "value": 298,
     "better": "higher"
   },
   "w3c.passRate": {
@@ -69,6 +69,18 @@
   },
   "pdnc.characterF1.heldOut": {
     "value": 0.454317,
+    "better": "higher"
+  },
+  "pdnc.mapEdgeAgreement": {
+    "value": 0.207539,
+    "better": "higher"
+  },
+  "pdnc.mapEdgeAgreement.dev": {
+    "value": 0.213271,
+    "better": "higher"
+  },
+  "pdnc.mapEdgeAgreement.heldOut": {
+    "value": 0.161351,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {

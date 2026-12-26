@@ -29,6 +29,8 @@ export interface PdncQuotationRecord {
   spans: TextSpan[];
   speaker: string;
   canonicalSpeakerId: string;
+  addressees: string[];
+  canonicalAddresseeIds: string[];
 }
 
 export interface ScoreNovelInput {
@@ -53,6 +55,10 @@ export interface NovelScoreResult {
   discoveredCharacters: number;
   characterPrecision: number;
   characterF1: number;
+  agreeingMapEdges: number;
+  totalMapEdges: number;
+  totalGtAddresseePairs: number;
+  mapEdgeAgreement: number;
 }
 
 export interface SplitTotals {
@@ -63,6 +69,9 @@ export interface SplitTotals {
   totalCharacters: number;
   validCharacterClusters: number;
   discoveredCharacters: number;
+  agreeingMapEdges: number;
+  totalMapEdges: number;
+  totalGtAddresseePairs: number;
 }
 
 export interface ScoreEntry {
