@@ -183,7 +183,11 @@ const MATH_OPERATOR_SPEECH: Readonly<Record<string, string>> = {
 const MATH_IDENT_SPEECH: Readonly<Record<string, string>> = {
   '\u03c3': 'sigma',
   '\u03a3': 'sigma',
+  '\u03c6': 'phi',
+  '\u03d5': 'phi',
+  '\u03a6': 'phi',
   '\u03c0': 'pi',
+  '\u03a0': 'pi',
   '\u03b1': 'alpha',
   '\u03b2': 'beta',
   '\u03b3': 'gamma',
@@ -192,6 +196,8 @@ const MATH_IDENT_SPEECH: Readonly<Record<string, string>> = {
   '\u03b8': 'theta',
   '\u03bc': 'mu',
   '\u03bb': 'lambda',
+  '\u03c9': 'omega',
+  '\u03a9': 'omega',
   '\u221e': 'infinity',
 };
 

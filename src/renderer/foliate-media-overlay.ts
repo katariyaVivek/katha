@@ -274,13 +274,83 @@ export function createMediaOverlayController(
         ? targetFragment.trim().replace(/^#/, '')
         : null;
 
+    const rendererEl = getRendererEl();
+    const loadedDoc =
+      rendererEl && targetSection === sectionIndex
+        ? findLoadedSectionDocument(rendererEl, targetSection)
+        : null;
+
     if (normalizedFragment && targetSection === sectionIndex) {
+      const targetEl = loadedDoc
+        ? (loadedDoc.getElementById?.(normalizedFragment) ??
+          book.getTOCFragment?.(loadedDoc, normalizedFragment) ??
+          null)
+        : null;
       let matched = false;
       await overlay.start(targetSection, (item) => {
         const { fragment } = splitHrefFragment(item.text);
         if (fragment === normalizedFragment) {
           matched = true;
           return true;
+        }
+        if (targetEl && fragment && loadedDoc) {
+          const itemEl = loadedDoc.getElementById?.(fragment);
+          if (
+            itemEl &&
+            (targetEl.contains?.(itemEl) ||
+              (typeof targetEl.compareDocumentPosition === 'function' &&
+                Boolean(targetEl.compareDocumentPosition(itemEl) & 4)))
+          ) {
+            matched = true;
+            return true;
+          }
+        }
+        return false;
+      });
+      if (!matched && !isClosed() && state === 'playing') {
+        await overlay.start(targetSection);
+      }
+    } else if (loadedDoc && targetSection === sectionIndex) {
+      const view = loadedDoc.defaultView;
+      const frameEl = view?.frameElement as HTMLElement | null | undefined;
+      const frameRect =
+        frameEl && typeof frameEl.getBoundingClientRect === 'function'
+          ? frameEl.getBoundingClientRect()
+          : null;
+      const topWin = view?.top ?? view;
+      const viewHeight = topWin?.innerHeight ?? 800;
+      const viewWidth = topWin?.innerWidth ?? view?.innerWidth ?? 1200;
+
+      let matched = false;
+      await overlay.start(targetSection, (item) => {
+        const { fragment } = splitHrefFragment(item.text);
+        if (!fragment) {
+          return false;
+        }
+        const itemEl = loadedDoc.getElementById?.(fragment);
+        if (!itemEl || typeof itemEl.getBoundingClientRect !== 'function') {
+          return false;
+        }
+        const rect = itemEl.getBoundingClientRect();
+        if (rect.width <= 0 && rect.height <= 0) {
+          return false;
+        }
+        if (frameRect) {
+          const absLeft = frameRect.left + rect.left;
+          const absRight = frameRect.left + rect.right;
+          const absTop = frameRect.top + rect.top;
+          const absBottom = frameRect.top + rect.bottom;
+          if (absRight > 0 && absLeft < viewWidth && absBottom > 64 && absTop < viewHeight) {
+            matched = true;
+            return true;
+          }
+        } else {
+          const visibleHoriz = rect.right > 0 && rect.left < viewWidth;
+          const visibleVert = rect.bottom > 0 && rect.top < viewHeight;
+          if (visibleHoriz && visibleVert) {
+            matched = true;
+            return true;
+          }
         }
         return false;
       });

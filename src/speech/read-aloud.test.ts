@@ -369,4 +369,56 @@ describe('createReadAloudController', () => {
     });
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
+
+  it('announces once per unsupported inline language and leaves utterance.voice null with lang preserved', () => {
+    const enVoice = { voiceURI: 'voice-en', name: 'English', lang: 'en-US', default: true } as SpeechSynthesisVoice;
+    const spoken: SpeechSynthesisUtterance[] = [];
+    const synthesis = {
+      speaking: false,
+      paused: false,
+      speak: vi.fn((u: SpeechSynthesisUtterance) => {
+        spoken.push(u);
+      }),
+      cancel: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      getVoices: vi.fn(() => [enVoice]),
+    };
+    const controller = createReadAloudController({
+      synthesis,
+      bookLanguage: 'en',
+      createUtterance: (text) => ({ text, lang: '', voice: null, rate: 1 }) as unknown as SpeechSynthesisUtterance,
+    });
+
+    controller.play([
+      { sectionIndex: 0, startOffset: 0, endOffset: 10, text: 'Guten Tag.', language: 'de' },
+      { sectionIndex: 0, startOffset: 11, endOffset: 24, text: 'Auf Wiedersehen.', language: 'de' },
+      { sectionIndex: 0, startOffset: 25, endOffset: 38, text: 'Back to English.', language: 'en' },
+    ]);
+
+    expect(spoken).toHaveLength(1);
+    expect(spoken[0]?.text).toBe('No voice available for German.');
+    expect(spoken[0]?.voice?.voiceURI).toBe('voice-en');
+
+    // Finishing the notice speaks the German sentence with voice=null and lang='de'
+    spoken[0]?.onend?.({} as SpeechSynthesisEvent);
+    expect(spoken).toHaveLength(2);
+    expect(spoken[1]?.text).toBe('Guten Tag.');
+    expect(spoken[1]?.lang).toBe('de');
+    expect(spoken[1]?.voice).toBeNull();
+
+    // Second German sentence should not re-announce
+    controller.nextSentence();
+    expect(spoken).toHaveLength(3);
+    expect(spoken[2]?.text).toBe('Auf Wiedersehen.');
+    expect(spoken[2]?.lang).toBe('de');
+    expect(spoken[2]?.voice).toBeNull();
+
+    // Returning to English selects the matching English voice again
+    controller.nextSentence();
+    expect(spoken).toHaveLength(4);
+    expect(spoken[3]?.text).toBe('Back to English.');
+    expect(spoken[3]?.lang).toBe('en');
+    expect(spoken[3]?.voice?.voiceURI).toBe('voice-en');
+  });
 });
