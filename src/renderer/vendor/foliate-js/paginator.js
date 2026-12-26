@@ -203,6 +203,7 @@ const makeMarginals = (length, part) => Array.from({ length }, () => {
 })
 
 const setStylesImportant = (el, styles) => {
+    if (!el) return
     const { style } = el
     for (const [k, v] of Object.entries(styles)) style.setProperty(k, v, 'important')
 }
@@ -225,6 +226,7 @@ class View {
     #size
     #layout = {}
     #pageSpreadSheet = null
+    #loaded = false
     constructor({ container, onExpand }) {
         this.container = container
         this.onExpand = onExpand
@@ -261,8 +263,12 @@ class View {
     get document() {
         return this.#iframe.contentDocument
     }
+    get loaded() {
+        return this.#loaded
+    }
     async load(src, afterLoad, beforeRender) {
         if (typeof src !== 'string') throw new Error(`${src} is not string`)
+        this.#loaded = false
         return new Promise(resolve => {
             this.#iframe.addEventListener('load', () => {
                 const doc = this.document
@@ -280,6 +286,7 @@ class View {
                 this.#contentRange.selectNodeContents(doc.body)
                 const layout = beforeRender?.({ vertical, rtl, background })
                 this.#iframe.style.display = 'block'
+                this.#loaded = true
                 this.render(layout)
                 this.#observer.observe(doc.body)
 
@@ -294,7 +301,9 @@ class View {
         })
     }
     render(layout) {
-        if (!layout) return
+        if (!layout || !this.#loaded) return
+        const doc = this.document
+        if (!doc?.documentElement || !doc.body) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
         if (this.#column) this.columnize(layout)
@@ -408,7 +417,8 @@ class View {
         }
     }
     expand() {
-        const { documentElement } = this.document
+        const documentElement = this.document?.documentElement
+        if (!documentElement) return
         if (this.#column) {
             const side = this.#vertical ? 'height' : 'width'
             const otherSide = this.#vertical ? 'width' : 'height'
@@ -466,7 +476,8 @@ class View {
         return this.#overlayer
     }
     destroy() {
-        if (this.document) this.#observer.unobserve(this.document.body)
+        this.#loaded = false
+        if (this.document?.body) this.#observer.unobserve(this.document.body)
     }
 }
 
@@ -678,7 +689,7 @@ export class Paginator extends HTMLElement {
         })
 
         this.#mediaQueryListener = () => {
-            if (!this.#view) return
+            if (!this.#view?.loaded || !this.#view.document?.body) return
             this.#background.style.background = getBackground(this.#view.document)
         }
         this.#mediaQuery.addEventListener('change', this.#mediaQueryListener)
@@ -832,7 +843,9 @@ export class Paginator extends HTMLElement {
         return { height, width, margin, gap, columnWidth, alignXCenter, pageSpread, divisor }
     }
     render() {
-        if (!this.#view) return
+        if (!this.#view?.loaded) return
+        const doc = this.#view.document
+        if (!doc?.documentElement || !doc.body) return
         this.#view.render(this.#beforeRender({
             vertical: this.#vertical,
             rtl: this.#rtl,
