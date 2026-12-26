@@ -25,7 +25,10 @@ export interface HighlightsPanel {
   cancelEditing(options?: { readonly restoreFocus?: boolean }): boolean;
   focusHeading(): void;
   focusNoteInput(): void;
+  focusSelectCurrent(): void;
   focusHighlightAt(index: number): void;
+  focusHighlightById(highlightId: string): boolean;
+  focusEditButton(highlightId: string): boolean;
   clear(): void;
   containsTarget(target: EventTarget | null): boolean;
 }
@@ -202,6 +205,11 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
 
   const syncSelectionUi = (): void => {
     if (!currentSelection) {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const focusOnSelectionAction = activeEl === saveButton || activeEl === clearSelectionButton;
+      if (focusOnSelectionAction && !root.hidden) {
+        selectCurrentBtn.focus();
+      }
       selectionPreview.classList.remove('has-selection');
       selectionPreview.textContent = DEFAULT_SELECTION_HINT;
       saveButton.disabled = true;
@@ -459,6 +467,9 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
     focusNoteInput(): void {
       noteInput.focus();
     },
+    focusSelectCurrent(): void {
+      selectCurrentBtn.focus();
+    },
     focusHighlightAt(index: number): void {
       if (renderedRows.length === 0) {
         heading.focus();
@@ -466,6 +477,22 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
       }
       const targetIndex = Math.min(Math.max(0, index), renderedRows.length - 1);
       renderedRows[targetIndex]?.jumpButton.focus();
+    },
+    focusHighlightById(highlightId: string): boolean {
+      const row = renderedRows.find((r) => r.id === highlightId);
+      if (!row) {
+        return false;
+      }
+      row.jumpButton.focus();
+      return true;
+    },
+    focusEditButton(highlightId: string): boolean {
+      const row = renderedRows.find((r) => r.id === highlightId);
+      if (!row) {
+        return false;
+      }
+      row.editButton.focus();
+      return true;
     },
     clear(): void {
       activeHighlightId = null;

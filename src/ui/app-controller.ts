@@ -1747,6 +1747,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         ...currentHighlights.filter((item) => item.id !== saved.id),
         saved,
       ]);
+      const focusWasInHighlightsPanel =
+        typeof document !== 'undefined' &&
+        (readerView.highlightsPanel?.containsTarget(document.activeElement) ?? false);
       session.clearHighlightSelection?.();
       setPendingHighlightSelection(null);
       if (readerView.highlightsPanel?.noteInput) {
@@ -1754,6 +1757,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
       renderHighlightsList();
       readerView.highlightsPanel?.setActiveHighlight(saved.id);
+      if (focusWasInHighlightsPanel && readerView.isHighlightsOpen?.()) {
+        const focused = readerView.highlightsPanel?.focusHighlightById(saved.id) ?? false;
+        if (!focused) {
+          readerView.highlightsPanel?.focusSelectCurrent();
+        }
+      }
       announceStatus(
         saved.note.length > 0
           ? `Added highlight with note in ${saved.sectionTitle}.`
@@ -1902,6 +1911,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       ]);
       renderHighlightsList();
       readerView.highlightsPanel?.setActiveHighlight(saved.id);
+      if (readerView.isHighlightsOpen?.()) {
+        const focused = readerView.highlightsPanel?.focusEditButton(saved.id) ?? false;
+        if (!focused) {
+          readerView.highlightsPanel?.focusHeading();
+        }
+      }
       announceStatus(
         saved.note.length > 0
           ? `Saved note on highlight in ${saved.sectionTitle}.`
