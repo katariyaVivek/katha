@@ -16,6 +16,7 @@
   --error-border: #7a1c1c;
   --search-mark-bg: #feca63;
   --search-mark-fg: #1f1b16;
+  --accent: #8a4b00;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -35,6 +36,7 @@
     --error-border: #ffb8b3;
     --search-mark-bg: #f5c35b;
     --search-mark-fg: #17140f;
+    --accent: #f5c35b;
   }
 }
 
@@ -55,6 +57,7 @@
   --error-border: #7a1c1c;
   --search-mark-bg: #feca63;
   --search-mark-fg: #1f1b16;
+  --accent: #8a4b00;
 }
 
 :root[data-theme='sepia'] {
@@ -74,6 +77,7 @@
   --error-border: #7a1c1c;
   --search-mark-bg: #feca63;
   --search-mark-fg: #2c2115;
+  --accent: #7a4200;
 }
 
 :root[data-theme='dark'] {
@@ -93,6 +97,7 @@
   --error-border: #ffb8b3;
   --search-mark-bg: #f5c35b;
   --search-mark-fg: #17140f;
+  --accent: #f5c35b;
 }
 
 :root[data-theme='high-contrast'] {
@@ -112,6 +117,7 @@
   --error-border: #ffffff;
   --search-mark-bg: #ffff00;
   --search-mark-fg: #000000;
+  --accent: #ffff00;
 }
 
 *,
@@ -303,23 +309,30 @@ main#app:focus-visible {
 
 .button[aria-expanded='true'],
 .button[aria-pressed='true'] {
-  background: var(--surface-strong);
-  border-color: currentColor;
-}
-
-.bookmark-toggle-button[aria-pressed='true'] {
   color: var(--button-primary-fg);
   background: var(--button-primary-bg);
   border-color: var(--button-primary-bg);
 }
 
-.bookmark-toggle-button[aria-pressed='true']:hover:not(:disabled) {
-  opacity: 0.9;
-  background: var(--button-primary-bg);
+.button[aria-expanded='true']:focus-visible,
+.button[aria-pressed='true']:focus-visible {
+  outline: 2px solid var(--button-primary-bg);
+  outline-offset: 3px;
+}
+
+.button[aria-pressed='mixed'] {
+  background: var(--surface-strong);
+  border: 2px dashed currentColor;
 }
 
 .button:hover:not(:disabled) {
   background: var(--surface-strong);
+}
+
+.button[aria-expanded='true']:hover:not(:disabled),
+.button[aria-pressed='true']:hover:not(:disabled) {
+  opacity: 0.9;
+  background: var(--button-primary-bg);
 }
 
 .button:disabled {
@@ -1065,7 +1078,7 @@ main#app:focus-visible {
   min-width: 0;
   font-size: 0.875rem;
   line-height: 1.35;
-  color: var(--fg);
+  color: var(--button-fg);
   overflow-wrap: anywhere;
 }
 
@@ -1111,7 +1124,7 @@ main#app:focus-visible {
 .read-aloud-bar-label {
   font-size: 0.875rem;
   font-weight: 600;
-  color: var(--fg);
+  color: var(--button-fg);
 }
 
 .read-aloud-bar-select {
@@ -1210,7 +1223,7 @@ main#app:focus-visible {
   padding: 0.4rem 0.55rem;
   font-size: 0.85rem;
   line-height: 1.4;
-  color: var(--fg);
+  color: var(--button-fg);
   background: var(--surface);
   border-inline-start: 3px solid var(--accent);
   border-radius: 0.25rem;
@@ -1227,7 +1240,7 @@ main#app:focus-visible {
   display: block;
   font-size: 0.8125rem;
   font-weight: 600;
-  color: var(--fg);
+  color: var(--button-fg);
 }
 
 .highlight-note-input,
@@ -1239,7 +1252,7 @@ main#app:focus-visible {
   font: inherit;
   font-size: 0.875rem;
   line-height: 1.4;
-  color: var(--fg);
+  color: var(--button-fg);
   background: var(--surface);
   border: 1.5px solid var(--border);
   border-radius: 0.375rem;
@@ -1341,7 +1354,7 @@ main#app:focus-visible {
   border-inline-start: 3px solid var(--accent);
   font-size: 0.85rem;
   line-height: 1.4;
-  color: var(--fg);
+  color: var(--button-fg);
   overflow-wrap: anywhere;
 }
 
@@ -2231,6 +2244,7 @@ foliate-fxl.katha-foliate-view {
     --error-border: #000000;
     --search-mark-bg: #ffeb3b;
     --search-mark-fg: #000000;
+    --accent: #0044cc;
   }
 }
 
@@ -2251,6 +2265,7 @@ foliate-fxl.katha-foliate-view {
     --error-border: #ffffff;
     --search-mark-bg: #ffff00;
     --search-mark-fg: #000000;
+    --accent: #ffff00;
   }
 }
 
@@ -2301,11 +2316,27 @@ foliate-fxl.katha-foliate-view {
     color: CanvasText;
     border: 2px solid CanvasText;
   }
-  .bookmark-toggle-button[aria-pressed='true'] {
+  .button[aria-expanded='true'],
+  .button[aria-pressed='true'],
+  .button[aria-expanded='true']:hover:not(:disabled),
+  .button[aria-pressed='true']:hover:not(:disabled) {
     forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;
+    background: rgb(from Highlight r g b / 1);
     border-color: Highlight;
+  }
+  .button[aria-expanded='true']:focus-visible,
+  .button[aria-pressed='true']:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 3px;
+  }
+  .button[aria-pressed='mixed'],
+  .button[aria-pressed='mixed']:hover:not(:disabled) {
+    forced-color-adjust: none;
+    color: ButtonText;
+    background: Canvas;
+    border: 2px dashed Highlight;
   }
   .bookmark-item,
   .highlight-item,
@@ -2314,6 +2345,13 @@ foliate-fxl.katha-foliate-view {
     background: Canvas;
     color: CanvasText;
     border: 1.5px solid CanvasText;
+  }
+  .highlight-selection-preview,
+  .highlight-quote {
+    border-inline-start: 3px solid Highlight;
+  }
+  .highlight-selection-preview.is-empty {
+    border-inline-start-color: CanvasText;
   }
   .bookmark-item.is-active,
   .highlight-item.is-active,
