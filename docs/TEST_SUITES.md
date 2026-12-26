@@ -249,6 +249,8 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `mol-ignore` | `mol` | Verifies the Moby Dick extract renders cleanly without unintended Media Overlays styling or audio interference when Media Overlays are inactive. |
 | `mol-timing-synchronization_svg` | `mol` | Verifies reflowable standalone SVG Media Overlays (`mobydick.svg`) load `style.css` via `@import`, apply `rendered-with-mo` on both `<html>` and `<svg>` and `active-item` on `#first`, advance `#first` to `#second`, and clear classes on stop. |
 | `mol-timing-synchronization_svg-fxl` | `mol` | Verifies fixed-layout (`pre-paginated`) SVG Media Overlays mount `<foliate-fxl>`, load `style.css` via `@import`, apply `rendered-with-mo` and `active-item`, advance `#first` to `#second`, and clear classes on stop. |
+| `mol-tts_single` | `mol` | Verifies audio-free single-fragment SMIL falls back to `SpeechSynthesisUtterance` for `#mobyexcerpt`, applies `active-item` and `rendered-with-mo`, and returns to `idle` after speech ends. |
+| `mol-tts_multi` | `mol` | Verifies audio-free multi-fragment SMIL falls back to `SpeechSynthesisUtterance` sequentially for `#first`, `#second`, `#third`, and `#fourth` in SMIL order with highlight transitions and returns to `idle`. |
 
 ## Automated DAISY accessibility check inventory (`scripts/daisy-checks.mjs`)
 

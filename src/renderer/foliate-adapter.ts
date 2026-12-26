@@ -496,6 +496,7 @@ export class FoliateBookRenderer implements BookRenderer {
       getCurrentEngine: () => currentEngine,
       goToSection: navigation.goToSection,
       isClosed: () => closed,
+      ...(metadata.language !== undefined ? { bookLanguage: metadata.language } : {}),
     });
     const hasMediaOverlays = mediaOverlay !== null;
 

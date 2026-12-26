@@ -1048,6 +1048,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const saved = saveReadingPreferences({ readAloudVoiceURI: nextVoiceURI });
     const applied = readAloud.setVoiceURI(saved.readAloudVoiceURI);
     preferredReadAloudVoiceURI = applied;
+    activeSession?.mediaOverlay?.setVoiceURI?.(applied);
     const voices = readAloud.getVoices();
     readerView.setReadAloudVoices?.(voices, applied);
     if (applied) {
@@ -1106,6 +1107,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
           : loadMediaOverlayFragment(activeBookId, pos.sectionIndex);
       lastNavigatedFragment = null;
       overlay.setRate(preferredReadAloudRate);
+      overlay.setVoiceURI?.(preferredReadAloudVoiceURI);
       const started = await overlay.start(pos.sectionIndex, targetFragment);
       if (!started) {
         announceError('Could not start media overlay playback for this section.');
@@ -3012,6 +3014,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
     if (session.hasMediaOverlays && session.mediaOverlay) {
       session.mediaOverlay.setRate(preferredReadAloudRate);
+      session.mediaOverlay.setVoiceURI?.(preferredReadAloudVoiceURI);
       unsubscribeMediaOverlay = session.mediaOverlay.subscribe((snapshot) => {
         if (activeSession !== session) {
           return;
