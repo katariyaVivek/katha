@@ -255,6 +255,7 @@ export class FoliateBookRenderer implements BookRenderer {
         : {}),
       getPosition: positions.getPosition,
       setPosition: positions.setPosition,
+      getTheme: () => activeTheme,
       isClosed: () => closed,
       assertOpen,
     });
@@ -530,6 +531,7 @@ export class FoliateBookRenderer implements BookRenderer {
           positions.refreshBoundaries();
         }
         highlightsController.redraw(activeTheme);
+        searchController.redraw(activeTheme);
       },
       currentTypography(): ReadingTypography {
         assertOpen();
@@ -561,6 +563,7 @@ export class FoliateBookRenderer implements BookRenderer {
             rendererEl.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
           }
           highlightsController.redraw(activeTheme);
+          searchController.redraw(activeTheme);
         }
       },
       currentTheme(): ReadingTheme | undefined {
@@ -579,6 +582,7 @@ export class FoliateBookRenderer implements BookRenderer {
         }
         styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());
         highlightsController.redraw(activeTheme);
+        searchController.redraw(activeTheme);
       },
       currentPosition(): BookPosition {
         assertOpen();

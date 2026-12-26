@@ -292,4 +292,30 @@ describe('fixed-layout.js viewport parsing and device-size resolution', () => {
 
     fxl.destroy();
   });
+
+  it('prefers unrotated clientWidth/clientHeight over post-transform getBoundingClientRect when rotated', async () => {
+    const { FixedLayout } = await import('./vendor/foliate-js/fixed-layout.js');
+    nextIframeDoc = createViewportDoc('width=900, height=600');
+    // Simulate a 90deg-rotated stage inside a portrait 550x800 viewport:
+    // getBoundingClientRect() reports post-transform 550x800, while unrotated clientWidth/clientHeight is 800x550.
+    hostRect = { width: 550, height: 800 };
+
+    const fxl = new FixedLayout();
+    Object.defineProperty(fxl, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(fxl, 'clientHeight', { value: 550, configurable: true });
+    fxl.open({
+      dir: 'ltr',
+      rendition: { layout: 'pre-paginated', spread: 'none' },
+      sections: [{ load: async () => 'blob:http://127.0.0.1/landscape-page-1' }],
+    });
+
+    await fxl.goTo({ index: 0 });
+    const iframe = lastCreatedIframes.find((el) => el.src === 'blob:http://127.0.0.1/landscape-page-1');
+    expect(iframe).toBeDefined();
+    // With 800x550 stage and 900x600 page: scale = min(800/900, 550/600) = 800/900 = 0.8888...
+    // (If getBoundingClientRect 550x800 had been used, scale would have been 550/900 = 0.6111...)
+    expect(iframe?.style.transform).toBe(`scale(${800 / 900})`);
+
+    fxl.destroy();
+  });
 });

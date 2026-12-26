@@ -21,6 +21,13 @@ interface StubElement {
   disabled: boolean;
   hidden: boolean;
   tabIndex: number;
+  clientWidth: number;
+  clientHeight: number;
+  readonly styleProperties: Record<string, string>;
+  readonly style: {
+    setProperty(name: string, value: string): void;
+    removeProperty(name: string): void;
+  };
   readonly dataset: Record<string, string>;
   readonly children: StubElement[];
   readonly attributes: Record<string, string>;
@@ -78,6 +85,17 @@ function installStubDom(viewport: { width?: number; height?: number } = {}): {
       disabled: false,
       hidden: false,
       tabIndex: 0,
+      clientWidth: 0,
+      clientHeight: 0,
+      styleProperties: {},
+      style: {
+        setProperty(name: string, value: string) {
+          el.styleProperties[name] = value;
+        },
+        removeProperty(name: string) {
+          delete el.styleProperties[name];
+        },
+      },
       dataset: {},
       children: [],
       attributes: {},
@@ -901,6 +919,70 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(banner.hidden).toBe(true);
     const readingModeSelect = dom.elementsById.get('reading-mode')!;
     expect(readingModeSelect.disabled).toBe(true);
+  });
+
+  it('enforces 90deg CSS rotation with swapped stage dimensions and attempts screen.orientation.lock on mismatch', () => {
+    const dom = installStubDom({ width: 600, height: 1000 });
+    const lock = vi.fn().mockRejectedValue(new Error('NotSupportedError'));
+    const unlock = vi.fn();
+    vi.stubGlobal('screen', { orientation: { lock, unlock } });
+
+    try {
+      const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+        onBackToLibrary: vi.fn(),
+        onLayoutChange: vi.fn(),
+        onNavigatePrevious: vi.fn(),
+        onNavigateNext: vi.fn(),
+        onSelectTocItem: vi.fn(),
+      });
+
+      const viewport = dom.elementsById.get('reader-viewport')!;
+      viewport.clientWidth = 552;
+      viewport.clientHeight = 820;
+
+      // Landscape FXL in portrait window -> locks orientation and sets rotated stage attributes + swapped CSS vars
+      readerView.showSession(createFakeSession('paginated', false, 'ltr', 'landscape'));
+      expect(lock).toHaveBeenCalledWith('landscape');
+      expect(viewport.attributes['data-orientation-rotated']).toBe('true');
+      expect(viewport.attributes['data-enforced-orientation']).toBe('landscape');
+      expect(viewport.styleProperties['--fxl-rotated-width']).toBe('820px');
+      expect(viewport.styleProperties['--fxl-rotated-height']).toBe('552px');
+
+      // Resizing to landscape window -> clears rotated stage attributes and CSS vars
+      viewport.clientWidth = 720;
+      viewport.clientHeight = 620;
+      dom.resizeWindow(1280, 800);
+      expect(viewport.attributes['data-orientation-rotated']).toBeUndefined();
+      expect(viewport.attributes['data-enforced-orientation']).toBeUndefined();
+      expect(viewport.styleProperties['--fxl-rotated-width']).toBeUndefined();
+      expect(viewport.styleProperties['--fxl-rotated-height']).toBeUndefined();
+
+      // Default/auto FXL in portrait window -> stays unrotated and unlocks orientation
+      viewport.clientWidth = 552;
+      viewport.clientHeight = 820;
+      dom.resizeWindow(600, 1000);
+      readerView.showSession(createFakeSession('paginated', false, 'ltr', 'auto'));
+      expect(unlock).toHaveBeenCalledTimes(1);
+      expect(viewport.attributes['data-orientation-rotated']).toBeUndefined();
+
+      // Portrait FXL in landscape window -> rotates and locks portrait
+      viewport.clientWidth = 720;
+      viewport.clientHeight = 620;
+      dom.resizeWindow(1280, 800);
+      readerView.showSession(createFakeSession('paginated', false, 'ltr', 'portrait'));
+      expect(lock).toHaveBeenCalledWith('portrait');
+      expect(viewport.attributes['data-orientation-rotated']).toBe('true');
+      expect(viewport.attributes['data-enforced-orientation']).toBe('portrait');
+      expect(viewport.styleProperties['--fxl-rotated-width']).toBe('620px');
+      expect(viewport.styleProperties['--fxl-rotated-height']).toBe('720px');
+
+      // Returning to library clears rotation and unlocks orientation
+      readerView.resetForLibrary();
+      expect(unlock).toHaveBeenCalledTimes(2);
+      expect(viewport.attributes['data-orientation-rotated']).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('restores focus to #reader-viewport when hiding #highlight-selection-bar from inside it, restores focus on Alt+Shift+H close, and layers Escape', () => {
