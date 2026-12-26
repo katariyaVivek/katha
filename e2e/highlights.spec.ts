@@ -825,4 +825,76 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('disambiguates same-chapter highlight labels and links inline edit form with aria-controls', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-same-chapter.epub');
+
+    // Create two distinct highlights in Chapter 1: Loomings
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await page.locator('#highlight-selection-save').click();
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+    await selectTextInContentFrame(page, '#opening', 17, 50);
+    await page.locator('#highlight-selection-save').click();
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(2);
+
+    // Open #highlights-panel
+    await page.locator('#highlights-toggle').click();
+    await expect(page.locator('#highlights-panel')).toBeVisible();
+
+    const items = page.locator('#highlights-list .highlight-item');
+    await expect(items).toHaveCount(2);
+
+    const firstEditBtn = items.nth(0).locator('.highlight-edit-button');
+    const secondEditBtn = items.nth(1).locator('.highlight-edit-button');
+    const firstRemoveBtn = items.nth(0).locator('.highlight-remove-button');
+    const secondRemoveBtn = items.nth(1).locator('.highlight-remove-button');
+
+    const firstEditLabel = await firstEditBtn.getAttribute('aria-label');
+    const secondEditLabel = await secondEditBtn.getAttribute('aria-label');
+    const firstRemoveLabel = await firstRemoveBtn.getAttribute('aria-label');
+    const secondRemoveLabel = await secondRemoveBtn.getAttribute('aria-label');
+
+    expect(firstEditLabel).toContain('Add note for highlight in Chapter 1: Loomings');
+    expect(secondEditLabel).toContain('Add note for highlight in Chapter 1: Loomings');
+    expect(firstEditLabel).not.toBe(secondEditLabel);
+
+    expect(firstRemoveLabel).toContain('Remove highlight in Chapter 1: Loomings');
+    expect(secondRemoveLabel).toContain('Remove highlight in Chapter 1: Loomings');
+    expect(firstRemoveLabel).not.toBe(secondRemoveLabel);
+
+    // Collapsed edit buttons omit aria-controls
+    await expect(firstEditBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(firstEditBtn).not.toHaveAttribute('aria-controls', /.+/);
+    await expect(secondEditBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(secondEditBtn).not.toHaveAttribute('aria-controls', /.+/);
+
+    // Expanding the first inline note editor links aria-controls to highlight-edit-form-${id}
+    const firstHighlightId = await items.nth(0).getAttribute('data-highlight-id');
+    expect(firstHighlightId).toBeTruthy();
+    const expectedFormId = `highlight-edit-form-${firstHighlightId}`;
+
+    await firstEditBtn.click();
+    await expect(firstEditBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(firstEditBtn).toHaveAttribute('aria-controls', expectedFormId);
+    await expect(secondEditBtn).not.toHaveAttribute('aria-controls', /.+/);
+
+    const editForm = items.nth(0).locator('.highlight-edit-form');
+    await expect(editForm).toBeVisible();
+    await expect(editForm).toHaveAttribute('id', expectedFormId);
+    const editFormLabel = await editForm.getAttribute('aria-label');
+    expect(editFormLabel).toContain('Edit note for highlight in Chapter 1: Loomings: “Call me Ishmael.”');
+
+    // Escape collapses the inline editor and removes aria-controls
+    await page.keyboard.press('Escape');
+    await expect(editForm).toBeHidden();
+    await expect(firstEditBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(firstEditBtn).not.toHaveAttribute('aria-controls', /.+/);
+
+    expect(pageErrors).toEqual([]);
+  });
 });

@@ -251,7 +251,14 @@ describe('highlights-panel', () => {
     const editBtn = actions.children[0] as StubElement;
     const removeBtn = actions.children[1] as StubElement;
     expect(editBtn.textContent).toBe('Edit note');
-    expect(removeBtn.attributes['aria-label']).toBe('Remove highlight in <img src=x onerror=alert(1)>');
+    expect(editBtn.attributes['aria-label']).toBe(
+      'Edit note for highlight in <img src=x onerror=alert(1)>: “<script>alert("xss")</script> Safe quote”',
+    );
+    expect(editBtn.attributes['aria-expanded']).toBe('false');
+    expect(editBtn.attributes['aria-controls']).toBeUndefined();
+    expect(removeBtn.attributes['aria-label']).toBe(
+      'Remove highlight in <img src=x onerror=alert(1)>: “<script>alert("xss")</script> Safe quote”',
+    );
 
     removeBtn.listeners.click?.[0]?.({});
     expect(onRemoveHighlight).toHaveBeenCalledWith(xssHighlight);
@@ -444,5 +451,112 @@ describe('highlights-panel', () => {
 
     panel.focusSelectCurrent();
     expect(dom.getActiveElement()).toBe(dom.elementsById.get('highlight-select-current'));
+  });
+
+  it('disambiguates highlight action/form aria-labels in the same chapter and links aria-controls only while editing', () => {
+    const dom = installStubDom();
+    const panel = createHighlightsPanel({
+      onSelectSentence: vi.fn(),
+      onClearSelection: vi.fn(),
+      onSaveNewHighlight: vi.fn(),
+      onSelectHighlight: vi.fn(),
+      onSaveHighlightNote: vi.fn(),
+      onRemoveHighlight: vi.fn(),
+    });
+
+    const longPrefix = 'Call me Ishmael. Some years ago never mind how long precisely';
+    const highlights: StoredHighlight[] = [
+      makeHighlight({
+        id: 'hl-1',
+        sectionTitle: 'Chapter 1: Morning',
+        text: '  First   quote\nwith   spaces.  ',
+        note: 'Has note',
+      }),
+      makeHighlight({
+        id: 'hl-2',
+        sectionTitle: 'Chapter 1: Morning',
+        text: `${longPrefix} — first ending`,
+        note: '',
+      }),
+      makeHighlight({
+        id: 'hl-3',
+        sectionTitle: 'Chapter 1: Morning',
+        text: `${longPrefix} — second ending`,
+        note: 'Second note',
+      }),
+      makeHighlight({
+        id: 'hl-4',
+        sectionTitle: 'Chapter 1: Morning',
+        text: '',
+        note: '',
+      }),
+      makeHighlight({
+        id: 'hl-5',
+        sectionTitle: 'Chapter 1: Morning',
+        text: '   ',
+        note: '',
+      }),
+    ];
+
+    panel.setHighlights(highlights, null);
+
+    const listEl = panel.list as unknown as StubElement;
+    const getButtons = (index: number) => {
+      const row = listEl.children[index] as StubElement;
+      const actions = row.children[1] as StubElement;
+      return {
+        row,
+        editBtn: actions.children[0] as StubElement,
+        removeBtn: actions.children[1] as StubElement,
+      };
+    };
+
+    const editLabels = highlights.map((_, i) => getButtons(i).editBtn.attributes['aria-label']);
+    const removeLabels = highlights.map((_, i) => getButtons(i).removeBtn.attributes['aria-label']);
+
+    expect(editLabels).toEqual([
+      'Edit note for highlight in Chapter 1: Morning: “First quote with spaces.”',
+      'Add note for highlight in Chapter 1: Morning: “Call me Ishmael. Some years ago never mind how…” (1)',
+      'Edit note for highlight in Chapter 1: Morning: “Call me Ishmael. Some years ago never mind how…” (2)',
+      'Add note for highlight in Chapter 1: Morning (1)',
+      'Add note for highlight in Chapter 1: Morning (2)',
+    ]);
+    expect(removeLabels).toEqual([
+      'Remove highlight in Chapter 1: Morning: “First quote with spaces.”',
+      'Remove highlight in Chapter 1: Morning: “Call me Ishmael. Some years ago never mind how…” (1)',
+      'Remove highlight in Chapter 1: Morning: “Call me Ishmael. Some years ago never mind how…” (2)',
+      'Remove highlight in Chapter 1: Morning (1)',
+      'Remove highlight in Chapter 1: Morning (2)',
+    ]);
+    expect(new Set(editLabels).size).toBe(editLabels.length);
+    expect(new Set(removeLabels).size).toBe(removeLabels.length);
+
+    // Collapsed edit buttons omit aria-controls to avoid dangling ARIA ID references
+    for (let i = 0; i < highlights.length; i += 1) {
+      const { editBtn } = getButtons(i);
+      expect(editBtn.attributes['aria-expanded']).toBe('false');
+      expect(editBtn.attributes['aria-controls']).toBeUndefined();
+    }
+
+    // Expanding inline editor assigns stable form id and links aria-controls only on the expanded row
+    getButtons(2).editBtn.listeners.click?.[0]?.({});
+    const expanded = getButtons(2);
+    expect(expanded.editBtn.attributes['aria-expanded']).toBe('true');
+    expect(expanded.editBtn.attributes['aria-controls']).toBe('highlight-edit-form-hl-3');
+    expect(getButtons(1).editBtn.attributes['aria-controls']).toBeUndefined();
+
+    const editForm = expanded.row.children[2] as StubElement;
+    expect(editForm.id).toBe('highlight-edit-form-hl-3');
+    expect(dom.elementsById.get('highlight-edit-form-hl-3')).toBe(editForm);
+    expect(editForm.attributes['aria-label']).toBe(
+      'Edit note for highlight in Chapter 1: Morning: “Call me Ishmael. Some years ago never mind how…” (2)',
+    );
+
+    // Collapsing inline editor removes aria-controls again
+    expect(panel.cancelEditing({ restoreFocus: true })).toBe(true);
+    const collapsed = getButtons(2);
+    expect(collapsed.editBtn.attributes['aria-expanded']).toBe('false');
+    expect(collapsed.editBtn.attributes['aria-controls']).toBeUndefined();
+    expect(collapsed.row.children).toHaveLength(2);
   });
 });

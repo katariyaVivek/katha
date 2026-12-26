@@ -198,7 +198,9 @@ describe('bookmarks-panel', () => {
     const jumpBtn = firstRow.children[0] as StubElement;
     const removeBtn = firstRow.children[1] as StubElement;
     expect(jumpBtn.attributes['aria-current']).toBe('true');
-    expect(removeBtn.attributes['aria-label']).toBe('Remove bookmark in <img src=x onerror=alert(1)>');
+    expect(removeBtn.attributes['aria-label']).toBe(
+      'Remove bookmark in <img src=x onerror=alert(1)>: “<script>alert("xss")</script> Safe excerpt”',
+    );
 
     const chapterEl = jumpBtn.children[0] as StubElement;
     const snippetEl = jumpBtn.children[1] as StubElement;
@@ -234,5 +236,68 @@ describe('bookmarks-panel', () => {
     expect(dom.getActiveElement()).toBe(panel.heading);
     expect(panel.emptyState.hidden).toBe(false);
     expect(panel.list.hidden).toBe(true);
+  });
+
+  it('disambiguates bookmark remove aria-labels in the same chapter with normalized excerpts and 1-based ordinals', () => {
+    installStubDom();
+    const panel = createBookmarksPanel({
+      onSelectBookmark: vi.fn(),
+      onRemoveBookmark: vi.fn(),
+    });
+
+    const longPrefix = 'Call me Ishmael. Some years ago never mind how long precisely';
+    const bookmarks: StoredBookmark[] = [
+      makeBookmark({
+        id: 'bm-1',
+        sectionTitle: 'Chapter 1: Morning',
+        snippet: '  First   passage\nwith   extra spaces.  ',
+      }),
+      makeBookmark({
+        id: 'bm-2',
+        sectionTitle: 'Chapter 1: Morning',
+        snippet: 'Second distinct passage in the chapter.',
+      }),
+      makeBookmark({
+        id: 'bm-3',
+        sectionTitle: 'Chapter 1: Morning',
+        snippet: `${longPrefix} — first ending`,
+      }),
+      makeBookmark({
+        id: 'bm-4',
+        sectionTitle: 'Chapter 1: Morning',
+        snippet: `${longPrefix} — second ending`,
+      }),
+      makeBookmark({
+        id: 'bm-5',
+        sectionTitle: 'Chapter 1: Morning',
+        snippet: '',
+      }),
+      makeBookmark({
+        id: 'bm-6',
+        sectionTitle: 'Chapter 1: Morning',
+        snippet: '   \n\t  ',
+      }),
+      makeBookmark({
+        id: 'bm-7',
+        sectionTitle: 'Chapter 2: Evening',
+        snippet: '',
+      }),
+    ];
+
+    panel.setBookmarks(bookmarks, null);
+
+    const listEl = panel.list as unknown as StubElement;
+    const labels = listEl.children.map((row) => ((row as StubElement).children[1] as StubElement).attributes['aria-label']);
+
+    expect(labels).toEqual([
+      'Remove bookmark in Chapter 1: Morning: “First passage with extra spaces.”',
+      'Remove bookmark in Chapter 1: Morning: “Second distinct passage in the chapter.”',
+      'Remove bookmark in Chapter 1: Morning: “Call me Ishmael. Some years ago never mind how…” (1)',
+      'Remove bookmark in Chapter 1: Morning: “Call me Ishmael. Some years ago never mind how…” (2)',
+      'Remove bookmark in Chapter 1: Morning (1)',
+      'Remove bookmark in Chapter 1: Morning (2)',
+      'Remove bookmark in Chapter 2: Evening',
+    ]);
+    expect(new Set(labels).size).toBe(labels.length);
   });
 });
