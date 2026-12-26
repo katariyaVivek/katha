@@ -16,6 +16,7 @@ export {
   createIndexedDbLibraryStore,
   DEFAULT_LIBRARY_STORAGE_LIMITS,
   HIGHLIGHT_LIMITS,
+  ILLUSTRATION_LIMITS,
   LIBRARY_DB_VERSION,
   LIBRARY_METADATA_LIMITS,
   LibraryStorageError,
@@ -33,6 +34,8 @@ export {
   type SaveBookInput,
   type SaveBookmarkInput,
   type SaveHighlightInput,
+  type SaveIllustrationSettingsInput,
+  type SaveSceneIllustrationInput,
   type SaveStoryAnalysisInput,
   type StoredAiBookCorrections,
   type StoredAiChapterCacheEntry,
@@ -41,7 +44,9 @@ export {
   type StoredBookMetadata,
   type StoredBookRecord,
   type StoredHighlight,
+  type StoredIllustrationSettings,
   type StoredReadingPosition,
+  type StoredSceneIllustration,
   type StoredStoryAnalysisEntry,
 } from './library-db';
 export {

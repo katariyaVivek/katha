@@ -18,6 +18,7 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleBookmarks?: () => void;
   readonly onToggleHighlights?: () => void;
   readonly onToggleWhosWho?: () => void;
+  readonly onIllustrateScene?: () => void;
   readonly onToggleReadAloud?: () => void;
   readonly onToggleReadAloudControls?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
@@ -58,6 +59,8 @@ export interface ReaderToolbar {
   focusHighlightsToggle(): void;
   setWhosWhoExpanded(expanded: boolean): void;
   focusWhosWhoToggle(): void;
+  setIllustrateSceneEnabled?(enabled: boolean): void;
+  focusIllustrateSceneButton?(): void;
   setReadAloudState(state: ReadAloudState): void;
   focusReadAloudToggle(): void;
   setReadAloudControlsExpanded?(expanded: boolean): void;
@@ -144,6 +147,13 @@ export function createReaderToolbar(
   whosWhoToggleButton.setAttribute('aria-expanded', 'false');
   whosWhoToggleButton.setAttribute('aria-controls', 'whos-who-panel');
   whosWhoToggleButton.textContent = "Who's who";
+
+  const illustrateSceneButton = document.createElement('button');
+  illustrateSceneButton.id = 'illustrate-scene-button';
+  illustrateSceneButton.type = 'button';
+  illustrateSceneButton.className = 'button';
+  illustrateSceneButton.textContent = 'Illustrate this scene';
+  illustrateSceneButton.disabled = true;
 
   const readAloudButton = document.createElement('button');
   readAloudButton.id = 'read-aloud-toggle';
@@ -315,6 +325,7 @@ export function createReaderToolbar(
     bookmarksToggleButton,
     highlightsToggleButton,
     whosWhoToggleButton,
+    illustrateSceneButton,
     readAloudButton,
     modeGroup,
     navGroup,
@@ -343,6 +354,11 @@ export function createReaderToolbar(
   });
   whosWhoToggleButton.addEventListener('click', () => {
     callbacks.onToggleWhosWho?.();
+  });
+  illustrateSceneButton.addEventListener('click', () => {
+    if (!illustrateSceneButton.disabled) {
+      callbacks.onIllustrateScene?.();
+    }
   });
   readAloudButton.addEventListener('click', () => {
     callbacks.onToggleReadAloud?.();
@@ -471,6 +487,16 @@ export function createReaderToolbar(
     },
     focusWhosWhoToggle(): void {
       whosWhoToggleButton.focus();
+    },
+    setIllustrateSceneEnabled(enabled: boolean): void {
+      illustrateSceneButton.disabled = !enabled;
+    },
+    focusIllustrateSceneButton(): void {
+      if (!illustrateSceneButton.disabled) {
+        illustrateSceneButton.focus();
+      } else {
+        settingsToggleButton.focus();
+      }
     },
     setReadAloudState(state: ReadAloudState): void {
       if (state === 'playing' || state === 'paused') {

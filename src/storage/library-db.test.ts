@@ -1501,7 +1501,7 @@ describe('IndexedDB library storage', () => {
       },
     });
 
-    expect(LIBRARY_DB_VERSION).toBe(6);
+    expect(LIBRARY_DB_VERSION).toBe(7);
     const store = createIndexedDbLibraryStore('katha-v5-upgrade-db', factory);
 
     // Default AI settings is null (off by default) after v5 -> v6 upgrade
@@ -2129,5 +2129,158 @@ describe('IndexedDB library storage', () => {
     expect(hlRejected).toHaveLength(1);
     expect(hlRejected[0]!.reason).toMatchObject({ code: 'QUOTA_EXCEEDED' });
     expect(await tabA.listHighlights(raceBook.id)).toHaveLength(1);
+  });
+
+  it('persists, toggles, and clears illustration settings beside the AI key without leaking the key', async () => {
+    const store = createIndexedDbLibraryStore('katha-illustration-settings-db', createMockIdbFactory());
+
+    expect(await store.getIllustrationSettings()).toBeNull();
+
+    // Cannot enable without an API key
+    const noKey = await store.saveIllustrationSettings({
+      enabled: true,
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      apiKey: '   ',
+      updatedAt: 100,
+    });
+    expect(noKey.apiKey).toBeNull();
+    expect(noKey.enabled).toBe(false);
+    expect(noKey.provider).toBe('google');
+    expect(noKey.model).toBe('imagen-3.0-generate-002');
+
+    // Save key alongside Anthropic AI key; neither overwrites the other
+    await store.saveAiSettings({
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'example-anthropic-key-1111',
+      updatedAt: 150,
+    });
+    const saved = await store.saveIllustrationSettings({
+      enabled: true,
+      provider: 'openai',
+      model: 'dall-e-3',
+      apiKey: '  example-image-key-2222  ',
+      updatedAt: 200,
+    });
+    expect(saved).toEqual({
+      key: 'illustrations',
+      enabled: true,
+      provider: 'openai',
+      model: 'dall-e-3',
+      apiKey: 'example-image-key-2222',
+      updatedAt: 200,
+    });
+    expect(await store.getIllustrationSettings()).toEqual(saved);
+    expect((await store.getAiSettings())?.apiKey).toBe('example-anthropic-key-1111');
+
+    // Removing illustration settings leaves AI settings untouched
+    await store.clearIllustrationSettings();
+    expect(await store.getIllustrationSettings()).toBeNull();
+    expect((await store.getAiSettings())?.apiKey).toBe('example-anthropic-key-1111');
+
+    // Storage errors never leak the illustration key
+    const secret = 'example-image-secret-no-leak-7777';
+    const unavailable = createIndexedDbLibraryStore('katha-illustration-fail-db', undefined);
+    try {
+      await unavailable.saveIllustrationSettings({
+        enabled: true,
+        provider: 'openai',
+        model: 'gpt-image-1',
+        apiKey: secret,
+      });
+      expect.unreachable('Expected saveIllustrationSettings to throw');
+    } catch (err) {
+      expect(String(err)).not.toContain(secret);
+    }
+  });
+
+  it('saves, lists, updates, deletes scene illustrations beside the book and removes them when the book is deleted', async () => {
+    const store = createIndexedDbLibraryStore('katha-illustrations-db', createMockIdbFactory());
+
+    const bookA = await store.saveBook({
+      id: 'book-a',
+      title: 'Harbor Watch',
+      authors: ['Mira Solis'],
+      fileName: 'harbor.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+    const bookB = await store.saveBook({
+      id: 'book-b',
+      title: 'Lantern Cove',
+      authors: ['Mira Solis'],
+      fileName: 'lantern.epub',
+      data: new Uint8Array([4, 5, 6]),
+    });
+
+    const imgBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const ch2Ill = await store.saveIllustration({
+      id: 'ill-ch2',
+      bookId: bookA.id,
+      sectionIndex: 1,
+      sectionTitle: 'Chapter 2: The Bell Tower',
+      characterOffset: 120,
+      altText: 'Lanterns flickered along the stone steps.',
+      passage: 'Lanterns flickered along the stone steps above the quay.',
+      promptUsed: 'Lanterns flickered along the stone steps. (Style: book-illustration)',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      mimeType: 'image/png',
+      imageData: imgBytes,
+      createdAt: 200,
+    });
+    const ch1Ill = await store.saveIllustration({
+      id: 'ill-ch1',
+      bookId: bookA.id,
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1: Fog at the Pier',
+      characterOffset: 40,
+      altText: 'Captain Rowan stood at the pier in the fog.',
+      passage: 'Captain Rowan stood at the pier beside Clara Vance.',
+      promptUsed: 'Captain Rowan stood at the pier in the fog.',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      mimeType: 'image/png',
+      imageData: imgBytes,
+      createdAt: 100,
+    });
+    await store.saveIllustration({
+      id: 'ill-other-book',
+      bookId: bookB.id,
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1',
+      characterOffset: 10,
+      altText: 'A quiet cove at dawn.',
+      passage: 'The cove lay quiet at dawn.',
+      promptUsed: 'A quiet cove at dawn.',
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      mimeType: 'image/png',
+      imageData: imgBytes,
+      createdAt: 300,
+    });
+
+    // Sorted by chapter/sectionIndex then characterOffset
+    const listA = await store.listIllustrations(bookA.id);
+    expect(listA.map((item) => item.id)).toEqual([ch1Ill.id, ch2Ill.id]);
+    expect(listA[0]!.source).toBe('ai');
+    expect(new Uint8Array(listA[0]!.imageData)).toEqual(imgBytes);
+
+    // Updating altText in place preserves id
+    await store.saveIllustration({
+      ...ch1Ill,
+      altText: 'Edited alt text: foggy pier at twilight.',
+    });
+    const updatedListA = await store.listIllustrations(bookA.id);
+    expect(updatedListA[0]!.altText).toBe('Edited alt text: foggy pier at twilight.');
+
+    // Deleting bookA deletes all of bookA's illustrations, leaving bookB's intact
+    await store.deleteBook(bookA.id);
+    expect(await store.listIllustrations(bookA.id)).toEqual([]);
+    expect((await store.listIllustrations(bookB.id)).map((item) => item.id)).toEqual(['ill-other-book']);
+
+    // Explicit deleteIllustration removes individual record
+    await store.deleteIllustration('ill-other-book');
+    expect(await store.listIllustrations(bookB.id)).toEqual([]);
   });
 });
