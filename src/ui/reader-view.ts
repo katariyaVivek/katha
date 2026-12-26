@@ -1,4 +1,4 @@
-import type { SelectableImageProviderId } from '../ai';
+import type { SelectableImageProviderId } from '../ai/image-types';
 import {
   DEFAULT_FIXED_LAYOUT_ZOOM,
   DEFAULT_READING_TYPOGRAPHY,
@@ -18,7 +18,7 @@ import {
   type RenditionOrientation,
   type SearchMatch,
   type TocItem,
-} from '../renderer';
+} from '../renderer/contract';
 import type {
   CharacterAppearanceLocation,
   WhosWhoCharacter,
@@ -38,10 +38,10 @@ import { createBookmarksPanel, type BookmarksPanel } from './bookmarks-panel';
 import { createExternalLinkDialog, type ExternalLinkDialog } from './external-link-dialog';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createHighlightsPanel, type HighlightsPanel } from './highlights-panel';
-import {
-  createIllustrationDialog,
-  type IllustrationDialog,
-  type SceneIllustrationDialogPayload,
+import type {
+  IllustrationDialog,
+  IllustrationDialogCallbacks,
+  SceneIllustrationDialogPayload,
 } from './illustration-dialog';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
@@ -53,7 +53,324 @@ import {
   type IllustrationSettingsViewState,
   type TypographyPanel,
 } from './typography-panel';
-import { createWhosWhoPanel, type AppearanceKind, type WhosWhoPanel } from './whos-who-panel';
+import type {
+  AppearanceKind,
+  WhosWhoAiStatusState,
+  WhosWhoPanel,
+  WhosWhoPanelCallbacks,
+  WhosWhoViewTab,
+} from './whos-who-panel';
+import type { StoryTimeline } from '../analysis/timeline';
+import type { WhosWhoFamilyTree } from '../analysis/whos-who';
+
+function replacePlaceholderElement(placeholder: HTMLElement, replacement: HTMLElement): void {
+  const parent = placeholder.parentNode;
+  if (!parent) {
+    return;
+  }
+  if (typeof placeholder.replaceWith === 'function') {
+    placeholder.replaceWith(replacement);
+    return;
+  }
+  if (typeof parent.replaceChild === 'function') {
+    parent.replaceChild(replacement, placeholder);
+  }
+}
+
+function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel {
+  const placeholder = document.createElement('aside');
+  placeholder.id = 'whos-who-panel';
+  placeholder.className = 'whos-who-panel';
+  placeholder.setAttribute('aria-label', "Who's who");
+  placeholder.hidden = true;
+
+  let real: WhosWhoPanel | null = null;
+  let loadPromise: Promise<WhosWhoPanel> | null = null;
+  let bufferedHidden = true;
+  let bufferedLoading = false;
+  let bufferedAiStatus: WhosWhoAiStatusState | null = null;
+  let bufferedCharacters: {
+    readonly characters: readonly WhosWhoCharacter[];
+    readonly activeCharacterId: string | null | undefined;
+  } | null = null;
+  let bufferedIllustrations: readonly StoredSceneIllustration[] | null = null;
+  let bufferedFamilyTree: WhosWhoFamilyTree | null = null;
+  let bufferedTimeline: StoryTimeline | null = null;
+  let bufferedActiveCharacterId: string | null | undefined;
+  let bufferedTab: { readonly tab: WhosWhoViewTab; readonly focusTab: boolean | undefined } | null = null;
+  let pendingFocusHeading = false;
+  let pendingFocusCharacterId: string | null = null;
+
+  const ensureLoaded = (): Promise<WhosWhoPanel> => {
+    if (real) {
+      return Promise.resolve(real);
+    }
+    if (!loadPromise) {
+      loadPromise = import('./whos-who-panel').then(({ createWhosWhoPanel }) => {
+        const panel = createWhosWhoPanel(callbacks);
+        real = panel;
+        replacePlaceholderElement(placeholder, panel.root);
+        if (bufferedAiStatus) {
+          panel.setAiStatus?.(bufferedAiStatus);
+        }
+        if (bufferedCharacters) {
+          panel.setCharacters(bufferedCharacters.characters, bufferedCharacters.activeCharacterId);
+        }
+        if (bufferedIllustrations) {
+          panel.setIllustrations?.(bufferedIllustrations);
+        }
+        if (bufferedFamilyTree) {
+          panel.setFamilyTree?.(bufferedFamilyTree);
+        }
+        if (bufferedTimeline) {
+          panel.setTimeline?.(bufferedTimeline);
+        }
+        if (bufferedActiveCharacterId !== undefined) {
+          panel.setActiveCharacter(bufferedActiveCharacterId);
+        }
+        if (bufferedTab) {
+          panel.setActiveTab(
+            bufferedTab.tab,
+            bufferedTab.focusTab !== undefined ? { focusTab: bufferedTab.focusTab } : undefined,
+          );
+        }
+        panel.setLoading(bufferedLoading);
+        panel.setHidden(bufferedHidden);
+        if (!bufferedHidden) {
+          if (pendingFocusCharacterId) {
+            panel.focusCharacter(pendingFocusCharacterId);
+          } else if (pendingFocusHeading) {
+            panel.focusHeading();
+          }
+        }
+        pendingFocusHeading = false;
+        pendingFocusCharacterId = null;
+        return panel;
+      });
+    }
+    return loadPromise;
+  };
+
+  return {
+    get root() {
+      return real ? real.root : placeholder;
+    },
+    get heading() {
+      return (real ? real.heading : placeholder) as HTMLHeadingElement;
+    },
+    get count() {
+      return (real ? real.count : placeholder) as HTMLParagraphElement;
+    },
+    get loadingState() {
+      return (real ? real.loadingState : placeholder) as HTMLParagraphElement;
+    },
+    get emptyState() {
+      return (real ? real.emptyState : placeholder) as HTMLParagraphElement;
+    },
+    get list() {
+      return (real ? real.list : placeholder) as HTMLOListElement;
+    },
+    get mapSvg() {
+      return (real ? real.mapSvg : placeholder) as unknown as SVGSVGElement;
+    },
+    get mapList() {
+      return (real ? real.mapList : placeholder) as HTMLOListElement;
+    },
+    get familySvg() {
+      return (real ? real.familySvg : placeholder) as unknown as SVGSVGElement;
+    },
+    get familyList() {
+      return (real ? real.familyList : placeholder) as HTMLOListElement;
+    },
+    get timelineList() {
+      return (real ? real.timelineList : placeholder) as HTMLOListElement;
+    },
+    get illustrationsList() {
+      return (real?.illustrationsList ?? placeholder) as HTMLOListElement;
+    },
+    getActiveTab() {
+      return real ? real.getActiveTab() : (bufferedTab?.tab ?? 'list');
+    },
+    setActiveTab(tab, options) {
+      bufferedTab = { tab, focusTab: options?.focusTab };
+      if (real) {
+        real.setActiveTab(tab, options);
+      }
+    },
+    setHidden(hidden) {
+      bufferedHidden = hidden;
+      if (real) {
+        real.setHidden(hidden);
+        return;
+      }
+      placeholder.hidden = hidden;
+      if (!hidden) {
+        void ensureLoaded();
+      }
+    },
+    setLoading(loading) {
+      bufferedLoading = loading;
+      real?.setLoading(loading);
+    },
+    setAiStatus(state) {
+      bufferedAiStatus = state;
+      real?.setAiStatus?.(state);
+    },
+    setCharacters(characters, activeCharacterId) {
+      bufferedCharacters = { characters, activeCharacterId };
+      real?.setCharacters(characters, activeCharacterId);
+    },
+    setIllustrations(illustrations) {
+      bufferedIllustrations = illustrations;
+      real?.setIllustrations?.(illustrations);
+    },
+    setFamilyTree(tree) {
+      bufferedFamilyTree = tree;
+      real?.setFamilyTree?.(tree);
+    },
+    setTimeline(timeline) {
+      bufferedTimeline = timeline;
+      real?.setTimeline?.(timeline);
+    },
+    setActiveCharacter(characterId) {
+      bufferedActiveCharacterId = characterId;
+      real?.setActiveCharacter(characterId);
+    },
+    focusHeading() {
+      if (real) {
+        real.focusHeading();
+      } else {
+        pendingFocusHeading = true;
+        void ensureLoaded();
+      }
+    },
+    focusCharacter(characterId) {
+      if (real) {
+        return real.focusCharacter(characterId);
+      }
+      pendingFocusCharacterId = characterId;
+      void ensureLoaded();
+      return true;
+    },
+    clear() {
+      bufferedLoading = false;
+      bufferedCharacters = null;
+      bufferedIllustrations = null;
+      bufferedFamilyTree = null;
+      bufferedTimeline = null;
+      bufferedActiveCharacterId = undefined;
+      pendingFocusHeading = false;
+      pendingFocusCharacterId = null;
+      real?.clear();
+    },
+    containsTarget(target) {
+      if (real) {
+        return real.containsTarget(target);
+      }
+      return target !== null && typeof Node !== 'undefined' && target instanceof Node
+        ? placeholder.contains(target)
+        : false;
+    },
+  };
+}
+
+function createLazyIllustrationDialog(callbacks: IllustrationDialogCallbacks): IllustrationDialog {
+  const placeholder = document.createElement('div');
+  placeholder.id = 'illustration-dialog';
+  placeholder.hidden = true;
+
+  let real: IllustrationDialog | null = null;
+  let loadPromise: Promise<IllustrationDialog> | null = null;
+  let pendingPayload: SceneIllustrationDialogPayload | null = null;
+  let pendingFocus = false;
+
+  const ensureLoaded = (): Promise<IllustrationDialog> => {
+    if (real) {
+      return Promise.resolve(real);
+    }
+    if (!loadPromise) {
+      loadPromise = import('./illustration-dialog').then(({ createIllustrationDialog }) => {
+        const dialog = createIllustrationDialog(callbacks);
+        real = dialog;
+        replacePlaceholderElement(placeholder, dialog.root);
+        if (pendingPayload) {
+          dialog.show(pendingPayload);
+          if (pendingFocus) {
+            dialog.focus();
+          }
+        }
+        pendingPayload = null;
+        pendingFocus = false;
+        return dialog;
+      });
+    }
+    return loadPromise;
+  };
+
+  return {
+    get root() {
+      return real ? real.root : placeholder;
+    },
+    get heading() {
+      return (real ? real.heading : placeholder) as HTMLHeadingElement;
+    },
+    get aiBadge() {
+      return (real ? real.aiBadge : placeholder) as HTMLSpanElement;
+    },
+    get image() {
+      return (real ? real.image : placeholder) as HTMLImageElement;
+    },
+    get altInput() {
+      return (real ? real.altInput : placeholder) as HTMLTextAreaElement;
+    },
+    get passageText() {
+      return real ? real.passageText : placeholder;
+    },
+    get saveButton() {
+      return (real ? real.saveButton : placeholder) as HTMLButtonElement;
+    },
+    get discardButton() {
+      return (real ? real.discardButton : placeholder) as HTMLButtonElement;
+    },
+    get deleteButton() {
+      return (real ? real.deleteButton : placeholder) as HTMLButtonElement;
+    },
+    show(payload) {
+      if (real) {
+        real.show(payload);
+        return;
+      }
+      pendingPayload = payload;
+      void ensureLoaded();
+    },
+    hide() {
+      pendingPayload = null;
+      pendingFocus = false;
+      real?.hide();
+    },
+    isHidden() {
+      return real ? real.isHidden() : pendingPayload === null;
+    },
+    focus() {
+      if (real) {
+        real.focus();
+      } else {
+        pendingFocus = true;
+      }
+    },
+    getAltText() {
+      return real ? real.getAltText() : (pendingPayload?.altText ?? '');
+    },
+    containsTarget(target) {
+      if (real) {
+        return real.containsTarget(target);
+      }
+      return target !== null && typeof Node !== 'undefined' && target instanceof Node
+        ? placeholder.contains(target)
+        : false;
+    },
+  };
+}
 
 function isNarrowViewport(): boolean {
   return typeof window.matchMedia === 'function'
@@ -402,7 +719,7 @@ export function createReaderView(
       callbacks.onExportNotes?.();
     },
   });
-  const whosWhoPanel = createWhosWhoPanel({
+  const whosWhoPanel = createLazyWhosWhoPanel({
     onSelectAppearance: (character, kind, location) => {
       callbacks.onSelectCharacterAppearance?.(character, kind, location);
     },
@@ -890,7 +1207,7 @@ export function createReaderView(
     illustrationDialog.focus();
   };
 
-  const illustrationDialog = createIllustrationDialog({
+  const illustrationDialog = createLazyIllustrationDialog({
     onSave: (altText) => {
       callbacks.onSaveIllustration?.(altText);
     },

@@ -5,7 +5,7 @@ import {
   FIXED_LAYOUT_ZOOM_STEP,
   type FixedLayoutZoom,
   type ReadingLayout,
-} from '../renderer';
+} from '../renderer/contract';
 import type { ReadAloudState } from '../speech/read-aloud';
 
 export interface ReaderToolbarCallbacks {

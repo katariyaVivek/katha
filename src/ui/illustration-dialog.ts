@@ -1,4 +1,4 @@
-import { getImageProviderDisplayName, type ImageProviderId, type SceneIllustrationMimeType } from '../ai';
+import { getImageProviderDisplayName, type ImageProviderId, type SceneIllustrationMimeType } from '../ai/image-types';
 
 export interface SceneIllustrationDialogPayload {
   /** Present when viewing/editing an already-saved illustration from the timeline. */

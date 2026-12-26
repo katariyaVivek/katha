@@ -121,6 +121,26 @@ function getPrecacheUrlSet() {
   return new Set(PRECACHE_URLS.map((entry) => new URL(entry, scopeUrl).href));
 }
 
+function withCacheControlHeader(response, requestUrl) {
+  if (typeof Response !== 'function' || !(response instanceof Response)) {
+    return response;
+  }
+  const headers = new Headers(response.headers);
+  const pathname = new URL(requestUrl).pathname;
+  if (/\\/assets\\/.+-[A-Za-z0-9_-]{8}\\.(js|css)$/.test(pathname)) {
+    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
+  } else if (/\\/icons\\//.test(pathname)) {
+    headers.set('Cache-Control', 'public, max-age=86400');
+  } else {
+    headers.set('Cache-Control', 'no-cache');
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
@@ -184,7 +204,7 @@ self.addEventListener('fetch', (event) => {
         const cache = await caches.open(CACHE_NAME);
         const cached = (await cache.match(url.href)) || (await cache.match(indexUrl));
         if (cached) {
-          return cached;
+          return withCacheControlHeader(cached, url.href);
         }
         return fetch(request);
       })(),
@@ -201,7 +221,7 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(CACHE_NAME);
       const cached = await cache.match(url.href);
       if (cached) {
-        return cached;
+        return withCacheControlHeader(cached, url.href);
       }
       return fetch(request);
     })(),
