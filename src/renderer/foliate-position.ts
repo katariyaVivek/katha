@@ -27,6 +27,7 @@ export interface RelocateDetail {
   readonly index?: number;
   readonly range?: Range | null;
   readonly fraction?: number;
+  readonly reason?: string;
 }
 
 function clampSectionFraction(fraction: unknown): number | undefined {
