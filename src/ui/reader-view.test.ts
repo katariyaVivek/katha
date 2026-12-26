@@ -1051,4 +1051,114 @@ describe('ReaderView.handleContentKeydown', () => {
     readerView.setHighlightsOpen(false);
     expect(selectionBar.hidden).toBe(true);
   });
+
+  it('restores focus to #reader-viewport when hiding #highlight-selection-bar from inside it, restores focus on Alt+Shift+H close, and layers Escape', () => {
+    const dom = installStubDom();
+    const onClearHighlightSelection = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+      onClearHighlightSelection,
+    });
+
+    const session = createFakeSession('scrolled');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    const selectionBar = dom.elementsById.get('highlight-selection-bar')!;
+    const selectionDismissBtn = dom.elementsById.get('highlight-selection-dismiss')!;
+    const clearSelectionBtn = dom.elementsById.get('highlight-clear-selection')!;
+    const viewport = dom.elementsById.get('reader-viewport')!;
+    const highlightsToggle = dom.elementsById.get('highlights-toggle')!;
+    const noteInput = dom.elementsById.get('highlight-note-input')!;
+
+    const sampleSelection = {
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:16)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Chapter 1',
+      text: 'Call me Ishmael.',
+    };
+
+    // 1. Hiding #highlight-selection-bar while focus is inside it restores focus to #reader-viewport
+    readerView.setHighlightSelection(sampleSelection);
+    expect(selectionBar.hidden).toBe(false);
+    selectionDismissBtn.focus();
+    readerView.setHighlightSelection(null);
+    expect(selectionBar.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(viewport);
+
+    // 2. Hiding #highlight-selection-bar while focus is elsewhere (e.g. #highlight-note-input) does not steal focus
+    readerView.setHighlightsOpen(true);
+    readerView.setHighlightSelection(sampleSelection, { focusNote: true });
+    expect(dom.getActiveElement()).toBe(noteInput);
+    readerView.setHighlightSelection(null);
+    expect(selectionBar.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(noteInput);
+
+    // 3. Alt+Shift+H toggles #highlights-panel open (focusing heading) and closed (restoring focus to #highlights-toggle)
+    readerView.setHighlightsOpen(false);
+    const altShiftHOpen = makeKeyEvent({ key: 'H', code: 'KeyH', altKey: true, shiftKey: true });
+    readerView.handleContentKeydown(altShiftHOpen.event);
+    expect(altShiftHOpen.isDefaultPrevented()).toBe(true);
+    expect(readerView.isHighlightsOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('highlights-heading'));
+
+    const altShiftHClose = makeKeyEvent({ key: 'H', code: 'KeyH', altKey: true, shiftKey: true });
+    readerView.handleContentKeydown(altShiftHClose.event);
+    expect(altShiftHClose.isDefaultPrevented()).toBe(true);
+    expect(readerView.isHighlightsOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(highlightsToggle);
+
+    // 4. Escape layering: inline note edit -> active highlight selection -> highlights panel
+    readerView.highlightsPanel.setHighlights([
+      {
+        id: 'hl-1',
+        bookId: 'book-1',
+        cfi: sampleSelection.cfi,
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Chapter 1',
+        text: sampleSelection.text,
+        note: 'Existing note',
+        createdAt: 1000,
+        updatedAt: 1000,
+      },
+    ]);
+    readerView.setHighlightsOpen(true);
+    readerView.setHighlightSelection(sampleSelection);
+    const firstRow = (readerView.highlightsPanel.list as unknown as StubElement).children[0]!;
+    const editBtn = firstRow.children[1]!.children[0]!;
+    editBtn.listeners.click?.[0]?.({});
+    expect(readerView.highlightsPanel.isEditingNote()).toBe(true);
+    expect(selectionBar.hidden).toBe(true);
+    expect(clearSelectionBtn.hidden).toBe(false);
+
+    // 1st Escape cancels inline note edit only
+    const esc1 = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(esc1.event);
+    expect(esc1.isDefaultPrevented()).toBe(true);
+    expect(readerView.highlightsPanel.isEditingNote()).toBe(false);
+    expect(clearSelectionBtn.hidden).toBe(false);
+    expect(readerView.isHighlightsOpen()).toBe(true);
+    expect(onClearHighlightSelection).not.toHaveBeenCalled();
+
+    // 2nd Escape clears active selection without closing #highlights-panel
+    const esc2 = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(esc2.event);
+    expect(esc2.isDefaultPrevented()).toBe(true);
+    expect(onClearHighlightSelection).toHaveBeenCalledTimes(1);
+    expect(readerView.isHighlightsOpen()).toBe(true);
+
+    // Simulate callback clearing selection, then 3rd Escape closes #highlights-panel and restores focus to #highlights-toggle
+    readerView.setHighlightSelection(null);
+    const esc3 = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(esc3.event);
+    expect(esc3.isDefaultPrevented()).toBe(true);
+    expect(readerView.isHighlightsOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(highlightsToggle);
+  });
 });

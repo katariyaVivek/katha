@@ -1022,11 +1022,27 @@ export function createReaderView(
     callbacks.onReadAloudVoiceChange?.(readAloudSelectedVoiceURI);
   });
 
+  const isTargetInsideSelectionBar = (target: EventTarget | null): boolean => {
+    if (target === null || typeof target !== 'object') {
+      return false;
+    }
+    if (typeof Node !== 'undefined') {
+      return target instanceof Node && selectionBar.contains(target);
+    }
+    return selectionBar.contains(target as Node);
+  };
+
   const syncHighlightSelectionBar = (): void => {
+    const wasVisible = !selectionBar.hidden;
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusWasInSelectionBar = isTargetInsideSelectionBar(activeEl);
     if (!activeHighlightSelection || root.hidden || highlightsOpen) {
       selectionBar.hidden = true;
       if (!activeHighlightSelection || root.hidden) {
         selectionBarText.textContent = '';
+      }
+      if (wasVisible && focusWasInSelectionBar && !root.hidden) {
+        viewport.focus();
       }
       return;
     }
@@ -1186,13 +1202,9 @@ export function createReaderView(
       closeFootnote({ restoreFocus: true });
       return;
     }
-    if (highlightsOpen && event.key === 'Escape') {
+    if (highlightsOpen && highlightsPanel.isEditingNote() && event.key === 'Escape') {
       event.preventDefault();
-      if (highlightsPanel.isEditingNote()) {
-        highlightsPanel.cancelEditing({ restoreFocus: true });
-      } else {
-        setHighlightsOpen(false, { restoreFocus: true });
-      }
+      highlightsPanel.cancelEditing({ restoreFocus: true });
       return;
     }
     if (whosWhoOpen && event.key === 'Escape') {
@@ -1200,9 +1212,14 @@ export function createReaderView(
       setWhosWhoOpen(false, { restoreFocus: true });
       return;
     }
-    if (!selectionBar.hidden && event.key === 'Escape') {
+    if (activeHighlightSelection !== null && event.key === 'Escape') {
       event.preventDefault();
       callbacks.onClearHighlightSelection?.();
+      return;
+    }
+    if (highlightsOpen && event.key === 'Escape') {
+      event.preventDefault();
+      setHighlightsOpen(false, { restoreFocus: true });
       return;
     }
     if (bookmarksOpen && event.key === 'Escape') {
@@ -1262,8 +1279,9 @@ export function createReaderView(
     ) {
       event.preventDefault();
       if (event.shiftKey) {
-        setHighlightsOpen(!highlightsOpen);
-        if (highlightsOpen) {
+        const nextOpen = !highlightsOpen;
+        setHighlightsOpen(nextOpen, { restoreFocus: !nextOpen });
+        if (nextOpen) {
           highlightsPanel.focusHeading();
         }
       } else {

@@ -674,4 +674,155 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     }
     expect(contrastRatio(underlineRgb, bgRgb)).toBeCloseTo(21, 1);
   });
+
+  test('restores keyboard focus after clearing selection, saving highlight, and saving inline note in highlights panel', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-focus-panel.epub');
+
+    await page.keyboard.press('Alt+Shift+h');
+    await expect(page.locator('#highlights-panel')).toBeVisible();
+
+    // 1. Select a sentence, focus Clear selection, and activate with Enter -> focus moves to #highlight-select-current
+    await page.locator('#highlight-select-current').click();
+    const clearSelectionBtn = page.locator('#highlight-clear-selection');
+    await expect(clearSelectionBtn).toBeVisible();
+    await clearSelectionBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(clearSelectionBtn).toBeHidden();
+    await expect(page.locator('#highlight-select-current')).toBeFocused();
+
+    // 2. Select a sentence, focus Save highlight, and activate with Enter -> focus moves to new row's jump button
+    await page.locator('#highlight-select-current').click();
+    const saveBtn = page.locator('#highlight-save-button');
+    await expect(saveBtn).toBeEnabled();
+    await saveBtn.focus();
+    await page.keyboard.press('Enter');
+    const firstRow = page.locator('#highlights-list .highlight-item').first();
+    await expect(firstRow).toBeVisible();
+    await expect(firstRow.locator('.highlight-jump-button')).toBeFocused();
+
+    // 3. Edit inline note, focus Save note, and activate with Enter -> focus returns to row's Edit note button
+    await firstRow.locator('.highlight-edit-button').click();
+    const editTextarea = firstRow.locator('.highlight-edit-textarea');
+    await expect(editTextarea).toBeFocused();
+    await editTextarea.fill('Keyboard focus preserved');
+    const saveNoteBtn = firstRow.locator('.highlight-edit-save');
+    await saveNoteBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(firstRow).toContainText('Keyboard focus preserved');
+    await expect(firstRow.locator('.highlight-edit-button')).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('restores keyboard focus after selection bar actions and Alt+Shift+H close', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-focus-bar.epub');
+
+    const selectionBar = page.locator('#highlight-selection-bar');
+    const viewport = page.locator('#reader-viewport');
+    const highlightsPanel = page.locator('#highlights-panel');
+    const highlightsToggle = page.locator('#highlights-toggle');
+
+    // 1. Selection bar Dismiss -> hides bar and restores focus to #reader-viewport
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await expect(selectionBar).toBeVisible();
+    const dismissBtn = page.locator('#highlight-selection-dismiss');
+    await dismissBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(selectionBar).toBeHidden();
+    await expect(viewport).toBeFocused();
+
+    // 2. Selection bar Highlight -> saves highlight, hides bar, and restores focus to #reader-viewport
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await expect(selectionBar).toBeVisible();
+    const quickSaveBtn = page.locator('#highlight-selection-save');
+    await quickSaveBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(selectionBar).toBeHidden();
+    await expect(viewport).toBeFocused();
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+    // 3. Selection bar Add note -> opens highlights panel (hiding redundant selection bar) and focuses #highlight-note-input
+    await selectTextInContentFrame(page, '#opening', 0, 16);
+    await expect(selectionBar).toBeVisible();
+    const addNoteBtn = page.locator('#highlight-selection-note');
+    await addNoteBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(highlightsPanel).toBeVisible();
+    await expect(selectionBar).toBeHidden();
+    await expect(page.locator('#highlight-clear-selection')).toBeVisible();
+    await expect(page.locator('#highlight-note-input')).toBeFocused();
+
+    // Close panel via Alt+Shift+H -> focus returns to #highlights-toggle and selection bar is restored
+    await page.locator('#highlights-heading').focus();
+    await page.keyboard.press('Alt+Shift+h');
+    await expect(highlightsPanel).toBeHidden();
+    await expect(selectionBar).toBeVisible();
+    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(highlightsToggle).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('layers Escape to cancel inline note edit, then clear selection bar, then close highlights panel', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-escape-order.epub');
+
+    const highlightsPanel = page.locator('#highlights-panel');
+    const highlightsToggle = page.locator('#highlights-toggle');
+    const selectionBar = page.locator('#highlight-selection-bar');
+    const clearSelectionBtn = page.locator('#highlight-clear-selection');
+
+    // Create a saved highlight first
+    await page.keyboard.press('Alt+h');
+    await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
+
+    // Open highlights panel, create an active selection (kept in panel while selection bar stays hidden), and open inline note editor
+    await page.keyboard.press('Alt+Shift+h');
+    await expect(highlightsPanel).toBeVisible();
+    await page.locator('#highlight-select-current').click();
+    await expect(selectionBar).toBeHidden();
+    await expect(clearSelectionBtn).toBeVisible();
+
+    const firstRow = page.locator('#highlights-list .highlight-item').first();
+    await firstRow.locator('.highlight-edit-button').click();
+    await expect(firstRow.locator('.highlight-edit-textarea')).toBeVisible();
+    await expect(firstRow.locator('.highlight-edit-textarea')).toBeFocused();
+
+    // 1st Escape: cancels inline note editing only; active selection and panel remain open
+    await page.keyboard.press('Escape');
+    await expect(firstRow.locator('.highlight-edit-textarea')).toBeHidden();
+    await expect(firstRow.locator('.highlight-edit-button')).toBeFocused();
+    await expect(clearSelectionBtn).toBeVisible();
+    await expect(highlightsPanel).toBeVisible();
+
+    // 2nd Escape: clears active selection while keeping #highlights-panel open
+    await page.keyboard.press('Escape');
+    await expect(clearSelectionBtn).toBeHidden();
+    await expect(selectionBar).toBeHidden();
+    await expect(highlightsPanel).toBeVisible();
+    await expect(firstRow.locator('.highlight-edit-button')).toBeFocused();
+
+    // 3rd Escape: closes #highlights-panel and restores focus to #highlights-toggle
+    await page.keyboard.press('Escape');
+    await expect(highlightsPanel).toBeHidden();
+    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(highlightsToggle).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
 });
