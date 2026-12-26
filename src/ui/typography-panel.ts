@@ -45,6 +45,7 @@ export interface IllustrationSettingsViewState {
   readonly maskedKey: string;
   readonly provider?: SelectableImageProviderId;
   readonly model?: string;
+  readonly testState?: AiKeyTestViewState;
 }
 
 export interface TypographyPanelCallbacks {
@@ -61,6 +62,7 @@ export interface TypographyPanelCallbacks {
   readonly onToggleIllustrationsEnabled?: (enabled: boolean) => void;
   readonly onSelectIllustrationProvider?: (provider: SelectableImageProviderId) => void;
   readonly onSelectIllustrationModel?: (model: string) => void;
+  readonly onTestIllustrationKey?: () => void;
 }
 
 export interface TypographyPanel {
@@ -174,12 +176,14 @@ export function createTypographyPanel(
     maskedKey: string;
     provider: SelectableImageProviderId;
     model: string;
+    testState: AiKeyTestViewState;
   } = {
     enabled: false,
     hasKey: false,
     maskedKey: '',
     provider: DEFAULT_IMAGE_PROVIDER,
     model: DEFAULT_IMAGE_MODEL,
+    testState: { status: 'idle', message: '' },
   };
 
   const root = document.createElement('aside');
@@ -677,7 +681,45 @@ export function createTypographyPanel(
   illustrationsSavedKeyMask.id = 'ai-illustrations-saved-key-mask';
   illustrationsSavedKeyMask.className = 'ai-saved-key-mask';
 
-  illustrationsSavedKeyBox.append(illustrationsSavedKeyMask);
+  const illustrationsTestKeyNote = document.createElement('p');
+  illustrationsTestKeyNote.id = 'ai-illustrations-test-key-note';
+  illustrationsTestKeyNote.className = 'ai-test-key-note';
+
+  const illustrationsTestActions = document.createElement('div');
+  illustrationsTestActions.className = 'ai-test-actions';
+
+  const illustrationsTestButton = document.createElement('button');
+  illustrationsTestButton.id = 'ai-illustrations-test-key';
+  illustrationsTestButton.type = 'button';
+  illustrationsTestButton.className = 'button ai-test-button';
+  illustrationsTestButton.textContent = 'Test key';
+  illustrationsTestButton.setAttribute('aria-describedby', illustrationsTestKeyNote.id);
+  illustrationsTestButton.disabled = true;
+
+  illustrationsTestActions.append(illustrationsTestButton);
+
+  const illustrationsTestStatus = document.createElement('p');
+  illustrationsTestStatus.id = 'ai-illustrations-test-status';
+  illustrationsTestStatus.className = 'ai-test-status';
+  illustrationsTestStatus.setAttribute('role', 'status');
+  illustrationsTestStatus.setAttribute('aria-live', 'polite');
+  illustrationsTestStatus.setAttribute('aria-atomic', 'true');
+  illustrationsTestStatus.hidden = true;
+
+  const illustrationsTestError = document.createElement('p');
+  illustrationsTestError.id = 'ai-illustrations-test-error';
+  illustrationsTestError.className = 'ai-key-error ai-test-error';
+  illustrationsTestError.setAttribute('role', 'alert');
+  illustrationsTestError.setAttribute('aria-atomic', 'true');
+  illustrationsTestError.hidden = true;
+
+  illustrationsSavedKeyBox.append(
+    illustrationsSavedKeyMask,
+    illustrationsTestKeyNote,
+    illustrationsTestActions,
+    illustrationsTestStatus,
+    illustrationsTestError,
+  );
 
   const illustrationsKeyForm = document.createElement('form');
   illustrationsKeyForm.id = 'ai-illustrations-key-form';
@@ -881,11 +923,19 @@ export function createTypographyPanel(
     illustrationsRecipientDetail.textContent = `Directly from this browser to ${providerOption.hostLabel}. Katha has no server.`;
 
     const providerName = getImageProviderDisplayName(illustrationState.provider);
+    illustrationsTestKeyNote.textContent = `Stored only in this browser. Testing verifies your key with ${providerName} without generating an image.`;
     if (!illustrationState.hasKey) {
       illustrationsStatus.textContent = 'Status: Off — no illustration key saved.';
       illustrationsSavedKeyBox.hidden = true;
       illustrationsSavedKeyMask.textContent = '';
       illustrationsRemoveButton.hidden = true;
+      illustrationsTestButton.disabled = true;
+      illustrationsTestButton.textContent = 'Test key';
+      illustrationsTestButton.removeAttribute('aria-busy');
+      illustrationsTestStatus.textContent = '';
+      illustrationsTestStatus.hidden = true;
+      illustrationsTestError.textContent = '';
+      illustrationsTestError.hidden = true;
     } else {
       illustrationsStatus.textContent = effectiveEnabled
         ? `Status: On — ${providerName} (${illustrationState.maskedKey}).`
@@ -893,8 +943,50 @@ export function createTypographyPanel(
       illustrationsSavedKeyMask.textContent = `Saved illustration key: ${illustrationState.maskedKey}`;
       illustrationsSavedKeyBox.hidden = false;
       illustrationsRemoveButton.hidden = false;
+
+      const { status, message } = illustrationState.testState;
+      if (status === 'testing') {
+        illustrationsTestButton.disabled = true;
+        illustrationsTestButton.textContent = 'Testing…';
+        illustrationsTestButton.setAttribute('aria-busy', 'true');
+        illustrationsTestError.textContent = '';
+        illustrationsTestError.hidden = true;
+        illustrationsTestStatus.textContent = message || `Testing ${providerName} API key…`;
+        illustrationsTestStatus.hidden = false;
+      } else if (status === 'success') {
+        illustrationsTestButton.disabled = false;
+        illustrationsTestButton.textContent = 'Test key';
+        illustrationsTestButton.removeAttribute('aria-busy');
+        illustrationsTestError.textContent = '';
+        illustrationsTestError.hidden = true;
+        illustrationsTestStatus.textContent = message;
+        illustrationsTestStatus.hidden = message.length === 0;
+      } else if (status === 'error') {
+        illustrationsTestButton.disabled = false;
+        illustrationsTestButton.textContent = 'Test key';
+        illustrationsTestButton.removeAttribute('aria-busy');
+        illustrationsTestStatus.textContent = '';
+        illustrationsTestStatus.hidden = true;
+        illustrationsTestError.textContent = message;
+        illustrationsTestError.hidden = message.length === 0;
+      } else {
+        illustrationsTestButton.disabled = false;
+        illustrationsTestButton.textContent = 'Test key';
+        illustrationsTestButton.removeAttribute('aria-busy');
+        illustrationsTestStatus.textContent = '';
+        illustrationsTestStatus.hidden = true;
+        illustrationsTestError.textContent = '';
+        illustrationsTestError.hidden = true;
+      }
     }
   };
+
+  illustrationsTestButton.addEventListener('click', () => {
+    if (!illustrationState.hasKey || illustrationState.testState.status === 'testing') {
+      return;
+    }
+    callbacks.onTestIllustrationKey?.();
+  });
 
   illustrationsEnableCheckbox.addEventListener('change', () => {
     if (!illustrationState.hasKey) {
@@ -1099,6 +1191,7 @@ export function createTypographyPanel(
         maskedKey: state.hasKey ? state.maskedKey : '',
         provider,
         model,
+        testState: state.testState ?? (state.hasKey ? illustrationState.testState : { status: 'idle', message: '' }),
       };
       syncIllustrationStates();
     },

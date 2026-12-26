@@ -11,14 +11,17 @@ import {
   DEFAULT_SCENE_ILLUSTRATION_SIZE,
   EMPTY_AI_BOOK_CORRECTIONS,
   buildSceneDescription,
-  createDefaultFixtureImageProvider,
+  createBrowserImageProvider,
   getImageProviderDisplayName,
+  ImageProviderError,
   mergeAiAnalysisWithRules,
   normalizeAnthropicModel,
   normalizeImageModelForProvider,
   normalizeImageProvider,
   redactApiKey,
+  redactImageApiKey,
   testAnthropicApiKey,
+  testImageProviderApiKey,
   validateAndFilterAiResponse,
   type AiBookCorrections,
   type AiProvider,
@@ -599,6 +602,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onSelectIllustrationModel: (model) => {
         void handleSelectIllustrationModel(model);
+      },
+      onTestIllustrationKey: () => {
+        void handleTestIllustrationKey();
       },
       onIllustrateScene: () => {
         void handleIllustrateScene();
@@ -2067,6 +2073,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     currentIllustrations = [];
     activeIllustrationDraft = null;
     illustrationRequestToken += 1;
+    cancelInFlightIllustrationGeneration();
     currentBookCorrectionsBookId = null;
     currentBookCorrections = EMPTY_AI_BOOK_CORRECTIONS;
     lastWhosWhoRuleResult = null;
@@ -3624,6 +3631,27 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  let illustrationTestState: { status: 'idle' | 'testing' | 'success' | 'error'; message: string } = {
+    status: 'idle',
+    message: '',
+  };
+  let illustrationTestAbortController: AbortController | null = null;
+  let illustrationGenAbortController: AbortController | null = null;
+
+  const cancelInFlightIllustrationTest = (): void => {
+    if (illustrationTestAbortController) {
+      illustrationTestAbortController.abort();
+      illustrationTestAbortController = null;
+    }
+  };
+
+  const cancelInFlightIllustrationGeneration = (): void => {
+    if (illustrationGenAbortController) {
+      illustrationGenAbortController.abort();
+      illustrationGenAbortController = null;
+    }
+  };
+
   const isIllustrationsEnabled = (): boolean =>
     Boolean(currentIllustrationSettings?.apiKey && currentIllustrationSettings.enabled === true);
 
@@ -3637,6 +3665,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       maskedKey: hasKey ? maskApiKey(currentIllustrationSettings?.apiKey) : '',
       provider: selectedImageProvider,
       model: selectedImageModel,
+      testState: hasKey ? illustrationTestState : { status: 'idle', message: '' },
     });
     readerView.setIllustrateSceneEnabled?.(enabled);
   };
@@ -3673,6 +3702,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       announceError('Could not save illustration API key because browser storage is unavailable.');
       return;
     }
+    cancelInFlightIllustrationTest();
+    illustrationTestState = { status: 'idle', message: '' };
     try {
       const nextEnabled = currentIllustrationSettings?.enabled === true;
       currentIllustrationSettings = await store.saveIllustrationSettings({
@@ -3728,6 +3759,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const normalizedModel = normalizeImageModelForProvider(normalizedProvider, undefined);
     selectedImageProvider = normalizedProvider;
     selectedImageModel = normalizedModel;
+    cancelInFlightIllustrationTest();
+    illustrationTestState = { status: 'idle', message: '' };
     if (!currentIllustrationSettings?.apiKey) {
       syncIllustrationSettingsView();
       return;
@@ -3781,7 +3814,72 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const handleTestIllustrationKey = async (): Promise<void> => {
+    const apiKey = currentIllustrationSettings?.apiKey ?? null;
+    const provider = selectedImageProvider;
+    const modelToTest = selectedImageModel;
+    const providerName = getImageProviderDisplayName(provider);
+    if (!apiKey) {
+      illustrationTestState = {
+        status: 'error',
+        message: `Save a ${providerName} API key before testing the connection.`,
+      };
+      syncIllustrationSettingsView();
+      return;
+    }
+
+    cancelInFlightIllustrationTest();
+    const controller = new AbortController();
+    illustrationTestAbortController = controller;
+
+    illustrationTestState = {
+      status: 'testing',
+      message: `Testing ${providerName} API key…`,
+    };
+    syncIllustrationSettingsView();
+
+    try {
+      const result = await testImageProviderApiKey({
+        provider,
+        apiKey,
+        model: modelToTest,
+        signal: controller.signal,
+      });
+      if (illustrationTestAbortController !== controller) {
+        return;
+      }
+      illustrationTestAbortController = null;
+      illustrationTestState = {
+        status: 'success',
+        message: `Connection succeeded with ${getImageProviderDisplayName(result.provider)} (${result.model}).`,
+      };
+      syncIllustrationSettingsView();
+    } catch (err) {
+      if (illustrationTestAbortController !== controller) {
+        return;
+      }
+      illustrationTestAbortController = null;
+      if (err instanceof ImageProviderError && err.code === 'ABORTED') {
+        illustrationTestState = { status: 'idle', message: '' };
+        syncIllustrationSettingsView();
+        return;
+      }
+      const message =
+        err instanceof ImageProviderError
+          ? err.message
+          : redactImageApiKey(`Could not verify your ${providerName} API key. Please try again.`, apiKey);
+      illustrationTestState = {
+        status: 'error',
+        message,
+      };
+      syncIllustrationSettingsView();
+    }
+  };
+
   const handleRemoveIllustrationKey = async (): Promise<void> => {
+    cancelInFlightIllustrationTest();
+    cancelInFlightIllustrationGeneration();
+    illustrationTestState = { status: 'idle', message: '' };
     if (typeof store.clearIllustrationSettings !== 'function') {
       currentIllustrationSettings = null;
       syncIllustrationSettingsView();
@@ -3820,10 +3918,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return;
     }
     const token = ++illustrationRequestToken;
+    cancelInFlightIllustrationGeneration();
+    const abortController = new AbortController();
+    illustrationGenAbortController = abortController;
     const position = session.currentPosition();
     const section = session.sections[position.sectionIndex];
     const sectionTitle = section?.title?.trim() || `Section ${position.sectionIndex + 1}`;
     const safeOffset = Math.max(0, position.visibleEndOffset ?? position.characterOffset);
+    const apiKey = currentIllustrationSettings?.apiKey ?? null;
 
     try {
       const prefix =
@@ -3842,21 +3944,28 @@ export function initKathaApp(options?: AppControllerOptions): void {
         chapterTitle: sectionTitle,
       });
 
-      // Step 1 uses the offline recorded-fixture image provider (zero network calls).
       const provider =
         options?.imageProvider ??
-        createDefaultFixtureImageProvider({
-          providerOverride: selectedImageProvider,
-          modelOverride: selectedImageModel,
+        createBrowserImageProvider({
+          provider: selectedImageProvider,
+          enabled: isIllustrationsEnabled(),
+          apiKey,
+          model: selectedImageModel,
         });
 
-      const response = await provider.generateSceneIllustration({
-        sceneDescription,
-        styleHint: 'book-illustration',
-        size: DEFAULT_SCENE_ILLUSTRATION_SIZE,
-      });
+      const response = await provider.generateSceneIllustration(
+        {
+          sceneDescription,
+          styleHint: 'book-illustration',
+          size: DEFAULT_SCENE_ILLUSTRATION_SIZE,
+        },
+        { signal: abortController.signal },
+      );
       if (activeSession !== session || token !== illustrationRequestToken) {
         return;
+      }
+      if (illustrationGenAbortController === abortController) {
+        illustrationGenAbortController = null;
       }
 
       activeIllustrationDraft = {
@@ -3883,10 +3992,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
         imageBytes: response.imageBytes,
       });
       announceStatus(`Generated AI-made scene illustration for ${sectionTitle}.`);
-    } catch {
-      if (activeSession === session && token === illustrationRequestToken) {
-        announceError('Could not generate a scene illustration right now.');
+    } catch (err) {
+      if (illustrationGenAbortController === abortController) {
+        illustrationGenAbortController = null;
       }
+      if (activeSession !== session || token !== illustrationRequestToken) {
+        return;
+      }
+      if (err instanceof ImageProviderError && err.code === 'ABORTED') {
+        return;
+      }
+      const message =
+        err instanceof ImageProviderError
+          ? err.message
+          : redactImageApiKey('Could not generate a scene illustration right now.', apiKey);
+      announceError(message);
     }
   };
 

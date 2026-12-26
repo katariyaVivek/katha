@@ -115,6 +115,7 @@ export interface ReaderViewCallbacks {
   readonly onToggleIllustrationsEnabled?: (enabled: boolean) => void;
   readonly onSelectIllustrationProvider?: (provider: SelectableImageProviderId) => void;
   readonly onSelectIllustrationModel?: (model: string) => void;
+  readonly onTestIllustrationKey?: () => void;
   readonly onIllustrateScene?: () => void;
   readonly onSaveIllustration?: (altText: string) => void;
   readonly onDiscardIllustration?: () => void;
@@ -349,6 +350,9 @@ export function createReaderView(
       },
       onSelectIllustrationModel: (model) => {
         callbacks.onSelectIllustrationModel?.(model);
+      },
+      onTestIllustrationKey: () => {
+        callbacks.onTestIllustrationKey?.();
       },
     },
     initialTheme,
