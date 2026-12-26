@@ -1,0 +1,750 @@
+import type { Frame, Page } from '@playwright/test';
+import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
+import { runThemeMatrixAxeSweep } from './a11y';
+import { expect, test } from './fixtures';
+
+const CONTAINER_XML = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+function createReflowableEpub(title = 'The Lantern Harbor'): Buffer {
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:11111111-2222-4333-8444-555555555555</dc:identifier>
+    <dc:title>${title}</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li>
+          <a href="chapter1.xhtml">Chapter 1: Fog at the Pier</a>
+          <ol>
+            <li><a href="chapter1.xhtml#pier-watch">The Pier Watch</a></li>
+          </ol>
+        </li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Bell Tower</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Fog at the Pier</h1>
+    <p id="opening">First sentence on the pier. Second sentence by the lighthouse! Third sentence before the storm?</p>
+    <h2 id="pier-watch">The Pier Watch</h2>
+    <p>The harbor bells rang softly across the water at dusk while lanterns lit the quay.</p>
+    <p><a id="web-link" href="https://example.org/harbor-almanac">Harbor Almanac</a></p>
+  </body>
+</html>`;
+
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2</title></head>
+  <body>
+    <h1>Chapter 2: The Bell Tower</h1>
+    <p>Lanterns flickered along the stone steps above the quay as the tide turned.</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+function createFootnoteEpub(): Buffer {
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:22222222-3333-4444-8555-666666666666</dc:identifier>
+    <dc:title>Harbor Endnotes</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="endnotes" href="endnotes.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="endnotes"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1</a></li>
+        <li><a href="endnotes.xhtml">Endnotes</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p>The lantern keeper consulted the archive<a id="ref-en1" epub:type="noteref" href="endnotes.xhtml#en1">1</a> before dusk.</p>
+  </body>
+</html>`;
+
+  const endnotes = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Endnotes</title></head>
+  <body>
+    <h1>Endnotes</h1>
+    <ol>
+      <li id="en1" epub:type="endnote">
+        <p>Preserved in the <em>Municipal Harbor Archive</em>, folio <strong>IV</strong>.</p>
+      </li>
+    </ol>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/endnotes.xhtml', data: endnotes, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+function createFixedLayoutEpub(orientation?: 'landscape' | 'portrait' | 'auto'): Buffer {
+  const orientationMeta = orientation ? `\n    <meta property="rendition:orientation">${orientation}</meta>` : '';
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:33333333-4444-4555-8666-777777777777</dc:identifier>
+    <dc:title>Atlas of Lanterns</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="rendition:layout">pre-paginated</meta>${orientationMeta}
+  </metadata>
+  <manifest>
+    <item id="p1" href="page1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p2" href="page2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="p1"/>
+    <itemref idref="p2"/>
+  </spine>
+</package>`;
+
+  const makePage = (num: number, text: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Plate ${num}</title>
+    <meta name="viewport" content="width=600, height=800"/>
+  </head>
+  <body>
+    <h1>Plate ${num}</h1>
+    <p>${text}</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    {
+      name: 'OEBPS/page1.xhtml',
+      data: makePage(1, 'First fixed-layout plate sentence. Second fixed-layout sentence.'),
+      method: ZIP_METHOD_DEFLATE,
+    },
+    { name: 'OEBPS/page2.xhtml', data: makePage(2, 'Second fixed-layout plate.'), method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+function createTreasureIslandEpub(): Buffer {
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:44444444-5555-4666-8777-888888888888</dc:identifier>
+    <dc:title>Treasure Island</dc:title>
+    <dc:creator>Robert Louis Stevenson</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: At the Benbow Inn</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: At the Benbow Inn</title></head>
+  <body>
+    <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins kept watch by the hearth of the Benbow Inn when Billy Bones arrived with his heavy sea-chest.</p>
+    <p>"Bring me a glass of rum, lad," said Billy Bones, and Jim hurried to obey. Captain Bones paced the parlor floor.</p>
+    <p>That evening Dr. Livesey rode up from the village. Doctor Livesey warned Billy Bones to keep his temper in check.</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+function createUnsafePathTraversalEpub(): Buffer {
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    {
+      name: '../escape.xhtml',
+      data: '<html xmlns="http://www.w3.org/1999/xhtml"><body>escape</body></html>',
+      method: ZIP_METHOD_DEFLATE,
+    },
+  ]);
+}
+
+async function waitForChapterFrameWithText(page: Page, expectedText: string): Promise<Frame> {
+  let matchedFrame: Frame | null = null;
+  await expect
+    .poll(
+      async () => {
+        for (const frame of page.frames()) {
+          if (!frame.url().startsWith('blob:')) continue;
+          try {
+            const text = await frame.evaluate(() => document.body?.textContent ?? '');
+            if (text.includes(expectedText)) {
+              matchedFrame = frame;
+              return true;
+            }
+          } catch {
+            // Frame may still be navigating
+          }
+        }
+        return false;
+      },
+      { timeout: 10_000, message: `Expected blob: chapter iframe containing "${expectedText}"` },
+    )
+    .toBe(true);
+  return matchedFrame!;
+}
+
+async function installDeterministicSpeechStub(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const voiceList = [
+      { voiceURI: 'voice-en-us', name: 'English US', lang: 'en-US', localService: true, default: true },
+      { voiceURI: 'voice-fr-fr', name: 'French France', lang: 'fr-FR', localService: true, default: false },
+    ];
+    let activeUtterance: {
+      text: string;
+      lang: string;
+      rate: number;
+      voice: { voiceURI: string; name: string; lang: string } | null;
+      onend: ((ev: Event) => void) | null;
+      onerror: ((ev: Event) => void) | null;
+      onboundary: ((ev: Event) => void) | null;
+    } | null = null;
+
+    class StubSpeechSynthesisUtterance {
+      text: string;
+      lang = '';
+      rate = 1;
+      voice: { voiceURI: string; name: string; lang: string } | null = null;
+      onend: ((ev: Event) => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onboundary: ((ev: Event) => void) | null = null;
+      constructor(text = '') {
+        this.text = text;
+      }
+    }
+
+    const stubSynthesis = {
+      speak(utterance: StubSpeechSynthesisUtterance) {
+        activeUtterance = utterance;
+      },
+      pause() {},
+      resume() {},
+      cancel() {
+        activeUtterance = null;
+      },
+      getVoices() {
+        return [...voiceList];
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    };
+
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+      configurable: true,
+      writable: true,
+      value: StubSpeechSynthesisUtterance,
+    });
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      writable: true,
+      value: stubSynthesis,
+    });
+    (window as unknown as Record<string, unknown>).__kathaSpeechStub = {
+      triggerBoundary(charIndex: number, charLength?: number, name = 'word') {
+        const current = activeUtterance;
+        if (!current) return false;
+        const ev = new Event('boundary') as Event & {
+          charIndex: number;
+          charLength?: number;
+          name: string;
+        };
+        ev.charIndex = charIndex;
+        if (typeof charLength === 'number') {
+          ev.charLength = charLength;
+        }
+        ev.name = name;
+        current.onboundary?.(ev);
+        return true;
+      },
+    };
+  });
+}
+
+async function countReadAloudMarks(page: Page, selector: string): Promise<number> {
+  let count = 0;
+  for (const frame of page.frames()) {
+    if (!frame.url().startsWith('blob:')) continue;
+    try {
+      count += await frame.evaluate((sel) => document.querySelectorAll(sel).length, selector);
+    } catch {
+      // Frame may be detached
+    }
+  }
+  return count;
+}
+
+async function selectTextInContentFrame(
+  page: Page,
+  selector: string,
+  startOffset: number,
+  endOffset: number,
+): Promise<void> {
+  const contentFrame = page.frames().find((frame) => frame !== page.mainFrame());
+  expect(contentFrame).toBeTruthy();
+  await contentFrame!.evaluate(
+    ({ sel, start, end }) => {
+      const el = document.querySelector(sel);
+      if (!el || !el.firstChild) {
+        throw new Error(`Missing text node in ${sel}`);
+      }
+      const range = document.createRange();
+      range.setStart(el.firstChild, start);
+      range.setEnd(el.firstChild, end);
+      const selection = window.getSelection();
+      if (!selection) {
+        throw new Error('window.getSelection unavailable');
+      }
+      selection.removeAllRanges();
+      selection.addRange(range);
+      document.dispatchEvent(new Event('selectionchange'));
+    },
+    { sel: selector, start: startOffset, end: endOffset },
+  );
+}
+
+test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
+  test('empty library shell passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await expect(page.locator('#library-view')).toBeVisible();
+    await expect(page.locator('#book-list .book-item')).toHaveCount(0);
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix empty library shell', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#library-view')).toBeVisible();
+      },
+    });
+  });
+
+  test('library invalid EPUB error alert passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'path-traversal.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createUnsafePathTraversalEpub(),
+    });
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText(/Unsafe EPUB archive rejected/i);
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix invalid EPUB error alert', {
+      beforeScan: async (p) => {
+        await expect(p.getByRole('alert')).toBeVisible();
+      },
+    });
+  });
+
+  test('library non-EPUB error alert passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Plain text notes', 'utf-8'),
+    });
+
+    const alert = page.getByRole('alert');
+    await expect(alert).toBeVisible();
+    await expect(alert).toContainText(/valid, DRM-free \.epub file/i);
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix non-EPUB error alert', {
+      beforeScan: async (p) => {
+        await expect(p.getByRole('alert')).toBeVisible();
+      },
+    });
+  });
+
+  test('library inline Undo removal banner passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    for (const [index, title] of (['First Harbor Book', 'Second Harbor Book'] as const).entries()) {
+      await page.locator('#epub-file-input').setInputFiles({
+        name: `undo-matrix-${index + 1}.epub`,
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableEpub(title),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: title })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+      await page.getByRole('button', { name: 'Back to library' }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'Katha' })).toBeVisible();
+    }
+
+    await page.getByRole('button', { name: 'Remove Second Harbor Book' }).click();
+    await expect(page.locator('#undo-remove-button')).toBeVisible();
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix library Undo banner', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#undo-remove-button')).toBeVisible();
+      },
+    });
+  });
+
+  test('paginated reflowable reader passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-harbor-paginated.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    await page.getByLabel('Layout').selectOption('paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix paginated reflowable reader', {
+      beforeScan: async (p) => {
+        await expect(p.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+      },
+    });
+  });
+
+  test('fixed-layout orientation hint banner and zoom controls pass axe-core across all five theme modes', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 375, height: 667 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'atlas-landscape-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFixedLayoutEpub('landscape'),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+    await expect(page.locator('foliate-fxl')).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First fixed-layout plate sentence.');
+    await expect(page.locator('#orientation-hint-banner')).toBeVisible();
+    await expect(page.locator('#fxl-zoom-group')).toBeVisible();
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix fixed-layout orientation hint and zoom', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#orientation-hint-banner')).toBeVisible();
+        await expect(p.locator('#fxl-zoom-group')).toBeVisible();
+      },
+    });
+  });
+
+  test('fixed-layout Reading settings panel with #typography-disabled-hint passes axe-core across all five theme modes', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'atlas-settings-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFixedLayoutEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First fixed-layout plate sentence.');
+
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await expect(page.locator('#typography-disabled-hint')).toBeVisible();
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix fixed-layout Reading settings panel', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#typography-disabled-hint')).toBeVisible();
+      },
+    });
+  });
+
+  test('table of contents panel #toc-panel passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-harbor-toc.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    await page.getByRole('button', { name: 'Table of contents' }).click();
+    await expect(page.locator('#toc-panel')).toBeVisible();
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix TOC panel', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#toc-panel')).toBeVisible();
+      },
+    });
+  });
+
+  test('footnote dialog #footnote-dialog passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'harbor-endnotes-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFootnoteEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Harbor Endnotes' })).toBeVisible();
+    const chapterFrame = await waitForChapterFrameWithText(page, 'The lantern keeper consulted the archive');
+
+    await chapterFrame.locator('#ref-en1').click();
+    await expect(page.locator('#footnote-dialog')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Go to note' })).toBeVisible();
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix footnote dialog', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#footnote-dialog')).toBeVisible();
+      },
+    });
+  });
+
+  test('external link dialog #external-link-dialog passes axe-core across all five theme modes', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'external-link-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    const chapterFrame = await waitForChapterFrameWithText(page, 'Harbor Almanac');
+
+    await chapterFrame.locator('#web-link').click();
+    await expect(page.locator('#external-link-dialog')).toBeVisible();
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix external link dialog', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#external-link-dialog')).toBeVisible();
+      },
+    });
+  });
+
+  test('floating highlight selection bar #highlight-selection-bar passes axe-core across all five theme modes', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'highlight-selection-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    const selectionBar = page.locator('#highlight-selection-bar');
+    await selectTextInContentFrame(page, '#opening', 0, 27);
+    await expect(selectionBar).toBeVisible();
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix highlight selection bar', {
+      beforeScan: async (p) => {
+        if (!(await p.locator('#highlight-selection-bar').isVisible())) {
+          await selectTextInContentFrame(p, '#opening', 0, 27);
+        }
+        await expect(p.locator('#highlight-selection-bar')).toBeVisible();
+      },
+    });
+  });
+
+  test('read-aloud paginated speaking passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'read-aloud-paginated-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    await page.locator('#reading-mode').selectOption('paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+
+    await page.locator('#read-aloud-toggle').click();
+    await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => countReadAloudMarks(page, 'span[data-katha-read-aloud="true"]')).toBeGreaterThan(0);
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix read-aloud paginated speaking', {
+      beforeScan: async (p) => {
+        await expect.poll(() => countReadAloudMarks(p, 'span[data-katha-read-aloud="true"]')).toBeGreaterThan(0);
+      },
+    });
+  });
+
+  test('read-aloud fixed-layout speaking passes axe-core across all five theme modes', async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'read-aloud-fxl-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFixedLayoutEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+    await expect(page.locator('foliate-fxl')).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First fixed-layout plate sentence.');
+
+    await page.locator('#read-aloud-toggle').click();
+    await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(() => countReadAloudMarks(page, 'span[data-katha-read-aloud="true"]')).toBeGreaterThan(0);
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix read-aloud fixed-layout speaking', {
+      beforeScan: async (p) => {
+        await expect.poll(() => countReadAloudMarks(p, 'span[data-katha-read-aloud="true"]')).toBeGreaterThan(0);
+      },
+    });
+  });
+
+  test('read-aloud active word highlight and open #read-aloud-controls pass axe-core across all five theme modes', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'read-aloud-word-controls-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    await page.locator('#read-aloud-toggle').click();
+    await expect(page.locator('#read-aloud-controls')).toBeVisible();
+    await expect.poll(() => countReadAloudMarks(page, 'span[data-katha-read-aloud="true"]')).toBeGreaterThan(0);
+
+    const triggered = await page.evaluate(() => {
+      const stub = (window as unknown as { __kathaSpeechStub?: { triggerBoundary: (i: number, l: number) => boolean } })
+        .__kathaSpeechStub;
+      return stub?.triggerBoundary(6, 8) ?? false;
+    });
+    expect(triggered).toBe(true);
+    await expect.poll(() => countReadAloudMarks(page, 'span[data-katha-read-aloud-word="true"]')).toBe(1);
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix read-aloud word highlight and controls', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#read-aloud-controls')).toBeVisible();
+        await expect.poll(() => countReadAloudMarks(p, 'span[data-katha-read-aloud-word="true"]')).toBe(1);
+      },
+    });
+  });
+
+  test("Who's who panel #whos-who-panel passes axe-core across all five theme modes", async ({ page }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'treasure-island-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createTreasureIslandEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Treasure Island' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'Jim Hawkins kept watch');
+
+    await page.locator('#whos-who-toggle').click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
+
+    await runThemeMatrixAxeSweep(page, testInfo, "theme-matrix Who's who panel", {
+      beforeScan: async (p) => {
+        await expect(p.locator('#whos-who-panel')).toBeVisible();
+      },
+    });
+  });
+});
