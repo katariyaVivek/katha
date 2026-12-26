@@ -669,7 +669,7 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(restoreConnected).toHaveBeenCalledTimes(1);
     expect(onConfirmExternalLink).not.toHaveBeenCalled();
 
-    // 2. Confirm invokes callback and closes without calling restoreFocus
+    // 2. Confirm invokes callback and restores focus to originating link
     const restoreForConfirm = vi.fn(() => true);
     const emailLink = {
       url: 'mailto:public-epub-wg@w3.org',
@@ -680,9 +680,23 @@ describe('ReaderView.handleContentKeydown', () => {
     dom.elementsById.get('external-link-confirm-button')?.listeners.click?.[0]?.();
     expect(readerView.isExternalLinkOpen()).toBe(false);
     expect(onConfirmExternalLink).toHaveBeenCalledWith(emailLink);
-    expect(restoreForConfirm).not.toHaveBeenCalled();
+    expect(restoreForConfirm).toHaveBeenCalledTimes(1);
 
-    // 3. Auto-closes on resetForLibrary
+    // 3. Confirm falls back to reader-viewport when originating link can no longer be focused
+    const restoreDetached = vi.fn(() => false);
+    const detachedLink = {
+      url: 'https://example.org/detached',
+      kind: 'web' as const,
+      restoreFocus: restoreDetached,
+    };
+    readerView.showExternalLink(detachedLink);
+    dom.elementsById.get('external-link-confirm-button')?.listeners.click?.[0]?.();
+    expect(readerView.isExternalLinkOpen()).toBe(false);
+    expect(onConfirmExternalLink).toHaveBeenCalledWith(detachedLink);
+    expect(restoreDetached).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('reader-viewport'));
+
+    // 4. Auto-closes on resetForLibrary
     readerView.showExternalLink(emailLink);
     expect(readerView.isExternalLinkOpen()).toBe(true);
     readerView.resetForLibrary();
