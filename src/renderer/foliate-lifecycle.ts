@@ -349,7 +349,12 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
 
       const currentRenderer = getRendererEl();
       if (currentRenderer && 'setFrameTitle' in currentRenderer) {
-        currentRenderer.setFrameTitle(resolveFrameTitle(detail.index, doc, sections, metadata));
+        const resolvedTitle = resolveFrameTitle(detail.index, doc, sections, metadata);
+        if (rollMode !== null && typeof detail.index === 'number') {
+          (currentRenderer as FoliateRoll).setFrameTitle(resolvedTitle, detail.index);
+        } else {
+          currentRenderer.setFrameTitle(resolvedTitle);
+        }
       }
 
       // Route vertical/flow scroll keys first, then forward unhandled shortcuts through the adapter
@@ -393,6 +398,14 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     detachContainerKeydown = scroll.attachContainerKeydown(container);
 
     rendererEl.open(book);
+    if (rollMode !== null) {
+      const roll = rendererEl as FoliateRoll;
+      for (const section of sections) {
+        if (typeof section.title === 'string' && section.title.trim().length > 0) {
+          roll.setFrameTitle(section.title, section.index);
+        }
+      }
+    }
     const initialTarget =
       explicitInitialTarget ?? resolveInitialTarget(book, sections, initialIndex, initialPosition);
     try {
