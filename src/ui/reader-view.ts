@@ -140,6 +140,11 @@ export interface ReaderViewCallbacks {
   readonly onRemoveAiCharacter?: (character: WhosWhoCharacter) => void;
   readonly onUndoAiMerge?: (character: WhosWhoCharacter) => void;
   readonly onRemoveAiRelation?: (character: WhosWhoCharacter, relation: WhosWhoCharacterRelation) => void;
+  readonly onSelectWhosWhoPassage?: (
+    description: string,
+    location: CharacterAppearanceLocation,
+    characterId?: string | null,
+  ) => void;
   readonly onToggleReadAloud?: () => void;
   readonly onStopReadAloud?: () => void;
   readonly onReadAloudPreviousSentence?: () => void;
@@ -370,6 +375,9 @@ export function createReaderView(
     },
     onRemoveAiRelation: (character, relation) => {
       callbacks.onRemoveAiRelation?.(character, relation);
+    },
+    onSelectPassage: (description, location, characterId) => {
+      callbacks.onSelectWhosWhoPassage?.(description, location, characterId);
     },
   });
   const viewport = createReaderViewport();

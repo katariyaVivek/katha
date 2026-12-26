@@ -21,9 +21,12 @@ import {
 import { appTitle } from '../app';
 import { createStoryAnalysisRunner } from '../analysis/analysis-runner';
 import { extractQuotations } from '../analysis/quotations';
+import { buildStoryTimeline } from '../analysis/timeline';
 import type { AnalysisQuotationInput, StoryAnalysisResult } from '../analysis/types';
 import {
   buildWhosWhoCharacters,
+  buildWhosWhoFamilyTree,
+  buildWhosWhoFamilyTreeFromCharacters,
   findCharacterBySelectedName,
   type CharacterAppearanceLocation,
   type WhosWhoCharacter,
@@ -229,6 +232,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let pendingHighlightSelection: HighlightSelection | null = null;
   let highlightMutationInFlight = false;
   const analysisRunner = createStoryAnalysisRunner();
+  const analysisResultCache = new Map<string, StoryAnalysisResult>();
   let currentWhosWhoCharacters: WhosWhoCharacter[] = [];
   let lastWhosWhoPositionKey: string | null = null;
   let whosWhoRequestToken = 0;
@@ -652,6 +656,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onRemoveAiRelation: (character, relation) => {
         void handleRemoveAiRelation(character, relation);
+      },
+      onSelectWhosWhoPassage: (description, location, characterId) => {
+        void handleSelectWhosWhoPassage(description, location, characterId);
       },
       onToggleReadAloud: () => {
         void handleToggleReadAloud();
@@ -1273,7 +1280,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         }
 
         let characters: readonly WhosWhoCharacter[] | null = null;
-        let ruleResult: StoryAnalysisResult | null = null;
+        let ruleResult: StoryAnalysisResult | null = analysisResultCache.get(positionKey) ?? null;
+        let mergedResult: StoryAnalysisResult | null = null;
         let validatedAiResponse: AiStoryAnalysisResponse | null = null;
         let allPrefixQuotations: readonly AnalysisQuotationInput[] = [];
 
@@ -1293,152 +1301,163 @@ export function initKathaApp(options?: AppControllerOptions): void {
           }
         }
 
-        if (!characters) {
-          ruleResult = await analysisRunner.analyze(prefix.text);
-          if (activeSession !== session || token !== whosWhoRequestToken) {
-            return currentWhosWhoCharacters;
-          }
-
-          const ruleCharacters = buildWhosWhoCharacters(ruleResult, prefix.sections, session.sections);
-          if (bookId && typeof store.saveStoryAnalysis === 'function') {
-            void store
-              .saveStoryAnalysis({
-                bookId,
-                sectionIndex: position.sectionIndex,
-                characterOffset: cutoffOffset,
-                textLength: prefix.text.length,
-                analysisVersion: ANALYSIS_CACHE_VERSION,
-                characters: ruleCharacters,
-              })
-              .catch(() => {});
-          }
-
-          if (aiEnabled) {
-            const corrections = await loadBookCorrections(bookId);
+        if (!characters || !ruleResult) {
+          if (!ruleResult) {
+            ruleResult = await analysisRunner.analyze(prefix.text);
             if (activeSession !== session || token !== whosWhoRequestToken) {
               return currentWhosWhoCharacters;
             }
-
-            const currentChapterText = prefix.sections[position.sectionIndex] ?? '';
-            if (currentChapterText.trim().length > 0) {
-              let chapterStartInPrefix = 0;
-              for (let i = 0; i < position.sectionIndex && i < prefix.sections.length; i += 1) {
-                chapterStartInPrefix += (prefix.sections[i]?.length ?? 0) + 1;
-              }
-              const chapterEndInPrefix = chapterStartInPrefix + currentChapterText.length;
-
-              allPrefixQuotations = extractQuotations(prefix.text);
-              const chapterQuotations: AnalysisQuotationInput[] = [];
-              const chapterQuoteIds = new Set<string>();
-              for (const q of allPrefixQuotations) {
-                if (q.spans.length === 0) {
-                  continue;
-                }
-                const firstStart = q.spans[0]!.start;
-                const lastEnd = q.spans[q.spans.length - 1]!.end;
-                if (firstStart >= chapterStartInPrefix && lastEnd <= chapterEndInPrefix) {
-                  chapterQuotations.push({
-                    id: q.id,
-                    text: q.text,
-                    spans: q.spans.map((span) => ({
-                      start: span.start - chapterStartInPrefix,
-                      end: span.end - chapterStartInPrefix,
-                    })),
-                  });
-                  chapterQuoteIds.add(q.id);
-                }
-              }
-
-              const chapterAttributions = ruleResult.quotations.filter((attr) =>
-                chapterQuoteIds.has(attr.quoteId),
-              );
-
-              const request = buildChapterAiAnalysisRequest({
-                chapterText: currentChapterText,
-                positionOffset: currentChapterText.length,
-                prefixText: prefix.text,
-                quotations: chapterQuotations,
-                ruleBasedCharacters: ruleResult.characters,
-                ruleBasedAttributions: chapterAttributions,
-              });
-              const requestKey = computeAiRequestKey(request);
-              const cacheKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}`;
-
-              let rawAiResponse: AiStoryAnalysisResponse | null = null;
-              const memCached = aiChapterMemoryCache.get(cacheKey);
-              if (memCached && memCached.requestKey === requestKey) {
-                rawAiResponse = memCached.response;
-              } else if (bookId && typeof store.getAiChapterCache === 'function') {
-                const dbCached = await store
-                  .getAiChapterCache(bookId, position.sectionIndex)
-                  .catch(() => null);
-                if (activeSession !== session || token !== whosWhoRequestToken) {
-                  return currentWhosWhoCharacters;
-                }
-                if (dbCached && dbCached.requestKey === requestKey) {
-                  rawAiResponse = dbCached.response;
-                  aiChapterMemoryCache.set(cacheKey, {
-                    requestKey,
-                    response: dbCached.response,
-                  });
-                }
-              }
-
-              if (!rawAiResponse) {
-                const provider = resolveAiProvider();
-                if (provider) {
-                  const controller = new AbortController();
-                  aiAnalysisAbortController = controller;
-                  try {
-                    const response = await provider.suggestStoryAnalysis(request, {
-                      signal: controller.signal,
-                    });
-                    if (aiAnalysisAbortController === controller) {
-                      aiAnalysisAbortController = null;
-                    }
-                    if (activeSession !== session || token !== whosWhoRequestToken) {
-                      return currentWhosWhoCharacters;
-                    }
-                    aiRequestCount += 1;
-                    rawAiResponse = response;
-                    aiChapterMemoryCache.set(cacheKey, { requestKey, response });
-                    if (bookId && typeof store.saveAiChapterCache === 'function') {
-                      void store
-                        .saveAiChapterCache({
-                          bookId,
-                          sectionIndex: position.sectionIndex,
-                          requestKey,
-                          response,
-                        })
-                        .catch(() => {});
-                    }
-                    syncAiSettingsView();
-                  } catch {
-                    if (aiAnalysisAbortController === controller) {
-                      aiAnalysisAbortController = null;
-                    }
-                    // Silent fallback to rule-based analysis when offline, aborted, or failing.
-                    rawAiResponse = null;
-                  }
-                }
-              }
-
-              if (rawAiResponse) {
-                validatedAiResponse = validateAndFilterAiResponse(request, rawAiResponse, {
-                  prefixText: prefix.text,
-                });
-                const merged = mergeAiAnalysisWithRules(ruleResult, validatedAiResponse, {
-                  prefixText: prefix.text,
-                  quotations: allPrefixQuotations,
-                  corrections,
-                });
-                characters = buildWhosWhoCharacters(merged, prefix.sections, session.sections);
+            if (analysisResultCache.size >= 24) {
+              const oldestKey = analysisResultCache.keys().next().value;
+              if (oldestKey !== undefined) {
+                analysisResultCache.delete(oldestKey);
               }
             }
+            analysisResultCache.set(positionKey, ruleResult);
           }
 
           if (!characters) {
-            characters = ruleCharacters;
+            const ruleCharacters = buildWhosWhoCharacters(ruleResult, prefix.sections, session.sections);
+            if (bookId && typeof store.saveStoryAnalysis === 'function') {
+              void store
+                .saveStoryAnalysis({
+                  bookId,
+                  sectionIndex: position.sectionIndex,
+                  characterOffset: cutoffOffset,
+                  textLength: prefix.text.length,
+                  analysisVersion: ANALYSIS_CACHE_VERSION,
+                  characters: ruleCharacters,
+                })
+                .catch(() => {});
+            }
+
+            if (aiEnabled) {
+              const corrections = await loadBookCorrections(bookId);
+              if (activeSession !== session || token !== whosWhoRequestToken) {
+                return currentWhosWhoCharacters;
+              }
+
+              const currentChapterText = prefix.sections[position.sectionIndex] ?? '';
+              if (currentChapterText.trim().length > 0) {
+                let chapterStartInPrefix = 0;
+                for (let i = 0; i < position.sectionIndex && i < prefix.sections.length; i += 1) {
+                  chapterStartInPrefix += (prefix.sections[i]?.length ?? 0) + 1;
+                }
+                const chapterEndInPrefix = chapterStartInPrefix + currentChapterText.length;
+
+                allPrefixQuotations = extractQuotations(prefix.text);
+                const chapterQuotations: AnalysisQuotationInput[] = [];
+                const chapterQuoteIds = new Set<string>();
+                for (const q of allPrefixQuotations) {
+                  if (q.spans.length === 0) {
+                    continue;
+                  }
+                  const firstStart = q.spans[0]!.start;
+                  const lastEnd = q.spans[q.spans.length - 1]!.end;
+                  if (firstStart >= chapterStartInPrefix && lastEnd <= chapterEndInPrefix) {
+                    chapterQuotations.push({
+                      id: q.id,
+                      text: q.text,
+                      spans: q.spans.map((span) => ({
+                        start: span.start - chapterStartInPrefix,
+                        end: span.end - chapterStartInPrefix,
+                      })),
+                    });
+                    chapterQuoteIds.add(q.id);
+                  }
+                }
+
+                const chapterAttributions = ruleResult.quotations.filter((attr) =>
+                  chapterQuoteIds.has(attr.quoteId),
+                );
+
+                const request = buildChapterAiAnalysisRequest({
+                  chapterText: currentChapterText,
+                  positionOffset: currentChapterText.length,
+                  prefixText: prefix.text,
+                  quotations: chapterQuotations,
+                  ruleBasedCharacters: ruleResult.characters,
+                  ruleBasedAttributions: chapterAttributions,
+                });
+                const requestKey = computeAiRequestKey(request);
+                const cacheKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}`;
+
+                let rawAiResponse: AiStoryAnalysisResponse | null = null;
+                const memCached = aiChapterMemoryCache.get(cacheKey);
+                if (memCached && memCached.requestKey === requestKey) {
+                  rawAiResponse = memCached.response;
+                } else if (bookId && typeof store.getAiChapterCache === 'function') {
+                  const dbCached = await store
+                    .getAiChapterCache(bookId, position.sectionIndex)
+                    .catch(() => null);
+                  if (activeSession !== session || token !== whosWhoRequestToken) {
+                    return currentWhosWhoCharacters;
+                  }
+                  if (dbCached && dbCached.requestKey === requestKey) {
+                    rawAiResponse = dbCached.response;
+                    aiChapterMemoryCache.set(cacheKey, {
+                      requestKey,
+                      response: dbCached.response,
+                    });
+                  }
+                }
+
+                if (!rawAiResponse) {
+                  const provider = resolveAiProvider();
+                  if (provider) {
+                    const controller = new AbortController();
+                    aiAnalysisAbortController = controller;
+                    try {
+                      const response = await provider.suggestStoryAnalysis(request, {
+                        signal: controller.signal,
+                      });
+                      if (aiAnalysisAbortController === controller) {
+                        aiAnalysisAbortController = null;
+                      }
+                      if (activeSession !== session || token !== whosWhoRequestToken) {
+                        return currentWhosWhoCharacters;
+                      }
+                      aiRequestCount += 1;
+                      rawAiResponse = response;
+                      aiChapterMemoryCache.set(cacheKey, { requestKey, response });
+                      if (bookId && typeof store.saveAiChapterCache === 'function') {
+                        void store
+                          .saveAiChapterCache({
+                            bookId,
+                            sectionIndex: position.sectionIndex,
+                            requestKey,
+                            response,
+                          })
+                          .catch(() => {});
+                      }
+                      syncAiSettingsView();
+                    } catch {
+                      if (aiAnalysisAbortController === controller) {
+                        aiAnalysisAbortController = null;
+                      }
+                      // Silent fallback to rule-based analysis when offline, aborted, or failing.
+                      rawAiResponse = null;
+                    }
+                  }
+                }
+
+                if (rawAiResponse) {
+                  validatedAiResponse = validateAndFilterAiResponse(request, rawAiResponse, {
+                    prefixText: prefix.text,
+                  });
+                  mergedResult = mergeAiAnalysisWithRules(ruleResult, validatedAiResponse, {
+                    prefixText: prefix.text,
+                    quotations: allPrefixQuotations,
+                    corrections,
+                  });
+                  characters = buildWhosWhoCharacters(mergedResult, prefix.sections, session.sections);
+                }
+              }
+            }
+
+            if (!characters) {
+              characters = ruleCharacters;
+            }
           }
         }
 
@@ -1453,6 +1472,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
         currentWhosWhoCharacters = [...characters];
         lastWhosWhoPositionKey = positionKey;
         readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
+        const effectiveAnalysisResult = mergedResult ?? ruleResult;
+        const familyTree = effectiveAnalysisResult
+          ? buildWhosWhoFamilyTree(effectiveAnalysisResult, prefix.sections, session.sections)
+          : buildWhosWhoFamilyTreeFromCharacters(currentWhosWhoCharacters);
+        readerView.whosWhoPanel?.setFamilyTree?.(familyTree);
+        if (effectiveAnalysisResult) {
+          const timeline = buildStoryTimeline({
+            prefixSections: prefix.sections,
+            sectionInfos: session.sections,
+            analysisResult: effectiveAnalysisResult,
+          });
+          readerView.whosWhoPanel?.setTimeline?.(timeline);
+        }
         return currentWhosWhoCharacters;
       } catch {
         if (activeSession === session && token === whosWhoRequestToken) {
@@ -1752,6 +1784,57 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const handleSelectWhosWhoPassage = async (
+    description: string,
+    location: CharacterAppearanceLocation,
+    characterId?: string | null,
+  ): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    stopReadAloud();
+    const session = activeSession;
+    let nextPosition: BookPosition | null;
+    try {
+      if (typeof session.goToCharacterOffset === 'function') {
+        nextPosition = await session.goToCharacterOffset(location.sectionIndex, location.characterOffset);
+      } else {
+        nextPosition = await session.goToSection(location.sectionIndex);
+      }
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+      return;
+    }
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      readerView.closeExternalLink();
+      readerView.closeFootnote();
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      if (characterId) {
+        readerView.whosWhoPanel?.setActiveCharacter(characterId);
+      }
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
+      readerView.closeWhosWhoIfNarrow?.();
+      readerView.viewport.focus();
+      const total = session.sections.length;
+      const current = nextPosition.sectionIndex + 1;
+      announceStatus(
+        `Moved to passage (${description}) in ${location.sectionTitle}, Section ${current} of ${total}.`,
+      );
+    } else {
+      announceError(`Could not navigate to passage in ${location.sectionTitle}.`);
+    }
+  };
+
   const handleSelectionForWhosWho = async (selection: HighlightSelection | null): Promise<void> => {
     if (!selection || !activeSession) {
       return;
@@ -1918,6 +2001,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     lastWhosWhoPrefixText = '';
     lastWhosWhoPrefixSections = [];
     lastWhosWhoQuotations = [];
+    analysisResultCache.clear();
     readerView.whosWhoPanel?.clear();
     readerView.setHighlightSelection?.(null);
     readerView.closeExternalLink();

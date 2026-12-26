@@ -793,4 +793,224 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('renders Family tree (only when families exist) and Timeline of events read so far without spoilers, supports keyboard navigation, and passes axe scans in all themes and forced colors', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-cccc-4ddd-8eee-ffffffffffff</dc:identifier>
+    <dc:title>Treasure Island Family and Timeline</dc:title>
+    <dc:creator>Robert Louis Stevenson</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: At the Benbow Inn</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Hawkins Household</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    // Chapter 1: No explicit kinship words yet -> Family tab must stay hidden (no spoilers)
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: At the Benbow Inn</title></head>
+  <body>
+    <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Billy Bones arrived at the Benbow Inn before dusk with his heavy sea-chest.</p>
+    <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>
+    <p>"Right away, Billy Bones," replied Jim Hawkins.</p>
+    <p>"Keep a sharp watch on the road, Jim Hawkins," warned Billy Bones.</p>
+    <p>That evening Dr. Livesey examined the innkeeper and warned Billy Bones to keep his temper.</p>
+    <p>Dr. Livesey handed his cloak to Jim Hawkins before riding back to the village.</p>
+  </body>
+</html>`;
+
+    // Chapter 2: Introduces explicit kinship (mother, father) + shared surname weak member
+    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2: The Hawkins Household</title></head>
+  <body>
+    <h1>Chapter 2: The Hawkins Household</h1>
+    <p>The next morning Jim Hawkins helped his mother, Mrs. Sarah Hawkins, lock the parlor shutters.</p>
+    <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the hearth.</p>
+    <p>Mr. Arthur Hawkins warned Jim Hawkins and Mrs. Sarah Hawkins that rough weather was approaching.</p>
+    <p>Weeks later, Thomas Hawkins arrived at the inn gate and handed a sealed parcel to Dr. Livesey.</p>
+    <p>"Take this chart to Bristol, Jim Hawkins," declared Thomas Hawkins.</p>
+    <p>"We shall sail at dawn, Thomas Hawkins," answered Dr. Livesey.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, epubBuffer, 'treasure-island-family-timeline.epub');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    await page.locator('#whos-who-toggle').click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
+
+    const familyTab = page.locator('#whos-who-tab-family');
+    const timelineTab = page.locator('#whos-who-tab-timeline');
+    const familySvg = page.locator('#whos-who-family-svg');
+    const familyList = page.locator('#whos-who-family-list');
+    const timelineList = page.locator('#whos-who-timeline-list');
+
+    // On Chapter 1, no explicit kinship has been read -> Family tab MUST be hidden
+    await expect(familyTab).toBeHidden();
+
+    // Switch to Timeline via keyboard End key -> shows only Chapter 1 (no spoilers)
+    await page.locator('#whos-who-tab-list').focus();
+    await page.keyboard.press('End');
+    await expect(timelineTab).toBeFocused();
+    await expect(timelineTab).toHaveAttribute('aria-selected', 'true');
+    await expect(timelineList).toBeVisible();
+    await expect(timelineList.locator('li.whos-who-timeline-item')).toHaveCount(1);
+    await expect(timelineList).toContainText('Chapter 1: At the Benbow Inn');
+    await expect(timelineList).toContainText('Billy Bones arrived at the Benbow Inn before dusk with his heavy sea-chest.');
+    await expect(timelineList).not.toContainText('Chapter 2');
+    await expect(timelineList).not.toContainText('Sarah Hawkins');
+
+    // Advance to Chapter 2 -> Family tab appears and Timeline grows to 2 chapters
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+
+    await expect(timelineList.locator('li.whos-who-timeline-item')).toHaveCount(2);
+    await expect(timelineList).toContainText('Chapter 2: The Hawkins Household');
+    await expect(timelineList).toContainText('Mrs. Sarah Hawkins');
+
+    // Family tab is now visible; activate it via keyboard ArrowLeft from Timeline
+    await expect(familyTab).toBeVisible();
+    await timelineTab.focus();
+    await page.keyboard.press('ArrowLeft');
+    await expect(familyTab).toBeFocused();
+    await expect(familyTab).toHaveAttribute('aria-selected', 'true');
+    await expect(familySvg).toBeVisible();
+    await expect(familySvg).toHaveAttribute('role', 'img');
+    await expect(familySvg.locator('title')).toHaveText('Family tree so far');
+    await expect(familySvg).toContainText('Hawkins family');
+    await expect(familySvg).toContainText('Jim Hawkins');
+    await expect(familySvg).toContainText('Mrs. Sarah Hawkins');
+
+    // Accessible Family list cites passages and marks weak surname evidence
+    await expect(familyList).toContainText('Hawkins family');
+    await expect(familyList).toContainText('Chapter 2: The Hawkins Household');
+    await expect(familyList).toContainText('shared surname (weak)');
+
+    // Scan Family tree and Timeline in all four themes with axe-core
+    for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-theme').selectOption(theme);
+      await page.locator('#whos-who-toggle').click();
+      await expect(page.locator('#whos-who-panel')).toBeVisible();
+
+      await familyTab.click();
+      await expect(familySvg).toBeVisible();
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: `whos-who family ${theme} theme`,
+        viewport: { width: 1280, height: 720 },
+        colorScheme: theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      await timelineTab.click();
+      await expect(timelineList).toBeVisible();
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: `whos-who timeline ${theme} theme`,
+        viewport: { width: 1280, height: 720 },
+        colorScheme: theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+    }
+
+    // Verify forced-colors + reduced-motion accessibility on both views
+    await page.emulateMedia({
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'reduce',
+    });
+    await familyTab.click();
+    await expect(familySvg).toBeVisible();
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who family forced-colors reduced-motion',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'reduce',
+    });
+
+    await timelineTab.click();
+    await expect(timelineList).toBeVisible();
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who timeline forced-colors reduced-motion',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'reduce',
+    });
+
+    await page.emulateMedia({
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    // Activate a Chapter 1 verbatim event link from Timeline via keyboard Enter ->
+    // navigates back to Chapter 1, removes Chapter 2 from Timeline, and hides Family tab (no spoilers)
+    const ch1EventLink = timelineList
+      .locator('li[data-section-index="0"] a[data-timeline-kind="event"]')
+      .first();
+    await ch1EventLink.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(timelineList.locator('li.whos-who-timeline-item')).toHaveCount(1);
+    await expect(timelineList).not.toContainText('Chapter 2');
+    await expect(familyTab).toBeHidden();
+
+    expect(pageErrors).toEqual([]);
+  });
 });

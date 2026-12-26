@@ -19,6 +19,28 @@ export {
   type RelationshipMapInput,
   type RelationshipMapNode,
 } from './relationship-map.ts';
+export {
+  buildFamilyTree,
+  extractCharacterSurname,
+  type FamilyGroup,
+  type FamilyLink,
+  type FamilyLinkStrength,
+  type FamilyMemberNode,
+  type FamilyTree,
+  type FamilyTreeCharacterInput,
+  type FamilyTreeInput,
+} from './family-tree.ts';
+export {
+  buildStoryTimeline,
+  type BuildStoryTimelineInput,
+  type StoryTimeline,
+  type TimelineChapter,
+  type TimelineCharacterAppearance,
+  type TimelineEvent,
+  type TimelinePassageLocation,
+  type TimelineSectionInfo,
+  type TimelineSpeaker,
+} from './timeline.ts';
 export type {
   AnalysisQuotationInput,
   AnalyzeStoryInput,
