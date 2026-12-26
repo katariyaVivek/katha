@@ -2472,7 +2472,62 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
 
       expect((await check.run(createCtx(makePage(false)))).pass).toBe(true);
       expect((await check.run(createCtx(makePage(true)))).pass).toBe(false);
-    });
+
+      // Transient pre-ResizeObserver landscape frame box after portrait resize settles and passes
+      let portraitPolls = 0;
+      let transientPortrait = false;
+      const transientPage = createMockPage({
+        hasFxl: true,
+        getFxlHostBox: () => (transientPortrait ? portraitHost : landscapeHost),
+        getFxlTransform: () => 'none',
+        getFrames: () => {
+          if (transientPortrait) portraitPolls += 1;
+          return [
+            createFxlFrame({
+              url: 'blob:p1',
+              box: transientPortrait
+                ? portraitPolls < 3
+                  ? { x: 300, y: 419, width: 359, height: 239 }
+                  : { x: 24, y: 348, width: 552, height: 368 }
+                : { x: 640, y: 411, width: 359, height: 239 },
+              text: 'Page 1',
+              innerWidth: 900,
+              innerHeight: 600,
+            }),
+          ];
+        },
+        onSetViewportSize: (size) => {
+          transientPortrait = size.height > size.width;
+        },
+      });
+      expect((await check.run(createCtx(transientPage))).pass).toBe(true);
+      expect(portraitPolls).toBeGreaterThanOrEqual(3);
+
+      // Persistently clipped portrait frame still fails with clipping detail
+      let clippedPortrait = false;
+      const clippedPage = createMockPage({
+        hasFxl: true,
+        getFxlHostBox: () => (clippedPortrait ? portraitHost : landscapeHost),
+        getFxlTransform: () => 'none',
+        getFrames: () => [
+          createFxlFrame({
+            url: 'blob:p1',
+            box: clippedPortrait
+              ? { x: 300, y: 419, width: 359, height: 239 }
+              : { x: 640, y: 411, width: 359, height: 239 },
+            text: 'Page 1',
+            innerWidth: 900,
+            innerHeight: 600,
+          }),
+        ],
+        onSetViewportSize: (size) => {
+          clippedPortrait = size.height > size.width;
+        },
+      });
+      const clippedResult = await check.run(createCtx(clippedPage));
+      expect(clippedResult.pass).toBe(false);
+      expect(clippedResult.detail).toContain('clipped outside host box in portrait');
+    }, 10_000);
 
     it('lay-fxl-orientation-landscape passes on 90deg rotation with swapped unclipped geometry in portrait and restores upright in landscape, and fails if unrotated or clipped', async () => {
       const check = await getCheck('lay-fxl-orientation-landscape');
