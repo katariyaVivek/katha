@@ -12,6 +12,7 @@ export interface PdncSplitSummary {
   characterPrecision: number;
   characterF1: number;
   mapEdgeAgreement: number;
+  aiMapEdgeAgreement?: number;
 }
 
 export interface PdncNovelScore {

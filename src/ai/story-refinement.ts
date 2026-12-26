@@ -50,13 +50,32 @@ export interface BuildChapterAiRequestInput {
 
 /**
  * Returns rule-based quotations that AI is allowed to improve:
- * unattributed (`characterId === null`) or marked `low` confidence.
+ * unattributed (`characterId === null`), `low` speaker confidence,
+ * or explicitly missing (`addresseeCharacterId === null`) / `low` addressee confidence.
  */
 export function getTargetQuotationsForAi(
   attributions: readonly QuotationAttribution[],
 ): QuotationAttribution[] {
   return attributions.filter(
-    (attr) => attr.characterId === null || attr.confidence === 'low',
+    (attr) =>
+      attr.characterId === null ||
+      attr.confidence === 'low' ||
+      attr.addresseeCharacterId === null ||
+      attr.addresseeConfidence === 'low',
+  );
+}
+
+/**
+ * Returns rule-based quotations whose addressee is missing or marked `low` confidence.
+ */
+export function getTargetAddresseeQuotationsForAi(
+  attributions: readonly QuotationAttribution[],
+): QuotationAttribution[] {
+  return attributions.filter(
+    (attr) =>
+      attr.addresseeCharacterId === undefined ||
+      attr.addresseeCharacterId === null ||
+      attr.addresseeConfidence === 'low',
   );
 }
 
@@ -123,11 +142,23 @@ export function buildChapterAiAnalysisRequest(
     }
     const hasKnownChar =
       attr.characterId !== null && allowedCharacterIds.has(attr.characterId);
+    const hasKnownAddressee =
+      typeof attr.addresseeCharacterId === 'string' &&
+      allowedCharacterIds.has(attr.addresseeCharacterId);
     ruleBasedAttributions.push({
       quoteId: attr.quoteId,
       speaker: hasKnownChar ? attr.speaker : null,
       characterId: hasKnownChar ? attr.characterId : null,
       ...(hasKnownChar && attr.confidence !== undefined ? { confidence: attr.confidence } : {}),
+      ...(hasKnownAddressee
+        ? {
+            addressee: attr.addressee ?? null,
+            addresseeCharacterId: attr.addresseeCharacterId,
+            ...(attr.addresseeConfidence !== undefined
+              ? { addresseeConfidence: attr.addresseeConfidence }
+              : {}),
+          }
+        : {}),
     });
   }
 
@@ -258,13 +289,25 @@ export function validateAndFilterAiResponse(
 
   const knownQuoteIds = new Set<string>();
   const highConfidenceQuoteIds = new Set<string>();
+  const highConfidenceAddresseeQuoteIds = new Set<string>();
+  const ruleSpeakerByQuoteId = new Map<string, string>();
   for (const q of request.quotations ?? []) {
     knownQuoteIds.add(q.id);
   }
   for (const attr of request.ruleBasedAttributions) {
     knownQuoteIds.add(attr.quoteId);
-    if (attr.characterId !== null && attr.confidence === 'high') {
-      highConfidenceQuoteIds.add(attr.quoteId);
+    if (attr.characterId !== null) {
+      ruleSpeakerByQuoteId.set(attr.quoteId, attr.characterId);
+      if (attr.confidence === 'high') {
+        highConfidenceQuoteIds.add(attr.quoteId);
+      }
+    }
+    if (
+      typeof attr.addresseeCharacterId === 'string' &&
+      attr.addresseeCharacterId.length > 0 &&
+      attr.addresseeConfidence === 'high'
+    ) {
+      highConfidenceAddresseeQuoteIds.add(attr.quoteId);
     }
   }
 
@@ -384,32 +427,72 @@ export function validateAndFilterAiResponse(
     }
   }
 
-  // Second pass: validate speaker suggestions strictly against known quote IDs & known character IDs
+  // Second pass: validate speaker & addressee suggestions strictly against known quote IDs & known character IDs
   const validatedSpeakers: AiSpeakerSuggestion[] = [];
   const seenQuoteIds = new Set<string>();
 
   for (const suggestion of response.speakerSuggestions) {
     const quoteId = suggestion.quoteId.trim();
-    if (!knownQuoteIds.has(quoteId) || highConfidenceQuoteIds.has(quoteId) || seenQuoteIds.has(quoteId)) {
+    if (!knownQuoteIds.has(quoteId) || seenQuoteIds.has(quoteId)) {
       continue;
     }
-    if (suggestion.characterId === null || suggestion.speaker === null) {
+
+    let validSpeakerId: string | null = null;
+    let validSpeakerName: string | null = null;
+    if (
+      !highConfidenceQuoteIds.has(quoteId) &&
+      suggestion.characterId !== null &&
+      suggestion.speaker !== null
+    ) {
+      const charId = suggestion.characterId.trim();
+      if (allValidCharIds.has(charId)) {
+        const resolvedSpeaker = validNameById.get(charId);
+        if (resolvedSpeaker) {
+          validSpeakerId = charId;
+          validSpeakerName = resolvedSpeaker;
+        }
+      }
+    }
+
+    const effectiveSpeakerId = validSpeakerId ?? ruleSpeakerByQuoteId.get(quoteId) ?? null;
+    let validAddresseeId: string | null = null;
+    let validAddresseeName: string | null = null;
+    if (
+      !highConfidenceAddresseeQuoteIds.has(quoteId) &&
+      typeof suggestion.addresseeCharacterId === 'string' &&
+      suggestion.addresseeCharacterId.trim().length > 0
+    ) {
+      const addrId = suggestion.addresseeCharacterId.trim();
+      if (allValidCharIds.has(addrId) && addrId !== effectiveSpeakerId) {
+        const resolvedAddr = validNameById.get(addrId);
+        if (resolvedAddr) {
+          validAddresseeId = addrId;
+          validAddresseeName = resolvedAddr;
+        }
+      }
+    }
+
+    if (validSpeakerId === null && validAddresseeId === null) {
       continue;
     }
-    const charId = suggestion.characterId.trim();
-    if (!allValidCharIds.has(charId)) {
-      continue;
-    }
-    const resolvedSpeaker = validNameById.get(charId);
-    if (!resolvedSpeaker) {
-      continue;
-    }
+
     seenQuoteIds.add(quoteId);
     validatedSpeakers.push({
       quoteId,
-      characterId: charId,
-      speaker: resolvedSpeaker,
-      ...(suggestion.confidence !== undefined ? { confidence: suggestion.confidence } : {}),
+      characterId: validSpeakerId,
+      speaker: validSpeakerName,
+      ...(validSpeakerId !== null && suggestion.confidence !== undefined
+        ? { confidence: suggestion.confidence }
+        : {}),
+      ...(validAddresseeId !== null
+        ? {
+            addressee: validAddresseeName,
+            addresseeCharacterId: validAddresseeId,
+            ...(suggestion.addresseeConfidence !== undefined
+              ? { addresseeConfidence: suggestion.addresseeConfidence }
+              : {}),
+          }
+        : {}),
       ...(suggestion.rationale !== undefined ? { rationale: suggestion.rationale } : {}),
     });
   }
@@ -646,62 +729,111 @@ export function mergeAiAnalysisWithRules(
     }
   }
 
-  // 5. Merge quotation attributions (NEVER override high-confidence rule-based attributions)
+  // 5. Merge quotation attributions (NEVER override high/medium-confidence rule speakers or addressees)
   const aiSpeakerByQuoteId = new Map<string, AiSpeakerSuggestion>();
   for (const sug of validatedResponse.speakerSuggestions) {
     aiSpeakerByQuoteId.set(sug.quoteId, sug);
   }
 
+  const aiAddresseeQuoteIds = new Set<string>();
   const mergedQuotations: QuotationAttribution[] = ruleResult.quotations.map((ruleAttr) => {
-    const isHighConfidenceRule =
-      ruleAttr.characterId !== null && ruleAttr.confidence === 'high';
-    const isMediumConfidenceRule =
-      ruleAttr.characterId !== null && ruleAttr.confidence === 'medium';
+    const aiSug = aiSpeakerByQuoteId.get(ruleAttr.quoteId);
 
-    if (isHighConfidenceRule || isMediumConfidenceRule) {
+    const isHighOrMedRuleSpeaker =
+      ruleAttr.characterId !== null &&
+      (ruleAttr.confidence === 'high' || ruleAttr.confidence === 'medium');
+
+    let finalSpeaker: string | null = null;
+    let finalCharId: string | null = null;
+    let finalConfidence: QuotationAttribution['confidence'] = undefined;
+    let finalSource: StoryItemSource | undefined = undefined;
+
+    if (isHighOrMedRuleSpeaker) {
       const canonicalId = findRoot(ruleAttr.characterId!);
       const char = mergedById.get(canonicalId);
-      return {
-        quoteId: ruleAttr.quoteId,
-        speaker: char?.mainName ?? ruleAttr.speaker,
-        characterId: char ? canonicalId : ruleAttr.characterId,
-        ...(ruleAttr.confidence !== undefined ? { confidence: ruleAttr.confidence } : {}),
-        source: canonicalId !== ruleAttr.characterId ? 'ai' : 'rules',
-      };
-    }
-
-    // Rule left unattributed (characterId === null) or low confidence: AI may improve it
-    const aiSug = aiSpeakerByQuoteId.get(ruleAttr.quoteId);
-    if (aiSug && aiSug.characterId !== null) {
+      finalSpeaker = char?.mainName ?? ruleAttr.speaker;
+      finalCharId = char ? canonicalId : ruleAttr.characterId;
+      finalConfidence = ruleAttr.confidence;
+      finalSource = canonicalId !== ruleAttr.characterId ? 'ai' : 'rules';
+    } else if (aiSug && aiSug.characterId !== null) {
       const canonicalId = findRoot(aiSug.characterId);
       const char = mergedById.get(canonicalId);
       if (char) {
-        return {
-          quoteId: ruleAttr.quoteId,
-          speaker: char.mainName,
-          characterId: canonicalId,
-          confidence: aiSug.confidence ?? 'medium',
-          source: 'ai',
-        };
+        finalSpeaker = char.mainName;
+        finalCharId = canonicalId;
+        finalConfidence = aiSug.confidence ?? 'medium';
+        finalSource = 'ai';
       }
     }
 
-    if (ruleAttr.characterId !== null) {
+    if (finalCharId === null && ruleAttr.characterId !== null) {
       const canonicalId = findRoot(ruleAttr.characterId);
       const char = mergedById.get(canonicalId);
-      return {
-        quoteId: ruleAttr.quoteId,
-        speaker: char?.mainName ?? ruleAttr.speaker,
-        characterId: char ? canonicalId : ruleAttr.characterId,
-        ...(ruleAttr.confidence !== undefined ? { confidence: ruleAttr.confidence } : {}),
-        source: canonicalId !== ruleAttr.characterId ? 'ai' : 'rules',
-      };
+      finalSpeaker = char?.mainName ?? ruleAttr.speaker;
+      finalCharId = char ? canonicalId : ruleAttr.characterId;
+      finalConfidence = ruleAttr.confidence;
+      finalSource = canonicalId !== ruleAttr.characterId ? 'ai' : 'rules';
+    }
+
+    // Merge addressee (NEVER override high or medium confidence rule addressee)
+    const isHighOrMedRuleAddressee =
+      typeof ruleAttr.addresseeCharacterId === 'string' &&
+      ruleAttr.addresseeCharacterId.length > 0 &&
+      (ruleAttr.addresseeConfidence === 'high' || ruleAttr.addresseeConfidence === 'medium');
+
+    let finalAddressee: string | undefined = undefined;
+    let finalAddresseeId: string | undefined = undefined;
+    let finalAddresseeConfidence: QuotationAttribution['addresseeConfidence'] = undefined;
+
+    if (isHighOrMedRuleAddressee) {
+      const canonicalAddrId = findRoot(ruleAttr.addresseeCharacterId!);
+      if (canonicalAddrId !== finalCharId) {
+        const addrChar = mergedById.get(canonicalAddrId);
+        finalAddressee = addrChar?.mainName ?? ruleAttr.addressee ?? undefined;
+        finalAddresseeId = addrChar ? canonicalAddrId : ruleAttr.addresseeCharacterId!;
+        finalAddresseeConfidence = ruleAttr.addresseeConfidence;
+      }
+    } else if (
+      aiSug &&
+      typeof aiSug.addresseeCharacterId === 'string' &&
+      aiSug.addresseeCharacterId.length > 0
+    ) {
+      const canonicalAddrId = findRoot(aiSug.addresseeCharacterId);
+      const addrChar = mergedById.get(canonicalAddrId);
+      if (addrChar && canonicalAddrId !== finalCharId) {
+        finalAddressee = addrChar.mainName;
+        finalAddresseeId = canonicalAddrId;
+        finalAddresseeConfidence = aiSug.addresseeConfidence ?? 'medium';
+        aiAddresseeQuoteIds.add(ruleAttr.quoteId);
+      }
+    } else if (
+      typeof ruleAttr.addresseeCharacterId === 'string' &&
+      ruleAttr.addresseeCharacterId.length > 0
+    ) {
+      const canonicalAddrId = findRoot(ruleAttr.addresseeCharacterId);
+      if (canonicalAddrId !== finalCharId) {
+        const addrChar = mergedById.get(canonicalAddrId);
+        finalAddressee = addrChar?.mainName ?? ruleAttr.addressee ?? undefined;
+        finalAddresseeId = addrChar ? canonicalAddrId : ruleAttr.addresseeCharacterId;
+        finalAddresseeConfidence = ruleAttr.addresseeConfidence;
+      }
     }
 
     return {
       quoteId: ruleAttr.quoteId,
-      speaker: null,
-      characterId: null,
+      speaker: finalSpeaker,
+      characterId: finalCharId,
+      ...(finalConfidence !== undefined ? { confidence: finalConfidence } : {}),
+      ...(finalAddresseeId !== undefined
+        ? {
+            addressee: finalAddressee ?? null,
+            addresseeCharacterId: finalAddresseeId,
+            ...(finalAddresseeConfidence !== undefined
+              ? { addresseeConfidence: finalAddresseeConfidence }
+              : {}),
+          }
+        : {}),
+      ...(finalSource !== undefined ? { source: finalSource } : {}),
     };
   });
 
@@ -742,16 +874,49 @@ export function mergeAiAnalysisWithRules(
     });
   }
 
-  // Derive dialogue talks-to relations from AI-attributed quotations adjacent to another speaker
+  // Derive dialogue talks-to relations from AI-suggested addressees and AI-attributed adjacent turns
   const quoteOffsetById = new Map<string, number>();
   for (const q of options?.quotations ?? []) {
     if (q.spans.length > 0) {
       quoteOffsetById.set(q.id, q.spans[0]!.start);
     }
   }
-  for (let i = 1; i < mergedQuotations.length; i += 1) {
-    const prev = mergedQuotations[i - 1]!;
+  for (let i = 0; i < mergedQuotations.length; i += 1) {
     const curr = mergedQuotations[i]!;
+    if (
+      curr.characterId !== null &&
+      typeof curr.addresseeCharacterId === 'string' &&
+      curr.addresseeCharacterId.length > 0 &&
+      curr.characterId !== curr.addresseeCharacterId &&
+      (curr.source === 'ai' || aiAddresseeQuoteIds.has(curr.quoteId))
+    ) {
+      const evidenceOffset =
+        quoteOffsetById.get(curr.quoteId) ??
+        mergedById.get(curr.characterId)?.firstAppearanceOffset ??
+        0;
+      addRelation({
+        sourceCharacterId: curr.characterId,
+        targetCharacterId: curr.addresseeCharacterId,
+        kind: 'talks-to',
+        label: 'talks with',
+        count: 1,
+        evidenceOffset,
+        source: 'ai',
+      });
+      addRelation({
+        sourceCharacterId: curr.addresseeCharacterId,
+        targetCharacterId: curr.characterId,
+        kind: 'talks-to',
+        label: 'talks with',
+        count: 1,
+        evidenceOffset,
+        source: 'ai',
+      });
+      continue;
+    }
+
+    if (i === 0) continue;
+    const prev = mergedQuotations[i - 1]!;
     if (
       prev.characterId !== null &&
       curr.characterId !== null &&

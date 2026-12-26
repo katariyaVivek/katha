@@ -262,4 +262,31 @@ describe('scripts/scores-report.mjs unit behavior', () => {
     expect(md).toContain('| Dev | 1 | 55.0% (`0.55`) | 70.0% (`0.7`) |');
     expect(md).toContain('| Held-out | 1 | 70.0% (`0.7`) | 80.0% (`0.8`) |');
   });
+
+  it('includes Map Edge Agreement (AI) column when pdnc.mapEdgeAgreement.ai metrics are present', () => {
+    const withAiMap = {
+      ...syntheticScores,
+      'pdnc.speakerAccuracy.ai': { value: 0.72, better: 'higher' as const },
+      'pdnc.speakerAccuracy.ai.dev': { value: 0.7, better: 'higher' as const },
+      'pdnc.speakerAccuracy.ai.heldOut': { value: 0.8, better: 'higher' as const },
+      'pdnc.mapEdgeAgreement.ai': { value: 0.42, better: 'higher' as const },
+      'pdnc.mapEdgeAgreement.ai.dev': { value: 0.41, better: 'higher' as const },
+      'pdnc.mapEdgeAgreement.ai.heldOut': { value: 0.48, better: 'higher' as const },
+    };
+
+    const pdnc = extractPdncScores(withAiMap, 'with-ai-map.json');
+    expect(pdnc.overall.aiMapEdgeAgreement).toBe(0.42);
+    expect(pdnc.dev.aiMapEdgeAgreement).toBe(0.41);
+    expect(pdnc.heldOut.aiMapEdgeAgreement).toBe(0.48);
+
+    const md = buildPdncScoresMarkdown({
+      pdnc,
+      commitSha: 'deadbeef',
+      sourcePath: 'with-ai-map.json',
+    });
+    expect(md).toContain('| Map Edge Agreement | Map Edge Agreement (AI) |');
+    expect(md).toContain('42.0% (`0.42`)');
+    expect(md).toContain('41.0% (`0.41`)');
+    expect(md).toContain('48.0% (`0.48`)');
+  });
 });

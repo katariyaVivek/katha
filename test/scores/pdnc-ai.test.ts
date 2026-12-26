@@ -19,6 +19,8 @@ import {
 import {
   ROADMAP_M4_AI_SCORE_CHECKED,
   ROADMAP_M4_AI_SCORE_UNCHECKED,
+  ROADMAP_M5_MAP_AGREEMENT_CHECKED,
+  ROADMAP_M5_MAP_AGREEMENT_UNCHECKED,
   parseRecordArgs,
   recordPdncAiFixtures,
   updateBaselineFromReplayedScores,
@@ -717,5 +719,145 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
     const dummyKey = ['sk', 'ant', 'placeholder9999'].join('-');
     writeFileSync(join(fixturesDir, 'Leaky.json'), JSON.stringify({ leak: dummyKey }));
     expect(() => verifyFilesContainNoSecrets([fixturesDir])).toThrow(/Leaky\.json/);
+  });
+
+  it('raises pdnc.mapEdgeAgreement.ai metrics and ticks M5 roadmap box only when both dev and held-out reach >= 70%', () => {
+    const ws = setupUpdateWorkspace(
+      {
+        'pdnc.mapEdgeAgreement.ai': 0.30,
+        'pdnc.mapEdgeAgreement.ai.dev': 0.31,
+        'pdnc.mapEdgeAgreement.ai.heldOut': 0.25,
+      },
+      {
+        'pdnc.mapEdgeAgreement.ai': 0.72,
+        'pdnc.mapEdgeAgreement.ai.dev': 0.71,
+        'pdnc.mapEdgeAgreement.ai.heldOut': 0.74,
+      },
+    );
+    writeFileSync(
+      ws.roadmapPath,
+      `# Roadmap\n\n## M4\n\n${ROADMAP_M4_AI_SCORE_UNCHECKED}\n\n## M5\n\n${ROADMAP_M5_MAP_AGREEMENT_UNCHECKED}\n`,
+    );
+
+    const res = updateBaselineFromReplayedScores({
+      cwd: ws.dir,
+      stepSummaryPath: ws.stepSummaryPath,
+      quiet: true,
+    });
+
+    expect(res.updatedBaseline).toBe(true);
+    expect(res.tickedRoadmap).toBe(true);
+    const updatedBaseline = JSON.parse(readFileSync(ws.baselinePath, 'utf8')) as Record<
+      string,
+      { value: number }
+    >;
+    expect(updatedBaseline['pdnc.mapEdgeAgreement.ai']!.value).toBe(0.72);
+    expect(updatedBaseline['pdnc.mapEdgeAgreement.ai.dev']!.value).toBe(0.71);
+    expect(updatedBaseline['pdnc.mapEdgeAgreement.ai.heldOut']!.value).toBe(0.74);
+    expect(readFileSync(ws.scoresDocPath, 'utf8')).toContain('Map Edge Agreement (AI)');
+    expect(readFileSync(ws.roadmapPath, 'utf8')).toContain(ROADMAP_M5_MAP_AGREEMENT_CHECKED);
+    expect(readFileSync(ws.roadmapPath, 'utf8')).not.toContain(ROADMAP_M5_MAP_AGREEMENT_UNCHECKED);
+    // M4 stays unticked because speakerAccuracy.ai did not beat rule-based
+    expect(readFileSync(ws.roadmapPath, 'utf8')).toContain(ROADMAP_M4_AI_SCORE_UNCHECKED);
+  });
+
+  it('replays AI addressee suggestions to improve pdnc.mapEdgeAgreement.ai in runPdncScoringWithAi', async () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const fixturesDir = join(dir, 'fixtures');
+    const slug = 'HarborExchange';
+    const novelDir = join(corpusDir, slug);
+    mkdirSync(novelDir, { recursive: true });
+
+    const novelText = [
+      'Chapter 1',
+      '',
+      'Clara Vance, Julian Novak, and Captain Orlov waited on the stone quay.',
+      'Clara Vance nodded to Julian Novak while Captain Orlov checked the ropes.',
+      '"Check the rigging."',
+      '"The wind is rising."',
+    ].join('\n');
+
+    writeFileSync(join(novelDir, 'novel_text.txt'), novelText);
+    writeFileSync(
+      join(novelDir, 'character_info.csv'),
+      [
+        'Main Name,Aliases,Category',
+        'Clara Vance,"Clara Vance;Clara",major',
+        'Julian Novak,"Julian Novak;Julian",major',
+        'Captain Orlov,"Captain Orlov;Orlov",major',
+      ].join('\n'),
+    );
+    const q1 = '"Check the rigging."';
+    const q2 = '"The wind is rising."';
+    const q1Start = novelText.indexOf(q1);
+    const q2Start = novelText.indexOf(q2);
+    writeFileSync(
+      join(novelDir, 'quotation_info.csv'),
+      [
+        'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionByteSpans',
+        `Q0,"${q1.replaceAll('"', '""')}","['Check the rigging.']","[[${q1Start}, ${q1Start + q1.length}]]",Clara Vance,"['Captain Orlov']",Explicit,,`,
+        `Q1,"${q2.replaceAll('"', '""')}","['The wind is rising.']","[[${q2Start}, ${q2Start + q2.length}]]",Captain Orlov,"['Clara Vance']",Explicit,,`,
+      ].join('\n'),
+    );
+
+    const mockProvider: AiProvider = {
+      id: 'fixture',
+      displayName: 'Mock Addressee Provider',
+      suggestStoryAnalysis: async (req: AiStoryAnalysisRequest): Promise<AiStoryAnalysisResponse> => {
+        const clara = req.ruleBasedCharacters.find((c) => c.mainName.includes('Clara'))!;
+        const orlov = req.ruleBasedCharacters.find((c) => c.mainName.includes('Orlov'))!;
+        const quotes = req.quotations ?? [];
+        return {
+          provider: 'fixture',
+          model: 'mock-v1',
+          source: 'ai',
+          speakerSuggestions: [
+            {
+              quoteId: quotes[0]!.id,
+              speaker: clara.mainName,
+              characterId: clara.id,
+              confidence: 'high',
+              addressee: orlov.mainName,
+              addresseeCharacterId: orlov.id,
+              addresseeConfidence: 'high',
+            },
+            {
+              quoteId: quotes[1]!.id,
+              speaker: orlov.mainName,
+              characterId: orlov.id,
+              confidence: 'high',
+              addressee: clara.mainName,
+              addresseeCharacterId: clara.id,
+              addresseeConfidence: 'high',
+            },
+          ],
+          characterSuggestions: [],
+        };
+      },
+    };
+
+    const recorded = await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir,
+      provider: mockProvider,
+      quiet: true,
+    });
+    expect(recorded.skipped).toBe(false);
+    expect(recorded.summary?.mapEdgeAgreement?.overall).toBeGreaterThan(0);
+
+    const replayed = await runPdncScoringWithAi({
+      corpusDir,
+      fixturesDir,
+      scoreFile: join(dir, 'out.json'),
+      strictFixtures: true,
+      quiet: true,
+    });
+    expect(replayed.scores['pdnc.mapEdgeAgreement.ai']?.value).toBeGreaterThan(
+      replayed.scores['pdnc.mapEdgeAgreement']?.value ?? 0,
+    );
+    expect(replayed.scores['pdnc.mapEdgeAgreement.ai.dev']?.value).toBe(
+      replayed.scores['pdnc.mapEdgeAgreement.ai']?.value,
+    );
   });
 });

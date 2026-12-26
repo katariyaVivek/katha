@@ -368,9 +368,84 @@ function isNextTokenVerb(tokens: readonly Token[], endIndex: number, verbSet: Re
   return next.isWord && verbSet.has(next.lower);
 }
 
+const DISTINCT_SURNAME_TITLES: ReadonlySet<string> = new Set([
+  'sir', 'lord', 'lady', 'duke', 'duchess', 'count', 'countess', 'baron', 'baroness',
+  'earl', 'viscount', 'marquis', 'marquess', 'marchioness', 'archduke',
+  'king', 'queen', 'prince', 'princess', 'squire',
+  'captain', 'colonel', 'major', 'general', 'lieutenant', 'sergeant', 'corporal',
+  'admiral', 'commander', 'brigadier', 'inspector', 'detective',
+  'saint',
+]);
+
 function isClusterCompatibleWithMention(cluster: CharacterCluster, mention: ParsedMention): boolean {
   if (!areTitleGroupsCompatible(cluster.titleGroup, mention.titleGroup)) {
     return false;
+  }
+
+  // Never merge "St./Saint X" with a non-saint character cluster (e.g. "St. Jude" vs "Mr. Jude Novak")
+  const clusterIsSaint = cluster.titles.has('saint');
+  const mentionIsSaint = mention.title === 'saint';
+  if (clusterIsSaint !== mentionIsSaint) {
+    return false;
+  }
+
+  // Prevent distinct honorific/military/noble titles from merging on surname alone
+  // without a shared given name (e.g. "Mr. Novak" vs "Captain Novak" vs "General Novak",
+  // "Sir Alden Vance" vs "Mr. Vance", "Admiral Mercer" vs "Mr. Mercer").
+  const mentionGivenCandidate =
+    mention.given ??
+    (mention.title !== null &&
+    mention.singleWord !== null &&
+    GIVEN_NAME_COMPATIBLE_TITLES.has(mention.title)
+      ? mention.singleWord
+      : null);
+  const sharedGiven =
+    mentionGivenCandidate !== null &&
+    (clusterHasGivenMatch(cluster, mentionGivenCandidate) ||
+      clusterHasSingleWordMatch(cluster, mentionGivenCandidate));
+
+  if (
+    !mention.isRolePhrase &&
+    mention.title !== null &&
+    cluster.titles.size > 0 &&
+    !cluster.titles.has(mention.title)
+  ) {
+    const involvesDistinctTitle =
+      DISTINCT_SURNAME_TITLES.has(mention.title) ||
+      Array.from(cluster.titles).some((t) => DISTINCT_SURNAME_TITLES.has(t));
+    if (involvesDistinctTitle && !sharedGiven) {
+      return false;
+    }
+  }
+
+  // Enforce causal gender compatibility when:
+  // 1. An untitled cluster with an explicit given name meets an incoming opposite-gender title
+  //    (e.g. never merge "Mrs. Vance" into "Julian Vance" or "Mr. Vance" into "Clara Vance"), OR
+  // 2. A married-female cluster ("Mrs. X") meets an incoming untitled full name with a male given name
+  //    (e.g. never merge "Julian Novak" into "Mrs. Novak").
+  const hasGenderedTitle = (group: TitleGroup | null): boolean =>
+    group === 'male' ||
+    group === 'female-married' ||
+    group === 'female-unmarried' ||
+    group === 'female-any';
+  const shouldCheckGender =
+    (cluster.titleGroup === null && cluster.givens.size > 0 && hasGenderedTitle(mention.titleGroup)) ||
+    (cluster.titleGroup === 'female-married' && mention.titleGroup === null && mention.given !== null);
+  if (shouldCheckGender) {
+    const clusterGender = getEffectiveClusterGender(cluster);
+    const mentionGender = inferGenderFromNameWords(
+      mention.titleGroup,
+      mention.given,
+      null,
+      null,
+    );
+    if (
+      clusterGender !== 'unknown' &&
+      mentionGender !== 'unknown' &&
+      clusterGender !== mentionGender
+    ) {
+      return false;
+    }
   }
 
   if (mention.given !== null && cluster.givens.size > 0) {

@@ -42,6 +42,9 @@ export interface QuotationAttribution {
   readonly speaker: string | null;
   readonly characterId: string | null;
   readonly confidence?: AttributionConfidence;
+  readonly addressee?: string | null;
+  readonly addresseeCharacterId?: string | null;
+  readonly addresseeConfidence?: AttributionConfidence;
   readonly source?: StoryItemSource;
 }
 

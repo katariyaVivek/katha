@@ -483,3 +483,103 @@ describe('no-spoiler property test with AI on (fixture provider only, zero netwo
     }
   });
 });
+
+describe('AI addressee validation and talks-to relation merging', () => {
+  it('validates AI addressees, rejects self/unknown/high-confidence addressee overrides, and emits AI talks-to relations', () => {
+    const text = [
+      'Clara Vance and Julian Novak waited beside the pier while Captain Orlov stood nearby.',
+      'Captain Orlov watched the harbor lights as the tide turned.',
+      '"Bring the lantern," said Clara Vance.',
+      '"Here it is, Clara," replied Julian Novak.',
+      '"Keep watch on the tide."',
+    ].join('\n\n');
+
+    const ruleResult = analyzeStory({ text });
+    const quotations = extractQuotations(text);
+    const clara = ruleResult.characters.find((c) => c.mainName.includes('Clara'))!;
+    const julian = ruleResult.characters.find((c) => c.mainName.includes('Julian'))!;
+    const orlov = ruleResult.characters.find((c) => c.mainName.includes('Orlov'))!;
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+
+    const firstQuote = ruleResult.quotations[0]!;
+    const secondQuote = ruleResult.quotations[1]!;
+    const thirdQuote = ruleResult.quotations[2]!;
+
+    const request = buildChapterAiAnalysisRequest({
+      chapterText: text,
+      positionOffset: text.length,
+      prefixText: text,
+      quotations,
+      ruleBasedCharacters: ruleResult.characters,
+      ruleBasedAttributions: ruleResult.quotations,
+    });
+
+    const rawAi = makeAiResponse({
+      speakerSuggestions: [
+        // Self-addressee and unknown addressee on firstQuote -> stripped/dropped
+        {
+          quoteId: firstQuote.quoteId,
+          speaker: clara.mainName,
+          characterId: clara.id,
+          confidence: 'medium',
+          addressee: clara.mainName,
+          addresseeCharacterId: clara.id,
+          addresseeConfidence: 'high',
+        },
+        // Attempt to override high-confidence vocative addressee on secondQuote -> dropped
+        {
+          quoteId: secondQuote.quoteId,
+          speaker: julian.mainName,
+          characterId: julian.id,
+          confidence: 'medium',
+          addressee: orlov.mainName,
+          addresseeCharacterId: orlov.id,
+          addresseeConfidence: 'high',
+        },
+        // Valid AI speaker + addressee on thirdQuote (Clara -> Captain Orlov)
+        {
+          quoteId: thirdQuote.quoteId,
+          speaker: clara.mainName,
+          characterId: clara.id,
+          confidence: 'high',
+          addressee: orlov.mainName,
+          addresseeCharacterId: orlov.id,
+          addresseeConfidence: 'high',
+        },
+      ],
+      characterSuggestions: [],
+    });
+
+    const validated = validateAndFilterAiResponse(request, rawAi, { prefixText: text });
+    // Self-addressee on high-confidence speaker quote has neither valid speaker nor valid addressee -> dropped
+    expect(validated.speakerSuggestions.some((s) => s.quoteId === firstQuote.quoteId)).toBe(false);
+    // High-confidence vocative addressee override on secondQuote -> dropped
+    expect(validated.speakerSuggestions.some((s) => s.quoteId === secondQuote.quoteId)).toBe(false);
+    // Valid thirdQuote speaker + addressee survives
+    const thirdSuggestion = validated.speakerSuggestions.find((s) => s.quoteId === thirdQuote.quoteId);
+    expect(thirdSuggestion).toBeDefined();
+    expect(thirdSuggestion?.addresseeCharacterId).toBe(orlov.id);
+
+    const merged = mergeAiAnalysisWithRules(ruleResult, validated, {
+      prefixText: text,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    const mergedThird = merged.quotations.find((q) => q.quoteId === thirdQuote.quoteId)!;
+    expect(mergedThird.characterId).toBe(clara.id);
+    expect(mergedThird.addresseeCharacterId).toBe(orlov.id);
+
+    // Emits talks-to relation between Clara and Captain Orlov tagged with source: 'ai'
+    const claraOrlovRel = (merged.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        ((r.sourceCharacterId === clara.id && r.targetCharacterId === orlov.id) ||
+          (r.sourceCharacterId === orlov.id && r.targetCharacterId === clara.id)),
+    );
+    expect(claraOrlovRel).toBeDefined();
+    expect(claraOrlovRel?.source).toBe('ai');
+  });
+});

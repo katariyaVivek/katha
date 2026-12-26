@@ -662,9 +662,36 @@ export async function runPdncScoringWithAi(options = {}) {
 
   const slugs = listPdncNovels(corpusDir);
   const aiTotals = {
-    overall: { novels: 0, correctSpeakers: 0, totalQuotations: 0, chaptersWithAi: 0, chaptersFallback: 0 },
-    dev: { novels: 0, correctSpeakers: 0, totalQuotations: 0, chaptersWithAi: 0, chaptersFallback: 0 },
-    heldOut: { novels: 0, correctSpeakers: 0, totalQuotations: 0, chaptersWithAi: 0, chaptersFallback: 0 },
+    overall: {
+      novels: 0,
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
+      chaptersWithAi: 0,
+      chaptersFallback: 0,
+    },
+    dev: {
+      novels: 0,
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
+      chaptersWithAi: 0,
+      chaptersFallback: 0,
+    },
+    heldOut: {
+      novels: 0,
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
+      chaptersWithAi: 0,
+      chaptersFallback: 0,
+    },
   };
   const aiNovelResults = [];
 
@@ -675,7 +702,7 @@ export async function runPdncScoringWithAi(options = {}) {
     const quotationInfoPath = join(novelDir, 'quotation_info.csv');
 
     const novelText = readFileSync(novelTextPath, 'utf8');
-    const { aliasToCanonicalId } = parseCharacterInfoCsv(
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
       readFileSync(characterInfoPath, 'utf8'),
       characterInfoPath,
     );
@@ -689,6 +716,7 @@ export async function runPdncScoringWithAi(options = {}) {
     const aiResult = await evaluateNovelWithAi({
       slug,
       novelText,
+      characters,
       aliasToCanonicalId,
       quotations,
       provider,
@@ -702,6 +730,9 @@ export async function runPdncScoringWithAi(options = {}) {
       bucket.novels += 1;
       bucket.correctSpeakers += aiResult.correctSpeakers;
       bucket.totalQuotations += aiResult.totalQuotations;
+      bucket.agreeingMapEdges += aiResult.agreeingMapEdges;
+      bucket.totalMapEdges += aiResult.totalMapEdges;
+      bucket.totalGtAddresseePairs += aiResult.totalGtAddresseePairs;
       bucket.chaptersWithAi += aiResult.chaptersWithAi;
       bucket.chaptersFallback += aiResult.chaptersFallback;
     }
@@ -721,6 +752,27 @@ export async function runPdncScoringWithAi(options = {}) {
       value: roundScore(aiTotals.heldOut.correctSpeakers, aiTotals.heldOut.totalQuotations),
       better: 'higher',
     },
+    'pdnc.mapEdgeAgreement.ai': {
+      value: roundScore(
+        2 * aiTotals.overall.agreeingMapEdges,
+        aiTotals.overall.totalMapEdges + aiTotals.overall.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    },
+    'pdnc.mapEdgeAgreement.ai.dev': {
+      value: roundScore(
+        2 * aiTotals.dev.agreeingMapEdges,
+        aiTotals.dev.totalMapEdges + aiTotals.dev.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    },
+    'pdnc.mapEdgeAgreement.ai.heldOut': {
+      value: roundScore(
+        2 * aiTotals.heldOut.agreeingMapEdges,
+        aiTotals.heldOut.totalMapEdges + aiTotals.heldOut.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    },
   };
 
   validateScoreMap(scores, scoreFile);
@@ -734,21 +786,21 @@ export async function runPdncScoringWithAi(options = {}) {
         `speakerAccuracy=${scores['pdnc.speakerAccuracy'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai'].value}, ` +
         `characterRecall=${scores['pdnc.characterRecall'].value}, ` +
         `characterPrecision=${scores['pdnc.characterPrecision'].value}, characterF1=${scores['pdnc.characterF1'].value}, ` +
-        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement'].value}`,
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement'].value}, mapEdgeAgreement.ai=${scores['pdnc.mapEdgeAgreement.ai'].value}`,
     );
     console.log(
       `PDNC dev     (${totals.dev.novels} novels, ${totals.dev.totalQuotations} quotes, ${totals.dev.totalCharacters} characters): ` +
         `speakerAccuracy=${scores['pdnc.speakerAccuracy.dev'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai.dev'].value}, ` +
         `characterRecall=${scores['pdnc.characterRecall.dev'].value}, ` +
         `characterPrecision=${scores['pdnc.characterPrecision.dev'].value}, characterF1=${scores['pdnc.characterF1.dev'].value}, ` +
-        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.dev'].value}`,
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.dev'].value}, mapEdgeAgreement.ai=${scores['pdnc.mapEdgeAgreement.ai.dev'].value}`,
     );
     console.log(
       `PDNC heldOut (${totals.heldOut.novels} novels, ${totals.heldOut.totalQuotations} quotes, ${totals.heldOut.totalCharacters} characters): ` +
         `speakerAccuracy=${scores['pdnc.speakerAccuracy.heldOut'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai.heldOut'].value}, ` +
         `characterRecall=${scores['pdnc.characterRecall.heldOut'].value}, ` +
         `characterPrecision=${scores['pdnc.characterPrecision.heldOut'].value}, characterF1=${scores['pdnc.characterF1.heldOut'].value}, ` +
-        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.heldOut'].value}`,
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.heldOut'].value}, mapEdgeAgreement.ai=${scores['pdnc.mapEdgeAgreement.ai.heldOut'].value}`,
     );
     console.log(
       `PDNC AI replay: ${aiTotals.overall.chaptersWithAi} chapter(s) replayed from fixtures, ${aiTotals.overall.chaptersFallback} chapter(s) rule fallback`,

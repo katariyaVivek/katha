@@ -7,6 +7,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { analyzeStory } from '../src/analysis/index.ts';
+import { buildRelationshipMap } from '../src/analysis/relationship-map.ts';
 import {
   computeAiRequestKey,
   createFixtureAiProvider,
@@ -14,6 +15,7 @@ import {
 } from '../src/ai/fixture-provider.ts';
 import {
   buildChapterAiAnalysisRequest,
+  getTargetAddresseeQuotationsForAi,
   getTargetQuotationsForAi,
   mergeAiAnalysisWithRules,
   validateAndFilterAiResponse,
@@ -435,6 +437,7 @@ function isMissingFixtureError(err) {
 export async function evaluateNovelWithAi({
   slug,
   novelText,
+  characters = null,
   aliasToCanonicalId,
   quotations,
   provider = null,
@@ -472,6 +475,11 @@ export async function evaluateNovelWithAi({
   }
 
   const predictedByQuoteId = new Map();
+  const aiExtraCharactersById = new Map();
+  const aiDerivedTalksTo = [];
+  let lastPrefixRuleResult = null;
+  let lastMergedCharacters = null;
+  let lastEvaluatedEndOffset = 0;
   let chaptersEvaluated = 0;
   let chaptersWithAi = 0;
   let chaptersFallback = 0;
@@ -504,6 +512,8 @@ export async function evaluateNovelWithAi({
       text: prefixText,
       quotations: prefixQuotes,
     });
+    lastPrefixRuleResult = prefixRuleResult;
+    lastEvaluatedEndOffset = chapter.endOffset;
 
     const chapterQuoteIds = new Set(chapterQuotes.map((q) => q.id));
     const chapterRuleAttributions = (prefixRuleResult?.quotations ?? []).filter((attr) =>
@@ -522,11 +532,18 @@ export async function evaluateNovelWithAi({
       ruleBasedAttributions: chapterRuleAttributions,
     });
     const requestKey = computeAiRequestKey(request);
-    const targetQuotations = getTargetQuotationsForAi(request.ruleBasedAttributions);
+    const targetSpeakerQuotes = getTargetQuotationsForAi(request.ruleBasedAttributions);
+    const targetAddresseeQuotes = getTargetAddresseeQuotationsForAi(request.ruleBasedAttributions);
+    const targetQuoteIdSet = new Set([
+      ...targetSpeakerQuotes.map((q) => q.quoteId),
+      ...targetAddresseeQuotes.map((q) => q.quoteId),
+    ]);
+    const targetCount = targetQuoteIdSet.size;
 
     const chapterRuleResult = {
       characters: request.ruleBasedCharacters,
       quotations: request.ruleBasedAttributions,
+      relations: prefixRuleResult?.relations ?? [],
     };
 
     let finalAttributions = chapterRuleResult.quotations;
@@ -534,7 +551,7 @@ export async function evaluateNovelWithAi({
     let usedAi = false;
     let usedFallback = false;
 
-    if (targetQuotations.length > 0) {
+    if (targetCount > 0) {
       if (provider) {
         try {
           rawAiResponse = await provider.suggestStoryAnalysis(request);
@@ -544,6 +561,17 @@ export async function evaluateNovelWithAi({
             quotations: relativeChapterQuotes,
           });
           finalAttributions = merged.quotations;
+          lastMergedCharacters = merged.characters;
+          for (const ch of merged.characters) {
+            if (ch.source === 'ai' || (ch.aiMergedFrom && ch.aiMergedFrom.length > 0)) {
+              aiExtraCharactersById.set(ch.id, ch);
+            }
+          }
+          for (const rel of merged.relations ?? []) {
+            if (rel.kind === 'talks-to' && rel.source === 'ai') {
+              aiDerivedTalksTo.push(rel);
+            }
+          }
           usedAi = true;
           chaptersWithAi += 1;
         } catch (err) {
@@ -578,7 +606,7 @@ export async function evaluateNovelWithAi({
         endOffset: chapter.endOffset,
         request,
         requestKey,
-        targetCount: targetQuotations.length,
+        targetCount,
         response: rawAiResponse,
         usedAi,
         usedFallback,
@@ -599,12 +627,111 @@ export async function evaluateNovelWithAi({
     }
   }
 
+  // Evaluate AI relationship map 'talks-to' edge agreement against PDNC ground-truth pairs.
+  // When no chapters used AI (pure fallback), use the full-text rule-based analysis so
+  // pdnc.mapEdgeAgreement.ai matches rule-based pdnc.mapEdgeAgreement.
+  const baseRuleForMap =
+    lastPrefixRuleResult !== null && lastEvaluatedEndOffset === novelText.length
+      ? lastPrefixRuleResult
+      : analyze({
+          text: novelText,
+          quotations: quotations.map((q) => ({
+            id: q.id,
+            text: q.text,
+            spans: q.spans,
+          })),
+        });
+
+  const finalCharactersById = new Map();
+  for (const ch of baseRuleForMap?.characters ?? []) {
+    finalCharactersById.set(ch.id, ch);
+  }
+  if (chaptersWithAi > 0) {
+    for (const ch of lastMergedCharacters ?? []) {
+      finalCharactersById.set(ch.id, ch);
+    }
+    for (const [id, ch] of aiExtraCharactersById) {
+      if (!finalCharactersById.has(id)) {
+        finalCharactersById.set(id, ch);
+      }
+    }
+  }
+  const finalCharacters = Array.from(finalCharactersById.values());
+  const finalRelations =
+    chaptersWithAi > 0
+      ? [...(baseRuleForMap?.relations ?? []), ...aiDerivedTalksTo]
+      : (baseRuleForMap?.relations ?? []);
+
+  const discoveredCharIdToCanonicalId = new Map();
+  for (const character of finalCharacters) {
+    if (!character) continue;
+    const matchedGroundTruthIds = new Set();
+    const normMain = normalizeEntityName(character.mainName);
+    if (normMain) {
+      const matchedId = aliasToCanonicalId.get(normMain);
+      if (matchedId !== undefined) matchedGroundTruthIds.add(matchedId);
+    }
+    for (const alias of character.aliases ?? []) {
+      const normAlias = normalizeEntityName(alias);
+      if (!normAlias) continue;
+      const matchedId = aliasToCanonicalId.get(normAlias);
+      if (matchedId !== undefined) matchedGroundTruthIds.add(matchedId);
+    }
+    if (matchedGroundTruthIds.size === 1) {
+      const [canonicalId] = matchedGroundTruthIds;
+      if (typeof character.id === 'string' && canonicalId !== undefined) {
+        discoveredCharIdToCanonicalId.set(character.id, canonicalId);
+      }
+    }
+  }
+
+  const validCharacterIds = Array.isArray(characters)
+    ? new Set(characters.map((c) => c.id))
+    : new Set(aliasToCanonicalId.values());
+  const gtAddresseePairs = new Set();
+  for (const quotation of quotations) {
+    const speakerId = quotation.canonicalSpeakerId;
+    if (!speakerId || !validCharacterIds.has(speakerId)) continue;
+    for (const addresseeId of quotation.canonicalAddresseeIds ?? []) {
+      if (!addresseeId || !validCharacterIds.has(addresseeId) || addresseeId === speakerId) {
+        continue;
+      }
+      const pairKey =
+        speakerId < addresseeId ? `${speakerId}|${addresseeId}` : `${addresseeId}|${speakerId}`;
+      gtAddresseePairs.add(pairKey);
+    }
+  }
+
+  const relationshipMap = buildRelationshipMap({
+    characters: finalCharacters,
+    relations: finalRelations,
+    kinds: ['talks-to'],
+  });
+  const totalMapEdges = relationshipMap.edges.length;
+  const agreeingPairs = new Set();
+  for (const edge of relationshipMap.edges) {
+    const canonA = discoveredCharIdToCanonicalId.get(edge.sourceId);
+    const canonB = discoveredCharIdToCanonicalId.get(edge.targetId);
+    if (!canonA || !canonB || canonA === canonB) continue;
+    const pairKey = canonA < canonB ? `${canonA}|${canonB}` : `${canonB}|${canonA}`;
+    if (gtAddresseePairs.has(pairKey)) {
+      agreeingPairs.add(pairKey);
+    }
+  }
+  const agreeingMapEdges = agreeingPairs.size;
+  const totalGtAddresseePairs = gtAddresseePairs.size;
+  const mapEdgeAgreement = roundScore(2 * agreeingMapEdges, totalMapEdges + totalGtAddresseePairs);
+
   return {
     slug,
     split: HELD_OUT_SET.has(slug) ? 'heldOut' : 'dev',
     correctSpeakers,
     totalQuotations: quotations.length,
     speakerAccuracy: roundScore(correctSpeakers, quotations.length),
+    agreeingMapEdges,
+    totalMapEdges,
+    totalGtAddresseePairs,
+    mapEdgeAgreement,
     chaptersTotal: chapters.length,
     chaptersEvaluated,
     chaptersWithAi,

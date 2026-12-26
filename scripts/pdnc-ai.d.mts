@@ -4,7 +4,7 @@ import type {
   AiStoryAnalysisResponse,
 } from '../src/ai/types.ts';
 import type { AnalyzeStoryInput, StoryAnalysisResult } from '../src/analysis/types.ts';
-import type { PdncQuotationRecord, PdncSplit } from './pdnc-run.d.mts';
+import type { PdncCharacterRecord, PdncQuotationRecord, PdncSplit } from './pdnc-run.d.mts';
 
 export const DEFAULT_PDNC_FIXTURES_DIR: string;
 export const DEFAULT_MAX_CHAPTER_CHARS: number;
@@ -48,6 +48,7 @@ export interface PdncAiChapterCallbackPayload {
 export interface EvaluateNovelWithAiInput {
   slug: string;
   novelText: string;
+  characters?: readonly PdncCharacterRecord[] | null;
   aliasToCanonicalId: ReadonlyMap<string, string>;
   quotations: readonly PdncQuotationRecord[];
   provider?: AiProvider | null;
@@ -64,6 +65,10 @@ export interface NovelAiScoreResult {
   correctSpeakers: number;
   totalQuotations: number;
   speakerAccuracy: number;
+  agreeingMapEdges: number;
+  totalMapEdges: number;
+  totalGtAddresseePairs: number;
+  mapEdgeAgreement: number;
   chaptersTotal: number;
   chaptersEvaluated: number;
   chaptersWithAi: number;

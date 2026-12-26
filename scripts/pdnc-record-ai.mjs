@@ -44,11 +44,22 @@ export const ROADMAP_M4_AI_SCORE_UNCHECKED =
   '- [ ] Score: PDNC speaker accuracy with AI above the rule-based score';
 export const ROADMAP_M4_AI_SCORE_CHECKED =
   '- [x] Score: PDNC speaker accuracy with AI above the rule-based score';
+export const ROADMAP_M5_MAP_AGREEMENT_UNCHECKED =
+  '- [ ] Score: relationship map edges agree with PDNC addressee pairs at least 70%';
+export const ROADMAP_M5_MAP_AGREEMENT_CHECKED =
+  '- [x] Score: relationship map edges agree with PDNC addressee pairs at least 70%';
+export const M5_MAP_AGREEMENT_TARGET = 0.7;
 
-const AI_BASELINE_METRICS = Object.freeze([
+const AI_SPEAKER_BASELINE_METRICS = Object.freeze([
   'pdnc.speakerAccuracy.ai',
   'pdnc.speakerAccuracy.ai.dev',
   'pdnc.speakerAccuracy.ai.heldOut',
+]);
+
+const AI_MAP_BASELINE_METRICS = Object.freeze([
+  'pdnc.mapEdgeAgreement.ai',
+  'pdnc.mapEdgeAgreement.ai.dev',
+  'pdnc.mapEdgeAgreement.ai.heldOut',
 ]);
 
 export function parseRecordArgs(argv = process.argv.slice(2)) {
@@ -276,9 +287,27 @@ export async function recordPdncAiFixtures(options = {}) {
   const manifestNovels = {};
   let totalChaptersRecorded = 0;
   const totals = {
-    overall: { correctSpeakers: 0, totalQuotations: 0 },
-    dev: { correctSpeakers: 0, totalQuotations: 0 },
-    heldOut: { correctSpeakers: 0, totalQuotations: 0 },
+    overall: {
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
+    },
+    dev: {
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
+    },
+    heldOut: {
+      correctSpeakers: 0,
+      totalQuotations: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
+    },
   };
 
   for (const slug of selectedSlugs) {
@@ -294,7 +323,7 @@ export async function recordPdncAiFixtures(options = {}) {
     }
 
     const novelText = readFileSync(novelTextPath, 'utf8');
-    const { aliasToCanonicalId } = parseCharacterInfoCsv(
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
       readFileSync(characterInfoPath, 'utf8'),
       characterInfoPath,
     );
@@ -308,6 +337,7 @@ export async function recordPdncAiFixtures(options = {}) {
     const evalResult = await evaluateNovelWithAi({
       slug,
       novelText,
+      characters,
       aliasToCanonicalId,
       quotations,
       provider,
@@ -341,16 +371,20 @@ export async function recordPdncAiFixtures(options = {}) {
       split: evalResult.split,
       chaptersRecorded: recordedChapters.length,
       speakerAccuracy: evalResult.speakerAccuracy,
+      mapEdgeAgreement: evalResult.mapEdgeAgreement,
     };
 
     for (const bucket of [totals.overall, totals[evalResult.split]]) {
       bucket.correctSpeakers += evalResult.correctSpeakers;
       bucket.totalQuotations += evalResult.totalQuotations;
+      bucket.agreeingMapEdges += evalResult.agreeingMapEdges;
+      bucket.totalMapEdges += evalResult.totalMapEdges;
+      bucket.totalGtAddresseePairs += evalResult.totalGtAddresseePairs;
     }
 
     if (!quiet) {
       console.log(
-        `Recorded ${slug} (${evalResult.split}): ${recordedChapters.length} chapter(s), speakerAccuracy.ai=${evalResult.speakerAccuracy}`,
+        `Recorded ${slug} (${evalResult.split}): ${recordedChapters.length} chapter(s), speakerAccuracy.ai=${evalResult.speakerAccuracy}, mapEdgeAgreement.ai=${evalResult.mapEdgeAgreement}`,
       );
     }
   }
@@ -368,12 +402,27 @@ export async function recordPdncAiFixtures(options = {}) {
     overall: roundScore(totals.overall.correctSpeakers, totals.overall.totalQuotations),
     dev: roundScore(totals.dev.correctSpeakers, totals.dev.totalQuotations),
     heldOut: roundScore(totals.heldOut.correctSpeakers, totals.heldOut.totalQuotations),
+    mapEdgeAgreement: {
+      overall: roundScore(
+        2 * totals.overall.agreeingMapEdges,
+        totals.overall.totalMapEdges + totals.overall.totalGtAddresseePairs,
+      ),
+      dev: roundScore(
+        2 * totals.dev.agreeingMapEdges,
+        totals.dev.totalMapEdges + totals.dev.totalGtAddresseePairs,
+      ),
+      heldOut: roundScore(
+        2 * totals.heldOut.agreeingMapEdges,
+        totals.heldOut.totalMapEdges + totals.heldOut.totalGtAddresseePairs,
+      ),
+    },
   };
 
   if (!quiet) {
     console.log(
       `Recorded ${selectedSlugs.length} novel(s), ${totalChaptersRecorded} chapter fixture(s) into ${fixturesDir}: ` +
-        `overall=${summary.overall}, dev=${summary.dev}, heldOut=${summary.heldOut}`,
+        `speakerAccuracy.ai overall=${summary.overall}, dev=${summary.dev}, heldOut=${summary.heldOut}; ` +
+        `mapEdgeAgreement.ai overall=${summary.mapEdgeAgreement.overall}, dev=${summary.mapEdgeAgreement.dev}, heldOut=${summary.mapEdgeAgreement.heldOut}`,
     );
   }
 
@@ -454,8 +503,33 @@ export function updateBaselineFromReplayedScores(options = {}) {
   const aiAboveRuleDev = isBetter(aiDev, ruleDev, 'higher');
   const aiAboveRuleHeldOut = isBetter(aiHeldOut, ruleHeldOut, 'higher');
 
+  const hasMapMetrics =
+    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.ai') &&
+    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.ai.dev') &&
+    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.ai.heldOut') &&
+    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement') &&
+    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.dev') &&
+    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.heldOut');
+
+  const ruleMapOverall = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement'].value : null;
+  const ruleMapDev = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.dev'].value : null;
+  const ruleMapHeldOut = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.heldOut'].value : null;
+  const aiMapOverall = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.ai'].value : null;
+  const aiMapDev = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.ai.dev'].value : null;
+  const aiMapHeldOut = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.ai.heldOut'].value : null;
+  const prevAiMapOverall = baseline['pdnc.mapEdgeAgreement.ai']?.value ?? null;
+  const prevAiMapDev = baseline['pdnc.mapEdgeAgreement.ai.dev']?.value ?? null;
+  const prevAiMapHeldOut = baseline['pdnc.mapEdgeAgreement.ai.heldOut']?.value ?? null;
+
+  const aiMapAboveRuleOverall =
+    hasMapMetrics && isBetter(aiMapOverall, ruleMapOverall, 'higher');
+  const aiMapAboveRuleDev = hasMapMetrics && isBetter(aiMapDev, ruleMapDev, 'higher');
+  const aiMapAboveRuleHeldOut = hasMapMetrics && isBetter(aiMapHeldOut, ruleMapHeldOut, 'higher');
+
   const tableLines = [
     '## PDNC AI Live Evaluation Summary',
+    '',
+    '### Speaker Accuracy',
     '',
     '| Split | Rule-based | AI (replayed) | Previous AI baseline | Above rule-based? |',
     '|---|---:|---:|---:|---|',
@@ -465,10 +539,23 @@ export function updateBaselineFromReplayedScores(options = {}) {
     '',
   ];
 
-  if (!aiAboveRuleOverall) {
+  if (hasMapMetrics) {
+    tableLines.push(
+      '### Map Edge Agreement',
+      '',
+      '| Split | Rule-based | AI (replayed) | Previous AI baseline | Above rule-based? |',
+      '|---|---:|---:|---:|---|',
+      `| **Overall** | ${formatPct(ruleMapOverall)} (\`${ruleMapOverall}\`) | ${formatPct(aiMapOverall)} (\`${aiMapOverall}\`) | ${prevAiMapOverall === null ? '—' : `${formatPct(prevAiMapOverall)} (\`${prevAiMapOverall}\`)`} | ${aiMapAboveRuleOverall ? 'Yes' : 'No'} |`,
+      `| Dev | ${formatPct(ruleMapDev)} (\`${ruleMapDev}\`) | ${formatPct(aiMapDev)} (\`${aiMapDev}\`) | ${prevAiMapDev === null ? '—' : `${formatPct(prevAiMapDev)} (\`${prevAiMapDev}\`)`} | ${aiMapAboveRuleDev ? 'Yes' : 'No'} |`,
+      `| Held-out | ${formatPct(ruleMapHeldOut)} (\`${ruleMapHeldOut}\`) | ${formatPct(aiMapHeldOut)} (\`${aiMapHeldOut}\`) | ${prevAiMapHeldOut === null ? '—' : `${formatPct(prevAiMapHeldOut)} (\`${prevAiMapHeldOut}\`)`} | ${aiMapAboveRuleHeldOut ? 'Yes' : 'No'} |`,
+      '',
+    );
+  }
+
+  if (!aiAboveRuleOverall && !aiMapAboveRuleOverall) {
     const summaryMarkdown = [
       ...tableLines,
-      `**Baseline not updated:** replayed \`pdnc.speakerAccuracy.ai\` (${aiOverall}) is not above the rule-based \`pdnc.speakerAccuracy\` (${ruleOverall}). Left \`${baselinePath}\`, \`${scoresDocPath}\`, and \`${roadmapPath}\` unchanged.`,
+      `**Baseline not updated:** replayed \`pdnc.speakerAccuracy.ai\` (${aiOverall}) is not above the rule-based \`pdnc.speakerAccuracy\` (${ruleOverall})${hasMapMetrics ? ` and \`pdnc.mapEdgeAgreement.ai\` (${aiMapOverall}) is not above \`pdnc.mapEdgeAgreement\` (${ruleMapOverall})` : ''}. Left \`${baselinePath}\`, \`${scoresDocPath}\`, and \`${roadmapPath}\` unchanged.`,
       '',
     ].join('\n');
 
@@ -492,8 +579,12 @@ export function updateBaselineFromReplayedScores(options = {}) {
   }
 
   // Raise-only baseline update: never lower an existing baseline score.
+  const metricsToRaise = [
+    ...(aiAboveRuleOverall ? AI_SPEAKER_BASELINE_METRICS : []),
+    ...(aiMapAboveRuleOverall ? AI_MAP_BASELINE_METRICS : []),
+  ];
   const updatedMetrics = [];
-  for (const metric of AI_BASELINE_METRICS) {
+  for (const metric of metricsToRaise) {
     const nextValue = replayed[metric].value;
     const prevEntry = baseline[metric];
     if (!prevEntry || isBetter(nextValue, prevEntry.value, 'higher')) {
@@ -520,7 +611,7 @@ export function updateBaselineFromReplayedScores(options = {}) {
   });
 
   let tickedRoadmap = false;
-  let roadmapNote = '';
+  const roadmapNotes = [];
   if (aiAboveRuleDev && aiAboveRuleHeldOut) {
     if (!existsSync(roadmapFullPath)) {
       throw new Error(`Missing roadmap file "${roadmapPath}".`);
@@ -533,15 +624,40 @@ export function updateBaselineFromReplayedScores(options = {}) {
       );
       writeFileSync(roadmapFullPath, updatedRoadmap);
       tickedRoadmap = true;
-      roadmapNote = `Ticked the M4 AI score box in \`${roadmapPath}\` (AI beat rule-based on both dev and held-out novels).`;
+      roadmapNotes.push(
+        `Ticked the M4 AI score box in \`${roadmapPath}\` (AI beat rule-based on both dev and held-out novels).`,
+      );
     } else if (roadmapText.includes(ROADMAP_M4_AI_SCORE_CHECKED)) {
-      roadmapNote = `M4 AI score box in \`${roadmapPath}\` is already ticked.`;
+      roadmapNotes.push(`M4 AI score box in \`${roadmapPath}\` is already ticked.`);
     } else {
       throw new Error(`Could not find M4 AI score checkbox in "${roadmapPath}".`);
     }
   } else {
-    roadmapNote = `Left the M4 AI score box unticked in \`${roadmapPath}\` because AI did not beat rule-based on both dev and held-out novels.`;
+    roadmapNotes.push(
+      `Left the M4 AI score box unticked in \`${roadmapPath}\` because AI did not beat rule-based on both dev and held-out novels.`,
+    );
   }
+
+  if (hasMapMetrics) {
+    const m5Met =
+      (ruleMapDev >= M5_MAP_AGREEMENT_TARGET && ruleMapHeldOut >= M5_MAP_AGREEMENT_TARGET) ||
+      (aiMapDev >= M5_MAP_AGREEMENT_TARGET && aiMapHeldOut >= M5_MAP_AGREEMENT_TARGET);
+    if (m5Met && existsSync(roadmapFullPath)) {
+      const roadmapText = readFileSync(roadmapFullPath, 'utf8');
+      if (roadmapText.includes(ROADMAP_M5_MAP_AGREEMENT_UNCHECKED)) {
+        writeFileSync(
+          roadmapFullPath,
+          roadmapText.replace(ROADMAP_M5_MAP_AGREEMENT_UNCHECKED, ROADMAP_M5_MAP_AGREEMENT_CHECKED),
+        );
+        tickedRoadmap = true;
+        roadmapNotes.push(
+          `Ticked the M5 map edge agreement box in \`${roadmapPath}\` (>= 70% on both dev and held-out novels).`,
+        );
+      }
+    }
+  }
+
+  const roadmapNote = roadmapNotes.join(' ');
 
   const baselineNote = updatedBaseline
     ? `Raised ${updatedMetrics.map((m) => `\`${m.metric}\` (${m.before ?? '—'} -> ${m.after})`).join(', ')} in \`${baselinePath}\` and regenerated \`${scoresDocPath}\`.`
@@ -556,7 +672,7 @@ export function updateBaselineFromReplayedScores(options = {}) {
   }
 
   return {
-    aiAboveRuleOverall: true,
+    aiAboveRuleOverall,
     aiAboveRuleDev,
     aiAboveRuleHeldOut,
     updatedMetrics,

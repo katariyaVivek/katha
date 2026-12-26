@@ -131,6 +131,9 @@ export interface AiSplitTotals {
   novels: number;
   correctSpeakers: number;
   totalQuotations: number;
+  agreeingMapEdges: number;
+  totalMapEdges: number;
+  totalGtAddresseePairs: number;
   chaptersWithAi: number;
   chaptersFallback: number;
 }
