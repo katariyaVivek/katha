@@ -836,4 +836,130 @@ test.describe('reading themes', () => {
       await context.close();
     }
   });
+
+  test('renders distinct >= 4.5:1 active states for expanded and pressed toolbar buttons across themes and forced-colors mode', async ({
+    browser,
+  }, testInfo) => {
+    const parseRgb = (rgb: string): [number, number, number] => {
+      const match = rgb.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+      if (!match) {
+        throw new Error(`Expected rgb() color, got: ${rgb}`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    };
+    const luminance = ([r, g, b]: [number, number, number]): number => {
+      const linearize = (channel: number): number => {
+        const s = channel / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+    };
+    const contrastRatio = (c1: [number, number, number], c2: [number, number, number]): number => {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      const lighter = Math.max(l1, l2);
+      const darker = Math.min(l1, l2);
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'amber-compass-toolbar-states.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableThemeEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'Warm lantern light spilled across the cobblestones');
+
+      const typographyBtn = page.locator('#typography-toggle');
+      const tocBtn = page.locator('#toc-toggle');
+      const bookmarkBtn = page.locator('#bookmark-toggle');
+
+      await typographyBtn.click();
+      await expect(typographyBtn).toHaveAttribute('aria-expanded', 'true');
+      await bookmarkBtn.click();
+      await expect(bookmarkBtn).toHaveAttribute('aria-pressed', 'true');
+      await expect(tocBtn).toHaveAttribute('aria-expanded', 'false');
+
+      const themeSelect = page.locator('#typography-theme');
+      for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+        await themeSelect.selectOption(theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+
+        const styles = await page.evaluate(() => {
+          const read = (selector: string) => {
+            const el = document.querySelector(selector)!;
+            const cs = getComputedStyle(el);
+            return { bg: cs.backgroundColor, fg: cs.color };
+          };
+          return {
+            expanded: read('#typography-toggle'),
+            pressed: read('#bookmark-toggle'),
+            inactive: read('#toc-toggle'),
+          };
+        });
+
+        expect(styles.expanded.bg).not.toBe(styles.inactive.bg);
+        expect(styles.pressed.bg).toBe(styles.expanded.bg);
+        expect(contrastRatio(parseRgb(styles.expanded.bg), parseRgb(styles.inactive.bg))).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseRgb(styles.expanded.fg), parseRgb(styles.expanded.bg))).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(parseRgb(styles.pressed.bg), parseRgb(styles.inactive.bg))).toBeGreaterThanOrEqual(4.5);
+
+        // Hovering an expanded button preserves its inverted active background
+        await typographyBtn.hover();
+        const hoveredBg = await typographyBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+        expect(hoveredBg).toBe(styles.expanded.bg);
+        await page.mouse.move(0, 0);
+      }
+
+      // Forced-colors mode gives Highlight/HighlightText to expanded and pressed buttons
+      await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'active' });
+      const forcedStyles = await page.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.forcedColorAdjust = 'none';
+        probe.style.backgroundColor = 'Highlight';
+        probe.style.backgroundColor = 'rgb(from Highlight r g b / 1)';
+        probe.style.color = 'HighlightText';
+        document.body.appendChild(probe);
+        const probeCs = getComputedStyle(probe);
+        const highlightBg = probeCs.backgroundColor;
+        const highlightFg = probeCs.color;
+        probe.remove();
+
+        const read = (selector: string) => {
+          const el = document.querySelector(selector)!;
+          const cs = getComputedStyle(el);
+          return { bg: cs.backgroundColor, fg: cs.color };
+        };
+        return {
+          highlightBg,
+          highlightFg,
+          expanded: read('#typography-toggle'),
+          pressed: read('#bookmark-toggle'),
+          inactive: read('#toc-toggle'),
+        };
+      });
+
+      expect(forcedStyles.expanded.bg).toBe(forcedStyles.highlightBg);
+      expect(forcedStyles.expanded.fg).toBe(forcedStyles.highlightFg);
+      expect(forcedStyles.pressed.bg).toBe(forcedStyles.highlightBg);
+      expect(forcedStyles.pressed.fg).toBe(forcedStyles.highlightFg);
+      expect(forcedStyles.expanded.bg).not.toBe(forcedStyles.inactive.bg);
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });
