@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { analyzeStory } from '../src/analysis/index.ts';
+import { analyzeStory, buildRelationshipMap } from '../src/analysis/index.ts';
 import { HELD_OUT_NOVEL_SLUGS, parseAliasesField, parseCsv } from './check-pdnc-leakage.mjs';
 import { validateScoreMap } from './score-schema.mjs';
 
@@ -189,6 +189,7 @@ export function parseQuotationInfoCsv(content, aliasToCanonicalId, source = 'quo
   const quoteTextIdx = header.indexOf('quoteText');
   const spansIdx = header.indexOf('quoteByteSpans');
   const speakerIdx = header.indexOf('speaker');
+  const addresseesIdx = header.indexOf('addressees');
 
   if (quoteIdIdx < 0 || quoteTextIdx < 0 || spansIdx < 0 || speakerIdx < 0) {
     throw new Error(
@@ -208,12 +209,25 @@ export function parseQuotationInfoCsv(content, aliasToCanonicalId, source = 'quo
     const normSpeaker = normalizeEntityName(speaker);
     const canonicalSpeakerId = aliasToCanonicalId.get(normSpeaker) ?? normSpeaker;
 
+    const addressees = addresseesIdx >= 0 ? parseAliasesField(row[addresseesIdx] ?? '') : [];
+    const canonicalAddresseeSet = new Set();
+    for (const addressee of addressees) {
+      const normAddressee = normalizeEntityName(addressee);
+      if (!normAddressee) continue;
+      const canonicalAddresseeId = aliasToCanonicalId.get(normAddressee) ?? normAddressee;
+      if (canonicalAddresseeId && canonicalAddresseeId !== canonicalSpeakerId) {
+        canonicalAddresseeSet.add(canonicalAddresseeId);
+      }
+    }
+
     quotations.push({
       id,
       text,
       spans,
       speaker,
       canonicalSpeakerId,
+      addressees,
+      canonicalAddresseeIds: Array.from(canonicalAddresseeSet),
     });
   }
 
@@ -258,6 +272,7 @@ export function scoreNovel({
   }
 
   const discoveredNames = new Set();
+  const discoveredCharIdToCanonicalId = new Map();
   let discoveredCharacters = 0;
   let validCharacterClusters = 0;
   for (const character of analysisResult?.characters ?? []) {
@@ -281,6 +296,10 @@ export function scoreNovel({
 
     if (matchedGroundTruthIds.size === 1) {
       validCharacterClusters += 1;
+      const [canonicalId] = matchedGroundTruthIds;
+      if (typeof character.id === 'string' && canonicalId !== undefined) {
+        discoveredCharIdToCanonicalId.set(character.id, canonicalId);
+      }
     }
   }
 
@@ -293,6 +312,42 @@ export function scoreNovel({
       }
     }
   }
+
+  // M5: Compare relationship map edges against ground-truth PDNC speaker-addressee pairs.
+  const validCharacterIds = new Set(characters.map((c) => c.id));
+  const gtAddresseePairs = new Set();
+  for (const quotation of quotations) {
+    const speakerId = quotation.canonicalSpeakerId;
+    if (!speakerId || !validCharacterIds.has(speakerId)) continue;
+    for (const addresseeId of quotation.canonicalAddresseeIds ?? []) {
+      if (!addresseeId || !validCharacterIds.has(addresseeId) || addresseeId === speakerId) {
+        continue;
+      }
+      const pairKey =
+        speakerId < addresseeId ? `${speakerId}|${addresseeId}` : `${addresseeId}|${speakerId}`;
+      gtAddresseePairs.add(pairKey);
+    }
+  }
+
+  const relationshipMap = buildRelationshipMap({
+    characters: analysisResult?.characters ?? [],
+    relations: analysisResult?.relations,
+  });
+  const totalMapEdges = relationshipMap.edges.length;
+  const agreeingPairs = new Set();
+  for (const edge of relationshipMap.edges) {
+    const canonA = discoveredCharIdToCanonicalId.get(edge.sourceId);
+    const canonB = discoveredCharIdToCanonicalId.get(edge.targetId);
+    if (!canonA || !canonB || canonA === canonB) continue;
+    const pairKey = canonA < canonB ? `${canonA}|${canonB}` : `${canonB}|${canonA}`;
+    if (gtAddresseePairs.has(pairKey)) {
+      agreeingPairs.add(pairKey);
+    }
+  }
+
+  const agreeingMapEdges = agreeingPairs.size;
+  const totalGtAddresseePairs = gtAddresseePairs.size;
+  const mapEdgeAgreement = roundScore(2 * agreeingMapEdges, totalMapEdges + totalGtAddresseePairs);
 
   const characterRecall = roundScore(recalledCharacters, characters.length);
   const characterPrecision = roundScore(validCharacterClusters, discoveredCharacters);
@@ -311,6 +366,10 @@ export function scoreNovel({
     discoveredCharacters,
     characterPrecision,
     characterF1,
+    agreeingMapEdges,
+    totalMapEdges,
+    totalGtAddresseePairs,
+    mapEdgeAgreement,
   };
 }
 
@@ -351,6 +410,9 @@ export function runPdncScoring(options = {}) {
       totalCharacters: 0,
       validCharacterClusters: 0,
       discoveredCharacters: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
     },
     dev: {
       novels: 0,
@@ -360,6 +422,9 @@ export function runPdncScoring(options = {}) {
       totalCharacters: 0,
       validCharacterClusters: 0,
       discoveredCharacters: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
     },
     heldOut: {
       novels: 0,
@@ -369,6 +434,9 @@ export function runPdncScoring(options = {}) {
       totalCharacters: 0,
       validCharacterClusters: 0,
       discoveredCharacters: 0,
+      agreeingMapEdges: 0,
+      totalMapEdges: 0,
+      totalGtAddresseePairs: 0,
     },
   };
 
@@ -415,6 +483,9 @@ export function runPdncScoring(options = {}) {
       bucket.totalCharacters += result.totalCharacters;
       bucket.validCharacterClusters += result.validCharacterClusters;
       bucket.discoveredCharacters += result.discoveredCharacters;
+      bucket.agreeingMapEdges += result.agreeingMapEdges;
+      bucket.totalMapEdges += result.totalMapEdges;
+      bucket.totalGtAddresseePairs += result.totalGtAddresseePairs;
     }
   }
 
@@ -481,6 +552,27 @@ export function runPdncScoring(options = {}) {
       value: computeF1(heldOutPrecision, heldOutRecall),
       better: 'higher',
     },
+    'pdnc.mapEdgeAgreement': {
+      value: roundScore(
+        2 * totals.overall.agreeingMapEdges,
+        totals.overall.totalMapEdges + totals.overall.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    },
+    'pdnc.mapEdgeAgreement.dev': {
+      value: roundScore(
+        2 * totals.dev.agreeingMapEdges,
+        totals.dev.totalMapEdges + totals.dev.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    },
+    'pdnc.mapEdgeAgreement.heldOut': {
+      value: roundScore(
+        2 * totals.heldOut.agreeingMapEdges,
+        totals.heldOut.totalMapEdges + totals.heldOut.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    },
   };
 
   for (const novelResult of novelResults) {
@@ -498,17 +590,20 @@ export function runPdncScoring(options = {}) {
     console.log(
       `PDNC overall (${totals.overall.novels} novels, ${totals.overall.totalQuotations} quotes, ${totals.overall.totalCharacters} characters): ` +
         `speakerAccuracy=${scores['pdnc.speakerAccuracy'].value}, characterRecall=${scores['pdnc.characterRecall'].value}, ` +
-        `characterPrecision=${scores['pdnc.characterPrecision'].value}, characterF1=${scores['pdnc.characterF1'].value}`,
+        `characterPrecision=${scores['pdnc.characterPrecision'].value}, characterF1=${scores['pdnc.characterF1'].value}, ` +
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement'].value}`,
     );
     console.log(
       `PDNC dev     (${totals.dev.novels} novels, ${totals.dev.totalQuotations} quotes, ${totals.dev.totalCharacters} characters): ` +
         `speakerAccuracy=${scores['pdnc.speakerAccuracy.dev'].value}, characterRecall=${scores['pdnc.characterRecall.dev'].value}, ` +
-        `characterPrecision=${scores['pdnc.characterPrecision.dev'].value}, characterF1=${scores['pdnc.characterF1.dev'].value}`,
+        `characterPrecision=${scores['pdnc.characterPrecision.dev'].value}, characterF1=${scores['pdnc.characterF1.dev'].value}, ` +
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.dev'].value}`,
     );
     console.log(
       `PDNC heldOut (${totals.heldOut.novels} novels, ${totals.heldOut.totalQuotations} quotes, ${totals.heldOut.totalCharacters} characters): ` +
         `speakerAccuracy=${scores['pdnc.speakerAccuracy.heldOut'].value}, characterRecall=${scores['pdnc.characterRecall.heldOut'].value}, ` +
-        `characterPrecision=${scores['pdnc.characterPrecision.heldOut'].value}, characterF1=${scores['pdnc.characterF1.heldOut'].value}`,
+        `characterPrecision=${scores['pdnc.characterPrecision.heldOut'].value}, characterF1=${scores['pdnc.characterF1.heldOut'].value}, ` +
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.heldOut'].value}`,
     );
     console.log(`Wrote ${scoreFile} (${Object.keys(scores).length} metrics)`);
   }

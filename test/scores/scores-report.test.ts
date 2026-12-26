@@ -81,6 +81,7 @@ describe('docs/SCORES.md PDNC report consistency', () => {
     expect(actualDoc).toContain(`\`${baseline['pdnc.characterRecall']!.value}\``);
     expect(actualDoc).toContain(`\`${baseline['pdnc.characterPrecision']!.value}\``);
     expect(actualDoc).toContain(`\`${baseline['pdnc.characterF1']!.value}\``);
+    expect(actualDoc).toContain(`\`${baseline['pdnc.mapEdgeAgreement']!.value}\``);
     expect(actualDoc).toContain('tuning uses only the 25 dev novels');
   });
 
@@ -108,6 +109,9 @@ describe('scripts/scores-report.mjs unit behavior', () => {
     'pdnc.characterF1': { value: 0.410526, better: 'higher' },
     'pdnc.characterF1.dev': { value: 0.393191, better: 'higher' },
     'pdnc.characterF1.heldOut': { value: 0.447423, better: 'higher' },
+    'pdnc.mapEdgeAgreement': { value: 0.25, better: 'higher' },
+    'pdnc.mapEdgeAgreement.dev': { value: 0.24, better: 'higher' },
+    'pdnc.mapEdgeAgreement.heldOut': { value: 0.28, better: 'higher' },
     'pdnc.speakerAccuracy.PrideAndPrejudice': { value: 0.7, better: 'higher' },
     'pdnc.speakerAccuracy.Emma': { value: 0.55, better: 'higher' },
   };
@@ -129,7 +133,9 @@ describe('scripts/scores-report.mjs unit behavior', () => {
     });
     expect(md).toContain('| `Emma` | dev | 55.0% | `0.55` |');
     expect(md).toContain('| Pride And Prejudice (`PrideAndPrejudice`) | held-out | 70.0% | `0.7` |');
-    expect(md).toContain('| **Overall** | 2 | 60.0% (`0.6`) | 65.0% (`0.65`) | 30.0% (`0.3`) | 41.1% (`0.410526`) |');
+    expect(md).toContain(
+      '| **Overall** | 2 | 60.0% (`0.6`) | 65.0% (`0.65`) | 30.0% (`0.3`) | 41.1% (`0.410526`) | 25.0% (`0.25`) |',
+    );
   });
 
   it('merges idempotently while preserving W3C content and detects drift with --check', () => {
