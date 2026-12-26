@@ -225,6 +225,55 @@ export function enhanceDocumentSemantics(doc: Document): void {
       });
     }
   }
+
+  // 5. Ensure same-document fragment hyperlinks move keyboard focus to their target element
+  if (
+    root &&
+    typeof doc.addEventListener === 'function' &&
+    root.getAttribute?.('data-katha-hash-focus-bound') !== 'true'
+  ) {
+    root.setAttribute('data-katha-hash-focus-bound', 'true');
+    doc.addEventListener('click', (event: Event) => {
+      const targetNode = event.target as Element | null;
+      const anchor =
+        targetNode && typeof targetNode.closest === 'function'
+          ? (targetNode.closest('a[href^="#"]') as HTMLAnchorElement | null)
+          : null;
+      if (!anchor) {
+        return;
+      }
+      const roleTokens = (anchor.getAttribute?.('role') ?? '').trim().toLowerCase().split(/\s+/);
+      const epubTypes = readEpubTypeTokens(anchor);
+      if (roleTokens.includes('doc-noteref') || epubTypes.includes('noteref')) {
+        return;
+      }
+      const rawHref = (anchor.getAttribute?.('href') ?? '').trim();
+      if (rawHref.length <= 1 || !rawHref.startsWith('#')) {
+        return;
+      }
+      const rawId = rawHref.slice(1);
+      let decodedId = rawId;
+      try {
+        decodedId = decodeURIComponent(rawId);
+      } catch {
+        decodedId = rawId;
+      }
+      const dest = doc.getElementById?.(decodedId) ?? doc.getElementById?.(rawId);
+      if (!dest) {
+        return;
+      }
+      setTimeout(() => {
+        if (typeof (dest as HTMLElement).scrollIntoView === 'function') {
+          try {
+            (dest as HTMLElement).scrollIntoView({ block: 'nearest' });
+          } catch {
+            // Ignore scrollIntoView errors in minimal DOM environments
+          }
+        }
+        focusElementInDocument(doc, dest);
+      }, 0);
+    });
+  }
 }
 
 function isElementHiddenForA11y(element: Element, doc: Document): boolean {
@@ -462,6 +511,44 @@ export function createSemanticsController(options: SemanticsControllerOptions): 
     if (currentIdx === -1 && lastFocusedHeading?.sectionIndex === currentSectionIndex) {
       if (lastFocusedHeading.indexInSection < entries.length) {
         currentIdx = lastFocusedHeading.indexInSection;
+      }
+    }
+    if (currentIdx === -1 && doc && entries.length > 0) {
+      // Infer current heading from active Media Overlay / Read Aloud highlight if present
+      const activeHighlight =
+        typeof doc.querySelector === 'function'
+          ? doc.querySelector('.-epub-media-overlay-active, [data-katha-read-aloud="true"]')
+          : null;
+      if (activeHighlight) {
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          const hEl = entries[i]!.element;
+          if (
+            hEl === activeHighlight ||
+            hEl.contains?.(activeHighlight) ||
+            (typeof hEl.compareDocumentPosition === 'function' &&
+              Boolean(hEl.compareDocumentPosition(activeHighlight) & 4))
+          ) {
+            currentIdx = i;
+            break;
+          }
+        }
+      }
+    }
+    if (currentIdx === -1 && doc && entries.length > 0) {
+      // Fall back to the last heading positioned at or before the current scroll/viewport top
+      const frameEl = doc.defaultView?.frameElement as HTMLElement | null | undefined;
+      const frameTop = frameEl && typeof frameEl.getBoundingClientRect === 'function'
+        ? frameEl.getBoundingClientRect().top
+        : 0;
+      for (let i = entries.length - 1; i >= 0; i -= 1) {
+        const hEl = entries[i]!.element;
+        if (typeof hEl.getBoundingClientRect === 'function') {
+          const rect = hEl.getBoundingClientRect();
+          if (rect.top + frameTop <= 140) {
+            currentIdx = i;
+            break;
+          }
+        }
       }
     }
 

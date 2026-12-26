@@ -151,6 +151,25 @@ describe('DAISY accessibility renderer helpers', () => {
       expect(spoken).toContain('over');
       expect(spoken).not.toContain('x-tex');
     });
+
+    it('speaks Greek phi and omega identifiers in inline MathML expressions', () => {
+      const goldenRatio = new StubEl('math', {}, [
+        new StubEl('mi', {}, ['φ']),
+        new StubEl('mo', {}, ['=']),
+        new StubEl('mfrac', {}, [
+          new StubEl('mrow', {}, [
+            new StubEl('mn', {}, ['1']),
+            new StubEl('mo', {}, ['+']),
+            new StubEl('msqrt', {}, [new StubEl('mn', {}, ['5'])]),
+          ]),
+          new StubEl('mn', {}, ['2']),
+        ]),
+      ]);
+      const spoken = mathElementToSpeechText(goldenRatio as unknown as Element);
+      expect(spoken).toContain('phi');
+      expect(spoken).toContain('square root of 5');
+      expect(spoken).toContain('over 2');
+    });
   });
 
   describe('buildReaderContentStyles', () => {
