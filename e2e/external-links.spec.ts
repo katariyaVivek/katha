@@ -156,6 +156,17 @@ test.describe('External link confirmation dialog', () => {
     // 1. Clicking https:// link opens dialog showing exact URL without calling window.open yet
     await chapterFrame.locator('#web-link').click();
     await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute(
+      'aria-describedby',
+      'external-link-dialog-description external-link-dialog-url',
+    );
+    const bodyPrecedesActions = await dialog.evaluate((el) => {
+      const body = el.querySelector('#external-link-dialog-body');
+      const actions = el.querySelector('.external-link-dialog-actions');
+      if (!body || !actions) return false;
+      return (body.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+    });
+    expect(bodyPrecedesActions).toBe(true);
     await expect(page.locator('#external-link-dialog-heading')).toHaveText('Open external link?');
     await expect(urlText).toHaveText('https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links');
     expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__kathaOpenedUrls)).toEqual([]);
@@ -177,11 +188,13 @@ test.describe('External link confirmation dialog', () => {
     expect(focusedAfterCancel).toBe('web-link');
     expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__kathaOpenedUrls)).toEqual([]);
 
-    // 5. Confirming web link calls window.open(url, '_blank', 'noopener,noreferrer')
+    // 5. Confirming web link calls window.open(url, '_blank', 'noopener,noreferrer') and restores focus
     await chapterFrame.locator('#web-link').click();
     await expect(dialog).toBeVisible();
     await confirmButton.click();
     await expect(dialog).toBeHidden();
+    const focusedAfterWebConfirm = await chapterFrame.evaluate(() => document.activeElement?.id ?? null);
+    expect(focusedAfterWebConfirm).toBe('web-link');
     expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__kathaOpenedUrls)).toEqual([
       {
         url: 'https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links',
@@ -190,7 +203,7 @@ test.describe('External link confirmation dialog', () => {
       },
     ]);
 
-    // 6. Clicking mailto: link shows email copy and exact address; confirming clicks detached anchor
+    // 6. Clicking mailto: link shows email copy and exact address; confirming clicks detached anchor and restores focus
     await chapterFrame.locator('#email-link').click();
     await expect(dialog).toBeVisible();
     await expect(page.locator('#external-link-dialog-heading')).toHaveText('Open email link?');
@@ -198,6 +211,8 @@ test.describe('External link confirmation dialog', () => {
     await expect(urlText).toHaveText('mailto:public-epub-wg@w3.org');
     await confirmButton.click();
     await expect(dialog).toBeHidden();
+    const focusedAfterEmailConfirm = await chapterFrame.evaluate(() => document.activeElement?.id ?? null);
+    expect(focusedAfterEmailConfirm).toBe('email-link');
     expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__kathaMailtoClicks)).toEqual([
       {
         href: 'mailto:public-epub-wg@w3.org',
