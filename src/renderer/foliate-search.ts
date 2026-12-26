@@ -9,6 +9,7 @@ import type {
 } from './contract';
 import type { FoliateRendererElement } from './foliate-lifecycle';
 import type { ResolvedNavigationTarget } from './foliate-position';
+import { getTagNameLower, NON_CONTENT_TAG_NAMES } from './non-content-tags';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 import { fromRange, joinIndir } from './vendor/foliate-js/epubcfi.js';
 import { Overlayer } from './vendor/foliate-js/overlayer.js';
@@ -176,18 +177,7 @@ const NODE_TYPE_TEXT = 3;
  * `book.transformTarget`, so hostile `<script>`, `<style>`, `<template>`, etc.
  * must be rejected explicitly during text walking.
  */
-export const EXCLUDED_SEARCH_TAGS: ReadonlySet<string> = new Set([
-  'head',
-  'script',
-  'style',
-  'noscript',
-  'template',
-  'iframe',
-  'object',
-  'embed',
-  'applet',
-  'title',
-]);
+export const EXCLUDED_SEARCH_TAGS: ReadonlySet<string> = NON_CONTENT_TAG_NAMES;
 
 /** Active tags stripped by the sanitizer from rendered chapter documents. */
 const SANITIZER_STRIPPED_TAGS: ReadonlySet<string> = new Set([
@@ -233,20 +223,6 @@ const BLOCK_TAG_NAMES: ReadonlySet<string> = new Set([
   'tr',
   'ul',
 ]);
-
-function getTagNameLower(node: Node): string {
-  const el = node as { localName?: unknown; tagName?: unknown; nodeName?: unknown };
-  if (typeof el.localName === 'string' && el.localName.length > 0) {
-    return el.localName.toLowerCase();
-  }
-  if (typeof el.tagName === 'string' && el.tagName.length > 0) {
-    return el.tagName.toLowerCase();
-  }
-  if (typeof el.nodeName === 'string' && el.nodeName.length > 0) {
-    return el.nodeName.toLowerCase();
-  }
-  return '';
-}
 
 function hasExcludedAncestor(node: Node, root: Node): boolean {
   let current: Node | null = node.parentNode;
