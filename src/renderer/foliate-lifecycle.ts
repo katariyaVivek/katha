@@ -334,6 +334,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     }
 
     createdRendererEl = rendererEl;
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
     styles.createBlobUrl();
 
     setRendererEl(rendererEl);

@@ -1189,4 +1189,43 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(readerView.isHighlightsOpen()).toBe(false);
     expect(dom.getActiveElement()).toBe(highlightsToggle);
   });
+
+  it('defers session.getHeadings() while the TOC panel is closed and syncs lazily when opened', () => {
+    const dom = installStubDom();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const getHeadings = vi.fn(() => [
+      { level: 1 as const, text: 'Chapter 1', id: 'ch1-heading', sectionIndex: 0, indexInSection: 0 },
+    ]);
+    const session: BookSession = {
+      ...createFakeSession('paginated'),
+      getHeadings,
+    };
+
+    readerView.showSession(session);
+    expect(getHeadings).not.toHaveBeenCalled();
+
+    readerView.updateSectionControls(session, { sectionIndex: 1, characterOffset: 0 });
+    expect(getHeadings).not.toHaveBeenCalled();
+
+    // Opening the TOC panel triggers the deferred heading sync once
+    readerView.setTocOpen(true);
+    expect(getHeadings).toHaveBeenCalledTimes(1);
+
+    // Updating section controls while TOC is open syncs immediately
+    readerView.updateSectionControls(session, { sectionIndex: 0, characterOffset: 0 });
+    expect(getHeadings).toHaveBeenCalledTimes(2);
+
+    // Returning to library clears the session reference so reopening TOC does not query the old session
+    readerView.resetForLibrary();
+    readerView.setTocOpen(true);
+    expect(getHeadings).toHaveBeenCalledTimes(2);
+  });
 });
+
