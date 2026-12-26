@@ -215,7 +215,7 @@ const normalizeFrameTitle = title =>
         : DEFAULT_FRAME_TITLE
 
 class View {
-    #observer = new ResizeObserver(() => this.expand())
+    #observer = new ResizeObserver(() => this.expand(false))
     #element = document.createElement('div')
     #iframe = document.createElement('iframe')
     #contentRange = document.createRange()
@@ -227,6 +227,7 @@ class View {
     #layout = {}
     #pageSpreadSheet = null
     #loaded = false
+    #lastExpandedKey = null
     constructor({ container, onExpand }) {
         this.container = container
         this.onExpand = onExpand
@@ -293,7 +294,9 @@ class View {
                 // the resize observer above doesn't work in Firefox
                 // (see https://bugzilla.mozilla.org/show_bug.cgi?id=1832939)
                 // until the bug is fixed we can at least account for font load
-                doc.fonts.ready.then(() => this.expand())
+                if (doc.fonts?.status !== 'loaded') {
+                    doc.fonts?.ready?.then(() => this.expand(false))
+                }
 
                 resolve()
             }, { once: true })
@@ -417,7 +420,7 @@ class View {
             })
         }
     }
-    expand() {
+    expand(force = true) {
         const doc = this.document
         if (!this.#loaded || !doc?.documentElement) return
         const { documentElement } = doc
@@ -433,6 +436,9 @@ class View {
             const contentSize = contentStart + contentRect[side]
             const pageCount = Math.ceil(contentSize / this.#size)
             const expandedSize = pageCount * this.#size
+            const nextKey = `c:${this.#vertical ? 1 : 0}:${expandedSize}:${this.#size}`
+            if (!force && nextKey === this.#lastExpandedKey) return
+            this.#lastExpandedKey = nextKey
             this.#element.style.padding = '0'
             this.#iframe.style[side] = `${expandedSize}px`
             this.#element.style[side] = `${expandedSize + this.#size * 2}px`
@@ -452,6 +458,9 @@ class View {
             const contentSize = documentElement.getBoundingClientRect()[side]
             const expandedSize = contentSize
             const { margin } = this.#layout
+            const nextKey = `s:${this.#vertical ? 1 : 0}:${expandedSize}:${margin}:${this.#layout.alignXCenter ? 1 : 0}`
+            if (!force && nextKey === this.#lastExpandedKey) return
+            this.#lastExpandedKey = nextKey
             const padding = this.#vertical ? `0 ${margin}px` : `${margin}px 0`
             this.#element.style.padding = padding
             this.#element.style.marginLeft = this.#layout.alignXCenter ? 'auto' : ''
@@ -479,6 +488,7 @@ class View {
     }
     destroy() {
         this.#loaded = false
+        this.#lastExpandedKey = null
         if (this.document?.body) this.#observer.unobserve(this.document.body)
     }
 }

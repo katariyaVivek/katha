@@ -204,6 +204,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let isSequentialNavigation = false;
   let lastStatusMessage = '';
   let openRequestToken = 0;
+  let pendingBookSave: Promise<void> | null = null;
   let searchRequestToken = 0;
   let readAloudRequestToken = 0;
   let readAloudNavigatingSection = false;
@@ -289,6 +290,46 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const clearPendingUndo = (): void => {
     pendingUndo = null;
     status.hideUndoAction();
+  };
+
+  const markOpenStart = (): void => {
+    if (typeof performance === 'undefined' || typeof performance.mark !== 'function') {
+      return;
+    }
+    try {
+      performance.clearMarks('katha:open-start');
+      performance.clearMarks('katha:first-page-rendered');
+      performance.clearMeasures('katha:open-to-first-page');
+      performance.mark('katha:open-start');
+    } catch {
+      // Ignore performance API errors in restricted environments
+    }
+  };
+
+  const markFirstPageRendered = (requestToken: number): void => {
+    if (typeof performance === 'undefined' || typeof performance.mark !== 'function') {
+      return;
+    }
+    const emit = (): void => {
+      if (requestToken !== openRequestToken) {
+        return;
+      }
+      try {
+        performance.mark('katha:first-page-rendered');
+        if (typeof performance.measure === 'function') {
+          performance.measure('katha:open-to-first-page', 'katha:open-start', 'katha:first-page-rendered');
+        }
+      } catch {
+        // Ignore if start mark was cleared
+      }
+    };
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        emit();
+      });
+    } else {
+      emit();
+    }
   };
 
   const announceStatus = (message: string): void => {
@@ -2166,6 +2207,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const requestToken = ++openRequestToken;
     clearPendingUndo();
     await closeActiveSession();
+    if (pendingBookSave !== null) {
+      await pendingBookSave.catch(() => {});
+    }
     if (requestToken !== openRequestToken) {
       return false;
     }
@@ -2620,11 +2664,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession || bookmarkMutationInFlight) {
       return;
     }
+    const session = activeSession;
+    if (!activeBookId && pendingBookSave !== null) {
+      await pendingBookSave.catch(() => {});
+      if (activeSession !== session) {
+        return;
+      }
+    }
     if (!activeBookId) {
       announceError('Bookmarks are unavailable because this book could not be saved to your library.');
       return;
     }
-    const session = activeSession;
     const bookId = activeBookId;
     const position = session.currentPosition();
     bookmarkMutationInFlight = true;
@@ -2781,6 +2831,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession || highlightMutationInFlight) {
       return;
     }
+    const session = activeSession;
+    if (!activeBookId && pendingBookSave !== null) {
+      await pendingBookSave.catch(() => {});
+      if (activeSession !== session) {
+        return;
+      }
+    }
     if (!activeBookId) {
       announceError('Highlights are unavailable because this book could not be saved to your library.');
       return;
@@ -2789,7 +2846,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
       announceError('Highlights are unavailable in this storage backend.');
       return;
     }
-    const session = activeSession;
     const bookId = activeBookId;
     const sectionTitle = resolveBookmarkSectionTitle(session, selection.sectionIndex);
     highlightMutationInFlight = true;
@@ -3096,9 +3152,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const openStoredBook = async (id: string, isStartupRestore = false): Promise<void> => {
     const requestToken = ++openRequestToken;
+    markOpenStart();
     clearPendingUndo();
     try {
-      const record = await store.getBook(id);
+      const [record, savedPosition, bookmarks, highlights, illustrations] = await Promise.all([
+        store.getBook(id),
+        positionStore.getPosition(id).catch(() => null),
+        typeof store.listBookmarks === 'function' ? store.listBookmarks(id).catch(() => []) : Promise.resolve([]),
+        typeof store.listHighlights === 'function' ? store.listHighlights(id).catch(() => []) : Promise.resolve([]),
+        typeof store.listIllustrations === 'function'
+          ? store.listIllustrations(id).catch(() => [])
+          : Promise.resolve([]),
+      ]);
       if (requestToken !== openRequestToken) {
         return;
       }
@@ -3114,10 +3179,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
 
-      const savedPosition = await positionStore.getPosition(id).catch(() => null);
-      if (requestToken !== openRequestToken) {
-        return;
-      }
       const initialPosition: BookPosition | undefined = savedPosition
         ? {
             sectionIndex: savedPosition.sectionIndex,
@@ -3141,29 +3202,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
         await session.close().catch(() => {});
         return;
       }
-      await store.touchBook(id).catch(() => {});
-      if (requestToken !== openRequestToken) {
-        await session.close().catch(() => {});
-        return;
-      }
-      const [bookmarks, highlights, illustrations] = await Promise.all([
-        typeof store.listBookmarks === 'function' ? store.listBookmarks(id).catch(() => []) : Promise.resolve([]),
-        typeof store.listHighlights === 'function' ? store.listHighlights(id).catch(() => []) : Promise.resolve([]),
-        typeof store.listIllustrations === 'function'
-          ? store.listIllustrations(id).catch(() => [])
-          : Promise.resolve([]),
-      ]);
-      if (requestToken !== openRequestToken) {
-        await session.close().catch(() => {});
-        return;
-      }
       activeSession = session;
       activeBookId = id;
       currentBookmarks = bookmarks;
       currentHighlights = sortBookHighlights(highlights);
       currentIllustrations = illustrations;
-      void positionStore.savePosition(id, session.currentPosition());
       showReaderView(session);
+      markFirstPageRendered(requestToken);
+      void store.touchBook(id).catch(() => {});
+      void positionStore.savePosition(id, session.currentPosition());
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
       readerView.setSavedIllustrations?.(currentIllustrations);
@@ -3291,6 +3338,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const handleIncomingFile = async (file: File): Promise<void> => {
     const requestToken = ++openRequestToken;
+    markOpenStart();
     clearPendingUndo();
     try {
       if (file.size > EPUB_ARCHIVE_LIMITS.maxCompressedBytes) {
@@ -3323,68 +3371,88 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
 
-      let savedId: string | null = null;
-      let storageWarning: string | null = null;
-      try {
-        const saved = await store.saveBook({
-          title: session.metadata.title,
-          ...(session.metadata.titleDir !== undefined ? { titleDir: session.metadata.titleDir } : {}),
-          authors: session.metadata.authors,
-          ...(session.metadata.authorDirs !== undefined ? { authorDirs: session.metadata.authorDirs } : {}),
-          ...(session.metadata.language !== undefined ? { language: session.metadata.language } : {}),
-          fileName: file.name || `${session.metadata.title}.epub`,
-          data: buffer,
-        });
-        savedId = saved.id;
-      } catch (storageErr) {
-        storageWarning = describeError(storageErr);
-      }
-
-      if (requestToken !== openRequestToken) {
-        await session.close().catch(() => {});
-        return;
-      }
-
-      const [bookmarks, highlights, illustrations] = await Promise.all([
-        savedId && typeof store.listBookmarks === 'function'
-          ? store.listBookmarks(savedId).catch(() => [])
-          : Promise.resolve([]),
-        savedId && typeof store.listHighlights === 'function'
-          ? store.listHighlights(savedId).catch(() => [])
-          : Promise.resolve([]),
-        savedId && typeof store.listIllustrations === 'function'
-          ? store.listIllustrations(savedId).catch(() => [])
-          : Promise.resolve([]),
-      ]);
-      if (requestToken !== openRequestToken) {
-        await session.close().catch(() => {});
-        return;
-      }
-
-      activeSession = session;
-      activeBookId = savedId;
-      currentBookmarks = bookmarks;
-      currentHighlights = sortBookHighlights(highlights);
-      currentIllustrations = illustrations;
-      if (savedId) {
-        void positionStore.savePosition(savedId, session.currentPosition());
-      }
-      showReaderView(session);
-      renderBookmarksList(session.currentPosition());
-      renderHighlightsList();
-      readerView.setSavedIllustrations?.(currentIllustrations);
-      scheduleWhosWhoRefresh(session, savedId, session.currentPosition(), false);
       const layoutNote = session.supportsLayoutSwitching
         ? ''
         : session.currentLayout() === 'paginated'
           ? ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.'
           : ' Roll-layout book: layout switching is unavailable. Typography settings are unavailable.';
       const mediaOverlayNote = session.hasMediaOverlays ? ' Media overlays available.' : '';
-      if (storageWarning) {
-        announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
-      } else {
-        announceStatus(`Opened "${session.metadata.title}" and saved to your library.${layoutNote}${mediaOverlayNote}`);
-      }
+
+      // Show the first page immediately without blocking on IndexedDB hashing/persistence
+      activeSession = session;
+      activeBookId = null;
+      currentBookmarks = [];
+      currentHighlights = [];
+      currentIllustrations = [];
+      showReaderView(session);
+      markFirstPageRendered(requestToken);
+      renderBookmarksList(session.currentPosition());
+      renderHighlightsList();
+      readerView.setSavedIllustrations?.(currentIllustrations);
+
+      // Persist the EPUB to IndexedDB off the first-page critical path
+      const saveTask = (async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        let savedId: string | null = null;
+        let storageWarning: string | null = null;
+        try {
+          const saved = await store.saveBook({
+            title: session.metadata.title,
+            ...(session.metadata.titleDir !== undefined ? { titleDir: session.metadata.titleDir } : {}),
+            authors: session.metadata.authors,
+            ...(session.metadata.authorDirs !== undefined ? { authorDirs: session.metadata.authorDirs } : {}),
+            ...(session.metadata.language !== undefined ? { language: session.metadata.language } : {}),
+            fileName: file.name || `${session.metadata.title}.epub`,
+            data: buffer,
+          });
+          savedId = saved.id;
+        } catch (storageErr) {
+          storageWarning = describeError(storageErr);
+        }
+
+        if (requestToken !== openRequestToken || activeSession !== session) {
+          return;
+        }
+
+        const [bookmarks, highlights, illustrations] = await Promise.all([
+          savedId && typeof store.listBookmarks === 'function'
+            ? store.listBookmarks(savedId).catch(() => [])
+            : Promise.resolve([]),
+          savedId && typeof store.listHighlights === 'function'
+            ? store.listHighlights(savedId).catch(() => [])
+            : Promise.resolve([]),
+          savedId && typeof store.listIllustrations === 'function'
+            ? store.listIllustrations(savedId).catch(() => [])
+            : Promise.resolve([]),
+        ]);
+        if (requestToken !== openRequestToken || activeSession !== session) {
+          return;
+        }
+
+        activeBookId = savedId;
+        currentBookmarks = bookmarks;
+        currentHighlights = sortBookHighlights(highlights);
+        currentIllustrations = illustrations;
+        if (savedId) {
+          void positionStore.savePosition(savedId, session.currentPosition());
+        }
+        renderBookmarksList(session.currentPosition());
+        renderHighlightsList();
+        readerView.setSavedIllustrations?.(currentIllustrations);
+        scheduleWhosWhoRefresh(session, savedId, session.currentPosition(), false);
+        if (storageWarning) {
+          announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
+        } else {
+          announceStatus(`Opened "${session.metadata.title}" and saved to your library.${layoutNote}${mediaOverlayNote}`);
+        }
+      })();
+
+      pendingBookSave = saveTask;
+      void saveTask.finally(() => {
+        if (pendingBookSave === saveTask) {
+          pendingBookSave = null;
+        }
+      });
     } catch (err) {
       if (requestToken !== openRequestToken) {
         return;

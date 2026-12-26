@@ -581,6 +581,8 @@ export function createReaderView(
   initialTheme: ReadingTheme = 'light',
 ): ReaderView {
   let tocOpen = false;
+  let currentSession: BookSession | null = null;
+  let headingsDirty = false;
   let settingsOpen = false;
   let searchOpen = false;
   let bookmarksOpen = false;
@@ -998,6 +1000,9 @@ export function createReaderView(
       toolbar.setWhosWhoExpanded(false);
     }
     tocOpen = open;
+    if (open && headingsDirty && currentSession) {
+      syncHeadings(currentSession);
+    }
     tocPanel.setHidden(!open);
     toolbar.setTocExpanded(open);
     syncPanelLayoutClasses();
@@ -1656,6 +1661,7 @@ export function createReaderView(
   };
 
   const syncHeadings = (session: BookSession, activeHeadingIndex: number | null = null): void => {
+    headingsDirty = false;
     const headings = session.getHeadings?.() ?? [];
     tocPanel.setHeadings(headings, activeHeadingIndex);
   };
@@ -1682,10 +1688,16 @@ export function createReaderView(
       ...(position.atEnd !== undefined ? { atEnd: position.atEnd } : {}),
     });
     syncTocLocation(session, position);
-    syncHeadings(session);
+    if (tocOpen) {
+      syncHeadings(session);
+    } else {
+      headingsDirty = true;
+    }
   };
 
   const showSession = (session: BookSession): void => {
+    currentSession = session;
+    headingsDirty = true;
     selectedTocHref = null;
     closeExternalLink();
     closeFootnote();
@@ -1725,6 +1737,8 @@ export function createReaderView(
   };
 
   const resetForLibrary = (): void => {
+    currentSession = null;
+    headingsDirty = false;
     selectedTocHref = null;
     activeIsFixedLayout = false;
     activeRenditionOrientation = 'auto';

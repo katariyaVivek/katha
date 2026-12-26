@@ -486,6 +486,39 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
      `pdnc-ai-fixtures/<run id>` branch so normal `pull_request` CI and the **CI passed** gate run on it for owner review.
    Prompt design and tuning must never inspect or tune on the 3 held-out novels.
 
+## Local open-book benchmark (`npm run bench:open`)
+
+`npm run bench:open` (`scripts/bench-open.mjs`) is a local performance benchmark (not a CI gate) that measures how fast
+Katha opens a realistic ~1 MB EPUB 3 from action to first visible, readable page on the Pages build (`vite build --mode pages`,
+served locally under `/katha/` in Playwright's Chromium).
+
+- **Generated fixture**: synthesized in memory at runtime (no large binary checked into the repo) — 1,060,412 bytes
+  (~1.01 MiB / 1035.6 KiB) with 40 XHTML chapters, 12 deterministic 168×168 RGB PNGs, 2 CSS stylesheets, OPF package,
+  and EPUB 3 `nav.xhtml`.
+- **Measurement**: uses User Timing marks (`katha:open-start` → `katha:first-page-rendered`, measured via
+  `katha:open-to-first-page` on `requestAnimationFrame` after `showReaderView`) plus visible chapter text verification
+  inside the chapter iframe (no fixed sleeps). Runs 5 iterations (override with `--runs N`, `--skip-build` to reuse
+  `dist/`) and writes `reports/bench-open.json` (git-ignored).
+- **What it reports** (median and worst across runs):
+  1. Cold import of the 1 MB EPUB (`#epub-file-input`)
+  2. Library reopen of the 1 MB EPUB from IndexedDB
+  3. Lighthouse "open book" timespan on the 1 MB EPUB (Performance score and Total Blocking Time)
+
+### Before / after optimization measurements
+
+Measured on the same headless Chromium build (5 runs for `npm run bench:open`; single run for `npm run lighthouse` on the
+bundled Harbor Light fixture):
+
+| Benchmark / Metric | Before (median / worst) | After (median / worst) |
+| --- | --- | --- |
+| 1 MB EPUB cold import (`katha:open-to-first-page`) | 170.2 ms / 187.0 ms | 158.5 ms / 162.7 ms |
+| 1 MB EPUB library reopen (`katha:open-to-first-page`) | 93.5 ms / 95.7 ms | 79.2 ms / 93.0 ms |
+| 1 MB EPUB Lighthouse open-book timespan — Performance | 68 / 65 | 81 / 79 |
+| 1 MB EPUB Lighthouse open-book timespan — Total Blocking Time | 532.2 ms / 587.7 ms | 292.3 ms / 344.5 ms |
+| Harbor Light (`npm run lighthouse`) — Library screen Performance | 98 | 100 |
+| Harbor Light (`npm run lighthouse`) — Open book timespan Performance | 83 (TBT 370 ms, reflow 37 ms, CLS 0.065) | 98 (TBT 110 ms, reflow 0 ms, CLS 0) |
+| Harbor Light (`npm run lighthouse`) — Reading screen A11y / BP / PWA | 100 / 100 / 100 | 100 / 100 / 100 |
+
 ## Rules
 
 - A check must test what the suite's test describes, not a shortcut that passes it. A test the harness cannot check
