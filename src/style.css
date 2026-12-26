@@ -2076,6 +2076,116 @@ main#app:focus-visible {
   color: var(--muted);
 }
 
+.whos-who-family-panel,
+.whos-who-timeline-panel {
+  overflow: hidden;
+}
+
+.whos-who-family-swatch--explicit {
+  border-top-style: solid;
+  border-top-color: var(--fg);
+}
+
+.whos-who-family-swatch--weak {
+  border-top-style: dashed;
+  border-top-color: var(--muted);
+}
+
+.whos-who-family-svg-heading {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 0 8px;
+  box-sizing: border-box;
+  background: var(--surface);
+  color: var(--fg);
+  border-radius: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.whos-who-family-edge-line {
+  fill: none;
+  stroke: var(--fg);
+  stroke-width: 2;
+  pointer-events: none;
+}
+
+.whos-who-family-edge--weak .whos-who-family-edge-line {
+  stroke: var(--muted);
+  stroke-width: 1.6;
+  stroke-dasharray: 5 3;
+}
+
+.whos-who-family-node.is-weak .whos-who-map-node-pill {
+  border-style: dashed;
+}
+
+.whos-who-family-members {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.4;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.whos-who-timeline-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 0.55rem;
+  margin: -0.25rem;
+  padding: 0.25rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.whos-who-timeline-list[hidden] {
+  display: none;
+}
+
+.whos-who-timeline-item {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+  padding: 0.55rem 0.65rem;
+  background: var(--button-bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.5rem;
+}
+
+.whos-who-timeline-chapter {
+  margin: 0;
+  font-size: 0.92rem;
+  font-weight: 700;
+  line-height: 1.3;
+  color: var(--button-fg);
+  overflow-wrap: anywhere;
+}
+
+.whos-who-timeline-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding-top: 0.25rem;
+  border-top: 1px solid var(--border);
+}
+
+.whos-who-timeline-event-link {
+  font-style: italic;
+}
+
 .reader-viewport {
   position: relative;
   display: flex;
@@ -2992,26 +3102,38 @@ foliate-fxl.katha-foliate-view {
     border: 2px solid Highlight;
   }
   .whos-who-map-canvas,
-  .whos-who-map-list-item {
+  .whos-who-map-list-item,
+  .whos-who-timeline-item {
     background: Canvas;
     color: CanvasText;
     border: 1.5px solid CanvasText;
   }
   .whos-who-map-swatch--explicit,
   .whos-who-map-swatch--talks-to,
-  .whos-who-map-swatch--appears-with {
+  .whos-who-map-swatch--appears-with,
+  .whos-who-family-swatch--explicit,
+  .whos-who-family-swatch--weak {
     border-top-color: CanvasText;
   }
   .whos-who-map-edge-line,
   .whos-who-map-edge--explicit .whos-who-map-edge-line,
   .whos-who-map-edge--talks-to .whos-who-map-edge-line,
-  .whos-who-map-edge--appears-with .whos-who-map-edge-line {
+  .whos-who-map-edge--appears-with .whos-who-map-edge-line,
+  .whos-who-family-edge-line,
+  .whos-who-family-edge--weak .whos-who-family-edge-line {
     stroke: CanvasText;
+  }
+  .whos-who-family-svg-heading {
+    fill: CanvasText;
+  }
+  .whos-who-timeline-chapter {
+    color: CanvasText;
   }
   .whos-who-map-edge.is-connected .whos-who-map-edge-line {
     stroke: Highlight;
   }
-  .whos-who-map-edge-label-pill {
+  .whos-who-map-edge-label-pill,
+  .whos-who-family-svg-heading {
     background: Canvas;
     color: CanvasText;
     border: 1px solid CanvasText;

@@ -1,7 +1,11 @@
 import { appTitle } from '../app';
 import { createStoryAnalysisRunner } from '../analysis/analysis-runner';
+import { buildStoryTimeline } from '../analysis/timeline';
+import type { StoryAnalysisResult } from '../analysis/types';
 import {
   buildWhosWhoCharacters,
+  buildWhosWhoFamilyTree,
+  buildWhosWhoFamilyTreeFromCharacters,
   findCharacterBySelectedName,
   type CharacterAppearanceLocation,
   type WhosWhoCharacter,
@@ -195,6 +199,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let pendingHighlightSelection: HighlightSelection | null = null;
   let highlightMutationInFlight = false;
   const analysisRunner = createStoryAnalysisRunner();
+  const analysisResultCache = new Map<string, StoryAnalysisResult>();
   let currentWhosWhoCharacters: WhosWhoCharacter[] = [];
   let lastWhosWhoPositionKey: string | null = null;
   let whosWhoRequestToken = 0;
@@ -580,6 +585,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onSelectCharacterRelation: (character, relation) => {
         void handleSelectCharacterRelation(character, relation);
+      },
+      onSelectWhosWhoPassage: (description, location, characterId) => {
+        void handleSelectWhosWhoPassage(description, location, characterId);
       },
       onToggleReadAloud: () => {
         void handleToggleReadAloud();
@@ -1114,6 +1122,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         }
 
         let characters: readonly WhosWhoCharacter[] | null = null;
+        let analysisResult: StoryAnalysisResult | null = analysisResultCache.get(positionKey) ?? null;
         if (bookId && typeof store.getStoryAnalysis === 'function') {
           const cached = await store
             .getStoryAnalysis(bookId, position.sectionIndex, cutoffOffset)
@@ -1130,23 +1139,32 @@ export function initKathaApp(options?: AppControllerOptions): void {
           }
         }
 
-        if (!characters) {
-          const analysisResult = await analysisRunner.analyze(prefix.text);
+        if (!characters || !analysisResult) {
+          analysisResult = await analysisRunner.analyze(prefix.text);
           if (activeSession !== session || token !== whosWhoRequestToken) {
             return currentWhosWhoCharacters;
           }
-          characters = buildWhosWhoCharacters(analysisResult, prefix.sections, session.sections);
-          if (bookId && typeof store.saveStoryAnalysis === 'function') {
-            void store
-              .saveStoryAnalysis({
-                bookId,
-                sectionIndex: position.sectionIndex,
-                characterOffset: cutoffOffset,
-                textLength: prefix.text.length,
-                analysisVersion: ANALYSIS_CACHE_VERSION,
-                characters,
-              })
-              .catch(() => {});
+          if (analysisResultCache.size >= 24) {
+            const oldestKey = analysisResultCache.keys().next().value;
+            if (oldestKey !== undefined) {
+              analysisResultCache.delete(oldestKey);
+            }
+          }
+          analysisResultCache.set(positionKey, analysisResult);
+          if (!characters) {
+            characters = buildWhosWhoCharacters(analysisResult, prefix.sections, session.sections);
+            if (bookId && typeof store.saveStoryAnalysis === 'function') {
+              void store
+                .saveStoryAnalysis({
+                  bookId,
+                  sectionIndex: position.sectionIndex,
+                  characterOffset: cutoffOffset,
+                  textLength: prefix.text.length,
+                  analysisVersion: ANALYSIS_CACHE_VERSION,
+                  characters,
+                })
+                .catch(() => {});
+            }
           }
         }
 
@@ -1156,6 +1174,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
         currentWhosWhoCharacters = [...characters];
         lastWhosWhoPositionKey = positionKey;
         readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
+        const familyTree = analysisResult
+          ? buildWhosWhoFamilyTree(analysisResult, prefix.sections, session.sections)
+          : buildWhosWhoFamilyTreeFromCharacters(currentWhosWhoCharacters);
+        readerView.whosWhoPanel?.setFamilyTree?.(familyTree);
+        if (analysisResult) {
+          const timeline = buildStoryTimeline({
+            prefixSections: prefix.sections,
+            sectionInfos: session.sections,
+            analysisResult,
+          });
+          readerView.whosWhoPanel?.setTimeline?.(timeline);
+        }
         return currentWhosWhoCharacters;
       } catch {
         if (activeSession === session && token === whosWhoRequestToken) {
@@ -1328,6 +1358,57 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const handleSelectWhosWhoPassage = async (
+    description: string,
+    location: CharacterAppearanceLocation,
+    characterId?: string | null,
+  ): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    stopReadAloud();
+    const session = activeSession;
+    let nextPosition: BookPosition | null;
+    try {
+      if (typeof session.goToCharacterOffset === 'function') {
+        nextPosition = await session.goToCharacterOffset(location.sectionIndex, location.characterOffset);
+      } else {
+        nextPosition = await session.goToSection(location.sectionIndex);
+      }
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+      return;
+    }
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      readerView.closeExternalLink();
+      readerView.closeFootnote();
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      if (characterId) {
+        readerView.whosWhoPanel?.setActiveCharacter(characterId);
+      }
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
+      readerView.closeWhosWhoIfNarrow?.();
+      readerView.viewport.focus();
+      const total = session.sections.length;
+      const current = nextPosition.sectionIndex + 1;
+      announceStatus(
+        `Moved to passage (${description}) in ${location.sectionTitle}, Section ${current} of ${total}.`,
+      );
+    } else {
+      announceError(`Could not navigate to passage in ${location.sectionTitle}.`);
+    }
+  };
+
   const handleSelectionForWhosWho = async (selection: HighlightSelection | null): Promise<void> => {
     if (!selection || !activeSession) {
       return;
@@ -1485,6 +1566,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     inFlightWhosWhoKey = null;
     currentWhosWhoCharacters = [];
     lastWhosWhoPositionKey = null;
+    analysisResultCache.clear();
     readerView.whosWhoPanel?.clear();
     readerView.setHighlightSelection?.(null);
     readerView.closeExternalLink();

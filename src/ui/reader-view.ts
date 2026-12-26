@@ -131,6 +131,11 @@ export interface ReaderViewCallbacks {
     character: WhosWhoCharacter,
     relation: WhosWhoCharacterRelation,
   ) => void;
+  readonly onSelectWhosWhoPassage?: (
+    description: string,
+    location: CharacterAppearanceLocation,
+    characterId?: string | null,
+  ) => void;
   readonly onToggleReadAloud?: () => void;
   readonly onStopReadAloud?: () => void;
   readonly onReadAloudPreviousSentence?: () => void;
@@ -331,6 +336,9 @@ export function createReaderView(
     },
     onSelectRelation: (character, relation) => {
       callbacks.onSelectCharacterRelation?.(character, relation);
+    },
+    onSelectPassage: (description, location, characterId) => {
+      callbacks.onSelectWhosWhoPassage?.(description, location, characterId);
     },
   });
   const viewport = createReaderViewport();
