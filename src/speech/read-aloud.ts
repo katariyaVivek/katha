@@ -110,6 +110,33 @@ function primaryLanguageSubtag(normalizedTag: string): string {
   return dashIndex >= 0 ? normalizedTag.slice(0, dashIndex) : normalizedTag;
 }
 
+function hasVoiceForLanguage(voices: readonly SpeechSynthesisVoice[], language: string): boolean {
+  const normalized = normalizeLanguageTag(language);
+  if (!normalized) {
+    return false;
+  }
+  const primary = primaryLanguageSubtag(normalized);
+  return voices.some((voice) => {
+    const voiceLang = normalizeLanguageTag(voice.lang);
+    return voiceLang !== undefined && (voiceLang === normalized || primaryLanguageSubtag(voiceLang) === primary);
+  });
+}
+
+function formatLanguageDisplayName(language: string): string {
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function') {
+      const display = new Intl.DisplayNames(['en'], { type: 'language' });
+      const name = display.of(language);
+      if (typeof name === 'string' && name.trim().length > 0 && name.toLowerCase() !== language.toLowerCase()) {
+        return name;
+      }
+    }
+  } catch {
+    // Fall back to raw BCP-47 tag
+  }
+  return language;
+}
+
 /**
  * Selects the best matching `SpeechSynthesisVoice`:
  * 1. Exact `preferredVoiceURI` match if explicitly chosen by the reader and still available.
@@ -294,6 +321,7 @@ export function createReadAloudController(
   let preferredVoiceURI: string | undefined = normalizeReadAloudVoiceURI(options?.initialVoiceURI);
   let bookLanguage: string | undefined = normalizeLanguageTag(options?.bookLanguage);
   let settingsChangedWhilePaused = false;
+  const announcedUnsupportedLanguages = new Set<string>();
   const listeners = new Set<(snapshot: ReadAloudSnapshot) => void>();
 
   const readAvailableVoices = (): SpeechSynthesisVoice[] => {
@@ -422,11 +450,21 @@ export function createReadAloudController(
     }
 
     utterance.rate = rate;
-    const selectedVoice = choosePreferredVoice(readAvailableVoices(), {
-      preferredVoiceURI,
-      bookLanguage,
-      sentenceLanguage: sentence.language,
-    });
+    const availableVoices = readAvailableVoices();
+    const normalizedSentenceLang = normalizeLanguageTag(sentence.language);
+    const isUnsupportedInlineLanguage =
+      normalizedSentenceLang !== undefined &&
+      preferredVoiceURI === undefined &&
+      availableVoices.length > 0 &&
+      !hasVoiceForLanguage(availableVoices, normalizedSentenceLang);
+
+    const selectedVoice = isUnsupportedInlineLanguage
+      ? null
+      : choosePreferredVoice(availableVoices, {
+          preferredVoiceURI,
+          bookLanguage,
+          sentenceLanguage: sentence.language,
+        });
     if (selectedVoice) {
       utterance.voice = selectedVoice;
     }
@@ -438,7 +476,27 @@ export function createReadAloudController(
       utterance.lang = selectedVoice.lang;
     }
 
-    activeUtterance = utterance;
+    const speakMainUtterance = (): boolean => {
+      if (token !== playbackToken || state !== 'playing') {
+        return false;
+      }
+      activeUtterance = utterance;
+      try {
+        synthesis.speak(utterance);
+        return true;
+      } catch {
+        clearActiveUtterance();
+        state = 'idle';
+        queue = [];
+        currentIndex = -1;
+        currentWord = null;
+        settingsChangedWhilePaused = false;
+        notify();
+        options?.onError?.('Read aloud could not start speech playback.');
+        return false;
+      }
+    };
+
     utterance.onboundary = (event: SpeechSynthesisEvent) => {
       if (token !== playbackToken || state !== 'playing') {
         return;
@@ -519,20 +577,53 @@ export function createReadAloudController(
       options?.onError?.('Read aloud could not speak this section.');
     };
 
-    try {
-      synthesis.speak(utterance);
-      return true;
-    } catch {
-      clearActiveUtterance();
-      state = 'idle';
-      queue = [];
-      currentIndex = -1;
-      currentWord = null;
-      settingsChangedWhilePaused = false;
-      notify();
-      options?.onError?.('Read aloud could not start speech playback.');
-      return false;
+    if (isUnsupportedInlineLanguage && !announcedUnsupportedLanguages.has(normalizedSentenceLang)) {
+      announcedUnsupportedLanguages.add(normalizedSentenceLang);
+      try {
+        const noticeUtterance = createUtterance(
+          `No voice available for ${formatLanguageDisplayName(normalizedSentenceLang)}.`,
+        );
+        noticeUtterance.rate = rate;
+        const noticeVoice = choosePreferredVoice(availableVoices, {
+          preferredVoiceURI,
+          bookLanguage,
+        });
+        if (noticeVoice) {
+          noticeUtterance.voice = noticeVoice;
+        }
+        if (bookLanguage) {
+          noticeUtterance.lang = bookLanguage;
+        } else if (noticeVoice?.lang) {
+          noticeUtterance.lang = noticeVoice.lang;
+        }
+        activeUtterance = noticeUtterance;
+        noticeUtterance.onend = () => {
+          if (token !== playbackToken || state !== 'playing') {
+            return;
+          }
+          clearActiveUtterance();
+          speakMainUtterance();
+        };
+        noticeUtterance.onerror = (event: Event) => {
+          if (token !== playbackToken) {
+            return;
+          }
+          const errorCode = (event as { readonly error?: string } | undefined)?.error;
+          if (errorCode === 'canceled' || errorCode === 'interrupted') {
+            return;
+          }
+          clearActiveUtterance();
+          speakMainUtterance();
+        };
+        synthesis.speak(noticeUtterance);
+        return true;
+      } catch {
+        clearActiveUtterance();
+        return speakMainUtterance();
+      }
     }
+
+    return speakMainUtterance();
   };
 
   const restartCurrentSentence = (): boolean => {
@@ -556,6 +647,7 @@ export function createReadAloudController(
     currentIndex = -1;
     currentWord = null;
     settingsChangedWhilePaused = false;
+    announcedUnsupportedLanguages.clear();
     cancelSynthesis();
     if (state !== 'idle') {
       state = 'idle';
@@ -583,6 +675,7 @@ export function createReadAloudController(
     playbackToken += 1;
     const token = playbackToken;
     settingsChangedWhilePaused = false;
+    announcedUnsupportedLanguages.clear();
     cancelSynthesis();
     queue = [...speakable];
     currentIndex = clampedIndex;
