@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
-import { A11Y_MODES, checkAccessibility } from './a11y';
+import { A11Y_MODES, checkAccessibility, runAxeScan } from './a11y';
 import { expect, test } from './fixtures';
 
 function createSearchableEpub(): Buffer {
@@ -52,7 +52,8 @@ function createSearchableEpub(): Buffer {
     <h1>Chapter 1: Loomings</h1>
     <p>Call me Ishmael. Some years ago I thought I would sail about a little and see the watery part of the world.</p>
     <p>Chief among these motives was the overwhelming idea of the great <em>whale</em> himself. Such a portentous monster roused all my curiosity.</p>
-    <p>Two and two there floated into my inmost soul endless processions of the whale, one grand hooded phantom.</p>
+    <p>Two and two there floated into my inmost soul endless processions of the <a href="#phantom-note">whale</a>, one grand hooded phantom.</p>
+    <p id="phantom-note">A passing reference to the white leviathan.</p>
   </body>
 </html>`;
 
@@ -200,6 +201,43 @@ async function countOverlayerHighlightRects(page: Page): Promise<number> {
       total += item?.overlayer?.element?.querySelectorAll('rect').length ?? 0;
     }
     return total;
+  });
+}
+
+async function inspectSearchHighlightOverlay(page: Page): Promise<{
+  readonly groupCount: number;
+  readonly fill: string | null;
+  readonly fillOpacity: string | null;
+  readonly strokeAttr: string | null;
+  readonly strokeWidth: string | null;
+  readonly computedStroke: string | null;
+  readonly forcedColorAdjust: string;
+} | null> {
+  return page.evaluate(() => {
+    const paginator = document.querySelector('foliate-paginator') as
+      | (Element & { getContents?: () => Array<{ overlayer?: { element?: SVGElement } }> })
+      | null;
+    const contents = paginator?.getContents?.() ?? [];
+    for (const item of contents) {
+      const svg = item?.overlayer?.element;
+      if (!svg) continue;
+      const groups = svg.querySelectorAll('g[data-katha-search-highlight="true"]');
+      if (groups.length === 0) continue;
+      const g = groups[0] as SVGGElement;
+      const fillRect = g.querySelector('[data-katha-search-part="fill"]');
+      const underline = g.querySelector('[data-katha-search-part="underline"]');
+      const computedStroke = underline ? getComputedStyle(underline).stroke : null;
+      return {
+        groupCount: groups.length,
+        fill: fillRect?.getAttribute('fill') ?? null,
+        fillOpacity: fillRect?.getAttribute('fill-opacity') ?? null,
+        strokeAttr: underline?.getAttribute('stroke') ?? null,
+        strokeWidth: underline?.getAttribute('stroke-width') ?? null,
+        computedStroke,
+        forcedColorAdjust: g.style.getPropertyValue('forced-color-adjust'),
+      };
+    }
+    return null;
   });
 }
 
@@ -381,6 +419,120 @@ test.describe('In-book docked search side panel', () => {
         forcedColors: 'none',
         reducedMotion: 'no-preference',
       });
+    });
+  }
+
+  test('renders theme-aware search highlights with solid underline on text and links and redraws live on media/layout changes', async ({
+    page,
+  }, testInfo) => {
+    const expectedPalettes = {
+      light: { fill: '#f59e0b', fillOpacity: '0.24', stroke: '#92400e' },
+      sepia: { fill: '#f59e0b', fillOpacity: '0.22', stroke: '#78350f' },
+      dark: { fill: '#fbbf24', fillOpacity: '0.24', stroke: '#fcd34d' },
+      'high-contrast': { fill: '#fde047', fillOpacity: '0.20', stroke: '#ffffff' },
+    } as const;
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createSearchableEpub(), 'moby-theme-highlights.epub');
+
+    for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-theme').selectOption(theme);
+
+      await page.locator('#search-toggle').click();
+      await page.locator('#search-input').fill('whale');
+      await page.locator('#search-submit').click();
+      const results = page.locator('#search-results .search-result-button');
+      await expect(results).toHaveCount(3);
+
+      const expected = expectedPalettes[theme];
+
+      // Activate match on normal text (index 0) and then on link (index 1)
+      for (const matchIndex of [0, 1]) {
+        await results.nth(matchIndex).click();
+        await expect.poll(() => inspectSearchHighlightOverlay(page)).toMatchObject({
+          groupCount: 1,
+          fill: expected.fill,
+          fillOpacity: expected.fillOpacity,
+          strokeAttr: expected.stroke,
+          strokeWidth: '2',
+        });
+        const overlay = await inspectSearchHighlightOverlay(page);
+        expect(overlay?.computedStroke).not.toBeNull();
+        expect(overlay?.computedStroke).not.toBe('none');
+      }
+
+      await runAxeScan(page, testInfo, `active search highlight on link (${theme})`);
+    }
+
+    // Live redraw on forced-colors media query toggle without re-clicking the search result
+    await page.emulateMedia({ forcedColors: 'active', colorScheme: 'dark' });
+    await expect.poll(() => inspectSearchHighlightOverlay(page)).toMatchObject({
+      groupCount: 1,
+      fill: 'Mark',
+      fillOpacity: '0.20',
+      strokeAttr: 'Highlight',
+      strokeWidth: '2',
+      forcedColorAdjust: 'none',
+    });
+
+    await page.emulateMedia({ forcedColors: 'none', colorScheme: 'dark' });
+    await expect.poll(() => inspectSearchHighlightOverlay(page)).toMatchObject({
+      groupCount: 1,
+      fill: expectedPalettes['high-contrast'].fill,
+      fillOpacity: expectedPalettes['high-contrast'].fillOpacity,
+      strokeAttr: expectedPalettes['high-contrast'].stroke,
+      strokeWidth: '2',
+      forcedColorAdjust: '',
+    });
+
+    // Live redraw on layout switch (scrolled -> paginated) preserves themed highlight
+    await page.locator('#reading-mode').selectOption('paginated');
+    await expect.poll(() => inspectSearchHighlightOverlay(page)).toMatchObject({
+      groupCount: 1,
+      fill: expectedPalettes['high-contrast'].fill,
+      fillOpacity: expectedPalettes['high-contrast'].fillOpacity,
+      strokeAttr: expectedPalettes['high-contrast'].stroke,
+      strokeWidth: '2',
+    });
+  });
+
+  for (const colorScheme of ['light', 'dark'] as const) {
+    test(`uses system colors and non-none stroke for active search highlight under forced-colors (${colorScheme})`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.emulateMedia({
+        colorScheme,
+        forcedColors: 'active',
+        reducedMotion: 'no-preference',
+      });
+
+      await openEpubBuffer(page, createSearchableEpub(), `moby-fc-${colorScheme}.epub`);
+      await page.locator('#search-toggle').click();
+      await page.locator('#search-input').fill('whale');
+      await page.locator('#search-submit').click();
+      const results = page.locator('#search-results .search-result-button');
+      await expect(results).toHaveCount(3);
+
+      // Activate search match inside link
+      await results.nth(1).click();
+      await expect.poll(() => inspectSearchHighlightOverlay(page)).toMatchObject({
+        groupCount: 1,
+        fill: 'Mark',
+        fillOpacity: '0.20',
+        strokeAttr: 'Highlight',
+        strokeWidth: '2',
+        forcedColorAdjust: 'none',
+      });
+
+      const overlay = await inspectSearchHighlightOverlay(page);
+      expect(overlay?.fill).not.toBe('#f59e0b');
+      expect(overlay?.strokeAttr).not.toBe('#f59e0b');
+      expect(overlay?.computedStroke).not.toBeNull();
+      expect(overlay?.computedStroke).not.toBe('none');
+
+      await runAxeScan(page, testInfo, `active search highlight forced-colors (${colorScheme})`);
     });
   }
 });

@@ -1,7 +1,14 @@
-import { describe, expect, it, vi } from 'vitest';
-import type { BookPosition, SectionInfo } from './contract';
-import { createSearchController, searchDocument } from './foliate-search';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BookPosition, ReadingTheme, SectionInfo } from './contract';
+import {
+  createSearchController,
+  drawSearchMatchHighlight,
+  getSearchHighlightPalette,
+  isSearchForcedColorsActive,
+  searchDocument,
+} from './foliate-search';
 import type { EPUB } from './vendor/foliate-js/epub.js';
+import type { Overlayer } from './vendor/foliate-js/overlayer.js';
 
 interface MiniNode {
   readonly nodeType: 1 | 3;
@@ -295,5 +302,290 @@ describe('createSearchController', () => {
 
     expect(goToSpy).toHaveBeenCalledTimes(1);
     expect(nextPos?.sectionIndex).toBe(1);
+  });
+});
+
+interface FakeSvgNode {
+  tag: string;
+  attrs: Map<string, string>;
+  styleProps: Map<string, string>;
+  style: {
+    setProperty(name: string, value: string): void;
+    getPropertyValue(name: string): string;
+  };
+  children: FakeSvgNode[];
+  setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
+  append(...nodes: FakeSvgNode[]): void;
+}
+
+function createFakeSvgNode(tag: string): FakeSvgNode {
+  const attrs = new Map<string, string>();
+  const styleProps = new Map<string, string>();
+  const children: FakeSvgNode[] = [];
+  return {
+    tag,
+    attrs,
+    styleProps,
+    style: {
+      setProperty(name: string, value: string) {
+        styleProps.set(name, value);
+      },
+      getPropertyValue(name: string) {
+        return styleProps.get(name) ?? '';
+      },
+    },
+    children,
+    setAttribute(name: string, value: string) {
+      attrs.set(name, value);
+    },
+    getAttribute(name: string) {
+      return attrs.get(name) ?? null;
+    },
+    append(...nodes: FakeSvgNode[]) {
+      children.push(...nodes);
+    },
+  };
+}
+
+function parseHexRgb(hex: string): [number, number, number] {
+  const clean = hex.replace(/^#/, '');
+  return [
+    Number.parseInt(clean.slice(0, 2), 16),
+    Number.parseInt(clean.slice(2, 4), 16),
+    Number.parseInt(clean.slice(4, 6), 16),
+  ];
+}
+
+function compositeOver(fgHex: string, alpha: number, bgHex: string): [number, number, number] {
+  const [fr, fg, fb] = parseHexRgb(fgHex);
+  const [br, bg, bb] = parseHexRgb(bgHex);
+  return [
+    fr * alpha + br * (1 - alpha),
+    fg * alpha + bg * (1 - alpha),
+    fb * alpha + bb * (1 - alpha),
+  ];
+}
+
+function relativeLuminance([r, g, b]: [number, number, number]): number {
+  const linearize = (channel: number): number => {
+    const s = channel / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
+function contrastRatio(rgbA: [number, number, number], rgbB: [number, number, number]): number {
+  const l1 = relativeLuminance(rgbA);
+  const l2 = relativeLuminance(rgbB);
+  const lighter = Math.max(l1, l2);
+  const darker = Math.min(l1, l2);
+  return (lighter + 0.05) / (darker + 0.05);
+}
+
+describe('search highlight overlay palette and rendering', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('returns theme-aware palettes that preserve WCAG contrast over iframe backgrounds for text and links', () => {
+    const themeColors: Record<
+      ReadingTheme,
+      { bg: string; text: string; link: string; visited: string; minContrast: number }
+    > = {
+      light: { bg: '#fbf7f0', text: '#1f1b16', link: '#0b4f8c', visited: '#5b2c6f', minContrast: 4.5 },
+      sepia: { bg: '#f4ecd8', text: '#2c2115', link: '#0b4f8c', visited: '#5b2c6f', minContrast: 4.5 },
+      dark: { bg: '#17140f', text: '#ece6dc', link: '#9cc2ff', visited: '#d0b3ff', minContrast: 4.5 },
+      'high-contrast': { bg: '#000000', text: '#ffffff', link: '#9cc2ff', visited: '#d0b3ff', minContrast: 7.0 },
+    };
+
+    expect(isSearchForcedColorsActive()).toBe(false);
+    expect(getSearchHighlightPalette(undefined, false)).toEqual(getSearchHighlightPalette('light', false));
+
+    for (const [theme, colors] of Object.entries(themeColors) as Array<
+      [ReadingTheme, (typeof themeColors)[ReadingTheme]]
+    >) {
+      const palette = getSearchHighlightPalette(theme, false);
+      const alpha = Number.parseFloat(palette.fillOpacity);
+      const compositedBg = compositeOver(palette.fill, alpha, colors.bg);
+
+      expect(contrastRatio(parseHexRgb(colors.text), compositedBg)).toBeGreaterThanOrEqual(colors.minContrast);
+      expect(contrastRatio(parseHexRgb(colors.link), compositedBg)).toBeGreaterThanOrEqual(colors.minContrast);
+      expect(contrastRatio(parseHexRgb(colors.visited), compositedBg)).toBeGreaterThanOrEqual(colors.minContrast);
+    }
+
+    expect(getSearchHighlightPalette('light', true)).toEqual({
+      fill: 'Mark',
+      fillOpacity: '0.20',
+      stroke: 'Highlight',
+    });
+  });
+
+  it('draws translucent fill and 2px solid underline in horizontal and vertical writing modes and skips empty rects', () => {
+    vi.stubGlobal('document', {
+      createElementNS: (_ns: string, tag: string) => createFakeSvgNode(tag),
+    });
+
+    const rects = [
+      { left: 0, top: 0, right: 0, bottom: 16, width: 0, height: 16 } as DOMRectReadOnly,
+      { left: 10, top: 20, right: 90, bottom: 40, width: 80, height: 20 } as DOMRectReadOnly,
+      { left: 10, top: 44, right: 50, bottom: 44, width: 40, height: 0 } as DOMRectReadOnly,
+    ];
+
+    const horizontal = drawSearchMatchHighlight(rects, {
+      theme: 'sepia',
+      writingMode: 'horizontal-tb',
+      forcedColors: false,
+    }) as unknown as FakeSvgNode;
+
+    expect(horizontal.getAttribute('data-katha-search-highlight')).toBe('true');
+    expect(horizontal.style.getPropertyValue('forced-color-adjust')).toBe('');
+    expect(horizontal.children).toHaveLength(2);
+
+    const fill = horizontal.children[0]!;
+    expect(fill.tag).toBe('rect');
+    expect(fill.getAttribute('data-katha-search-part')).toBe('fill');
+    expect(fill.getAttribute('fill')).toBe('#f59e0b');
+    expect(fill.getAttribute('fill-opacity')).toBe('0.22');
+
+    const underline = horizontal.children[1]!;
+    expect(underline.tag).toBe('line');
+    expect(underline.getAttribute('data-katha-search-part')).toBe('underline');
+    expect(underline.getAttribute('x1')).toBe('10');
+    expect(underline.getAttribute('y1')).toBe('39');
+    expect(underline.getAttribute('x2')).toBe('90');
+    expect(underline.getAttribute('y2')).toBe('39');
+    expect(underline.getAttribute('stroke')).toBe('#78350f');
+    expect(underline.getAttribute('stroke-width')).toBe('2');
+
+    const vertical = drawSearchMatchHighlight([rects[1]!], {
+      theme: 'dark',
+      writingMode: 'vertical-rl',
+      forcedColors: false,
+    }) as unknown as FakeSvgNode;
+
+    const verticalUnderline = vertical.children[1]!;
+    expect(verticalUnderline.getAttribute('x1')).toBe('89');
+    expect(verticalUnderline.getAttribute('y1')).toBe('20');
+    expect(verticalUnderline.getAttribute('x2')).toBe('89');
+    expect(verticalUnderline.getAttribute('y2')).toBe('40');
+    expect(verticalUnderline.getAttribute('stroke')).toBe('#fcd34d');
+  });
+
+  it('uses CSS system colors and forced-color-adjust: none when forced-colors is active', () => {
+    vi.stubGlobal('document', {
+      createElementNS: (_ns: string, tag: string) => createFakeSvgNode(tag),
+    });
+
+    const rect = { left: 12, top: 24, right: 112, bottom: 44, width: 100, height: 20 } as DOMRectReadOnly;
+    const group = drawSearchMatchHighlight([rect], {
+      theme: 'light',
+      forcedColors: true,
+    }) as unknown as FakeSvgNode;
+
+    expect(group.getAttribute('data-katha-search-highlight')).toBe('true');
+    expect(group.style.getPropertyValue('forced-color-adjust')).toBe('none');
+    expect(group.children[0]!.getAttribute('fill')).toBe('Mark');
+    expect(group.children[0]!.getAttribute('fill-opacity')).toBe('0.20');
+    expect(group.children[1]!.getAttribute('stroke')).toBe('Highlight');
+    expect(group.children[1]!.getAttribute('stroke-width')).toBe('2');
+  });
+
+  it('redraws active search highlight on theme switch and forced-colors media changes, and cleans up on destroy', async () => {
+    vi.stubGlobal('document', {
+      createElementNS: (_ns: string, tag: string) => createFakeSvgNode(tag),
+    });
+
+    let forcedColorsMatches = false;
+    const listeners = new Set<() => void>();
+    const addEventListener = vi.fn((event: string, cb: () => void) => {
+      if (event === 'change') listeners.add(cb);
+    });
+    const removeEventListener = vi.fn((event: string, cb: () => void) => {
+      if (event === 'change') listeners.delete(cb);
+    });
+    vi.stubGlobal('window', {
+      matchMedia: vi.fn(() => ({
+        get matches() {
+          return forcedColorsMatches;
+        },
+        addEventListener,
+        removeEventListener,
+      })),
+    });
+
+    const doc = buildMiniDoc([{ tag: 'p', children: ['Theme-aware whale match.'] }]);
+    const fakeRange = doc.createRange();
+    const renderedGroups: FakeSvgNode[] = [];
+    const fakeOverlayer = {
+      add: vi.fn((_key: string, range: Range, draw: (rects: DOMRectList | DOMRect[]) => SVGElement) => {
+        renderedGroups.push(draw(range.getClientRects()) as unknown as FakeSvgNode);
+      }),
+      remove: vi.fn(),
+      redraw: vi.fn(),
+    } as unknown as Overlayer;
+
+    const sections: SectionInfo[] = [
+      { index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true },
+    ];
+    const book = {
+      sections: [{ id: 'ch1', cfi: '/6/2', createDocument: vi.fn(async () => doc) }],
+      resolveCFI: vi.fn(() => ({ index: 0, anchor: () => fakeRange })),
+    } as unknown as EPUB;
+
+    let currentTheme: ReadingTheme | undefined = 'light';
+    let pos: BookPosition = { sectionIndex: 0, characterOffset: 0 };
+    const fakeRenderer = {
+      goTo: vi.fn(async () => {}),
+      getContents: () => [{ index: 0, doc, overlayer: fakeOverlayer }],
+    };
+
+    const controller = createSearchController({
+      book,
+      sections,
+      getRendererEl: () => fakeRenderer as never,
+      isFixedLayout: false,
+      getPosition: () => pos,
+      setPosition: (next) => {
+        pos = next;
+        return pos;
+      },
+      getTheme: () => currentTheme,
+      isClosed: () => false,
+      assertOpen: () => {},
+    });
+
+    controller.attachOverlayer(0, doc, fakeOverlayer);
+    await controller.goToSearchMatch({
+      cfi: 'epubcfi(/6/2!/4/2/1:0,/4/2/1:5)',
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1',
+      snippet: { before: '', match: 'whale', after: '' },
+    });
+
+    expect(renderedGroups).toHaveLength(1);
+    expect(renderedGroups[0]!.children[0]!.getAttribute('fill')).toBe('#f59e0b');
+    expect(renderedGroups[0]!.children[1]!.getAttribute('stroke')).toBe('#92400e');
+
+    // Theme switch via redraw(theme)
+    currentTheme = 'high-contrast';
+    controller.redraw('high-contrast');
+    const hcGroup = renderedGroups[renderedGroups.length - 1]!;
+    expect(hcGroup.children[0]!.getAttribute('fill')).toBe('#fde047');
+    expect(hcGroup.children[0]!.getAttribute('fill-opacity')).toBe('0.20');
+    expect(hcGroup.children[1]!.getAttribute('stroke')).toBe('#ffffff');
+
+    // Forced-colors media query change triggers redraw with system colors
+    forcedColorsMatches = true;
+    for (const cb of listeners) cb();
+    const fcGroup = renderedGroups[renderedGroups.length - 1]!;
+    expect(fcGroup.style.getPropertyValue('forced-color-adjust')).toBe('none');
+    expect(fcGroup.children[0]!.getAttribute('fill')).toBe('Mark');
+    expect(fcGroup.children[1]!.getAttribute('stroke')).toBe('Highlight');
+
+    // Destroy removes media query listener
+    controller.destroy();
+    expect(removeEventListener).toHaveBeenCalledWith('change', expect.any(Function));
+    expect(listeners.size).toBe(0);
   });
 });
