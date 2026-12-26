@@ -1252,7 +1252,7 @@ export function createReaderView(
     ) {
       event.preventDefault();
       if (event.shiftKey) {
-        setBookmarksOpen(!bookmarksOpen);
+        setBookmarksOpen(!bookmarksOpen, { restoreFocus: bookmarksOpen });
       } else {
         callbacks.onToggleBookmark?.();
       }

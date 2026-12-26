@@ -33,6 +33,21 @@ export interface HighlightsPanel {
   containsTarget(target: EventTarget | null): boolean;
 }
 
+const MAX_ACTION_EXCERPT_LENGTH = 48;
+
+function normalizeActionExcerpt(raw: string): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (collapsed.length <= MAX_ACTION_EXCERPT_LENGTH) {
+    return collapsed;
+  }
+  return `${collapsed.slice(0, MAX_ACTION_EXCERPT_LENGTH - 1).trimEnd()}…`;
+}
+
+function buildHighlightBaseDescriptor(highlight: StoredHighlight): string {
+  const excerpt = normalizeActionExcerpt(highlight.text);
+  return excerpt.length > 0 ? `${highlight.sectionTitle}: “${excerpt}”` : highlight.sectionTitle;
+}
+
 export function formatHighlightCount(count: number): string {
   if (count === 0) {
     return '0 highlights';
@@ -253,11 +268,28 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
     emptyState.hidden = true;
     list.hidden = false;
 
+    const baseDescriptors = currentHighlights.map(buildHighlightBaseDescriptor);
+    const baseCounts = new Map<string, number>();
+    for (const base of baseDescriptors) {
+      baseCounts.set(base, (baseCounts.get(base) ?? 0) + 1);
+    }
+    const seenCounts = new Map<string, number>();
+
     const items: HTMLLIElement[] = [];
     let editorToFocus: HTMLTextAreaElement | null = null;
 
-    for (const highlight of currentHighlights) {
+    for (let i = 0; i < currentHighlights.length; i += 1) {
+      const highlight = currentHighlights[i]!;
+      const base = baseDescriptors[i]!;
+      let descriptor = base;
+      if ((baseCounts.get(base) ?? 0) > 1) {
+        const ordinal = (seenCounts.get(base) ?? 0) + 1;
+        seenCounts.set(base, ordinal);
+        descriptor = `${base} (${ordinal})`;
+      }
+
       const isEditing = editingHighlightId === highlight.id;
+      const editFormId = `highlight-edit-form-${highlight.id}`;
       const li = document.createElement('li');
       li.className = 'highlight-item';
       li.dataset.highlightId = highlight.id;
@@ -304,9 +336,12 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
       editButton.textContent = highlight.note.length > 0 ? 'Edit note' : 'Add note';
       editButton.setAttribute(
         'aria-label',
-        `${highlight.note.length > 0 ? 'Edit' : 'Add'} note for highlight in ${highlight.sectionTitle}`,
+        `${highlight.note.length > 0 ? 'Edit' : 'Add'} note for highlight in ${descriptor}`,
       );
       editButton.setAttribute('aria-expanded', isEditing ? 'true' : 'false');
+      if (isEditing) {
+        editButton.setAttribute('aria-controls', editFormId);
+      }
       editButton.addEventListener('click', () => {
         if (editingHighlightId === highlight.id) {
           editingHighlightId = null;
@@ -324,7 +359,7 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
       removeButton.className = 'button highlight-remove-button';
       removeButton.dataset.highlightId = highlight.id;
       removeButton.textContent = 'Remove';
-      removeButton.setAttribute('aria-label', `Remove highlight in ${highlight.sectionTitle}`);
+      removeButton.setAttribute('aria-label', `Remove highlight in ${descriptor}`);
       removeButton.addEventListener('click', () => {
         if (editingHighlightId === highlight.id) {
           editingHighlightId = null;
@@ -337,8 +372,9 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
 
       if (isEditing) {
         const editForm = document.createElement('form');
+        editForm.id = editFormId;
         editForm.className = 'highlight-edit-form';
-        editForm.setAttribute('aria-label', `Edit note for highlight in ${highlight.sectionTitle}`);
+        editForm.setAttribute('aria-label', `Edit note for highlight in ${descriptor}`);
 
         const editId = `highlight-edit-note-${highlight.id}`;
         const editLabel = document.createElement('label');
