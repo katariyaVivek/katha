@@ -17,10 +17,13 @@ export const ALLOWED_LICENSES = new Set([
 
 const AXE_REASON = 'dev-only accessibility test suite (docs/TEST_SUITES.md)';
 const LIGHTNINGCSS_REASON = 'dev-only CSS bundler used by Vite build tooling';
+const LIGHTHOUSE_REASON = 'dev-only Lighthouse audit runner (scripts/lighthouse-run.mjs)';
 
 export const DEV_ONLY_EXCEPTIONS = Object.freeze({
   '@axe-core/playwright': Object.freeze({ license: 'MPL-2.0', reason: AXE_REASON }),
   'axe-core': Object.freeze({ license: 'MPL-2.0', reason: AXE_REASON }),
+  'graceful-fs': Object.freeze({ license: 'BlueOak-1.0.0', reason: LIGHTHOUSE_REASON }),
+  'type-fest': Object.freeze({ license: '(MIT OR CC0-1.0)', reason: LIGHTHOUSE_REASON }),
   lightningcss: Object.freeze({ license: 'MPL-2.0', reason: LIGHTNINGCSS_REASON }),
   'lightningcss-android-arm64': Object.freeze({ license: 'MPL-2.0', reason: LIGHTNINGCSS_REASON }),
   'lightningcss-darwin-arm64': Object.freeze({ license: 'MPL-2.0', reason: LIGHTNINGCSS_REASON }),

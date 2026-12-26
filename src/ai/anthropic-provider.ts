@@ -1,3 +1,10 @@
+import {
+  ANTHROPIC_MODEL_OPTIONS,
+  DEFAULT_ANTHROPIC_MODEL,
+  isAnthropicModelId,
+  normalizeAnthropicModel,
+  type AnthropicModelOption,
+} from './anthropic-models';
 import { validateAiStoryAnalysisResponse } from './fixture-provider';
 import type {
   AiProvider,
@@ -6,24 +13,20 @@ import type {
   AiStoryAnalysisResponse,
 } from './types';
 
+export {
+  ANTHROPIC_MODEL_OPTIONS,
+  DEFAULT_ANTHROPIC_MODEL,
+  isAnthropicModelId,
+  normalizeAnthropicModel,
+  type AnthropicModelOption,
+};
+
 export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_API_VERSION = '2023-06-01';
-export const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-6';
 export const DEFAULT_ANTHROPIC_MAX_TOKENS = 2048;
 export const DEFAULT_ANTHROPIC_TIMEOUT_MS = 30_000;
 export const TEST_KEY_MAX_TOKENS = 16;
 export const TEST_KEY_TIMEOUT_MS = 15_000;
-
-export interface AnthropicModelOption {
-  readonly id: string;
-  readonly label: string;
-}
-
-export const ANTHROPIC_MODEL_OPTIONS: readonly AnthropicModelOption[] = [
-  { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6 (Default)' },
-  { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5 (Faster, lower cost)' },
-  { id: 'claude-opus-4-6', label: 'Claude Opus 4.6 (Highest capability)' },
-];
 
 export type AnthropicProviderErrorCode =
   | 'AI_DISABLED'
@@ -51,23 +54,6 @@ export function redactApiKey(text: string, apiKey?: string | null): string {
   }
   sanitized = sanitized.replace(ANTHROPIC_KEY_PATTERN, '[REDACTED]');
   return sanitized;
-}
-
-export function isAnthropicModelId(value: unknown): value is string {
-  return (
-    typeof value === 'string' &&
-    ANTHROPIC_MODEL_OPTIONS.some((option) => option.id === value)
-  );
-}
-
-export function normalizeAnthropicModel(value: unknown): string {
-  if (typeof value === 'string') {
-    const trimmed = value.trim();
-    if (isAnthropicModelId(trimmed)) {
-      return trimmed;
-    }
-  }
-  return DEFAULT_ANTHROPIC_MODEL;
 }
 
 export class AnthropicProviderError extends Error {

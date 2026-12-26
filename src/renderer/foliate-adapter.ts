@@ -124,7 +124,9 @@ export class FoliateBookRenderer implements BookRenderer {
   }
 
   async open(source: BookSource, options?: OpenBookOptions): Promise<BookSession> {
+    const yieldToMain = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
     const { book, closeZip, metadata, sections, toc, pageList } = await loadValidatedEpub(source);
+    await yieldToMain();
 
     const initialIndex = Math.min(
       Math.max(0, options?.initialPosition?.sectionIndex ?? 0),

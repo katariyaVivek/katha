@@ -1,17 +1,19 @@
 import {
   ANTHROPIC_MODEL_OPTIONS,
   DEFAULT_ANTHROPIC_MODEL,
+  normalizeAnthropicModel,
+} from '../ai/anthropic-models';
+import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_PROVIDER,
   IMAGE_PROVIDER_OPTIONS,
   getImageModelsForProvider,
   getImageProviderDisplayName,
   getImageProviderOption,
-  normalizeAnthropicModel,
   normalizeImageModelForProvider,
   normalizeImageProvider,
   type SelectableImageProviderId,
-} from '../ai';
+} from '../ai/image-types';
 import {
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -21,7 +23,7 @@ import {
   type ReadingMargins,
   type ReadingTheme,
   type ReadingTypography,
-} from '../renderer';
+} from '../renderer/contract';
 
 export type SettingsPanelTab = 'display' | 'ai';
 

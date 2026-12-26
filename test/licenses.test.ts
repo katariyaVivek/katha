@@ -446,7 +446,7 @@ describe('checkVendoredLicenses', () => {
 });
 
 describe('scripts/check-licenses.mjs CLI', () => {
-  it('exits 0 on the repository package-lock.json and reports 70 checked packages', () => {
+  it('exits 0 on the repository package-lock.json and reports 140 checked packages', () => {
     const res = spawnSync(process.execPath, [CHECK_LICENSES_SCRIPT], {
       cwd: REPO_ROOT,
       encoding: 'utf8',
@@ -454,7 +454,7 @@ describe('scripts/check-licenses.mjs CLI', () => {
 
     expect(res.status).toBe(0);
     expect(res.stdout).toContain(
-      'checked 70 packages (56 allowlisted, 14 documented dev-only MPL-2.0 exceptions)',
+      'checked 140 packages (124 allowlisted, 16 documented dev-only MPL-2.0 exceptions)',
     );
     expect(res.stdout).toContain('2 vendored directories');
   });
