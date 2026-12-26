@@ -349,6 +349,8 @@ begins, and the file is written only if all 28 novels complete cleanly.
 - `npm run check:pdnc -- --require-corpus` enforces zero leakage of PDNC novel slugs, titles, `.suites/pdnc` paths, or
   distinctive character names into application code (`src/`, `public/`, `index.html`, `test/` outside `test/scores/`,
   and `e2e/` outside `e2e/scores/`).
+- `npm run scores:report` (`scripts/scores-report.mjs`) regenerates the PDNC section of [`docs/SCORES.md`](SCORES.md)
+  from `scores/baseline.json` (pass `-- --check` to verify it has not drifted).
 
 ## Rules
 
