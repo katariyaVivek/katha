@@ -428,4 +428,85 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       await context.close();
     }
   });
+
+  test('does not throw when Paginator resizes while an XHTML chapter iframe is mid-load', async ({
+    page,
+  }) => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const paginatorCode = fs.readFileSync(
+      path.resolve(process.cwd(), 'src/renderer/vendor/foliate-js/paginator.js'),
+      'utf8',
+    );
+
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.route('**/__paginator-midload-test/index.html', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><html><head><script type="module" src="/__paginator-midload-test/paginator.js"></script></head><body></body></html>',
+      });
+    });
+    await page.route('**/__paginator-midload-test/paginator.js', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript; charset=utf-8',
+        body: paginatorCode,
+      });
+    });
+    await page.route('**/__paginator-midload-test/chapter.xhtml', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/xhtml+xml; charset=utf-8',
+        body:
+          '<?xml version="1.0" encoding="UTF-8"?>' +
+          '<html xmlns="http://www.w3.org/1999/xhtml">' +
+          '<head><title>Mid-load</title><script>window.parent.__onHeadParsed?.(document.body === null);</script></head>' +
+          '<body><p>Loaded after resize.</p></body></html>',
+      });
+    });
+
+    await page.goto('/__paginator-midload-test/index.html');
+    const result = await page.evaluate(async () => {
+      await customElements.whenDefined('foliate-paginator');
+      const paginator = document.createElement('foliate-paginator') as HTMLElement & {
+        open: (book: unknown) => void;
+        goTo: (target: { index: number }) => Promise<void>;
+        render: () => void;
+        getContents: () => Array<{ doc: Document }>;
+      };
+      paginator.style.display = 'block';
+      paginator.style.width = '600px';
+      paginator.style.height = '400px';
+      document.body.append(paginator);
+
+      let sawNullBodyOnRender = false;
+      (window as Window & { __onHeadParsed?: (bodyIsNull: boolean) => void }).__onHeadParsed = (
+        bodyIsNull: boolean,
+      ) => {
+        sawNullBodyOnRender = bodyIsNull;
+        paginator.style.width = '480px';
+        paginator.render();
+      };
+
+      paginator.open({
+        dir: 'ltr',
+        sections: [
+          { load: async () => '/__paginator-midload-test/chapter.xhtml', unload: () => {}, linear: 'yes' },
+        ],
+      });
+
+      await paginator.goTo({ index: 0 });
+      return {
+        sawNullBodyOnRender,
+        text: paginator.getContents()[0]?.doc?.body?.textContent?.trim() ?? '',
+      };
+    });
+
+    expect(result.sawNullBodyOnRender).toBe(true);
+    expect(result.text).toBe('Loaded after resize.');
+    expect(pageErrors).toEqual([]);
+  });
 });
