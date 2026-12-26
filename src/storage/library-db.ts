@@ -176,6 +176,53 @@ export interface ActiveSessionState {
   readonly updatedAt: number;
 }
 
+export type AiProviderId = 'anthropic';
+
+export interface StoredAiSettings {
+  readonly key: 'ai';
+  readonly enabled: boolean;
+  readonly provider: AiProviderId;
+  readonly apiKey: string | null;
+  readonly updatedAt: number;
+}
+
+export interface SaveAiSettingsInput {
+  readonly enabled: boolean;
+  readonly provider?: AiProviderId;
+  readonly apiKey: string | null;
+  readonly updatedAt?: number;
+}
+
+/**
+ * Masks an API key for safe display in the UI.
+ * Never returns the full plaintext key; reveals at most the last 4 characters for keys > 8 characters.
+ */
+export function maskApiKey(apiKey: string | null | undefined): string {
+  if (typeof apiKey !== 'string') {
+    return '';
+  }
+  const trimmed = apiKey.trim();
+  if (trimmed.length === 0) {
+    return '';
+  }
+  if (trimmed.length <= 8) {
+    return '••••••••';
+  }
+  return `••••••••${trimmed.slice(-4)}`;
+}
+
+function normalizeAiProvider(provider: unknown): AiProviderId {
+  return provider === 'anthropic' ? 'anthropic' : 'anthropic';
+}
+
+function normalizeAiApiKey(apiKey: unknown): string | null {
+  if (typeof apiKey !== 'string') {
+    return null;
+  }
+  const trimmed = apiKey.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export class LibraryStorageError extends Error {
   readonly code: 'UNAVAILABLE' | 'QUOTA_EXCEEDED' | 'STORAGE_ERROR';
 
@@ -187,7 +234,8 @@ export class LibraryStorageError extends Error {
 }
 
 const DEFAULT_DB_NAME = 'katha-library';
-const DB_VERSION = 5;
+export const LIBRARY_DB_VERSION = 6;
+const DB_VERSION = LIBRARY_DB_VERSION;
 const STORE_BOOKS = 'books';
 const STORE_BLOBS = 'blobs';
 const STORE_POSITIONS = 'positions';
@@ -198,7 +246,9 @@ const STORE_HIGHLIGHTS = 'highlights';
 const HIGHLIGHTS_BY_BOOK_INDEX = 'by_bookId';
 const STORE_ANALYSIS_CACHE = 'analysisCache';
 const ANALYSIS_CACHE_BY_BOOK_INDEX = 'by_bookId';
+const STORE_AI_SETTINGS = 'aiSettings';
 const ACTIVE_SESSION_KEY = 'active' as const;
+const AI_SETTINGS_KEY = 'ai' as const;
 
 function classifyStorageError(err: unknown, fallbackMessage: string): LibraryStorageError {
   if (err instanceof LibraryStorageError) {
@@ -520,6 +570,9 @@ export interface LibraryStore {
   ): Promise<StoredStoryAnalysisEntry | null>;
   saveStoryAnalysis?(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
   deleteStoryAnalysisForBook?(bookId: string): Promise<void>;
+  getAiSettings?(): Promise<StoredAiSettings | null>;
+  saveAiSettings?(input: SaveAiSettingsInput): Promise<StoredAiSettings>;
+  clearAiSettings?(): Promise<void>;
   pruneOrphanedRecords?(): Promise<void>;
 }
 
@@ -534,6 +587,9 @@ export interface IndexedDbLibraryStore extends LibraryStore {
   ): Promise<StoredStoryAnalysisEntry | null>;
   saveStoryAnalysis(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
   deleteStoryAnalysisForBook(bookId: string): Promise<void>;
+  getAiSettings(): Promise<StoredAiSettings | null>;
+  saveAiSettings(input: SaveAiSettingsInput): Promise<StoredAiSettings>;
+  clearAiSettings(): Promise<void>;
   pruneOrphanedRecords(): Promise<void>;
 }
 
@@ -608,6 +664,9 @@ export function createIndexedDbLibraryStore(
           if (analysisStore && !analysisStore.indexNames.contains(ANALYSIS_CACHE_BY_BOOK_INDEX)) {
             analysisStore.createIndex(ANALYSIS_CACHE_BY_BOOK_INDEX, 'bookId', { unique: false });
           }
+        }
+        if (!db.objectStoreNames.contains(STORE_AI_SETTINGS)) {
+          db.createObjectStore(STORE_AI_SETTINGS, { keyPath: 'key' });
         }
       };
 
@@ -1239,6 +1298,70 @@ export function createIndexedDbLibraryStore(
         await done;
       } catch (err) {
         throw classifyStorageError(err, 'Could not remove cached story analysis from browser storage.');
+      }
+    },
+
+    async getAiSettings(): Promise<StoredAiSettings | null> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readonly');
+        const done = transactionComplete(tx);
+        const record = await requestToPromise<StoredAiSettings | undefined>(
+          tx.objectStore(STORE_AI_SETTINGS).get(AI_SETTINGS_KEY) as IDBRequest<StoredAiSettings | undefined>,
+        );
+        await done;
+        if (!record || typeof record !== 'object') {
+          return null;
+        }
+        const apiKey = normalizeAiApiKey(record.apiKey);
+        const enabled = apiKey !== null && record.enabled === true;
+        const updatedAt =
+          typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0;
+        return {
+          key: AI_SETTINGS_KEY,
+          enabled,
+          provider: normalizeAiProvider(record.provider),
+          apiKey,
+          updatedAt,
+        };
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read AI settings from browser storage.');
+      }
+    },
+
+    async saveAiSettings(input: SaveAiSettingsInput): Promise<StoredAiSettings> {
+      try {
+        const apiKey = normalizeAiApiKey(input.apiKey);
+        const enabled = apiKey !== null && input.enabled === true;
+        const updatedAt =
+          typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : Date.now();
+        const record: StoredAiSettings = {
+          key: AI_SETTINGS_KEY,
+          enabled,
+          provider: normalizeAiProvider(input.provider),
+          apiKey,
+          updatedAt,
+        };
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_AI_SETTINGS).put(record);
+        await done;
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save AI settings to browser storage.');
+      }
+    },
+
+    async clearAiSettings(): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_AI_SETTINGS).delete(AI_SETTINGS_KEY);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not remove AI settings from browser storage.');
       }
     },
 
