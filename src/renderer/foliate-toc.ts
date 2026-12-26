@@ -1,11 +1,7 @@
-import type { PageListItem, SectionInfo, TocItem } from './contract';
+import { TOC_LIMITS, type PageListItem, type SectionInfo, type TocItem } from './contract';
 import type { FoliateTocItem } from './vendor/foliate-js/epub.js';
 
-export const TOC_LIMITS = {
-  maxNodes: 2_000,
-  maxDepth: 16,
-  maxLabelLength: 256,
-} as const;
+export { TOC_LIMITS };
 
 function clampTocLabel(value: string, maxLength: number = TOC_LIMITS.maxLabelLength): string {
   const collapsed = value.replace(/\s+/g, ' ').trim();

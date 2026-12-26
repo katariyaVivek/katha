@@ -1,7 +1,9 @@
 {
+  "id": "./",
   "name": "Katha",
   "short_name": "Katha",
   "description": "An e-book reader for everyone: reads any EPUB right, works for blind readers, and keeps track of who's who without spoilers.",
+  "categories": ["books", "education"],
   "display": "standalone",
   "start_url": "./",
   "scope": "./",
