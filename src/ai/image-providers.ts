@@ -1,0 +1,802 @@
+import { base64ToBytes, validateSceneIllustrationResponse } from './fixture-image-provider';
+import {
+  getImageProviderDisplayName,
+  normalizeImageModelForProvider,
+  normalizeImageProvider,
+  type ImageProvider,
+  type SceneIllustrationMimeType,
+  type SceneIllustrationRequest,
+  type SceneIllustrationResponse,
+  type SceneIllustrationSize,
+  type SelectableImageProviderId,
+} from './image-types';
+import type { AiProviderRequestOptions } from './types';
+
+export const OPENAI_IMAGES_URL = 'https://api.openai.com/v1/images/generations';
+export const OPENAI_MODELS_URL = 'https://api.openai.com/v1/models';
+export const GOOGLE_IMAGEN_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+export const STABILITY_GENERATE_CORE_URL = 'https://api.stability.ai/v2beta/stable-image/generate/core';
+export const STABILITY_GENERATE_ULTRA_URL = 'https://api.stability.ai/v2beta/stable-image/generate/ultra';
+export const STABILITY_ACCOUNT_URL = 'https://api.stability.ai/v1/user/account';
+
+export const ALLOWED_IMAGE_PROVIDER_ORIGINS = [
+  'https://api.openai.com',
+  'https://generativelanguage.googleapis.com',
+  'https://api.stability.ai',
+] as const;
+
+export const DEFAULT_IMAGE_REQUEST_TIMEOUT_MS = 60_000;
+export const DEFAULT_IMAGE_TEST_KEY_TIMEOUT_MS = 15_000;
+
+export type ImageProviderErrorCode =
+  | 'ILLUSTRATIONS_DISABLED'
+  | 'MISSING_API_KEY'
+  | 'BAD_KEY'
+  | 'QUOTA'
+  | 'CONTENT_REFUSED'
+  | 'OFFLINE'
+  | 'TIMEOUT'
+  | 'INVALID_RESPONSE'
+  | 'ABORTED'
+  | 'HTTP_ERROR';
+
+const KEY_TOKEN_PATTERNS: readonly RegExp[] = [
+  /sk-[A-Za-z0-9_-]{8,}/g,
+  /AIza[A-Za-z0-9_-]{10,}/g,
+  /Bearer\s+[A-Za-z0-9._-]{8,}/gi,
+];
+
+/**
+ * Removes any occurrence of the reader's image provider API key (or common key
+ * token shapes) from text before it can appear in errors, UI announcements, or logs.
+ */
+export function redactImageApiKey(text: string, apiKey?: string | null): string {
+  let sanitized = text;
+  const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
+  if (trimmedKey.length > 0) {
+    sanitized = sanitized.split(trimmedKey).join('[REDACTED]');
+  }
+  for (const pattern of KEY_TOKEN_PATTERNS) {
+    sanitized = sanitized.replace(pattern, '[REDACTED]');
+  }
+  return sanitized;
+}
+
+export class ImageProviderError extends Error {
+  readonly code: ImageProviderErrorCode;
+  readonly provider?: SelectableImageProviderId;
+  readonly status?: number;
+
+  constructor(
+    code: ImageProviderErrorCode,
+    message: string,
+    options?: {
+      readonly provider?: SelectableImageProviderId | undefined;
+      readonly status?: number | undefined;
+      readonly apiKey?: string | null | undefined;
+    },
+  ) {
+    super(redactImageApiKey(message, options?.apiKey));
+    this.name = code === 'ABORTED' ? 'AbortError' : 'ImageProviderError';
+    this.code = code;
+    if (options?.provider !== undefined) {
+      this.provider = options.provider;
+    }
+    if (options?.status !== undefined) {
+      this.status = options.status;
+    }
+  }
+}
+
+export interface BrowserImageProviderBaseOptions {
+  /** Must be `true` for `generateSceneIllustration` to contact the provider. */
+  readonly enabled: boolean;
+  /** The reader's API key from browser-only storage. */
+  readonly apiKey: string | null;
+  /** Model ID for the chosen provider. */
+  readonly model?: string;
+  /** Request timeout in milliseconds. Defaults to `60_000`. */
+  readonly timeoutMs?: number;
+  /** Optional display name override. */
+  readonly displayName?: string;
+  /** Optional `fetch` implementation for dependency injection in tests. */
+  readonly fetch?: typeof globalThis.fetch;
+}
+
+export interface BrowserImageProviderOptions extends BrowserImageProviderBaseOptions {
+  readonly provider: SelectableImageProviderId;
+}
+
+export interface TestImageProviderApiKeyOptions {
+  readonly provider: SelectableImageProviderId;
+  readonly apiKey: string | null;
+  readonly model?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetch?: typeof globalThis.fetch;
+}
+
+export interface TestImageProviderApiKeyResult {
+  readonly ok: true;
+  readonly provider: SelectableImageProviderId;
+  readonly model: string;
+}
+
+function normalizePositiveInt(value: number | undefined, fallback: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    return fallback;
+  }
+  return Math.min(Math.floor(value), max);
+}
+
+/**
+ * Builds the spoiler-free prompt sent to an image provider strictly from
+ * `request.sceneDescription` (built from text up to the reader's position)
+ * plus optional `request.styleHint`.
+ */
+export function buildProviderScenePrompt(request: SceneIllustrationRequest): string {
+  const description = request.sceneDescription.trim();
+  const style = request.styleHint?.trim();
+  if (style && style.length > 0) {
+    return `${description} Style: ${style}.`;
+  }
+  return description;
+}
+
+function assertProviderReady(
+  provider: SelectableImageProviderId,
+  enabled: boolean,
+  rawApiKey: string | null,
+  request: SceneIllustrationRequest,
+): { readonly apiKey: string; readonly prompt: string } {
+  const apiKey = typeof rawApiKey === 'string' ? rawApiKey.trim() : '';
+  const providerName = getImageProviderDisplayName(provider);
+  if (!enabled) {
+    throw new ImageProviderError(
+      'ILLUSTRATIONS_DISABLED',
+      'Scene illustrations are turned off. Enable scene illustrations in Settings › AI › Illustrations first.',
+      { provider, apiKey },
+    );
+  }
+  if (apiKey.length === 0) {
+    throw new ImageProviderError(
+      'MISSING_API_KEY',
+      `No ${providerName} API key is saved. Save a key in Settings › AI › Illustrations first.`,
+      { provider },
+    );
+  }
+  const prompt = buildProviderScenePrompt(request);
+  if (prompt.length === 0) {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      'Scene description is empty. Open a chapter with text before illustrating a scene.',
+      { provider, apiKey },
+    );
+  }
+  return { apiKey, prompt };
+}
+
+function extractErrorDetails(bodyText: string): {
+  readonly code: string;
+  readonly type: string;
+  readonly status: string;
+  readonly message: string;
+} {
+  try {
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    const errObj =
+      parsed.error && typeof parsed.error === 'object' && !Array.isArray(parsed.error)
+        ? (parsed.error as Record<string, unknown>)
+        : parsed;
+    const errorsArray = Array.isArray(parsed.errors)
+      ? parsed.errors.filter((item): item is string => typeof item === 'string').join(' ')
+      : '';
+    return {
+      code: typeof errObj.code === 'string' ? errObj.code : '',
+      type: typeof errObj.type === 'string' ? errObj.type : typeof parsed.name === 'string' ? parsed.name : '',
+      status: typeof errObj.status === 'string' ? errObj.status : '',
+      message:
+        typeof errObj.message === 'string'
+          ? errObj.message
+          : errorsArray || (typeof parsed.message === 'string' ? parsed.message : ''),
+    };
+  } catch {
+    return { code: '', type: '', status: '', message: bodyText };
+  }
+}
+
+function classifyProviderHttpError(
+  provider: SelectableImageProviderId,
+  status: number,
+  bodyText: string,
+  apiKey: string,
+): ImageProviderError {
+  const providerName = getImageProviderDisplayName(provider);
+  const details = extractErrorDetails(bodyText);
+  const combined = `${details.code} ${details.type} ${details.status} ${details.message}`.toLowerCase();
+
+  if (status === 401) {
+    return new ImageProviderError(
+      'BAD_KEY',
+      `${providerName} rejected your API key (401). Check that the key is valid and active, then try again.`,
+      { provider, status, apiKey },
+    );
+  }
+
+  if (provider === 'google' && status === 400 && /api.?key|api_key_invalid/.test(combined)) {
+    return new ImageProviderError(
+      'BAD_KEY',
+      `${providerName} rejected your API key (400). Check that the key is valid and active, then try again.`,
+      { provider, status, apiKey },
+    );
+  }
+
+  if (
+    provider === 'stability' &&
+    status === 403 &&
+    /content|moderation|flagged|nsfw|safety|filtered/.test(combined)
+  ) {
+    return new ImageProviderError(
+      'CONTENT_REFUSED',
+      `${providerName} refused to generate this scene because of its content policy. Try a different passage.`,
+      { provider, status, apiKey },
+    );
+  }
+
+  if (status === 403) {
+    return new ImageProviderError(
+      'BAD_KEY',
+      `${providerName} denied access for this API key (403). Check your key permissions and try again.`,
+      { provider, status, apiKey },
+    );
+  }
+
+  if (
+    status === 429 ||
+    status === 402 ||
+    details.code === 'insufficient_quota' ||
+    details.code === 'rate_limit_exceeded' ||
+    details.status === 'RESOURCE_EXHAUSTED' ||
+    /quota|billing|insufficient.?credits|rate.?limit/.test(combined)
+  ) {
+    return new ImageProviderError(
+      'QUOTA',
+      `${providerName} quota or rate limit reached (${status}). Check your account billing or wait a moment and try again.`,
+      { provider, status, apiKey },
+    );
+  }
+
+  if (
+    details.code === 'content_policy_violation' ||
+    details.type === 'image_generation_user_error' ||
+    /content.?policy|safety|moderation|refused|blocked|filtered|prohibited|responsible ai|rai/.test(combined)
+  ) {
+    return new ImageProviderError(
+      'CONTENT_REFUSED',
+      `${providerName} refused to generate this scene because of its content policy. Try a different passage.`,
+      { provider, status, apiKey },
+    );
+  }
+
+  return new ImageProviderError(
+    'HTTP_ERROR',
+    `${providerName} request failed (HTTP ${status}). Please try again.`,
+    { provider, status, apiKey },
+  );
+}
+
+async function performProviderJsonFetch(params: {
+  readonly provider: SelectableImageProviderId;
+  readonly url: string;
+  readonly method: 'GET' | 'POST';
+  readonly headers: Record<string, string>;
+  readonly body?: string | FormData;
+  readonly apiKey: string;
+  readonly timeoutMs: number;
+  readonly signal?: AbortSignal | undefined;
+  readonly fetchImpl: typeof globalThis.fetch;
+}): Promise<unknown> {
+  const { provider, url, method, headers, body, apiKey, timeoutMs, signal, fetchImpl } = params;
+  const providerName = getImageProviderDisplayName(provider);
+
+  if (signal?.aborted) {
+    throw new ImageProviderError('ABORTED', `The ${providerName} request was canceled.`, {
+      provider,
+      apiKey,
+    });
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+
+  const onExternalAbort = (): void => {
+    controller.abort();
+  };
+
+  if (signal) {
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
+
+  let response: Response;
+  try {
+    const init: RequestInit = {
+      method,
+      headers,
+      signal: controller.signal,
+      ...(body !== undefined ? { body } : {}),
+    };
+    response = await fetchImpl(url, init);
+  } catch (err) {
+    if (timedOut) {
+      throw new ImageProviderError(
+        'TIMEOUT',
+        `The request to ${providerName} timed out. Check your connection and try again.`,
+        { provider, apiKey },
+      );
+    }
+    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
+      throw new ImageProviderError('ABORTED', `The ${providerName} request was canceled.`, {
+        provider,
+        apiKey,
+      });
+    }
+    throw new ImageProviderError(
+      'OFFLINE',
+      `Could not reach ${providerName} because you appear to be offline or the network request failed. Check your connection and try again.`,
+      { provider, apiKey },
+    );
+  } finally {
+    clearTimeout(timer);
+    if (signal) {
+      signal.removeEventListener('abort', onExternalAbort);
+    }
+  }
+
+  let responseText: string;
+  try {
+    responseText = await response.text();
+  } catch {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `Could not read the response from ${providerName}.`,
+      { provider, status: response.status, apiKey },
+    );
+  }
+
+  if (!response.ok) {
+    throw classifyProviderHttpError(provider, response.status, responseText, apiKey);
+  }
+
+  try {
+    return JSON.parse(responseText) as unknown;
+  } catch {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned an unexpected response (not valid JSON).`,
+      { provider, status: response.status, apiKey },
+    );
+  }
+}
+
+function mapOpenAiSize(size: SceneIllustrationSize, model: string): string {
+  if (size === '768x1024') {
+    return model === 'dall-e-3' ? '1024x1792' : '1024x1536';
+  }
+  if (size === '1024x768') {
+    return model === 'dall-e-3' ? '1792x1024' : '1536x1024';
+  }
+  return '1024x1024';
+}
+
+function mapGoogleAspectRatio(size: SceneIllustrationSize): string {
+  if (size === '768x1024') return '3:4';
+  if (size === '1024x768') return '4:3';
+  return '1:1';
+}
+
+function mapStabilityAspectRatio(size: SceneIllustrationSize): string {
+  if (size === '768x1024') return '4:5';
+  if (size === '1024x768') return '5:4';
+  return '1:1';
+}
+
+function normalizeMimeType(raw: unknown): SceneIllustrationMimeType {
+  if (raw === 'image/png' || raw === 'image/jpeg' || raw === 'image/webp') {
+    return raw;
+  }
+  return 'image/png';
+}
+
+function decodeImageBytesOrThrow(
+  provider: SelectableImageProviderId,
+  base64: unknown,
+  apiKey: string,
+): Uint8Array {
+  const providerName = getImageProviderDisplayName(provider);
+  if (typeof base64 !== 'string' || base64.trim().length === 0) {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned an empty or invalid image payload.`,
+      { provider, apiKey },
+    );
+  }
+  try {
+    const bytes = base64ToBytes(base64);
+    if (bytes.byteLength === 0) {
+      throw new Error('empty');
+    }
+    return bytes;
+  } catch {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned image data that Katha could not decode.`,
+      { provider, apiKey },
+    );
+  }
+}
+
+/**
+ * Creates a browser-direct OpenAI Images API `ImageProvider` (`https://api.openai.com`).
+ * Uses `Authorization: Bearer <key>` header and returns base64-decoded image bytes.
+ */
+export function createOpenAiImageProvider(options: BrowserImageProviderBaseOptions): ImageProvider {
+  const model = normalizeImageModelForProvider('openai', options.model);
+  const timeoutMs = normalizePositiveInt(options.timeoutMs, DEFAULT_IMAGE_REQUEST_TIMEOUT_MS, 180_000);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+
+  return {
+    id: 'openai',
+    displayName: options.displayName ?? getImageProviderDisplayName('openai'),
+    async generateSceneIllustration(
+      request: SceneIllustrationRequest,
+      requestOptions?: AiProviderRequestOptions,
+    ): Promise<SceneIllustrationResponse> {
+      const { apiKey, prompt } = assertProviderReady('openai', options.enabled, options.apiKey, request);
+      const size = mapOpenAiSize(request.size, model);
+      const payload: Record<string, unknown> =
+        model === 'dall-e-3'
+          ? { model, prompt, n: 1, size, response_format: 'b64_json' }
+          : { model, prompt, n: 1, size, output_format: 'png' };
+
+      const envelope = await performProviderJsonFetch({
+        provider: 'openai',
+        url: OPENAI_IMAGES_URL,
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        apiKey,
+        timeoutMs,
+        signal: requestOptions?.signal,
+        fetchImpl,
+      });
+
+      if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          'OpenAI returned an unexpected response format.',
+          { provider: 'openai', apiKey },
+        );
+      }
+      const data = (envelope as Record<string, unknown>).data;
+      if (!Array.isArray(data) || data.length === 0) {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          'OpenAI returned no generated image.',
+          { provider: 'openai', apiKey },
+        );
+      }
+      const first = data[0];
+      if (!first || typeof first !== 'object' || Array.isArray(first)) {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          'OpenAI returned an invalid image entry.',
+          { provider: 'openai', apiKey },
+        );
+      }
+      const imageBytes = decodeImageBytesOrThrow('openai', (first as Record<string, unknown>).b64_json, apiKey);
+
+      return validateSceneIllustrationResponse({
+        provider: 'openai',
+        model,
+        source: 'ai',
+        mimeType: 'image/png',
+        imageBytes,
+        promptUsed: prompt,
+      });
+    },
+  };
+}
+
+/**
+ * Creates a browser-direct Google Imagen (Gemini API) `ImageProvider`
+ * (`https://generativelanguage.googleapis.com`).
+ * Sends the API key strictly in the `x-goog-api-key` header (never in URLs).
+ */
+export function createGoogleImagenProvider(options: BrowserImageProviderBaseOptions): ImageProvider {
+  const model = normalizeImageModelForProvider('google', options.model);
+  const timeoutMs = normalizePositiveInt(options.timeoutMs, DEFAULT_IMAGE_REQUEST_TIMEOUT_MS, 180_000);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+
+  return {
+    id: 'google',
+    displayName: options.displayName ?? getImageProviderDisplayName('google'),
+    async generateSceneIllustration(
+      request: SceneIllustrationRequest,
+      requestOptions?: AiProviderRequestOptions,
+    ): Promise<SceneIllustrationResponse> {
+      const { apiKey, prompt } = assertProviderReady('google', options.enabled, options.apiKey, request);
+      const url = `${GOOGLE_IMAGEN_API_BASE}/${encodeURIComponent(model)}:predict`;
+      const payload = {
+        instances: [{ prompt }],
+        parameters: {
+          sampleCount: 1,
+          aspectRatio: mapGoogleAspectRatio(request.size),
+        },
+      };
+
+      const envelope = await performProviderJsonFetch({
+        provider: 'google',
+        url,
+        method: 'POST',
+        headers: {
+          'x-goog-api-key': apiKey,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        apiKey,
+        timeoutMs,
+        signal: requestOptions?.signal,
+        fetchImpl,
+      });
+
+      if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          'Google Imagen returned an unexpected response format.',
+          { provider: 'google', apiKey },
+        );
+      }
+      const predictions = (envelope as Record<string, unknown>).predictions;
+      if (!Array.isArray(predictions)) {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          'Google Imagen returned a response without predictions.',
+          { provider: 'google', apiKey },
+        );
+      }
+      if (predictions.length === 0) {
+        throw new ImageProviderError(
+          'CONTENT_REFUSED',
+          'Google Imagen refused to generate this scene because of its content policy. Try a different passage.',
+          { provider: 'google', apiKey },
+        );
+      }
+      const first = predictions[0];
+      if (!first || typeof first !== 'object' || Array.isArray(first)) {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          'Google Imagen returned an invalid prediction entry.',
+          { provider: 'google', apiKey },
+        );
+      }
+      const prediction = first as Record<string, unknown>;
+      if (typeof prediction.raiFilteredReason === 'string' && prediction.raiFilteredReason.trim().length > 0) {
+        throw new ImageProviderError(
+          'CONTENT_REFUSED',
+          'Google Imagen refused to generate this scene because of its content policy. Try a different passage.',
+          { provider: 'google', apiKey },
+        );
+      }
+      const imageBytes = decodeImageBytesOrThrow('google', prediction.bytesBase64Encoded, apiKey);
+      const mimeType = normalizeMimeType(prediction.mimeType);
+
+      return validateSceneIllustrationResponse({
+        provider: 'google',
+        model,
+        source: 'ai',
+        mimeType,
+        imageBytes,
+        promptUsed: prompt,
+      });
+    },
+  };
+}
+
+/**
+ * Creates a browser-direct Stability AI `ImageProvider` (`https://api.stability.ai`).
+ * Uses `Authorization: Bearer <key>` and `Accept: application/json` headers with a
+ * `multipart/form-data` body (`FormData`).
+ */
+export function createStabilityImageProvider(options: BrowserImageProviderBaseOptions): ImageProvider {
+  const model = normalizeImageModelForProvider('stability', options.model);
+  const timeoutMs = normalizePositiveInt(options.timeoutMs, DEFAULT_IMAGE_REQUEST_TIMEOUT_MS, 180_000);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+
+  return {
+    id: 'stability',
+    displayName: options.displayName ?? getImageProviderDisplayName('stability'),
+    async generateSceneIllustration(
+      request: SceneIllustrationRequest,
+      requestOptions?: AiProviderRequestOptions,
+    ): Promise<SceneIllustrationResponse> {
+      const { apiKey, prompt } = assertProviderReady('stability', options.enabled, options.apiKey, request);
+      const url = model === 'stable-image-ultra' ? STABILITY_GENERATE_ULTRA_URL : STABILITY_GENERATE_CORE_URL;
+
+      const formData = new FormData();
+      formData.append('prompt', prompt);
+      formData.append('output_format', 'png');
+      formData.append('aspect_ratio', mapStabilityAspectRatio(request.size));
+
+      const envelope = await performProviderJsonFetch({
+        provider: 'stability',
+        url,
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${apiKey}`,
+          accept: 'application/json',
+        },
+        body: formData,
+        apiKey,
+        timeoutMs,
+        signal: requestOptions?.signal,
+        fetchImpl,
+      });
+
+      if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          'Stability AI returned an unexpected response format.',
+          { provider: 'stability', apiKey },
+        );
+      }
+      const record = envelope as Record<string, unknown>;
+      if (record.finish_reason === 'CONTENT_FILTERED') {
+        throw new ImageProviderError(
+          'CONTENT_REFUSED',
+          'Stability AI refused to generate this scene because of its content policy. Try a different passage.',
+          { provider: 'stability', apiKey },
+        );
+      }
+      const imageBytes = decodeImageBytesOrThrow('stability', record.image, apiKey);
+
+      return validateSceneIllustrationResponse({
+        provider: 'stability',
+        model,
+        source: 'ai',
+        mimeType: 'image/png',
+        imageBytes,
+        promptUsed: prompt,
+      });
+    },
+  };
+}
+
+/**
+ * Factory returning the browser-direct `ImageProvider` for the reader's chosen provider.
+ */
+export function createBrowserImageProvider(options: BrowserImageProviderOptions): ImageProvider {
+  const provider = normalizeImageProvider(options.provider);
+  if (provider === 'google') {
+    return createGoogleImagenProvider(options);
+  }
+  if (provider === 'stability') {
+    return createStabilityImageProvider(options);
+  }
+  return createOpenAiImageProvider(options);
+}
+
+/**
+ * Sends one lightweight metadata/account request to verify the reader's saved
+ * image provider API key without generating a billable image.
+ * Only call this in direct response to the reader pressing "Test key".
+ */
+export async function testImageProviderApiKey(
+  options: TestImageProviderApiKeyOptions,
+): Promise<TestImageProviderApiKeyResult> {
+  const provider = normalizeImageProvider(options.provider);
+  const providerName = getImageProviderDisplayName(provider);
+  const apiKey = typeof options.apiKey === 'string' ? options.apiKey.trim() : '';
+  if (apiKey.length === 0) {
+    throw new ImageProviderError(
+      'MISSING_API_KEY',
+      `Save a ${providerName} API key before testing the connection.`,
+      { provider },
+    );
+  }
+
+  const model = normalizeImageModelForProvider(provider, options.model);
+  const timeoutMs = normalizePositiveInt(options.timeoutMs, DEFAULT_IMAGE_TEST_KEY_TIMEOUT_MS, 60_000);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+
+  if (provider === 'openai') {
+    const envelope = await performProviderJsonFetch({
+      provider,
+      url: OPENAI_MODELS_URL,
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+      },
+      apiKey,
+      timeoutMs,
+      signal: options.signal,
+      fetchImpl,
+    });
+    if (
+      !envelope ||
+      typeof envelope !== 'object' ||
+      Array.isArray(envelope) ||
+      !Array.isArray((envelope as Record<string, unknown>).data)
+    ) {
+      throw new ImageProviderError(
+        'INVALID_RESPONSE',
+        'OpenAI returned an unexpected response while checking your API key.',
+        { provider, apiKey },
+      );
+    }
+    return { ok: true, provider, model };
+  }
+
+  if (provider === 'google') {
+    const envelope = await performProviderJsonFetch({
+      provider,
+      url: GOOGLE_IMAGEN_API_BASE,
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': apiKey,
+      },
+      apiKey,
+      timeoutMs,
+      signal: options.signal,
+      fetchImpl,
+    });
+    if (
+      !envelope ||
+      typeof envelope !== 'object' ||
+      Array.isArray(envelope) ||
+      !Array.isArray((envelope as Record<string, unknown>).models)
+    ) {
+      throw new ImageProviderError(
+        'INVALID_RESPONSE',
+        'Google Imagen returned an unexpected response while checking your API key.',
+        { provider, apiKey },
+      );
+    }
+    return { ok: true, provider, model };
+  }
+
+  const envelope = await performProviderJsonFetch({
+    provider: 'stability',
+    url: STABILITY_ACCOUNT_URL,
+    method: 'GET',
+    headers: {
+      authorization: `Bearer ${apiKey}`,
+      accept: 'application/json',
+    },
+    apiKey,
+    timeoutMs,
+    signal: options.signal,
+    fetchImpl,
+  });
+  if (
+    !envelope ||
+    typeof envelope !== 'object' ||
+    Array.isArray(envelope) ||
+    (typeof (envelope as Record<string, unknown>).id !== 'string' &&
+      typeof (envelope as Record<string, unknown>).email !== 'string')
+  ) {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      'Stability AI returned an unexpected response while checking your API key.',
+      { provider: 'stability', apiKey },
+    );
+  }
+  return { ok: true, provider: 'stability', model };
+}

@@ -1,0 +1,723 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
+import { assertStrictEpubCsp } from '../../test/security/contract';
+import sampleFixtureData from '../../test/fixtures/ai/sample-scene-illustrations.json';
+import { STRICT_EPUB_CSP } from '../renderer/sanitizer';
+import {
+  ALLOWED_IMAGE_PROVIDER_ORIGINS,
+  buildProviderScenePrompt,
+  createBrowserImageProvider,
+  createGoogleImagenProvider,
+  createOpenAiImageProvider,
+  createStabilityImageProvider,
+  GOOGLE_IMAGEN_API_BASE,
+  ImageProviderError,
+  OPENAI_IMAGES_URL,
+  OPENAI_MODELS_URL,
+  redactImageApiKey,
+  STABILITY_ACCOUNT_URL,
+  STABILITY_GENERATE_CORE_URL,
+  STABILITY_GENERATE_ULTRA_URL,
+  testImageProviderApiKey,
+} from './image-providers';
+import { buildSceneDescriptionUpToPosition } from './scene-description';
+
+const RECORDED_PNG_BASE64 = sampleFixtureData.defaultFixture.imageBase64;
+
+function createMockResponse(status: number, body: unknown): Response {
+  const text = typeof body === 'string' ? body : JSON.stringify(body);
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    text: async () => text,
+  } as Response;
+}
+
+function getHeader(headers: HeadersInit | undefined, name: string): string | undefined {
+  if (!headers) return undefined;
+  if (headers instanceof Headers) {
+    return headers.get(name) ?? undefined;
+  }
+  if (Array.isArray(headers)) {
+    const found = headers.find(([k]) => k.toLowerCase() === name.toLowerCase());
+    return found?.[1];
+  }
+  const record = headers as Record<string, string>;
+  const key = Object.keys(record).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key ? record[key] : undefined;
+}
+
+describe('browser image providers (OpenAI, Google Imagen, Stability AI)', () => {
+  describe('off-by-default and missing-key guards', () => {
+    it('makes zero network calls when illustrations are disabled or key is missing', async () => {
+      const fetchMock = vi.fn<typeof globalThis.fetch>();
+
+      for (const providerId of ['openai', 'google', 'stability'] as const) {
+        const disabled = createBrowserImageProvider({
+          provider: providerId,
+          enabled: false,
+          apiKey: 'demo-image-key-1234',
+          fetch: fetchMock,
+        });
+        await expect(
+          disabled.generateSceneIllustration({
+            sceneDescription: 'Captain Rowan stood at the weathered stone pier.',
+            styleHint: 'book-illustration',
+            size: '1024x1024',
+          }),
+        ).rejects.toMatchObject({ code: 'ILLUSTRATIONS_DISABLED', provider: providerId });
+
+        const missingKey = createBrowserImageProvider({
+          provider: providerId,
+          enabled: true,
+          apiKey: '   ',
+          fetch: fetchMock,
+        });
+        await expect(
+          missingKey.generateSceneIllustration({
+            sceneDescription: 'Captain Rowan stood at the weathered stone pier.',
+            styleHint: 'book-illustration',
+            size: '1024x1024',
+          }),
+        ).rejects.toMatchObject({ code: 'MISSING_API_KEY', provider: providerId });
+
+        await expect(
+          testImageProviderApiKey({ provider: providerId, apiKey: null, fetch: fetchMock }),
+        ).rejects.toMatchObject({ code: 'MISSING_API_KEY', provider: providerId });
+      }
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('OpenAI Images provider (https://api.openai.com)', () => {
+    it('POSTs to /v1/images/generations with Bearer header, gpt-image-1 body shape, and decodes recorded b64_json', async () => {
+      const apiKey = 'openai-demo-key-4321';
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return createMockResponse(200, {
+          created: 1700000000,
+          data: [{ b64_json: RECORDED_PNG_BASE64 }],
+        });
+      });
+
+      const provider = createOpenAiImageProvider({
+        enabled: true,
+        apiKey,
+        model: 'gpt-image-1',
+        fetch: fetchMock,
+      });
+
+      const result = await provider.generateSceneIllustration({
+        sceneDescription: 'Captain Rowan stood beside a brass lantern on the misty pier.',
+        styleHint: 'book-illustration',
+        size: '1024x1024',
+      });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(capturedUrl).toBe(OPENAI_IMAGES_URL);
+      expect(capturedUrl).not.toContain(apiKey);
+      expect(capturedInit?.method).toBe('POST');
+      expect(getHeader(capturedInit?.headers, 'authorization')).toBe(`Bearer ${apiKey}`);
+      expect(getHeader(capturedInit?.headers, 'content-type')).toBe('application/json');
+
+      const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;
+      expect(body).toEqual({
+        model: 'gpt-image-1',
+        prompt: 'Captain Rowan stood beside a brass lantern on the misty pier. Style: book-illustration.',
+        n: 1,
+        size: '1024x1024',
+        output_format: 'png',
+      });
+
+      expect(result.provider).toBe('openai');
+      expect(result.model).toBe('gpt-image-1');
+      expect(result.source).toBe('ai');
+      expect(result.mimeType).toBe('image/png');
+      expect(result.imageBytes.byteLength).toBeGreaterThan(20);
+      expect(result.promptUsed).toBe(body.prompt);
+    });
+
+    it('uses response_format: b64_json and mapped aspect size for dall-e-3', async () => {
+      let capturedBody: Record<string, unknown> = {};
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+        capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return createMockResponse(200, {
+          data: [{ b64_json: RECORDED_PNG_BASE64 }],
+        });
+      });
+
+      const provider = createOpenAiImageProvider({
+        enabled: true,
+        apiKey: 'openai-demo-key-9999',
+        model: 'dall-e-3',
+        fetch: fetchMock,
+      });
+
+      await provider.generateSceneIllustration({
+        sceneDescription: 'Evening fog over the harbor.',
+        size: '768x1024',
+      });
+
+      expect(capturedBody).toEqual({
+        model: 'dall-e-3',
+        prompt: 'Evening fog over the harbor.',
+        n: 1,
+        size: '1024x1792',
+        response_format: 'b64_json',
+      });
+    });
+
+    it('maps OpenAI 401 bad key, 429 quota, 400 content_policy_violation, and offline errors without leaking the key', async () => {
+      const apiKey = 'openai-secret-leak-check-7777';
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly fetchImpl: typeof globalThis.fetch;
+        readonly expectedCode: string;
+      }> = [
+        {
+          label: '401 bad key',
+          fetchImpl: async () =>
+            createMockResponse(401, {
+              error: { code: 'invalid_api_key', message: `Incorrect API key provided: ${apiKey}` },
+            }),
+          expectedCode: 'BAD_KEY',
+        },
+        {
+          label: '429 quota',
+          fetchImpl: async () =>
+            createMockResponse(429, {
+              error: { code: 'insufficient_quota', message: 'You exceeded your current quota.' },
+            }),
+          expectedCode: 'QUOTA',
+        },
+        {
+          label: '400 content policy refusal',
+          fetchImpl: async () =>
+            createMockResponse(400, {
+              error: {
+                code: 'content_policy_violation',
+                message: 'Your request was rejected as a result of our safety system.',
+              },
+            }),
+          expectedCode: 'CONTENT_REFUSED',
+        },
+        {
+          label: 'network offline',
+          fetchImpl: async () => {
+            throw new TypeError(`Failed to fetch with ${apiKey}`);
+          },
+          expectedCode: 'OFFLINE',
+        },
+      ];
+
+      for (const item of cases) {
+        const provider = createOpenAiImageProvider({
+          enabled: true,
+          apiKey,
+          fetch: item.fetchImpl,
+        });
+        let caught: unknown;
+        try {
+          await provider.generateSceneIllustration({
+            sceneDescription: 'Harbor scene at dusk.',
+            size: '1024x1024',
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught, item.label).toBeInstanceOf(ImageProviderError);
+        const providerErr = caught as ImageProviderError;
+        expect(providerErr.code, item.label).toBe(item.expectedCode);
+        expect(providerErr.message, item.label).not.toContain(apiKey);
+      }
+    });
+
+    it('verifies OpenAI key via GET /v1/models with Bearer header only', async () => {
+      const apiKey = 'openai-verify-key-1111';
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return createMockResponse(200, { data: [{ id: 'gpt-image-1' }] });
+      });
+
+      const result = await testImageProviderApiKey({
+        provider: 'openai',
+        apiKey,
+        model: 'gpt-image-1',
+        fetch: fetchMock,
+      });
+
+      expect(result).toEqual({ ok: true, provider: 'openai', model: 'gpt-image-1' });
+      expect(capturedUrl).toBe(OPENAI_MODELS_URL);
+      expect(capturedUrl).not.toContain(apiKey);
+      expect(capturedInit?.method).toBe('GET');
+      expect(getHeader(capturedInit?.headers, 'authorization')).toBe(`Bearer ${apiKey}`);
+    });
+  });
+
+  describe('Google Imagen provider (https://generativelanguage.googleapis.com)', () => {
+    it('POSTs to :predict with x-goog-api-key header (never in URL) and decodes predictions[0].bytesBase64Encoded', async () => {
+      const apiKey = 'google-demo-key-4321';
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return createMockResponse(200, {
+          predictions: [
+            {
+              bytesBase64Encoded: RECORDED_PNG_BASE64,
+              mimeType: 'image/png',
+            },
+          ],
+        });
+      });
+
+      const provider = createGoogleImagenProvider({
+        enabled: true,
+        apiKey,
+        model: 'imagen-3.0-fast-generate-001',
+        fetch: fetchMock,
+      });
+
+      const result = await provider.generateSceneIllustration({
+        sceneDescription: 'Clara Vance watched the moored skiff under the lantern.',
+        styleHint: 'book-illustration',
+        size: '1024x768',
+      });
+
+      expect(capturedUrl).toBe(`${GOOGLE_IMAGEN_API_BASE}/imagen-3.0-fast-generate-001:predict`);
+      expect(capturedUrl).not.toContain('key=');
+      expect(capturedUrl).not.toContain(apiKey);
+      expect(capturedInit?.method).toBe('POST');
+      expect(getHeader(capturedInit?.headers, 'x-goog-api-key')).toBe(apiKey);
+      expect(getHeader(capturedInit?.headers, 'content-type')).toBe('application/json');
+
+      const body = JSON.parse(String(capturedInit?.body)) as Record<string, unknown>;
+      expect(body).toEqual({
+        instances: [
+          {
+            prompt: 'Clara Vance watched the moored skiff under the lantern. Style: book-illustration.',
+          },
+        ],
+        parameters: {
+          sampleCount: 1,
+          aspectRatio: '4:3',
+        },
+      });
+
+      expect(result.provider).toBe('google');
+      expect(result.model).toBe('imagen-3.0-fast-generate-001');
+      expect(result.source).toBe('ai');
+      expect(result.mimeType).toBe('image/png');
+      expect(result.imageBytes.byteLength).toBeGreaterThan(20);
+    });
+
+    it('maps Google API_KEY_INVALID (400), 429 RESOURCE_EXHAUSTED, raiFilteredReason, empty predictions, and offline errors', async () => {
+      const apiKey = 'google-secret-leak-check-8888';
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly fetchImpl: typeof globalThis.fetch;
+        readonly expectedCode: string;
+      }> = [
+        {
+          label: '400 API_KEY_INVALID',
+          fetchImpl: async () =>
+            createMockResponse(400, {
+              error: {
+                code: 400,
+                status: 'INVALID_ARGUMENT',
+                message: `API key not valid (${apiKey}). Please pass a valid API key.`,
+              },
+            }),
+          expectedCode: 'BAD_KEY',
+        },
+        {
+          label: '429 RESOURCE_EXHAUSTED',
+          fetchImpl: async () =>
+            createMockResponse(429, {
+              error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota exceeded.' },
+            }),
+          expectedCode: 'QUOTA',
+        },
+        {
+          label: 'raiFilteredReason content refusal',
+          fetchImpl: async () =>
+            createMockResponse(200, {
+              predictions: [{ raiFilteredReason: 'Filtered by safety policy' }],
+            }),
+          expectedCode: 'CONTENT_REFUSED',
+        },
+        {
+          label: 'empty predictions content refusal',
+          fetchImpl: async () => createMockResponse(200, { predictions: [] }),
+          expectedCode: 'CONTENT_REFUSED',
+        },
+        {
+          label: 'network offline',
+          fetchImpl: async () => {
+            throw new TypeError('Network unreachable');
+          },
+          expectedCode: 'OFFLINE',
+        },
+      ];
+
+      for (const item of cases) {
+        const provider = createGoogleImagenProvider({
+          enabled: true,
+          apiKey,
+          fetch: item.fetchImpl,
+        });
+        let caught: unknown;
+        try {
+          await provider.generateSceneIllustration({
+            sceneDescription: 'Harbor scene at dusk.',
+            size: '1024x1024',
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught, item.label).toBeInstanceOf(ImageProviderError);
+        const providerErr = caught as ImageProviderError;
+        expect(providerErr.code, item.label).toBe(item.expectedCode);
+        expect(providerErr.message, item.label).not.toContain(apiKey);
+      }
+    });
+
+    it('verifies Google key via GET /v1beta/models with x-goog-api-key header only', async () => {
+      const apiKey = 'google-verify-key-2222';
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return createMockResponse(200, { models: [{ name: 'models/imagen-3.0-generate-002' }] });
+      });
+
+      const result = await testImageProviderApiKey({
+        provider: 'google',
+        apiKey,
+        model: 'imagen-3.0-generate-002',
+        fetch: fetchMock,
+      });
+
+      expect(result).toEqual({ ok: true, provider: 'google', model: 'imagen-3.0-generate-002' });
+      expect(capturedUrl).toBe(GOOGLE_IMAGEN_API_BASE);
+      expect(capturedUrl).not.toContain(apiKey);
+      expect(capturedUrl).not.toContain('key=');
+      expect(capturedInit?.method).toBe('GET');
+      expect(getHeader(capturedInit?.headers, 'x-goog-api-key')).toBe(apiKey);
+    });
+  });
+
+  describe('Stability AI provider (https://api.stability.ai)', () => {
+    it('POSTs FormData to v2beta core/ultra endpoints with Bearer and Accept headers and decodes recorded image', async () => {
+      const apiKey = 'stability-demo-key-4321';
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return createMockResponse(200, {
+          image: RECORDED_PNG_BASE64,
+          finish_reason: 'SUCCESS',
+          seed: 42,
+        });
+      });
+
+      const coreProvider = createStabilityImageProvider({
+        enabled: true,
+        apiKey,
+        model: 'stable-image-core',
+        fetch: fetchMock,
+      });
+
+      const coreResult = await coreProvider.generateSceneIllustration({
+        sceneDescription: 'Gulls wheeled above the dark harbor water.',
+        styleHint: 'book-illustration',
+        size: '1024x1024',
+      });
+
+      expect(capturedUrl).toBe(STABILITY_GENERATE_CORE_URL);
+      expect(capturedUrl).not.toContain(apiKey);
+      expect(capturedInit?.method).toBe('POST');
+      expect(getHeader(capturedInit?.headers, 'authorization')).toBe(`Bearer ${apiKey}`);
+      expect(getHeader(capturedInit?.headers, 'accept')).toBe('application/json');
+      expect(capturedInit?.body).toBeInstanceOf(FormData);
+      const formData = capturedInit?.body as FormData;
+      expect(formData.get('prompt')).toBe('Gulls wheeled above the dark harbor water. Style: book-illustration.');
+      expect(formData.get('output_format')).toBe('png');
+      expect(formData.get('aspect_ratio')).toBe('1:1');
+
+      expect(coreResult.provider).toBe('stability');
+      expect(coreResult.model).toBe('stable-image-core');
+      expect(coreResult.source).toBe('ai');
+      expect(coreResult.mimeType).toBe('image/png');
+      expect(coreResult.imageBytes.byteLength).toBeGreaterThan(20);
+
+      // Verify ultra model routes to the ultra endpoint with mapped portrait aspect ratio
+      const ultraProvider = createStabilityImageProvider({
+        enabled: true,
+        apiKey,
+        model: 'stable-image-ultra',
+        fetch: fetchMock,
+      });
+      await ultraProvider.generateSceneIllustration({
+        sceneDescription: 'Lantern light on wet stones.',
+        size: '768x1024',
+      });
+      expect(capturedUrl).toBe(STABILITY_GENERATE_ULTRA_URL);
+      expect((capturedInit?.body as FormData).get('aspect_ratio')).toBe('4:5');
+    });
+
+    it('maps Stability 401 bad key, 402/429 quota, 403 moderation, CONTENT_FILTERED, and offline errors', async () => {
+      const apiKey = 'stability-secret-leak-check-9999';
+      const cases: ReadonlyArray<{
+        readonly label: string;
+        readonly fetchImpl: typeof globalThis.fetch;
+        readonly expectedCode: string;
+      }> = [
+        {
+          label: '401 bad key',
+          fetchImpl: async () =>
+            createMockResponse(401, {
+              name: 'unauthorized',
+              errors: [`Invalid API key ${apiKey}`],
+            }),
+          expectedCode: 'BAD_KEY',
+        },
+        {
+          label: '402 insufficient credits',
+          fetchImpl: async () =>
+            createMockResponse(402, {
+              name: 'payment_required',
+              errors: ['You lack sufficient credits to make this request.'],
+            }),
+          expectedCode: 'QUOTA',
+        },
+        {
+          label: '403 content moderation',
+          fetchImpl: async () =>
+            createMockResponse(403, {
+              name: 'content_moderation',
+              errors: ['Your request was flagged by our content moderation system.'],
+            }),
+          expectedCode: 'CONTENT_REFUSED',
+        },
+        {
+          label: '200 CONTENT_FILTERED finish_reason',
+          fetchImpl: async () =>
+            createMockResponse(200, {
+              image: RECORDED_PNG_BASE64,
+              finish_reason: 'CONTENT_FILTERED',
+            }),
+          expectedCode: 'CONTENT_REFUSED',
+        },
+        {
+          label: 'network offline',
+          fetchImpl: async () => {
+            throw new TypeError('Offline');
+          },
+          expectedCode: 'OFFLINE',
+        },
+      ];
+
+      for (const item of cases) {
+        const provider = createStabilityImageProvider({
+          enabled: true,
+          apiKey,
+          fetch: item.fetchImpl,
+        });
+        let caught: unknown;
+        try {
+          await provider.generateSceneIllustration({
+            sceneDescription: 'Harbor scene at dusk.',
+            size: '1024x1024',
+          });
+        } catch (err) {
+          caught = err;
+        }
+        expect(caught, item.label).toBeInstanceOf(ImageProviderError);
+        const providerErr = caught as ImageProviderError;
+        expect(providerErr.code, item.label).toBe(item.expectedCode);
+        expect(providerErr.message, item.label).not.toContain(apiKey);
+      }
+    });
+
+    it('verifies Stability key via GET /v1/user/account with Bearer header only', async () => {
+      const apiKey = 'stability-verify-key-3333';
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return createMockResponse(200, { id: 'user_123', email: 'reader@example.invalid' });
+      });
+
+      const result = await testImageProviderApiKey({
+        provider: 'stability',
+        apiKey,
+        model: 'stable-image-core',
+        fetch: fetchMock,
+      });
+
+      expect(result).toEqual({ ok: true, provider: 'stability', model: 'stable-image-core' });
+      expect(capturedUrl).toBe(STABILITY_ACCOUNT_URL);
+      expect(capturedUrl).not.toContain(apiKey);
+      expect(capturedInit?.method).toBe('GET');
+      expect(getHeader(capturedInit?.headers, 'authorization')).toBe(`Bearer ${apiKey}`);
+    });
+  });
+
+  describe('no-spoiler invariant (SEC-06) and key redaction', () => {
+    it('never sends text past the reader position to any provider and is suffix-invariant', async () => {
+      const prefix =
+        'Captain Rowan stood at the weathered stone pier beside Clara Vance as evening fog rolled over the harbor.';
+      const spoilerA = ' LATER_SPOILER_ALPHA_VOLCANO_ERUPTS_AT_MIDNIGHT.';
+      const spoilerB = ' LATER_SPOILER_BETA_SHIPWRECK_IN_THE_STORM.';
+
+      const descA = buildSceneDescriptionUpToPosition(prefix + spoilerA, prefix.length);
+      const descB = buildSceneDescriptionUpToPosition(prefix + spoilerB, prefix.length);
+      expect(descA.sceneDescription).toBe(descB.sceneDescription);
+      expect(descA.sceneDescription).not.toContain('LATER_SPOILER');
+
+      const expectedPrompt = buildProviderScenePrompt({
+        sceneDescription: descA.sceneDescription,
+        styleHint: 'book-illustration',
+        size: '1024x1024',
+      });
+
+      for (const providerId of ['openai', 'google', 'stability'] as const) {
+        let sentPayloadText = '';
+        const fetchMock = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+          if (init?.body instanceof FormData) {
+            sentPayloadText = String(init.body.get('prompt') ?? '');
+          } else {
+            sentPayloadText = String(init?.body ?? '');
+          }
+          if (providerId === 'openai') {
+            return createMockResponse(200, { data: [{ b64_json: RECORDED_PNG_BASE64 }] });
+          }
+          if (providerId === 'google') {
+            return createMockResponse(200, {
+              predictions: [{ bytesBase64Encoded: RECORDED_PNG_BASE64, mimeType: 'image/png' }],
+            });
+          }
+          return createMockResponse(200, { image: RECORDED_PNG_BASE64, finish_reason: 'SUCCESS' });
+        });
+
+        const provider = createBrowserImageProvider({
+          provider: providerId,
+          enabled: true,
+          apiKey: `demo-${providerId}-key-5555`,
+          fetch: fetchMock,
+        });
+
+        await provider.generateSceneIllustration({
+          sceneDescription: descA.sceneDescription,
+          styleHint: 'book-illustration',
+          size: '1024x1024',
+        });
+
+        expect(sentPayloadText, providerId).toContain(expectedPrompt);
+        expect(sentPayloadText, providerId).not.toContain('LATER_SPOILER');
+      }
+    });
+
+    it('redacts exact keys and common token shapes from error messages', () => {
+      const scrubbed = redactImageApiKey(
+        'Rejected Bearer demo-token-12345678 and custom-key-9999',
+        'custom-key-9999',
+      );
+      expect(scrubbed).not.toContain('demo-token-12345678');
+      expect(scrubbed).not.toContain('custom-key-9999');
+      expect(scrubbed).toContain('[REDACTED]');
+    });
+  });
+
+  describe('offline network guard and CSP enforcement', () => {
+    it('Vitest offline network guard still fails any unmocked real request to every image provider origin', async () => {
+      for (const origin of ALLOWED_IMAGE_PROVIDER_ORIGINS) {
+        await expect(globalThis.fetch(`${origin}/v1/test`)).rejects.toThrow(
+          /Offline test guard blocked outbound network request/,
+        );
+      }
+
+      // Calling a real provider without injecting a mock fetch fails cleanly and never reaches the network
+      const provider = createOpenAiImageProvider({
+        enabled: true,
+        apiKey: 'unmocked-guard-key-1234',
+      });
+      await expect(
+        provider.generateSceneIllustration({
+          sceneDescription: 'Fog over the pier.',
+          size: '1024x1024',
+        }),
+      ).rejects.toMatchObject({ code: 'OFFLINE' });
+    });
+
+    it('index.html CSP connect-src lists ONLY the exact allowed AI and image provider origins (no wildcards) and STRICT_EPUB_CSP stays connect-src none', () => {
+      const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
+      const cspMatch = indexHtml.match(
+        /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*\/>/i,
+      );
+      expect(cspMatch).not.toBeNull();
+      const appCsp = cspMatch![1]!;
+
+      const directives = new Map<string, string>();
+      for (const rawDirective of appCsp.split(';')) {
+        const trimmed = rawDirective.trim();
+        if (!trimmed) continue;
+        const [name, ...values] = trimmed.split(/\s+/);
+        if (name) {
+          directives.set(name.toLowerCase(), values.join(' '));
+        }
+      }
+
+      const expectedConnectSrc = [
+        "'self'",
+        'https://api.anthropic.com',
+        ...ALLOWED_IMAGE_PROVIDER_ORIGINS,
+      ].join(' ');
+      expect(directives.get('connect-src')).toBe(expectedConnectSrc);
+      expect(directives.get('connect-src')).not.toContain('*');
+
+      // Nothing else in the CSP changed
+      expect(directives.get('default-src')).toBe("'self'");
+      expect(directives.get('script-src')).toBe("'self'");
+      expect(directives.get('style-src')).toBe("'self' blob:");
+      expect(directives.get('img-src')).toBe("'self' blob: data:");
+      expect(directives.get('font-src')).toBe("'self' blob: data:");
+      expect(directives.get('frame-src')).toBe('blob:');
+      expect(directives.get('media-src')).toBe('blob:');
+      expect(directives.get('object-src')).toBe("'none'");
+      expect(directives.get('base-uri')).toBe("'self'");
+      expect(directives.get('form-action')).toBe("'self'");
+      expect(appCsp).not.toContain("'unsafe-inline'");
+
+      // No other directive allows external HTTP(S) origins
+      for (const [directive, value] of directives.entries()) {
+        if (directive !== 'connect-src') {
+          expect(value, `directive ${directive} must not allow external origins`).not.toMatch(/https?:\/\//i);
+        }
+      }
+
+      // STRICT_EPUB_CSP remains untouched at connect-src 'none'
+      assertStrictEpubCsp(STRICT_EPUB_CSP);
+      expect(STRICT_EPUB_CSP).toContain("connect-src 'none'");
+      for (const origin of ['api.anthropic.com', 'api.openai.com', 'generativelanguage.googleapis.com', 'api.stability.ai']) {
+        expect(STRICT_EPUB_CSP).not.toContain(origin);
+      }
+    });
+  });
+});
