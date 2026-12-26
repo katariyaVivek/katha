@@ -1400,6 +1400,15 @@ export async function validateEpubArchive(
   let totalUncompressedBytes = 0;
   let abortedEarly = false;
 
+  interface InflateCandidate {
+    readonly entry: ParsedEntry;
+    readonly normalized: string | null;
+    readonly isDuplicate: boolean;
+    readonly maxByRatio: number;
+  }
+
+  const inflateCandidates: InflateCandidate[] = [];
+
   for (const entry of entries) {
     const nameCheck = validateEntryName(entry.name);
     violations.push(...nameCheck.violations);
@@ -1444,99 +1453,157 @@ export async function validateEpubArchive(
       continue;
     }
 
-    const remainingTotalBudget = Math.max(0, limits.maxUncompressedBytes - totalUncompressedBytes);
     const maxByRatio = entry.compressedSize > 0 ? Math.floor(entry.compressedSize * limits.maxCompressionRatio) : 0;
-    const maxAllowedForEntry = Math.min(
-      limits.maxEntryUncompressedBytes,
-      remainingTotalBudget,
-      entry.uncompressedSize,
+    inflateCandidates.push({
+      entry,
+      normalized: nameCheck.normalized,
+      isDuplicate,
       maxByRatio,
-    );
-    const inflated = await inflateEntryBoundedBrowser(entry, maxAllowedForEntry);
+    });
+  }
 
-    if (!inflated.ok) {
-      if (inflated.code === 'UNSUPPORTED_METHOD') {
-        violations.push({
-          code: 'UNSUPPORTED_COMPRESSION_METHOD',
-          entry: entry.name,
-          message: inflated.reason,
-        });
-      } else if (inflated.code === 'OUTPUT_LIMIT_EXCEEDED') {
-        let code: ZipViolationCode;
-        if (remainingTotalBudget === maxAllowedForEntry) {
-          code = 'MAX_UNCOMPRESSED_BYTES_EXCEEDED';
-        } else if (entry.uncompressedSize === maxAllowedForEntry) {
-          code = 'FORGED_UNCOMPRESSED_SIZE';
-        } else if (maxByRatio === maxAllowedForEntry) {
-          code = 'MAX_COMPRESSION_RATIO_EXCEEDED';
+  // Inflate entries in small concurrent batches whose combined worst-case output
+  // stays within the remaining archive uncompressed budget.
+  const INFLATE_BATCH_SIZE = 8;
+  const YIELD_SLICE_MS = 30;
+  let candidateIdx = 0;
+  let lastYieldAt = typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : 0;
+
+  while (candidateIdx < inflateCandidates.length && !abortedEarly) {
+    const batchBudgetStart = Math.max(0, limits.maxUncompressedBytes - totalUncompressedBytes);
+    let batchReserved = 0;
+    const batch: Array<{
+      readonly candidate: InflateCandidate;
+      readonly remainingTotalBudget: number;
+      readonly maxAllowedForEntry: number;
+    }> = [];
+
+    while (candidateIdx < inflateCandidates.length && batch.length < INFLATE_BATCH_SIZE) {
+      const candidate = inflateCandidates[candidateIdx]!;
+      const remainingTotalBudget = Math.max(0, batchBudgetStart - batchReserved);
+      const maxAllowedForEntry = Math.min(
+        limits.maxEntryUncompressedBytes,
+        remainingTotalBudget,
+        candidate.entry.uncompressedSize,
+        candidate.maxByRatio,
+      );
+      if (batch.length > 0 && batchReserved + maxAllowedForEntry > batchBudgetStart) {
+        break;
+      }
+      batch.push({ candidate, remainingTotalBudget, maxAllowedForEntry });
+      batchReserved += maxAllowedForEntry;
+      candidateIdx += 1;
+      if (maxAllowedForEntry === remainingTotalBudget) {
+        break;
+      }
+    }
+
+    const batchResults = await Promise.all(
+      batch.map((item) => inflateEntryBoundedBrowser(item.candidate.entry, item.maxAllowedForEntry)),
+    );
+
+    for (let i = 0; i < batch.length; i++) {
+      const { candidate, remainingTotalBudget, maxAllowedForEntry } = batch[i]!;
+      const { entry, normalized, isDuplicate, maxByRatio } = candidate;
+      const inflated = batchResults[i]!;
+
+      if (!inflated.ok) {
+        if (inflated.code === 'UNSUPPORTED_METHOD') {
+          violations.push({
+            code: 'UNSUPPORTED_COMPRESSION_METHOD',
+            entry: entry.name,
+            message: inflated.reason,
+          });
+        } else if (inflated.code === 'OUTPUT_LIMIT_EXCEEDED') {
+          let code: ZipViolationCode;
+          if (remainingTotalBudget === maxAllowedForEntry) {
+            code = 'MAX_UNCOMPRESSED_BYTES_EXCEEDED';
+          } else if (entry.uncompressedSize === maxAllowedForEntry) {
+            code = 'FORGED_UNCOMPRESSED_SIZE';
+          } else if (maxByRatio === maxAllowedForEntry) {
+            code = 'MAX_COMPRESSION_RATIO_EXCEEDED';
+          } else {
+            code = 'MAX_ENTRY_UNCOMPRESSED_BYTES_EXCEEDED';
+          }
+          violations.push({
+            code,
+            entry: entry.name,
+            message: inflated.reason,
+          });
+          abortedEarly = true;
+          validatedEntries.clear();
+          break;
         } else {
-          code = 'MAX_ENTRY_UNCOMPRESSED_BYTES_EXCEEDED';
+          violations.push({
+            code: 'MALFORMED_ARCHIVE',
+            entry: entry.name,
+            message: inflated.reason,
+          });
         }
+        continue;
+      }
+
+      const actualSize = inflated.data.byteLength;
+      let fatalSizeViolation = false;
+      if (actualSize !== entry.uncompressedSize) {
         violations.push({
-          code,
+          code: 'FORGED_UNCOMPRESSED_SIZE',
           entry: entry.name,
-          message: inflated.reason,
+          message: `Entry "${entry.name}" actual inflated size (${actualSize} bytes) does not match declared header size (${entry.uncompressedSize} bytes).`,
         });
+        fatalSizeViolation = true;
+      }
+
+      const actualCrc32 = computeCrc32(inflated.data);
+      if (actualCrc32 !== entry.crc32) {
+        violations.push({
+          code: 'CRC32_MISMATCH',
+          entry: entry.name,
+          message: `Entry "${entry.name}" inflated CRC32 does not match header CRC32.`,
+        });
+      }
+
+      if (entry.compressedSize > 0 && actualSize / entry.compressedSize > limits.maxCompressionRatio) {
+        violations.push({
+          code: 'MAX_COMPRESSION_RATIO_EXCEEDED',
+          entry: entry.name,
+          message: `Entry "${entry.name}" actual compression ratio (${(actualSize / entry.compressedSize).toFixed(1)}:1) exceeds limit (${limits.maxCompressionRatio}:1).`,
+        });
+        fatalSizeViolation = true;
+      }
+
+      totalUncompressedBytes += actualSize;
+      if (totalUncompressedBytes > limits.maxUncompressedBytes) {
+        violations.push({
+          code: 'MAX_UNCOMPRESSED_BYTES_EXCEEDED',
+          entry: entry.name,
+          message: `Archive total uncompressed size (${totalUncompressedBytes} bytes) exceeds limit (${limits.maxUncompressedBytes} bytes).`,
+        });
+        fatalSizeViolation = true;
+      }
+
+      if (fatalSizeViolation) {
         abortedEarly = true;
         validatedEntries.clear();
         break;
-      } else {
-        violations.push({
-          code: 'MALFORMED_ARCHIVE',
-          entry: entry.name,
-          message: inflated.reason,
-        });
       }
-      continue;
+
+      if (violations.length === 0 && normalized !== null && !isDuplicate) {
+        validatedEntries.set(normalized, inflated.data);
+      }
     }
 
-    const actualSize = inflated.data.byteLength;
-    let fatalSizeViolation = false;
-    if (actualSize !== entry.uncompressedSize) {
-      violations.push({
-        code: 'FORGED_UNCOMPRESSED_SIZE',
-        entry: entry.name,
-        message: `Entry "${entry.name}" actual inflated size (${actualSize} bytes) does not match declared header size (${entry.uncompressedSize} bytes).`,
-      });
-      fatalSizeViolation = true;
-    }
-
-    const actualCrc32 = computeCrc32(inflated.data);
-    if (actualCrc32 !== entry.crc32) {
-      violations.push({
-        code: 'CRC32_MISMATCH',
-        entry: entry.name,
-        message: `Entry "${entry.name}" inflated CRC32 does not match header CRC32.`,
-      });
-    }
-
-    if (entry.compressedSize > 0 && actualSize / entry.compressedSize > limits.maxCompressionRatio) {
-      violations.push({
-        code: 'MAX_COMPRESSION_RATIO_EXCEEDED',
-        entry: entry.name,
-        message: `Entry "${entry.name}" actual compression ratio (${(actualSize / entry.compressedSize).toFixed(1)}:1) exceeds limit (${limits.maxCompressionRatio}:1).`,
-      });
-      fatalSizeViolation = true;
-    }
-
-    totalUncompressedBytes += actualSize;
-    if (totalUncompressedBytes > limits.maxUncompressedBytes) {
-      violations.push({
-        code: 'MAX_UNCOMPRESSED_BYTES_EXCEEDED',
-        entry: entry.name,
-        message: `Archive total uncompressed size (${totalUncompressedBytes} bytes) exceeds limit (${limits.maxUncompressedBytes} bytes).`,
-      });
-      fatalSizeViolation = true;
-    }
-
-    if (fatalSizeViolation) {
-      abortedEarly = true;
-      validatedEntries.clear();
-      break;
-    }
-
-    if (violations.length === 0 && nameCheck.normalized !== null && !isDuplicate) {
-      validatedEntries.set(nameCheck.normalized, inflated.data);
+    // Time-slice yield between batches so throttled devices or large archives do not block >50ms
+    if (
+      !abortedEarly &&
+      candidateIdx < inflateCandidates.length &&
+      typeof setTimeout === 'function' &&
+      typeof performance !== 'undefined' &&
+      typeof performance.now === 'function' &&
+      performance.now() - lastYieldAt >= YIELD_SLICE_MS
+    ) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+      lastYieldAt = performance.now();
     }
   }
 

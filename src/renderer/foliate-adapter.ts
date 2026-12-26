@@ -467,6 +467,7 @@ export class FoliateBookRenderer implements BookRenderer {
       rendererEl = mounted.rendererEl;
       detachContainerKeydown = mounted.detachContainerKeydown;
       currentEngine = initialEngine;
+      await yieldToMain();
     }
 
     const navigation = createNavigationController({
