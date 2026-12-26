@@ -64,7 +64,7 @@ Opening or reading an EPUB must generate **zero** remote network requests.
   media-src blob:;
   ```
 - **No remote subresources:** Both the `book.transformTarget` DOM/CSS sanitizer and the per-document CSP forbid `http://`, `https://`, protocol-relative (`//`), `ws://`, and `wss://` URLs in book subresources: `<img>`, `<link rel="stylesheet">`, `<script>`, `<source>`, `<audio>`, `<video>`, `<iframe>`, SVG `xlink:href`, and CSS `@import` / `url(...)`. Standard XML namespace URIs (`xmlns`, `xmlns:*`) are non-network identifiers and are permitted.
-- **Root application CSP (`index.html`, implemented in M1):** `index.html:L7-L10` sets `style-src 'self' blob:`, `frame-src blob:`, and `media-src blob:` to allow sanitized `foliate-js` chapter frames, `blob:` stylesheets (including rewritten inline EPUB styles), and embedded media while keeping `script-src 'self'`, `connect-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `form-action 'self'` intact and forbidding `'unsafe-inline'` across all directives (verified by `e2e/privacy.spec.ts`).
+- **Root application CSP (`index.html`, updated in M4):** `index.html:L8-L11` sets `style-src 'self' blob:`, `frame-src blob:`, and `media-src blob:` to allow sanitized `foliate-js` chapter frames, `blob:` stylesheets (including rewritten inline EPUB styles), and embedded media, and narrows external `connect-src` exclusively to `https://api.anthropic.com` (`connect-src 'self' https://api.anthropic.com`) for optional reader-initiated BYO-key requests while keeping `script-src 'self'`, `object-src 'none'`, `base-uri 'self'`, and `form-action 'self'` intact and forbidding `'unsafe-inline'` across all directives (verified by `e2e/privacy.spec.ts`). Rendered book frames (`STRICT_EPUB_CSP`) remain locked to `connect-src 'none'`.
 
 ### SEC-03: Archive ingestion limits (ZIP safety)
 
@@ -111,7 +111,7 @@ Grounded in `PRODUCT.md` ("Private by default" and "Is the reader's own"):
   1. Browser-side ZIP pre-validation before `makeZipLoader` (SEC-03, SEC-04).
   2. DOM-based sanitization via `book.transformTarget` stripping all `<script>`, `on*` handlers, active embeds, dangerous URIs, and remote URLs (SEC-01, SEC-02).
   3. Per-document `<meta http-equiv="Content-Security-Policy">` injection enforcing `script-src 'none'` and `connect-src 'none'` (SEC-02).
-  4. Root `index.html` CSP preserving `script-src 'self'` and `connect-src 'self'`, with no `postMessage` bridge exposing keys or AI requests to rendered book frames.
+  4. Root `index.html` CSP preserving `script-src 'self'` and `connect-src 'self' https://api.anthropic.com` (with book frames still enforcing `connect-src 'none'`), and no `postMessage` bridge exposing keys or AI requests to rendered book frames.
 - **Residual risk**: Because `foliate-js` shares the parent origin for `blob:` frames, a simultaneous bypass of both DOM sanitization and per-document `script-src 'none'` CSP would allow book content to read browser storage (`localStorage`, `IndexedDB`) and stored API keys. This risk is bounded by enforcing both independent layers, verifying storage/key isolation in M1 Playwright E2E tests against hostile EPUBs, and keeping `foliate-js` behind `src/renderer/contract.ts` so Katha can move to opaque-origin isolation if a stronger browser primitive becomes available.
 - **Output redaction**: Serialized UI state, error messages, and cross-frame messages must never contain a stored API
   key.

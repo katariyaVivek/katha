@@ -310,4 +310,260 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
       },
     });
   });
+
+  test('routes Test key to recorded Anthropic responses, validates headers/model/cost-note, announces errors once without key leaks, keeps book CSP connect-src none, and never caches in SW', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const consoleMessages: string[] = [];
+    page.on('console', (msg) => {
+      consoleMessages.push(msg.text());
+    });
+
+    await openSampleBookAndAiTab(page);
+
+    // Verify book frame CSP still enforces connect-src 'none' and does NOT allow api.anthropic.com
+    const chapterFrame = await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
+    const bookCsp = await chapterFrame.evaluate(
+      () => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '',
+    );
+    expect(bookCsp).toContain("connect-src 'none'");
+    expect(bookCsp).not.toContain('api.anthropic.com');
+
+    // Model selector defaults to claude-sonnet-5-6 and persists across reload
+    const modelSelect = page.locator('#ai-model-select');
+    await expect(modelSelect).toHaveValue('claude-sonnet-5-6');
+
+    const secretKey = 'sk-ant-e2e-recorded-test-key-4321';
+    await page.locator('#ai-api-key-input').fill(secretKey);
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(page.locator('#ai-saved-key-mask')).toHaveText('Saved key: ••••••••4321');
+
+    // Cost note is shown before Test key button and associated via aria-describedby
+    const costNote = page.locator('#ai-test-key-note');
+    const testKeyButton = page.locator('#ai-test-key');
+    await expect(costNote).toBeVisible();
+    await expect(costNote).toContainText(/small request.*bills your account/i);
+    await expect(testKeyButton).toHaveAttribute('aria-describedby', 'ai-test-key-note');
+    const noteBox = await costNote.boundingBox();
+    const buttonBox = await testKeyButton.boundingBox();
+    expect(noteBox).not.toBeNull();
+    expect(buttonBox).not.toBeNull();
+    expect(noteBox!.y).toBeLessThan(buttonBox!.y);
+
+    // Change model and verify it persists across reload
+    await modelSelect.selectOption('claude-haiku-4-5');
+    await expect(modelSelect).toHaveValue('claude-haiku-4-5');
+    await page.reload();
+    await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await expect(page.locator('#ai-model-select')).toHaveValue('claude-haiku-4-5');
+
+    // Route api.anthropic.com to recorded responses (the context offline guard still blocks any other host)
+    const capturedRequests: Array<{
+      method: string;
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    }> = [];
+    let nextScenario: 'ok' | '401' | '429' | '529' | 'offline' | 'invalid' = 'ok';
+
+    await page.route('https://api.anthropic.com/v1/messages', async (route) => {
+      const req = route.request();
+      capturedRequests.push({
+        method: req.method(),
+        headers: req.headers(),
+        body: req.postDataJSON() as Record<string, unknown>,
+      });
+
+      if (nextScenario === 'offline') {
+        await route.abort('internetdisconnected');
+        return;
+      }
+      if (nextScenario === '401') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            type: 'error',
+            error: { type: 'authentication_error', message: `invalid key ${secretKey}` },
+          }),
+        });
+        return;
+      }
+      if (nextScenario === '429') {
+        await route.fulfill({
+          status: 429,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            type: 'error',
+            error: { type: 'rate_limit_error', message: 'Rate limit exceeded' },
+          }),
+        });
+        return;
+      }
+      if (nextScenario === '529') {
+        await route.fulfill({
+          status: 529,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            type: 'error',
+            error: { type: 'overloaded_error', message: 'Overloaded' },
+          }),
+        });
+        return;
+      }
+      if (nextScenario === 'invalid') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: 'not-valid-json{{{',
+        });
+        return;
+      }
+
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'msg_e2e_ok',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-haiku-4-5',
+          content: [{ type: 'text', text: 'OK' }],
+        }),
+      });
+    });
+
+    // 1. Success path
+    nextScenario = 'ok';
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toBeVisible();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded with claude-haiku-4-5.');
+    await expect(page.locator('#ai-test-error')).toBeHidden();
+    // Not duplicated into top #error-region
+    await expect(page.locator('#error-region')).toBeHidden();
+
+    expect(capturedRequests).toHaveLength(1);
+    const firstReq = capturedRequests[0]!;
+    expect(firstReq.method).toBe('POST');
+    expect(firstReq.headers['x-api-key']).toBe(secretKey);
+    expect(firstReq.headers['anthropic-version']).toBe('2023-06-01');
+    expect(firstReq.headers['anthropic-dangerous-direct-browser-access']).toBe('true');
+    expect(firstReq.headers['content-type']).toBe('application/json');
+    expect(firstReq.body.model).toBe('claude-haiku-4-5');
+    expect(firstReq.body.max_tokens).toBe(16);
+
+    // 2. Every error path is shown accessibly in #ai-test-error, announced once (not in #error-region), without leaking key
+    const errorCases: ReadonlyArray<{
+      readonly scenario: '401' | '429' | '529' | 'offline' | 'invalid';
+      readonly pattern: RegExp;
+    }> = [
+      { scenario: '401', pattern: /401|API key/i },
+      { scenario: '429', pattern: /429|rate limit/i },
+      { scenario: '529', pattern: /overloaded/i },
+      { scenario: 'offline', pattern: /offline|network/i },
+      { scenario: 'invalid', pattern: /invalid answer|valid JSON/i },
+    ];
+
+    for (const errCase of errorCases) {
+      nextScenario = errCase.scenario;
+      await page.locator('#ai-test-key').click();
+      const errorBox = page.locator('#ai-test-error');
+      await expect(errorBox).toBeVisible();
+      await expect(errorBox).toHaveAttribute('role', 'alert');
+      await expect(errorBox).toContainText(errCase.pattern);
+      await expect(page.locator('#ai-test-status')).toBeHidden();
+      // Announced once: top-level #error-region must NOT duplicate the Settings > AI error
+      await expect(page.locator('#error-region')).toBeHidden();
+
+      const domText = (await page.locator('body').textContent()) ?? '';
+      expect(domText).not.toContain(secretKey);
+    }
+
+    // Verify service worker caches never contain any api.anthropic.com entry
+    const cachedApiUrls = await page.evaluate(async () => {
+      if (!('caches' in window)) return [];
+      const names = await caches.keys();
+      const hits: string[] = [];
+      for (const name of names) {
+        const cache = await caches.open(name);
+        const keys = await cache.keys();
+        for (const req of keys) {
+          if (req.url.includes('api.anthropic.com')) {
+            hits.push(req.url);
+          }
+        }
+      }
+      return hits;
+    });
+    expect(cachedApiUrls).toEqual([]);
+    expect(consoleMessages.some((msg) => msg.includes(secretKey))).toBe(false);
+    expect(page.url()).not.toContain(secretKey);
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('offline network guard still blocks unrouted real outbound requests to api.anthropic.com', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({ ...(baseURL ? { baseURL } : {}) });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await openSampleBookAndAiTab(page);
+
+      await page.locator('#ai-api-key-input').fill('sk-ant-unrouted-guard-test-5555');
+      await page.getByRole('button', { name: 'Save key' }).click();
+      await page.locator('#ai-test-key').click();
+
+      await expect(page.locator('#ai-test-error')).toBeVisible();
+      expect(guard.blockedUrls.some((url) => url.startsWith('https://api.anthropic.com/v1/messages'))).toBe(true);
+      expect(() => guard.assertNoBlockedRequests()).toThrow(/Offline test guard blocked external network request/);
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('Settings › AI error state passes axe-core at 200% zoom and across all five theme modes', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSampleBookAndAiTab(page);
+
+    await page.route('https://api.anthropic.com/v1/messages', async (route) => {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          type: 'error',
+          error: { type: 'authentication_error', message: 'invalid api key' },
+        }),
+      });
+    });
+
+    await page.locator('#ai-api-key-input').fill('sk-ant-axe-error-state-6789');
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-error')).toBeVisible();
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Settings › AI (error state)', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#ai-test-error')).toBeVisible();
+      },
+    });
+
+    // Also verify at 200% zoom (640x360) with axe scan and keyboard traversal
+    await page.setViewportSize({ width: 640, height: 360 });
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: '200% zoom (Settings › AI error state)',
+      viewport: { width: 640, height: 360 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+  });
 });
