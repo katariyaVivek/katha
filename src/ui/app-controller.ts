@@ -21,6 +21,7 @@ import {
   type HighlightSelection,
   type HighlightSentenceStep,
   type PageListItem,
+  type ReadAloudHighlightStyle,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
@@ -31,6 +32,8 @@ import {
   ANALYSIS_CACHE_VERSION,
   createIndexedDbLibraryStore,
   createReadingPositionStore,
+  DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES,
+  DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE,
   DEFAULT_READ_ALOUD_RATE,
   LibraryStorageError,
   loadExplicitLayoutPreference,
@@ -151,11 +154,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let lastSectionIndex: number | null = null;
   let lastSectionFraction: number | null = null;
   let lastCharacterOffset: number | null = null;
+  let lastPositionSnapshot: BookPosition | null = null;
+  let navigationHistory: BookPosition[] = [];
+  let isRestoringHistory = false;
+  let isExplicitJump = false;
+  let isSequentialNavigation = false;
   let lastStatusMessage = '';
   let openRequestToken = 0;
   let searchRequestToken = 0;
   let readAloudRequestToken = 0;
   let readAloudNavigatingSection = false;
+  let lastReadAloudResumePoint: { sectionIndex: number; characterOffset: number } | null = null;
+  let unsubscribeMediaOverlay: (() => void) | null = null;
+  let lastMediaOverlayFragment: { sectionIndex: number; fragment: string } | null = null;
   let activeSearchAbort: AbortController | null = null;
   const initialPrefs = loadReadingPreferences();
   let preferredLayout: ReadingLayout = initialPrefs.layout;
@@ -169,6 +180,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let preferredTheme: ReadingTheme | undefined = initialPrefs.theme;
   let preferredReadAloudRate: number = initialPrefs.readAloudRate ?? DEFAULT_READ_ALOUD_RATE;
   let preferredReadAloudVoiceURI: string | undefined = initialPrefs.readAloudVoiceURI;
+  let preferredReadAloudAnnounceImages: boolean =
+    initialPrefs.readAloudAnnounceImages ?? DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES;
+  let preferredReadAloudHighlightStyle: ReadAloudHighlightStyle =
+    initialPrefs.readAloudHighlightStyle ?? DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE;
   applyShellTheme(preferredTheme);
   let currentBooks: StoredBookMetadata[] = [];
   let currentBookmarks: StoredBookmark[] = [];
@@ -220,12 +235,99 @@ export function initKathaApp(options?: AppControllerOptions): void {
         ? position.sectionFraction
         : null;
     lastCharacterOffset = position.characterOffset;
+    lastPositionSnapshot = { ...position };
   };
 
   const resetTrackedPosition = (): void => {
     lastSectionIndex = null;
     lastSectionFraction = null;
     lastCharacterOffset = null;
+    lastPositionSnapshot = null;
+  };
+
+  const MAX_NAVIGATION_HISTORY = 50;
+
+  const isSameHistoryPosition = (a: BookPosition, b: BookPosition): boolean =>
+    a.sectionIndex === b.sectionIndex &&
+    a.characterOffset === b.characterOffset &&
+    (a.cfi ?? '') === (b.cfi ?? '');
+
+  const pushNavigationHistory = (position: BookPosition | null | undefined): void => {
+    if (!position || isRestoringHistory) {
+      return;
+    }
+    const prev = navigationHistory[navigationHistory.length - 1];
+    if (prev && isSameHistoryPosition(prev, position)) {
+      return;
+    }
+    navigationHistory.push({ ...position });
+    if (navigationHistory.length > MAX_NAVIGATION_HISTORY) {
+      navigationHistory.shift();
+    }
+    readerView.setHistoryBackVisible?.(navigationHistory.length > 0);
+  };
+
+  const clearNavigationHistory = (): void => {
+    navigationHistory = [];
+    readerView.setHistoryBackVisible?.(false);
+  };
+
+  const extractHrefFragment = (href: string | null | undefined): string | undefined => {
+    if (!href) {
+      return undefined;
+    }
+    const hashIdx = href.indexOf('#');
+    if (hashIdx === -1) {
+      return undefined;
+    }
+    const raw = href.slice(hashIdx + 1).trim();
+    if (!raw) {
+      return undefined;
+    }
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  };
+
+  const getMediaOverlayStorageKey = (bookId: string): string => `katha:media-overlay:${bookId}`;
+
+  const saveMediaOverlayFragment = (bookId: string | null, sectionIndex: number, fragment: string): void => {
+    lastMediaOverlayFragment = { sectionIndex, fragment };
+    if (!bookId || typeof localStorage === 'undefined') {
+      return;
+    }
+    try {
+      localStorage.setItem(getMediaOverlayStorageKey(bookId), JSON.stringify({ sectionIndex, fragment }));
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
+  };
+
+  const loadMediaOverlayFragment = (
+    bookId: string | null,
+    sectionIndex: number,
+  ): string | undefined => {
+    if (lastMediaOverlayFragment && lastMediaOverlayFragment.sectionIndex === sectionIndex) {
+      return lastMediaOverlayFragment.fragment;
+    }
+    if (!bookId || typeof localStorage === 'undefined') {
+      return undefined;
+    }
+    try {
+      const raw = localStorage.getItem(getMediaOverlayStorageKey(bookId));
+      if (!raw) {
+        return undefined;
+      }
+      const parsed = JSON.parse(raw) as { sectionIndex?: unknown; fragment?: unknown };
+      if (parsed.sectionIndex === sectionIndex && typeof parsed.fragment === 'string' && parsed.fragment.length > 0) {
+        return parsed.fragment;
+      }
+    } catch {
+      // Ignore malformed JSON
+    }
+    return undefined;
   };
 
   const libraryView = createLibraryView({
@@ -340,6 +442,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
             announceStatus('Returned to library.');
           }
         });
+      },
+      onHistoryBack: () => {
+        void handleHistoryBack();
       },
       onLayoutChange: (nextLayout) => {
         stopReadAloud();
@@ -482,6 +587,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onReadAloudVoiceChange: (voiceURI) => {
         handleReadAloudVoiceChange(voiceURI);
       },
+      onReadAloudAnnounceImagesChange: (announceImages) => {
+        handleReadAloudAnnounceImagesChange(announceImages);
+      },
+      onReadAloudHighlightStyleChange: (style) => {
+        handleReadAloudHighlightStyleChange(style);
+      },
     },
     preferredTypography,
     resolveEffectiveTheme(preferredTheme),
@@ -504,21 +615,42 @@ export function initKathaApp(options?: AppControllerOptions): void {
     });
   };
 
+  const isMediaOverlaySession = (session: BookSession | null): boolean =>
+    Boolean(session?.hasMediaOverlays && session.mediaOverlay);
+
+  const isMediaOverlayPlaying = (session: BookSession | null): boolean =>
+    Boolean(isMediaOverlaySession(session) && session!.mediaOverlay!.getSnapshot().state === 'playing');
+
+  const getActiveReadAloudState = (): 'idle' | 'playing' | 'paused' => {
+    if (isMediaOverlaySession(activeSession)) {
+      return activeSession!.mediaOverlay!.getSnapshot().state;
+    }
+    return readAloud.getState();
+  };
+
   const readAloudMediaSession = createReadAloudMediaSession({
     onPlay: () => {
       if (!activeSession) {
         return;
       }
-      const state = readAloud.getState();
+      const state = getActiveReadAloudState();
       if (state === 'paused') {
-        readAloud.resume();
+        if (isMediaOverlaySession(activeSession)) {
+          activeSession.mediaOverlay!.resume();
+        } else {
+          readAloud.resume();
+        }
       } else if (state === 'idle') {
         void handleToggleReadAloud();
       }
     },
     onPause: () => {
-      if (readAloud.getState() === 'playing') {
-        readAloud.pause();
+      if (getActiveReadAloudState() === 'playing') {
+        if (isMediaOverlaySession(activeSession)) {
+          activeSession!.mediaOverlay!.pause();
+        } else {
+          readAloud.pause();
+        }
         announceStatus('Read aloud paused.');
       }
     },
@@ -576,10 +708,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
       let nextSentences;
       try {
-        nextSentences = await session.readSectionSentences({
-          sectionIndex: nextIdx,
-          characterOffset: 0,
-        });
+        nextSentences = await session.readSectionSentences(
+          {
+            sectionIndex: nextIdx,
+            characterOffset: 0,
+          },
+          { announceImages: preferredReadAloudAnnounceImages },
+        );
       } catch {
         continue;
       }
@@ -616,10 +751,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
       let prevSentences;
       try {
-        prevSentences = await session.readSectionSentences({
-          sectionIndex: prevIdx,
-          characterOffset: 0,
-        });
+        prevSentences = await session.readSectionSentences(
+          {
+            sectionIndex: prevIdx,
+            characterOffset: 0,
+          },
+          { announceImages: preferredReadAloudAnnounceImages },
+        );
       } catch {
         continue;
       }
@@ -650,6 +788,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
         snapshot.state === 'playing' ? 'playing' : snapshot.state === 'paused' ? 'paused' : 'none',
       );
       if (snapshot.state === 'playing' && snapshot.currentSentence !== null) {
+        lastReadAloudResumePoint = {
+          sectionIndex: snapshot.currentSentence.sectionIndex,
+          characterOffset: snapshot.currentSentence.startOffset,
+        };
         syncReadAloudMediaMetadata(activeSession, snapshot.currentSentence.sectionIndex);
         void activeSession?.highlightReadAloudSentence?.(snapshot.currentSentence)?.catch(() => {});
       } else {
@@ -679,14 +821,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   readerView.setReadAloudRate?.(preferredReadAloudRate);
   readerView.setReadAloudVoices?.(readAloud.getVoices(), preferredReadAloudVoiceURI);
+  readerView.setReadAloudAnnounceImages?.(preferredReadAloudAnnounceImages);
+  readerView.setReadAloudHighlightStyle?.(preferredReadAloudHighlightStyle);
 
   const stopReadAloud = (): void => {
     readAloudRequestToken += 1;
     readAloud.stop();
+    activeSession?.mediaOverlay?.stop();
   };
 
   const handleStopReadAloud = (): void => {
-    if (readAloud.getState() === 'idle') {
+    if (getActiveReadAloudState() === 'idle') {
       return;
     }
     stopReadAloud();
@@ -694,7 +839,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleReadAloudNextSentence = async (): Promise<void> => {
-    if (!activeSession || readAloud.getState() === 'idle') {
+    if (!activeSession || getActiveReadAloudState() === 'idle') {
+      return;
+    }
+    if (isMediaOverlaySession(activeSession)) {
+      activeSession.mediaOverlay!.nextPhrase();
       return;
     }
     if (readAloud.nextSentence()) {
@@ -708,7 +857,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleReadAloudPreviousSentence = async (): Promise<void> => {
-    if (!activeSession || readAloud.getState() === 'idle') {
+    if (!activeSession || getActiveReadAloudState() === 'idle') {
+      return;
+    }
+    if (isMediaOverlaySession(activeSession)) {
+      activeSession.mediaOverlay!.previousPhrase();
       return;
     }
     if (readAloud.previousSentence()) {
@@ -721,6 +874,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const saved = saveReadingPreferences({ readAloudRate: nextRate });
     const applied = readAloud.setRate(saved.readAloudRate ?? DEFAULT_READ_ALOUD_RATE);
     preferredReadAloudRate = applied;
+    activeSession?.mediaOverlay?.setRate(applied);
     readerView.setReadAloudRate?.(applied);
     announceStatus(`Read aloud speed set to ${applied}×.`);
   };
@@ -739,10 +893,57 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const handleReadAloudAnnounceImagesChange = (announceImages: boolean): void => {
+    const saved = saveReadingPreferences({ readAloudAnnounceImages: announceImages });
+    preferredReadAloudAnnounceImages =
+      saved.readAloudAnnounceImages ?? DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES;
+    readerView.setReadAloudAnnounceImages?.(preferredReadAloudAnnounceImages);
+    announceStatus(
+      preferredReadAloudAnnounceImages
+        ? 'Image descriptions will be read aloud.'
+        : 'Image descriptions will be skipped during read aloud.',
+    );
+  };
+
+  const handleReadAloudHighlightStyleChange = (style: ReadAloudHighlightStyle): void => {
+    const saved = saveReadingPreferences({ readAloudHighlightStyle: style });
+    preferredReadAloudHighlightStyle =
+      saved.readAloudHighlightStyle ?? DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE;
+    readerView.setReadAloudHighlightStyle?.(preferredReadAloudHighlightStyle);
+    activeSession?.setReadAloudHighlightStyle?.(preferredReadAloudHighlightStyle);
+    const label =
+      preferredReadAloudHighlightStyle === 'none'
+        ? 'off'
+        : preferredReadAloudHighlightStyle;
+    announceStatus(`Read aloud highlight set to ${label}.`);
+  };
+
   const handleToggleReadAloud = async (): Promise<void> => {
     if (!activeSession) {
       return;
     }
+    if (isMediaOverlaySession(activeSession)) {
+      const overlay = activeSession.mediaOverlay!;
+      const moState = overlay.getSnapshot().state;
+      if (moState === 'playing') {
+        overlay.pause();
+        announceStatus('Read aloud paused.');
+        return;
+      }
+      if (moState === 'paused') {
+        overlay.resume();
+        return;
+      }
+      const pos = activeSession.currentPosition();
+      const savedFragment = loadMediaOverlayFragment(activeBookId, pos.sectionIndex);
+      overlay.setRate(preferredReadAloudRate);
+      const started = await overlay.start(pos.sectionIndex, savedFragment);
+      if (!started) {
+        announceError('Could not start media overlay playback for this section.');
+      }
+      return;
+    }
+
     const currentState = readAloud.getState();
     if (currentState === 'playing') {
       readAloud.pause();
@@ -761,7 +962,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const session = activeSession;
     const token = ++readAloudRequestToken;
     try {
-      const sentences = await session.readSectionSentences();
+      const currentPos = session.currentPosition();
+      const startPos =
+        lastReadAloudResumePoint && lastReadAloudResumePoint.sectionIndex === currentPos.sectionIndex
+          ? lastReadAloudResumePoint
+          : undefined;
+      const sentences = await session.readSectionSentences(startPos, {
+        announceImages: preferredReadAloudAnnounceImages,
+      });
       if (activeSession !== session || token !== readAloudRequestToken) {
         return;
       }
@@ -1141,8 +1349,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
         : null;
 
     if (lastSectionIndex !== null && lastSectionIndex !== position.sectionIndex) {
+      if (!readAloudNavigatingSection && !isExplicitJump && !isSequentialNavigation && !isRestoringHistory) {
+        pushNavigationHistory(lastPositionSnapshot);
+      }
       if (!readAloudNavigatingSection) {
-        stopReadAloud();
+        lastReadAloudResumePoint = null;
+        if (!isMediaOverlayPlaying(session)) {
+          stopReadAloud();
+        }
       }
       readerView.closeExternalLink();
       readerView.closeFootnote();
@@ -1237,6 +1451,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const closeActiveSession = async (): Promise<void> => {
     stopReadAloud();
+    if (unsubscribeMediaOverlay) {
+      unsubscribeMediaOverlay();
+      unsubscribeMediaOverlay = null;
+    }
+    lastMediaOverlayFragment = null;
+    lastReadAloudResumePoint = null;
+    clearNavigationHistory();
     readAloud.setBookLanguage(undefined);
     readAloudMediaSession.clear();
     cancelInFlightSearch();
@@ -1303,14 +1524,65 @@ export function initKathaApp(options?: AppControllerOptions): void {
     return true;
   };
 
+  const handleHistoryBack = async (): Promise<void> => {
+    if (!activeSession || navigationHistory.length === 0) {
+      return;
+    }
+    const target = navigationHistory.pop();
+    readerView.setHistoryBackVisible?.(navigationHistory.length > 0);
+    if (!target) {
+      return;
+    }
+    const session = activeSession;
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    stopReadAloud();
+    isRestoringHistory = true;
+    try {
+      let nextPosition: BookPosition | null = null;
+      if (typeof target.cfi === 'string' && target.cfi.trim().length > 0) {
+        nextPosition = await session.goToCfi(target.cfi, target.sectionIndex);
+      } else if (target.characterOffset > 0 && typeof session.goToCharacterOffset === 'function') {
+        nextPosition = await session.goToCharacterOffset(target.sectionIndex, target.characterOffset);
+      } else {
+        nextPosition = await session.goToSection(target.sectionIndex);
+      }
+      if (activeSession !== session) {
+        return;
+      }
+      const resolved = nextPosition ?? session.currentPosition();
+      readerView.closeExternalLink();
+      readerView.closeFootnote();
+      readerView.updateSectionControls(session, resolved);
+      syncTrackedPosition(resolved);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, resolved);
+      }
+      scheduleWhosWhoRefresh(session, activeBookId, resolved, false);
+      readerView.viewport.focus();
+      announceStatus('Returned to previous reading location.');
+      if (wasMoPlaying && isMediaOverlaySession(session)) {
+        void session.mediaOverlay!.start(resolved.sectionIndex);
+      }
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+    } finally {
+      isRestoringHistory = false;
+    }
+  };
+
   const handleSelectTocItem = async (item: TocItem): Promise<void> => {
     if (!activeSession || item.href === null) {
       return;
     }
-    stopReadAloud();
     const session = activeSession;
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    pushNavigationHistory(session.currentPosition());
+    stopReadAloud();
     readerView.setSelectedTocHref(item.href);
     let nextPosition: BookPosition | null;
+    isExplicitJump = true;
     try {
       nextPosition = await session.goToHref(item.href);
     } catch (err) {
@@ -1320,6 +1592,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         announceError(describeError(err));
       }
       return;
+    } finally {
+      isExplicitJump = false;
     }
     if (activeSession !== session) {
       return;
@@ -1339,6 +1613,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const total = session.sections.length;
       const current = nextPosition.sectionIndex + 1;
       announceStatus(`Moved to "${item.label}", Section ${current} of ${total}.`);
+      if (wasMoPlaying && isMediaOverlaySession(session)) {
+        void session.mediaOverlay!.start(nextPosition.sectionIndex, extractHrefFragment(item.href));
+      }
     } else {
       readerView.setSelectedTocHref(null);
       readerView.syncTocLocation(session, session.currentPosition());
@@ -1350,9 +1627,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) {
       return;
     }
-    stopReadAloud();
     const session = activeSession;
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    pushNavigationHistory(session.currentPosition());
+    stopReadAloud();
     let nextPosition: BookPosition | null;
+    isExplicitJump = true;
     try {
       nextPosition = await session.goToHref(href);
     } catch (err) {
@@ -1360,6 +1640,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         announceError(describeError(err));
       }
       return;
+    } finally {
+      isExplicitJump = false;
     }
     if (activeSession !== session) {
       return;
@@ -1376,6 +1658,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
       readerView.viewport.focus();
       announceStatus(formatSectionAnnouncement(session, nextPosition));
+      if (wasMoPlaying && isMediaOverlaySession(session)) {
+        void session.mediaOverlay!.start(nextPosition.sectionIndex, extractHrefFragment(href));
+      }
     } else {
       announceError('Could not navigate to that note.');
     }
@@ -1435,7 +1720,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!session || !session.goToHeading) {
       return;
     }
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    pushNavigationHistory(session.currentPosition());
     stopReadAloud();
+    isExplicitJump = true;
     try {
       const moved = await session.goToHeading(heading);
       if (activeSession !== session) {
@@ -1455,6 +1743,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         readerView.closeTocIfNarrow();
         ensureFocusInsideViewport();
         announceStatus(`Moved to heading level ${moved.level}: "${moved.text}".`);
+        if (wasMoPlaying && isMediaOverlaySession(session)) {
+          void session.mediaOverlay!.start(position.sectionIndex, moved.id ?? undefined);
+        }
       } else {
         announceError(`Could not navigate to heading "${heading.text}".`);
       }
@@ -1462,6 +1753,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession === session) {
         announceError(describeError(err));
       }
+    } finally {
+      isExplicitJump = false;
     }
   };
 
@@ -1470,7 +1763,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!session || !session.navigateHeading) {
       return;
     }
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    pushNavigationHistory(session.currentPosition());
     stopReadAloud();
+    isExplicitJump = true;
     try {
       const moved = await session.navigateHeading(direction);
       if (activeSession !== session) {
@@ -1489,6 +1785,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         scheduleWhosWhoRefresh(session, activeBookId, position, false);
         ensureFocusInsideViewport();
         announceStatus(`Moved to heading level ${moved.level}: "${moved.text}".`);
+        if (wasMoPlaying && isMediaOverlaySession(session)) {
+          void session.mediaOverlay!.start(position.sectionIndex, moved.id ?? undefined);
+        }
       } else {
         announceStatus(direction === 'next' ? 'No next heading.' : 'No previous heading.');
       }
@@ -1496,6 +1795,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession === session) {
         announceError(describeError(err));
       }
+    } finally {
+      isExplicitJump = false;
     }
   };
 
@@ -1503,8 +1804,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) {
       return;
     }
-    stopReadAloud();
     const session = activeSession;
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    pushNavigationHistory(session.currentPosition());
+    stopReadAloud();
+    isExplicitJump = true;
     try {
       const nextPosition = session.goToPageListItem
         ? await session.goToPageListItem(item)
@@ -1525,6 +1829,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         readerView.closeTocIfNarrow();
         ensureFocusInsideViewport();
         announceStatus(`Moved to print page "${item.label}".`);
+        if (wasMoPlaying && isMediaOverlaySession(session)) {
+          void session.mediaOverlay!.start(nextPosition.sectionIndex, extractHrefFragment(item.href));
+        }
       } else {
         announceError(`Could not navigate to print page "${item.label}".`);
       }
@@ -1532,6 +1839,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession === session) {
         announceError(describeError(err));
       }
+    } finally {
+      isExplicitJump = false;
     }
   };
 
@@ -1570,9 +1879,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) {
       return;
     }
-    stopReadAloud();
     const session = activeSession;
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    pushNavigationHistory(session.currentPosition());
+    stopReadAloud();
     let nextPosition: BookPosition | null;
+    isExplicitJump = true;
     try {
       nextPosition = await session.goToSearchMatch(match);
     } catch (err) {
@@ -1580,6 +1892,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         announceError(describeError(err));
       }
       return;
+    } finally {
+      isExplicitJump = false;
     }
     if (activeSession !== session) {
       return;
@@ -1600,6 +1914,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const total = session.sections.length;
       const current = nextPosition.sectionIndex + 1;
       announceStatus(`Moved to match in ${match.sectionTitle}, Section ${current} of ${total}.`);
+      if (wasMoPlaying && isMediaOverlaySession(session)) {
+        void session.mediaOverlay!.start(nextPosition.sectionIndex);
+      }
     } else {
       announceError('Could not navigate to that search match.');
     }
@@ -1691,9 +2008,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) {
       return;
     }
-    stopReadAloud();
     const session = activeSession;
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    pushNavigationHistory(session.currentPosition());
+    stopReadAloud();
     let nextPosition: BookPosition | null;
+    isExplicitJump = true;
     try {
       nextPosition = await session.goToCfi(bookmark.cfi, bookmark.sectionIndex);
     } catch (err) {
@@ -1701,6 +2021,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         announceError(describeError(err));
       }
       return;
+    } finally {
+      isExplicitJump = false;
     }
     if (activeSession !== session) {
       return;
@@ -1722,6 +2044,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const total = session.sections.length;
       const current = nextPosition.sectionIndex + 1;
       announceStatus(`Moved to bookmark in ${bookmark.sectionTitle}, Section ${current} of ${total}.`);
+      if (wasMoPlaying && isMediaOverlaySession(session)) {
+        void session.mediaOverlay!.start(nextPosition.sectionIndex);
+      }
     } else {
       announceError(`Could not navigate to bookmark in ${bookmark.sectionTitle}.`);
     }
@@ -2013,8 +2338,33 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const showReaderView = (session: BookSession): void => {
+    clearNavigationHistory();
     syncTrackedPosition(session.currentPosition());
     readAloud.setBookLanguage(session.metadata.language);
+    if (unsubscribeMediaOverlay) {
+      unsubscribeMediaOverlay();
+      unsubscribeMediaOverlay = null;
+    }
+    if (session.hasMediaOverlays && session.mediaOverlay) {
+      session.mediaOverlay.setRate(preferredReadAloudRate);
+      unsubscribeMediaOverlay = session.mediaOverlay.subscribe((snapshot) => {
+        if (activeSession !== session) {
+          return;
+        }
+        readerView.setReadAloudState(snapshot.state);
+        status.setPoliteAnnouncementsSuppressed(snapshot.state === 'playing');
+        readAloudMediaSession.setPlaybackState(
+          snapshot.state === 'playing' ? 'playing' : snapshot.state === 'paused' ? 'paused' : 'none',
+        );
+        if (snapshot.sectionIndex >= 0) {
+          syncReadAloudMediaMetadata(session, snapshot.sectionIndex);
+          const frag = extractHrefFragment(snapshot.activeHref);
+          if (frag) {
+            saveMediaOverlayFragment(activeBookId, snapshot.sectionIndex, frag);
+          }
+        }
+      });
+    }
     libraryView.setHidden(true);
     skipLink.setAttribute('href', '#reader-viewport');
     const title = session.metadata.title;
@@ -2023,6 +2373,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     readerView.showSession(session);
     readerView.setReadAloudRate?.(preferredReadAloudRate);
     readerView.setReadAloudVoices?.(readAloud.getVoices(), preferredReadAloudVoiceURI);
+    readerView.setReadAloudAnnounceImages?.(preferredReadAloudAnnounceImages);
+    readerView.setReadAloudHighlightStyle?.(preferredReadAloudHighlightStyle);
   };
 
   const openStoredBook = async (id: string, isStartupRestore = false): Promise<void> => {
@@ -2065,6 +2417,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,
         ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
+        readAloudHighlightStyle: preferredReadAloudHighlightStyle,
         ...(initialPosition !== undefined ? { initialPosition } : {}),
       });
       if (requestToken !== openRequestToken) {
@@ -2098,7 +2451,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         : session.currentLayout() === 'paginated'
           ? ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.'
           : ' Roll-layout book: layout switching is unavailable. Typography settings are unavailable.';
-      announceStatus(`Opened "${session.metadata.title}".${layoutNote}`);
+      const mediaOverlayNote = session.hasMediaOverlays ? ' Media overlays available.' : '';
+      announceStatus(`Opened "${session.metadata.title}".${layoutNote}${mediaOverlayNote}`);
     } catch (err) {
       if (requestToken !== openRequestToken) {
         return;
@@ -2231,6 +2585,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,
         ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
+        readAloudHighlightStyle: preferredReadAloudHighlightStyle,
       });
       if (requestToken !== openRequestToken) {
         await session.close().catch(() => {});
@@ -2288,10 +2643,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
         : session.currentLayout() === 'paginated'
           ? ' Fixed-layout book: layout switching is unavailable. Typography settings are unavailable.'
           : ' Roll-layout book: layout switching is unavailable. Typography settings are unavailable.';
+      const mediaOverlayNote = session.hasMediaOverlays ? ' Media overlays available.' : '';
       if (storageWarning) {
         announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
       } else {
-        announceStatus(`Opened "${session.metadata.title}" and saved to your library.${layoutNote}`);
+        announceStatus(`Opened "${session.metadata.title}" and saved to your library.${layoutNote}${mediaOverlayNote}`);
       }
     } catch (err) {
       if (requestToken !== openRequestToken) {
@@ -2304,37 +2660,53 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const navigatePrevious = (): void => {
     if (!activeSession) return;
-    stopReadAloud();
     const session = activeSession;
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    stopReadAloud();
+    isSequentialNavigation = true;
     const action = isPaginatedNavigation(session) ? session.previousPage() : session.previousSection();
     void action
       .then((pos) => {
         if (pos && activeSession === session) {
           updateSectionControls(session, pos);
+          if (wasMoPlaying && isMediaOverlaySession(session)) {
+            void session.mediaOverlay!.start(pos.sectionIndex);
+          }
         }
       })
       .catch((err: unknown) => {
         if (activeSession === session) {
           announceError(describeError(err));
         }
+      })
+      .finally(() => {
+        isSequentialNavigation = false;
       });
   };
 
   const navigateNext = (): void => {
     if (!activeSession) return;
-    stopReadAloud();
     const session = activeSession;
+    const wasMoPlaying = isMediaOverlayPlaying(session);
+    stopReadAloud();
+    isSequentialNavigation = true;
     const action = isPaginatedNavigation(session) ? session.nextPage() : session.nextSection();
     void action
       .then((pos) => {
         if (pos && activeSession === session) {
           updateSectionControls(session, pos);
+          if (wasMoPlaying && isMediaOverlaySession(session)) {
+            void session.mediaOverlay!.start(pos.sectionIndex);
+          }
         }
       })
       .catch((err: unknown) => {
         if (activeSession === session) {
           announceError(describeError(err));
         }
+      })
+      .finally(() => {
+        isSequentialNavigation = false;
       });
   };
 

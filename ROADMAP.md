@@ -29,7 +29,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
       tree in Playwright)
 - [x] Read-aloud with sentence and word highlight, speed, voice, across chapters, with media session controls
 - [x] Book semantics exposed: headings, lists, tables, image descriptions, language changes, page-list navigation
-- [ ] Score: **DAISY / epubtest.org accessibility test books**: at least 80% of their pass criteria checked
+- [x] Score: **DAISY / epubtest.org accessibility test books**: at least 80% of their pass criteria checked
       automatically and passing
 - [x] Score: zero axe-core violations on every screen, in every theme
 
