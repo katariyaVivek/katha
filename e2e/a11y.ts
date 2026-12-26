@@ -314,6 +314,95 @@ export async function assertKeyboardTabTraversal(
   expect(reachedControls, `expected at least one focusable control in ${modeName}`).toBeGreaterThan(0);
 }
 
+export type ExplicitReadingTheme = 'light' | 'sepia' | 'dark' | 'high-contrast';
+
+export interface ThemeMatrixMode {
+  readonly name: string;
+  readonly theme?: ExplicitReadingTheme;
+  readonly colorScheme: 'light' | 'dark';
+  readonly forcedColors: 'none' | 'active';
+}
+
+export const THEME_MATRIX_MODES: readonly ThemeMatrixMode[] = [
+  {
+    name: 'light theme',
+    theme: 'light',
+    colorScheme: 'light',
+    forcedColors: 'none',
+  },
+  {
+    name: 'sepia theme',
+    theme: 'sepia',
+    colorScheme: 'light',
+    forcedColors: 'none',
+  },
+  {
+    name: 'dark theme',
+    theme: 'dark',
+    colorScheme: 'dark',
+    forcedColors: 'none',
+  },
+  {
+    name: 'high-contrast theme',
+    theme: 'high-contrast',
+    colorScheme: 'dark',
+    forcedColors: 'none',
+  },
+  {
+    name: 'forced-colors active',
+    colorScheme: 'light',
+    forcedColors: 'active',
+  },
+];
+
+export interface RunThemeMatrixSweepOptions extends RunAxeScanOptions {
+  readonly beforeScan?: (page: Page, mode: ThemeMatrixMode) => Promise<void>;
+}
+
+export async function applyThemeMatrixMode(page: Page, mode: ThemeMatrixMode): Promise<void> {
+  await page.emulateMedia({
+    colorScheme: mode.colorScheme,
+    forcedColors: mode.forcedColors,
+  });
+
+  if (mode.theme === undefined) {
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('data-theme');
+    });
+    await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+    return;
+  }
+
+  await page.evaluate((theme) => {
+    const readerView = document.getElementById('reader-view');
+    const themeSelect = document.getElementById('typography-theme') as HTMLSelectElement | null;
+    if (readerView && !readerView.hidden && themeSelect && !themeSelect.disabled) {
+      themeSelect.value = theme;
+      themeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      return;
+    }
+    document.documentElement.setAttribute('data-theme', theme);
+  }, mode.theme);
+
+  await expect(page.locator('html')).toHaveAttribute('data-theme', mode.theme);
+}
+
+export async function runThemeMatrixAxeSweep(
+  page: Page,
+  testInfo: TestInfo,
+  screenLabel: string,
+  options: RunThemeMatrixSweepOptions = {},
+): Promise<void> {
+  const { beforeScan, ...axeOptions } = options;
+  for (const mode of THEME_MATRIX_MODES) {
+    await applyThemeMatrixMode(page, mode);
+    if (beforeScan) {
+      await beforeScan(page, mode);
+    }
+    await runAxeScan(page, testInfo, `${screenLabel} (${mode.name})`, axeOptions);
+  }
+}
+
 export async function checkAccessibility(
   page: Page,
   testInfo: TestInfo,
