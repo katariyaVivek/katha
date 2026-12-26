@@ -1558,6 +1558,7 @@ main#app:focus-visible {
 }
 
 .reader-viewport {
+  position: relative;
   display: flex;
   flex-direction: column;
   width: 100%;
@@ -1585,6 +1586,17 @@ main#app:focus-visible {
 
 foliate-fxl.katha-foliate-view {
   display: flex;
+}
+
+.reader-viewport[data-orientation-rotated='true'] foliate-fxl.katha-foliate-view {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  flex: none;
+  width: var(--fxl-rotated-width, 100%);
+  height: var(--fxl-rotated-height, 100%);
+  transform: translate(-50%, -50%) rotate(90deg);
+  transform-origin: center center;
 }
 
 .footnote-dialog {

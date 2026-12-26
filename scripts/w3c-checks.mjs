@@ -1839,33 +1839,112 @@ async function checkFxlImagesMixed(ctx) {
   };
 }
 
+async function getFxlStageTransform(page) {
+  return page.evaluate(() => {
+    const el = document.querySelector('foliate-fxl');
+    if (!el) return null;
+    const style = window.getComputedStyle(el);
+    return {
+      transform: style.transform || 'none',
+    };
+  });
+}
+
+function parseTransformRotationDegrees(transform) {
+  if (!transform || transform === 'none') return 0;
+  const match = /^matrix\(\s*([^,]+),\s*([^,]+),\s*([^,]+),\s*([^,]+),/.exec(transform.trim());
+  if (!match) return null;
+  const a = Number.parseFloat(match[1]);
+  const b = Number.parseFloat(match[2]);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+  const deg = Math.round((Math.atan2(b, a) * 180) / Math.PI);
+  return ((deg % 360) + 360) % 360;
+}
+
+function isFrameWithinBox(frameBox, containerBox, tolerance = 2) {
+  return (
+    frameBox.x >= containerBox.x - tolerance &&
+    frameBox.y >= containerBox.y - tolerance &&
+    frameBox.x + frameBox.width <= containerBox.x + containerBox.width + tolerance &&
+    frameBox.y + frameBox.height <= containerBox.y + containerBox.height + tolerance
+  );
+}
+
 async function checkFxlOrientationDefault(ctx) {
   const init = await ensureFxlSettled(ctx);
   if (!init.ok) return init.result;
 
-  const landscapeBannerVisible = await ctx.page.locator('#orientation-hint-banner').isVisible();
-  if (landscapeBannerVisible) {
-    return { pass: false, detail: '#orientation-hint-banner was unexpectedly visible in landscape for default/auto orientation' };
+  const landscapeStage = await getFxlStageTransform(ctx.page);
+  const landscapeDeg = parseTransformRotationDegrees(landscapeStage?.transform);
+  if (landscapeDeg !== 0) {
+    return {
+      pass: false,
+      detail: `Expected unrotated stage in landscape for default/auto orientation, got transform=${landscapeStage?.transform ?? 'null'}`,
+    };
+  }
+  const landscapeFrame = init.frames[0];
+  const expectedRatio = landscapeFrame.innerWidth / landscapeFrame.innerHeight;
+  const landscapeRatio = landscapeFrame.box.width / landscapeFrame.box.height;
+  if (
+    landscapeFrame.innerWidth !== 900 ||
+    landscapeFrame.innerHeight !== 600 ||
+    landscapeFrame.box.width <= landscapeFrame.box.height ||
+    Math.abs(landscapeRatio - expectedRatio) > 0.08
+  ) {
+    return {
+      pass: false,
+      detail: `Expected upright 900x600 frame in landscape, got ICB ${landscapeFrame.innerWidth}x${landscapeFrame.innerHeight} box ${Math.round(landscapeFrame.box.width)}x${Math.round(landscapeFrame.box.height)}`,
+    };
+  }
+  if (!isFrameWithinBox(landscapeFrame.box, init.hostBox)) {
+    return {
+      pass: false,
+      detail: `Fixed-layout frame clipped outside host box in landscape`,
+    };
   }
 
   await ctx.page.setViewportSize({ width: 600, height: 1000 });
-  const portraitFrames = await waitForFxlFrames(
-    ctx.page,
-    (frames) => frames.length >= 1 && frames[0].innerWidth === 900 && frames[0].innerHeight === 600,
-    4000,
-  );
-  if (!portraitFrames) {
+  const portraitState = await pollUntil(async () => {
+    const stage = await getFxlStageTransform(ctx.page);
+    const hostBox = await getFxlHostBox(ctx.page);
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (!stage || !hostBox || frames.length === 0) return null;
+    const frame = frames[0];
+    if (frame.innerWidth !== 900 || frame.innerHeight !== 600) return null;
+    return { stage, hostBox, frame };
+  }, 4000);
+  if (!portraitState) {
     return { pass: false, detail: 'Fixed-layout frame did not render in portrait (600x1000) for default/auto orientation' };
   }
 
-  const portraitBannerVisible = await ctx.page.locator('#orientation-hint-banner').isVisible();
-  if (portraitBannerVisible) {
-    return { pass: false, detail: '#orientation-hint-banner was unexpectedly visible in portrait for default/auto orientation' };
+  const portraitDeg = parseTransformRotationDegrees(portraitState.stage.transform);
+  if (portraitDeg !== 0) {
+    return {
+      pass: false,
+      detail: `Expected unrotated stage in portrait for default/auto orientation, got transform=${portraitState.stage.transform}`,
+    };
+  }
+  const portraitFrame = portraitState.frame;
+  const portraitRatio = portraitFrame.box.width / portraitFrame.box.height;
+  if (
+    portraitFrame.box.width <= portraitFrame.box.height ||
+    Math.abs(portraitRatio - expectedRatio) > 0.08
+  ) {
+    return {
+      pass: false,
+      detail: `Expected upright frame geometry in portrait for default/auto orientation, got box ${Math.round(portraitFrame.box.width)}x${Math.round(portraitFrame.box.height)}`,
+    };
+  }
+  if (!isFrameWithinBox(portraitFrame.box, portraitState.hostBox)) {
+    return {
+      pass: false,
+      detail: `Fixed-layout frame clipped outside host box in portrait`,
+    };
   }
 
   return {
     pass: true,
-    detail: 'Rendered default/auto fixed-layout book in landscape and portrait with no orientation hint banner',
+    detail: `Rendered default/auto fixed-layout book upright (0deg) in landscape (${Math.round(landscapeFrame.box.width)}x${Math.round(landscapeFrame.box.height)}) and portrait (${Math.round(portraitFrame.box.width)}x${Math.round(portraitFrame.box.height)})`,
   };
 }
 
@@ -1873,55 +1952,93 @@ async function checkFxlOrientationLandscape(ctx) {
   const init = await ensureFxlSettled(ctx);
   if (!init.ok) return init.result;
 
-  const initialBannerVisible = await ctx.page.locator('#orientation-hint-banner').isVisible();
-  if (initialBannerVisible) {
-    return { pass: false, detail: '#orientation-hint-banner was unexpectedly visible in landscape (1280x800)' };
+  const initialStage = await getFxlStageTransform(ctx.page);
+  const initialDeg = parseTransformRotationDegrees(initialStage?.transform);
+  if (initialDeg !== 0) {
+    return {
+      pass: false,
+      detail: `Expected unrotated stage in landscape (1280x800), got transform=${initialStage?.transform ?? 'null'}`,
+    };
+  }
+  const initialFrame = init.frames[0];
+  const expectedRatio = initialFrame.innerWidth / initialFrame.innerHeight;
+  const initialRatio = initialFrame.box.width / initialFrame.box.height;
+  if (
+    initialFrame.innerWidth !== 900 ||
+    initialFrame.innerHeight !== 600 ||
+    initialFrame.box.width <= initialFrame.box.height ||
+    Math.abs(initialRatio - expectedRatio) > 0.08
+  ) {
+    return {
+      pass: false,
+      detail: `Expected upright 900x600 frame in landscape (1280x800), got ICB ${initialFrame.innerWidth}x${initialFrame.innerHeight} box ${Math.round(initialFrame.box.width)}x${Math.round(initialFrame.box.height)}`,
+    };
   }
 
-  // Switch to portrait viewport: orientation hint banner must appear and mention landscape
+  // Switch to portrait viewport: stage must rotate 90deg with swapped visual dimensions and no clipping
   await ctx.page.setViewportSize({ width: 600, height: 1000 });
-  const shownInPortrait = await pollUntil(async () => {
-    const visible = await ctx.page.locator('#orientation-hint-banner').isVisible();
-    if (!visible) return null;
-    const text = (await ctx.page.locator('#orientation-hint-banner').textContent())?.trim() ?? '';
-    return /landscape/i.test(text) ? text : null;
+  const rotatedState = await pollUntil(async () => {
+    const stage = await getFxlStageTransform(ctx.page);
+    const hostBox = await getFxlHostBox(ctx.page);
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (!stage || !hostBox || frames.length === 0) return null;
+    const deg = parseTransformRotationDegrees(stage.transform);
+    const frame = frames[0];
+    if (deg !== 90 && deg !== 270) return null;
+    if (frame.innerWidth !== 900 || frame.innerHeight !== 600) return null;
+    if (frame.box.height <= frame.box.width) return null;
+    return { deg, transform: stage.transform, hostBox, frame };
   }, 4000);
-  if (!shownInPortrait) {
-    return { pass: false, detail: 'Expected #orientation-hint-banner mentioning landscape in portrait viewport (600x1000)' };
+  if (!rotatedState) {
+    return {
+      pass: false,
+      detail: 'Expected 90deg rotated stage with swapped visual dimensions (height > width) in portrait viewport (600x1000)',
+    };
   }
 
-  // Rotate back to landscape viewport: orientation hint banner must disappear automatically
+  const rotatedRatio = rotatedState.frame.box.height / rotatedState.frame.box.width;
+  if (Math.abs(rotatedRatio - expectedRatio) > 0.08) {
+    return {
+      pass: false,
+      detail: `Expected swapped visual aspect ratio ~${expectedRatio.toFixed(2)} in portrait, got ${rotatedRatio.toFixed(2)} (${Math.round(rotatedState.frame.box.width)}x${Math.round(rotatedState.frame.box.height)})`,
+    };
+  }
+  if (!isFrameWithinBox(rotatedState.frame.box, rotatedState.hostBox)) {
+    return {
+      pass: false,
+      detail: `Rotated fixed-layout frame (${Math.round(rotatedState.frame.box.x)},${Math.round(rotatedState.frame.box.y)} ${Math.round(rotatedState.frame.box.width)}x${Math.round(rotatedState.frame.box.height)}) clipped outside host box (${Math.round(rotatedState.hostBox.x)},${Math.round(rotatedState.hostBox.y)} ${Math.round(rotatedState.hostBox.width)}x${Math.round(rotatedState.hostBox.height)})`,
+    };
+  }
+  const viewportBox = { x: 0, y: 0, width: 600, height: 1000 };
+  if (!isFrameWithinBox(rotatedState.frame.box, viewportBox)) {
+    return {
+      pass: false,
+      detail: `Rotated fixed-layout frame overflowed 600x1000 viewport`,
+    };
+  }
+
+  // Rotate back to landscape viewport: stage must return to unrotated upright geometry
   await ctx.page.setViewportSize({ width: 1280, height: 800 });
-  const hiddenInLandscape = await pollUntil(async () => {
-    const visible = await ctx.page.locator('#orientation-hint-banner').isVisible();
-    return visible ? null : true;
+  const restoredState = await pollUntil(async () => {
+    const stage = await getFxlStageTransform(ctx.page);
+    const frames = await getFxlVisibleFrames(ctx.page);
+    if (!stage || frames.length === 0) return null;
+    const deg = parseTransformRotationDegrees(stage.transform);
+    const frame = frames[0];
+    if (deg !== 0) return null;
+    if (frame.box.width <= frame.box.height) return null;
+    return { frame };
   }, 4000);
-  if (!hiddenInLandscape) {
-    return { pass: false, detail: '#orientation-hint-banner remained visible after resizing to landscape (1280x800)' };
-  }
-
-  // Return to portrait and verify dismiss button hides the banner
-  await ctx.page.setViewportSize({ width: 600, height: 1000 });
-  const reshownInPortrait = await pollUntil(async () => {
-    const visible = await ctx.page.locator('#orientation-hint-banner').isVisible();
-    return visible ? true : null;
-  }, 4000);
-  if (!reshownInPortrait) {
-    return { pass: false, detail: '#orientation-hint-banner did not reappear when returning to portrait viewport' };
-  }
-
-  await ctx.page.locator('#orientation-hint-dismiss').click();
-  const hiddenAfterDismiss = await pollUntil(async () => {
-    const visible = await ctx.page.locator('#orientation-hint-banner').isVisible();
-    return visible ? null : true;
-  }, 4000);
-  if (!hiddenAfterDismiss) {
-    return { pass: false, detail: '#orientation-hint-banner remained visible after clicking #orientation-hint-dismiss' };
+  if (!restoredState) {
+    return {
+      pass: false,
+      detail: 'Fixed-layout stage did not restore unrotated upright geometry after resizing back to landscape (1280x800)',
+    };
   }
 
   return {
     pass: true,
-    detail: 'Orientation hint banner appeared in portrait, hid automatically in landscape, and hid on dismiss',
+    detail: `Rendered landscape fixed-layout upright in 1280x800 (${Math.round(initialFrame.box.width)}x${Math.round(initialFrame.box.height)}), rotated ${rotatedState.deg}deg with swapped box (${Math.round(rotatedState.frame.box.width)}x${Math.round(rotatedState.frame.box.height)}) in 600x1000, and restored upright in 1280x800`,
   };
 }
 
@@ -4735,14 +4852,14 @@ export const W3C_CHECKS = [
     id: 'lay-fxl-orientation-default',
     group: 'lay',
     description:
-      'Verifies omitted `rendition:orientation` defaults to `auto` and renders in both landscape and portrait without showing an orientation hint banner.',
+      'Verifies omitted `rendition:orientation` defaults to `auto` and renders upright with no CSS rotation transform in both landscape (1280x800) and portrait (600x1000) viewports.',
     run: (ctx) => checkFxlOrientationDefault(ctx),
   },
   {
     id: 'lay-fxl-orientation-landscape',
     group: 'lay',
     description:
-      'Verifies `rendition:orientation=landscape` shows the orientation hint banner in a portrait viewport, hides it in a landscape viewport, and hides it on dismiss.',
+      'Verifies `rendition:orientation=landscape` renders unrotated in landscape (1280x800), applies a 90-degree CSS rotation transform with swapped unclipped bounding-box dimensions in portrait (600x1000), and restores upright geometry in landscape.',
     run: (ctx) => checkFxlOrientationLandscape(ctx),
   },
   {
