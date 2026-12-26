@@ -911,7 +911,7 @@ describe('EPUB OPF metadata refines recursion and prefix parsing bounds', () => 
     <dc:title id="t-sub">A Subtitle</dc:title>
     <meta refines="#t-sub" property="title-type">subtitle</meta>
     <dc:creator id="shared-c">Jane Doe</dc:creator>
-    <dc:creator id="shared-c">John Smith</dc:creator>
+    <dc:creator id="shared-c">Author Two</dc:creator>
     <meta refines="#shared-c" property="role" scheme="marc:relators">edt</meta>
     <meta refines="#shared-c" property="file-as">Shared Sort</meta>
     <meta property="customr:layout">pre-paginated</meta>
@@ -943,7 +943,7 @@ describe('EPUB OPF metadata refines recursion and prefix parsing bounds', () => 
     expect(meta.modified).toBe('2026-05-01T12:00:00Z');
     expect(meta.editor).toEqual([
       { name: 'Jane Doe', sortAs: 'Shared Sort', role: 'edt' },
-      { name: 'John Smith', sortAs: 'Shared Sort', role: 'edt' },
+      { name: 'Author Two', sortAs: 'Shared Sort', role: 'edt' },
     ]);
     expect((meta.belongsTo as Record<string, unknown> | undefined)?.collection).toEqual({
       name: 'Great Works',
