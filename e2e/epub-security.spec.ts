@@ -7,6 +7,7 @@ import {
 import {
   createApplicationXmlSpineEpub,
   createBackslashUrlMarkerAttributionsrcEpub,
+  createCssEscapedHyphenImageSetEpub,
   createCssHexEscapeCommentEpub,
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
@@ -256,6 +257,11 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       name: 'createCssHexEscapeCommentEpub (unquoted CSS hex-escape and continuation comment synthesis)',
       fileName: 'css-hex-escape-comment.epub',
       build: createCssHexEscapeCommentEpub,
+    },
+    {
+      name: 'createCssEscapedHyphenImageSetEpub (single-character escaped-hyphen image\\-set and \\-webkit\\-image\\-set)',
+      fileName: 'css-escaped-hyphen-image-set.epub',
+      build: createCssEscapedHyphenImageSetEpub,
     },
     {
       name: 'createBackslashUrlMarkerAttributionsrcEpub (backslash protocol-relative URLs, SVG marker shorthand, and attributionsrc)',

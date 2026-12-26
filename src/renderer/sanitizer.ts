@@ -462,8 +462,9 @@ function stripCssComments(cssText: string): string {
 /**
  * Decodes CSS backslash-newline continuations and CSS Unicode hex escapes (only ASCII
  * identifier characters `[a-zA-Z0-9_-]` outside strings, and non-delimiter characters
- * inside strings) plus obfuscated ASCII letter escapes outside strings, while preserving
- * escaped punctuation/delimiters outside strings and quote/backslash delimiters inside strings.
+ * inside strings) plus single-character ASCII identifier escapes (`[a-zA-Z0-9_-]`) outside
+ * strings, while preserving escaped punctuation/delimiters outside strings and
+ * quote/backslash delimiters inside strings.
  */
 function decodeCssEscapes(cssText: string): string {
   let out = '';
@@ -531,7 +532,7 @@ function decodeCssEscapes(cssText: string): string {
         } else {
           out += next;
         }
-      } else if (/^[a-zA-Z]$/.test(next)) {
+      } else if (/^[a-zA-Z0-9_-]$/.test(next)) {
         out += next;
       } else {
         out += `\\${next}`;

@@ -1792,6 +1792,28 @@ export function createRollLazyImageExternalLinkEpub(): Buffer {
   ]);
 }
 
+/**
+ * SEC-02 fixture: structurally valid EPUB using single-character escaped hyphens (`\-`) in
+ * `image\-set()` and `\-webkit\-image\-set()` rules with remote HTTPS URLs and unsanitized
+ * `data:image/svg+xml` URIs in both `<style>` blocks and inline `style` attributes, alongside
+ * a benign `.w-1\/2` escaped-punctuation selector.
+ */
+export function createCssEscapedHyphenImageSetEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    `<style>
+      .c1 { background-image: image\\-set("https://evil.example/escaped-imgset.png" 1x); }
+      .c2 { background-image: \\-webkit\\-image\\-set('https://evil.example/escaped-webkit.png' 1x); }
+      .c3 { background-image: image\\-set("data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%3E%3Cscript%3Ewindow.__kathaPwned%3Dtrue%3C%2Fscript%3E%3C%2Fsvg%3E" 1x); }
+      .c4 { background-image: \\-webkit\\-image\\-set('data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxyZWN0IHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIvPjwvc3ZnPg==' 1x); }
+      .w-1\\/2 { width: 50%; }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p class="c1 c2 c3 c4 w-1/2" style="background-image: image\\-set('https://evil.example/inline-escaped-imgset.png' 1x)">Escaped-hyphen image-set CSS rules.</p>
+    <div style="background-image: \\-webkit\\-image\\-set('data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E' 1x)">Inline escaped-hyphen SVG data URI.</div>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2209,5 +2231,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Scrolled-continuous FoliateRoll chapter with offscreen loading="lazy" image and external link race',
     expectArchiveValid: true,
     build: createRollLazyImageExternalLinkEpub,
+  },
+  {
+    id: 'css-escaped-hyphen-image-set',
+    invariantId: 'SEC-02',
+    threatCategory: 'Single-character escaped-hyphen image\\-set() and \\-webkit\\-image\\-set() with remote HTTPS and SVG data URIs',
+    expectArchiveValid: true,
+    build: createCssEscapedHyphenImageSetEpub,
   },
 ];
