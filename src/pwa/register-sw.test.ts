@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { registerServiceWorker, type ServiceWorkerContainerLike } from './register-sw';
+import {
+  registerServiceWorker,
+  resolveServiceWorkerPaths,
+  type ServiceWorkerContainerLike,
+} from './register-sw';
 
 describe('registerServiceWorker', () => {
   it('skips registration outside production builds', async () => {
@@ -38,5 +42,38 @@ describe('registerServiceWorker', () => {
 
     expect(register).toHaveBeenCalledTimes(1);
     expect(result).toBeNull();
+  });
+
+  it('registers /katha/sw.js with /katha/ scope when baseUrl is /katha/', async () => {
+    const fakeRegistration = {
+      scope: 'https://katariyavivek.github.io/katha/',
+    } as ServiceWorkerRegistration;
+    const register = vi.fn().mockResolvedValue(fakeRegistration);
+    const serviceWorker: ServiceWorkerContainerLike = { register };
+
+    const result = await registerServiceWorker({
+      isProd: true,
+      baseUrl: '/katha/',
+      serviceWorker,
+    });
+
+    expect(register).toHaveBeenCalledTimes(1);
+    expect(register).toHaveBeenCalledWith('/katha/sw.js', { scope: '/katha/' });
+    expect(result).toBe(fakeRegistration);
+  });
+
+  it('normalizes trailing slash when resolving service worker paths', () => {
+    expect(resolveServiceWorkerPaths('/katha')).toEqual({
+      scriptUrl: '/katha/sw.js',
+      scope: '/katha/',
+    });
+    expect(resolveServiceWorkerPaths('./')).toEqual({
+      scriptUrl: './sw.js',
+      scope: './',
+    });
+    expect(resolveServiceWorkerPaths(undefined)).toEqual({
+      scriptUrl: './sw.js',
+      scope: './',
+    });
   });
 });
