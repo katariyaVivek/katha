@@ -984,4 +984,71 @@ describe('ReaderView.handleContentKeydown', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('hides #highlight-selection-bar while #highlights-panel is open and restores it on close if selection remains active', () => {
+    const dom = installStubDom({ width: 360, height: 640 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    readerView.showSession(createFakeSession('scrolled', true));
+    const selectionBar = dom.elementsById.get('highlight-selection-bar')!;
+    const selectionBarText = dom.elementsById.get('highlight-selection-bar-text')!;
+    const sampleSelection = {
+      sectionIndex: 0,
+      characterOffset: 0,
+      cfi: 'epubcfi(/6/2!/4/2/1:0,/4/2/1:16)',
+      text: 'Call me Ishmael.',
+      sectionTitle: 'Chapter 1',
+      sentenceIndex: 0,
+    };
+
+    expect(selectionBar.hidden).toBe(true);
+
+    // Selecting text while highlights panel is closed shows the bar
+    readerView.setHighlightSelection(sampleSelection);
+    expect(selectionBar.hidden).toBe(false);
+    expect(selectionBarText.textContent).toContain('Call me Ishmael.');
+
+    // Opening highlights panel hides the redundant selection bar
+    readerView.setHighlightsOpen(true);
+    expect(selectionBar.hidden).toBe(true);
+
+    // Updating the selection while highlights panel is open keeps the bar hidden
+    readerView.setHighlightSelection({
+      ...sampleSelection,
+      text: 'Some years ago—never mind how long precisely.',
+    });
+    expect(selectionBar.hidden).toBe(true);
+
+    // Closing highlights panel restores the bar with the latest active selection
+    readerView.setHighlightsOpen(false);
+    expect(selectionBar.hidden).toBe(false);
+    expect(selectionBarText.textContent).toContain('Some years ago');
+
+    // Switching from highlights panel to another panel also restores the bar
+    readerView.setHighlightsOpen(true);
+    expect(selectionBar.hidden).toBe(true);
+    readerView.setTocOpen(true);
+    expect(readerView.isHighlightsOpen()).toBe(false);
+    expect(selectionBar.hidden).toBe(false);
+
+    // Clearing the selection while highlights panel is open keeps the bar hidden after close
+    readerView.setHighlightsOpen(true);
+    readerView.setHighlightSelection(null);
+    readerView.setHighlightsOpen(false);
+    expect(selectionBar.hidden).toBe(true);
+    expect(selectionBarText.textContent).toBe('');
+
+    // Closing highlights panel while reader-view is hidden does not show the bar
+    readerView.setHighlightSelection(sampleSelection);
+    readerView.setHighlightsOpen(true);
+    readerView.setHidden(true);
+    readerView.setHighlightsOpen(false);
+    expect(selectionBar.hidden).toBe(true);
+  });
 });

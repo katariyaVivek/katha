@@ -202,6 +202,7 @@ export function createReaderView(
   let searchOpen = false;
   let bookmarksOpen = false;
   let highlightsOpen = false;
+  let activeHighlightSelection: HighlightSelection | null = null;
   let whosWhoOpen = false;
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
@@ -319,6 +320,7 @@ export function createReaderView(
     readerBody.classList.toggle('is-panel-open', anyPanelOpen);
     mainEl.classList.toggle('has-toc-open', anyPanelOpen);
     mainEl.classList.toggle('has-panel-open', anyPanelOpen);
+    syncHighlightSelectionBar();
   };
 
   const setWhosWhoOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
@@ -1020,20 +1022,29 @@ export function createReaderView(
     callbacks.onReadAloudVoiceChange?.(readAloudSelectedVoiceURI);
   });
 
+  const syncHighlightSelectionBar = (): void => {
+    if (!activeHighlightSelection || root.hidden || highlightsOpen) {
+      selectionBar.hidden = true;
+      if (!activeHighlightSelection || root.hidden) {
+        selectionBarText.textContent = '';
+      }
+      return;
+    }
+    const preview =
+      activeHighlightSelection.text.length > 100
+        ? `${activeHighlightSelection.text.slice(0, 97).trimEnd()}…`
+        : activeHighlightSelection.text;
+    selectionBarText.textContent = `Selected: “${preview}”`;
+    selectionBar.hidden = false;
+  };
+
   const setHighlightSelection = (
     selection: HighlightSelection | null,
     options?: { readonly focusNote?: boolean },
   ): void => {
+    activeHighlightSelection = selection;
     highlightsPanel.setSelection(selection, options);
-    if (!selection || root.hidden) {
-      selectionBar.hidden = true;
-      selectionBarText.textContent = '';
-      return;
-    }
-    const preview =
-      selection.text.length > 100 ? `${selection.text.slice(0, 97).trimEnd()}…` : selection.text;
-    selectionBarText.textContent = `Selected: “${preview}”`;
-    selectionBar.hidden = false;
+    syncHighlightSelectionBar();
   };
 
   root.append(
@@ -1350,6 +1361,7 @@ export function createReaderView(
     isHidden: () => root.hidden,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
+      syncHighlightSelectionBar();
     },
     isTocOpen: () => tocOpen,
     setTocOpen,
