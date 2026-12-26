@@ -1,7 +1,6 @@
 import type { MediaOverlaySession, MediaOverlaySnapshot, MediaOverlayState } from './contract';
 import type { FoliateEngineKind, FoliateRendererElement } from './foliate-lifecycle';
 import type { FoliateRoll } from './foliate-roll';
-import { READ_ALOUD_HIGHLIGHT_ATTR } from './foliate-read-aloud';
 import type { EPUB, FoliateMediaOverlay, FoliateMediaOverlayItem } from './vendor/foliate-js/epub';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
@@ -58,8 +57,9 @@ function findLoadedSectionDocument(
 
 /**
  * Wraps foliate-js `EPUB.getMediaOverlay()` with section synchronization,
- * active-element highlighting (`-epub-media-overlay-active` + `data-katha-read-aloud`),
- * paginated/scrolled viewport following, and subscriber notifications.
+ * active-element highlighting (`-epub-media-overlay-active` + `media:active-class`),
+ * document-level `media:playback-active-class`, paginated/scrolled viewport following,
+ * and subscriber notifications.
  */
 export function createMediaOverlayController(
   options: MediaOverlayControllerOptions,
@@ -76,12 +76,18 @@ export function createMediaOverlayController(
     typeof book.media?.activeClass === 'string' && book.media.activeClass.trim().length > 0
       ? book.media.activeClass.trim()
       : null;
+  const playbackActiveClass =
+    typeof book.media?.playbackActiveClass === 'string' &&
+    book.media.playbackActiveClass.trim().length > 0
+      ? book.media.playbackActiveClass.trim()
+      : null;
 
   let state: MediaOverlayState = 'idle';
   let activeSectionIndex = 0;
   let activeHref: string | null = null;
   let playbackRate = 1;
   let highlightedElement: Element | null = null;
+  let playbackActiveDoc: Document | null = null;
   let highlightToken = 0;
 
   const listeners = new Set<(snapshot: MediaOverlaySnapshot) => void>();
@@ -117,7 +123,40 @@ export function createMediaOverlayController(
       if (customActiveClass && customActiveClass !== DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS) {
         el.classList.remove(customActiveClass);
       }
-      el.removeAttribute(READ_ALOUD_HIGHLIGHT_ATTR);
+    } catch {
+      // Ignore detached document errors
+    }
+  };
+
+  const clearPlaybackActiveClass = (): void => {
+    if (!playbackActiveDoc) {
+      return;
+    }
+    const doc = playbackActiveDoc;
+    playbackActiveDoc = null;
+    if (!playbackActiveClass) {
+      return;
+    }
+    try {
+      doc.documentElement?.classList?.remove(playbackActiveClass);
+    } catch {
+      // Ignore detached document errors
+    }
+  };
+
+  const applyPlaybackActiveClass = (doc: Document | null): void => {
+    if (!playbackActiveClass) {
+      return;
+    }
+    if (playbackActiveDoc && playbackActiveDoc !== doc) {
+      clearPlaybackActiveClass();
+    }
+    if (!doc) {
+      return;
+    }
+    try {
+      doc.documentElement?.classList?.add(playbackActiveClass);
+      playbackActiveDoc = doc;
     } catch {
       // Ignore detached document errors
     }
@@ -177,6 +216,8 @@ export function createMediaOverlayController(
       return;
     }
 
+    applyPlaybackActiveClass(doc);
+
     const targetEl = fragment
       ? (doc.getElementById(fragment) ?? book.getTOCFragment?.(doc, fragment) ?? null)
       : doc.body;
@@ -188,7 +229,6 @@ export function createMediaOverlayController(
     if (customActiveClass && customActiveClass !== DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS) {
       targetEl.classList.add(customActiveClass);
     }
-    targetEl.setAttribute(READ_ALOUD_HIGHLIGHT_ATTR, 'true');
     highlightedElement = targetEl;
 
     if (typeof doc.createRange === 'function') {
@@ -230,8 +270,24 @@ export function createMediaOverlayController(
     }
     // Keep going cleanly if an individual audio resource fails; if idle, ignore.
     if (state !== 'idle') {
+      highlightToken += 1;
       state = 'idle';
       clearElementHighlight();
+      clearPlaybackActiveClass();
+      emit();
+    }
+  };
+
+  const handleEndEvent = (): void => {
+    if (isClosed()) {
+      return;
+    }
+    highlightToken += 1;
+    clearElementHighlight();
+    clearPlaybackActiveClass();
+    if (state !== 'idle' || activeHref !== null) {
+      state = 'idle';
+      activeHref = null;
       emit();
     }
   };
@@ -239,6 +295,7 @@ export function createMediaOverlayController(
   overlay.addEventListener('highlight', handleHighlightEvent);
   overlay.addEventListener('unhighlight', handleUnhighlightEvent);
   overlay.addEventListener('error', handleErrorEvent);
+  overlay.addEventListener('end', handleEndEvent);
 
   const findNextOverlaySection = (fromSectionIndex: number): number => {
     const start = Math.max(0, fromSectionIndex);
@@ -279,6 +336,9 @@ export function createMediaOverlayController(
       rendererEl && targetSection === sectionIndex
         ? findLoadedSectionDocument(rendererEl, targetSection)
         : null;
+    if (loadedDoc) {
+      applyPlaybackActiveClass(loadedDoc);
+    }
 
     if (normalizedFragment && targetSection === sectionIndex) {
       const targetEl = loadedDoc
@@ -387,6 +447,7 @@ export function createMediaOverlayController(
   const stop = (): void => {
     highlightToken += 1;
     clearElementHighlight();
+    clearPlaybackActiveClass();
     if (state === 'idle') {
       return;
     }
@@ -433,6 +494,7 @@ export function createMediaOverlayController(
     overlay.removeEventListener('highlight', handleHighlightEvent);
     overlay.removeEventListener('unhighlight', handleUnhighlightEvent);
     overlay.removeEventListener('error', handleErrorEvent);
+    overlay.removeEventListener('end', handleEndEvent);
     listeners.clear();
   };
 

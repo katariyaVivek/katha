@@ -4,7 +4,7 @@ import {
   extractSpeechSentencesFromDocument,
   mathElementToSpeechText,
 } from './foliate-position';
-import { buildReaderContentStyles } from './foliate-styles';
+import { buildReaderContentStyles, FIXED_LAYOUT_CONTENT_STYLES } from './foliate-styles';
 import {
   DEFAULT_READING_PREFERENCES,
   loadReadingPreferences,
@@ -183,6 +183,53 @@ describe('DAISY accessibility renderer helpers', () => {
 
       const noneCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, undefined, 'none');
       expect(noneCss).toContain('background-color: transparent');
+    });
+
+    it('layers default media overlay CSS with zero specificity and keeps !important overrides for themes, highlight styles, and accessibility media queries', () => {
+      const defaultCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+      const darkMediaIdx = defaultCss.indexOf('@media (prefers-color-scheme: dark)');
+      expect(darkMediaIdx).toBeGreaterThan(-1);
+      const defaultLightSection = defaultCss.slice(0, darkMediaIdx);
+      const mediaQuerySection = defaultCss.slice(darkMediaIdx);
+
+      // Default light mode places color on :where(html) instead of body so playbackActiveClass inherits
+      expect(defaultLightSection).toContain(':where(html) {\n  color: #1f1b16;\n}');
+      expect(defaultLightSection).not.toMatch(/body\s*\{[^}]*color:\s*#1f1b16/);
+
+      // Default light mode uses zero-specificity :where(.-epub-media-overlay-active) without !important
+      const whereMoMatch = defaultLightSection.match(/:where\(\.-epub-media-overlay-active\)\s*\{([^}]*)\}/);
+      expect(whereMoMatch).not.toBeNull();
+      expect(whereMoMatch![1]).toContain('background-color: #fef08a;');
+      expect(whereMoMatch![1]).not.toContain('!important');
+      // TTS Read Aloud spans still keep !important
+      expect(defaultLightSection).toMatch(/span\[data-katha-read-aloud="true"\][^{]*\{[^}]*background-color:\s*#fef08a\s*!important;/);
+
+      // Accessibility media queries keep !important on .-epub-media-overlay-active
+      expect(mediaQuerySection).toMatch(/\.-epub-media-overlay-active\s*\{[^}]*background-color:\s*#4a3700\s*!important;/);
+      expect(mediaQuerySection).toMatch(/\.-epub-media-overlay-active\s*\{[^}]*background-color:\s*#ffea00\s*!important;/);
+      expect(mediaQuerySection).toMatch(/\.-epub-media-overlay-active\s*\{[^}]*background-color:\s*Highlight\s*!important;/);
+
+      // Explicit themes and custom readAloudHighlightStyle keep !important on .-epub-media-overlay-active
+      for (const theme of ['dark', 'high-contrast'] as const) {
+        const themeCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, theme);
+        expect(themeCss).not.toContain(':where(.-epub-media-overlay-active)');
+        expect(themeCss).toMatch(/\.-epub-media-overlay-active\s*\{[^}]*background-color:[^;]+!important;/);
+      }
+      for (const style of ['blue', 'green', 'none'] as const) {
+        const customCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, undefined, style);
+        expect(customCss).not.toContain(':where(.-epub-media-overlay-active)');
+        expect(customCss).toMatch(/\.-epub-media-overlay-active[^{]*\{[^}]*background-color:[^;]+!important;/);
+      }
+
+      // Fixed-layout content styles also use zero-specificity fallback outside forced-colors
+      const fxlForcedIdx = FIXED_LAYOUT_CONTENT_STYLES.indexOf('@media (forced-colors: active)');
+      expect(fxlForcedIdx).toBeGreaterThan(-1);
+      const fxlBase = FIXED_LAYOUT_CONTENT_STYLES.slice(0, fxlForcedIdx);
+      const fxlForced = FIXED_LAYOUT_CONTENT_STYLES.slice(fxlForcedIdx);
+      const fxlWhereMatch = fxlBase.match(/:where\(\.-epub-media-overlay-active\)\s*\{([^}]*)\}/);
+      expect(fxlWhereMatch).not.toBeNull();
+      expect(fxlWhereMatch![1]).not.toContain('!important');
+      expect(fxlForced).toMatch(/\.-epub-media-overlay-active\s*\{[^}]*background-color:\s*Highlight\s*!important;/);
     });
 
     it('scales non-decorative images with fontSize when fontSize differs from 100', () => {

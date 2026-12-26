@@ -650,7 +650,7 @@ class MediaOverlay extends EventTarget {
             const $audio = $($par, 'audio')
             if (!text || !$audio) return arr
             const src = resolve($audio.getAttribute('src'))
-            const begin = parseClock($audio.getAttribute('clipBegin'))
+            const begin = parseClock($audio.getAttribute('clipBegin')) ?? 0
             const end = parseClock($audio.getAttribute('clipEnd'))
             const last = arr.at(-1)
             if (last?.src === src) last.items.push({ text, begin, end })
@@ -727,7 +727,12 @@ class MediaOverlay extends EventTarget {
         this.#audio?.pause()
         const section = this.book.sections[sectionIndex]
         const href = section?.id
-        if (!href) return
+        if (!href) {
+            this.#stop()
+            this.#state = 'stopped'
+            this.dispatchEvent(new CustomEvent('end'))
+            return
+        }
 
         const { mediaOverlay } = section
         if (!mediaOverlay) return this.start(sectionIndex + 1)
@@ -770,7 +775,12 @@ class MediaOverlay extends EventTarget {
             this.start(this.#sectionIndex - 1, (_, i, items) => i === items.length - 1)
     }
     next() {
-        this.#play(this.#audioIndex, this.#itemIndex + 1)
+        const items = this.#activeAudio?.items
+        if (items && this.#itemIndex + 1 < items.length)
+            this.#play(this.#audioIndex, this.#itemIndex + 1).catch(e => this.#error(e))
+        else if (this.#entries && this.#audioIndex + 1 < this.#entries.length)
+            this.#play(this.#audioIndex + 1, 0).catch(e => this.#error(e))
+        else this.start(this.#sectionIndex + 1)
     }
     setVolume(volume) {
         this.#volume = volume
