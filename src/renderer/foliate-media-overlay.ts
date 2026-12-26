@@ -14,7 +14,6 @@ import { choosePreferredVoice, type SpeechSynthesisLike } from '../speech/read-a
 import { normalizeReadAloudVoiceURI } from '../storage/reading-preferences';
 
 export const DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS = '-epub-media-overlay-active';
-export const DEFAULT_MEDIA_OVERLAY_PLAYBACK_ACTIVE_CLASS = '-epub-media-overlay-playing';
 
 export interface MediaOverlayControllerOptions {
   readonly book: EPUB;
@@ -49,6 +48,63 @@ function splitHrefFragment(href: string): { path: string; fragment: string | nul
   } catch {
     return { path, fragment: rawFragment };
   }
+}
+
+function getElementLocalName(el: Element | null | undefined): string {
+  if (!el) {
+    return '';
+  }
+  const raw = typeof el.localName === 'string' && el.localName.length > 0 ? el.localName : el.tagName;
+  return typeof raw === 'string' ? raw.toLowerCase() : '';
+}
+
+function getPlaybackActiveTargets(doc: Document): Element[] {
+  const targets: Element[] = [];
+  const root = doc.documentElement;
+  if (!root) {
+    return targets;
+  }
+  targets.push(root);
+  if (getElementLocalName(root) === 'html') {
+    const bodyChildren = doc.body?.children;
+    if (bodyChildren && bodyChildren.length === 1) {
+      const onlyChild = bodyChildren[0];
+      if (onlyChild && getElementLocalName(onlyChild) === 'svg') {
+        targets.push(onlyChild);
+      }
+    }
+  }
+  return targets;
+}
+
+function isFiniteNonZeroRect(
+  rect: { left: number; top: number; width: number; height: number } | null | undefined,
+): boolean {
+  if (!rect) {
+    return false;
+  }
+  return (
+    Number.isFinite(rect.left) &&
+    Number.isFinite(rect.top) &&
+    Number.isFinite(rect.width) &&
+    Number.isFinite(rect.height) &&
+    (rect.width > 0 || rect.height > 0)
+  );
+}
+
+function hasScrollableRangeRect(range: Range): boolean {
+  if (typeof range.getClientRects === 'function') {
+    const rects = range.getClientRects();
+    for (let i = 0; i < rects.length; i += 1) {
+      if (isFiniteNonZeroRect(rects[i])) {
+        return true;
+      }
+    }
+  }
+  if (typeof range.getBoundingClientRect === 'function') {
+    return isFiniteNonZeroRect(range.getBoundingClientRect());
+  }
+  return false;
 }
 
 function findLoadedSectionDocument(
@@ -164,7 +220,7 @@ export function createMediaOverlayController(
     typeof book.media?.playbackActiveClass === 'string' &&
     book.media.playbackActiveClass.trim().length > 0
       ? book.media.playbackActiveClass.trim()
-      : DEFAULT_MEDIA_OVERLAY_PLAYBACK_ACTIVE_CLASS;
+      : null;
   const resolvedBookLanguage =
     normalizeBookLanguage(options.bookLanguage) ?? normalizeBookLanguage(book.metadata?.language);
 
@@ -225,10 +281,18 @@ export function createMediaOverlayController(
     if (!playbackActiveClass) {
       return;
     }
+    let targets: Element[] = [];
     try {
-      doc.documentElement?.classList?.remove(playbackActiveClass);
+      targets = getPlaybackActiveTargets(doc);
     } catch {
-      // Ignore detached document errors
+      return;
+    }
+    for (const target of targets) {
+      try {
+        target.classList?.remove(playbackActiveClass);
+      } catch {
+        // Ignore detached document errors
+      }
     }
   };
 
@@ -243,7 +307,13 @@ export function createMediaOverlayController(
       return;
     }
     try {
-      doc.documentElement?.classList?.add(playbackActiveClass);
+      const targets = getPlaybackActiveTargets(doc);
+      if (targets.length === 0) {
+        return;
+      }
+      for (const target of targets) {
+        target.classList?.add(playbackActiveClass);
+      }
       playbackActiveDoc = doc;
     } catch {
       // Ignore detached document errors
@@ -323,16 +393,18 @@ export function createMediaOverlayController(
       try {
         const range = doc.createRange();
         range.selectNodeContents(targetEl);
-        const engine = getCurrentEngine();
-        if (engine === 'paginator') {
-          const paginator = rendererEl as Paginator;
-          await paginator.scrollRangeIntoView?.(range);
-        } else if (engine === 'roll') {
-          const roll = rendererEl as FoliateRoll;
-          roll.scrollRangeIntoView?.(sectionIndex, range);
-        } else if (engine === 'fxl') {
-          const fxl = rendererEl as FixedLayout;
-          fxl.scrollRangeIntoView?.(sectionIndex, range);
+        if (hasScrollableRangeRect(range)) {
+          const engine = getCurrentEngine();
+          if (engine === 'paginator') {
+            const paginator = rendererEl as Paginator;
+            await paginator.scrollRangeIntoView?.(range);
+          } else if (engine === 'roll') {
+            const roll = rendererEl as FoliateRoll;
+            roll.scrollRangeIntoView?.(sectionIndex, range);
+          } else if (engine === 'fxl') {
+            const fxl = rendererEl as FixedLayout;
+            fxl.scrollRangeIntoView?.(sectionIndex, range);
+          }
         }
       } catch {
         // Non-fatal in minimal DOM environments

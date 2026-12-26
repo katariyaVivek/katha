@@ -8,11 +8,22 @@ Katha is an experiment: it is built by autonomous coding agents, working from [`
 [`ROADMAP.md`](ROADMAP.md), and measured by outside test suites ([`docs/TEST_SUITES.md`](docs/TEST_SUITES.md)). A
 change reaches `main` only when CI passes and no score goes down.
 
+## Live app (GitHub Pages)
+
+Katha is published automatically from `main` to GitHub Pages at:
+
+- **https://katariyavivek.github.io/katha/**
+
+On every push to `main` (and on manual `workflow_dispatch`), [`.github/workflows/pages.yml`](.github/workflows/pages.yml)
+waits for the commit's **CI passed** check to succeed, builds the app with Vite `base: '/katha/'` (`npm run build:pages`),
+and deploys `dist/` to the `github-pages` environment.
+
 ## Develop
 
 ```sh
 npm ci
 npm run dev
+npm run build:pages   # builds for https://katariyavivek.github.io/katha/ (base: /katha/)
 npm run check
 npm run e2e
 npm run samples:fetch # downloads five public-domain Project Gutenberg EPUBs into .samples/

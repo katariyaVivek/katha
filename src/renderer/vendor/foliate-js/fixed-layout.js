@@ -435,7 +435,14 @@ export class FixedLayout extends HTMLElement {
         if (!frame?.iframe) return false
 
         const rect = typeof range.getBoundingClientRect === 'function' ? range.getBoundingClientRect() : null
-        if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.left)) return false
+        if (
+            !rect ||
+            !Number.isFinite(rect.top) ||
+            !Number.isFinite(rect.left) ||
+            !Number.isFinite(rect.width) ||
+            !Number.isFinite(rect.height) ||
+            (rect.width <= 0 && rect.height <= 0)
+        ) return false
 
         const maxScrollY = Math.max(0, this.scrollHeight - this.clientHeight)
         const maxScrollX = Math.max(0, this.scrollWidth - this.clientWidth)

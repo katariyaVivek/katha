@@ -4,15 +4,15 @@
     "better": "lower"
   },
   "axe.scans": {
-    "value": 358,
+    "value": 360,
     "better": "higher"
   },
   "w3c.passRate": {
-    "value": 0.982353,
+    "value": 0.982558,
     "better": "higher"
   },
   "w3c.covered": {
-    "value": 0.825243,
+    "value": 0.834951,
     "better": "higher"
   },
   "daisy.passRate": {
