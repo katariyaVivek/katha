@@ -1,4 +1,12 @@
-import type { BookMetadata, BookSource, PageListItem, SectionInfo, TextDirection, TocItem } from './contract';
+import {
+  METADATA_LIMITS,
+  type BookMetadata,
+  type BookSource,
+  type PageListItem,
+  type SectionInfo,
+  type TextDirection,
+  type TocItem,
+} from './contract';
 import {
   buildFallbackSpineToc,
   flattenTocLabels,
@@ -20,13 +28,7 @@ import {
   type FoliateMetadata,
 } from './vendor/foliate-js/epub.js';
 
-export const METADATA_LIMITS = {
-  maxTitleLength: 256,
-  maxAuthorLength: 128,
-  maxAuthors: 10,
-  maxLanguageLength: 32,
-  maxFileNameLength: 255,
-} as const;
+export { METADATA_LIMITS };
 
 const archiveTextDecoder = new TextDecoder('utf-8', { fatal: false });
 
@@ -207,6 +209,10 @@ export async function loadValidatedEpub(source: BookSource): Promise<LoadedEpub>
   if (!validation.ok) {
     throw new UnsafeEpubArchiveError(validation.violations);
   }
+
+  // Yield to the event loop between ZIP inflation and EPUB XML parsing so
+  // opening a book does not monopolize the main thread in one long task.
+  await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
   const loader = createValidatedArchiveLoader(validation.entries);
   try {

@@ -1,51 +1,37 @@
 import {
-  AnthropicProviderError,
-  buildAiRelationCorrectionKey,
-  buildChapterAiAnalysisRequest,
-  computeAiRequestKey,
-  createAnthropicAiProvider,
-  createFixtureAiProvider,
   DEFAULT_ANTHROPIC_MODEL,
+  normalizeAnthropicModel,
+} from '../ai/anthropic-models';
+import {
+  buildAiRelationCorrectionKey,
+  EMPTY_AI_BOOK_CORRECTIONS,
+  type AiBookCorrections,
+} from '../ai/corrections-types';
+import type { RecordedAiFixture } from '../ai/fixture-provider';
+import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_PROVIDER,
   DEFAULT_SCENE_ILLUSTRATION_SIZE,
-  EMPTY_AI_BOOK_CORRECTIONS,
-  buildSceneDescription,
-  createBrowserImageProvider,
   getImageProviderDisplayName,
-  ImageProviderError,
-  mergeAiAnalysisWithRules,
-  normalizeAnthropicModel,
   normalizeImageModelForProvider,
   normalizeImageProvider,
-  redactApiKey,
-  redactImageApiKey,
-  testAnthropicApiKey,
-  testImageProviderApiKey,
-  validateAndFilterAiResponse,
-  type AiBookCorrections,
-  type AiProvider,
-  type AiStoryAnalysisRequest,
-  type AiStoryAnalysisResponse,
   type ImageProvider,
   type ImageProviderId,
-  type RecordedAiFixture,
   type SceneIllustrationMimeType,
   type SelectableImageProviderId,
-} from '../ai';
+} from '../ai/image-types';
+import type {
+  AiProvider,
+  AiStoryAnalysisRequest,
+  AiStoryAnalysisResponse,
+} from '../ai/types';
 import { appTitle } from '../app';
 import { createStoryAnalysisRunner } from '../analysis/analysis-runner';
-import { extractQuotations } from '../analysis/quotations';
-import { buildStoryTimeline } from '../analysis/timeline';
 import type { AnalysisQuotationInput, StoryAnalysisResult } from '../analysis/types';
-import {
-  buildWhosWhoCharacters,
-  buildWhosWhoFamilyTree,
-  buildWhosWhoFamilyTreeFromCharacters,
-  findCharacterBySelectedName,
-  type CharacterAppearanceLocation,
-  type WhosWhoCharacter,
-  type WhosWhoCharacterRelation,
+import type {
+  CharacterAppearanceLocation,
+  WhosWhoCharacter,
+  WhosWhoCharacterRelation,
 } from '../analysis/whos-who';
 import {
   createBookRenderer,
@@ -1259,32 +1245,81 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
-  const resolveAiProvider = (): AiProvider | null => {
+  let whosWhoAnalysisPromise:
+    | Promise<[typeof import('../analysis/whos-who'), typeof import('../analysis/timeline')]>
+    | null = null;
+  const loadWhosWhoAnalysis = () => {
+    if (!whosWhoAnalysisPromise) {
+      whosWhoAnalysisPromise = Promise.all([
+        import('../analysis/whos-who'),
+        import('../analysis/timeline'),
+      ]);
+    }
+    return whosWhoAnalysisPromise;
+  };
+
+  let aiStoryModulesPromise:
+    | Promise<
+        [
+          typeof import('../ai/anthropic-provider'),
+          typeof import('../ai/fixture-provider'),
+          typeof import('../ai/story-refinement'),
+          typeof import('../analysis/quotations'),
+        ]
+      >
+    | null = null;
+  const loadAiStoryModules = () => {
+    if (!aiStoryModulesPromise) {
+      aiStoryModulesPromise = Promise.all([
+        import('../ai/anthropic-provider'),
+        import('../ai/fixture-provider'),
+        import('../ai/story-refinement'),
+        import('../analysis/quotations'),
+      ]);
+    }
+    return aiStoryModulesPromise;
+  };
+
+  let imageModulesPromise:
+    | Promise<[typeof import('../ai/image-providers'), typeof import('../ai/scene-description')]>
+    | null = null;
+  const loadImageModules = () => {
+    if (!imageModulesPromise) {
+      imageModulesPromise = Promise.all([
+        import('../ai/image-providers'),
+        import('../ai/scene-description'),
+      ]);
+    }
+    return imageModulesPromise;
+  };
+
+  const resolveAiProvider = async (): Promise<AiProvider | null> => {
     if (!isAiAssistanceActive() || !currentAiSettings) {
       return null;
     }
     if (typeof options?.aiProviderFactory === 'function') {
       return options.aiProviderFactory(currentAiSettings);
     }
+    const [anthropicMod, fixtureMod] = await loadAiStoryModules();
     const testFixtures = (globalThis as GlobalWithAiTestFixtures).__KATHA_AI_TEST_FIXTURES__;
     if (Array.isArray(testFixtures)) {
-      return createFixtureAiProvider(testFixtures);
+      return fixtureMod.createFixtureAiProvider(testFixtures);
     }
     if (typeof testFixtures === 'function') {
       return {
         id: 'fixture',
         displayName: 'Recorded test fixture',
         suggestStoryAnalysis(request, requestOptions) {
-          const requestKey = computeAiRequestKey(request);
+          const requestKey = fixtureMod.computeAiRequestKey(request);
           const resolved = testFixtures(request, requestKey);
-          return createFixtureAiProvider(resolved).suggestStoryAnalysis(request, requestOptions);
+          return fixtureMod.createFixtureAiProvider(resolved).suggestStoryAnalysis(request, requestOptions);
         },
       };
     }
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       return null;
     }
-    return createAnthropicAiProvider({
+    return anthropicMod.createAnthropicAiProvider({
       enabled: true,
       apiKey: currentAiSettings.apiKey!,
       model: normalizeAnthropicModel(currentAiSettings.model),
@@ -1377,6 +1412,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
           }
         }
 
+        const [whosWhoMod, timelineMod] = await loadWhosWhoAnalysis();
+        if (activeSession !== session || token !== whosWhoRequestToken) {
+          return currentWhosWhoCharacters;
+        }
+
         if (!characters || !ruleResult) {
           if (!ruleResult) {
             ruleResult = await analysisRunner.analyze(prefix.text);
@@ -1393,7 +1433,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
           }
 
           if (!characters) {
-            const ruleCharacters = buildWhosWhoCharacters(ruleResult, prefix.sections, session.sections);
+            const ruleCharacters = whosWhoMod.buildWhosWhoCharacters(ruleResult, prefix.sections, session.sections);
             if (bookId && typeof store.saveStoryAnalysis === 'function') {
               void store
                 .saveStoryAnalysis({
@@ -1415,13 +1455,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
               const currentChapterText = prefix.sections[position.sectionIndex] ?? '';
               if (currentChapterText.trim().length > 0) {
+                const [, fixtureMod, refinementMod, quotationsMod] = await loadAiStoryModules();
+                if (activeSession !== session || token !== whosWhoRequestToken) {
+                  return currentWhosWhoCharacters;
+                }
                 let chapterStartInPrefix = 0;
                 for (let i = 0; i < position.sectionIndex && i < prefix.sections.length; i += 1) {
                   chapterStartInPrefix += (prefix.sections[i]?.length ?? 0) + 1;
                 }
                 const chapterEndInPrefix = chapterStartInPrefix + currentChapterText.length;
 
-                allPrefixQuotations = extractQuotations(prefix.text);
+                allPrefixQuotations = quotationsMod.extractQuotations(prefix.text);
                 const chapterQuotations: AnalysisQuotationInput[] = [];
                 const chapterQuoteIds = new Set<string>();
                 for (const q of allPrefixQuotations) {
@@ -1447,7 +1491,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
                   chapterQuoteIds.has(attr.quoteId),
                 );
 
-                const request = buildChapterAiAnalysisRequest({
+                const request = refinementMod.buildChapterAiAnalysisRequest({
                   chapterText: currentChapterText,
                   positionOffset: currentChapterText.length,
                   prefixText: prefix.text,
@@ -1455,7 +1499,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
                   ruleBasedCharacters: ruleResult.characters,
                   ruleBasedAttributions: chapterAttributions,
                 });
-                const requestKey = computeAiRequestKey(request);
+                const requestKey = fixtureMod.computeAiRequestKey(request);
                 const cacheKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}`;
 
                 let rawAiResponse: AiStoryAnalysisResponse | null = null;
@@ -1479,7 +1523,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
                 }
 
                 if (!rawAiResponse) {
-                  const provider = resolveAiProvider();
+                  const provider = await resolveAiProvider();
                   if (provider) {
                     const controller = new AbortController();
                     aiAnalysisAbortController = controller;
@@ -1518,15 +1562,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
                 }
 
                 if (rawAiResponse) {
-                  validatedAiResponse = validateAndFilterAiResponse(request, rawAiResponse, {
+                  validatedAiResponse = refinementMod.validateAndFilterAiResponse(request, rawAiResponse, {
                     prefixText: prefix.text,
                   });
-                  mergedResult = mergeAiAnalysisWithRules(ruleResult, validatedAiResponse, {
+                  mergedResult = refinementMod.mergeAiAnalysisWithRules(ruleResult, validatedAiResponse, {
                     prefixText: prefix.text,
                     quotations: allPrefixQuotations,
                     corrections,
                   });
-                  characters = buildWhosWhoCharacters(mergedResult, prefix.sections, session.sections);
+                  characters = whosWhoMod.buildWhosWhoCharacters(mergedResult, prefix.sections, session.sections);
                 }
               }
             }
@@ -1550,11 +1594,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
         readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
         const effectiveAnalysisResult = mergedResult ?? ruleResult;
         const familyTree = effectiveAnalysisResult
-          ? buildWhosWhoFamilyTree(effectiveAnalysisResult, prefix.sections, session.sections)
-          : buildWhosWhoFamilyTreeFromCharacters(currentWhosWhoCharacters);
+          ? whosWhoMod.buildWhosWhoFamilyTree(effectiveAnalysisResult, prefix.sections, session.sections)
+          : whosWhoMod.buildWhosWhoFamilyTreeFromCharacters(currentWhosWhoCharacters);
         readerView.whosWhoPanel?.setFamilyTree?.(familyTree);
         if (effectiveAnalysisResult) {
-          const timeline = buildStoryTimeline({
+          const timeline = timelineMod.buildStoryTimeline({
             prefixSections: prefix.sections,
             sectionInfos: session.sections,
             analysisResult: effectiveAnalysisResult,
@@ -1596,12 +1640,16 @@ export function initKathaApp(options?: AppControllerOptions): void {
         .catch(() => {});
     }
     if (activeSession && lastWhosWhoRuleResult && lastWhosWhoAiResponse) {
-      const merged = mergeAiAnalysisWithRules(lastWhosWhoRuleResult, lastWhosWhoAiResponse, {
+      const [[whosWhoMod], [, , refinementMod]] = await Promise.all([
+        loadWhosWhoAnalysis(),
+        loadAiStoryModules(),
+      ]);
+      const merged = refinementMod.mergeAiAnalysisWithRules(lastWhosWhoRuleResult, lastWhosWhoAiResponse, {
         prefixText: lastWhosWhoPrefixText,
         quotations: lastWhosWhoQuotations,
         corrections: next,
       });
-      currentWhosWhoCharacters = buildWhosWhoCharacters(
+      currentWhosWhoCharacters = whosWhoMod.buildWhosWhoCharacters(
         merged,
         lastWhosWhoPrefixSections,
         activeSession.sections,
@@ -1926,7 +1974,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (activeSession !== session) {
       return;
     }
-    const matched = findCharacterBySelectedName(characters, trimmed);
+    const [whosWhoMod] = await loadWhosWhoAnalysis();
+    const matched = whosWhoMod.findCharacterBySelectedName(characters, trimmed);
     if (!matched) {
       return;
     }
@@ -3569,8 +3618,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     };
     syncAiSettingsView();
 
+    let anthropicMod: typeof import('../ai/anthropic-provider') | null = null;
     try {
-      const result = await testAnthropicApiKey({
+      anthropicMod = await import('../ai/anthropic-provider');
+      const result = await anthropicMod.testAnthropicApiKey({
         apiKey,
         model: modelToTest,
         signal: controller.signal,
@@ -3589,15 +3640,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       aiTestAbortController = null;
-      if (err instanceof AnthropicProviderError && err.code === 'ABORTED') {
+      if (anthropicMod && err instanceof anthropicMod.AnthropicProviderError && err.code === 'ABORTED') {
         aiTestState = { status: 'idle', message: '' };
         syncAiSettingsView();
         return;
       }
       const message =
-        err instanceof AnthropicProviderError
+        anthropicMod && err instanceof anthropicMod.AnthropicProviderError
           ? err.message
-          : redactApiKey('Could not verify your Anthropic API key. Please try again.', apiKey);
+          : anthropicMod
+            ? anthropicMod.redactApiKey('Could not verify your Anthropic API key. Please try again.', apiKey)
+            : 'Could not verify your Anthropic API key. Please try again.';
       aiTestState = {
         status: 'error',
         message,
@@ -3838,8 +3891,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     };
     syncIllustrationSettingsView();
 
+    let imageMod: typeof import('../ai/image-providers') | null = null;
     try {
-      const result = await testImageProviderApiKey({
+      [imageMod] = await loadImageModules();
+      const result = await imageMod.testImageProviderApiKey({
         provider,
         apiKey,
         model: modelToTest,
@@ -3859,15 +3914,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       illustrationTestAbortController = null;
-      if (err instanceof ImageProviderError && err.code === 'ABORTED') {
+      if (imageMod && err instanceof imageMod.ImageProviderError && err.code === 'ABORTED') {
         illustrationTestState = { status: 'idle', message: '' };
         syncIllustrationSettingsView();
         return;
       }
       const message =
-        err instanceof ImageProviderError
+        imageMod && err instanceof imageMod.ImageProviderError
           ? err.message
-          : redactImageApiKey(`Could not verify your ${providerName} API key. Please try again.`, apiKey);
+          : imageMod
+            ? imageMod.redactImageApiKey(`Could not verify your ${providerName} API key. Please try again.`, apiKey)
+            : `Could not verify your ${providerName} API key. Please try again.`;
       illustrationTestState = {
         status: 'error',
         message,
@@ -3927,6 +3984,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const safeOffset = Math.max(0, position.visibleEndOffset ?? position.characterOffset);
     const apiKey = currentIllustrationSettings?.apiKey ?? null;
 
+    let imageMod: typeof import('../ai/image-providers') | null = null;
     try {
       const prefix =
         typeof session.readPrefixText === 'function'
@@ -3939,14 +3997,20 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
 
-      const { sceneDescription, passage } = buildSceneDescription({
+      const [loadedImageMod, sceneDescMod] = await loadImageModules();
+      imageMod = loadedImageMod;
+      if (activeSession !== session || token !== illustrationRequestToken) {
+        return;
+      }
+
+      const { sceneDescription, passage } = sceneDescMod.buildSceneDescription({
         prefixText: prefix.text,
         chapterTitle: sectionTitle,
       });
 
       const provider =
         options?.imageProvider ??
-        createBrowserImageProvider({
+        loadedImageMod.createBrowserImageProvider({
           provider: selectedImageProvider,
           enabled: isIllustrationsEnabled(),
           apiKey,
@@ -3999,13 +4063,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession !== session || token !== illustrationRequestToken) {
         return;
       }
-      if (err instanceof ImageProviderError && err.code === 'ABORTED') {
+      if (imageMod && err instanceof imageMod.ImageProviderError && err.code === 'ABORTED') {
         return;
       }
       const message =
-        err instanceof ImageProviderError
+        imageMod && err instanceof imageMod.ImageProviderError
           ? err.message
-          : redactImageApiKey('Could not generate a scene illustration right now.', apiKey);
+          : imageMod
+            ? imageMod.redactImageApiKey('Could not generate a scene illustration right now.', apiKey)
+            : 'Could not generate a scene illustration right now.';
       announceError(message);
     }
   };

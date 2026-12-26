@@ -407,3 +407,17 @@ export function extractPrefixText(
     text: sections.join('\n'),
   };
 }
+
+export const TOC_LIMITS = {
+  maxNodes: 2_000,
+  maxDepth: 16,
+  maxLabelLength: 256,
+} as const;
+
+export const METADATA_LIMITS = {
+  maxTitleLength: 256,
+  maxAuthorLength: 128,
+  maxAuthors: 10,
+  maxLanguageLength: 32,
+  maxFileNameLength: 255,
+} as const;

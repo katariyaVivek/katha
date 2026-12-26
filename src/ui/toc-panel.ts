@@ -5,7 +5,7 @@ import {
   type PageListItem,
   type SectionInfo,
   type TocItem,
-} from '../renderer';
+} from '../renderer/contract';
 
 export type TocPanelTab = 'contents' | 'headings' | 'pages';
 

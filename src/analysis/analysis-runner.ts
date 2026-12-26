@@ -1,5 +1,4 @@
 import type { AnalysisWorkerRequest, AnalysisWorkerResponse } from './analysis-worker';
-import { analyzeStory } from './index';
 import type { StoryAnalysisResult } from './types';
 
 export interface StoryAnalysisRunner {
@@ -67,11 +66,20 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
           reject(new Error('StoryAnalysisRunner has been destroyed.'));
           return;
         }
-        try {
-          resolve(analyzeStory({ text }));
-        } catch (err) {
-          reject(err);
-        }
+        void import('./index').then(
+          ({ analyzeStory }) => {
+            if (destroyed) {
+              reject(new Error('StoryAnalysisRunner has been destroyed.'));
+              return;
+            }
+            try {
+              resolve(analyzeStory({ text }));
+            } catch (err) {
+              reject(err);
+            }
+          },
+          reject,
+        );
       });
       pendingIdleCancels.add(cancel);
     });

@@ -63,10 +63,10 @@ export {
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   FONT_SIZE_STEP,
+  METADATA_LIMITS,
+  TOC_LIMITS,
 } from './contract';
-export { FoliateBookRenderer, inspectEpubMetadata, type FoliateRendererOptions } from './foliate-adapter';
-export { METADATA_LIMITS } from './foliate-loader';
-export { TOC_LIMITS } from './foliate-toc';
+export type { FoliateRendererOptions } from './foliate-adapter';
 export {
   EPUB_ARCHIVE_LIMITS,
   UnsafeEpubArchiveError,
@@ -83,9 +83,4 @@ export {
   type ValidatedExternalAnchorUri,
 } from './sanitizer';
 
-import type { BookRenderer } from './contract';
-import { FoliateBookRenderer, type FoliateRendererOptions } from './foliate-adapter';
-
-export function createBookRenderer(options?: FoliateRendererOptions): BookRenderer {
-  return new FoliateBookRenderer(options);
-}
+export { createBookRenderer, inspectEpubMetadata } from './lazy-renderer';

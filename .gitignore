@@ -6,5 +6,6 @@ dist/
 scores/latest.json
 test-results/
 playwright-report/
+reports/
 .env
 .env.*
