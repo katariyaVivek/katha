@@ -8,16 +8,19 @@ export interface HighlightsPanelCallbacks {
   readonly onSelectHighlight: (highlight: StoredHighlight) => void;
   readonly onSaveHighlightNote: (highlight: StoredHighlight, note: string) => void;
   readonly onRemoveHighlight: (highlight: StoredHighlight) => void;
+  readonly onExportNotes?: () => void;
 }
 
 export interface HighlightsPanel {
   readonly root: HTMLElement;
   readonly heading: HTMLHeadingElement;
   readonly count: HTMLParagraphElement;
+  readonly exportButton: HTMLButtonElement;
   readonly emptyState: HTMLParagraphElement;
   readonly list: HTMLOListElement;
   readonly noteInput: HTMLTextAreaElement;
   setHidden(hidden: boolean): void;
+  setCanExport?(canExport: boolean): void;
   setSelection(selection: HighlightSelection | null, options?: { readonly focusNote?: boolean }): void;
   setHighlights(highlights: readonly StoredHighlight[], activeHighlightId?: string | null): void;
   setActiveHighlight(highlightId: string | null): void;
@@ -97,7 +100,24 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
   count.className = 'highlights-count';
   count.textContent = formatHighlightCount(0);
 
-  header.append(heading, count);
+  const headerActions = document.createElement('div');
+  headerActions.className = 'highlight-item-actions';
+
+  const exportButton = document.createElement('button');
+  exportButton.id = 'highlights-export-button';
+  exportButton.type = 'button';
+  exportButton.className = 'button';
+  exportButton.textContent = 'Export notes';
+  exportButton.disabled = true;
+  exportButton.addEventListener('click', () => {
+    if (exportButton.disabled) {
+      return;
+    }
+    callbacks.onExportNotes?.();
+  });
+
+  headerActions.append(exportButton);
+  header.append(heading, count, headerActions);
 
   const body = document.createElement('div');
   body.className = 'highlights-body';
@@ -466,10 +486,21 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
     }
   };
 
+  const setCanExport = (canExport: boolean): void => {
+    if (!canExport) {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (activeEl === exportButton && !root.hidden) {
+        heading.focus();
+      }
+    }
+    exportButton.disabled = !canExport;
+  };
+
   return {
     root,
     heading,
     count,
+    exportButton,
     emptyState,
     list,
     noteInput,
@@ -480,6 +511,7 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
         renderHighlightsList();
       }
     },
+    setCanExport,
     setSelection(selection: HighlightSelection | null, options?: { readonly focusNote?: boolean }): void {
       currentSelection = selection;
       if (!selection) {
@@ -562,6 +594,7 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
       noteInput.value = '';
       syncSelectionUi();
       count.textContent = formatHighlightCount(0);
+      setCanExport(false);
       emptyState.hidden = false;
       list.hidden = true;
       list.replaceChildren();

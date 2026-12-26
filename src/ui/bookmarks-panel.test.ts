@@ -14,6 +14,7 @@ interface StubElement extends StubNode {
   type: string;
   className: string;
   hidden: boolean;
+  disabled: boolean;
   tabIndex: number;
   readonly dataset: Record<string, string>;
   readonly attributes: Record<string, string>;
@@ -56,6 +57,7 @@ function installStubDom() {
       className: '',
       textContent: '',
       hidden: false,
+      disabled: false,
       tabIndex: 0,
       dataset: {},
       attributes: {},
@@ -299,5 +301,40 @@ describe('bookmarks-panel', () => {
       'Remove bookmark in Chapter 2: Evening',
     ]);
     expect(new Set(labels).size).toBe(labels.length);
+  });
+
+  it('renders an Export notes button that stays disabled when empty and moves focus to heading if disabled while focused', () => {
+    const dom = installStubDom();
+    const onExportNotes = vi.fn();
+    const panel = createBookmarksPanel({
+      onSelectBookmark: vi.fn(),
+      onRemoveBookmark: vi.fn(),
+      onExportNotes,
+    });
+
+    panel.setHidden(false);
+    expect(panel.exportButton.id).toBe('bookmarks-export-button');
+    expect(panel.exportButton.textContent).toBe('Export notes');
+    expect(panel.exportButton.disabled).toBe(true);
+
+    const exportBtnStub = panel.exportButton as unknown as StubElement;
+    exportBtnStub.listeners.click?.[0]?.({});
+    expect(onExportNotes).not.toHaveBeenCalled();
+
+    panel.setCanExport?.(true);
+    expect(panel.exportButton.disabled).toBe(false);
+    exportBtnStub.listeners.click?.[0]?.({});
+    expect(onExportNotes).toHaveBeenCalledTimes(1);
+
+    panel.exportButton.focus();
+    expect(dom.getActiveElement()).toBe(panel.exportButton);
+
+    panel.setCanExport?.(false);
+    expect(panel.exportButton.disabled).toBe(true);
+    expect(dom.getActiveElement()).toBe(panel.heading);
+
+    panel.setCanExport?.(true);
+    panel.clear();
+    expect(panel.exportButton.disabled).toBe(true);
   });
 });
