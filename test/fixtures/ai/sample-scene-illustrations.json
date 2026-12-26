@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "defaultFixture": {
+    "id": "harbor-dusk-default",
+    "description": "Deterministic offline book-plate illustration for recorded-fixture tests.",
+    "provider": "fixture",
+    "model": "recorded-fixture-v1",
+    "source": "ai",
+    "mimeType": "image/png",
+    "imageBase64": "iVBORw0KGgoAAAANSUhEUgAAAKAAAABkCAIAAACO1KzYAAABPklEQVR42u3RMWoCURiFURcjBCHYZCxsImgnRMRCrCSQxkLE0qSyzHpck4uwtEgbGRh8b/R/B74FXO7pTEcDBa7jAsAKAVyNPxUmwIAFWIAFWIAFWIALBx5/bBQmwIAFWIAFWIAF+LG6nE+3AhxZN5sx4HZoszEDBqyUuqmN/wGer/ZqXAPdvxLtAQxYgAUYMGDAgAEDBgwYsDIbpxsDuH3jpEsAlwe8/jroLtXSZtgAuDXjPAMABw8wYAEWYAEWYAEWYMCKDLzdHRUmwIAFWIAFWIAFWIABC7CeFvj1pRs1wMGBf75/SwswYMCAAQMGDBgwYMCAAQMuHLhbTRUmwIAFWIAFWIB1B+DecKYwAQYswAIswAIswKoD7r8vFCbAgAVYgAVYgAVYdcBvk6XCBBiwAAuwHgZYIQMMWM/cFYfoQ3C2su8XAAAAAElFTkSuQmCC"
+  },
+  "fixtures": []
+}

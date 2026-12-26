@@ -496,4 +496,89 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(testStatus.hidden).toBe(false);
     expect(testStatus.textContent).toContain('Connection succeeded');
   });
+
+  it('renders Settings > AI > Illustrations off by default, supports provider/model selection, key masking, and one-step removal', () => {
+    const dom = installStubDocument();
+    const onToggleIllustrationsEnabled = vi.fn();
+    const onSelectIllustrationProvider = vi.fn();
+    const onSelectIllustrationModel = vi.fn();
+    const onSaveIllustrationKey = vi.fn();
+    const onRemoveIllustrationKey = vi.fn();
+
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onThemeChange: vi.fn(),
+      onReset: vi.fn(),
+      onToggleIllustrationsEnabled,
+      onSelectIllustrationProvider,
+      onSelectIllustrationModel,
+      onSaveIllustrationKey,
+      onRemoveIllustrationKey,
+    });
+
+    const toggle = dom.elementsById.get('ai-illustrations-enabled-toggle')!;
+    const providerSelect = dom.elementsById.get('ai-illustrations-provider')!;
+    const modelSelect = dom.elementsById.get('ai-illustrations-model')!;
+    const keyInput = dom.elementsById.get('ai-illustrations-api-key-input')!;
+    const keyForm = dom.elementsById.get('ai-illustrations-key-form')!;
+    const keyError = dom.elementsById.get('ai-illustrations-key-error')!;
+    const removeButton = dom.elementsById.get('ai-illustrations-remove-key')!;
+    const disclosure = dom.elementsById.get('ai-illustrations-disclosure')!;
+    const savedMask = dom.elementsById.get('ai-illustrations-saved-key-mask')!;
+
+    // Default state: off, toggle disabled until key saved, plain-language disclosure present
+    const collectStubText = (node: StubElement): string =>
+      [node.textContent, ...node.children.map(collectStubText)].join(' ');
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(true);
+    expect(removeButton.hidden).toBe(true);
+    const disclosureText = collectStubText(disclosure);
+    expect(disclosureText).toContain('costs you money');
+    expect(disclosureText).toContain('short scene description');
+
+    // Submitting blank key shows validation error and does not call handler
+    keyInput.value = '   ';
+    keyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveIllustrationKey).not.toHaveBeenCalled();
+    expect(keyError.hidden).toBe(false);
+
+    // Submitting a key clears the input and calls onSaveIllustrationKey
+    keyInput.value = 'img-demo-key-9999';
+    keyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveIllustrationKey).toHaveBeenCalledWith('img-demo-key-9999');
+    expect(keyInput.value).toBe('');
+    expect(keyError.hidden).toBe(true);
+
+    // Switching provider updates options and notifies controller
+    providerSelect.value = 'google';
+    providerSelect.dispatch('change');
+    expect(onSelectIllustrationProvider).toHaveBeenCalledWith('google');
+
+    // Switching model notifies controller
+    modelSelect.value = 'imagen-3.0-fast-generate-001';
+    modelSelect.dispatch('change');
+    expect(onSelectIllustrationModel).toHaveBeenCalledWith('imagen-3.0-fast-generate-001');
+
+    // Updating settings with a saved key enables toggle, shows masked key, and enables one-step removal
+    panel.setIllustrationSettings?.({
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••9999',
+      provider: 'google',
+      model: 'imagen-3.0-fast-generate-001',
+    });
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(true);
+    expect(savedMask.textContent).toContain('••••••••9999');
+    expect(removeButton.hidden).toBe(false);
+
+    // Toggling off invokes callback
+    toggle.checked = false;
+    toggle.dispatch('change');
+    expect(onToggleIllustrationsEnabled).toHaveBeenCalledWith(false);
+
+    // Clicking Remove illustration key calls onRemoveIllustrationKey in one step
+    removeButton.dispatch('click');
+    expect(onRemoveIllustrationKey).toHaveBeenCalledTimes(1);
+  });
 });

@@ -29,6 +29,47 @@ export {
   type RecordedAiFixture,
 } from './fixture-provider';
 export {
+  base64ToBytes,
+  buildSceneIllustrationPrompt,
+  computeImageRequestKey,
+  createDefaultFixtureImageProvider,
+  createFixtureImageProvider,
+  validateSceneIllustrationResponse,
+  type FixtureImageProviderOptions,
+  type RecordedImageFixture,
+  type RecordedImageFixturePayload,
+} from './fixture-image-provider';
+export {
+  DEFAULT_IMAGE_MODEL,
+  DEFAULT_IMAGE_PROVIDER,
+  DEFAULT_SCENE_ILLUSTRATION_SIZE,
+  IMAGE_PROVIDER_OPTIONS,
+  getImageModelsForProvider,
+  getImageProviderDisplayName,
+  getImageProviderOption,
+  isImageProviderId,
+  isSelectableImageProviderId,
+  normalizeImageModelForProvider,
+  normalizeImageProvider,
+  type ImageModelOption,
+  type ImageProvider,
+  type ImageProviderId,
+  type ImageProviderOption,
+  type SceneIllustrationMimeType,
+  type SceneIllustrationRequest,
+  type SceneIllustrationResponse,
+  type SceneIllustrationSize,
+  type SelectableImageProviderId,
+} from './image-types';
+export {
+  DEFAULT_MAX_SCENE_DESCRIPTION_CHARS,
+  DEFAULT_MAX_SCENE_PASSAGE_CHARS,
+  buildSceneDescription,
+  buildSceneDescriptionUpToPosition,
+  type SceneDescriptionInput,
+  type SceneDescriptionResult,
+} from './scene-description';
+export {
   buildAiRelationCorrectionKey,
   buildChapterAiAnalysisRequest,
   EMPTY_AI_BOOK_CORRECTIONS,

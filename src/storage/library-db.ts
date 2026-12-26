@@ -5,6 +5,14 @@
  * across reloads and restarts with zero server dependency.
  */
 
+import {
+  isImageProviderId,
+  normalizeImageModelForProvider,
+  normalizeImageProvider,
+  type ImageProviderId,
+  type SceneIllustrationMimeType,
+  type SelectableImageProviderId,
+} from '../ai/image-types';
 import type { AiBookCorrections } from '../ai/story-refinement';
 import type { AiStoryAnalysisResponse } from '../ai/types';
 import type { WhosWhoCharacter } from '../analysis/whos-who';
@@ -35,6 +43,10 @@ export interface LibraryStorageLimits {
   readonly maxAnalysisCacheEntries: number;
   readonly maxAnalysisCacheEntryBytes: number;
   readonly maxAnalysisCacheBytes: number;
+  readonly maxIllustrationsPerBook: number;
+  readonly maxTotalIllustrations: number;
+  readonly maxIllustrationBytes: number;
+  readonly maxTotalIllustrationBytes: number;
 }
 
 export const ANALYSIS_CACHE_VERSION = 2;
@@ -67,6 +79,10 @@ export const DEFAULT_LIBRARY_STORAGE_LIMITS: LibraryStorageLimits = {
   maxAnalysisCacheEntries: ANALYSIS_CACHE_LIMITS.maxTotalEntries,
   maxAnalysisCacheEntryBytes: ANALYSIS_CACHE_LIMITS.maxEntryBytes,
   maxAnalysisCacheBytes: ANALYSIS_CACHE_LIMITS.maxTotalBytes,
+  maxIllustrationsPerBook: 50,
+  maxTotalIllustrations: 500,
+  maxIllustrationBytes: 10 * 1024 * 1024, // 10 MiB
+  maxTotalIllustrationBytes: 100 * 1024 * 1024, // 100 MiB
 };
 
 export const LIBRARY_METADATA_LIMITS = {
@@ -88,6 +104,15 @@ export const HIGHLIGHT_LIMITS = {
   maxSectionTitleLength: 256,
   maxTextLength: 1000,
   maxNoteLength: 4000,
+} as const;
+
+export const ILLUSTRATION_LIMITS = {
+  maxIdLength: MAX_STORAGE_ID_LENGTH,
+  maxSectionTitleLength: 256,
+  maxAltTextLength: 2000,
+  maxPassageLength: 2000,
+  maxPromptLength: 2000,
+  maxModelLength: 128,
 } as const;
 
 /** Maximum allowed length (in UTF-16 code units) for persisted reading-position CFI strings. */
@@ -269,6 +294,59 @@ export interface SaveAiSettingsInput {
   readonly updatedAt?: number;
 }
 
+export interface StoredIllustrationSettings {
+  readonly key: 'illustrations';
+  readonly enabled: boolean;
+  readonly provider: SelectableImageProviderId;
+  readonly model: string;
+  readonly apiKey: string | null;
+  readonly updatedAt: number;
+}
+
+export interface SaveIllustrationSettingsInput {
+  readonly enabled: boolean;
+  readonly provider?: SelectableImageProviderId;
+  readonly model?: string;
+  readonly apiKey: string | null;
+  readonly updatedAt?: number;
+}
+
+export interface StoredSceneIllustration {
+  readonly id: string;
+  readonly bookId: string;
+  readonly sectionIndex: number;
+  readonly sectionTitle: string;
+  readonly characterOffset: number;
+  readonly cfi?: string;
+  readonly altText: string;
+  readonly passage: string;
+  readonly promptUsed: string;
+  readonly provider: ImageProviderId;
+  readonly model: string;
+  readonly source: 'ai';
+  readonly mimeType: SceneIllustrationMimeType;
+  readonly imageData: ArrayBuffer;
+  readonly createdAt: number;
+}
+
+export interface SaveSceneIllustrationInput {
+  readonly id?: string;
+  readonly bookId: string;
+  readonly sectionIndex: number;
+  readonly sectionTitle: string;
+  readonly characterOffset: number;
+  readonly cfi?: string;
+  readonly altText: string;
+  readonly passage: string;
+  readonly promptUsed: string;
+  readonly provider: ImageProviderId;
+  readonly model: string;
+  readonly source?: 'ai';
+  readonly mimeType: SceneIllustrationMimeType;
+  readonly imageData: ArrayBuffer | Uint8Array;
+  readonly createdAt?: number;
+}
+
 /**
  * Masks an API key for safe display in the UI.
  * Never returns the full plaintext key; reveals at most the last 4 characters for keys > 8 characters.
@@ -318,7 +396,7 @@ export class LibraryStorageError extends Error {
 }
 
 const DEFAULT_DB_NAME = 'katha-library';
-export const LIBRARY_DB_VERSION = 6;
+export const LIBRARY_DB_VERSION = 7;
 const DB_VERSION = LIBRARY_DB_VERSION;
 const STORE_BOOKS = 'books';
 const STORE_BLOBS = 'blobs';
@@ -331,8 +409,11 @@ const HIGHLIGHTS_BY_BOOK_INDEX = 'by_bookId';
 const STORE_ANALYSIS_CACHE = 'analysisCache';
 const ANALYSIS_CACHE_BY_BOOK_INDEX = 'by_bookId';
 const STORE_AI_SETTINGS = 'aiSettings';
+const STORE_ILLUSTRATIONS = 'illustrations';
+const ILLUSTRATIONS_BY_BOOK_INDEX = 'by_bookId';
 const ACTIVE_SESSION_KEY = 'active' as const;
 const AI_SETTINGS_KEY = 'ai' as const;
+const ILLUSTRATION_SETTINGS_KEY = 'illustrations' as const;
 
 function classifyStorageError(err: unknown, fallbackMessage: string): LibraryStorageError {
   if (err instanceof LibraryStorageError) {
@@ -536,6 +617,124 @@ function validateAndNormalizeHighlightInput(input: SaveHighlightInput): StoredHi
 
 function sortHighlights(highlights: readonly StoredHighlight[]): StoredHighlight[] {
   return [...highlights].sort(
+    (a, b) =>
+      a.sectionIndex - b.sectionIndex ||
+      a.characterOffset - b.characterOffset ||
+      a.createdAt - b.createdAt ||
+      a.id.localeCompare(b.id),
+  );
+}
+
+function createIllustrationId(): string {
+  if (typeof globalThis.crypto?.randomUUID === 'function') {
+    return globalThis.crypto.randomUUID();
+  }
+  return `illustration-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function isIllustrationMimeType(value: unknown): value is SceneIllustrationMimeType {
+  return (
+    value === 'image/png' ||
+    value === 'image/jpeg' ||
+    value === 'image/webp' ||
+    value === 'image/svg+xml'
+  );
+}
+
+function normalizeIllustrationText(value: unknown, maxLength: number): string {
+  if (typeof value !== 'string') {
+    return '';
+  }
+  const collapsed = value.replace(/\s+/g, ' ').trim();
+  if (collapsed.length === 0) {
+    return '';
+  }
+  return clampMetadataString(collapsed, maxLength);
+}
+
+function validateAndNormalizeIllustrationInput(
+  input: SaveSceneIllustrationInput,
+  maxImageBytes: number,
+): StoredSceneIllustration {
+  const bookId = typeof input.bookId === 'string' ? input.bookId.trim() : '';
+  if (bookId.length === 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save scene illustration: missing book identifier.');
+  }
+  if (bookId.length > ILLUSTRATION_LIMITS.maxIdLength) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save scene illustration: book identifier is too long.');
+  }
+  if (!Number.isInteger(input.sectionIndex) || input.sectionIndex < 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save scene illustration: invalid section index.');
+  }
+  if (!Number.isInteger(input.characterOffset) || input.characterOffset < 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save scene illustration: invalid character offset.');
+  }
+
+  const rawId = typeof input.id === 'string' ? input.id.trim() : '';
+  if (rawId.length > ILLUSTRATION_LIMITS.maxIdLength) {
+    throw new LibraryStorageError(
+      'STORAGE_ERROR',
+      'Could not save scene illustration: illustration identifier is too long.',
+    );
+  }
+  const id = rawId.length > 0 ? rawId : createIllustrationId();
+
+  const clampedTitle =
+    typeof input.sectionTitle === 'string'
+      ? clampMetadataString(input.sectionTitle, ILLUSTRATION_LIMITS.maxSectionTitleLength)
+      : '';
+  const sectionTitle = clampedTitle.length > 0 ? clampedTitle : `Section ${input.sectionIndex + 1}`;
+  const safeCfi = normalizeReadingPositionCfi(input.cfi);
+
+  const altText = normalizeIllustrationText(input.altText, ILLUSTRATION_LIMITS.maxAltTextLength);
+  if (altText.length === 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save scene illustration: alt text is empty.');
+  }
+  const passage = normalizeIllustrationText(input.passage, ILLUSTRATION_LIMITS.maxPassageLength);
+  const promptUsed =
+    normalizeIllustrationText(input.promptUsed, ILLUSTRATION_LIMITS.maxPromptLength) || altText;
+  const provider: ImageProviderId = isImageProviderId(input.provider) ? input.provider : 'fixture';
+  const model =
+    normalizeIllustrationText(input.model, ILLUSTRATION_LIMITS.maxModelLength) || 'recorded-fixture';
+  if (!isIllustrationMimeType(input.mimeType)) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save scene illustration: unsupported image type.');
+  }
+
+  const imageData = toArrayBuffer(input.imageData);
+  if (imageData.byteLength === 0) {
+    throw new LibraryStorageError('STORAGE_ERROR', 'Could not save scene illustration: image data is empty.');
+  }
+  if (imageData.byteLength > maxImageBytes) {
+    throw new LibraryStorageError(
+      'QUOTA_EXCEEDED',
+      'This scene illustration is too large to save in browser storage.',
+    );
+  }
+
+  const createdAt =
+    typeof input.createdAt === 'number' && Number.isFinite(input.createdAt) ? input.createdAt : Date.now();
+
+  return {
+    id,
+    bookId,
+    sectionIndex: input.sectionIndex,
+    sectionTitle,
+    characterOffset: input.characterOffset,
+    ...(safeCfi !== undefined ? { cfi: safeCfi } : {}),
+    altText,
+    passage,
+    promptUsed,
+    provider,
+    model,
+    source: 'ai',
+    mimeType: input.mimeType,
+    imageData,
+    createdAt,
+  };
+}
+
+function sortIllustrations(illustrations: readonly StoredSceneIllustration[]): StoredSceneIllustration[] {
+  return [...illustrations].sort(
     (a, b) =>
       a.sectionIndex - b.sectionIndex ||
       a.characterOffset - b.characterOffset ||
@@ -777,6 +976,12 @@ export interface LibraryStore {
   getAiSettings?(): Promise<StoredAiSettings | null>;
   saveAiSettings?(input: SaveAiSettingsInput): Promise<StoredAiSettings>;
   clearAiSettings?(): Promise<void>;
+  getIllustrationSettings?(): Promise<StoredIllustrationSettings | null>;
+  saveIllustrationSettings?(input: SaveIllustrationSettingsInput): Promise<StoredIllustrationSettings>;
+  clearIllustrationSettings?(): Promise<void>;
+  listIllustrations?(bookId: string): Promise<StoredSceneIllustration[]>;
+  saveIllustration?(input: SaveSceneIllustrationInput): Promise<StoredSceneIllustration>;
+  deleteIllustration?(id: string): Promise<void>;
   pruneOrphanedRecords?(): Promise<void>;
 }
 
@@ -798,6 +1003,12 @@ export interface IndexedDbLibraryStore extends LibraryStore {
   getAiSettings(): Promise<StoredAiSettings | null>;
   saveAiSettings(input: SaveAiSettingsInput): Promise<StoredAiSettings>;
   clearAiSettings(): Promise<void>;
+  getIllustrationSettings(): Promise<StoredIllustrationSettings | null>;
+  saveIllustrationSettings(input: SaveIllustrationSettingsInput): Promise<StoredIllustrationSettings>;
+  clearIllustrationSettings(): Promise<void>;
+  listIllustrations(bookId: string): Promise<StoredSceneIllustration[]>;
+  saveIllustration(input: SaveSceneIllustrationInput): Promise<StoredSceneIllustration>;
+  deleteIllustration(id: string): Promise<void>;
   pruneOrphanedRecords(): Promise<void>;
 }
 
@@ -824,6 +1035,14 @@ export function createIndexedDbLibraryStore(
       limits?.maxAnalysisCacheEntryBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAnalysisCacheEntryBytes,
     maxAnalysisCacheBytes:
       limits?.maxAnalysisCacheBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAnalysisCacheBytes,
+    maxIllustrationsPerBook:
+      limits?.maxIllustrationsPerBook ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxIllustrationsPerBook,
+    maxTotalIllustrations:
+      limits?.maxTotalIllustrations ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalIllustrations,
+    maxIllustrationBytes:
+      limits?.maxIllustrationBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxIllustrationBytes,
+    maxTotalIllustrationBytes:
+      limits?.maxTotalIllustrationBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalIllustrationBytes,
   };
   let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -887,6 +1106,15 @@ export function createIndexedDbLibraryStore(
         }
         if (!db.objectStoreNames.contains(STORE_AI_SETTINGS)) {
           db.createObjectStore(STORE_AI_SETTINGS, { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains(STORE_ILLUSTRATIONS)) {
+          const illustrationStore = db.createObjectStore(STORE_ILLUSTRATIONS, { keyPath: 'id' });
+          illustrationStore.createIndex(ILLUSTRATIONS_BY_BOOK_INDEX, 'bookId', { unique: false });
+        } else {
+          const illustrationStore = request.transaction?.objectStore(STORE_ILLUSTRATIONS);
+          if (illustrationStore && !illustrationStore.indexNames.contains(ILLUSTRATIONS_BY_BOOK_INDEX)) {
+            illustrationStore.createIndex(ILLUSTRATIONS_BY_BOOK_INDEX, 'bookId', { unique: false });
+          }
         }
       };
 
@@ -1083,6 +1311,7 @@ export function createIndexedDbLibraryStore(
             STORE_BOOKMARKS,
             STORE_HIGHLIGHTS,
             STORE_ANALYSIS_CACHE,
+            STORE_ILLUSTRATIONS,
           ],
           'readwrite',
         );
@@ -1110,6 +1339,13 @@ export function createIndexedDbLibraryStore(
         );
         for (const key of analysisKeys) {
           analysisStore.delete(key);
+        }
+        const illustrationsStore = tx.objectStore(STORE_ILLUSTRATIONS);
+        const illustrationKeys = await requestToPromise<IDBValidKey[]>(
+          illustrationsStore.index(ILLUSTRATIONS_BY_BOOK_INDEX).getAllKeys(id),
+        );
+        for (const key of illustrationKeys) {
+          illustrationsStore.delete(key);
         }
         const sessionStore = tx.objectStore(STORE_SESSION);
         const currentSession = await requestToPromise<ActiveSessionState | undefined>(
@@ -1842,6 +2078,202 @@ export function createIndexedDbLibraryStore(
       }
     },
 
+    async getIllustrationSettings(): Promise<StoredIllustrationSettings | null> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readonly');
+        const done = transactionComplete(tx);
+        const record = await requestToPromise<StoredIllustrationSettings | undefined>(
+          tx.objectStore(STORE_AI_SETTINGS).get(ILLUSTRATION_SETTINGS_KEY) as IDBRequest<
+            StoredIllustrationSettings | undefined
+          >,
+        );
+        await done;
+        if (!record || typeof record !== 'object') {
+          return null;
+        }
+        const apiKey = normalizeAiApiKey(record.apiKey);
+        const provider = normalizeImageProvider(record.provider);
+        const model = normalizeImageModelForProvider(provider, record.model);
+        const enabled = apiKey !== null && record.enabled === true;
+        const updatedAt =
+          typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0;
+        return {
+          key: ILLUSTRATION_SETTINGS_KEY,
+          enabled,
+          provider,
+          model,
+          apiKey,
+          updatedAt,
+        };
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read illustration settings from browser storage.');
+      }
+    },
+
+    async saveIllustrationSettings(
+      input: SaveIllustrationSettingsInput,
+    ): Promise<StoredIllustrationSettings> {
+      try {
+        const apiKey = normalizeAiApiKey(input.apiKey);
+        const provider = normalizeImageProvider(input.provider);
+        const model = normalizeImageModelForProvider(provider, input.model);
+        const enabled = apiKey !== null && input.enabled === true;
+        const updatedAt =
+          typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : Date.now();
+        const record: StoredIllustrationSettings = {
+          key: ILLUSTRATION_SETTINGS_KEY,
+          enabled,
+          provider,
+          model,
+          apiKey,
+          updatedAt,
+        };
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_AI_SETTINGS).put(record);
+        await done;
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save illustration settings to browser storage.');
+      }
+    },
+
+    async clearIllustrationSettings(): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_AI_SETTINGS).delete(ILLUSTRATION_SETTINGS_KEY);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not remove illustration settings from browser storage.');
+      }
+    },
+
+    async listIllustrations(bookId: string): Promise<StoredSceneIllustration[]> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_ILLUSTRATIONS, 'readonly');
+        const done = transactionComplete(tx);
+        const store = tx.objectStore(STORE_ILLUSTRATIONS);
+        const records = await requestToPromise<StoredSceneIllustration[]>(
+          store.index(ILLUSTRATIONS_BY_BOOK_INDEX).getAll(bookId),
+        );
+        await done;
+        const valid: StoredSceneIllustration[] = [];
+        for (const record of records) {
+          if (!record || typeof record !== 'object') {
+            continue;
+          }
+          if (!(record.imageData instanceof ArrayBuffer) || record.imageData.byteLength === 0) {
+            continue;
+          }
+          if (!isIllustrationMimeType(record.mimeType)) {
+            continue;
+          }
+          const altText = normalizeIllustrationText(record.altText, ILLUSTRATION_LIMITS.maxAltTextLength);
+          if (altText.length === 0) {
+            continue;
+          }
+          const safeCfi = normalizeReadingPositionCfi(record.cfi);
+          valid.push({
+            ...record,
+            ...(safeCfi !== undefined ? { cfi: safeCfi } : {}),
+            altText,
+            source: 'ai',
+          });
+        }
+        return sortIllustrations(valid);
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read saved scene illustrations from browser storage.');
+      }
+    },
+
+    async saveIllustration(input: SaveSceneIllustrationInput): Promise<StoredSceneIllustration> {
+      try {
+        const record = validateAndNormalizeIllustrationInput(input, effectiveLimits.maxIllustrationBytes);
+        const db = await openDb();
+        const tx = db.transaction([STORE_BOOKS, STORE_ILLUSTRATIONS], 'readwrite');
+        const done = transactionComplete(tx);
+        try {
+          const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
+            tx.objectStore(STORE_BOOKS).get(record.bookId) as IDBRequest<StoredBookMetadata | undefined>,
+          );
+          if (!existingBook) {
+            throw new LibraryStorageError(
+              'STORAGE_ERROR',
+              'Could not save scene illustration because the book is no longer in the library.',
+            );
+          }
+          const store = tx.objectStore(STORE_ILLUSTRATIONS);
+          const allIllustrations = await requestToPromise<StoredSceneIllustration[]>(store.getAll());
+          const existingRecord = allIllustrations.find(
+            (item) => item && typeof item === 'object' && item.id === record.id,
+          );
+          if (!existingRecord && allIllustrations.length >= effectiveLimits.maxTotalIllustrations) {
+            throw new LibraryStorageError(
+              'QUOTA_EXCEEDED',
+              `You have reached the limit of ${effectiveLimits.maxTotalIllustrations} saved illustrations. Remove an existing illustration to save a new one.`,
+            );
+          }
+          if (!existingRecord || existingRecord.bookId !== record.bookId) {
+            const bookCount = allIllustrations.filter(
+              (item) => item && typeof item === 'object' && item.bookId === record.bookId,
+            ).length;
+            if (bookCount >= effectiveLimits.maxIllustrationsPerBook) {
+              throw new LibraryStorageError(
+                'QUOTA_EXCEEDED',
+                `This book has reached its limit of ${effectiveLimits.maxIllustrationsPerBook} illustrations. Remove an existing illustration to save a new one.`,
+              );
+            }
+          }
+          const existingBytes = allIllustrations.reduce(
+            (sum, item) =>
+              sum +
+              (item && item.id !== record.id && item.imageData instanceof ArrayBuffer
+                ? item.imageData.byteLength
+                : 0),
+            0,
+          );
+          if (existingBytes + record.imageData.byteLength > effectiveLimits.maxTotalIllustrationBytes) {
+            throw new LibraryStorageError(
+              'QUOTA_EXCEEDED',
+              'Not enough browser storage space to save this scene illustration. Remove an existing illustration first.',
+            );
+          }
+          store.put(record);
+          await done;
+          return record;
+        } catch (err) {
+          done.catch(() => undefined);
+          if (typeof tx.abort === 'function') {
+            try {
+              tx.abort();
+            } catch {
+              // Ignore InvalidStateError if the transaction already finished or aborted.
+            }
+          }
+          throw err;
+        }
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save scene illustration to browser storage.');
+      }
+    },
+
+    async deleteIllustration(id: string): Promise<void> {
+      try {
+        const db = await openDb();
+        const tx = db.transaction(STORE_ILLUSTRATIONS, 'readwrite');
+        const done = transactionComplete(tx);
+        tx.objectStore(STORE_ILLUSTRATIONS).delete(id);
+        await done;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not remove scene illustration from browser storage.');
+      }
+    },
+
     async pruneOrphanedRecords(): Promise<void> {
       try {
         const db = await openDb();
@@ -1852,6 +2284,7 @@ export function createIndexedDbLibraryStore(
             STORE_BOOKMARKS,
             STORE_HIGHLIGHTS,
             STORE_ANALYSIS_CACHE,
+            STORE_ILLUSTRATIONS,
           ],
           'readwrite',
         );
@@ -1861,6 +2294,7 @@ export function createIndexedDbLibraryStore(
         const bookmarksStore = tx.objectStore(STORE_BOOKMARKS);
         const highlightsStore = tx.objectStore(STORE_HIGHLIGHTS);
         const analysisStore = tx.objectStore(STORE_ANALYSIS_CACHE);
+        const illustrationsStore = tx.objectStore(STORE_ILLUSTRATIONS);
 
         const books = await requestToPromise<StoredBookMetadata[]>(booksStore.getAll());
         const validBookIds = new Set(books.map((book) => book.id));
@@ -1902,6 +2336,17 @@ export function createIndexedDbLibraryStore(
             (typeof entry.bookId !== 'string' || !validBookIds.has(entry.bookId))
           ) {
             analysisStore.delete(entry.key);
+          }
+        }
+
+        const illustrations = await requestToPromise<StoredSceneIllustration[]>(illustrationsStore.getAll());
+        for (const illustration of illustrations) {
+          if (
+            illustration &&
+            typeof illustration.id === 'string' &&
+            (typeof illustration.bookId !== 'string' || !validBookIds.has(illustration.bookId))
+          ) {
+            illustrationsStore.delete(illustration.id);
           }
         }
 
