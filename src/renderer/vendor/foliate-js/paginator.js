@@ -301,9 +301,9 @@ class View {
         })
     }
     render(layout) {
-        if (!layout || !this.#loaded) return
+        if (!layout) return
         const doc = this.document
-        if (!doc?.documentElement || !doc.body) return
+        if (!this.#loaded || !doc?.documentElement || !doc.body) return
         this.#column = layout.flow !== 'scrolled'
         this.#layout = layout
         if (this.#column) this.columnize(layout)
@@ -418,8 +418,9 @@ class View {
         }
     }
     expand() {
-        const documentElement = this.document?.documentElement
-        if (!documentElement) return
+        const doc = this.document
+        if (!this.#loaded || !doc?.documentElement) return
+        const { documentElement } = doc
         if (this.#column) {
             const side = this.#vertical ? 'height' : 'width'
             const otherSide = this.#vertical ? 'width' : 'height'
@@ -1289,11 +1290,13 @@ export class Paginator extends HTMLElement {
         }
 
         // NOTE: needs `requestAnimationFrame` in Chromium
-        requestAnimationFrame(() =>
-            this.#background.style.background = getBackground(this.#view.document))
+        requestAnimationFrame(() => {
+            if (!this.#view?.loaded || !this.#view.document?.body) return
+            this.#background.style.background = getBackground(this.#view.document)
+        })
 
         // needed because the resize observer doesn't work in Firefox
-        this.#view?.document?.fonts?.ready?.then(() => this.#view.expand())
+        this.#view?.document?.fonts?.ready?.then(() => this.#view?.expand())
     }
     setFrameTitle(title) {
         this.#frameTitle = normalizeFrameTitle(title)

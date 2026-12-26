@@ -98,9 +98,23 @@ describe('createExternalLinkDialog', () => {
     expect(root.attributes['role']).toBe('dialog');
     expect(root.attributes['aria-modal']).toBe('false');
     expect(root.attributes['aria-labelledby']).toBe('external-link-dialog-heading');
-    expect(root.attributes['aria-describedby']).toBe('external-link-dialog-description');
+    expect(root.attributes['aria-describedby']).toBe('external-link-dialog-description external-link-dialog-url');
     expect(root.tabIndex).toBe(-1);
     expect(dialog.isHidden()).toBe(true);
+    expect(root.children.map((child) => child.className)).toEqual([
+      'external-link-dialog-header',
+      'external-link-dialog-body',
+      'external-link-dialog-actions',
+    ]);
+    expect(root.children[0]?.children).toEqual([dialog.heading as unknown as StubElement]);
+    expect(root.children[1]?.id).toBe('external-link-dialog-body');
+    expect(root.children[1]?.attributes['role']).toBe('region');
+    expect(root.children[1]?.attributes['aria-labelledby']).toBe('external-link-dialog-heading');
+    expect(root.children[1]?.tabIndex).toBe(0);
+    expect(root.children[2]?.children).toEqual([
+      dialog.confirmButton as unknown as StubElement,
+      dialog.cancelButton as unknown as StubElement,
+    ]);
 
     const webLink: ExternalLinkActivation = {
       url: 'https://example.org/docs?q=<script>alert(1)</script>',
