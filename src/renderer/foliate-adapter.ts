@@ -32,7 +32,11 @@ import {
 import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
 import { createMediaOverlayController } from './foliate-media-overlay';
 import { createNavigationController } from './foliate-navigation';
-import { createPositionTracker, type ResolvedNavigationTarget } from './foliate-position';
+import {
+  createPositionTracker,
+  type RelocateDetail,
+  type ResolvedNavigationTarget,
+} from './foliate-position';
 import { createReadAloudHighlightController } from './foliate-read-aloud';
 import type { FoliateRollMode } from './foliate-roll';
 import { createScrollController } from './foliate-scroll';
@@ -287,10 +291,59 @@ export class FoliateBookRenderer implements BookRenderer {
       highlightsController.attachOverlayer(detail.index, detail.doc, overlayer);
     };
 
+    let activeReadAloudPosition: BookPosition | null = null;
+
+    const handleRelocate = (detail: RelocateDetail | undefined): void => {
+      if (detail?.reason === 'anchor' && activeReadAloudPosition !== null) {
+        const current = positions.getPosition();
+        if (
+          detail.index === activeReadAloudPosition.sectionIndex &&
+          current.sectionIndex === activeReadAloudPosition.sectionIndex &&
+          current.characterOffset === activeReadAloudPosition.characterOffset &&
+          current.cfi === activeReadAloudPosition.cfi
+        ) {
+          positions.refreshBoundaries();
+          return;
+        }
+      }
+      activeReadAloudPosition = null;
+      positions.handleRelocate(detail);
+    };
+
     const readAloudHighlight = createReadAloudHighlightController({
       getRendererEl: () => rendererEl,
       getCurrentEngine: () => currentEngine,
       isClosed: () => closed,
+      getSectionCfi: (sectionIndex) => book.sections[sectionIndex]?.cfi,
+      getLanguage: () => metadata.language,
+      onSentencePosition: (sentencePosition) => {
+        if (closed) {
+          return;
+        }
+        activeReadAloudPosition = sentencePosition;
+        const current = positions.getPosition();
+        const sameSection = current.sectionIndex === sentencePosition.sectionIndex;
+        if (
+          sameSection &&
+          current.characterOffset === sentencePosition.characterOffset &&
+          current.cfi === sentencePosition.cfi
+        ) {
+          return;
+        }
+        const visibleEndOffset =
+          sameSection && current.visibleEndOffset !== undefined
+            ? Math.max(sentencePosition.characterOffset, current.visibleEndOffset)
+            : undefined;
+        positions.setPosition({
+          ...sentencePosition,
+          ...(visibleEndOffset !== undefined ? { visibleEndOffset } : {}),
+          ...(sameSection && current.atStart !== undefined ? { atStart: current.atStart } : {}),
+          ...(sameSection && current.atEnd !== undefined ? { atEnd: current.atEnd } : {}),
+          ...(sameSection && current.sectionFraction !== undefined
+            ? { sectionFraction: current.sectionFraction }
+            : {}),
+        });
+      },
     });
     if (isMixedLayout) {
       const switchToTarget = async (target: ResolvedNavigationTarget): Promise<void> => {
@@ -353,7 +406,7 @@ export class FoliateBookRenderer implements BookRenderer {
           onNavigateTarget: switchToTarget,
           onCreateOverlayer: handleCreateOverlayer,
           onDocumentLoaded: highlightsController.handleDocumentLoaded,
-          onRelocate: positions.handleRelocate,
+          onRelocate: handleRelocate,
           setRendererEl: (el) => {
             if (!closed && switchToken === layoutSwitchToken) {
               rendererEl = el;
@@ -402,7 +455,7 @@ export class FoliateBookRenderer implements BookRenderer {
         ...(navigateToTarget !== undefined ? { onNavigateTarget: navigateToTarget } : {}),
         onCreateOverlayer: handleCreateOverlayer,
         onDocumentLoaded: highlightsController.handleDocumentLoaded,
-        onRelocate: positions.handleRelocate,
+        onRelocate: handleRelocate,
         setRendererEl: (el) => {
           rendererEl = el;
           currentEngine = el ? initialEngine : null;
@@ -516,7 +569,7 @@ export class FoliateBookRenderer implements BookRenderer {
             ...(onFootnoteActivate !== undefined ? { onFootnoteActivate } : {}),
             onCreateOverlayer: handleCreateOverlayer,
             onDocumentLoaded: highlightsController.handleDocumentLoaded,
-            onRelocate: positions.handleRelocate,
+            onRelocate: handleRelocate,
             setRendererEl: (el) => {
               if (!closed && switchToken === layoutSwitchToken) {
                 rendererEl = el;
