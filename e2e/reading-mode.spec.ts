@@ -890,4 +890,47 @@ test.describe('reading mode select and adaptive page navigation', () => {
       await context.close();
     }
   });
+
+  test('does not throw when flow or viewport changes occur while foliate-paginator is navigating between sections', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'rapid-layout-switch.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableMultiPageEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await expect(page.locator('foliate-paginator')).toBeVisible();
+    await waitForChapterFrameWithText(page, 'Chapter 1: Fog at the Pier');
+
+    // Trigger rapid section navigation concurrently with flow attribute toggles and container resizes
+    await page.evaluate(async () => {
+      const paginator = document.querySelector('foliate-paginator') as
+        | (HTMLElement & { goTo?: (target: { index: number }) => Promise<void> })
+        | null;
+      if (!paginator || typeof paginator.goTo !== 'function') {
+        throw new Error('foliate-paginator not found or missing goTo');
+      }
+      for (let round = 0; round < 6; round += 1) {
+        const goToPromise = paginator.goTo({ index: round % 2 });
+        for (let step = 0; step < 10; step += 1) {
+          paginator.setAttribute('flow', step % 2 === 0 ? 'scrolled' : 'paginated');
+          paginator.style.width = `${720 + (step % 4) * 30}px`;
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        await goToPromise;
+      }
+      paginator.style.width = '';
+    });
+
+    await expect(page.locator('foliate-paginator')).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  });
 });

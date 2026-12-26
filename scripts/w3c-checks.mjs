@@ -1904,15 +1904,21 @@ async function checkFxlOrientationDefault(ctx) {
   }
 
   await ctx.page.setViewportSize({ width: 600, height: 1000 });
-  const portraitState = await pollUntil(async () => {
+  let lastPortraitState = null;
+  const settledPortraitState = await pollUntil(async () => {
     const stage = await getFxlStageTransform(ctx.page);
     const hostBox = await getFxlHostBox(ctx.page);
     const frames = await getFxlVisibleFrames(ctx.page);
     if (!stage || !hostBox || frames.length === 0) return null;
+    if (hostBox.height <= hostBox.width) return null;
     const frame = frames[0];
     if (frame.innerWidth !== 900 || frame.innerHeight !== 600) return null;
-    return { stage, hostBox, frame };
+    const state = { stage, hostBox, frame };
+    lastPortraitState = state;
+    if (!isFrameWithinBox(frame.box, hostBox)) return null;
+    return state;
   }, 4000);
+  const portraitState = settledPortraitState ?? lastPortraitState;
   if (!portraitState) {
     return { pass: false, detail: 'Fixed-layout frame did not render in portrait (600x1000) for default/auto orientation' };
   }
