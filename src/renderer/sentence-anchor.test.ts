@@ -6,6 +6,8 @@ import {
   computeSectionCharacterOffset,
   extractSectionSentences,
   findSentenceStartOffset,
+  resolveCharacterOffsetRangeInDocument,
+  resolveSentenceRangeInDocument,
   snapRangeToSentenceStart,
 } from './sentence-anchor';
 
@@ -315,5 +317,67 @@ describe('sentence-anchor', () => {
     } finally {
       Reflect.set(Intl, 'Segmenter', originalSegmenter);
     }
+  });
+
+  it('ignores non-content elements in computeSectionCharacterOffset and range resolution', () => {
+    let cleanFirst!: FakeNode;
+    let cleanSecond!: FakeNode;
+    const cleanDoc = createFakeDom((el, text) =>
+      el('body', [
+        el('p', [(cleanFirst = text('First sentence. '))]),
+        el('p', [(cleanSecond = text('Second sentence.'))]),
+      ]),
+    );
+
+    let hostileFirst!: FakeNode;
+    let hostileSecond!: FakeNode;
+    const hostileDoc = createFakeDom((el, text) =>
+      el('body', [
+        el('style', [text('.hidden { color: red; }')]),
+        el('script', [text('window.__evil = true;')]),
+        el('template', [el('p', [text('Hidden template text.')])]),
+        el('noscript', [text('Noscript fallback.')]),
+        el('iframe', [text('Iframe fallback.')]),
+        el('p', [(hostileFirst = text('First sentence. '))]),
+        el('object', [text('Object fallback.')]),
+        el('p', [(hostileSecond = text('Second sentence.'))]),
+      ]),
+    );
+
+    const cleanFirstOffset = computeSectionCharacterOffset(cleanDoc as unknown as Document, cleanFirst as unknown as Node, 6);
+    const hostileFirstOffset = computeSectionCharacterOffset(hostileDoc as unknown as Document, hostileFirst as unknown as Node, 6);
+    expect(hostileFirstOffset).toBe(cleanFirstOffset);
+    expect(hostileFirstOffset).toBe(6);
+
+    const cleanSecondOffset = computeSectionCharacterOffset(cleanDoc as unknown as Document, cleanSecond as unknown as Node, 0);
+    const hostileSecondOffset = computeSectionCharacterOffset(hostileDoc as unknown as Document, hostileSecond as unknown as Node, 0);
+    expect(hostileSecondOffset).toBe(cleanSecondOffset);
+    expect(hostileSecondOffset).toBe('First sentence. '.length);
+
+    // Element-level anchor offset before second paragraph skips non-content siblings
+    const elementAnchorOffset = computeSectionCharacterOffset(
+      hostileDoc as unknown as Document,
+      hostileDoc.body as unknown as Node,
+      7,
+    );
+    expect(elementAnchorOffset).toBe('First sentence. '.length);
+
+    // resolveSentenceRangeInDocument maps exact sentence offsets to visible text nodes
+    const sentenceRange = resolveSentenceRangeInDocument(hostileDoc as unknown as Document, {
+      startOffset: 'First sentence. '.length,
+      endOffset: 'First sentence. Second sentence.'.length,
+      text: 'Second sentence.',
+    });
+    expect(sentenceRange).not.toBeNull();
+    expect(sentenceRange?.startContainer).toBe(hostileSecond);
+    expect(sentenceRange?.startOffset).toBe(0);
+    expect(sentenceRange?.endContainer).toBe(hostileSecond);
+    expect(sentenceRange?.endOffset).toBe('Second sentence.'.length);
+
+    // resolveCharacterOffsetRangeInDocument maps characterOffset 0 to visible prose, not <style>
+    const charRange = resolveCharacterOffsetRangeInDocument(hostileDoc as unknown as Document, 0);
+    expect(charRange).not.toBeNull();
+    expect(charRange?.startContainer).toBe(hostileFirst);
+    expect(charRange?.startOffset).toBe(0);
   });
 });

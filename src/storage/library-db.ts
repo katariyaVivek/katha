@@ -138,7 +138,7 @@ export interface SaveHighlightInput {
   readonly updatedAt?: number;
 }
 
-export const ANALYSIS_CACHE_VERSION = 1;
+export const ANALYSIS_CACHE_VERSION = 2;
 export const MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK = 24;
 
 export interface StoredStoryAnalysisEntry {
