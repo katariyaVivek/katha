@@ -15,6 +15,8 @@ import { packageEpubDirectory } from './w3c-zip.mjs';
 
 const DEFAULT_SUITE_CONTENT_DIR = '.suites/daisy-accessibility/content';
 const DEFAULT_SCORE_FILE = '.scores/daisy.json';
+export const EXPECTED_DAISY_BOOKS = 12;
+export const EXPECTED_DAISY_CRITERIA = 120;
 const ALLOWED_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
 const NAV_CANDIDATE_PATHS = [
   'EPUB/xhtml/nav.xhtml',
@@ -118,6 +120,33 @@ export function discoverDaisyCriteria(contentDir = DEFAULT_SUITE_CONTENT_DIR) {
   }
 
   return { books, criteria };
+}
+
+/**
+ * Asserts that the discovered DAISY corpus matches the pinned book and criterion counts.
+ * @param {{ books: string[], criteria: Array<{ bookId: string, id: string, href: string, label: string }> }} discovered
+ * @param {{ expectedBooks?: number, expectedCriteria?: number, contentDir?: string }} [options]
+ */
+export function validateDaisyCorpusCounts(discovered, options = {}) {
+  const expectedBooks = options.expectedBooks ?? EXPECTED_DAISY_BOOKS;
+  const expectedCriteria = options.expectedCriteria ?? EXPECTED_DAISY_CRITERIA;
+  const bookCount = discovered.books.length;
+  const criteriaCount = discovered.criteria.length;
+
+  const mismatches = [];
+  if (bookCount !== expectedBooks) {
+    mismatches.push(`expected ${expectedBooks} books, found ${bookCount}`);
+  }
+  if (criteriaCount !== expectedCriteria) {
+    mismatches.push(`expected ${expectedCriteria} criteria, found ${criteriaCount}`);
+  }
+
+  if (mismatches.length > 0) {
+    const location = options.contentDir ? ` in "${options.contentDir}"` : '';
+    throw new Error(
+      `Unexpected DAISY corpus size${location}: ${mismatches.join('; ')}. Run "npm run suites:fetch" to restore the pinned suite.`,
+    );
+  }
 }
 
 export function roundScore(numerator, denominator) {
@@ -292,11 +321,14 @@ export async function runDaisySuite(options = {}) {
   const scoreFile = resolve(cwd, options.scoreFile ?? DEFAULT_SCORE_FILE);
   const skipBuild = options.skipBuild ?? false;
   const checks = options.checks ?? DAISY_CHECKS;
+  const expectedBooks = options.expectedBooks ?? EXPECTED_DAISY_BOOKS;
+  const expectedCriteria = options.expectedCriteria ?? EXPECTED_DAISY_CRITERIA;
 
   // Always withhold/delete score output until a full run completes cleanly.
   removeStaleScoreFile(scoreFile);
 
   const { books, criteria } = discoverDaisyCriteria(contentDir);
+  validateDaisyCorpusCounts({ books, criteria }, { expectedBooks, expectedCriteria, contentDir });
   const criteriaById = new Map(criteria.map((c) => [c.id, c]));
 
   const seenCheckIds = new Set();
