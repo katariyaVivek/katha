@@ -193,6 +193,40 @@ export interface PrefixText {
   readonly text: string;
 }
 
+/** Supported user-selectable read-aloud highlight color presets (`none` disables visual highlighting). */
+export type ReadAloudHighlightStyle = 'default' | 'blue' | 'green' | 'none';
+
+/** Options controlling how section sentences are extracted for read-aloud. */
+export interface ReadAloudExtractOptions {
+  readonly announceImages?: boolean;
+}
+
+/** Playback state for EPUB Media Overlays (SMIL synchronized audio/text). */
+export type MediaOverlayState = 'idle' | 'playing' | 'paused';
+
+/** Snapshot emitted by an EPUB Media Overlay session. */
+export interface MediaOverlaySnapshot {
+  readonly state: MediaOverlayState;
+  readonly sectionIndex: number;
+  readonly activeHref: string | null;
+  readonly rate: number;
+}
+
+/** Controller interface for EPUB 3 Media Overlays on a `BookSession`. */
+export interface MediaOverlaySession {
+  getState(): MediaOverlayState;
+  getSnapshot(): MediaOverlaySnapshot;
+  start(sectionIndex?: number, targetFragment?: string): Promise<boolean>;
+  pause(): boolean;
+  resume(): boolean;
+  stop(): void;
+  nextPhrase(): Promise<boolean>;
+  previousPhrase(): Promise<boolean>;
+  setRate(rate: number): number;
+  subscribe(listener: (snapshot: MediaOverlaySnapshot) => void): () => void;
+  destroy(): void;
+}
+
 /** A single ordered sentence extracted from a book section for on-device read-aloud. */
 export interface BookSentence {
   readonly sectionIndex: number;
@@ -200,6 +234,7 @@ export interface BookSentence {
   readonly endOffset: number;
   readonly text: string;
   readonly language?: string;
+  readonly kind?: 'text' | 'image' | 'math';
 }
 
 /** Word boundary range relative to a spoken `BookSentence.text`, emitted by speech synthesis. */
@@ -268,6 +303,7 @@ export interface OpenBookOptions {
   readonly initialPosition?: BookPosition;
   readonly typography?: Partial<ReadingTypography>;
   readonly theme?: ReadingTheme;
+  readonly readAloudHighlightStyle?: ReadAloudHighlightStyle;
 }
 
 /** Active reading session returned when a book is opened. */
@@ -280,6 +316,8 @@ export interface BookSession {
   readonly renditionOrientation: RenditionOrientation;
   readonly supportsLayoutSwitching: boolean;
   readonly supportsTypography: boolean;
+  readonly hasMediaOverlays?: boolean;
+  readonly mediaOverlay?: MediaOverlaySession;
   getZoom(): FixedLayoutZoom;
   setZoom(zoom: FixedLayoutZoom): void;
   currentLayout(): ReadingLayout;
@@ -306,7 +344,8 @@ export interface BookSession {
   scrollToEdge(edge: ScrollEdge, options?: ScrollOptions): boolean;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
   readSnippetAt?(position?: BookPosition, maxChars?: number): Promise<string>;
-  readSectionSentences(from?: BookPosition): Promise<readonly BookSentence[]>;
+  readSectionSentences(from?: BookPosition, options?: ReadAloudExtractOptions): Promise<readonly BookSentence[]>;
+  setReadAloudHighlightStyle?(style: ReadAloudHighlightStyle): void;
   highlightReadAloudSentence?(sentence: BookSentence): Promise<boolean>;
   highlightReadAloudWord?(sentence: BookSentence, boundary: ReadAloudWordBoundary | null): boolean;
   clearReadAloudHighlight?(): void;

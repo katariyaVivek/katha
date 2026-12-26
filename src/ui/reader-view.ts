@@ -10,6 +10,7 @@ import {
   type HighlightSelection,
   type HighlightSentenceStep,
   type PageListItem,
+  type ReadAloudHighlightStyle,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
@@ -20,6 +21,8 @@ import {
 import type { CharacterAppearanceLocation, WhosWhoCharacter } from '../analysis/whos-who';
 import type { ReadAloudState, ReadAloudVoiceOption } from '../speech/read-aloud';
 import {
+  DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES,
+  DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE,
   DEFAULT_READ_ALOUD_RATE,
   READ_ALOUD_RATE_PRESETS,
   type StoredBookmark,
@@ -80,6 +83,7 @@ export function isPaginatedNavigation(session: BookSession): boolean {
 
 export interface ReaderViewCallbacks {
   readonly onBackToLibrary: () => void;
+  readonly onHistoryBack?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
   readonly onZoomChange?: (zoom: FixedLayoutZoom) => void;
   readonly onTypographyChange?: (update: Partial<ReadingTypography>) => void;
@@ -122,6 +126,8 @@ export interface ReaderViewCallbacks {
   readonly onReadAloudNextSentence?: () => void;
   readonly onReadAloudRateChange?: (rate: number) => void;
   readonly onReadAloudVoiceChange?: (voiceURI: string | undefined) => void;
+  readonly onReadAloudAnnounceImagesChange?: (announceImages: boolean) => void;
+  readonly onReadAloudHighlightStyleChange?: (style: ReadAloudHighlightStyle) => void;
 }
 
 export interface ReaderView {
@@ -172,6 +178,9 @@ export interface ReaderView {
   setReadAloudState(state: ReadAloudState): void;
   setReadAloudRate?(rate: number): void;
   setReadAloudVoices?(voices: readonly ReadAloudVoiceOption[], selectedVoiceURI?: string): void;
+  setReadAloudAnnounceImages?(announceImages: boolean): void;
+  setReadAloudHighlightStyle?(style: ReadAloudHighlightStyle): void;
+  setHistoryBackVisible?(visible: boolean): void;
   setSelectedTocHref(href: string | null): void;
   syncTocLocation(session: BookSession, position: BookPosition): void;
   updateSectionControls(session: BookSession, position: BookPosition): void;
@@ -217,6 +226,7 @@ export function createReaderView(
   let readAloudControlsPinned = false;
   let readAloudRateValue: number = DEFAULT_READ_ALOUD_RATE;
   let readAloudSelectedVoiceURI: string | undefined;
+  let historyBackVisible = false;
 
   const root = document.createElement('section');
   root.id = 'reader-view';
@@ -553,6 +563,12 @@ export function createReaderView(
 
   const toolbar = createReaderToolbar(initialLayout, {
     onBackToLibrary: callbacks.onBackToLibrary,
+    onHistoryBack: () => {
+      if (root.hidden) {
+        return;
+      }
+      callbacks.onHistoryBack?.();
+    },
     onToggleToc: () => {
       if (root.hidden) {
         return;
@@ -973,7 +989,55 @@ export function createReaderView(
   renderVoiceOptions([], undefined);
   readAloudVoiceGroup.append(readAloudVoiceLabel, readAloudVoiceSelect);
 
-  readAloudControlsBar.append(readAloudPlaybackGroup, readAloudRateGroup, readAloudVoiceGroup);
+  const readAloudHighlightGroup = document.createElement('div');
+  readAloudHighlightGroup.className = 'read-aloud-bar-field';
+
+  const readAloudHighlightLabel = document.createElement('label');
+  readAloudHighlightLabel.htmlFor = 'read-aloud-highlight-style';
+  readAloudHighlightLabel.className = 'read-aloud-bar-label';
+  readAloudHighlightLabel.textContent = 'Highlight';
+
+  const readAloudHighlightSelect = document.createElement('select');
+  readAloudHighlightSelect.id = 'read-aloud-highlight-style';
+  readAloudHighlightSelect.className = 'select-control read-aloud-bar-select';
+
+  const highlightStyleOptions: ReadonlyArray<{ readonly value: ReadAloudHighlightStyle; readonly label: string }> = [
+    { value: 'default', label: 'Default' },
+    { value: 'blue', label: 'Blue' },
+    { value: 'green', label: 'Green' },
+    { value: 'none', label: 'Off' },
+  ];
+  for (const opt of highlightStyleOptions) {
+    const option = document.createElement('option');
+    option.value = opt.value;
+    option.textContent = opt.label;
+    readAloudHighlightSelect.append(option);
+  }
+  readAloudHighlightSelect.value = DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE;
+  readAloudHighlightGroup.append(readAloudHighlightLabel, readAloudHighlightSelect);
+
+  const readAloudImagesGroup = document.createElement('label');
+  readAloudImagesGroup.className = 'read-aloud-bar-field read-aloud-bar-checkbox';
+  readAloudImagesGroup.htmlFor = 'read-aloud-announce-images';
+
+  const readAloudImagesCheckbox = document.createElement('input');
+  readAloudImagesCheckbox.id = 'read-aloud-announce-images';
+  readAloudImagesCheckbox.type = 'checkbox';
+  readAloudImagesCheckbox.checked = DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES;
+
+  const readAloudImagesLabelText = document.createElement('span');
+  readAloudImagesLabelText.className = 'read-aloud-bar-label';
+  readAloudImagesLabelText.textContent = 'Read image descriptions';
+
+  readAloudImagesGroup.append(readAloudImagesCheckbox, readAloudImagesLabelText);
+
+  readAloudControlsBar.append(
+    readAloudPlaybackGroup,
+    readAloudRateGroup,
+    readAloudVoiceGroup,
+    readAloudHighlightGroup,
+    readAloudImagesGroup,
+  );
 
   const isTargetInsideReadAloudBar = (target: EventTarget | null): boolean =>
     typeof Node !== 'undefined' && target instanceof Node && readAloudControlsBar.contains(target);
@@ -1020,6 +1084,15 @@ export function createReaderView(
     const nextURI = readAloudVoiceSelect.value.trim();
     readAloudSelectedVoiceURI = nextURI.length > 0 ? nextURI : undefined;
     callbacks.onReadAloudVoiceChange?.(readAloudSelectedVoiceURI);
+  });
+  readAloudHighlightSelect.addEventListener('change', () => {
+    const value = readAloudHighlightSelect.value;
+    const style: ReadAloudHighlightStyle =
+      value === 'blue' || value === 'green' || value === 'none' ? value : 'default';
+    callbacks.onReadAloudHighlightStyleChange?.(style);
+  });
+  readAloudImagesCheckbox.addEventListener('change', () => {
+    callbacks.onReadAloudAnnounceImagesChange?.(readAloudImagesCheckbox.checked);
   });
 
   const isTargetInsideSelectionBar = (target: EventTarget | null): boolean => {
@@ -1173,6 +1246,8 @@ export function createReaderView(
     highlightsPanel.clear();
     whosWhoPanel.clear();
     toolbar.setBookmarked(false);
+    historyBackVisible = false;
+    toolbar.setHistoryBackVisible?.(false);
     toolbar.setZoomVisible(false);
     toolbar.setZoomValue(DEFAULT_FIXED_LAYOUT_ZOOM);
     tocPanel.clear();
@@ -1299,6 +1374,20 @@ export function createReaderView(
     ) {
       event.preventDefault();
       callbacks.onNavigateHeading?.(event.code === 'BracketRight' ? 'next' : 'previous');
+      return;
+    }
+    if (
+      historyBackVisible &&
+      callbacks.onHistoryBack &&
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.shiftKey &&
+      event.key === 'ArrowLeft' &&
+      !isFormControlTarget(event.target)
+    ) {
+      event.preventDefault();
+      callbacks.onHistoryBack();
       return;
     }
     if (
@@ -1443,6 +1532,16 @@ export function createReaderView(
     },
     setReadAloudVoices(voices: readonly ReadAloudVoiceOption[], selectedVoiceURI?: string): void {
       renderVoiceOptions(voices, selectedVoiceURI ?? readAloudSelectedVoiceURI);
+    },
+    setReadAloudAnnounceImages(announceImages: boolean): void {
+      readAloudImagesCheckbox.checked = announceImages;
+    },
+    setReadAloudHighlightStyle(style: ReadAloudHighlightStyle): void {
+      readAloudHighlightSelect.value = style;
+    },
+    setHistoryBackVisible(visible: boolean): void {
+      historyBackVisible = visible;
+      toolbar.setHistoryBackVisible?.(visible);
     },
     setSelectedTocHref(href: string | null): void {
       selectedTocHref = href;
