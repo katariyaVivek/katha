@@ -1,5 +1,6 @@
 import type { BookPosition, BookSentence } from './contract';
 import { normalizeReadingPositionCfi } from '../storage/library-db';
+import { getTagNameLower, isNonContentElement } from './non-content-tags';
 import { fromRange, joinIndir } from './vendor/foliate-js/epubcfi.js';
 
 const NODE_TYPE_ELEMENT = 1;
@@ -47,25 +48,18 @@ const BLOCK_TAG_NAMES = new Set([
   'ul',
 ]);
 
-const SKIPPED_TAG_NAMES = new Set(['script', 'style', 'noscript']);
-
 export interface SentenceAnchor {
   readonly range: Range;
   readonly node: Text;
   readonly offset: number;
 }
 
-function getTagName(node: Node): string {
-  const el = node as Element;
-  return (el.localName ?? el.nodeName ?? '').toLowerCase();
-}
-
 function isBlockElement(node: Node): boolean {
-  return node.nodeType === NODE_TYPE_ELEMENT && BLOCK_TAG_NAMES.has(getTagName(node));
+  return node.nodeType === NODE_TYPE_ELEMENT && BLOCK_TAG_NAMES.has(getTagNameLower(node));
 }
 
 function isSkippedElement(node: Node): boolean {
-  return node.nodeType === NODE_TYPE_ELEMENT && SKIPPED_TAG_NAMES.has(getTagName(node));
+  return isNonContentElement(node);
 }
 
 function collectTextNodes(root: Node, stopAtNestedBlocks: boolean): Text[] {
@@ -511,6 +505,34 @@ export function snapRangeToSentenceStart(
   return { range: collapsed, node: anchorNode, offset: anchorOffset };
 }
 
+function isDescendantOrSelf(ancestor: Node, target: Node): boolean {
+  let current: Node | null = target;
+  while (current) {
+    if (current === ancestor) return true;
+    current = current.parentNode;
+  }
+  return false;
+}
+
+function measureVisibleTextLength(root: Node): number {
+  let length = 0;
+  for (const textNode of collectAllTextNodesInOrder(root)) {
+    length += (textNode.nodeValue ?? '').length;
+  }
+  return length;
+}
+
+function collectVisibleRawText(root: Node): string {
+  if (!('childNodes' in root) || !root.childNodes) {
+    return root.textContent ?? '';
+  }
+  let rawText = '';
+  for (const textNode of collectAllTextNodesInOrder(root)) {
+    rawText += textNode.nodeValue ?? '';
+  }
+  return rawText;
+}
+
 /**
  * Computes the character offset from the start of the active section's trimmed
  * plain text (matching `getSectionPlainText`) to `(anchorNode, anchorOffset)`.
@@ -524,9 +546,9 @@ export function computeSectionCharacterOffset(
   anchorOffset: number,
 ): number {
   const root = doc.body ?? doc.documentElement;
-  if (!root) return 0;
+  if (!root || isNonContentElement(root)) return 0;
 
-  const rawText = root.textContent ?? '';
+  const rawText = collectVisibleRawText(root);
   if (rawText.length === 0) return 0;
 
   const trimmed = rawText.trim();
@@ -537,6 +559,12 @@ export function computeSectionCharacterOffset(
 
   const walk = (node: Node): void => {
     if (found) return;
+    if (isNonContentElement(node)) {
+      if (isDescendantOrSelf(node, anchorNode)) {
+        found = true;
+      }
+      return;
+    }
     if (node === anchorNode) {
       if (node.nodeType === NODE_TYPE_TEXT) {
         const len = (node.nodeValue ?? '').length;
@@ -547,7 +575,7 @@ export function computeSectionCharacterOffset(
         for (let i = 0; i < limit; i += 1) {
           const child = children[i];
           if (child) {
-            rawOffset += (child.textContent ?? '').length;
+            rawOffset += measureVisibleTextLength(child);
           }
         }
       }
@@ -768,6 +796,9 @@ function collectAllTextNodesInOrder(root: Node): Text[] {
       nodes.push(node as Text);
       return;
     }
+    if (isNonContentElement(node)) {
+      return;
+    }
     const children = node.childNodes;
     if (!children) return;
     for (let i = 0; i < children.length; i += 1) {
@@ -876,16 +907,20 @@ export function resolveSentenceRangeInDocument(
     return null;
   }
 
-  const rawText = root.textContent ?? '';
+  const textNodes = collectAllTextNodesInOrder(root);
+  if (textNodes.length === 0) {
+    return null;
+  }
+
+  let rawText = '';
+  for (const node of textNodes) {
+    rawText += node.nodeValue ?? '';
+  }
   if (rawText.length === 0) {
     return null;
   }
 
   const leadingTrim = rawText.length - rawText.trimStart().length;
-  const textNodes = collectAllTextNodesInOrder(root);
-  if (textNodes.length === 0) {
-    return null;
-  }
 
   const clampedStart = Math.max(0, Math.min(leadingTrim + sentence.startOffset, rawText.length));
   const clampedEnd = Math.max(clampedStart, Math.min(leadingTrim + sentence.endOffset, rawText.length));
@@ -922,16 +957,20 @@ export function resolveCharacterOffsetRangeInDocument(
     return null;
   }
 
-  const rawText = root.textContent ?? '';
+  const textNodes = collectAllTextNodesInOrder(root);
+  if (textNodes.length === 0) {
+    return null;
+  }
+
+  let rawText = '';
+  for (const node of textNodes) {
+    rawText += node.nodeValue ?? '';
+  }
   if (rawText.length === 0) {
     return null;
   }
 
   const leadingTrim = rawText.length - rawText.trimStart().length;
-  const textNodes = collectAllTextNodesInOrder(root);
-  if (textNodes.length === 0) {
-    return null;
-  }
 
   const safeOffset = Number.isFinite(characterOffset) ? Math.max(0, Math.floor(characterOffset)) : 0;
   const rawStart = Math.max(0, Math.min(leadingTrim + safeOffset, rawText.length));
