@@ -44,11 +44,13 @@ export {
 export type {
   AnalysisQuotationInput,
   AnalyzeStoryInput,
+  AttributionConfidence,
   CharacterRelation,
   CharacterRelationKind,
   DiscoveredCharacter,
   QuotationAttribution,
   StoryAnalysisResult,
+  StoryItemSource,
   TextSpan,
 } from './types.ts';
 

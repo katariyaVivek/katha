@@ -15,6 +15,11 @@ export type WhosWhoViewTab = 'list' | 'map' | 'family' | 'timeline';
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 
+export interface WhosWhoAiStatusState {
+  readonly enabled: boolean;
+  readonly requestCount: number;
+}
+
 export interface WhosWhoPanelCallbacks {
   readonly onSelectAppearance: (
     character: WhosWhoCharacter,
@@ -25,6 +30,12 @@ export interface WhosWhoPanelCallbacks {
     character: WhosWhoCharacter,
     relation: WhosWhoCharacterRelation,
   ) => void;
+  readonly onCorrectAiDescription?: (character: WhosWhoCharacter, nextDescription: string) => void;
+  readonly onRemoveAiDescription?: (character: WhosWhoCharacter) => void;
+  readonly onRenameAiCharacter?: (character: WhosWhoCharacter, nextName: string) => void;
+  readonly onRemoveAiCharacter?: (character: WhosWhoCharacter) => void;
+  readonly onUndoAiMerge?: (character: WhosWhoCharacter) => void;
+  readonly onRemoveAiRelation?: (character: WhosWhoCharacter, relation: WhosWhoCharacterRelation) => void;
   readonly onSelectPassage?: (
     description: string,
     location: CharacterAppearanceLocation,
@@ -48,6 +59,7 @@ export interface WhosWhoPanel {
   setActiveTab(tab: WhosWhoViewTab, options?: { readonly focusTab?: boolean }): void;
   setHidden(hidden: boolean): void;
   setLoading(loading: boolean): void;
+  setAiStatus?(state: WhosWhoAiStatusState): void;
   setCharacters(characters: readonly WhosWhoCharacter[], activeCharacterId?: string | null): void;
   setFamilyTree?(tree: WhosWhoFamilyTree): void;
   setTimeline?(timeline: StoryTimeline): void;
@@ -56,6 +68,31 @@ export interface WhosWhoPanel {
   focusCharacter(characterId: string): boolean;
   clear(): void;
   containsTarget(target: EventTarget | null): boolean;
+}
+
+function createAiBadge(srContext: string): HTMLSpanElement {
+  const badge = document.createElement('span');
+  badge.className = 'ai-badge';
+  badge.dataset.aiOrigin = 'true';
+
+  const visible = document.createElement('span');
+  visible.setAttribute('aria-hidden', 'true');
+  visible.textContent = 'AI';
+
+  const sr = document.createElement('span');
+  sr.className = 'sr-only';
+  sr.textContent = `AI-generated ${srContext}`;
+
+  badge.append(visible, sr);
+  return badge;
+}
+
+export function formatWhosWhoAiStatus(state: WhosWhoAiStatusState): string {
+  const reqWord = state.requestCount === 1 ? 'request' : 'requests';
+  if (state.enabled) {
+    return `AI on · ${state.requestCount} ${reqWord}`;
+  }
+  return `AI off · ${state.requestCount} ${reqWord}`;
 }
 
 export function formatWhosWhoCount(count: number): string {
@@ -120,6 +157,7 @@ function buildMapFromWhosWhoCharacters(characters: readonly WhosWhoCharacter[]):
         label: rel.label,
         count: rel.count,
         evidenceOffset: rel.evidenceOffset,
+        ...(rel.source !== undefined ? { source: rel.source } : {}),
       });
     }
   }
@@ -134,15 +172,21 @@ function describeRelationshipMap(map: RelationshipMap): string {
   if (nodeCount === 0) {
     return 'No characters discovered in the text read so far.';
   }
+  const aiNodeCount = map.nodes.filter((n) => n.source === 'ai').length;
+  const aiNodeSummary =
+    aiNodeCount > 0 ? ` (${aiNodeCount} AI-generated)` : '';
   if (edgeCount === 0) {
-    return `${nodeCount} ${nodeWord} discovered so far with no connections yet.`;
+    return `${nodeCount} ${nodeWord}${aiNodeSummary} discovered so far with no connections yet.`;
   }
   const edgeSummaries = map.edges
     .slice(0, 12)
-    .map((e) => `${e.sourceName} and ${e.targetName}: ${e.label}`);
+    .map((e) => {
+      const aiSuffix = e.source === 'ai' ? ' (AI-generated)' : '';
+      return `${e.sourceName} and ${e.targetName}: ${e.label}${aiSuffix}`;
+    });
   const suffix =
     edgeCount > 12 ? ` And ${edgeCount - 12} more connections in the list below.` : '';
-  return `${nodeCount} ${nodeWord} and ${edgeCount} ${edgeWord} discovered so far. ${edgeSummaries.join('; ')}.${suffix}`;
+  return `${nodeCount} ${nodeWord}${aiNodeSummary} and ${edgeCount} ${edgeWord} discovered so far. ${edgeSummaries.join('; ')}.${suffix}`;
 }
 
 function describeFamilyTree(tree: WhosWhoFamilyTree): string {
@@ -226,7 +270,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   count.className = 'whos-who-count';
   count.textContent = formatWhosWhoCount(0);
 
-  header.append(heading, count);
+  const aiStatus = document.createElement('p');
+  aiStatus.id = 'whos-who-ai-status';
+  aiStatus.className = 'whos-who-ai-status';
+  aiStatus.hidden = true;
+
+  header.append(heading, count, aiStatus);
 
   // Accessible view switcher: List (default for screen-reader and keyboard users) | Map
   const tablist = document.createElement('div');
@@ -607,12 +656,19 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
     renderedSvgEdges = [];
     for (const edge of map.edges) {
+      const isAiEdge = edge.source === 'ai';
       const edgeGroup = createSvgElement('g');
-      edgeGroup.setAttribute('class', `whos-who-map-edge whos-who-map-edge--${edge.kind}`);
+      edgeGroup.setAttribute(
+        'class',
+        `whos-who-map-edge whos-who-map-edge--${edge.kind}${isAiEdge ? ' whos-who-map-edge--ai' : ''}`,
+      );
       edgeGroup.setAttribute('data-edge-id', edge.id);
       edgeGroup.setAttribute('data-source-id', edge.sourceId);
       edgeGroup.setAttribute('data-target-id', edge.targetId);
       edgeGroup.setAttribute('data-relation-kind', edge.kind);
+      if (isAiEdge) {
+        edgeGroup.setAttribute('data-ai-source', 'ai');
+      }
 
       const line = createSvgElement('line');
       line.setAttribute('class', 'whos-who-map-edge-line');
@@ -622,8 +678,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       line.setAttribute('y2', String(edge.targetY));
       edgeGroup.append(line);
 
-      const displayLabel = truncateSvgLabel(edge.label, 20);
-      const labelW = estimateTextWidth(displayLabel, 6.4, 16, 52);
+      const rawLabel = isAiEdge ? `${truncateSvgLabel(edge.label, 16)} (AI)` : truncateSvgLabel(edge.label, 20);
+      const labelW = estimateTextWidth(rawLabel, 6.4, 16, 52);
       const labelH = 20;
 
       const labelFo = createSvgElement('foreignObject');
@@ -631,7 +687,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       labelFo.setAttribute('y', String(Math.round((edge.labelY - labelH / 2) * 100) / 100));
       labelFo.setAttribute('width', String(labelW));
       labelFo.setAttribute('height', String(labelH));
-      labelFo.append(createXhtmlDiv('whos-who-map-edge-label-pill', displayLabel));
+      labelFo.append(
+        createXhtmlDiv(
+          `whos-who-map-edge-label-pill${isAiEdge ? ' whos-who-map-edge-label-pill--ai' : ''}`,
+          rawLabel,
+        ),
+      );
 
       edgeGroup.append(labelFo);
       edgesLayer.append(edgeGroup);
@@ -648,11 +709,17 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
     renderedSvgNodes = [];
     for (const node of map.nodes) {
+      const isAiNode = node.source === 'ai';
       const nodeGroup = createSvgElement('g');
-      nodeGroup.setAttribute('class', 'whos-who-map-node');
+      nodeGroup.setAttribute('class', `whos-who-map-node${isAiNode ? ' whos-who-map-node--ai' : ''}`);
       nodeGroup.setAttribute('data-character-id', node.id);
+      if (isAiNode) {
+        nodeGroup.setAttribute('data-ai-source', 'ai');
+      }
 
-      const displayName = truncateSvgLabel(node.name, 18);
+      const displayName = isAiNode
+        ? `${truncateSvgLabel(node.name, 14)} · AI`
+        : truncateSvgLabel(node.name, 18);
       const pillW = estimateTextWidth(displayName, 7.4, 24, 72);
       const pillH = 30;
 
@@ -661,7 +728,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       nodeFo.setAttribute('y', String(Math.round((node.y - pillH / 2) * 100) / 100));
       nodeFo.setAttribute('width', String(pillW));
       nodeFo.setAttribute('height', String(pillH));
-      nodeFo.append(createXhtmlDiv('whos-who-map-node-pill', displayName));
+      nodeFo.append(
+        createXhtmlDiv(
+          `whos-who-map-node-pill${isAiNode ? ' whos-who-map-node-pill--ai' : ''}`,
+          displayName,
+        ),
+      );
 
       nodeGroup.addEventListener('click', () => {
         activeCharacterId = node.id;
@@ -689,11 +761,44 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       li.className = 'whos-who-map-list-item';
       li.dataset.characterId = character.id;
 
+      const isAiChar = character.source === 'ai';
+      const isAiMerged = (character.aiMergedFrom?.length ?? 0) > 0;
+
+      const nameRow = document.createElement('div');
+      nameRow.className = 'whos-who-name-row';
+
       const nameHeading = document.createElement('h4');
       nameHeading.className = 'whos-who-map-list-name';
       nameHeading.tabIndex = -1;
       nameHeading.append(document.createTextNode(character.mainName));
-      li.append(nameHeading);
+      nameRow.append(nameHeading);
+
+      if (isAiChar || isAiMerged) {
+        nameRow.append(createAiBadge(isAiChar ? 'character' : 'character merge'));
+      }
+      if (isAiChar) {
+        const removeCharBtn = document.createElement('button');
+        removeCharBtn.type = 'button';
+        removeCharBtn.className = 'whos-who-inline-btn';
+        removeCharBtn.textContent = 'Remove';
+        removeCharBtn.setAttribute('aria-label', `Remove AI character ${character.mainName} from map`);
+        removeCharBtn.addEventListener('click', () => {
+          callbacks.onRemoveAiCharacter?.(character);
+        });
+        nameRow.append(removeCharBtn);
+      } else if (isAiMerged) {
+        const undoMergeBtn = document.createElement('button');
+        undoMergeBtn.type = 'button';
+        undoMergeBtn.className = 'whos-who-inline-btn';
+        undoMergeBtn.textContent = 'Undo merge';
+        undoMergeBtn.setAttribute('aria-label', `Undo AI merge for ${character.mainName}`);
+        undoMergeBtn.addEventListener('click', () => {
+          callbacks.onUndoAiMerge?.(character);
+        });
+        nameRow.append(undoMergeBtn);
+      }
+
+      li.append(nameRow);
 
       const relationLinks: HTMLAnchorElement[] = [];
       const relations = character.relations ?? [];
@@ -705,8 +810,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         const encodedId = encodeURIComponent(character.id);
         for (let relIdx = 0; relIdx < relations.length; relIdx += 1) {
           const relation = relations[relIdx]!;
+          const isAiRel = relation.source === 'ai';
           const relItem = document.createElement('li');
           relItem.className = 'whos-who-relation-item';
+          if (isAiRel) {
+            relItem.dataset.aiSource = 'ai';
+          }
 
           const relLink = document.createElement('a');
           relLink.href = `#whos-who-map-relation-${encodedId}-${relIdx}`;
@@ -718,7 +827,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           const relationText = formatWhosWhoRelationText(relation);
           relLink.setAttribute(
             'aria-label',
-            `${relationText} for ${character.mainName}, passage in ${relation.passage.sectionTitle}`,
+            `${relationText}${isAiRel ? ' (AI-generated)' : ''} for ${character.mainName}, passage in ${relation.passage.sectionTitle}`,
           );
 
           const passageSpan = document.createElement('span');
@@ -732,6 +841,21 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           });
 
           relItem.append(relLink);
+          if (isAiRel) {
+            relItem.append(createAiBadge('connection'));
+            const removeRelBtn = document.createElement('button');
+            removeRelBtn.type = 'button';
+            removeRelBtn.className = 'whos-who-inline-btn';
+            removeRelBtn.textContent = 'Remove';
+            removeRelBtn.setAttribute(
+              'aria-label',
+              `Remove AI connection ${relationText} for ${character.mainName}`,
+            );
+            removeRelBtn.addEventListener('click', () => {
+              callbacks.onRemoveAiRelation?.(character, relation);
+            });
+            relItem.append(removeRelBtn);
+          }
           relList.append(relItem);
           relationLinks.push(relLink);
         }
@@ -1197,6 +1321,15 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         list.hidden = true;
       }
     },
+    setAiStatus(state: WhosWhoAiStatusState): void {
+      if (!state.enabled && state.requestCount === 0) {
+        aiStatus.hidden = true;
+        aiStatus.textContent = '';
+        return;
+      }
+      aiStatus.hidden = false;
+      aiStatus.textContent = formatWhosWhoAiStatus(state);
+    },
     setFamilyTree(tree: WhosWhoFamilyTree): void {
       renderFamilyView(tree);
     },
@@ -1214,10 +1347,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           const relSig = (c.relations ?? [])
             .map(
               (r) =>
-                `${r.kind}:${r.label}:${r.targetCharacterId}:${r.targetName}:${r.count}:${r.passage.sectionIndex}:${r.passage.characterOffset}:${r.passage.sectionTitle}`,
+                `${r.kind}:${r.label}:${r.targetCharacterId}:${r.targetName}:${r.count}:${r.passage.sectionIndex}:${r.passage.characterOffset}:${r.passage.sectionTitle}:${r.source ?? ''}`,
             )
             .join(';');
-          return `${c.id}|${c.mainName}|${c.aliases.join(',')}|${c.firstAppearance.sectionIndex}:${c.firstAppearance.characterOffset}:${c.firstAppearance.sectionTitle}|${c.lastAppearance.sectionIndex}:${c.lastAppearance.characterOffset}:${c.lastAppearance.sectionTitle}|${relSig}`;
+          return `${c.id}|${c.mainName}|${c.aliases.join(',')}|${c.descriptionSoFar ?? ''}|${c.descriptionSource ?? ''}|${c.source ?? ''}|${(c.aiMergedFrom ?? []).join(',')}|${c.firstAppearance.sectionIndex}:${c.firstAppearance.characterOffset}:${c.firstAppearance.sectionTitle}|${c.lastAppearance.sectionIndex}:${c.lastAppearance.characterOffset}:${c.lastAppearance.sectionTitle}|${relSig}`;
         })
         .join('\n');
 
@@ -1298,11 +1431,197 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         li.className = 'whos-who-item';
         li.dataset.characterId = character.id;
 
+        const isAiChar = character.source === 'ai';
+        const isAiMerged = (character.aiMergedFrom?.length ?? 0) > 0;
+        if (isAiChar || isAiMerged) {
+          li.dataset.aiSource = 'ai';
+        }
+
+        const nameRow = document.createElement('div');
+        nameRow.className = 'whos-who-name-row';
+
         const nameHeading = document.createElement('h3');
         nameHeading.className = 'whos-who-name';
         nameHeading.tabIndex = -1;
         nameHeading.append(document.createTextNode(character.mainName));
-        li.append(nameHeading);
+        nameRow.append(nameHeading);
+
+        if (isAiChar || isAiMerged) {
+          nameRow.append(createAiBadge(isAiChar ? 'character' : 'character merge'));
+        }
+        li.append(nameRow);
+
+        if (isAiChar || isAiMerged) {
+          const charActions = document.createElement('div');
+          charActions.className = 'whos-who-ai-actions';
+          if (isAiChar) {
+            const editNameBtn = document.createElement('button');
+            editNameBtn.type = 'button';
+            editNameBtn.className = 'whos-who-inline-btn';
+            editNameBtn.textContent = 'Edit name';
+            editNameBtn.setAttribute('aria-label', `Edit AI character name ${character.mainName}`);
+
+            const removeCharBtn = document.createElement('button');
+            removeCharBtn.type = 'button';
+            removeCharBtn.className = 'whos-who-inline-btn';
+            removeCharBtn.textContent = 'Remove';
+            removeCharBtn.setAttribute('aria-label', `Remove AI character ${character.mainName}`);
+            removeCharBtn.addEventListener('click', () => {
+              callbacks.onRemoveAiCharacter?.(character);
+            });
+
+            const renameForm = document.createElement('form');
+            renameForm.className = 'whos-who-edit-form';
+            renameForm.hidden = true;
+
+            const renameInputId = `whos-who-rename-${encodeURIComponent(character.id)}`;
+            const renameLabel = document.createElement('label');
+            renameLabel.htmlFor = renameInputId;
+            renameLabel.className = 'sr-only';
+            renameLabel.textContent = `Correct name for ${character.mainName}`;
+
+            const renameInput = document.createElement('input');
+            renameInput.id = renameInputId;
+            renameInput.type = 'text';
+            renameInput.className = 'whos-who-edit-input';
+            renameInput.value = character.mainName;
+
+            const renameSave = document.createElement('button');
+            renameSave.type = 'submit';
+            renameSave.className = 'whos-who-inline-btn whos-who-inline-btn--primary';
+            renameSave.textContent = 'Save';
+
+            const renameCancel = document.createElement('button');
+            renameCancel.type = 'button';
+            renameCancel.className = 'whos-who-inline-btn';
+            renameCancel.textContent = 'Cancel';
+            renameCancel.addEventListener('click', () => {
+              renameForm.hidden = true;
+              editNameBtn.focus();
+            });
+
+            renameForm.addEventListener('submit', (event) => {
+              event.preventDefault();
+              const nextName = renameInput.value.trim();
+              if (nextName.length > 0) {
+                callbacks.onRenameAiCharacter?.(character, nextName);
+              }
+              renameForm.hidden = true;
+            });
+
+            editNameBtn.addEventListener('click', () => {
+              renameInput.value = character.mainName;
+              renameForm.hidden = false;
+              renameInput.focus();
+            });
+
+            renameForm.append(renameLabel, renameInput, renameSave, renameCancel);
+            charActions.append(editNameBtn, removeCharBtn);
+            li.append(charActions, renameForm);
+          } else if (isAiMerged) {
+            const undoMergeBtn = document.createElement('button');
+            undoMergeBtn.type = 'button';
+            undoMergeBtn.className = 'whos-who-inline-btn';
+            undoMergeBtn.textContent = 'Undo merge';
+            undoMergeBtn.setAttribute('aria-label', `Undo AI merge for ${character.mainName}`);
+            undoMergeBtn.addEventListener('click', () => {
+              callbacks.onUndoAiMerge?.(character);
+            });
+            charActions.append(undoMergeBtn);
+            li.append(charActions);
+          }
+        }
+
+        if (character.descriptionSoFar) {
+          const descBlock = document.createElement('div');
+          descBlock.className = 'whos-who-description-block';
+
+          const descEl = document.createElement('p');
+          descEl.className = 'whos-who-description';
+          descEl.dataset.descriptionSource = character.descriptionSource ?? 'rules';
+
+          if (character.descriptionSource === 'ai') {
+            descEl.append(createAiBadge('description'), document.createTextNode(' '));
+          } else if (character.descriptionSource === 'user') {
+            const editedBadge = document.createElement('span');
+            editedBadge.className = 'whos-who-edited-badge';
+            editedBadge.textContent = 'Edited';
+            descEl.append(editedBadge, document.createTextNode(' '));
+          }
+          descEl.append(document.createTextNode(character.descriptionSoFar));
+          descBlock.append(descEl);
+
+          if (character.descriptionSource === 'ai' || character.descriptionSource === 'user') {
+            const descActions = document.createElement('div');
+            descActions.className = 'whos-who-ai-actions';
+
+            const editDescBtn = document.createElement('button');
+            editDescBtn.type = 'button';
+            editDescBtn.className = 'whos-who-inline-btn';
+            editDescBtn.textContent = 'Edit';
+            editDescBtn.setAttribute('aria-label', `Edit description for ${character.mainName}`);
+
+            const removeDescBtn = document.createElement('button');
+            removeDescBtn.type = 'button';
+            removeDescBtn.className = 'whos-who-inline-btn';
+            removeDescBtn.textContent = 'Remove';
+            removeDescBtn.setAttribute('aria-label', `Remove description for ${character.mainName}`);
+            removeDescBtn.addEventListener('click', () => {
+              callbacks.onRemoveAiDescription?.(character);
+            });
+
+            const descForm = document.createElement('form');
+            descForm.className = 'whos-who-edit-form';
+            descForm.hidden = true;
+
+            const descInputId = `whos-who-desc-${encodeURIComponent(character.id)}`;
+            const descLabel = document.createElement('label');
+            descLabel.htmlFor = descInputId;
+            descLabel.className = 'sr-only';
+            descLabel.textContent = `Edit description for ${character.mainName}`;
+
+            const descInput = document.createElement('input');
+            descInput.id = descInputId;
+            descInput.type = 'text';
+            descInput.className = 'whos-who-edit-input';
+            descInput.value = character.descriptionSoFar;
+
+            const descSave = document.createElement('button');
+            descSave.type = 'submit';
+            descSave.className = 'whos-who-inline-btn whos-who-inline-btn--primary';
+            descSave.textContent = 'Save';
+
+            const descCancel = document.createElement('button');
+            descCancel.type = 'button';
+            descCancel.className = 'whos-who-inline-btn';
+            descCancel.textContent = 'Cancel';
+            descCancel.addEventListener('click', () => {
+              descForm.hidden = true;
+              editDescBtn.focus();
+            });
+
+            descForm.addEventListener('submit', (event) => {
+              event.preventDefault();
+              const nextDesc = descInput.value.trim();
+              if (nextDesc.length > 0) {
+                callbacks.onCorrectAiDescription?.(character, nextDesc);
+              }
+              descForm.hidden = true;
+            });
+
+            editDescBtn.addEventListener('click', () => {
+              descInput.value = character.descriptionSoFar ?? '';
+              descForm.hidden = false;
+              descInput.focus();
+            });
+
+            descForm.append(descLabel, descInput, descSave, descCancel);
+            descActions.append(editDescBtn, removeDescBtn);
+            descBlock.append(descActions, descForm);
+          }
+
+          li.append(descBlock);
+        }
 
         if (character.aliases.length > 0) {
           const aliasesEl = document.createElement('p');
@@ -1378,8 +1697,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
           for (let relIdx = 0; relIdx < relations.length; relIdx += 1) {
             const relation = relations[relIdx]!;
+            const isAiRel = relation.source === 'ai';
             const relItem = document.createElement('li');
             relItem.className = 'whos-who-relation-item';
+            if (isAiRel) {
+              relItem.dataset.aiSource = 'ai';
+            }
 
             const relLink = document.createElement('a');
             relLink.href = `#whos-who-relation-${encodedId}-${relIdx}`;
@@ -1391,7 +1714,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             const relationText = formatWhosWhoRelationText(relation);
             relLink.setAttribute(
               'aria-label',
-              `${relationText} for ${character.mainName}, passage in ${relation.passage.sectionTitle}`,
+              `${relationText}${isAiRel ? ' (AI-generated)' : ''} for ${character.mainName}, passage in ${relation.passage.sectionTitle}`,
             );
 
             const passageSpan = document.createElement('span');
@@ -1405,6 +1728,21 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             });
 
             relItem.append(relLink);
+            if (isAiRel) {
+              relItem.append(createAiBadge('connection'));
+              const removeRelBtn = document.createElement('button');
+              removeRelBtn.type = 'button';
+              removeRelBtn.className = 'whos-who-inline-btn';
+              removeRelBtn.textContent = 'Remove';
+              removeRelBtn.setAttribute(
+                'aria-label',
+                `Remove AI connection ${relationText} for ${character.mainName}`,
+              );
+              removeRelBtn.addEventListener('click', () => {
+                callbacks.onRemoveAiRelation?.(character, relation);
+              });
+              relItem.append(removeRelBtn);
+            }
             relationsList.append(relItem);
             relationLinks.push(relLink);
           }

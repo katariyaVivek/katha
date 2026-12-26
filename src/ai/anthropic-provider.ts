@@ -151,7 +151,8 @@ export function buildAnthropicStoryAnalysisPrompt(
 ): { readonly system: string; readonly user: string } {
   const system = [
     'You are a careful literary assistant helping an e-book reader track characters and dialogue speakers.',
-    'CRITICAL NO-SPOILER RULE: Base every suggestion strictly on the provided chapter text up to the reader\'s current position. Never invent or infer events beyond the provided text.',
+    'CRITICAL NO-SPOILER RULE: Base every suggestion strictly on the provided chapter text up to the reader\'s current position. Never invent or infer events, names, or facts beyond the provided text.',
+    'Focus on: (1) speakers for quotations the rules left unattributed (speaker: null) or marked low confidence (never override high-confidence rule attributions), (2) merges (mergeWithCharacterId) or splits (splitFromCharacterId) of rule-based characters, and (3) a concise one-sentence descriptionSoFar for each character based only on the provided text.',
     'Return ONLY a single raw JSON object (no markdown fences, no commentary) matching this exact schema:',
     JSON.stringify({
       provider: 'anthropic',
@@ -171,8 +172,9 @@ export function buildAnthropicStoryAnalysisPrompt(
           characterId: 'string (non-empty)',
           mainName: 'string (non-empty)',
           aliases: ['string'],
-          descriptionSoFar: 'short spoiler-free string',
+          descriptionSoFar: 'one-sentence spoiler-free description based only on the provided text',
           mergeWithCharacterId: 'string or null',
+          splitFromCharacterId: 'string or null',
         },
       ],
     }),
@@ -194,6 +196,7 @@ export function buildAnthropicStoryAnalysisPrompt(
       quoteId: a.quoteId,
       speaker: a.speaker,
       characterId: a.characterId,
+      ...(a.confidence !== undefined ? { confidence: a.confidence } : {}),
     })),
   };
 

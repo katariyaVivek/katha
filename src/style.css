@@ -197,7 +197,8 @@ main#app:focus-visible {
 }
 
 .skip-link,
-.visually-hidden {
+.visually-hidden,
+.sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -1022,6 +1023,13 @@ main#app:focus-visible {
   gap: 0.4rem;
 }
 
+.ai-request-count {
+  margin: 0.35rem 0 0;
+  font-size: 0.85rem;
+  line-height: 1.4;
+  color: var(--muted);
+}
+
 .ai-save-button,
 .ai-remove-button {
   flex: 1 1 auto;
@@ -1737,6 +1745,146 @@ main#app:focus-visible {
   color: var(--muted);
 }
 
+.whos-who-ai-status {
+  margin: 0.15rem 0 0;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.whos-who-ai-status[hidden] {
+  display: none;
+}
+
+.ai-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.08rem 0.38rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  line-height: 1.3;
+  color: var(--button-fg);
+  background: var(--surface-strong);
+  border: 1.5px solid var(--fg);
+  border-radius: 999px;
+  vertical-align: middle;
+  flex: 0 0 auto;
+}
+
+.whos-who-edited-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.08rem 0.38rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  vertical-align: middle;
+}
+
+.whos-who-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.whos-who-description-block {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.whos-who-description {
+  margin: 0;
+  font-size: 0.84rem;
+  line-height: 1.45;
+  color: var(--fg);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.35rem;
+  overflow-wrap: anywhere;
+}
+
+.whos-who-ai-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.whos-who-inline-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.9rem;
+  padding: 0.2rem 0.55rem;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--button-fg);
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 0.35rem;
+  cursor: pointer;
+}
+
+.whos-who-inline-btn:hover {
+  background: var(--surface-strong);
+  border-color: var(--fg);
+}
+
+.whos-who-edit-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.45rem;
+  background: var(--surface);
+  border: 1.5px solid var(--border);
+  border-radius: 0.4rem;
+}
+
+.whos-who-edit-form[hidden] {
+  display: none;
+}
+
+.whos-who-edit-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 2.25rem;
+  padding: 0.35rem 0.5rem;
+  font: inherit;
+  font-size: 0.84rem;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.35rem;
+}
+
+.whos-who-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.whos-who-relation-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.whos-who-relation-row .whos-who-relation-link {
+  flex: 1 1 auto;
+}
+
 .whos-who-empty {
   margin: 0;
   font-size: 0.875rem;
@@ -2015,6 +2163,15 @@ main#app:focus-visible {
 .whos-who-map-edge.is-connected .whos-who-map-edge-line {
   stroke: var(--fg);
   stroke-width: 2.75;
+}
+
+.whos-who-map-edge--ai .whos-who-map-edge-label-pill {
+  border-style: dashed;
+  border-color: var(--fg);
+}
+
+.whos-who-map-node--ai .whos-who-map-node-pill {
+  border-style: dashed;
 }
 
 .whos-who-map-edge-label-pill {
