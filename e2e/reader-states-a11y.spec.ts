@@ -137,6 +137,89 @@ function createFixedLayoutEpub(orientation?: 'landscape' | 'portrait' | 'auto'):
   ]);
 }
 
+function createContinuousScrollEpub(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:88888888-9999-4aaa-8bbb-cccccccccccc</dc:identifier>
+    <dc:title>Continuous Harbor Chronicles</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="rendition:flow">scrolled-continuous</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch3" href="chapter3.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+    <itemref idref="ch3"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Fog at the Pier</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Bell Tower</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Fog at the Pier</h1>
+    <p>Harbor mist drifted past the wooden pilings at dawn.</p>
+  </body>
+</html>`;
+
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2</title></head>
+  <body>
+    <h1>Chapter 2: The Bell Tower</h1>
+    <p>Iron bells chimed above the slate rooftops at noon.</p>
+  </body>
+</html>`;
+
+  const ch3 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Epilogue: Low Tide</title></head>
+  <body>
+    <h1>Epilogue: Low Tide</h1>
+    <p>Quiet waves revealed the smooth stones along the breakwater.</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter3.xhtml', data: ch3, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 function createUnsafePathTraversalEpub(): Buffer {
   return buildZipBuffer([
     { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
@@ -565,4 +648,85 @@ test.describe('Interactive reader and library states WCAG 2.2 AA accessibility',
       }
     });
   }
+
+  test('continuous-scroll FoliateRoll assigns distinct accessible titles to concurrently mounted chapter iframes', async ({
+    browser,
+  }, testInfo) => {
+    const mode = getMode('desktop light');
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: mode.viewport,
+      colorScheme: mode.colorScheme,
+      forcedColors: mode.forcedColors,
+      reducedMotion: mode.reducedMotion,
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'continuous-harbor-chronicles.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createContinuousScrollEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'Continuous Harbor Chronicles' })).toBeVisible();
+      await expect(page.locator('foliate-roll')).toBeVisible();
+      await expect(page.locator('foliate-roll')).toHaveAttribute('mode', 'continuous');
+
+      await waitForChapterFrameWithText(page, 'Harbor mist drifted past the wooden pilings at dawn.');
+      await waitForChapterFrameWithText(page, 'Iron bells chimed above the slate rooftops at noon.');
+      await waitForChapterFrameWithText(page, 'Quiet waves revealed the smooth stones along the breakwater.');
+
+      const frameTitlesByChapter = new Map<string, string | null>();
+      await expect
+        .poll(
+          async () => {
+            frameTitlesByChapter.clear();
+            for (const frame of page.frames()) {
+              if (!frame.url().startsWith('blob:')) continue;
+              const frameEl = await frame.frameElement();
+              const title = await frameEl.getAttribute('title');
+              const text = await frame.evaluate(() => document.body?.textContent ?? '');
+              if (text.includes('Harbor mist drifted')) {
+                frameTitlesByChapter.set('ch1', title);
+              } else if (text.includes('Iron bells chimed')) {
+                frameTitlesByChapter.set('ch2', title);
+              } else if (text.includes('Quiet waves revealed')) {
+                frameTitlesByChapter.set('ch3', title);
+              }
+            }
+            return {
+              count: frameTitlesByChapter.size,
+              ch1: frameTitlesByChapter.get('ch1'),
+              ch2: frameTitlesByChapter.get('ch2'),
+              ch3: frameTitlesByChapter.get('ch3'),
+            };
+          },
+          { timeout: 10_000 },
+        )
+        .toEqual({
+          count: 3,
+          ch1: 'Chapter 1: Fog at the Pier',
+          ch2: 'Chapter 2: The Bell Tower',
+          ch3: 'Epilogue: Low Tide',
+        });
+
+      const distinctTitles = new Set(frameTitlesByChapter.values());
+      expect(distinctTitles.size).toBe(3);
+
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        ...mode,
+        name: `${mode.name} (continuous-scroll roll multi-chapter iframes)`,
+      });
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });

@@ -213,6 +213,7 @@ export class FoliateRoll extends BaseHTMLElement {
   #slotBySectionIndex = new Map<number, RollSlot>();
   #defaultViewport: unknown = undefined;
   #frameTitle = DEFAULT_FRAME_TITLE;
+  #sectionFrameTitles = new Map<number, string>();
   #activeSlotPos = 0;
   #destroyed = false;
   #intersectionObserver: IntersectionObserver | null = null;
@@ -425,7 +426,7 @@ export class FoliateRoll extends BaseHTMLElement {
       iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts');
       iframe.setAttribute('scrolling', 'no');
       iframe.setAttribute('part', 'filter');
-      iframe.setAttribute('title', this.#frameTitle);
+      iframe.setAttribute('title', this.#sectionFrameTitles.get(slot.index) ?? this.#frameTitle);
       slot.iframe = iframe;
       slot.element.replaceChildren(iframe);
 
@@ -674,6 +675,7 @@ export class FoliateRoll extends BaseHTMLElement {
     const targetTop = Math.max(0, slot.element.offsetTop + anchorOffset);
     this.#container.scrollTop = targetTop;
     const fraction = Math.min(1, Math.max(0, anchorOffset / Math.max(1, slot.measuredHeight)));
+    this.#activeSlotPos = slot.position;
     this.#preloadNeighbors(slot.position);
     this.#unloadDistantSlots();
     this.#emitRelocate(slot, fraction, 'navigation');
@@ -794,10 +796,19 @@ export class FoliateRoll extends BaseHTMLElement {
     return contents;
   }
 
-  setFrameTitle(title: string): void {
-    this.#frameTitle = normalizeFrameTitle(title);
+  setFrameTitle(title: string, sectionIndex?: number): void {
+    const normalized = normalizeFrameTitle(title);
+    if (typeof sectionIndex === 'number' && Number.isFinite(sectionIndex)) {
+      this.#sectionFrameTitles.set(sectionIndex, normalized);
+      const slot = this.#slotBySectionIndex.get(sectionIndex);
+      if (slot?.iframe) {
+        slot.iframe.setAttribute('title', normalized);
+      }
+      return;
+    }
+    this.#frameTitle = normalized;
     for (const slot of this.#slots) {
-      if (slot.iframe) {
+      if (slot.iframe && !this.#sectionFrameTitles.has(slot.index)) {
         slot.iframe.setAttribute('title', this.#frameTitle);
       }
     }
@@ -817,6 +828,7 @@ export class FoliateRoll extends BaseHTMLElement {
     }
     this.#slots = [];
     this.#slotBySectionIndex.clear();
+    this.#sectionFrameTitles.clear();
     this.#container.replaceChildren();
   }
 

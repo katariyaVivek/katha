@@ -342,6 +342,9 @@ export function createReadingPositionStore(
       let workingPositions: Record<string, StoredReadingPosition> = { ...journal.positions };
       let prunedJournal = false;
       if (existingBookIds) {
+        if (typeof libraryStore.pruneOrphanedRecords === 'function') {
+          await libraryStore.pruneOrphanedRecords().catch(() => {});
+        }
         const filtered: Record<string, StoredReadingPosition> = {};
         for (const [bookId, pos] of Object.entries(workingPositions)) {
           if (existingBookIds.has(bookId)) {
