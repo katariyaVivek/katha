@@ -18,6 +18,50 @@ function createTempDir(): string {
   return dir;
 }
 
+function writeSyntheticDaisySuite(
+  dir: string,
+  checks: Array<{ id: string; book: string }>,
+  options: { omitBooks?: number; uncoveredCriteria?: number } = {},
+): void {
+  const { omitBooks = 0, uncoveredCriteria = 23 } = options;
+  const byBook = new Map<string, string[]>();
+  for (const check of checks) {
+    const list = byBook.get(check.book) ?? [];
+    list.push(check.id);
+    byBook.set(check.book, list);
+  }
+
+  const entries = [...byBook.entries()].slice(0, Math.max(0, byBook.size - omitBooks));
+  if (entries.length > 0 && uncoveredCriteria > 0) {
+    const firstBookIds = entries[0]?.[1];
+    if (firstBookIds) {
+      for (let i = 1; i <= uncoveredCriteria; i += 1) {
+        firstBookIds.push(`uncovered-placeholder-${String(i).padStart(2, '0')}`);
+      }
+    }
+  }
+
+  for (const [bookId, ids] of entries) {
+    const navDir = join(dir, '.suites', 'daisy-accessibility', 'content', bookId, 'EPUB', 'xhtml');
+    mkdirSync(navDir, { recursive: true });
+    const items = ids.map((id) => `<li class="test"><a href="t.xhtml#${id}">${id}</a></li>`).join('\n');
+    writeFileSync(join(navDir, 'nav.xhtml'), `<ol>${items}</ol>`);
+  }
+}
+
+function writeStaleDaisyScoreFile(dir: string): string {
+  const scorePath = join(dir, '.scores', 'daisy.json');
+  mkdirSync(join(dir, '.scores'), { recursive: true });
+  writeFileSync(
+    scorePath,
+    JSON.stringify({
+      'daisy.passRate': { value: 0.5, better: 'higher' },
+      'daisy.covered': { value: 0.2, better: 'higher' },
+    }),
+  );
+  return scorePath;
+}
+
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
@@ -157,33 +201,49 @@ describe('scripts/daisy-run.mjs', () => {
     );
   });
 
+  it('validates expected DAISY corpus book and criterion counts', async () => {
+    const mod = (await import(RUN_SCRIPT)) as {
+      EXPECTED_DAISY_BOOKS: number;
+      EXPECTED_DAISY_CRITERIA: number;
+      validateDaisyCorpusCounts: (
+        discovered: { books: string[]; criteria: Array<{ bookId: string; id: string; href: string; label: string }> },
+        options?: { expectedBooks?: number; expectedCriteria?: number; contentDir?: string },
+      ) => void;
+    };
+
+    expect(mod.EXPECTED_DAISY_BOOKS).toBe(12);
+    expect(mod.EXPECTED_DAISY_CRITERIA).toBe(120);
+
+    const makeDiscovered = (bookCount: number, criteriaCount: number) => ({
+      books: Array.from({ length: bookCount }, (_, i) => `book-${i + 1}`),
+      criteria: Array.from({ length: criteriaCount }, (_, i) => ({
+        bookId: 'book-1',
+        id: `crit-${i + 1}`,
+        href: `t.xhtml#crit-${i + 1}`,
+        label: `Criterion ${i + 1}`,
+      })),
+    });
+
+    expect(() => mod.validateDaisyCorpusCounts(makeDiscovered(12, 120))).not.toThrow();
+    expect(() =>
+      mod.validateDaisyCorpusCounts(makeDiscovered(2, 5), { expectedBooks: 2, expectedCriteria: 5 }),
+    ).not.toThrow();
+    expect(() => mod.validateDaisyCorpusCounts(makeDiscovered(11, 120))).toThrow(
+      /expected 12 books, found 11/,
+    );
+    expect(() => mod.validateDaisyCorpusCounts(makeDiscovered(12, 97))).toThrow(
+      /expected 120 criteria, found 97/,
+    );
+  });
+
   it('exits non-zero under --skip-build when dist/index.html is missing and removes stale score file', async () => {
     const dir = createTempDir();
     const checksMod = (await import(CHECKS_MODULE)) as {
       DAISY_CHECKS: Array<{ id: string; book: string }>;
     };
 
-    const byBook = new Map<string, string[]>();
-    for (const check of checksMod.DAISY_CHECKS) {
-      const list = byBook.get(check.book) ?? [];
-      list.push(check.id);
-      byBook.set(check.book, list);
-    }
-    for (const [bookId, ids] of byBook.entries()) {
-      const navDir = join(dir, '.suites', 'daisy-accessibility', 'content', bookId, 'EPUB', 'xhtml');
-      mkdirSync(navDir, { recursive: true });
-      const items = ids.map((id) => `<li class="test"><a href="t.xhtml#${id}">${id}</a></li>`).join('\n');
-      writeFileSync(join(navDir, 'nav.xhtml'), `<ol>${items}</ol>`);
-    }
-
-    mkdirSync(join(dir, '.scores'), { recursive: true });
-    writeFileSync(
-      join(dir, '.scores', 'daisy.json'),
-      JSON.stringify({
-        'daisy.passRate': { value: 0.5, better: 'higher' },
-        'daisy.covered': { value: 0.2, better: 'higher' },
-      }),
-    );
+    writeSyntheticDaisySuite(dir, checksMod.DAISY_CHECKS, { uncoveredCriteria: 23 });
+    const scorePath = writeStaleDaisyScoreFile(dir);
 
     const res = spawnSync(process.execPath, [RUN_SCRIPT, '--skip-build'], {
       cwd: dir,
@@ -192,7 +252,64 @@ describe('scripts/daisy-run.mjs', () => {
 
     expect(res.status).not.toBe(0);
     expect(res.stderr).toContain('--skip-build');
-    expect(existsSync(join(dir, '.scores', 'daisy.json'))).toBe(false);
+    expect(existsSync(scorePath)).toBe(false);
+  });
+
+  it('rejects CLI runs when DAISY books or uncovered criteria are missing and removes stale score file', async () => {
+    const checksMod = (await import(CHECKS_MODULE)) as {
+      DAISY_CHECKS: Array<{ id: string; book: string }>;
+    };
+
+    const missingBookDir = createTempDir();
+    writeSyntheticDaisySuite(missingBookDir, checksMod.DAISY_CHECKS, { omitBooks: 1, uncoveredCriteria: 23 });
+    const missingBookScore = writeStaleDaisyScoreFile(missingBookDir);
+    const missingBookRes = spawnSync(process.execPath, [RUN_SCRIPT, '--skip-build'], {
+      cwd: missingBookDir,
+      encoding: 'utf8',
+    });
+    expect(missingBookRes.status).not.toBe(0);
+    expect(missingBookRes.stderr).toContain('expected 12 books, found 11');
+    expect(existsSync(missingBookScore)).toBe(false);
+
+    const missingCriteriaDir = createTempDir();
+    writeSyntheticDaisySuite(missingCriteriaDir, checksMod.DAISY_CHECKS, { uncoveredCriteria: 0 });
+    const missingCriteriaScore = writeStaleDaisyScoreFile(missingCriteriaDir);
+    const missingCriteriaRes = spawnSync(process.execPath, [RUN_SCRIPT, '--skip-build'], {
+      cwd: missingCriteriaDir,
+      encoding: 'utf8',
+    });
+    expect(missingCriteriaRes.status).not.toBe(0);
+    expect(missingCriteriaRes.stderr).toContain('expected 120 criteria, found 97');
+    expect(existsSync(missingCriteriaScore)).toBe(false);
+  });
+
+  it('supports programmatic expectedBooks and expectedCriteria overrides in runDaisySuite', async () => {
+    const dir = createTempDir();
+    const runMod = (await import(RUN_SCRIPT)) as {
+      runDaisySuite: (options?: {
+        cwd?: string;
+        skipBuild?: boolean;
+        checks?: Array<{ id: string; book: string }>;
+        expectedBooks?: number;
+        expectedCriteria?: number;
+      }) => Promise<unknown>;
+    };
+
+    const navDir = join(dir, '.suites', 'daisy-accessibility', 'content', 'book-1', 'EPUB', 'xhtml');
+    mkdirSync(navDir, { recursive: true });
+    writeFileSync(navDir + '/nav.xhtml', '<ol><li class="test"><a href="t.xhtml#c-1">C1</a></li></ol>');
+    const scorePath = writeStaleDaisyScoreFile(dir);
+
+    await expect(
+      runMod.runDaisySuite({
+        cwd: dir,
+        skipBuild: true,
+        checks: [{ id: 'c-1', book: 'book-1' }],
+        expectedBooks: 1,
+        expectedCriteria: 1,
+      }),
+    ).rejects.toThrow(/--skip-build/);
+    expect(existsSync(scorePath)).toBe(false);
   });
 
   it('allow-lists only preview loopback origin and safe local protocols for HTTP requests', async () => {
@@ -281,6 +398,11 @@ describe('DAISY automated check inventory consistency', () => {
         `docs/TEST_SUITES.md must list DAISY criterion ID "${check.id}" under book "${check.book}"`,
       ).toContain(`| \`${check.id}\` | \`${check.book}\` |`);
     }
+
+    expect(
+      doc,
+      'docs/TEST_SUITES.md must disclose installDeterministicSpeechStub for DAISY Read Aloud checks',
+    ).toContain('installDeterministicSpeechStub');
   });
 
   it('matches every registered DAISY check ID and book against the pinned suite when fetched', async () => {

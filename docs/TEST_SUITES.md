@@ -269,13 +269,23 @@ non-template test not listed below is recorded as `not_covered` and never counte
 to reuse an existing `dist/index.html`, as CI does immediately after `npm run scores:w3c -- --skip-build`), dynamically
 discovers all **120** `<li class="test">` pass criteria across the **12** pinned unpacked EPUB 3 books under
 `.suites/daisy-accessibility/content/` at commit `72c4c4f1977eff0f5c360faa16f276dbce8d2525` by parsing each book's
-navigation document (`EPUB/xhtml/nav.xhtml`, `EPUB/Text/nav.xhtml`, or `EPUB/Text/index.xhtml`), packages each covered
+navigation document (`EPUB/xhtml/nav.xhtml`, `EPUB/Text/nav.xhtml`, or `EPUB/Text/index.xhtml`), asserts that the
+discovered corpus contains exactly **12** books and **120** criteria before building or scoring, packages each covered
 book directory in memory via `packageEpubDirectory` (`scripts/w3c-zip.mjs`), opens it in Katha through headless
 Chromium with loopback-only networking (blocking service workers and non-loopback HTTP/WebSocket traffic, and failing
 any check that triggers blocked outbound requests), and writes schema-validated `daisy.passRate` and `daisy.covered`
 metrics to `.scores/daisy.json`. Any stale `.scores/daisy.json` is deleted before scoring begins, and every discovered
 criterion not listed below (including OS/hardware-level checks, external screen-reader cursor tests, and Advanced /
 Experimental books not yet supported) is recorded as `not_covered` and never counted as passed.
+
+**Web Speech stub disclosure (`installDeterministicSpeechStub`):** Headless Chromium ships without OS speech engines or
+system voices, so **25** of the **97** automated checks below (24 Read Aloud checks plus `reading-1510`) attach
+`installDeterministicSpeechStub` (`scripts/daisy-checks.mjs`) via `page.addInitScript`, replacing
+`window.speechSynthesis` and `window.SpeechSynthesisUtterance` with synthetic voices (`DEFAULT_STUB_VOICES` or
+per-check voice arrays) and `window.__daisySpeechStub.finishCurrent()` for deterministic utterance advancement. Voice
+selection checks therefore verify Katha's voice-matching and utterance-configuration logic against stub-injected voices
+rather than OS speech engines. (`reading-1510` attaches `initPage: installDeterministicSpeechStub`, but verifies only
+rendered DOM `[lang]` attributes and does not invoke Read Aloud playback.)
 
 | DAISY Criterion ID | Book | Automated Check Verifies |
 |---|---|---|
@@ -300,7 +310,7 @@ Experimental books not yet supported) is recorded as `not_covered` and never cou
 | `reading-710` | `epub30-test-0302` | Verifies clicking the internal hyperlink in `#reading-710` navigates to `supplement.xhtml#link-target-1` and returns to `#link-target-1a`. |
 | `reading-1210` | `epub30-test-0302` | Verifies the `Headings` tab (`#headings-list`) and next/previous heading controls navigate document headings without using the TOC. |
 | `reading-1310` | `epub30-test-0302` | Verifies the `Begin`..`End` passage in `#reading-1310` is selectable (`user-select` not `none`) and yields the expected text via `window.getSelection()`. |
-| `reading-1510` | `epub30-test-0302` | Verifies inline `lang`/`xml:lang` attributes (`de`, `fr`, `it`) in `#reading-1510` are preserved in the rendered chapter DOM for automatic TTS language switching. |
+| `reading-1510` | `epub30-test-0302` | Verifies inline `lang`/`xml:lang` attributes (`de`, `fr`, `it`) in `#reading-1510` are preserved in the rendered chapter DOM for automatic TTS language switching (attaches `initPage: installDeterministicSpeechStub`, but verifies only DOM `[lang]` attributes without invoking Read Aloud). |
 | `visual-010` | `epub30-test-0303` | Verifies increasing and decreasing font size via `#typography-panel` scales headings, paragraphs, and list items uniformly in `#sample-text`. |
 | `visual-110` | `epub30-test-0303` | Verifies switching `#typography-theme` (`light` to `dark`) updates both foreground and background colors in reader content. |
 | `visual-310` | `epub30-test-0303` | Verifies selecting the `high-contrast` theme applies high-contrast colors to UI and book content while leaving images un-inverted (`filter: none`). |
@@ -312,7 +322,7 @@ Experimental books not yet supported) is recorded as `not_covered` and never cou
 | `ReadAloud-210` | `epub30-test-0304` | Verifies Read Aloud advances continuously across multiple sequential utterances until explicitly stopped via `#read-aloud-stop`. |
 | `ReadAloud-310` | `epub30-test-0304` | Verifies Read Aloud speaks Paragraph 1 before Paragraph 2 in `#ReadAloud-310` despite CSS float visual order. |
 | `ReadAloud-350` | `epub30-test-0304` | Verifies whether Read Aloud announces the image `alt` text for `#img267` in `#ReadAloud-350`. |
-| `ReadAloud-400` | `epub30-test-0304` | Verifies changing `#read-aloud-voice` updates `SpeechSynthesisUtterance.voice` on subsequent playback. |
+| `ReadAloud-400` | `epub30-test-0304` | Verifies changing `#read-aloud-voice` updates `SpeechSynthesisUtterance.voice` on subsequent playback against stub-injected synthetic voices (`installDeterministicSpeechStub`). |
 | `ReadAloud-410` | `epub30-test-0304` | Verifies increasing and decreasing `#read-aloud-rate` (`1.5x` -> `0.75x`) updates `SpeechSynthesisUtterance.rate`. |
 | `ReadAloud-510` | `epub30-test-0304` | Verifies Read Aloud segments headings and following paragraphs in `#ReadAloud-510` into separate utterances. |
 | `ReadAloud-610` | `epub30-test-0304` | Verifies Read Aloud visually highlights spoken text (`[data-katha-read-aloud="true"]`) and moves the highlight as playback advances. |
@@ -326,7 +336,7 @@ Experimental books not yet supported) is recorded as `not_covered` and never cou
 | `reading-110` | `epub30-test-0302` | Verifies stopping Read Aloud and restarting resumes at the last spoken utterance (`#reading-110`) rather than resetting to the start of the chapter. |
 | `reading-510` | `epub30-test-0302` | Verifies TTS segments headings, paragraphs, and list items in `#reading-510` into distinct utterances so speech pauses naturally at block boundaries. |
 | `visual-710` | `epub30-test-0303` | Verifies the SVG image in `#visual-710` enlarges proportionally when reading font size increases without clipping or horizontal overflow. |
-| `AdvancedReadAloud-200` | `epub30-test-0370` | Verifies Read Aloud switches utterance language and voice automatically for inline `de`, `fr`, and `it` phrases and returns to `en-US`. |
+| `AdvancedReadAloud-200` | `epub30-test-0370` | Verifies Read Aloud switches utterance language and voice automatically for inline `de`, `fr`, and `it` phrases and returns to `en-US` against stub-injected synthetic voices (`installDeterministicSpeechStub`). |
 | `AdvancedReadAloud-400` | `epub30-test-0370` | Verifies standalone image alternate text (`#img267`) is spoken when `#read-aloud-announce-images` is enabled and skipped when unchecked. |
 | `AdvancedReadAloud-600` | `epub30-test-0370` | Verifies changing `#read-aloud-highlight-style` updates the live Read Aloud highlight background color (including disabling highlight). |
 | `AdvancedReadAloud-800` | `epub30-test-0370` | Verifies Read Aloud speaks both block and inline MathML expressions in `#AdvancedReadAloud-800` with full mathematical structure. |
@@ -335,8 +345,8 @@ Experimental books not yet supported) is recorded as `not_covered` and never cou
 | `history-030` | `epub30-test-exp-01` | Verifies jumping to page 20 via the page list and returning directly to `#history-030` via `#history-back`. |
 | `history-040` | `epub30-test-exp-01` | Verifies navigating via the Table of Contents to `Sample Text` and returning directly to `#history-040` via `#history-back`. |
 | `history-050` | `epub30-test-exp-01` | Verifies branching navigation history (`Contents -> Index -> Frontmatter -> Back -> Introduction`) unwinds cleanly back to `#history-050`. |
-| `Exp02-0010` | `epub30-test-exp-02` | Verifies Read Aloud selects matching language voices across all 6 inline languages (`de`, `fr`, `it`, `zh`, `hi`, `ru`) and returns to `en-US`. |
-| `Exp02-0020` | `epub30-test-exp-02` | Verifies Read Aloud announces missing voices for unsupported inline languages (`de`), leaves `utterance.voice = null` with `lang` preserved, and continues in `en-US`. |
+| `Exp02-0010` | `epub30-test-exp-02` | Verifies Read Aloud selects matching language voices across all 6 inline languages (`de`, `fr`, `it`, `zh`, `hi`, `ru`) and returns to `en-US` against 7 stub-injected synthetic voices (`installDeterministicSpeechStub`) rather than OS speech engines. |
+| `Exp02-0020` | `epub30-test-exp-02` | Verifies Read Aloud announces missing voices for unsupported inline languages (`de`), leaves `utterance.voice = null` with `lang` preserved, and continues in `en-US` against a stub-injected English-only voice list (`installDeterministicSpeechStub`) rather than OS speech engines. |
 | `Exp02-0030` | `epub30-test-exp-02` | Verifies `#Exp02-0030` image alt text is spoken between surrounding paragraphs when enabled and skipped when `#read-aloud-announce-images` is unchecked. |
 | `Exp02-0040` | `epub30-test-exp-02` | Verifies Read Aloud speaks both display (`sigma`, `square root`, `fraction`, `sum`) and inline (`phi`, `square root of 5`, `over 2`) MathML in `#Exp02-0040`. |
 | `MOA-BASIC-010` | `epub30-test-0320` | Verifies Media Overlays availability is announced on open, starting playback highlights the synchronized SMIL element, and pausing stops cleanly. |
