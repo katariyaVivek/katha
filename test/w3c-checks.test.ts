@@ -86,6 +86,7 @@ interface MockPageOptions {
   getOrientationBannerText?: () => string;
   onOrientationDismiss?: () => void;
   getFxlZoomAttr?: () => string | null;
+  getFxlTransform?: () => string;
   onZoomClick?: (selector: string) => void;
   isFootnoteDialogVisible?: () => boolean;
   getFootnoteDialogBody?: () => string;
@@ -178,6 +179,7 @@ function createMockPage(options: MockPageOptions = {}) {
     getOrientationBannerText,
     onOrientationDismiss,
     getFxlZoomAttr,
+    getFxlTransform,
     onZoomClick,
     isFootnoteDialogVisible,
     getFootnoteDialogBody,
@@ -255,6 +257,9 @@ function createMockPage(options: MockPageOptions = {}) {
       const src = String(fn);
       if (src.includes('hasPaginator')) {
         return { hasPaginator, hasFxl };
+      }
+      if (src.includes('foliate-fxl') && src.includes('getComputedStyle')) {
+        return { transform: getFxlTransform ? getFxlTransform() : 'none' };
       }
       if (src.includes('foliate-fxl') && src.includes("getAttribute('zoom')")) {
         return getFxlZoomAttr ? getFxlZoomAttr() : 'fit-page';
@@ -2435,65 +2440,76 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await check.run(createCtx(makeMixedPage('Fallback text for C')))).pass).toBe(false);
     }, 10_000);
 
-    it('lay-fxl-orientation-default passes when banner stays hidden and fails if banner appears', async () => {
+    it('lay-fxl-orientation-default passes when stage stays unrotated and upright in landscape and portrait, and fails if rotated', async () => {
       const check = await getCheck('lay-fxl-orientation-default');
-      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
-      const frame = createFxlFrame({
-        url: 'blob:p1',
-        box: { x: 300, y: 200, width: 600, height: 400 },
-        text: 'Page 1',
-        innerWidth: 900,
-        innerHeight: 600,
-      });
+      const landscapeHost = { x: 280, y: 200, width: 720, height: 560 };
+      const portraitHost = { x: 24, y: 120, width: 552, height: 820 };
 
-      const passPage = createMockPage({
-        hasFxl: true,
-        fxlHostBox: hostBox,
-        getFrames: () => [frame],
-        getOrientationBannerVisible: () => false,
-      });
-      expect((await check.run(createCtx(passPage))).pass).toBe(true);
-
-      const failPage = createMockPage({
-        hasFxl: true,
-        fxlHostBox: hostBox,
-        getFrames: () => [frame],
-        getOrientationBannerVisible: () => true,
-      });
-      expect((await check.run(createCtx(failPage))).pass).toBe(false);
-    });
-
-    it('lay-fxl-orientation-landscape passes on portrait show, landscape hide, and dismiss, and fails if banner never shows', async () => {
-      const check = await getCheck('lay-fxl-orientation-landscape');
-      const hostBox = { x: 280, y: 200, width: 720, height: 560 };
-      const frame = createFxlFrame({
-        url: 'blob:p1',
-        box: { x: 300, y: 200, width: 600, height: 400 },
-        text: 'Page 1',
-        innerWidth: 900,
-        innerHeight: 600,
-      });
-
-      const makePage = (workingBanner: boolean) => {
+      const makePage = (rotateInPortrait: boolean) => {
         let portrait = false;
-        let dismissed = false;
         return createMockPage({
           hasFxl: true,
-          fxlHostBox: hostBox,
-          getFrames: () => [frame],
+          getFxlHostBox: () => (portrait ? portraitHost : landscapeHost),
+          getFxlTransform: () => (portrait && rotateInPortrait ? 'matrix(0, 1, -1, 0, -100, 100)' : 'none'),
+          getFrames: () => [
+            createFxlFrame({
+              url: 'blob:p1',
+              box: portrait
+                ? rotateInPortrait
+                  ? { x: 150, y: 260, width: 300, height: 450 }
+                  : { x: 75, y: 380, width: 450, height: 300 }
+                : { x: 340, y: 280, width: 600, height: 400 },
+              text: 'Page 1',
+              innerWidth: 900,
+              innerHeight: 600,
+            }),
+          ],
           onSetViewportSize: (size) => {
             portrait = size.height > size.width;
-          },
-          getOrientationBannerVisible: () => workingBanner && portrait && !dismissed,
-          getOrientationBannerText: () => 'This fixed-layout book is intended for landscape orientation.',
-          onOrientationDismiss: () => {
-            dismissed = true;
           },
         });
       };
 
-      expect((await check.run(createCtx(makePage(true)))).pass).toBe(true);
-      expect((await check.run(createCtx(makePage(false)))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage(false)))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage(true)))).pass).toBe(false);
+    });
+
+    it('lay-fxl-orientation-landscape passes on 90deg rotation with swapped unclipped geometry in portrait and restores upright in landscape, and fails if unrotated or clipped', async () => {
+      const check = await getCheck('lay-fxl-orientation-landscape');
+      const landscapeHost = { x: 280, y: 200, width: 720, height: 560 };
+      const portraitHost = { x: 24, y: 120, width: 552, height: 820 };
+
+      const makePage = (mode: 'pass' | 'unrotated' | 'clipped') => {
+        let portrait = false;
+        return createMockPage({
+          hasFxl: true,
+          getFxlHostBox: () => (portrait ? portraitHost : landscapeHost),
+          getFxlTransform: () =>
+            portrait && mode !== 'unrotated' ? 'matrix(0, 1, -1, 0, -134, 134)' : 'none',
+          getFrames: () => [
+            createFxlFrame({
+              url: 'blob:p1',
+              box: portrait
+                ? mode === 'unrotated'
+                  ? { x: 75, y: 380, width: 450, height: 300 }
+                  : mode === 'clipped'
+                    ? { x: 10, y: 100, width: 400, height: 600 }
+                    : { x: 150, y: 305, width: 300, height: 450 }
+                : { x: 340, y: 280, width: 600, height: 400 },
+              text: 'Page 1',
+              innerWidth: 900,
+              innerHeight: 600,
+            }),
+          ],
+          onSetViewportSize: (size) => {
+            portrait = size.height > size.width;
+          },
+        });
+      };
+
+      expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+      expect((await check.run(createCtx(makePage('unrotated')))).pass).toBe(false);
+      expect((await check.run(createCtx(makePage('clipped')))).pass).toBe(false);
     }, 10_000);
 
     it('lay-viewport-meta-prop passes on uniform 4 pages with working zoom controls and fails when zoom is blocked', async () => {

@@ -154,7 +154,9 @@ export class FixedLayout extends HTMLElement {
         const left = this.#left ?? {}
         const right = this.#center ?? this.#right ?? {}
         const target = side === 'left' ? left : right
-        const { width, height } = this.getBoundingClientRect()
+        const rect = this.getBoundingClientRect()
+        const width = this.clientWidth > 0 ? this.clientWidth : rect.width
+        const height = this.clientHeight > 0 ? this.clientHeight : rect.height
         const resolveDim = dim => {
             if (dim === 'device-width') return width
             if (dim === 'device-height') return height

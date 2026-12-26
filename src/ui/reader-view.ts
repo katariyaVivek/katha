@@ -211,6 +211,7 @@ export function createReaderView(
   let activeIsFixedLayout = false;
   let activeRenditionOrientation: RenditionOrientation = 'auto';
   let orientationHintDismissed = false;
+  let orientationLockRequested: 'landscape' | 'portrait' | null = null;
   let readAloudState: ReadAloudState = 'idle';
   let readAloudControlsPinned = false;
   let readAloudRateValue: number = DEFAULT_READ_ALOUD_RATE;
@@ -721,7 +722,82 @@ export function createReaderView(
 
   orientationBanner.append(orientationMessage, orientationDismissButton);
 
+  const clearRotatedViewportStage = (): void => {
+    viewport.root.removeAttribute('data-orientation-rotated');
+    viewport.root.removeAttribute('data-enforced-orientation');
+    if (typeof viewport.root.style?.removeProperty === 'function') {
+      viewport.root.style.removeProperty('--fxl-rotated-width');
+      viewport.root.style.removeProperty('--fxl-rotated-height');
+    }
+  };
+
+  const syncRotatedViewportDimensions = (): void => {
+    if (
+      root.hidden ||
+      !activeIsFixedLayout ||
+      !isOrientationMismatch(activeRenditionOrientation)
+    ) {
+      clearRotatedViewportStage();
+      return;
+    }
+
+    let stageWidth = typeof viewport.root.clientWidth === 'number' ? viewport.root.clientWidth : 0;
+    let stageHeight = typeof viewport.root.clientHeight === 'number' ? viewport.root.clientHeight : 0;
+    if ((stageWidth <= 0 || stageHeight <= 0) && typeof viewport.root.getBoundingClientRect === 'function') {
+      const rect = viewport.root.getBoundingClientRect();
+      stageWidth = rect.width;
+      stageHeight = rect.height;
+    }
+
+    viewport.root.setAttribute('data-orientation-rotated', 'true');
+    viewport.root.setAttribute('data-enforced-orientation', activeRenditionOrientation);
+    if (stageWidth > 0 && stageHeight > 0 && typeof viewport.root.style?.setProperty === 'function') {
+      // Swap width and height so the 90deg-rotated stage fits inside #reader-viewport without clipping.
+      viewport.root.style.setProperty('--fxl-rotated-width', `${stageHeight}px`);
+      viewport.root.style.setProperty('--fxl-rotated-height', `${stageWidth}px`);
+    }
+  };
+
+  const syncScreenOrientationLock = (): void => {
+    const orientationApi =
+      typeof screen !== 'undefined' && screen !== null && typeof screen === 'object'
+        ? (screen as { orientation?: { lock?: (orientation: string) => Promise<void> | void; unlock?: () => void } })
+            .orientation
+        : undefined;
+    if (!orientationApi) {
+      return;
+    }
+
+    const desiredLock: 'landscape' | 'portrait' | null =
+      !root.hidden && activeIsFixedLayout && activeRenditionOrientation !== 'auto'
+        ? activeRenditionOrientation
+        : null;
+
+    if (desiredLock === null) {
+      if (orientationLockRequested !== null) {
+        orientationLockRequested = null;
+        try {
+          orientationApi.unlock?.();
+        } catch {
+          // Ignore unsupported orientation unlock errors.
+        }
+      }
+      return;
+    }
+
+    if (orientationLockRequested !== desiredLock && typeof orientationApi.lock === 'function') {
+      orientationLockRequested = desiredLock;
+      try {
+        void Promise.resolve(orientationApi.lock(desiredLock)).catch(() => undefined);
+      } catch {
+        // Fall back to CSS rotation when screen.orientation.lock is unsupported.
+      }
+    }
+  };
+
   const syncOrientationHint = (): void => {
+    syncScreenOrientationLock();
+    syncRotatedViewportDimensions();
     if (
       root.hidden ||
       !activeIsFixedLayout ||
@@ -741,11 +817,18 @@ export function createReaderView(
   orientationDismissButton.addEventListener('click', () => {
     orientationHintDismissed = true;
     orientationBanner.hidden = true;
+    syncRotatedViewportDimensions();
     viewport.focus();
   });
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
     window.addEventListener('resize', syncOrientationHint);
+  }
+  if (typeof ResizeObserver === 'function') {
+    const viewportResizeObserver = new ResizeObserver(() => {
+      syncRotatedViewportDimensions();
+    });
+    viewportResizeObserver.observe(viewport.root);
   }
 
   const selectionBar = document.createElement('div');
@@ -1047,6 +1130,8 @@ export function createReaderView(
     orientationHintDismissed = false;
     orientationBanner.hidden = true;
     orientationMessage.textContent = '';
+    clearRotatedViewportStage();
+    syncScreenOrientationLock();
     closeExternalLink();
     closeFootnote();
     setTocOpen(false);
