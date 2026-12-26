@@ -691,6 +691,106 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
         forcedColors: 'none',
         reducedMotion: 'no-preference',
       });
+
+      // Switch to Map view and scan with axe-core in the same theme
+      await page.locator('#whos-who-tab-map').click();
+      await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+      await expect(page.locator('#whos-who-map-list li')).not.toHaveCount(0);
+
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: `whos-who map ${theme} theme`,
+        viewport: { width: 1280, height: 720 },
+        colorScheme: theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
     });
   }
+
+  test('renders deterministic accessible SVG Map view without spoilers, supports keyboard navigation, and passes forced-colors and reduced-motion axe checks', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-map.epub');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    await page.locator('#whos-who-toggle').click();
+    const listTab = page.locator('#whos-who-tab-list');
+    const mapTab = page.locator('#whos-who-tab-map');
+    const mapSvg = page.locator('#whos-who-map-svg');
+    const mapList = page.locator('#whos-who-map-list');
+
+    // Screen-reader-friendly List view is the default
+    await expect(listTab).toHaveAttribute('aria-selected', 'true');
+    await expect(mapTab).toHaveAttribute('aria-selected', 'false');
+    await expect(page.locator('#whos-who-list')).toBeVisible();
+
+    // Switch to Map view using keyboard ArrowRight
+    await listTab.focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(mapTab).toBeFocused();
+    await expect(mapTab).toHaveAttribute('aria-selected', 'true');
+    await expect(mapSvg).toBeVisible();
+    await expect(mapSvg).toHaveAttribute('role', 'img');
+    await expect(mapSvg.locator('title')).toHaveText('Character relationship map so far');
+
+    // Chapter 1 nodes & edges appear; Chapter 2 characters MUST NOT appear (no-spoiler rule)
+    await expect(mapSvg).toContainText('Jim Hawkins');
+    await expect(mapSvg).toContainText('Billy Bones');
+    await expect(mapSvg).not.toContainText('Silver');
+    await expect(mapSvg).not.toContainText('Trelawney');
+    await expect(mapSvg.locator('g.whos-who-map-edge')).not.toHaveCount(0);
+
+    // Equivalent screen-reader/keyboard connections list matches Chapter 1
+    await expect(mapList).toContainText('Jim Hawkins');
+    await expect(mapList).not.toContainText('Silver');
+
+    // Advance to Chapter 2: map grows with Silver & Trelawney nodes and edges
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await expect(mapSvg).toContainText('Silver');
+    await expect(mapSvg).toContainText('Trelawney');
+    await expect(mapList).toContainText('Silver');
+    await expect(mapList).toContainText('Trelawney');
+
+    // Verify forced-colors + reduced-motion accessibility on the Map view
+    await page.emulateMedia({
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'reduce',
+    });
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who map forced-colors reduced-motion',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'reduce',
+    });
+
+    await page.emulateMedia({
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    // Activate a Chapter 1 relation passage link from the Map connections list via keyboard Enter
+    const ch1RelationLink = mapList
+      .locator('a.whos-who-relation-link', { hasText: 'Chapter 1: At the Benbow Inn' })
+      .first();
+    await ch1RelationLink.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    // Navigating back to Chapter 1 MUST remove Chapter 2 nodes/edges from the Map (no-spoiler)
+    await expect(mapSvg).not.toContainText('Silver');
+    await expect(mapSvg).not.toContainText('Trelawney');
+    await expect(mapList).not.toContainText('Silver');
+
+    expect(pageErrors).toEqual([]);
+  });
 });

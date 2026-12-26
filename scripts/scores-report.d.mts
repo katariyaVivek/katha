@@ -10,6 +10,7 @@ export interface PdncSplitSummary {
   characterRecall: number;
   characterPrecision: number;
   characterF1: number;
+  mapEdgeAgreement: number;
 }
 
 export interface PdncNovelScore {
