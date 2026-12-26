@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  ANALYSIS_CACHE_VERSION,
   createIndexedDbLibraryStore,
   DEFAULT_LIBRARY_STORAGE_LIMITS,
   LIBRARY_METADATA_LIMITS,
@@ -75,6 +76,7 @@ function scheduleTransactions(dbState: MockDbState): void {
 function createMockIdbFactory(options?: {
   failPutWithQuota?: boolean;
   onBlobPut?: () => void;
+  onBlobsAccess?: () => void;
   onBooksGetAll?: () => void;
   seedV1Db?: { name: string; books: Array<Record<string, unknown>>; blobs: Array<Record<string, unknown>> };
   seedV2Db?: {
@@ -83,6 +85,16 @@ function createMockIdbFactory(options?: {
     blobs: Array<Record<string, unknown>>;
     positions?: Array<Record<string, unknown>>;
     session?: Array<Record<string, unknown>>;
+  };
+  seedV5Db?: {
+    name: string;
+    books?: Array<Record<string, unknown>>;
+    blobs?: Array<Record<string, unknown>>;
+    positions?: Array<Record<string, unknown>>;
+    session?: Array<Record<string, unknown>>;
+    bookmarks?: Array<Record<string, unknown>>;
+    highlights?: Array<Record<string, unknown>>;
+    analysisCache?: Array<Record<string, unknown>>;
   };
 }): IDBFactory {
   const databases = new Map<string, MockDbState>();
@@ -131,6 +143,51 @@ function createMockIdbFactory(options?: {
         ['blobs', { keyPath: 'id', records: blobsMap, indexes: new Map() }],
         ['positions', { keyPath: 'bookId', records: positionsMap, indexes: new Map() }],
         ['session', { keyPath: 'key', records: sessionMap, indexes: new Map() }],
+      ]),
+      activeTransactions: new Set(),
+      waitingTransactions: [],
+    });
+  }
+
+  if (options?.seedV5Db) {
+    const toMap = (items: Array<Record<string, unknown>> | undefined, key: string): Map<string, unknown> => {
+      const m = new Map<string, unknown>();
+      for (const item of items ?? []) {
+        m.set(String(item[key]), item);
+      }
+      return m;
+    };
+    databases.set(options.seedV5Db.name, {
+      version: 5,
+      stores: new Map([
+        ['books', { keyPath: 'id', records: toMap(options.seedV5Db.books, 'id'), indexes: new Map() }],
+        ['blobs', { keyPath: 'id', records: toMap(options.seedV5Db.blobs, 'id'), indexes: new Map() }],
+        ['positions', { keyPath: 'bookId', records: toMap(options.seedV5Db.positions, 'bookId'), indexes: new Map() }],
+        ['session', { keyPath: 'key', records: toMap(options.seedV5Db.session, 'key'), indexes: new Map() }],
+        [
+          'bookmarks',
+          {
+            keyPath: 'id',
+            records: toMap(options.seedV5Db.bookmarks, 'id'),
+            indexes: new Map([['by_bookId', 'bookId']]),
+          },
+        ],
+        [
+          'highlights',
+          {
+            keyPath: 'id',
+            records: toMap(options.seedV5Db.highlights, 'id'),
+            indexes: new Map([['by_bookId', 'bookId']]),
+          },
+        ],
+        [
+          'analysisCache',
+          {
+            keyPath: 'key',
+            records: toMap(options.seedV5Db.analysisCache, 'key'),
+            indexes: new Map([['by_bookId', 'bookId']]),
+          },
+        ],
       ]),
       activeTransactions: new Set(),
       waitingTransactions: [],
@@ -277,6 +334,9 @@ function createMockIdbFactory(options?: {
               const storeState = state.stores.get(storeName);
               if (!storeState) {
                 throw new Error(`Missing store ${storeName}`);
+              }
+              if (storeName === 'blobs') {
+                options?.onBlobsAccess?.();
               }
               return {
                 getAll: () =>
@@ -738,6 +798,28 @@ describe('IndexedDB library storage', () => {
   it('omits oversized CFI strings (> MAX_CFI_LENGTH) in saveReadingPosition while preserving sectionIndex, characterOffset, and valid CFIs', async () => {
     const store = createIndexedDbLibraryStore('katha-cfi-cap-db', createMockIdbFactory());
 
+    await store.saveBook({
+      id: 'hostile-book',
+      title: 'Hostile Book',
+      authors: ['Author'],
+      fileName: 'hostile.epub',
+      data: new Uint8Array([1]),
+    });
+    await store.saveBook({
+      id: 'over-by-one',
+      title: 'Over By One',
+      authors: ['Author'],
+      fileName: 'over.epub',
+      data: new Uint8Array([2]),
+    });
+    await store.saveBook({
+      id: 'exact-limit',
+      title: 'Exact Limit',
+      authors: ['Author'],
+      fileName: 'exact.epub',
+      data: new Uint8Array([3]),
+    });
+
     // Hostile 5.24 MB CFI is omitted
     const hostileCfi = `epubcfi(/6/4!/4/2[${'a'.repeat(5_242_880)}]/1:0)`;
     await store.saveReadingPosition({
@@ -1123,5 +1205,238 @@ describe('IndexedDB library storage', () => {
     await store.deleteBook(bookA.id);
     expect(await store.listBookmarks(bookA.id)).toEqual([]);
     expect((await store.listBookmarks(bookB.id)).map((b) => b.id)).toEqual([bmOtherBook.id]);
+  });
+
+  it('guards secondary writes when the parent book does not exist in STORE_BOOKS', async () => {
+    const store = createIndexedDbLibraryStore('katha-missing-parent-db', createMockIdbFactory());
+
+    // saveReadingPosition skips silently (matching touchBook)
+    await store.saveReadingPosition({
+      bookId: 'deleted-book',
+      sectionIndex: 1,
+      characterOffset: 50,
+      cfi: 'epubcfi(/6/4!/4/2/1:0)',
+      updatedAt: 1000,
+    });
+    expect(await store.getReadingPosition('deleted-book')).toBeNull();
+
+    // saveStoryAnalysis skips silently
+    await store.saveStoryAnalysis({
+      bookId: 'deleted-book',
+      sectionIndex: 0,
+      characterOffset: 100,
+      textLength: 100,
+      characters: [],
+      updatedAt: 1000,
+    });
+    expect(await store.getStoryAnalysis('deleted-book', 0, 100)).toBeNull();
+
+    // saveBookmark rejects with LibraryStorageError and does not persist an orphan
+    await expect(
+      store.saveBookmark({
+        bookId: 'deleted-book',
+        cfi: 'epubcfi(/6/4!/4/2/1:0)',
+        sectionIndex: 0,
+        characterOffset: 10,
+        sectionTitle: 'Chapter 1',
+        snippet: 'Orphan bookmark',
+      }),
+    ).rejects.toThrow(LibraryStorageError);
+    expect(await store.listBookmarks('deleted-book')).toEqual([]);
+
+    // saveHighlight rejects with LibraryStorageError and does not persist an orphan
+    await expect(
+      store.saveHighlight({
+        bookId: 'deleted-book',
+        cfi: 'epubcfi(/6/4!/4/2,/1:0,/1:10)',
+        sectionIndex: 0,
+        characterOffset: 10,
+        sectionTitle: 'Chapter 1',
+        text: 'Orphan highlight',
+      }),
+    ).rejects.toThrow(LibraryStorageError);
+    expect(await store.listHighlights('deleted-book')).toEqual([]);
+  });
+
+  it('leaves no orphaned secondary records when deleteBook races with secondary writes', async () => {
+    const factory = createMockIdbFactory();
+    const tabA = createIndexedDbLibraryStore('katha-race-secondary-db', factory);
+    const tabB = createIndexedDbLibraryStore('katha-race-secondary-db', factory);
+
+    const book = await tabA.saveBook({
+      id: 'race-book',
+      title: 'Race Book',
+      authors: ['Author'],
+      fileName: 'race.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+    await tabB.listBooks();
+
+    // Delete runs concurrently with all four secondary writes
+    const results = await Promise.allSettled([
+      tabA.deleteBook(book.id),
+      tabB.saveReadingPosition({
+        bookId: book.id,
+        sectionIndex: 0,
+        characterOffset: 25,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        updatedAt: 2000,
+      }),
+      tabB.saveBookmark({
+        bookId: book.id,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        sectionIndex: 0,
+        characterOffset: 25,
+        sectionTitle: 'Ch 1',
+        snippet: 'Race snippet',
+      }),
+      tabB.saveHighlight({
+        bookId: book.id,
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:8)',
+        sectionIndex: 0,
+        characterOffset: 25,
+        sectionTitle: 'Ch 1',
+        text: 'Race quote',
+      }),
+      tabB.saveStoryAnalysis({
+        bookId: book.id,
+        sectionIndex: 0,
+        characterOffset: 25,
+        textLength: 25,
+        characters: [],
+        updatedAt: 2000,
+      }),
+    ]);
+
+    expect(results[0]!.status).toBe('fulfilled');
+    expect(results[1]!.status).toBe('fulfilled');
+    expect(results[2]!.status).toBe('rejected');
+    expect(results[3]!.status).toBe('rejected');
+    expect(results[4]!.status).toBe('fulfilled');
+
+    expect(await tabA.listBooks()).toEqual([]);
+    expect(await tabA.getReadingPosition(book.id)).toBeNull();
+    expect(await tabA.listBookmarks(book.id)).toEqual([]);
+    expect(await tabA.listHighlights(book.id)).toEqual([]);
+    expect(await tabA.getStoryAnalysis(book.id, 0, 25)).toBeNull();
+  });
+
+  it('pruneOrphanedRecords deletes orphaned secondary rows across stores without touching valid books or blobs', async () => {
+    let blobsAccessed = false;
+    const factory = createMockIdbFactory({
+      onBlobsAccess: () => {
+        blobsAccessed = true;
+      },
+      seedV5Db: {
+        name: 'katha-prune-orphans-db',
+        books: [
+          {
+            id: 'kept-book',
+            title: 'Kept Book',
+            authors: ['Author'],
+            byteSize: 4,
+            fileName: 'kept.epub',
+            addedAt: 100,
+            lastOpenedAt: 200,
+          },
+        ],
+        blobs: [
+          { id: 'kept-book', data: new Uint8Array([1, 2, 3, 4]).buffer },
+          { id: 'orphan-book', data: new Uint8Array([5, 6, 7, 8]).buffer },
+        ],
+        positions: [
+          { bookId: 'kept-book', sectionIndex: 1, characterOffset: 10, updatedAt: 500 },
+          { bookId: 'orphan-book', sectionIndex: 2, characterOffset: 20, updatedAt: 600 },
+        ],
+        bookmarks: [
+          {
+            id: 'bm-kept',
+            bookId: 'kept-book',
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            sectionIndex: 0,
+            characterOffset: 0,
+            sectionTitle: 'Ch 1',
+            snippet: 'Kept',
+            createdAt: 100,
+          },
+          {
+            id: 'bm-orphan',
+            bookId: 'orphan-book',
+            cfi: 'epubcfi(/6/2!/4/2/1:0)',
+            sectionIndex: 0,
+            characterOffset: 0,
+            sectionTitle: 'Ch 1',
+            snippet: 'Orphan',
+            createdAt: 100,
+          },
+        ],
+        highlights: [
+          {
+            id: 'hl-kept',
+            bookId: 'kept-book',
+            cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:4)',
+            sectionIndex: 0,
+            characterOffset: 0,
+            sectionTitle: 'Ch 1',
+            text: 'Kept',
+            note: '',
+            createdAt: 100,
+            updatedAt: 100,
+          },
+          {
+            id: 'hl-orphan',
+            bookId: 'orphan-book',
+            cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:6)',
+            sectionIndex: 0,
+            characterOffset: 0,
+            sectionTitle: 'Ch 1',
+            text: 'Orphan',
+            note: '',
+            createdAt: 100,
+            updatedAt: 100,
+          },
+        ],
+        analysisCache: [
+          {
+            key: 'kept-book:0:50',
+            bookId: 'kept-book',
+            sectionIndex: 0,
+            characterOffset: 50,
+            textLength: 50,
+            analysisVersion: ANALYSIS_CACHE_VERSION,
+            characters: [],
+            updatedAt: 100,
+          },
+          {
+            key: 'orphan-book:0:50',
+            bookId: 'orphan-book',
+            sectionIndex: 0,
+            characterOffset: 50,
+            textLength: 50,
+            analysisVersion: ANALYSIS_CACHE_VERSION,
+            characters: [],
+            updatedAt: 100,
+          },
+        ],
+      },
+    });
+
+    const store = createIndexedDbLibraryStore('katha-prune-orphans-db', factory);
+    await store.pruneOrphanedRecords();
+
+    // STORE_BLOBS must never be opened or scanned during orphan pruning
+    expect(blobsAccessed).toBe(false);
+
+    // Orphaned secondary records are removed
+    expect(await store.getReadingPosition('orphan-book')).toBeNull();
+    expect(await store.listBookmarks('orphan-book')).toEqual([]);
+    expect(await store.listHighlights('orphan-book')).toEqual([]);
+    expect(await store.getStoryAnalysis('orphan-book', 0, 50)).toBeNull();
+
+    // Valid book records are preserved
+    expect((await store.getReadingPosition('kept-book'))?.characterOffset).toBe(10);
+    expect((await store.listBookmarks('kept-book')).map((b) => b.id)).toEqual(['bm-kept']);
+    expect((await store.listHighlights('kept-book')).map((h) => h.id)).toEqual(['hl-kept']);
+    expect(await store.getStoryAnalysis('kept-book', 0, 50)).not.toBeNull();
   });
 });

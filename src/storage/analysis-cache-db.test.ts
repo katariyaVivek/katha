@@ -257,6 +257,14 @@ describe('IndexedDB v5 story analysis cache', () => {
     const factory = createMockIdbFactoryV4();
     const store = createIndexedDbLibraryStore('katha-test-lru', factory);
 
+    await store.saveBook({
+      id: 'book-lru',
+      title: 'LRU Book',
+      authors: ['Author'],
+      fileName: 'lru.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+
     const totalEntries = MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK + 3;
     for (let i = 0; i < totalEntries; i += 1) {
       await store.saveStoryAnalysis!({
@@ -277,5 +285,58 @@ describe('IndexedDB v5 story analysis cache', () => {
     // Newest entries remain cached
     expect(await store.getStoryAnalysis!('book-lru', 0, (totalEntries - 1) * 100)).not.toBeNull();
     expect(await store.getStoryAnalysis!('book-lru', 0, 300)).not.toBeNull();
+  });
+
+  it('skips caching story analysis when the parent book is missing from STORE_BOOKS', async () => {
+    const factory = createMockIdbFactoryV4();
+    const store = createIndexedDbLibraryStore('katha-test-missing-book', factory);
+
+    const result = await store.saveStoryAnalysis({
+      bookId: 'ghost-book',
+      sectionIndex: 0,
+      characterOffset: 120,
+      textLength: 120,
+      characters: SAMPLE_CHARACTERS,
+      updatedAt: 3000,
+    });
+
+    expect(result.key).toBe('ghost-book:0:120');
+    expect(await store.getStoryAnalysis('ghost-book', 0, 120)).toBeNull();
+  });
+
+  it('leaves no orphaned analysis cache entries when deleteBook runs concurrently with saveStoryAnalysis', async () => {
+    const dbName = 'katha-test-delete-race';
+    const factory = createMockIdbFactoryV4({
+      name: dbName,
+      books: [
+        {
+          id: 'book-race',
+          title: 'Race Book',
+          authors: ['Author'],
+          fileName: 'race.epub',
+          byteSize: 4,
+          addedAt: 1000,
+          lastOpenedAt: 1000,
+        },
+      ],
+      blobs: [{ id: 'book-race', data: new Uint8Array([1, 2, 3, 4]).buffer }],
+    });
+
+    const store = createIndexedDbLibraryStore(dbName, factory);
+
+    await Promise.all([
+      store.deleteBook('book-race'),
+      store.saveStoryAnalysis({
+        bookId: 'book-race',
+        sectionIndex: 0,
+        characterOffset: 180,
+        textLength: 180,
+        characters: SAMPLE_CHARACTERS,
+        updatedAt: 4000,
+      }),
+    ]);
+
+    expect(await store.listBooks()).toEqual([]);
+    expect(await store.getStoryAnalysis('book-race', 0, 180)).toBeNull();
   });
 });
