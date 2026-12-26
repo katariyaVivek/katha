@@ -302,6 +302,97 @@ async function collectAllSpeechUtterances(page, maxSteps = 80) {
   return page.evaluate(() => window.__daisySpeechStub?.getSnapshot() ?? { spoken: [], utterances: [], events: [] });
 }
 
+async function getChapterAXNodes(page) {
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const { frameTree } = await cdp.send('Page.getFrameTree');
+    const blobFrameIds = [];
+    const collect = (node) => {
+      if (node?.frame?.url?.startsWith('blob:')) {
+        blobFrameIds.push(node.frame.id);
+      }
+      for (const child of node?.childFrames ?? []) {
+        collect(child);
+      }
+    };
+    collect(frameTree);
+    const allNodes = [];
+    for (const frameId of blobFrameIds) {
+      try {
+        const { nodes } = await cdp.send('Accessibility.getFullAXTree', { frameId });
+        if (Array.isArray(nodes)) {
+          for (const node of nodes) {
+            if (node.ignored) continue;
+            const props = {};
+            for (const prop of node.properties ?? []) {
+              if (prop.name === 'details') {
+                props.details = prop.value?.relatedNodes?.[0]?.idref ?? prop.value?.value ?? null;
+              } else {
+                props[prop.name] = prop.value?.value;
+              }
+            }
+            allNodes.push({
+              role: node.role?.value ?? '',
+              name: node.name?.value ?? '',
+              description: node.description?.value ?? '',
+              props,
+            });
+          }
+        }
+      } catch {
+        // Frame may have navigated mid-inspection.
+      }
+    }
+    return allNodes;
+  } finally {
+    await cdp.detach().catch(() => {});
+  }
+}
+
+async function inspectMathMLFractionGeometry(frame, mathSelector) {
+  return frame.evaluate((sel) => {
+    const math = document.querySelector(sel);
+    if (!math) return { ok: false, width: 0, height: 0, display: '' };
+    const rect = math.getBoundingClientRect();
+    const mfrac = math.querySelector('mfrac');
+    const mfracChildren = mfrac ? Array.from(mfrac.children) : [];
+    const numRect = mfracChildren[0] ? mfracChildren[0].getBoundingClientRect() : null;
+    const denRect = mfracChildren[1] ? mfracChildren[1].getBoundingClientRect() : null;
+    const msub = math.querySelector('msub');
+    const msubChildren = msub ? Array.from(msub.children) : [];
+    const baseRect = msubChildren[0] ? msubChildren[0].getBoundingClientRect() : null;
+    const subRect = msubChildren[1] ? msubChildren[1].getBoundingClientRect() : null;
+    const fractionStacked = Boolean(
+      numRect &&
+        denRect &&
+        numRect.height > 0 &&
+        denRect.height > 0 &&
+        numRect.top < denRect.top &&
+        numRect.bottom <= denRect.top + 4,
+    );
+    const subscriptLowered = Boolean(
+      baseRect &&
+        subRect &&
+        baseRect.height > 0 &&
+        subRect.height > 0 &&
+        subRect.bottom > baseRect.bottom - 1 &&
+        subRect.top > baseRect.top,
+    );
+    const displayAttr = math.getAttribute('display') ?? 'inline';
+    return {
+      ok: rect.width > 0 && rect.height > 0 && fractionStacked && subscriptLowered,
+      width: rect.width,
+      height: rect.height,
+      display: displayAttr,
+      computedDisplay: getComputedStyle(math).display,
+      hasMfrac: Boolean(mfrac),
+      fractionStacked,
+      hasMsub: Boolean(msub),
+      subscriptLowered,
+    };
+  }, mathSelector);
+}
+
 /**
  * Explicit registry of automated DAISY accessibility checks.
  * Each entry must match a discovered criterion ID and book ID under
@@ -2014,7 +2105,7 @@ export const DAISY_CHECKS = [
     id: 'reading-010',
     book: 'epub30-test-0302',
     description:
-      'Verifies Read Aloud can be initiated from the navigated section position ("read from here").',
+      'Verifies Read Aloud can be initiated from #reading-010 and continues across multiple sentences until stopped.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -2027,13 +2118,38 @@ export const DAISY_CHECKS = [
         return { pass: false, detail: 'Could not navigate to #reading-010' };
       }
       await page.locator('#read-aloud-toggle').click();
-      const snap = await waitForSpeechCount(page, 1, 6000);
-      if (!snap || snap.utterances.length === 0) {
+      const first = await waitForSpeechCount(page, 1, 6000);
+      if (!first || first.utterances.length === 0) {
         return { pass: false, detail: 'Read Aloud did not start speaking from #reading-010' };
+      }
+      for (let i = 0; i < 4; i += 1) {
+        await page.evaluate(() => window.__daisySpeechStub?.finishCurrent());
+        await page.waitForTimeout(30);
+      }
+      const snap = await waitForSpeechCount(page, 4, 4000);
+      if (!snap || snap.utterances.length < 4) {
+        return {
+          pass: false,
+          detail: `Read Aloud did not continue across multiple utterances (got ${snap?.utterances.length ?? 0})`,
+        };
+      }
+      const spokeSection = snap.utterances.some((u) =>
+        /reading-010|Initiate "read from here"|Focus on the beginning of a paragraph/i.test(u.text),
+      );
+      if (!spokeSection) {
+        return {
+          pass: false,
+          detail: `Read Aloud did not speak #reading-010 content (first="${snap.utterances[0].text.slice(0, 60)}")`,
+        };
+      }
+      await page.locator('#read-aloud-stop').click();
+      const afterStop = await page.evaluate(() => window.__daisySpeechStub?.getSnapshot());
+      if (afterStop?.hasActive) {
+        return { pass: false, detail: 'Read Aloud did not stop when interrupted by user' };
       }
       return {
         pass: true,
-        detail: `Read Aloud started from current location and spoke "${snap.utterances[0].text.slice(0, 60)}"`,
+        detail: `Initiated Read Aloud on #reading-010, continued through ${snap.utterances.length} utterances, and stopped cleanly`,
       };
     },
   },
@@ -2092,7 +2208,7 @@ export const DAISY_CHECKS = [
     id: 'reading-510',
     book: 'epub30-test-0302',
     description:
-      'Verifies TTS segments headings, paragraphs, and list items into distinct utterances so speech pauses naturally at block boundaries.',
+      'Verifies TTS segments the #reading-510 heading, paragraphs, and three list items into separate utterances in order.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -2107,56 +2223,30 @@ export const DAISY_CHECKS = [
       await page.locator('#read-aloud-toggle').click();
       const first = await waitForSpeechCount(page, 1, 6000);
       if (!first) return { pass: false, detail: 'Read Aloud did not start' };
-      const snap = await collectAllSpeechUtterances(page, 60);
-      const texts = snap.utterances.map((u) => u.text);
-      const headingIdx = texts.findIndex((t) => t.includes('reading-510') || t.includes('TTS allows pause'));
-      const listIndices = texts
-        .map((t, i) => ({ t, i }))
-        .filter(({ t }) => /first|second|third|item/i.test(t));
-      if (texts.length < 4 || headingIdx === -1) {
+      const snap = await collectAllSpeechUtterances(page, 120);
+      const texts = snap.utterances.map((u) => u.text.trim());
+      const h3Idx = texts.findIndex((t) => t === 'Text for testing TTS');
+      const p1Idx = texts.findIndex((t) => t.startsWith('The above heading should not have run into this text'));
+      const p2Idx = texts.findIndex((t) => t.startsWith('This is a new paragraph.'));
+      const li1Idx = texts.findIndex((t) => t === 'Red, green, blue');
+      const li2Idx = texts.findIndex((t) => t === 'One, two, three');
+      const li3Idx = texts.findIndex((t) => t === 'Alpha, bravo, charlie');
+      const ordered =
+        h3Idx !== -1 &&
+        p1Idx > h3Idx &&
+        p2Idx > p1Idx &&
+        li1Idx > p2Idx &&
+        li2Idx > li1Idx &&
+        li3Idx > li2Idx;
+      if (!ordered) {
         return {
           pass: false,
-          detail: `Expected distinct utterances across headings/paragraphs/lists, got ${texts.length} utterances`,
+          detail: `Expected separate ordered utterances for h3/p/list items, got indices h3=${h3Idx}, p1=${p1Idx}, p2=${p2Idx}, li=[${li1Idx},${li2Idx},${li3Idx}] across ${texts.length} utterances`,
         };
       }
       return {
         pass: true,
-        detail: `Segmented block structure into ${texts.length} distinct TTS utterances (heading at #${headingIdx}, list cues=${listIndices.length})`,
-      };
-    },
-  },
-  {
-    id: 'reading-1410',
-    book: 'epub30-test-0302',
-    description:
-      'Verifies MathML content in #reading-1410 is preserved in the DOM and spoken aloud by Read Aloud.',
-    initPage: installDeterministicSpeechStub,
-    async run({ page }) {
-      const settled = await waitForReaderSettled(page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'Book did not open' };
-      }
-      await clickTocEntry(page, 'MathML Reading');
-      const frame = await waitForChapterFrameWithSelector(page, '#reading-1410 math', 6000);
-      if (!frame) {
-        return { pass: false, detail: 'Could not navigate to #reading-1410 with <math>' };
-      }
-      await page.locator('#read-aloud-toggle').click();
-      const first = await waitForSpeechCount(page, 1, 6000);
-      if (!first) return { pass: false, detail: 'Read Aloud did not start on #reading-1410' };
-      const snap = await collectAllSpeechUtterances(page, 80);
-      const mathUtterance = snap.utterances.find((u) =>
-        /equals|over|fraction|square|plus|minus|x\s*=/i.test(u.text),
-      );
-      if (!mathUtterance) {
-        return {
-          pass: false,
-          detail: `No MathML utterance found across ${snap.utterances.length} utterances`,
-        };
-      }
-      return {
-        pass: true,
-        detail: `MathML spoken cleanly by Read Aloud: "${mathUtterance.text.slice(0, 70)}"`,
+        detail: `Segmented #reading-510 h3 (#${h3Idx}), paragraphs (#${p1Idx}, #${p2Idx}), and 3 list items (#${li1Idx}, #${li2Idx}, #${li3Idx}) into distinct utterances`,
       };
     },
   },
@@ -2168,7 +2258,7 @@ export const DAISY_CHECKS = [
     id: 'visual-710',
     book: 'epub30-test-0303',
     description:
-      'Verifies SVG image in #visual-710 enlarges cleanly when reading font size is increased.',
+      'Verifies SVG image in #visual-710 enlarges cleanly in both width and height when reading font size is increased.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2189,7 +2279,7 @@ export const DAISY_CHECKS = [
         });
       const before = await pollUntil(async () => {
         const m = await measure().catch(() => null);
-        return m && m.width > 0 ? m : null;
+        return m && m.width > 0 && m.height > 0 ? m : null;
       }, 5000);
       if (!before) {
         return { pass: false, detail: 'SVG image in #visual-710 did not render with non-zero size' };
@@ -2200,17 +2290,17 @@ export const DAISY_CHECKS = [
       await page.locator('#typography-font-size-increase').click();
       const after = await pollUntil(async () => {
         const m = await measure().catch(() => null);
-        return m && (m.width > before.width * 1.05 || m.zoom > before.zoom + 0.05) ? m : null;
+        return m && m.width > before.width * 1.05 && m.height > before.height * 1.05 ? m : null;
       }, 5000);
       if (!after) {
         return {
           pass: false,
-          detail: `SVG did not enlarge on font-size increase (before=${JSON.stringify(before)})`,
+          detail: `SVG bounding box did not enlarge on font-size increase (before=${JSON.stringify(before)})`,
         };
       }
       return {
         pass: true,
-        detail: `SVG enlarged cleanly (width ${before.width.toFixed(1)}px -> ${after.width.toFixed(1)}px, zoom ${before.zoom} -> ${after.zoom})`,
+        detail: `SVG enlarged cleanly (${before.width.toFixed(1)}x${before.height.toFixed(1)}px -> ${after.width.toFixed(1)}x${after.height.toFixed(1)}px)`,
       };
     },
   },
@@ -2222,7 +2312,7 @@ export const DAISY_CHECKS = [
     id: 'AdvancedReadAloud-200',
     book: 'epub30-test-0370',
     description:
-      'Verifies Read Aloud switches utterance language and voice automatically for inline de, fr, and it phrases.',
+      'Verifies Read Aloud switches utterance language and voice automatically for inline de, fr, and it phrases and returns to English.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -2241,6 +2331,7 @@ export const DAISY_CHECKS = [
       const deU = snap.utterances.find((u) => u.text.includes('Guten Morgen'));
       const frU = snap.utterances.find((u) => u.text.includes('Bonjour'));
       const itU = snap.utterances.find((u) => u.text.includes('Buongiorno'));
+      const endU = snap.utterances.find((u) => u.text.includes('End of language change testing'));
       const ok =
         deU &&
         /^de\b/i.test(deU.lang) &&
@@ -2250,16 +2341,18 @@ export const DAISY_CHECKS = [
         frU.voiceURI === 'voice-fr-fr' &&
         itU &&
         /^it\b/i.test(itU.lang) &&
-        itU.voiceURI === 'voice-it-it';
+        itU.voiceURI === 'voice-it-it' &&
+        endU &&
+        endU.voiceURI === 'voice-en-us';
       if (!ok) {
         return {
           pass: false,
-          detail: `Language switching mismatch: de=${JSON.stringify(deU)}, fr=${JSON.stringify(frU)}, it=${JSON.stringify(itU)}`,
+          detail: `Language switching mismatch: de=${JSON.stringify(deU)}, fr=${JSON.stringify(frU)}, it=${JSON.stringify(itU)}, end=${JSON.stringify(endU)}`,
         };
       }
       return {
         pass: true,
-        detail: `Automatically switched TTS voices across de (${deU.voiceURI}), fr (${frU.voiceURI}), and it (${itU.voiceURI})`,
+        detail: `Automatically switched TTS voices across de (${deU.voiceURI}), fr (${frU.voiceURI}), it (${itU.voiceURI}), and back to ${endU.voiceURI}`,
       };
     },
   },
@@ -2267,7 +2360,7 @@ export const DAISY_CHECKS = [
     id: 'AdvancedReadAloud-400',
     book: 'epub30-test-0370',
     description:
-      'Verifies image alternate text is spoken when #read-aloud-announce-images is enabled and skipped when unchecked.',
+      'Verifies standalone #img267 image alternate text is spoken when #read-aloud-announce-images is enabled and skipped when unchecked.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -2279,40 +2372,38 @@ export const DAISY_CHECKS = [
       if (!frame) {
         return { pass: false, detail: 'Could not navigate to #AdvancedReadAloud-400' };
       }
-      // Run 1: default enabled -> image alt is spoken
+      const expectedAlt =
+        'Moby Dick with a sailor in his mouth and several with harpoons hanging on him and their ship in the background';
+
+      // Run 1: default enabled -> standalone image alt utterance is spoken (distinct from instructional prose)
       await page.locator('#read-aloud-toggle').click();
       await waitForSpeechCount(page, 1, 6000);
       const snapOn = await collectAllSpeechUtterances(page, 60);
-      const spokeAltOn = snapOn.utterances.some((u) =>
-        u.text.includes('Moby Dick with a sailor in his mouth'),
-      );
-      if (!spokeAltOn) {
-        return { pass: false, detail: 'Did not speak #img267 alt text when image descriptions were enabled' };
+      const spokeStandaloneAltOn = snapOn.utterances.some((u) => u.text.trim() === expectedAlt);
+      if (!spokeStandaloneAltOn) {
+        return { pass: false, detail: 'Did not emit standalone #img267 alt utterance when image descriptions were enabled' };
       }
 
-      // Restart section, uncheck #read-aloud-announce-images, and verify alt text is NOT spoken
+      // Run 2: uncheck #read-aloud-announce-images, restart section, and verify standalone alt utterance is NOT spoken
       await page.locator('#read-aloud-stop').click().catch(() => {});
       await clickTocEntry(page, 'Image alternate text reading is optional');
       await page.locator('#read-aloud-toggle').click();
       await page.locator('#read-aloud-announce-images').waitFor({ state: 'visible', timeout: 5000 });
       await page.locator('#read-aloud-announce-images').uncheck();
       await page.locator('#read-aloud-stop').click();
-      const countBeforeOff = (await page.evaluate(() => window.__daisySpeechStub.getSnapshot().utterances.length));
+      const countBeforeOff = await page.evaluate(() => window.__daisySpeechStub.getSnapshot().utterances.length);
       await clickTocEntry(page, 'Image alternate text reading is optional');
       await page.locator('#read-aloud-toggle').click();
       await waitForSpeechCount(page, countBeforeOff + 1, 6000);
       const snapOff = await collectAllSpeechUtterances(page, 60);
       const offUtterances = snapOff.utterances.slice(countBeforeOff);
-      // The instructional paragraph quotes the alt text; verify no standalone image-alt utterance was emitted
-      const standaloneAlt = offUtterances.some(
-        (u) => u.text.trim() === 'Moby Dick with a sailor in his mouth and several with harpoons hanging on him and their ship in the background',
-      );
-      if (standaloneAlt) {
+      const standaloneAltOff = offUtterances.some((u) => u.text.trim() === expectedAlt);
+      if (standaloneAltOff) {
         return { pass: false, detail: 'Still spoke standalone image alt utterance after disabling image descriptions' };
       }
       return {
         pass: true,
-        detail: 'Spoke #img267 alt text when enabled and skipped it when #read-aloud-announce-images was unchecked',
+        detail: 'Spoke standalone #img267 alt utterance when enabled and skipped it when #read-aloud-announce-images was unchecked',
       };
     },
   },
@@ -2320,7 +2411,7 @@ export const DAISY_CHECKS = [
     id: 'AdvancedReadAloud-600',
     book: 'epub30-test-0370',
     description:
-      'Verifies the user can change the Read Aloud highlight color via #read-aloud-highlight-style and the computed background color updates.',
+      'Verifies the user can change the Read Aloud highlight color via #read-aloud-highlight-style and disable highlighting.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -2351,9 +2442,17 @@ export const DAISY_CHECKS = [
       if (!blueBg) {
         return { pass: false, detail: `Highlight background did not change from ${defaultBg} when selecting blue` };
       }
+      await page.locator('#read-aloud-highlight-style').selectOption('none');
+      const noneBg = await pollUntil(async () => {
+        const bg = await readBg().catch(() => null);
+        return bg === 'rgba(0, 0, 0, 0)' ? bg : null;
+      }, 5000);
+      if (!noneBg) {
+        return { pass: false, detail: 'Selecting none did not disable visual highlight background' };
+      }
       return {
         pass: true,
-        detail: `Read Aloud highlight color changed cleanly (${defaultBg} -> ${blueBg})`,
+        detail: `Read Aloud highlight color changed (${defaultBg} -> ${blueBg} -> disabled ${noneBg})`,
       };
     },
   },
@@ -2361,7 +2460,7 @@ export const DAISY_CHECKS = [
     id: 'AdvancedReadAloud-800',
     book: 'epub30-test-0370',
     description:
-      'Verifies Read Aloud speaks MathML expressions in #AdvancedReadAloud-800.',
+      'Verifies Read Aloud speaks BOTH the block and inline MathML expressions in #AdvancedReadAloud-800 with equals sign and fraction.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -2375,24 +2474,35 @@ export const DAISY_CHECKS = [
       }
       await page.locator('#read-aloud-toggle').click();
       await waitForSpeechCount(page, 1, 6000);
-      const snap = await collectAllSpeechUtterances(page, 80);
-      const afterMarkerIdx = snap.utterances.findIndex((u) =>
-        /Text before block math/i.test(u.text),
-      );
-      const mathUtterances = afterMarkerIdx >= 0 ? snap.utterances.slice(afterMarkerIdx + 1) : snap.utterances;
-      const mathU = mathUtterances.find((u) =>
-        /^\(MathML alttext\):|y\s+minus\s+y\s+sub\s+1/i.test(u.text.trim()) &&
-        !/test fails|either the mathml/i.test(u.text),
-      );
-      if (!mathU) {
+      const snap = await collectAllSpeechUtterances(page, 120);
+      const texts = snap.utterances.map((u) => u.text.trim());
+      const beforeBlockIdx = texts.findIndex((t) => /Text before block math/i.test(t));
+      const afterBlockIdx = texts.findIndex((t) => /Text after block math/i.test(t));
+      const beforeInlineIdx = texts.findIndex((t) => /Text before inline math/i.test(t));
+      const afterInlineIdx = texts.findIndex((t) => /Text after inline math/i.test(t));
+      const isValidMath = (t) =>
+        /y\s+minus\s+y\s+sub\s+1/i.test(t) &&
+        /equals/i.test(t) &&
+        /(StartFraction|fraction|over)/i.test(t);
+      const blockSlice =
+        beforeBlockIdx >= 0 && afterBlockIdx > beforeBlockIdx
+          ? texts.slice(beforeBlockIdx + 1, afterBlockIdx)
+          : [];
+      const inlineSlice =
+        beforeInlineIdx >= 0 && afterInlineIdx > beforeInlineIdx
+          ? texts.slice(beforeInlineIdx + 1, afterInlineIdx)
+          : [];
+      const blockMath = blockSlice.find(isValidMath);
+      const inlineMath = inlineSlice.find(isValidMath);
+      if (!blockMath || !inlineMath) {
         return {
           pass: false,
-          detail: `No MathML utterance emitted across ${snap.utterances.length} utterances`,
+          detail: `Expected both block and inline MathML utterances (block=${JSON.stringify(blockMath)}, inline=${JSON.stringify(inlineMath)})`,
         };
       }
       return {
         pass: true,
-        detail: `MathML spoken by Read Aloud: "${mathU.text.slice(0, 70)}"`,
+        detail: `Spoke both block ("${blockMath.slice(0, 45)}...") and inline ("${inlineMath.slice(0, 45)}...") MathML expressions`,
       };
     },
   },
@@ -2404,24 +2514,48 @@ export const DAISY_CHECKS = [
     id: 'history-010',
     book: 'epub30-test-exp-01',
     description:
-      'Verifies following links to footnote, endnote, glossary, and bibliography entries and returning via #history-back or dialog dismissal.',
+      'Verifies all four links in #history-010 (footnote, endnote, glossary, bibliography) traverse and return to #history-010.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       await clickTocEntry(page, 'Four single follow link and return tests');
-      const frame = await waitForChapterFrameWithSelector(page, '#history-010', 6000);
+      let frame = await waitForChapterFrameWithSelector(page, '#history-010', 6000);
       if (!frame) {
         return { pass: false, detail: 'Could not navigate to #history-010' };
       }
+
       // 1. Footnote pop-up + Escape return
       await frame.locator('#history-010 a[href="#fn1"]').first().click();
       await page.locator('#footnote-dialog').waitFor({ state: 'visible', timeout: 5000 });
       await page.keyboard.press('Escape');
       await page.locator('#footnote-dialog').waitFor({ state: 'hidden', timeout: 5000 });
 
-      // 2. Glossary cross-document link + Go back
+      // 2. Endnote link (either footnote dialog or cross-doc navigation + #history-back)
+      await frame.locator('#history-010 a[href*="endnotes.xhtml"]').first().click();
+      const endnoteHandled = await pollUntil(async () => {
+        if (await page.locator('#footnote-dialog').isVisible().catch(() => false)) {
+          return 'dialog';
+        }
+        const enFrame = await waitForChapterFrameWithSelector(page, '#en1', 300);
+        if (enFrame) return 'nav';
+        return null;
+      }, 6000);
+      if (!endnoteHandled) {
+        return { pass: false, detail: 'Endnote link neither opened pop-up nor navigated to #en1' };
+      }
+      if (endnoteHandled === 'dialog') {
+        await page.keyboard.press('Escape');
+        await page.locator('#footnote-dialog').waitFor({ state: 'hidden', timeout: 5000 });
+      } else {
+        await page.locator('#history-back').waitFor({ state: 'visible', timeout: 5000 });
+        await page.locator('#history-back').click();
+        frame = await waitForChapterFrameWithSelector(page, '#history-010', 6000);
+        if (!frame) return { pass: false, detail: '#history-back did not return to #history-010 after endnote link' };
+      }
+
+      // 3. Glossary cross-document link + Go back
       await frame.locator('#history-010 a[href*="glossary.xhtml"]').first().click();
       const glossFrame = await waitForChapterFrameWithSelector(page, '#database', 6000);
       if (!glossFrame) {
@@ -2429,13 +2563,27 @@ export const DAISY_CHECKS = [
       }
       await page.locator('#history-back').waitFor({ state: 'visible', timeout: 5000 });
       await page.locator('#history-back').click();
-      const returnedFrame = await waitForChapterFrameWithSelector(page, '#history-010', 6000);
-      if (!returnedFrame) {
+      frame = await waitForChapterFrameWithSelector(page, '#history-010', 6000);
+      if (!frame) {
         return { pass: false, detail: '#history-back did not return to #history-010 after glossary link' };
       }
+
+      // 4. Bibliography cross-document link + Go back
+      await frame.locator('#history-010 a[href*="bibliography.xhtml"]').first().click();
+      const bibFrame = await waitForChapterFrameWithSelector(page, '#book6', 6000);
+      if (!bibFrame) {
+        return { pass: false, detail: 'Bibliography link did not navigate to #book6' };
+      }
+      await page.locator('#history-back').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#history-back').click();
+      frame = await waitForChapterFrameWithSelector(page, '#history-010', 6000);
+      if (!frame) {
+        return { pass: false, detail: '#history-back did not return to #history-010 after bibliography link' };
+      }
+
       return {
         pass: true,
-        detail: 'Footnote pop-up dismissed cleanly and glossary cross-document jump returned via #history-back',
+        detail: `All 4 links (footnote, endnote via ${endnoteHandled}, glossary, bibliography) traversed and returned to #history-010`,
       };
     },
   },
@@ -2443,7 +2591,7 @@ export const DAISY_CHECKS = [
     id: 'history-020',
     book: 'epub30-test-exp-01',
     description:
-      'Verifies jumping to a search match and returning to the original reading location via #history-back.',
+      'Verifies searching for "Apollo 13", jumping to the 2nd match in Sample Text, and returning directly to #history-020 via #history-back without reopening search.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2454,23 +2602,39 @@ export const DAISY_CHECKS = [
       if (!startFrame) {
         return { pass: false, detail: 'Could not navigate to #history-020' };
       }
-      const startSection = await page.locator('#section-indicator').textContent();
       await page.locator('#search-toggle').click();
-      await page.locator('#search-input').fill('database');
+      await page.locator('#search-input').fill('Apollo 13');
       await page.locator('#search-submit').click();
-      const matchBtn = page.locator('#search-results button').first();
-      await matchBtn.waitFor({ state: 'visible', timeout: 6000 });
-      await matchBtn.click();
-      await waitForChapterFrameWithSelector(page, '#database', 6000);
+      const results = page.locator('#search-results button');
+      await results.first().waitFor({ state: 'visible', timeout: 6000 });
+      const count = await results.count();
+      if (count < 3) {
+        return { pass: false, detail: `Expected >= 3 search matches for "Apollo 13", got ${count}` };
+      }
+      // Index 0 is in reading-history-navigation-tests.xhtml; index 2 is 2nd instance in sample-text.xhtml
+      await results.nth(2).click();
+      const sampleFrame = await waitForChapterFrameWithText(page, 'Apollo 13', 6000);
+      if (!sampleFrame) {
+        return { pass: false, detail: 'Search result jump did not navigate to Sample Text with "Apollo 13"' };
+      }
+      // Close search panel if still open so we can verify Go Back does not reopen it
+      if (await page.locator('#search-panel').isVisible().catch(() => false)) {
+        await page.locator('#search-toggle').click();
+        await page.locator('#search-panel').waitFor({ state: 'hidden', timeout: 5000 });
+      }
       await page.locator('#history-back').waitFor({ state: 'visible', timeout: 5000 });
       await page.locator('#history-back').click();
       const backFrame = await waitForChapterFrameWithSelector(page, '#history-020', 6000);
       if (!backFrame) {
-        return { pass: false, detail: '#history-back did not return to #history-020 after search match jump' };
+        return { pass: false, detail: '#history-back did not return to #history-020 after "Apollo 13" search jump' };
+      }
+      const searchReopened = await page.locator('#search-panel').isVisible().catch(() => false);
+      if (searchReopened) {
+        return { pass: false, detail: '#history-back reopened #search-panel instead of returning directly' };
       }
       return {
         pass: true,
-        detail: `Returned to ${startSection} (#history-020) via #history-back after search jump`,
+        detail: `Searched "Apollo 13" (${count} matches), jumped to Sample Text, and returned directly to #history-020 via #history-back`,
       };
     },
   },
@@ -2478,7 +2642,7 @@ export const DAISY_CHECKS = [
     id: 'history-030',
     book: 'epub30-test-exp-01',
     description:
-      'Verifies jumping via Go to Page and returning to the previous location via #history-back.',
+      'Verifies jumping to page 20 via Go to Page and returning directly to #history-030 via #history-back without reopening the page-list panel.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2491,22 +2655,30 @@ export const DAISY_CHECKS = [
       }
       await ensureTocOpen(page);
       await page.locator('#toc-tab-pages').click();
-      const pageItems = page.locator('#page-list button');
-      const count = await pageItems.count();
-      if (count === 0) {
-        return { pass: false, detail: 'Page list was empty in epub30-test-exp-01' };
+      const page20Btn = page.locator('#page-list button', { hasText: /\b20$/ }).first();
+      await page20Btn.waitFor({ state: 'visible', timeout: 5000 });
+      await page20Btn.click();
+      const page20Frame = await waitForChapterFrameWithSelector(page, '#pg20, [aria-label*="20"]', 6000);
+      if (!page20Frame) {
+        return { pass: false, detail: 'Go to Page 20 did not navigate to page 20' };
       }
-      await pageItems.first().click();
-      await page.waitForTimeout(300);
+      if (await page.locator('#toc-panel').isVisible().catch(() => false)) {
+        await page.locator('#toc-toggle').click();
+        await page.locator('#toc-panel').waitFor({ state: 'hidden', timeout: 5000 });
+      }
       await page.locator('#history-back').waitFor({ state: 'visible', timeout: 5000 });
       await page.locator('#history-back').click();
       const backFrame = await waitForChapterFrameWithSelector(page, '#history-030', 6000);
       if (!backFrame) {
-        return { pass: false, detail: '#history-back did not return to #history-030 after Go-to-Page' };
+        return { pass: false, detail: '#history-back did not return to #history-030 after Go-to-Page 20' };
+      }
+      const tocReopened = await page.locator('#toc-panel').isVisible().catch(() => false);
+      if (tocReopened) {
+        return { pass: false, detail: '#history-back reopened #toc-panel instead of returning directly' };
       }
       return {
         pass: true,
-        detail: `Jumped via page-list (${count} pages) and returned to #history-030 via #history-back`,
+        detail: 'Jumped to page 20 via page-list and returned directly to #history-030 via #history-back',
       };
     },
   },
@@ -2514,7 +2686,7 @@ export const DAISY_CHECKS = [
     id: 'history-040',
     book: 'epub30-test-exp-01',
     description:
-      'Verifies navigating via the Table of Contents and returning to the previous location via #history-back.',
+      'Verifies navigating via the nav TOC to Sample Text and returning directly to #history-040 via #history-back without reopening the TOC.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2525,20 +2697,30 @@ export const DAISY_CHECKS = [
       if (!startFrame) {
         return { pass: false, detail: 'Could not navigate to #history-040' };
       }
-      const startIndicator = await page.locator('#section-indicator').textContent();
-      await clickTocEntry(page, 'Glossary');
-      const glossFrame = await waitForChapterFrameWithSelector(page, '#database', 6000);
-      if (!glossFrame) {
-        return { pass: false, detail: 'TOC jump to Glossary did not load glossary document' };
+      const jumped = await clickTocEntry(page, 'Sample');
+      if (!jumped) {
+        return { pass: false, detail: 'Could not find Sample Text entry in nav TOC' };
+      }
+      const sampleFrame = await waitForChapterFrameWithText(page, 'Apollo 13', 6000);
+      if (!sampleFrame) {
+        return { pass: false, detail: 'TOC jump to Sample Text did not load sample-text.xhtml' };
+      }
+      if (await page.locator('#toc-panel').isVisible().catch(() => false)) {
+        await page.locator('#toc-toggle').click();
+        await page.locator('#toc-panel').waitFor({ state: 'hidden', timeout: 5000 });
       }
       await page.locator('#history-back').click();
       const backFrame = await waitForChapterFrameWithSelector(page, '#history-040', 6000);
       if (!backFrame) {
-        return { pass: false, detail: '#history-back did not return to #history-040 after TOC jump' };
+        return { pass: false, detail: '#history-back did not return to #history-040 after TOC jump to Sample Text' };
+      }
+      const tocReopened = await page.locator('#toc-panel').isVisible().catch(() => false);
+      if (tocReopened) {
+        return { pass: false, detail: '#history-back reopened #toc-panel instead of returning directly' };
       }
       return {
         pass: true,
-        detail: `Returned to ${startIndicator} (#history-040) via #history-back after TOC navigation`,
+        detail: 'Navigated via nav TOC to Sample Text and returned directly to #history-040 via #history-back',
       };
     },
   },
@@ -2546,7 +2728,7 @@ export const DAISY_CHECKS = [
     id: 'history-050',
     book: 'epub30-test-exp-01',
     description:
-      'Verifies multiple consecutive jumps are stacked in reading history and #history-back unwinds them in LIFO order.',
+      'Verifies multi-step branching reading history (nav TOC -> Contents -> Index -> Frontmatter -> Back -> Introduction -> Back all the way to #history-050).',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2557,28 +2739,45 @@ export const DAISY_CHECKS = [
       if (!startFrame) {
         return { pass: false, detail: 'Could not navigate to #history-050' };
       }
-      // Jump 1: TOC -> Glossary
-      await clickTocEntry(page, 'Glossary');
-      const glossFrame = await waitForChapterFrameWithSelector(page, '#database', 6000);
-      if (!glossFrame) return { pass: false, detail: 'First jump to Glossary failed' };
-      // Jump 2: TOC -> Endnotes (or Bibliography)
-      const jumpedSecond = (await clickTocEntry(page, 'Endnotes')) || (await clickTocEntry(page, 'Bibliography'));
-      if (!jumpedSecond) return { pass: false, detail: 'Second TOC jump failed' };
-      await page.waitForTimeout(300);
+      // Step 1: Nav TOC -> in-spine Contents (short-toc.xhtml)
+      await clickTocEntry(page, 'Contents');
+      const contentsFrame = await waitForChapterFrameWithSelector(page, 'a[href*="index.xhtml"]', 6000);
+      if (!contentsFrame) return { pass: false, detail: 'Step 1: could not open in-spine Contents with Index link' };
 
-      // Back 1 -> Glossary
-      await page.locator('#history-back').click();
-      const back1 = await waitForChapterFrameWithSelector(page, '#database', 6000);
-      if (!back1) return { pass: false, detail: 'First #history-back did not return to Glossary' };
+      // Step 2: Contents -> Index
+      await contentsFrame.locator('a[href*="index.xhtml"]').first().click();
+      const indexFrame = await waitForChapterFrameWithSelector(page, 'a[href*="front.xhtml"]', 6000);
+      if (!indexFrame) return { pass: false, detail: 'Step 2: could not navigate from Contents to Index' };
 
-      // Back 2 -> #history-050
+      // Step 3: Index -> Frontmatter
+      await indexFrame.locator('a[href*="front.xhtml"]').first().click();
+      const frontFrame = await waitForChapterFrameWithSelector(page, '#p02', 6000);
+      if (!frontFrame) return { pass: false, detail: 'Step 3: could not navigate from Index to Frontmatter (#p02)' };
+
+      // Step 4: Go back -> Index, then activate link to Introduction
       await page.locator('#history-back').click();
-      const back2 = await waitForChapterFrameWithSelector(page, '#history-050', 6000);
-      if (!back2) return { pass: false, detail: 'Second #history-back did not return to #history-050' };
+      const backToIndex = await waitForChapterFrameWithSelector(page, 'a[href*="introduction.xhtml"]', 6000);
+      if (!backToIndex) return { pass: false, detail: 'Step 4a: #history-back did not return from Frontmatter to Index' };
+      await backToIndex.locator('a[href*="introduction.xhtml"]').first().click();
+      const introFrame = await waitForChapterFrameWithSelector(page, '#p01', 6000);
+      if (!introFrame) return { pass: false, detail: 'Step 4b: could not navigate from Index to Introduction (#p01)' };
+
+      // Step 5: Unwind history stack all the way back (Introduction -> Index -> Contents -> #history-050)
+      await page.locator('#history-back').click();
+      const unwind1 = await waitForChapterFrameWithSelector(page, 'a[href*="introduction.xhtml"]', 6000);
+      if (!unwind1) return { pass: false, detail: 'Step 5a: #history-back did not unwind from Introduction to Index' };
+
+      await page.locator('#history-back').click();
+      const unwind2 = await waitForChapterFrameWithSelector(page, 'a[href*="index.xhtml"]', 6000);
+      if (!unwind2) return { pass: false, detail: 'Step 5b: #history-back did not unwind from Index to Contents' };
+
+      await page.locator('#history-back').click();
+      const unwind3 = await waitForChapterFrameWithSelector(page, '#history-050', 6000);
+      if (!unwind3) return { pass: false, detail: 'Step 5c: #history-back did not unwind from Contents back to #history-050' };
 
       return {
         pass: true,
-        detail: 'Unwound 2 consecutive history jumps in LIFO order (Endnotes -> Glossary -> #history-050)',
+        detail: 'Traversed branching history (Contents -> Index -> Frontmatter -> Back -> Introduction) and unwound 3 steps back to #history-050',
       };
     },
   },
@@ -2641,7 +2840,7 @@ export const DAISY_CHECKS = [
     id: 'Exp02-0020',
     book: 'epub30-test-exp-02',
     description:
-      'Verifies Read Aloud gracefully handles unsupported languages (tags utterance lang without crashing or skipping) and continues reading.',
+      'Verifies Read Aloud informs the user when no voice is available for an unsupported inline language, avoids forcing the English voice onto it, and continues reading.',
     async initPage(page) {
       // Only English voice installed -> all non-English languages are unsupported
       await installDeterministicSpeechStub(page, [
@@ -2658,18 +2857,31 @@ export const DAISY_CHECKS = [
       if (!frame) return { pass: false, detail: 'Could not navigate to #Exp02-0020' };
       await page.locator('#read-aloud-toggle').click();
       await waitForSpeechCount(page, 1, 6000);
-      const snap = await collectAllSpeechUtterances(page, 80);
+      const snap = await collectAllSpeechUtterances(page, 120);
+      const notice = snap.utterances.find((u) => /No voice available for (German|de)/i.test(u.text));
       const unsupportedSpoken = snap.utterances.find((u) => u.text.includes('Guten Morgen'));
       const continued = snap.utterances.find((u) => u.text.includes('End of language testing'));
-      if (!unsupportedSpoken || !continued) {
+      if (!notice) {
         return {
           pass: false,
-          detail: `Expected unsupported-language text and continuation to be spoken (count=${snap.utterances.length})`,
+          detail: 'Read Aloud did not inform the user that no voice is available for the unsupported language (de)',
+        };
+      }
+      if (!unsupportedSpoken || unsupportedSpoken.voiceURI === 'voice-en-us' || !/^de\b/i.test(unsupportedSpoken.lang)) {
+        return {
+          pass: false,
+          detail: `Unsupported-language utterance was skipped or forced to English voice: ${JSON.stringify(unsupportedSpoken)}`,
+        };
+      }
+      if (!continued || continued.voiceURI !== 'voice-en-us') {
+        return {
+          pass: false,
+          detail: `Read Aloud did not continue in English after unsupported languages: ${JSON.stringify(continued)}`,
         };
       }
       return {
         pass: true,
-        detail: `Spoke unsupported-language phrase (lang="${unsupportedSpoken.lang}") and continued cleanly without error`,
+        detail: `Announced "${notice.text}", tagged de utterance with voiceURI=${unsupportedSpoken.voiceURI}, and continued cleanly in en-US`,
       };
     },
   },
@@ -2677,7 +2889,7 @@ export const DAISY_CHECKS = [
     id: 'Exp02-0030',
     book: 'epub30-test-exp-02',
     description:
-      'Verifies image alternative text in #Exp02-0030 can be read when enabled and skipped when #read-aloud-announce-images is unchecked.',
+      'Verifies image alternative text in #Exp02-0030 is spoken between "Text before/after the image" when enabled and skipped when #read-aloud-announce-images is unchecked.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -2695,9 +2907,15 @@ export const DAISY_CHECKS = [
       await page.locator('#read-aloud-toggle').click();
       await waitForSpeechCount(page, 1, 6000);
       const snapOn = await collectAllSpeechUtterances(page, 80);
-      const spokeOn = snapOn.utterances.some((u) => u.text.trim() === imgAlt);
-      if (!spokeOn) {
-        return { pass: false, detail: `Image alt "${imgAlt.slice(0, 40)}" was not spoken when enabled` };
+      const onTexts = snapOn.utterances.map((u) => u.text.trim());
+      const beforeOnIdx = onTexts.findIndex((t) => t === 'Text before the image.');
+      const altOnIdx = onTexts.findIndex((t, i) => i > beforeOnIdx && t === imgAlt);
+      const afterOnIdx = onTexts.findIndex((t, i) => i > altOnIdx && t === 'Text after the image.');
+      if (beforeOnIdx === -1 || altOnIdx === -1 || afterOnIdx === -1) {
+        return {
+          pass: false,
+          detail: `Expected Text before -> image alt -> Text after when enabled (before=${beforeOnIdx}, alt=${altOnIdx}, after=${afterOnIdx})`,
+        };
       }
 
       await page.locator('#read-aloud-stop').click().catch(() => {});
@@ -2711,13 +2929,19 @@ export const DAISY_CHECKS = [
       await page.locator('#read-aloud-toggle').click();
       await waitForSpeechCount(page, countBefore + 1, 6000);
       const snapOff = await collectAllSpeechUtterances(page, 80);
-      const spokeOff = snapOff.utterances.slice(countBefore).some((u) => u.text.trim() === imgAlt);
-      if (spokeOff) {
-        return { pass: false, detail: 'Image alt was still spoken after disabling #read-aloud-announce-images' };
+      const offTexts = snapOff.utterances.slice(countBefore).map((u) => u.text.trim());
+      const beforeOffIdx = offTexts.findIndex((t) => t === 'Text before the image.');
+      const afterOffIdx = offTexts.findIndex((t, i) => i > beforeOffIdx && t === 'Text after the image.');
+      const spokeOff = offTexts.some((t) => t === imgAlt);
+      if (beforeOffIdx === -1 || afterOffIdx === -1 || spokeOff) {
+        return {
+          pass: false,
+          detail: `Expected Text before -> Text after without image alt when disabled (before=${beforeOffIdx}, after=${afterOffIdx}, spokeOff=${spokeOff})`,
+        };
       }
       return {
         pass: true,
-        detail: `Verified image alt ("${imgAlt.slice(0, 40)}...") spoken when enabled and skipped when disabled`,
+        detail: `Verified image alt ("${imgAlt.slice(0, 40)}...") spoken between before/after paragraphs when enabled and skipped when disabled`,
       };
     },
   },
@@ -2725,7 +2949,7 @@ export const DAISY_CHECKS = [
     id: 'Exp02-0040',
     book: 'epub30-test-exp-02',
     description:
-      'Verifies Read Aloud speaks MathML expressions in #Exp02-0040.',
+      'Verifies Read Aloud speaks BOTH the display standard-deviation MathML and inline golden-ratio MathML in #Exp02-0040 with mathematical structure.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -2737,20 +2961,43 @@ export const DAISY_CHECKS = [
       if (!frame) return { pass: false, detail: 'Could not navigate to #Exp02-0040 with <math>' };
       await page.locator('#read-aloud-toggle').click();
       await waitForSpeechCount(page, 1, 6000);
-      const snap = await collectAllSpeechUtterances(page, 80);
-      const afterMarkerIdx = snap.utterances.findIndex((u) =>
-        /Text before display math/i.test(u.text),
+      const snap = await collectAllSpeechUtterances(page, 120);
+      const texts = snap.utterances.map((u) => u.text.trim());
+      const beforeDisplayIdx = texts.findIndex((t) => /Text before display math/i.test(t));
+      const afterDisplayIdx = texts.findIndex((t) => /Text after display math/i.test(t));
+      const beforeInlineIdx = texts.findIndex((t) => /Text before inline math/i.test(t));
+      const afterInlineIdx = texts.findIndex((t) => /Text after inline math/i.test(t));
+
+      const displaySlice =
+        beforeDisplayIdx >= 0 && afterDisplayIdx > beforeDisplayIdx
+          ? texts.slice(beforeDisplayIdx + 1, afterDisplayIdx)
+          : [];
+      const inlineSlice =
+        beforeInlineIdx >= 0 && afterInlineIdx > beforeInlineIdx
+          ? texts.slice(beforeInlineIdx + 1, afterInlineIdx)
+          : [];
+
+      const displayMath = displaySlice.find(
+        (t) =>
+          /sigma/i.test(t) &&
+          /equals/i.test(t) &&
+          /square root/i.test(t) &&
+          /fraction/i.test(t) &&
+          /sum/i.test(t) &&
+          /squared/i.test(t),
       );
-      const mathUtterances = afterMarkerIdx >= 0 ? snap.utterances.slice(afterMarkerIdx + 1) : [];
-      const mathU = mathUtterances.find((u) =>
-        /(σ|square root of|over)/i.test(u.text) && !/correct reading of the display/i.test(u.text),
+      const inlineMath = inlineSlice.find(
+        (t) => /phi/i.test(t) && /equals/i.test(t) && /fraction/i.test(t) && /square root of 5/i.test(t) && /over 2/i.test(t),
       );
-      if (!mathU) {
-        return { pass: false, detail: `No MathML utterance emitted across ${snap.utterances.length} utterances` };
+      if (!displayMath || !inlineMath) {
+        return {
+          pass: false,
+          detail: `Missing structured MathML speech (display=${JSON.stringify(displaySlice)}, inline=${JSON.stringify(inlineSlice)})`,
+        };
       }
       return {
         pass: true,
-        detail: `Spoke MathML expression cleanly: "${mathU.text.slice(0, 70)}"`,
+        detail: `Spoke display ("${displayMath.slice(0, 55)}...") and inline ("${inlineMath.slice(0, 45)}...") MathML with full structure`,
       };
     },
   },
@@ -2762,13 +3009,23 @@ export const DAISY_CHECKS = [
     id: 'MOA-BASIC-010',
     book: 'epub30-test-0320',
     description:
-      'Verifies Media Overlays availability is announced on open and starting playback highlights the synchronized SMIL element.',
+      'Verifies Media Overlays availability is announced in #status-region on open, playback highlights the SMIL target, and playback can be paused.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      const statusText = (await page.locator('#status-region').textContent().catch(() => '')) ?? '';
+      const statusText = await pollUntil(async () => {
+        const txt = ((await page.locator('#status-region').textContent().catch(() => '')) ?? '').trim();
+        return /media overlays available/i.test(txt) ? txt : null;
+      }, 4000);
+      if (!statusText) {
+        const actual = ((await page.locator('#status-region').textContent().catch(() => '')) ?? '').trim();
+        return {
+          pass: false,
+          detail: `Expected #status-region to announce Media Overlays availability, got "${actual}"`,
+        };
+      }
       await clickTocEntry(page, 'Media Overlays Playback');
       const frame = await waitForChapterFrameWithSelector(page, '#MOA-BASIC-010', 6000);
       if (!frame) return { pass: false, detail: 'Could not navigate to #MOA-BASIC-010' };
@@ -2777,9 +3034,14 @@ export const DAISY_CHECKS = [
       if (!hit || !hit.hasMoClass) {
         return { pass: false, detail: 'Media Overlay playback did not highlight any SMIL target element' };
       }
+      await page.locator('#read-aloud-toggle').click();
+      const pausedState = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
+      if (pausedState !== 'mixed') {
+        return { pass: false, detail: `Expected aria-pressed="mixed" after pausing, got "${pausedState}"` };
+      }
       return {
         pass: true,
-        detail: `Media Overlay playing and highlighting #${hit.id ?? hit.tag} (status="${statusText.trim().slice(0, 60)}")`,
+        detail: `Announced "${statusText.slice(0, 60)}", highlighted #${hit.id ?? hit.tag}, and paused cleanly`,
       };
     },
   },
@@ -2787,7 +3049,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-BASIC-020',
     book: 'epub30-test-0320',
     description:
-      'Verifies pausing and resuming Media Overlay playback preserves the active SMIL position without closing the book.',
+      'Verifies pausing and resuming Media Overlay playback resumes at the exact same SMIL element ID without closing the book.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2799,22 +3061,33 @@ export const DAISY_CHECKS = [
       const first = await waitForMediaOverlayHighlight(page, 8000);
       if (!first) return { pass: false, detail: 'Media Overlay did not highlight on start' };
 
+      await page.locator('#read-aloud-next').click();
+      const beforePause = await waitForMediaOverlayHighlightChange(page, first.id, first.text, 8000);
+      if (!beforePause || !beforePause.id) {
+        return { pass: false, detail: 'Could not advance to a distinct phrase before pausing' };
+      }
+
       // Pause
       await page.locator('#read-aloud-toggle').click();
       const pausedState = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
       if (pausedState !== 'mixed') {
         return { pass: false, detail: `Expected aria-pressed="mixed" when paused, got "${pausedState}"` };
       }
+      await page.waitForTimeout(200);
+
       // Resume
       await page.locator('#read-aloud-toggle').click();
       const resumedState = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
       const resumedHit = await waitForMediaOverlayHighlight(page, 8000);
-      if (resumedState !== 'true' || !resumedHit) {
-        return { pass: false, detail: 'Media Overlay did not resume playback cleanly' };
+      if (resumedState !== 'true' || !resumedHit || resumedHit.id !== beforePause.id) {
+        return {
+          pass: false,
+          detail: `Expected resume at #${beforePause.id}, got state="${resumedState}" hit=#${resumedHit?.id ?? 'none'}`,
+        };
       }
       return {
         pass: true,
-        detail: `Paused (aria-pressed="mixed") and resumed Media Overlay at #${resumedHit.id ?? resumedHit.tag}`,
+        detail: `Paused (aria-pressed="mixed") and resumed Media Overlay at exact phrase #${resumedHit.id}`,
       };
     },
   },
@@ -2822,7 +3095,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-BASIC-030',
     book: 'epub30-test-0320',
     description:
-      'Verifies closing the book to the library and reopening restores the saved Media Overlay section and fragment on playback.',
+      'Verifies pausing, closing the book to the library, and reopening restores playback at the exact last SMIL element ID.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2835,9 +3108,13 @@ export const DAISY_CHECKS = [
       if (!first) return { pass: false, detail: 'Media Overlay did not start before closing' };
       await page.locator('#read-aloud-next').click();
       const second = await waitForMediaOverlayHighlightChange(page, first.id, first.text, 8000);
-      const savedId = second?.id ?? first.id;
+      const savedId = second?.id;
+      if (!savedId) {
+        return { pass: false, detail: 'Did not advance to a distinct SMIL element before closing' };
+      }
 
-      // Return to library and reopen book
+      // Pause before closing as specified by criterion
+      await page.locator('#read-aloud-toggle').click();
       await page.locator('#back-to-library').click();
       await page.locator('#library-view').waitFor({ state: 'visible', timeout: 6000 });
       await page.locator('#book-list button').first().click();
@@ -2847,12 +3124,15 @@ export const DAISY_CHECKS = [
       }
       await page.locator('#read-aloud-toggle').click();
       const restored = await waitForMediaOverlayHighlight(page, 8000);
-      if (!restored) {
-        return { pass: false, detail: 'Media Overlay did not highlight after reopening book' };
+      if (!restored || restored.id !== savedId) {
+        return {
+          pass: false,
+          detail: `Expected Media Overlay to resume at saved #${savedId}, got #${restored?.id ?? 'none'}`,
+        };
       }
       return {
         pass: true,
-        detail: `Closed and reopened book; resumed Media Overlay at #${restored.id ?? restored.tag} (saved=#${savedId ?? 'n/a'})`,
+        detail: `Closed and reopened book; resumed Media Overlay at exact saved phrase #${restored.id}`,
       };
     },
   },
@@ -2860,7 +3140,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-010',
     book: 'epub30-test-0320',
     description:
-      'Verifies Next Phrase and Previous Phrase controls step synchronized Media Overlay highlights forward and backward.',
+      'Verifies Next/Previous Phrase controls step through paragraph 1, sentence 1, and individual word-level SMIL spans in #MOA-NAV-010.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2869,20 +3149,42 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, 'Section Navigation - Previous/Next Phrase');
       await waitForChapterFrameWithSelector(page, '#MOA-NAV-010', 6000);
       await page.locator('#read-aloud-toggle').click();
-      const first = await waitForMediaOverlayHighlight(page, 8000);
-      if (!first) return { pass: false, detail: 'Initial Media Overlay highlight did not appear' };
+      let current = await waitForMediaOverlayHighlight(page, 8000);
+      if (!current) return { pass: false, detail: 'Initial Media Overlay highlight did not appear' };
 
-      await page.locator('#read-aloud-next').click();
-      const next = await waitForMediaOverlayHighlightChange(page, first.id, first.text, 8000);
-      if (!next) return { pass: false, detail: 'Next phrase did not advance Media Overlay highlight' };
+      const visited = [current.id];
+      for (let i = 0; i < 15; i += 1) {
+        if (current.id === 'MOA-NAV-010-6') break;
+        await page.locator('#read-aloud-next').click();
+        const next = await waitForMediaOverlayHighlightChange(page, current.id, current.text, 5000);
+        if (!next) break;
+        current = next;
+        visited.push(current.id);
+      }
+
+      const sawParagraph1 = visited.includes('MOA-NAV-010-3');
+      const sawSentence1 = visited.includes('MOA-NAV-010-4');
+      const sawWord1 = visited.includes('MOA-NAV-010-5');
+      const sawWord2 = visited.includes('MOA-NAV-010-6');
+      if (!sawParagraph1 || !sawSentence1 || !sawWord1 || !sawWord2) {
+        return {
+          pass: false,
+          detail: `Did not step through paragraph/sentence/word SMIL spans (visited=${JSON.stringify(visited)})`,
+        };
+      }
 
       await page.locator('#read-aloud-prev').click();
-      const prev = await waitForMediaOverlayHighlightChange(page, next.id, next.text, 8000);
-      if (!prev) return { pass: false, detail: 'Previous phrase did not step Media Overlay highlight back' };
+      const prev = await waitForMediaOverlayHighlightChange(page, current.id, current.text, 5000);
+      if (!prev || prev.id !== 'MOA-NAV-010-5') {
+        return {
+          pass: false,
+          detail: `Expected Previous Phrase from #MOA-NAV-010-6 to return to #MOA-NAV-010-5, got #${prev?.id ?? 'none'}`,
+        };
+      }
 
       return {
         pass: true,
-        detail: `Stepped SMIL phrases forward (#${first.id} -> #${next.id}) and back (#${prev.id})`,
+        detail: `Stepped through paragraph (#MOA-NAV-010-3), sentence (#MOA-NAV-010-4), word spans (#MOA-NAV-010-5 -> #MOA-NAV-010-6), and back to #${prev.id}`,
       };
     },
   },
@@ -2890,26 +3192,44 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-020',
     book: 'epub30-test-0320',
     description:
-      'Verifies navigating to the previous section during Media Overlay playback updates both text and synchronized audio.',
+      'Verifies moving to the previous section from #MOA-NAV-020 starts Media Overlay playback at #MOA-NAV-010.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       await clickTocEntry(page, 'Navigate to previous section');
-      await waitForChapterFrameWithSelector(page, '#MOA-NAV-020', 6000);
+      const frame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-020', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #MOA-NAV-020' };
       await page.locator('#read-aloud-toggle').click();
       const before = await waitForMediaOverlayHighlight(page, 8000);
-      if (!before) return { pass: false, detail: 'Media Overlay did not start on Navigation Tests' };
+      if (!before) return { pass: false, detail: 'Media Overlay did not start on #MOA-NAV-020' };
 
-      await page.locator('#prev-section').click();
-      const prevFrame = await waitForChapterFrameWithSelector(page, '#MOA-BASIC-010', 6000);
-      if (!prevFrame) return { pass: false, detail: 'Previous section did not navigate to Basic Tests' };
-      const after = await waitForMediaOverlayHighlight(page, 8000);
-      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after navigating to previous section' };
+      // Use Alt+[ (Alt+BracketLeft — Katha's previous heading/section shortcut) to move from MOA-NAV-020 to MOA-NAV-010
+      await page.locator('#reader-viewport').focus();
+      await page.keyboard.press('Alt+BracketLeft');
+      const after = await pollUntil(async () => {
+        const hit = await waitForMediaOverlayHighlight(page, 1000);
+        if (!hit?.id) return null;
+        const inTarget = await frame
+          .evaluate((id) => {
+            const el = document.getElementById(id);
+            const sec = document.getElementById('MOA-NAV-010');
+            return Boolean(el && sec && sec.contains(el));
+          }, hit.id)
+          .catch(() => false);
+        return inTarget ? hit : null;
+      }, 6000);
+      if (!after) {
+        const current = await waitForMediaOverlayHighlight(page, 1000);
+        return {
+          pass: false,
+          detail: `Expected MO highlight inside #MOA-NAV-010 after previous-section command, got #${current?.id ?? 'none'}`,
+        };
+      }
       return {
         pass: true,
-        detail: `Navigated to previous section and synchronized Media Overlay at #${after.id ?? after.tag}`,
+        detail: `Previous-section navigation moved Media Overlay into #MOA-NAV-010 (#${after.id})`,
       };
     },
   },
@@ -2917,26 +3237,44 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-030',
     book: 'epub30-test-0320',
     description:
-      'Verifies navigating to the next section during Media Overlay playback updates both text and synchronized audio.',
+      'Verifies moving to the next section from #MOA-NAV-030 starts Media Overlay playback at #MOA-NAV-040.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       await clickTocEntry(page, 'Navigate to next section');
-      await waitForChapterFrameWithSelector(page, '#MOA-NAV-030', 6000);
+      const frame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-030', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #MOA-NAV-030' };
       await page.locator('#read-aloud-toggle').click();
       const before = await waitForMediaOverlayHighlight(page, 8000);
-      if (!before) return { pass: false, detail: 'Media Overlay did not start on Navigation Tests' };
+      if (!before) return { pass: false, detail: 'Media Overlay did not start on #MOA-NAV-030' };
 
-      await page.locator('#next-section').click();
-      const nextFrame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-100', 6000);
-      if (!nextFrame) return { pass: false, detail: 'Next section did not navigate to More Navigation Tests' };
-      const after = await waitForMediaOverlayHighlight(page, 8000);
-      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after navigating to next section' };
+      // Use Alt+] (Alt+BracketRight — Katha's next heading/section shortcut) to move from MOA-NAV-030 to MOA-NAV-040
+      await page.locator('#reader-viewport').focus();
+      await page.keyboard.press('Alt+BracketRight');
+      const after = await pollUntil(async () => {
+        const hit = await waitForMediaOverlayHighlight(page, 1000);
+        if (!hit?.id) return null;
+        const inTarget = await frame
+          .evaluate((id) => {
+            const el = document.getElementById(id);
+            const sec = document.getElementById('MOA-NAV-040');
+            return Boolean(el && sec && sec.contains(el));
+          }, hit.id)
+          .catch(() => false);
+        return inTarget ? hit : null;
+      }, 6000);
+      if (!after) {
+        const current = await waitForMediaOverlayHighlight(page, 1000);
+        return {
+          pass: false,
+          detail: `Expected MO highlight inside #MOA-NAV-040 after next-section command, got #${current?.id ?? 'none'}`,
+        };
+      }
       return {
         pass: true,
-        detail: `Navigated to next section and synchronized Media Overlay at #${after.id ?? after.tag}`,
+        detail: `Next-section navigation moved Media Overlay into #MOA-NAV-040 (#${after.id})`,
       };
     },
   },
@@ -2944,7 +3282,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-040',
     book: 'epub30-test-0320',
     description:
-      'Verifies navigating with the print page-list during Media Overlay playback moves text and synchronized audio to the chosen page.',
+      'Verifies navigating to page 3 via the page list starts Media Overlay playback at page 3 (#page3).',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2958,16 +3296,37 @@ export const DAISY_CHECKS = [
 
       await ensureTocOpen(page);
       await page.locator('#toc-tab-pages').click();
-      const page4Btn = page.locator('#page-list button', { hasText: /\b4$/ }).first();
-      await page4Btn.waitFor({ state: 'visible', timeout: 5000 });
-      await page4Btn.click();
-      const destFrame = await waitForChapterFrameWithSelector(page, '#page4', 6000);
-      if (!destFrame) return { pass: false, detail: 'Page-list jump to page 4 did not load #page4' };
-      const after = await waitForMediaOverlayHighlight(page, 8000);
-      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after page-list jump' };
+      const page3Btn = page.locator('#page-list button', { hasText: /\b3$/ }).first();
+      await page3Btn.waitFor({ state: 'visible', timeout: 5000 });
+      await page3Btn.click();
+      const destFrame = await waitForChapterFrameWithSelector(page, '#page3', 6000);
+      if (!destFrame) return { pass: false, detail: 'Page-list jump to page 3 did not load #page3' };
+
+      const after = await pollUntil(async () => {
+        const hit = await waitForMediaOverlayHighlight(page, 1000);
+        if (!hit?.id) return null;
+        const atOrAfterPage3 = await destFrame
+          .evaluate((id) => {
+            const p3 = document.getElementById('page3');
+            const el = document.getElementById(id);
+            if (!p3 || !el) return false;
+            if (el === p3) return true;
+            const pos = p3.compareDocumentPosition(el);
+            return Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING);
+          }, hit.id)
+          .catch(() => false);
+        return atOrAfterPage3 ? hit : null;
+      }, 6000);
+      if (!after) {
+        const current = await waitForMediaOverlayHighlight(page, 1000);
+        return {
+          pass: false,
+          detail: `Expected Media Overlay highlight at or immediately after #page3, got #${current?.id ?? 'none'}`,
+        };
+      }
       return {
         pass: true,
-        detail: `Jumped via page-list to page 4 and synchronized Media Overlay at #${after.id ?? after.tag}`,
+        detail: `Jumped via page-list to page 3 and synchronized Media Overlay at #${after.id}`,
       };
     },
   },
@@ -2975,7 +3334,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-050',
     book: 'epub30-test-0320',
     description:
-      'Verifies moving to the next page in paginated layout during Media Overlay playback keeps synchronized audio active.',
+      'Verifies moving to the next reflowed page in paginated mode during Media Overlay playback advances the page and moves MO playback to the new page.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -2989,11 +3348,16 @@ export const DAISY_CHECKS = [
       if (!before) return { pass: false, detail: 'Media Overlay did not start in paginated mode' };
 
       await page.locator('#next-section').click();
-      const after = await waitForMediaOverlayHighlight(page, 8000);
-      if (!after) return { pass: false, detail: 'Media Overlay did not remain synchronized after Next page' };
+      const after = await waitForMediaOverlayHighlightChange(page, before.id, before.text, 6000);
+      if (!after || after.id === before.id) {
+        return {
+          pass: false,
+          detail: `Media Overlay did not advance onto the next page (stayed at #${before.id})`,
+        };
+      }
       return {
         pass: true,
-        detail: `Moved to next paginated page with active Media Overlay highlight (#${after.id ?? after.tag})`,
+        detail: `Next page in paginated mode moved Media Overlay highlight (#${before.id} -> #${after.id})`,
       };
     },
   },
@@ -3001,7 +3365,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-060',
     book: 'epub30-test-0320',
     description:
-      'Verifies moving to the previous page in paginated layout during Media Overlay playback keeps synchronized audio active.',
+      'Verifies moving to the previous reflowed page in paginated mode during Media Overlay playback turns back and moves MO playback to the previous page.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3015,11 +3379,16 @@ export const DAISY_CHECKS = [
       if (!before) return { pass: false, detail: 'Media Overlay did not start in paginated mode' };
 
       await page.locator('#prev-section').click();
-      const after = await waitForMediaOverlayHighlight(page, 8000);
-      if (!after) return { pass: false, detail: 'Media Overlay did not remain synchronized after Previous page' };
+      const after = await waitForMediaOverlayHighlightChange(page, before.id, before.text, 6000);
+      if (!after || after.id === before.id) {
+        return {
+          pass: false,
+          detail: `Media Overlay did not move onto the previous page (stayed at #${before.id})`,
+        };
+      }
       return {
         pass: true,
-        detail: `Moved to previous paginated page with active Media Overlay highlight (#${after.id ?? after.tag})`,
+        detail: `Previous page in paginated mode moved Media Overlay highlight (#${before.id} -> #${after.id})`,
       };
     },
   },
@@ -3027,27 +3396,46 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-070',
     book: 'epub30-test-0320',
     description:
-      'Verifies text and media overlay synchronization highlights the spoken SMIL element visibly and updates as phrases advance.',
+      'Verifies moving from #MOA-NAV-070 to #MOA-NAV-080 during Media Overlay playback synchronizes the visible highlight to #MOA-NAV-080.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       await clickTocEntry(page, 'Text and media overlay synchronization');
-      await waitForChapterFrameWithSelector(page, '#MOA-NAV-070', 6000);
+      const frame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-070', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #MOA-NAV-070' };
       await page.locator('#read-aloud-toggle').click();
       const first = await waitForMediaOverlayHighlight(page, 8000);
-      if (!first || !first.bg || first.bg === 'rgba(0, 0, 0, 0)') {
-        return { pass: false, detail: `Expected visible highlight background, got ${JSON.stringify(first)}` };
+      if (!first) return { pass: false, detail: 'Media Overlay did not start on #MOA-NAV-070' };
+
+      // Step 1: Move to next section titled "[FUNDAMENTAL] MOA-NAV-080 Set and navigate to bookmarks" using Alt+]
+      await page.locator('#reader-viewport').focus();
+      await page.keyboard.press('Alt+BracketRight');
+      const synced = await pollUntil(async () => {
+        const hit = await waitForMediaOverlayHighlight(page, 1000);
+        if (!hit?.id || !hit.bg || hit.bg === 'rgba(0, 0, 0, 0)') return null;
+        const inTarget = await frame
+          .evaluate((id) => {
+            const el = document.getElementById(id);
+            const sec = document.getElementById('MOA-NAV-080');
+            return Boolean(el && sec && sec.contains(el));
+          }, hit.id)
+          .catch(() => false);
+        return inTarget ? hit : null;
+      }, 6000);
+      if (!synced) {
+        const current = await waitForMediaOverlayHighlight(page, 1000);
+        return {
+          pass: false,
+          detail: `Expected visible MO highlight inside #MOA-NAV-080, got ${JSON.stringify(current)}`,
+        };
       }
-      await page.locator('#read-aloud-next').click();
-      const second = await waitForMediaOverlayHighlightChange(page, first.id, first.text, 8000);
-      if (!second) {
-        return { pass: false, detail: 'Synchronized highlight did not move to the next SMIL phrase' };
-      }
+      // Step 2: Stop playback
+      await page.locator('#read-aloud-stop').click();
       return {
         pass: true,
-        detail: `Synchronized highlight rendered (${first.bg}) and moved (#${first.id} -> #${second.id})`,
+        detail: `Moved to #MOA-NAV-080 with synchronized highlight #${synced.id} (${synced.bg}, "${synced.text.slice(0, 40)}")`,
       };
     },
   },
@@ -3055,25 +3443,30 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-080',
     book: 'epub30-test-0320',
     description:
-      'Verifies setting a bookmark during Media Overlay playback and navigating back to it resumes synchronized playback.',
+      'Verifies setting a bookmark during Media Overlay playback on #MOA-NAV-080, navigating away to Basic Tests, and returning via Bookmarks resumes MO inside #MOA-NAV-080.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       await clickTocEntry(page, 'Set and navigate to bookmarks');
-      await waitForChapterFrameWithSelector(page, '#MOA-NAV-080', 6000);
+      const frame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-080', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #MOA-NAV-080' };
+
+      // Start MO first, then set bookmark while MO is playing (per criterion)
+      await page.locator('#read-aloud-toggle').click();
+      const playing = await waitForMediaOverlayHighlight(page, 8000);
+      if (!playing) return { pass: false, detail: 'Media Overlay did not start on #MOA-NAV-080' };
+
       await page.locator('#bookmark-toggle').click();
       await pollUntil(
         async () => (await page.locator('#bookmark-toggle').getAttribute('aria-pressed')) === 'true',
         5000,
       );
 
-      // Navigate elsewhere and start Media Overlay
-      await clickTocEntry(page, 'More Navigation Tests');
-      await waitForChapterFrameWithSelector(page, '#MOA-NAV-100', 6000);
-      await page.locator('#read-aloud-toggle').click();
-      await waitForMediaOverlayHighlight(page, 8000);
+      // Navigate away to Basic Tests via TOC
+      await clickTocEntry(page, 'Basic Tests');
+      await waitForChapterFrameWithSelector(page, '#MOA-BASIC-010', 6000);
 
       // Jump back via Bookmarks panel
       await page.locator('#bookmarks-toggle').click();
@@ -3081,11 +3474,29 @@ export const DAISY_CHECKS = [
       await page.locator('#bookmarks-list button').first().click();
       const returnedFrame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-080', 6000);
       if (!returnedFrame) return { pass: false, detail: 'Bookmark jump did not return to #MOA-NAV-080' };
-      const after = await waitForMediaOverlayHighlight(page, 8000);
-      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after bookmark jump' };
+
+      const after = await pollUntil(async () => {
+        const hit = await waitForMediaOverlayHighlight(page, 1000);
+        if (!hit?.id) return null;
+        const inTarget = await returnedFrame
+          .evaluate((id) => {
+            const el = document.getElementById(id);
+            const sec = document.getElementById('MOA-NAV-080');
+            return Boolean(el && sec && sec.contains(el));
+          }, hit.id)
+          .catch(() => false);
+        return inTarget ? hit : null;
+      }, 6000);
+      if (!after) {
+        const current = await waitForMediaOverlayHighlight(page, 1000);
+        return {
+          pass: false,
+          detail: `Expected Media Overlay to resume inside #MOA-NAV-080 after bookmark jump, got #${current?.id ?? 'none'}`,
+        };
+      }
       return {
         pass: true,
-        detail: `Saved bookmark, navigated back during playback, and synchronized Media Overlay (#${after.id ?? after.tag})`,
+        detail: `Set bookmark during MO playback, navigated to Basic Tests, and returned via bookmark to #${after.id} inside #MOA-NAV-080`,
       };
     },
   },
@@ -3093,7 +3504,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-090',
     book: 'epub30-test-0320',
     description:
-      'Verifies navigating via the Table of Contents during Media Overlay playback starts synchronized playback at the selected TOC target.',
+      'Verifies selecting "Section Navigation, Part 2" in the TOC starts Media Overlay playback at that destination section.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3108,11 +3519,21 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, 'Section Navigation, Part 2');
       const destFrame = await waitForChapterFrameWithSelector(page, '#section-navigation-part-2', 6000);
       if (!destFrame) return { pass: false, detail: 'TOC jump to Section Navigation, Part 2 failed' };
-      const after = await waitForMediaOverlayHighlight(page, 8000);
-      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after TOC jump' };
+
+      const after = await pollUntil(async () => {
+        const hit = await waitForMediaOverlayHighlight(page, 1000);
+        if (!hit?.id) return null;
+        const inDest = await destFrame
+          .evaluate((id) => Boolean(document.getElementById(id)), hit.id)
+          .catch(() => false);
+        return inDest ? hit : null;
+      }, 6000);
+      if (!after) {
+        return { pass: false, detail: 'Media Overlay highlight did not move into more_navigation_tests.xhtml' };
+      }
       return {
         pass: true,
-        detail: `TOC jump synchronized Media Overlay to More Navigation Tests (#${after.id ?? after.tag})`,
+        detail: `TOC jump to Section Navigation, Part 2 synchronized Media Overlay inside destination chapter (#${after.id})`,
       };
     },
   },
@@ -3120,7 +3541,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-100',
     book: 'epub30-test-0320',
     description:
-      'Verifies continuous Media Overlay playback follows the active SMIL highlight across paginated page boundaries.',
+      'Verifies continuous Media Overlay playback in paginated mode automatically turns pages as playback progresses through #mobyexcerpt.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3133,144 +3554,98 @@ export const DAISY_CHECKS = [
       const first = await waitForMediaOverlayHighlight(page, 8000);
       if (!first) return { pass: false, detail: 'Media Overlay did not start on #MOA-NAV-100' };
 
-      // Step through phrases to verify continuous playback & scrolling without stopping
+      const getPageShift = async () =>
+        page.evaluate(() => {
+          const paginator = document.querySelector('foliate-paginator');
+          const pageNum = typeof paginator?.page === 'number' ? paginator.page : 0;
+          const totalPages = typeof paginator?.pages === 'number' ? paginator.pages : 0;
+          const sec = (document.querySelector('#section-indicator')?.textContent ?? '').trim();
+          return { sec, pageNum, totalPages };
+        });
+
+      const initialPage = await getPageShift();
       let current = first;
-      let steps = 0;
-      for (let i = 0; i < 4; i += 1) {
-        await page.locator('#read-aloud-next').click();
-        const next = await waitForMediaOverlayHighlightChange(page, current.id, current.text, 5000);
+      let pageTurned = false;
+      for (let i = 0; i < 25; i += 1) {
+        const nextBtn = page.locator('#read-aloud-next');
+        if (!(await nextBtn.isVisible().catch(() => false))) break;
+        await nextBtn.click({ timeout: 4000 }).catch(() => {});
+        const next = await waitForMediaOverlayHighlightChange(page, current.id, current.text, 3000);
         if (!next) break;
         current = next;
-        steps += 1;
+        const nowPage = await getPageShift();
+        if (nowPage.pageNum > initialPage.pageNum || nowPage.sec !== initialPage.sec) {
+          pageTurned = true;
+          break;
+        }
       }
       const pressed = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
-      if (steps < 2 || pressed !== 'true') {
+      if (!pageTurned || pressed !== 'true') {
+        const finalPage = await getPageShift();
         return {
           pass: false,
-          detail: `Continuous playback stalled (steps=${steps}, aria-pressed=${pressed})`,
+          detail: `Continuous playback did not trigger a paginated page turn (initial=${JSON.stringify(initialPage)}, final=${JSON.stringify(finalPage)}, last=#${current.id}, pressed=${pressed})`,
         };
       }
       return {
         pass: true,
-        detail: `Continuous Media Overlay playback advanced ${steps} SMIL phrases in paginated mode (last=#${current.id ?? current.tag})`,
+        detail: `Continuous Media Overlay playback turned paginated page automatically while active (last=#${current.id})`,
       };
     },
   },
 
   // =========================================================================
   // epub30-test-0330: EPUB 3 MathML Accessibility Tests
+  // (math-030, math-040, math-050, math-110, math-130, math-140 require
+  // external AT MathML sub-expression navigation/highlighting and are
+  // intentionally left not_covered.)
   // =========================================================================
   {
     id: 'math-010',
     book: 'epub30-test-0330',
     description:
-      'Verifies MathML fallback image in #math-010 loads with non-zero dimensions and descriptive alt text.',
+      'Verifies fallback math image #exp7 loads visibly and exposes its full alt-text in the Chromium accessibility tree.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       await clickTocEntry(page, '010 Support for fallback mechanism');
-      const frame = await waitForChapterFrameWithSelector(page, '#math-010 img', 6000);
+      const frame = await waitForChapterFrameWithSelector(page, '#math-010 img#exp7', 6000);
       if (!frame) return { pass: false, detail: 'Could not navigate to #math-010' };
-      const info = await pollUntil(async () => {
+      const imgReady = await pollUntil(async () => {
         const res = await frame
           .evaluate(() => {
-            const img = document.querySelector('#math-010 img');
-            return { alt: img?.getAttribute('alt')?.trim() ?? '', w: img?.naturalWidth ?? 0 };
+            const img = document.querySelector('#math-010 img#exp7');
+            const r = img?.getBoundingClientRect();
+            return { w: img?.naturalWidth ?? 0, rw: r?.width ?? 0, rh: r?.height ?? 0 };
           })
           .catch(() => null);
-        return res && res.w > 0 && res.alt.length > 0 ? res : null;
+        return res && res.w > 0 && res.rw > 0 && res.rh > 0 ? res : null;
       }, 5000);
-      if (!info) return { pass: false, detail: 'Fallback image in #math-010 did not load with alt text' };
-      return { pass: true, detail: `Fallback image loaded (naturalWidth=${info.w}, alt=${info.alt.length} chars)` };
-    },
-  },
-  {
-    id: 'math-030',
-    book: 'epub30-test-0330',
-    description:
-      'Verifies #math-030 preserves off-screen MathML in the DOM/AX tree for AT while visually displaying the fallback image.',
-    async run({ page }) {
-      const settled = await waitForReaderSettled(page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'Book did not open' };
-      }
-      await clickTocEntry(page, '030 Image with MathML hidden off-screen');
-      const frame = await waitForChapterFrameWithSelector(page, '#math-030', 6000);
-      if (!frame) return { pass: false, detail: 'Could not navigate to #math-030' };
-      const info = await frame.evaluate(() => {
-        const sec = document.querySelector('#math-030');
-        const math = sec?.querySelector('math');
-        const style = math ? getComputedStyle(math) : null;
+      if (!imgReady) return { pass: false, detail: 'Fallback image #exp7 did not render visibly' };
+
+      const expectedAlt =
+        'y minus y sub 1, equals, the fraction with numerator y sub 2 minus y sub 1, and denominator x sub 2 minus x sub 1, times open paren x minus x sub 1 close paren';
+      const axNodes = await getChapterAXNodes(page);
+      const axImg = axNodes.find((n) => n.role === 'image' && n.name.trim() === expectedAlt);
+      if (!axImg) {
         return {
-          hasMath: Boolean(math),
-          mathTextLen: (math?.textContent ?? '').trim().length,
-          notDisplayNone: style ? style.display !== 'none' : false,
-          ariaHidden: math?.getAttribute('aria-hidden'),
+          pass: false,
+          detail: `Chromium AXTree did not expose role=image with expected alt text for #exp7 (found ${axNodes.filter((n) => n.role === 'image').length} image AXNodes)`,
         };
-      });
-      if (!info.hasMath || info.mathTextLen === 0 || !info.notDisplayNone || info.ariaHidden === 'true') {
-        return { pass: false, detail: `Off-screen MathML not exposed to AT in #math-030: ${JSON.stringify(info)}` };
       }
-      return { pass: true, detail: `Off-screen MathML preserved for AT (${info.mathTextLen} chars, display!=none)` };
-    },
-  },
-  {
-    id: 'math-040',
-    book: 'epub30-test-0330',
-    description:
-      'Verifies inline MathML in #math-040 retains semantic MathML structure (<mrow>/<mfrac>/<msup>/etc.) in the DOM and renders visibly.',
-    async run({ page }) {
-      const settled = await waitForReaderSettled(page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'Book did not open' };
-      }
-      await clickTocEntry(page, '040 Navigating inline MathML');
-      const frame = await waitForChapterFrameWithSelector(page, '#math-040 math', 6000);
-      if (!frame) return { pass: false, detail: 'Could not navigate to #math-040 with <math>' };
-      const info = await frame.evaluate(() => {
-        const math = document.querySelector('#math-040 math');
-        const rect = math ? math.getBoundingClientRect() : null;
-        const children = math ? math.querySelectorAll('mi, mn, mo, mfrac, msup, msub, msqrt, mrow').length : 0;
-        return { w: rect?.width ?? 0, h: rect?.height ?? 0, children };
-      });
-      if (info.w <= 0 || info.h <= 0 || info.children < 2) {
-        return { pass: false, detail: `Inline MathML did not render structurally in #math-040: ${JSON.stringify(info)}` };
-      }
-      return { pass: true, detail: `Inline MathML rendered (${info.w.toFixed(1)}x${info.h.toFixed(1)}px, ${info.children} math tokens)` };
-    },
-  },
-  {
-    id: 'math-050',
-    book: 'epub30-test-0330',
-    description:
-      'Verifies block MathML in #math-050 retains semantic MathML elements in the DOM and renders visibly.',
-    async run({ page }) {
-      const settled = await waitForReaderSettled(page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'Book did not open' };
-      }
-      await clickTocEntry(page, '050 Navigating block MathML');
-      const frame = await waitForChapterFrameWithSelector(page, '#math-050 math', 6000);
-      if (!frame) return { pass: false, detail: 'Could not navigate to #math-050 with <math>' };
-      const info = await frame.evaluate(() => {
-        const math = document.querySelector('#math-050 math');
-        const rect = math ? math.getBoundingClientRect() : null;
-        const children = math ? math.querySelectorAll('mi, mn, mo, mfrac, msup, msub, msqrt, mrow').length : 0;
-        return { w: rect?.width ?? 0, h: rect?.height ?? 0, children };
-      });
-      if (info.w <= 0 || info.h <= 0 || info.children < 2) {
-        return { pass: false, detail: `Block MathML did not render structurally in #math-050: ${JSON.stringify(info)}` };
-      }
-      return { pass: true, detail: `Block MathML rendered (${info.w.toFixed(1)}x${info.h.toFixed(1)}px, ${info.children} math tokens)` };
+      return {
+        pass: true,
+        detail: `Visible fallback image (${imgReady.w}px) exposed in AXTree with full alt-text (${axImg.name.length} chars)`,
+      };
     },
   },
   {
     id: 'math-060',
     book: 'epub30-test-0330',
     description:
-      'Verifies inline MathML expressions in #math-060 render with non-zero bounding boxes.',
+      'Verifies inline MathML in #math-060 renders inline with real stacked fraction (<mfrac>) and lowered subscript (<msub>) geometry.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3279,25 +3654,21 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '060 Rendering of inline MathML');
       const frame = await waitForChapterFrameWithSelector(page, '#math-060 math', 6000);
       if (!frame) return { pass: false, detail: 'Could not navigate to #math-060' };
-      const info = await frame.evaluate(() => {
-        const maths = Array.from(document.querySelectorAll('#math-060 math'));
-        const visible = maths.filter((m) => {
-          const r = m.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        });
-        return { total: maths.length, visible: visible.length };
-      });
-      if (info.total === 0 || info.visible !== info.total) {
-        return { pass: false, detail: `Inline MathML rendering incomplete in #math-060: ${JSON.stringify(info)}` };
+      const geom = await inspectMathMLFractionGeometry(frame, '#math-060 math');
+      if (!geom.ok || geom.display === 'block') {
+        return { pass: false, detail: `Inline MathML layout check failed in #math-060: ${JSON.stringify(geom)}` };
       }
-      return { pass: true, detail: `Rendered all ${info.visible} inline MathML expressions visibly` };
+      return {
+        pass: true,
+        detail: `Inline MathML rendered (${geom.width.toFixed(1)}x${geom.height.toFixed(1)}px, display=${geom.display}, stacked fraction & lowered subscript verified)`,
+      };
     },
   },
   {
     id: 'math-070',
     book: 'epub30-test-0330',
     description:
-      'Verifies block MathML expressions in #math-070 render with non-zero bounding boxes.',
+      'Verifies block MathML in #math-070 renders as a block with real stacked fraction (<mfrac>) and lowered subscript (<msub>) geometry.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3306,56 +3677,63 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '070 Rendering of block MathML');
       const frame = await waitForChapterFrameWithSelector(page, '#math-070 math', 6000);
       if (!frame) return { pass: false, detail: 'Could not navigate to #math-070' };
-      const info = await frame.evaluate(() => {
-        const maths = Array.from(document.querySelectorAll('#math-070 math'));
-        const visible = maths.filter((m) => {
-          const r = m.getBoundingClientRect();
-          return r.width > 0 && r.height > 0;
-        });
-        return { total: maths.length, visible: visible.length };
-      });
-      if (info.total === 0 || info.visible !== info.total) {
-        return { pass: false, detail: `Block MathML rendering incomplete in #math-070: ${JSON.stringify(info)}` };
+      const geom = await inspectMathMLFractionGeometry(frame, '#math-070 math');
+      if (!geom.ok) {
+        return { pass: false, detail: `Block MathML layout check failed in #math-070: ${JSON.stringify(geom)}` };
       }
-      return { pass: true, detail: `Rendered all ${info.visible} block MathML expressions visibly` };
+      return {
+        pass: true,
+        detail: `Block MathML rendered (${geom.width.toFixed(1)}x${geom.height.toFixed(1)}px, stacked fraction & lowered subscript verified)`,
+      };
     },
   },
   {
     id: 'math-080',
     book: 'epub30-test-0330',
     description:
-      'Verifies SVG image alt text and aria-details link to <details> containing MathML in #math-080.',
+      'Verifies SVG image exposes alt-text and details relation in the AXTree, and expanding <details> reveals rendered MathML (not raw markup) in the AXTree and layout.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       await clickTocEntry(page, '080 Support for SVG alt-text and MathML inside details');
-      const frame = await waitForChapterFrameWithSelector(page, '#math-080 details', 6000);
+      const frame = await waitForChapterFrameWithSelector(page, '#math-080 details#gk123 > summary', 6000);
       if (!frame) return { pass: false, detail: 'Could not navigate to #math-080' };
-      await frame.locator('#math-080 details > summary').first().click();
-      const info = await pollUntil(async () => {
-        const res = await frame
-          .evaluate(() => {
-            const img = document.querySelector('#math-080 img');
-            const details = document.querySelector('#math-080 details');
-            const math = details?.querySelector('math');
-            const r = math ? math.getBoundingClientRect() : null;
-            return {
-              alt: img?.getAttribute('alt')?.trim() ?? '',
-              ariaDetails: img?.getAttribute('aria-details') ?? '',
-              open: Boolean(details?.open),
-              mathW: r?.width ?? 0,
-              mathH: r?.height ?? 0,
-            };
-          })
-          .catch(() => null);
-        return res && res.open && res.mathW > 0 && res.mathH > 0 && res.alt.length > 0 ? res : null;
+
+      const beforeAx = await getChapterAXNodes(page);
+      const axImg = beforeAx.find(
+        (n) => n.role === 'image' && /SVG Image Alt: y minus y sub 1/i.test(n.name) && n.props.details === 'gk123',
+      );
+      const beforeSummary = beforeAx.find((n) => n.role === 'DisclosureTriangle' && /MathML Presentation/i.test(n.name));
+      if (!axImg || !beforeSummary || beforeSummary.props.expanded !== false) {
+        return {
+          pass: false,
+          detail: `Expected AXTree image with SVG alt + details=gk123 and collapsed DisclosureTriangle (img=${Boolean(axImg)}, summary=${JSON.stringify(beforeSummary)})`,
+        };
+      }
+
+      await frame.locator('#math-080 details#gk123 > summary').first().click();
+      const geom = await pollUntil(async () => {
+        const g = await inspectMathMLFractionGeometry(frame, '#math-080 math#math1').catch(() => null);
+        return g && g.ok ? g : null;
       }, 5000);
-      if (!info) return { pass: false, detail: 'Expanded <details> did not reveal MathML with SVG alt text in #math-080' };
+      if (!geom) {
+        return { pass: false, detail: 'Expanded <details> did not render valid MathML fraction/subscript geometry in #math-080' };
+      }
+
+      const afterAx = await getChapterAXNodes(page);
+      const afterSummary = afterAx.find((n) => n.role === 'DisclosureTriangle' && /MathML Presentation/i.test(n.name));
+      const mathNode = afterAx.find((n) => n.role === 'MathMLMath');
+      if (!afterSummary || afterSummary.props.expanded !== true || !mathNode) {
+        return {
+          pass: false,
+          detail: `After expansion expected expanded=true DisclosureTriangle and MathMLMath AXNode (summary=${JSON.stringify(afterSummary)}, math=${Boolean(mathNode)})`,
+        };
+      }
       return {
         pass: true,
-        detail: `SVG alt (${info.alt.length} chars, aria-details="${info.ariaDetails}") and MathML inside <details> rendered (${info.mathW.toFixed(1)}x${info.mathH.toFixed(1)}px)`,
+        detail: `AXTree exposed SVG alt + details=gk123, expanded DisclosureTriangle, and rendered MathML (${geom.width.toFixed(1)}x${geom.height.toFixed(1)}px)`,
       };
     },
   },
@@ -3363,135 +3741,66 @@ export const DAISY_CHECKS = [
     id: 'math-090',
     book: 'epub30-test-0330',
     description:
-      'Verifies MathML with fallback PNG inside <annotation-xml> renders the MathML expression and does not display the fallback annotation visibly.',
+      'Verifies MathML with <annotation-xml> fallback PNG renders MathML geometry, exposes MathMLMath without fallback image in AXTree, and Read Aloud does not speak fallback alt-text.',
+    initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      await clickTocEntry(page, '090 MathML with Fallback PNG image in MathML Annotation on a reading system which supports MathML');
+      await clickTocEntry(
+        page,
+        '090 MathML with Fallback PNG image in MathML Annotation on a reading system which supports MathML',
+      );
       const frame = await waitForChapterFrameWithSelector(page, '#math-090 math', 6000);
       if (!frame) return { pass: false, detail: 'Could not navigate to #math-090' };
-      const info = await frame.evaluate(() => {
-        const math = document.querySelector('#math-090 math');
-        const r = math ? math.getBoundingClientRect() : null;
-        const annotImg = math?.querySelector('annotation-xml img');
-        const imgRect = annotImg ? annotImg.getBoundingClientRect() : null;
-        return {
-          mathW: r?.width ?? 0,
-          mathH: r?.height ?? 0,
-          annotImgVisible: Boolean(imgRect && imgRect.width > 0 && imgRect.height > 0),
-        };
+
+      const geom = await inspectMathMLFractionGeometry(frame, '#math-090 math');
+      const annotVisible = await frame.evaluate(() => {
+        const img = document.querySelector('#math-090 math annotation-xml img');
+        const r = img?.getBoundingClientRect();
+        return Boolean(r && r.width > 0 && r.height > 0);
       });
-      if (info.mathW <= 0 || info.mathH <= 0 || info.annotImgVisible) {
-        return { pass: false, detail: `Unexpected MathML annotation fallback state in #math-090: ${JSON.stringify(info)}` };
+      if (!geom.ok || annotVisible) {
+        return { pass: false, detail: `MathML layout failed or annotation-xml img visible (geom=${JSON.stringify(geom)}, annotVisible=${annotVisible})` };
+      }
+
+      const axNodes = await getChapterAXNodes(page);
+      const hasMathAx = axNodes.some((n) => n.role === 'MathMLMath');
+      const leakedFallbackAx = axNodes.some(
+        (n) => n.role === 'image' && /MathML annotation fallback/i.test(n.name),
+      );
+      if (!hasMathAx || leakedFallbackAx) {
+        return {
+          pass: false,
+          detail: `AXTree check failed in #math-090 (hasMathAx=${hasMathAx}, leakedFallbackAx=${leakedFallbackAx})`,
+        };
+      }
+
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snap = await collectAllSpeechUtterances(page, 60);
+      const spokeFallback = snap.utterances.some((u) => /MathML annotation fallback/i.test(u.text));
+      const spokeMath = snap.utterances.some(
+        (u) => /y\s+minus\s+y\s+sub\s+1/i.test(u.text) && /fraction|over/i.test(u.text),
+      );
+      if (spokeFallback || !spokeMath) {
+        return {
+          pass: false,
+          detail: `Read Aloud check failed in #math-090 (spokeMath=${spokeMath}, spokeFallback=${spokeFallback})`,
+        };
       }
       return {
         pass: true,
-        detail: `Rendered MathML (${info.mathW.toFixed(1)}x${info.mathH.toFixed(1)}px) while keeping <annotation-xml> fallback hidden`,
+        detail: `Rendered MathML (${geom.width.toFixed(1)}x${geom.height.toFixed(1)}px), exposed MathMLMath without fallback image in AXTree, and spoke MathML without annotation fallback`,
       };
-    },
-  },
-  {
-    id: 'math-110',
-    book: 'epub30-test-0330',
-    description:
-      'Verifies MathML with aria-label fallback in #math-110 renders native MathML with accessible structure preserved.',
-    async run({ page }) {
-      const settled = await waitForReaderSettled(page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'Book did not open' };
-      }
-      await clickTocEntry(page, '110 MathML with aria-label Fallback on systems which support MathML');
-      const frame = await waitForChapterFrameWithSelector(page, '#math-110 math', 6000);
-      if (!frame) return { pass: false, detail: 'Could not navigate to #math-110' };
-      const info = await frame.evaluate(() => {
-        const math = document.querySelector('#math-110 math');
-        const r = math ? math.getBoundingClientRect() : null;
-        return {
-          w: r?.width ?? 0,
-          h: r?.height ?? 0,
-          ariaLabel: math?.getAttribute('aria-label') ?? '',
-          tokens: math ? math.querySelectorAll('mi, mn, mo, mfrac, msub').length : 0,
-        };
-      });
-      if (info.w <= 0 || info.h <= 0 || info.tokens < 2) {
-        return { pass: false, detail: `MathML in #math-110 did not render cleanly: ${JSON.stringify(info)}` };
-      }
-      return {
-        pass: true,
-        detail: `Rendered MathML (${info.w.toFixed(1)}x${info.h.toFixed(1)}px, ${info.tokens} tokens, aria-label=${info.ariaLabel.length} chars)`,
-      };
-    },
-  },
-  {
-    id: 'math-130',
-    book: 'epub30-test-0330',
-    description:
-      'Verifies MathML using XML m: namespace prefix in #math-130 is preserved by sanitization and renders visibly.',
-    async run({ page }) {
-      const settled = await waitForReaderSettled(page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'Book did not open' };
-      }
-      await clickTocEntry(page, '130 MathML using XML m: Namespacing');
-      const frame = await waitForChapterFrameWithSelector(page, '#math-130', 6000);
-      if (!frame) return { pass: false, detail: 'Could not navigate to #math-130' };
-      const info = await frame.evaluate(() => {
-        const sec = document.querySelector('#math-130');
-        const math = sec?.getElementsByTagNameNS('http://www.w3.org/1998/Math/MathML', 'math')[0] ?? sec?.querySelector('math');
-        const r = math ? math.getBoundingClientRect() : null;
-        return {
-          found: Boolean(math),
-          ns: math?.namespaceURI ?? null,
-          w: r?.width ?? 0,
-          h: r?.height ?? 0,
-        };
-      });
-      if (!info.found || info.w <= 0 || info.h <= 0) {
-        return { pass: false, detail: `m:-namespaced MathML did not render in #math-130: ${JSON.stringify(info)}` };
-      }
-      return {
-        pass: true,
-        detail: `Rendered m:-namespaced MathML (${info.w.toFixed(1)}x${info.h.toFixed(1)}px, ns=${info.ns})`,
-      };
-    },
-  },
-  {
-    id: 'math-140',
-    book: 'epub30-test-0330',
-    description:
-      'Verifies MathML with role="math" in #math-140 preserves role="math" and renders visibly.',
-    async run({ page }) {
-      const settled = await waitForReaderSettled(page);
-      if (!settled || settled.kind !== 'frame') {
-        return { pass: false, detail: settled?.errorText || 'Book did not open' };
-      }
-      await clickTocEntry(page, '140 MathML using role = math');
-      const frame = await waitForChapterFrameWithSelector(page, '#math-140 math', 6000);
-      if (!frame) return { pass: false, detail: 'Could not navigate to #math-140' };
-      const info = await frame.evaluate(() => {
-        const math = document.querySelector('#math-140 math');
-        const r = math ? math.getBoundingClientRect() : null;
-        const roleEl = math?.closest('[role="math"]');
-        return {
-          role: roleEl?.getAttribute('role') ?? '',
-          tabindex: roleEl?.getAttribute('tabindex') ?? '',
-          w: r?.width ?? 0,
-          h: r?.height ?? 0,
-        };
-      });
-      if (info.role !== 'math' || info.w <= 0 || info.h <= 0) {
-        return { pass: false, detail: `role="math" MathML failed in #math-140: ${JSON.stringify(info)}` };
-      }
-      return { pass: true, detail: `Preserved role="math" and rendered (${info.w.toFixed(1)}x${info.h.toFixed(1)}px)` };
     },
   },
   {
     id: 'math-150',
     book: 'epub30-test-0330',
     description:
-      'Verifies Read Aloud speaks the MathML expression in #math-150.',
+      'Verifies Read Aloud speaks the #math-150 MathML expression with equals, fraction, and subscripts.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -3504,14 +3813,20 @@ export const DAISY_CHECKS = [
       await page.locator('#read-aloud-toggle').click();
       await waitForSpeechCount(page, 1, 6000);
       const snap = await collectAllSpeechUtterances(page, 80);
-      const mathU = snap.utterances.find((u) =>
-        /^MathML alttext:/i.test(u.text.trim()) ||
-        (/y\s+minus\s+y\s+sub\s+1/i.test(u.text) && !/Either the MathML/i.test(u.text)),
-      );
+      const mathU = snap.utterances.find((u) => {
+        const t = u.text.trim();
+        if (/Either the MathML/i.test(t)) return false;
+        const hasSub = /y\s+sub\s+1/i.test(t) && /y\s+sub\s+2/i.test(t) && /x\s+sub\s+1/i.test(t);
+        const hasEqAndFrac = /equals/i.test(t) && /StartFraction|fraction|over/i.test(t);
+        return hasSub && hasEqAndFrac;
+      });
       if (!mathU) {
-        return { pass: false, detail: `No MathML utterance emitted across ${snap.utterances.length} utterances` };
+        return {
+          pass: false,
+          detail: `No MathML utterance with equals, fraction, and subscripts emitted across ${snap.utterances.length} utterances`,
+        };
       }
-      return { pass: true, detail: `Read Aloud spoke MathML expression: "${mathU.text.slice(0, 70)}"` };
+      return { pass: true, detail: `Read Aloud spoke MathML with fraction and subscripts: "${mathU.text.slice(0, 70)}"` };
     },
   },
 
@@ -3522,7 +3837,7 @@ export const DAISY_CHECKS = [
     id: 'extdesc-010',
     book: 'epub30-test-0340',
     description:
-      'Verifies aria-details on <img> inside <figure> is preserved and resolves to a valid extended description target.',
+      'Verifies Chromium AXTree exposes the details relation (details="image1-extended-desc") on the <img> inside <figure>.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3531,19 +3846,15 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '010 Detection of aria-details on image (img element) in figure element');
       const frame = await waitForChapterFrameWithSelector(page, 'figure img[aria-details="image1-extended-desc"]', 6000);
       if (!frame) return { pass: false, detail: 'Could not find figure img[aria-details="image1-extended-desc"]' };
-      const info = await frame.evaluate(() => {
-        const img = document.querySelector('figure img[aria-details="image1-extended-desc"]');
-        const target = document.getElementById('image1-extended-desc');
-        return {
-          ariaDetails: img?.getAttribute('aria-details') ?? '',
-          targetTag: target?.tagName.toLowerCase() ?? null,
-          altLen: (img?.getAttribute('alt') ?? '').length,
-        };
-      });
-      if (info.ariaDetails !== 'image1-extended-desc' || !info.targetTag) {
-        return { pass: false, detail: `aria-details target missing: ${JSON.stringify(info)}` };
+      const axNodes = await getChapterAXNodes(page);
+      const imgNode = axNodes.find((n) => n.role === 'image' && n.props.details === 'image1-extended-desc');
+      if (!imgNode) {
+        return { pass: false, detail: 'Chromium AXTree did not expose details="image1-extended-desc" on image AXNode' };
       }
-      return { pass: true, detail: `Preserved aria-details="${info.ariaDetails}" -> <${info.targetTag}> (alt=${info.altLen} chars)` };
+      return {
+        pass: true,
+        detail: `AXTree exposed role=image with details="image1-extended-desc" (name="${imgNode.name.slice(0, 50)}")`,
+      };
     },
   },
   {
@@ -3581,7 +3892,7 @@ export const DAISY_CHECKS = [
     id: 'extdesc-030',
     book: 'epub30-test-0340',
     description:
-      'Verifies <details> and <summary> inside <figcaption> expand to reveal the extended description and collapse cleanly.',
+      'Verifies <details>/<summary> inside <figcaption> is exposed as a DisclosureTriangle in AXTree, expands immediately after <summary>, and retains focus on <summary> when collapsed.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3590,25 +3901,62 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '030 Detection and utilization of details and summary elements inside figcaption');
       const frame = await waitForChapterFrameWithSelector(page, 'figcaption details#image1-extended-desc > summary', 6000);
       if (!frame) return { pass: false, detail: 'Could not find figcaption details#image1-extended-desc' };
+
+      const beforeAx = await getChapterAXNodes(page);
+      const beforeTri = beforeAx.find((n) => n.role === 'DisclosureTriangle' && n.props.expanded === false);
+      if (!beforeTri) {
+        return { pass: false, detail: 'AXTree did not report collapsed DisclosureTriangle for <figcaption> <details>' };
+      }
+
+      const beforeH = await frame.evaluate(() => document.getElementById('image1-extended-desc')?.getBoundingClientRect().height ?? 0);
       const summary = frame.locator('figcaption details#image1-extended-desc > summary').first();
       await summary.click();
+
       const expanded = await frame.evaluate(() => {
         const d = document.getElementById('image1-extended-desc');
-        return { open: Boolean(d?.open), len: (d?.textContent ?? '').trim().length };
+        const s = d?.querySelector('summary');
+        const content = s?.nextElementSibling;
+        return {
+          open: Boolean(d?.open),
+          h: d?.getBoundingClientRect().height ?? 0,
+          contentBelowSummary: Boolean(s && content && content.getBoundingClientRect().top >= s.getBoundingClientRect().bottom - 2),
+        };
       });
-      await summary.click();
-      const collapsed = await frame.evaluate(() => Boolean(document.getElementById('image1-extended-desc')?.open));
-      if (!expanded.open || expanded.len < 50 || collapsed) {
-        return { pass: false, detail: `Unexpected details toggle state: expanded=${JSON.stringify(expanded)}, collapsed=${collapsed}` };
+      const openAx = await getChapterAXNodes(page);
+      const openExpandedCount = openAx.filter(
+        (n) => n.role === 'DisclosureTriangle' && n.name === beforeTri.name && n.props.expanded === true,
+      ).length;
+      if (!expanded.open || expanded.h <= beforeH || !expanded.contentBelowSummary || openExpandedCount < 1) {
+        return { pass: false, detail: `Expand failed: ${JSON.stringify(expanded)}, expandedCount=${openExpandedCount}` };
       }
-      return { pass: true, detail: `Expanded (<figcaption> <details>, ${expanded.len} chars) and collapsed cleanly` };
+
+      await summary.click();
+      const afterCollapse = await frame.evaluate(() => {
+        const d = document.getElementById('image1-extended-desc');
+        const s = d?.querySelector('summary');
+        return {
+          open: Boolean(d?.open),
+          focusOnSummary: document.activeElement === s,
+        };
+      });
+      const closedAx = await getChapterAXNodes(page);
+      const closedExpandedCount = closedAx.filter(
+        (n) => n.role === 'DisclosureTriangle' && n.name === beforeTri.name && n.props.expanded === true,
+      ).length;
+      if (afterCollapse.open || !afterCollapse.focusOnSummary || closedExpandedCount !== 0) {
+        return { pass: false, detail: `Collapse failed: ${JSON.stringify(afterCollapse)}, closedExpandedCount=${closedExpandedCount}` };
+      }
+      return {
+        pass: true,
+        detail: `DisclosureTriangle toggled expanded=false->true->false (${beforeH.toFixed(0)}px -> ${expanded.h.toFixed(0)}px) and kept focus on <summary>`,
+      };
     },
   },
   {
     id: 'extdesc-040',
     book: 'epub30-test-0340',
     description:
-      'Verifies aria-details on standalone <img> next to <details> is preserved and resolves to #image2-extended-desc.',
+      'Verifies Chromium AXTree exposes the details relation (details="image2-extended-desc") on the standalone <img>.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3617,9 +3965,15 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '040 Detection of aria-details');
       const frame = await waitForChapterFrameWithSelector(page, 'img[aria-details="image2-extended-desc"]', 6000);
       if (!frame) return { pass: false, detail: 'Could not find img[aria-details="image2-extended-desc"]' };
-      const ok = await frame.evaluate(() => Boolean(document.getElementById('image2-extended-desc')));
-      if (!ok) return { pass: false, detail: '#image2-extended-desc target not found' };
-      return { pass: true, detail: 'Preserved aria-details="image2-extended-desc" pointing to adjacent <details>' };
+      const axNodes = await getChapterAXNodes(page);
+      const imgNode = axNodes.find((n) => n.role === 'image' && n.props.details === 'image2-extended-desc');
+      if (!imgNode) {
+        return { pass: false, detail: 'Chromium AXTree did not expose details="image2-extended-desc" on image AXNode' };
+      }
+      return {
+        pass: true,
+        detail: `AXTree exposed role=image with details="image2-extended-desc" (name="${imgNode.name.slice(0, 50)}")`,
+      };
     },
   },
   {
@@ -3656,7 +4010,7 @@ export const DAISY_CHECKS = [
     id: 'extdesc-060',
     book: 'epub30-test-0340',
     description:
-      'Verifies standalone <details>/<summary> (#image2-extended-desc) expands and collapses cleanly.',
+      'Verifies standalone <details>/<summary> (#image2-extended-desc) is exposed as a DisclosureTriangle in AXTree, expands below <summary>, and retains focus on collapse.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3665,25 +4019,54 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '060 Detection and utilization of details and summary elements');
       const frame = await waitForChapterFrameWithSelector(page, 'details#image2-extended-desc > summary', 6000);
       if (!frame) return { pass: false, detail: 'Could not find details#image2-extended-desc' };
+
+      const beforeH = await frame.evaluate(() => document.getElementById('image2-extended-desc')?.getBoundingClientRect().height ?? 0);
       const summary = frame.locator('details#image2-extended-desc > summary').first();
+      const summaryText = ((await summary.textContent()) ?? '').trim();
+
+      const beforeAx = await getChapterAXNodes(page);
+      const beforeTri = beforeAx.find((n) => n.role === 'DisclosureTriangle' && n.name.includes(summaryText) && n.props.expanded === false);
+      if (!beforeTri) {
+        return { pass: false, detail: `AXTree did not report collapsed DisclosureTriangle for "${summaryText}"` };
+      }
+
       await summary.click();
       const expanded = await frame.evaluate(() => {
         const d = document.getElementById('image2-extended-desc');
-        return { open: Boolean(d?.open), len: (d?.textContent ?? '').trim().length };
+        const s = d?.querySelector('summary');
+        const content = s?.nextElementSibling;
+        return {
+          open: Boolean(d?.open),
+          h: d?.getBoundingClientRect().height ?? 0,
+          contentBelowSummary: Boolean(s && content && content.getBoundingClientRect().top >= s.getBoundingClientRect().bottom - 2),
+        };
       });
-      await summary.click();
-      const collapsed = await frame.evaluate(() => Boolean(document.getElementById('image2-extended-desc')?.open));
-      if (!expanded.open || expanded.len < 50 || collapsed) {
-        return { pass: false, detail: `Unexpected details toggle state: expanded=${JSON.stringify(expanded)}, collapsed=${collapsed}` };
+      const openAx = await getChapterAXNodes(page);
+      const openTri = openAx.find((n) => n.role === 'DisclosureTriangle' && n.props.expanded === true && n.name.includes(summaryText));
+      if (!expanded.open || expanded.h <= beforeH || !expanded.contentBelowSummary || !openTri) {
+        return { pass: false, detail: `Expand failed: ${JSON.stringify(expanded)}, openTri=${Boolean(openTri)}` };
       }
-      return { pass: true, detail: `Expanded standalone <details> (${expanded.len} chars) and collapsed cleanly` };
+
+      await summary.click();
+      const afterCollapse = await frame.evaluate(() => {
+        const d = document.getElementById('image2-extended-desc');
+        const s = d?.querySelector('summary');
+        return { open: Boolean(d?.open), focusOnSummary: document.activeElement === s };
+      });
+      if (afterCollapse.open || !afterCollapse.focusOnSummary) {
+        return { pass: false, detail: `Collapse failed: ${JSON.stringify(afterCollapse)}` };
+      }
+      return {
+        pass: true,
+        detail: `Standalone DisclosureTriangle toggled expanded (${beforeH.toFixed(0)}px -> ${expanded.h.toFixed(0)}px) and kept focus on <summary>`,
+      };
     },
   },
   {
     id: 'extdesc-070',
     book: 'epub30-test-0340',
     description:
-      'Verifies aria-details on image in testDetailsEndOfChapter.xhtml resolves to the end-of-chapter extended description.',
+      'Verifies Chromium AXTree exposes details="image1-extended-desc" on the image pointing to the end-of-chapter description.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3692,11 +4075,15 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '070 Detection of aria-details on image (img element)');
       const frame = await waitForChapterFrameWithSelector(page, 'img[aria-details="image1-extended-desc"]', 6000);
       if (!frame) return { pass: false, detail: 'Could not find img[aria-details="image1-extended-desc"] in end-of-chapter test' };
-      const targetLen = await frame.evaluate(
-        () => (document.getElementById('image1-extended-desc')?.textContent ?? '').trim().length,
-      );
-      if (targetLen < 50) return { pass: false, detail: `End-of-chapter target #image1-extended-desc too short (${targetLen})` };
-      return { pass: true, detail: `aria-details resolved to end-of-chapter description (${targetLen} chars)` };
+      const axNodes = await getChapterAXNodes(page);
+      const imgNode = axNodes.find((n) => n.role === 'image' && n.props.details === 'image1-extended-desc');
+      if (!imgNode) {
+        return { pass: false, detail: 'Chromium AXTree did not expose details="image1-extended-desc" in end-of-chapter test' };
+      }
+      return {
+        pass: true,
+        detail: `AXTree exposed role=image with details="image1-extended-desc" (name="${imgNode.name.slice(0, 50)}")`,
+      };
     },
   },
   {
@@ -3733,7 +4120,7 @@ export const DAISY_CHECKS = [
     id: 'extdesc-090',
     book: 'epub30-test-0340',
     description:
-      'Verifies text hyperlink fallback (#image1-link) navigates to the end-of-chapter extended description and backlink returns.',
+      'Verifies clicking text hyperlink #image1-link moves focus to end-of-chapter #image1-extended-desc and clicking its backlink returns focus to #image1-link.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3743,19 +4130,44 @@ export const DAISY_CHECKS = [
       const frame = await waitForChapterFrameWithSelector(page, '#image1-link', 6000);
       if (!frame) return { pass: false, detail: 'Could not find #image1-link' };
       await frame.locator('#image1-link').click();
-      await page.waitForTimeout(250);
+      const focusedDesc = await pollUntil(async () => {
+        return frame
+          .evaluate(() => {
+            const target = document.getElementById('image1-extended-desc');
+            const active = document.activeElement;
+            return Boolean(target && active && (active === target || target.contains(active)));
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!focusedDesc) {
+        return { pass: false, detail: 'Activating #image1-link did not move focus to #image1-extended-desc' };
+      }
+
       const backlink = frame.locator('#image1-extended-desc a[href="#image1-link"], #image1-extended-desc a[role="doc-backlink"]').first();
-      const hasBacklink = (await backlink.count()) > 0;
-      if (!hasBacklink) return { pass: false, detail: 'End-of-chapter description backlink not found' };
+      if ((await backlink.count()) === 0) {
+        return { pass: false, detail: 'End-of-chapter description backlink not found' };
+      }
       await backlink.click();
-      return { pass: true, detail: 'Followed text hyperlink #image1-link to #image1-extended-desc and activated return backlink' };
+      const returnedFocus = await pollUntil(async () => {
+        return frame
+          .evaluate(() => {
+            const orig = document.getElementById('image1-link');
+            const active = document.activeElement;
+            return Boolean(orig && active && (active === orig || orig.contains(active) || active.id === 'image1'));
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!returnedFocus) {
+        return { pass: false, detail: 'Activating return backlink did not move focus back to #image1-link' };
+      }
+      return { pass: true, detail: 'Followed #image1-link -> focus moved to #image1-extended-desc -> backlink returned focus to #image1-link' };
     },
   },
   {
     id: 'extdesc-100',
     book: 'epub30-test-0340',
     description:
-      'Verifies image hyperlink fallback (#image2-link) navigates to the end-of-chapter extended description and backlink returns.',
+      'Verifies clicking image hyperlink #image2-link moves focus to end-of-chapter #image2-extended-desc and clicking its backlink returns focus to #image2-link.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3765,19 +4177,44 @@ export const DAISY_CHECKS = [
       const frame = await waitForChapterFrameWithSelector(page, '#image2-link', 6000);
       if (!frame) return { pass: false, detail: 'Could not find #image2-link' };
       await frame.locator('#image2-link').click();
-      await page.waitForTimeout(250);
+      const focusedDesc = await pollUntil(async () => {
+        return frame
+          .evaluate(() => {
+            const target = document.getElementById('image2-extended-desc');
+            const active = document.activeElement;
+            return Boolean(target && active && (active === target || target.contains(active)));
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!focusedDesc) {
+        return { pass: false, detail: 'Activating #image2-link did not move focus to #image2-extended-desc' };
+      }
+
       const backlink = frame.locator('#image2-extended-desc a[href="#image2-link"], #image2-extended-desc a[role="doc-backlink"]').first();
-      const hasBacklink = (await backlink.count()) > 0;
-      if (!hasBacklink) return { pass: false, detail: 'End-of-chapter description backlink for #image2-link not found' };
+      if ((await backlink.count()) === 0) {
+        return { pass: false, detail: 'End-of-chapter description backlink for #image2-link not found' };
+      }
       await backlink.click();
-      return { pass: true, detail: 'Followed image hyperlink #image2-link to #image2-extended-desc and activated return backlink' };
+      const returnedFocus = await pollUntil(async () => {
+        return frame
+          .evaluate(() => {
+            const orig = document.getElementById('image2-link');
+            const active = document.activeElement;
+            return Boolean(orig && active && (active === orig || orig.contains(active) || active.id === 'image2'));
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!returnedFocus) {
+        return { pass: false, detail: 'Activating return backlink did not move focus back to #image2-link' };
+      }
+      return { pass: true, detail: 'Followed #image2-link -> focus moved to #image2-extended-desc -> backlink returned focus to #image2-link' };
     },
   },
   {
     id: 'extdesc-110',
     book: 'epub30-test-0340',
     description:
-      'Verifies img[aria-describedby="image1-extended-desc"] resolves to the <aside> inside <figcaption>.',
+      'Verifies Chromium AXTree computes the accessible description of the <img> from the <aside> inside <figcaption> via aria-describedby.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3786,25 +4223,29 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '110 aria-describedby points to an aside in a figcaption');
       const frame = await waitForChapterFrameWithSelector(page, 'img[aria-describedby~="image1-extended-desc"]', 10000);
       if (!frame) return { pass: false, detail: 'Could not find img[aria-describedby~="image1-extended-desc"]' };
-      const info = await frame.evaluate(() => {
-        const aside = document.getElementById('image1-extended-desc');
+      const axNodes = await getChapterAXNodes(page);
+      const imgNode = axNodes.find(
+        (n) =>
+          n.role === 'image' &&
+          n.description.includes('The chart shows the website hits for the first quarter of 2014'),
+      );
+      if (!imgNode) {
         return {
-          tag: aside?.tagName.toLowerCase() ?? null,
-          inFigcaption: Boolean(aside?.closest('figcaption')),
-          textLen: (aside?.textContent ?? '').trim().length,
+          pass: false,
+          detail: 'Chromium AXTree did not compute the expected aria-describedby accessible description on the bar-chart image',
         };
-      });
-      if (info.tag !== 'aside' || !info.inFigcaption || info.textLen < 50) {
-        return { pass: false, detail: `aria-describedby target invalid: ${JSON.stringify(info)}` };
       }
-      return { pass: true, detail: `Preserved aria-describedby -> <aside> in <figcaption> (${info.textLen} chars)` };
+      return {
+        pass: true,
+        detail: `AXTree computed image accessible description (${imgNode.description.length} chars) from <aside> in <figcaption>`,
+      };
     },
   },
   {
     id: 'extdesc-120',
     book: 'epub30-test-0340',
     description:
-      'Verifies img[aria-describedby="image2-extended-desc"] resolves to the <aside> at the end of the chapter.',
+      'Verifies Chromium AXTree computes the accessible description of the peacock <img> from the end-of-chapter <aside> via aria-describedby.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3813,24 +4254,29 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '120 aria-describedby points to an aside at the end of chapter');
       const frame = await waitForChapterFrameWithSelector(page, 'img[aria-describedby="image2-extended-desc"]', 6000);
       if (!frame) return { pass: false, detail: 'Could not find img[aria-describedby="image2-extended-desc"]' };
-      const info = await frame.evaluate(() => {
-        const aside = document.getElementById('image2-extended-desc');
+      const axNodes = await getChapterAXNodes(page);
+      const imgNode = axNodes.find(
+        (n) =>
+          n.role === 'image' &&
+          n.description.includes('The male is metallic blue on the crown'),
+      );
+      if (!imgNode) {
         return {
-          tag: aside?.tagName.toLowerCase() ?? null,
-          textLen: (aside?.textContent ?? '').trim().length,
+          pass: false,
+          detail: 'Chromium AXTree did not compute the expected aria-describedby accessible description on the peacock image',
         };
-      });
-      if (info.tag !== 'aside' || info.textLen < 50) {
-        return { pass: false, detail: `aria-describedby end-of-chapter target invalid: ${JSON.stringify(info)}` };
       }
-      return { pass: true, detail: `Preserved aria-describedby -> end-of-chapter <aside> (${info.textLen} chars)` };
+      return {
+        pass: true,
+        detail: `AXTree computed image accessible description (${imgNode.description.length} chars) from end-of-chapter <aside>`,
+      };
     },
   },
   {
     id: 'extdesc-150',
     book: 'epub30-test-0340',
     description:
-      'Verifies block-level decorative image with role="presentation" and alt="" is excluded from Read Aloud and preserves presentation semantics.',
+      'Verifies block-level decorative image (role="presentation", alt="") is absent from the Chromium AXTree and skipped by Read Aloud.',
     initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
@@ -3840,25 +4286,40 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '150 Block-level image with role="presentation" and empty alt');
       const frame = await waitForChapterFrameWithSelector(page, '#extdesc-150 img', 6000);
       if (!frame) return { pass: false, detail: 'Could not find #extdesc-150 img' };
-      const info = await frame.evaluate(() => {
-        const img = document.querySelector('#extdesc-150 img');
+
+      const axNodes = await getChapterAXNodes(page);
+      const imageNodes = axNodes.filter((n) => n.role === 'image');
+      if (imageNodes.length > 0) {
         return {
-          role: img?.getAttribute('role') ?? '',
-          alt: img?.getAttribute('alt'),
-          tabIndex: img?.getAttribute('tabindex'),
+          pass: false,
+          detail: `Expected zero role=image AXNodes for decorative image, found ${JSON.stringify(imageNodes)}`,
         };
-      });
-      if (info.role !== 'presentation' || info.alt !== '' || info.tabIndex !== null) {
-        return { pass: false, detail: `Decorative block image attributes altered: ${JSON.stringify(info)}` };
       }
-      return { pass: true, detail: 'Preserved role="presentation" and alt="" on block decorative image without making it focusable' };
+
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snap = await collectAllSpeechUtterances(page, 60);
+      const texts = snap.utterances.map((u) => u.text.trim());
+      const beforeIdx = texts.findIndex((t) => /This text is before the image/i.test(t));
+      const afterIdx = texts.findIndex((t, i) => i > beforeIdx && /and this text is after the image/i.test(t));
+      if (beforeIdx === -1 || afterIdx === -1 || afterIdx !== beforeIdx + 1) {
+        return {
+          pass: false,
+          detail: `Expected adjacent Read Aloud utterances around decorative block image (before=${beforeIdx}, after=${afterIdx})`,
+        };
+      }
+      return {
+        pass: true,
+        detail: 'Block decorative image omitted from AXTree (0 image nodes) and skipped seamlessly by Read Aloud',
+      };
     },
   },
   {
     id: 'extdesc-160',
     book: 'epub30-test-0340',
     description:
-      'Verifies inline decorative image with role="presentation" and alt="" is excluded from Read Aloud and preserves presentation semantics.',
+      'Verifies inline decorative graphic (role="presentation", alt="") is absent from the Chromium AXTree and skipped by Read Aloud.',
+    initPage: installDeterministicSpeechStub,
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3867,75 +4328,160 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, '160 Inline graphic with role="presentation" and empty alt');
       const frame = await waitForChapterFrameWithSelector(page, '#extdesc-160 img', 6000);
       if (!frame) return { pass: false, detail: 'Could not find #extdesc-160 img' };
-      const info = await frame.evaluate(() => {
-        const img = document.querySelector('#extdesc-160 img');
+
+      const axNodes = await getChapterAXNodes(page);
+      const imageNodes = axNodes.filter((n) => n.role === 'image');
+      if (imageNodes.length > 0) {
         return {
-          role: img?.getAttribute('role') ?? '',
-          alt: img?.getAttribute('alt'),
-          tabIndex: img?.getAttribute('tabindex'),
+          pass: false,
+          detail: `Expected zero role=image AXNodes for decorative inline image, found ${JSON.stringify(imageNodes)}`,
         };
-      });
-      if (info.role !== 'presentation' || info.alt !== '' || info.tabIndex !== null) {
-        return { pass: false, detail: `Decorative inline image attributes altered: ${JSON.stringify(info)}` };
       }
-      return { pass: true, detail: 'Preserved role="presentation" and alt="" on inline decorative image without making it focusable' };
+
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snap = await collectAllSpeechUtterances(page, 60);
+      const texts = snap.utterances.map((u) => u.text.trim());
+      const beforeIdx = texts.findIndex((t) => /This sentence is before the image/i.test(t));
+      const afterIdx = texts.findIndex((t, i) => i >= beforeIdx && /This sentence is after the image/i.test(t));
+      if (beforeIdx === -1 || afterIdx === -1 || afterIdx - beforeIdx > 1) {
+        return {
+          pass: false,
+          detail: `Expected uninterrupted Read Aloud across decorative inline image (before=${beforeIdx}, after=${afterIdx})`,
+        };
+      }
+      return {
+        pass: true,
+        detail: 'Inline decorative graphic omitted from AXTree (0 image nodes) and skipped seamlessly by Read Aloud',
+      };
     },
   },
   {
     id: 'extdesc-170',
     book: 'epub30-test-0340',
     description:
-      'Verifies expanding a long <details> element in #extdesc-170 reveals full readable content without clipping.',
+      'Verifies expanding a long <details> element in both scrolled and paginated views reveals the full description and leaves the End-of-Chapter heading unclipped.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      await clickTocEntry(page, '170 Expanding details and ease of reading');
-      const frame = await waitForChapterFrameWithSelector(page, '#extdesc-170 ~ details > summary', 6000);
-      if (!frame) return { pass: false, detail: 'Could not find #extdesc-170 details' };
-      const beforeH = await frame.evaluate(() => document.querySelector('#extdesc-170 ~ details')?.getBoundingClientRect().height ?? 0);
-      await frame.locator('#extdesc-170 ~ details > summary').first().click();
-      const after = await frame.evaluate(() => {
-        const d = document.querySelector('#extdesc-170 ~ details');
-        return { open: Boolean(d?.open), h: d?.getBoundingClientRect().height ?? 0 };
-      });
-      if (!after.open || after.h <= beforeH) {
-        return { pass: false, detail: `Details did not expand visibly (beforeH=${beforeH}, after=${JSON.stringify(after)})` };
-      }
-      return { pass: true, detail: `Expanded <details> cleanly (height ${beforeH.toFixed(0)}px -> ${after.h.toFixed(0)}px)` };
+      const verifyMode = async (mode) => {
+        await page.locator('#reading-mode').selectOption(mode);
+        await clickTocEntry(page, '170 Expanding details and ease of reading');
+        const frame = await waitForChapterFrameWithSelector(page, '#extdesc-170 ~ details > summary', 6000);
+        if (!frame) return { ok: false, reason: `Could not find #extdesc-170 details in ${mode}` };
+        const beforeH = await frame.evaluate(() => document.querySelector('#extdesc-170 ~ details')?.getBoundingClientRect().height ?? 0);
+        await frame.locator('#extdesc-170 ~ details > summary').first().click();
+        const after = await frame.evaluate(() => {
+          const d = document.querySelector('#extdesc-170 ~ details');
+          const endHeading = Array.from(document.querySelectorAll('h2')).find((h) =>
+            /This is at the end of the chapter/i.test(h.textContent ?? ''),
+          );
+          const endP = endHeading?.nextElementSibling;
+          const hRect = endHeading?.getBoundingClientRect();
+          const pRect = endP?.getBoundingClientRect();
+          return {
+            open: Boolean(d?.open),
+            h: d?.getBoundingClientRect().height ?? 0,
+            hasEndHeading: Boolean(endHeading && hRect && hRect.width > 0 && hRect.height > 0),
+            hasEndP: Boolean(endP && pRect && pRect.width > 0 && pRect.height > 0),
+          };
+        });
+        await frame.locator('#extdesc-170 ~ details > summary').first().click();
+        if (!after.open || after.h <= beforeH || !after.hasEndHeading || !after.hasEndP) {
+          return { ok: false, reason: `${mode} expand failed (beforeH=${beforeH}, after=${JSON.stringify(after)})` };
+        }
+        return { ok: true, h: after.h };
+      };
+
+      const scrolled = await verifyMode('scrolled');
+      if (!scrolled.ok) return { pass: false, detail: scrolled.reason };
+      const paginated = await verifyMode('paginated');
+      if (!paginated.ok) return { pass: false, detail: paginated.reason };
+      return {
+        pass: true,
+        detail: `Expanded long <details> in both scrolled (${scrolled.h.toFixed(0)}px) and paginated views with End-of-Chapter heading unclipped`,
+      };
     },
   },
   {
     id: 'extdesc-180',
     book: 'epub30-test-0340',
     description:
-      'Verifies expanding and collapsing <details> in paginated mode reflows cleanly without breaking pagination.',
+      'Verifies expanding then collapsing <details> in both scrolled and paginated views collapses extra space/pages and keeps the End-of-Chapter heading directly after <details>.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      await page.locator('#reading-mode').selectOption('paginated');
-      await clickTocEntry(page, '180 Collapsing and pagination');
-      const frame = await waitForChapterFrameWithSelector(page, '#extdesc-180 ~ details > summary', 6000);
-      if (!frame) return { pass: false, detail: 'Could not find #extdesc-180 details' };
-      const summary = frame.locator('#extdesc-180 ~ details > summary').first();
-      await summary.click();
-      const opened = await frame.evaluate(() => Boolean(document.querySelector('#extdesc-180 ~ details')?.open));
-      await summary.click();
-      const closed = await frame.evaluate(() => !document.querySelector('#extdesc-180 ~ details')?.open);
-      if (!opened || !closed) {
-        return { pass: false, detail: `Paginated <details> toggle failed (opened=${opened}, closed=${closed})` };
-      }
-      return { pass: true, detail: 'Expanded and collapsed <details> cleanly in paginated layout' };
+      const verifyCollapse = async (mode) => {
+        await page.locator('#reading-mode').selectOption(mode);
+        await clickTocEntry(page, '180 Collapsing and pagination');
+        const frame = await waitForChapterFrameWithSelector(page, '#extdesc-180 ~ details > summary', 6000);
+        if (!frame) return { ok: false, reason: `Could not find #extdesc-180 details in ${mode}` };
+
+        const measure = () =>
+          frame.evaluate(() => {
+            const d = document.querySelector('#extdesc-180 ~ details');
+            const endH = Array.from(document.querySelectorAll('h2')).find((h) =>
+              /This is at the end of the chapter/i.test(h.textContent ?? ''),
+            );
+            const dRect = d?.getBoundingClientRect();
+            const hRect = endH?.getBoundingClientRect();
+            return {
+              open: Boolean(d?.open),
+              scrollHeight: document.documentElement.scrollHeight,
+              scrollWidth: document.documentElement.scrollWidth,
+              detailsHeight: dRect?.height ?? 0,
+              gapY: dRect && hRect ? Math.round(hRect.top - dRect.bottom) : 9999,
+            };
+          });
+
+        const before = await measure();
+        const summary = frame.locator('#extdesc-180 ~ details > summary').first();
+        await summary.click();
+        await page.waitForTimeout(150);
+        const expanded = await measure();
+        await summary.click();
+        await page.waitForTimeout(150);
+        const collapsed = await measure();
+
+        const grew =
+          expanded.open &&
+          (expanded.detailsHeight > before.detailsHeight + 20 ||
+            expanded.scrollHeight > before.scrollHeight + 20 ||
+            expanded.scrollWidth > before.scrollWidth + 20);
+        const shrunkBack =
+          !collapsed.open &&
+          Math.abs(collapsed.detailsHeight - before.detailsHeight) <= 10 &&
+          Math.abs(collapsed.scrollHeight - before.scrollHeight) <= 20 &&
+          Math.abs(collapsed.scrollWidth - before.scrollWidth) <= 20 &&
+          collapsed.gapY < 100;
+        if (!grew || !shrunkBack) {
+          return {
+            ok: false,
+            reason: `${mode} collapse left space/pages (before=${JSON.stringify(before)}, expanded=${JSON.stringify(expanded)}, collapsed=${JSON.stringify(collapsed)})`,
+          };
+        }
+        return { ok: true, before, expanded, collapsed };
+      };
+
+      const scrolled = await verifyCollapse('scrolled');
+      if (!scrolled.ok) return { pass: false, detail: scrolled.reason };
+      const paginated = await verifyCollapse('paginated');
+      if (!paginated.ok) return { pass: false, detail: paginated.reason };
+      return {
+        pass: true,
+        detail: `Expanded and collapsed <details> in both scrolled and paginated views with zero leftover space/pages`,
+      };
     },
   },
   {
     id: 'extdesc-220',
     book: 'epub30-test-0340',
     description:
-      'Verifies cross-document extended description link to end-of-book (multiple descriptions) navigates and returns cleanly.',
+      'Verifies cross-document link #image3-link jumps directly to #image3-extended-desc (not top of page) and its backlink returns to #extdesc-220.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3947,22 +4493,39 @@ export const DAISY_CHECKS = [
       await frame.locator('#image3-link').click();
       const destFrame = await waitForChapterFrameWithSelector(page, '#image3-extended-desc', 6000);
       if (!destFrame) return { pass: false, detail: 'Cross-file link did not navigate to #image3-extended-desc' };
-      const backBtn = destFrame.locator('a[href*="testDetailsEndOfBook.xhtml"]').first();
-      if ((await backBtn.count()) > 0) {
-        await backBtn.click();
-      } else {
-        await page.locator('#history-back').click();
+
+      const landedDirectly = await pollUntil(async () => {
+        return destFrame
+          .evaluate(() => {
+            const target = document.getElementById('image3-extended-desc');
+            if (!target) return false;
+            const r = target.getBoundingClientRect();
+            const active = document.activeElement;
+            const inView = r.top >= -50 && r.top < window.innerHeight;
+            const focused = Boolean(active && (active === target || target.contains(active)));
+            return inView || focused;
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!landedDirectly) {
+        return { pass: false, detail: 'Cross-file link landed at top of page instead of directly on #image3-extended-desc' };
       }
+
+      const backBtn = destFrame.locator('#image3-extended-desc a[href*="testDetailsEndOfBook.xhtml"]').first();
+      if ((await backBtn.count()) === 0) {
+        return { pass: false, detail: 'Backlink to testDetailsEndOfBook.xhtml not found inside #image3-extended-desc' };
+      }
+      await backBtn.click();
       const returned = await waitForChapterFrameWithSelector(page, '#extdesc-220', 6000);
-      if (!returned) return { pass: false, detail: 'Did not return to #extdesc-220 from end-of-book descriptions' };
-      return { pass: true, detail: 'Navigated to end-of-book multiple-descriptions file and returned to #extdesc-220' };
+      if (!returned) return { pass: false, detail: 'Backlink did not return to #extdesc-220' };
+      return { pass: true, detail: 'Jumped directly to #image3-extended-desc and returned to #extdesc-220 via backlink' };
     },
   },
   {
     id: 'extdesc-230',
     book: 'epub30-test-0340',
     description:
-      'Verifies cross-document extended description link to end-of-book (single description) navigates and returns cleanly.',
+      'Verifies cross-document link #image3-link jumps directly to #image3-extended-desc in the single-description file and its backlink returns to #extdesc-230.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3974,15 +4537,32 @@ export const DAISY_CHECKS = [
       await frame.locator('#image3-link').click();
       const destFrame = await waitForChapterFrameWithSelector(page, '#image3-extended-desc', 6000);
       if (!destFrame) return { pass: false, detail: 'Cross-file link did not navigate to #image3-extended-desc' };
-      const backBtn = destFrame.locator('a[href*="testDetailsEndOfBookSingle.xhtml"]').first();
-      if ((await backBtn.count()) > 0) {
-        await backBtn.click();
-      } else {
-        await page.locator('#history-back').click();
+
+      const landedDirectly = await pollUntil(async () => {
+        return destFrame
+          .evaluate(() => {
+            const target = document.getElementById('image3-extended-desc');
+            if (!target) return false;
+            const r = target.getBoundingClientRect();
+            const active = document.activeElement;
+            const inView = r.top >= -50 && r.top < window.innerHeight;
+            const focused = Boolean(active && (active === target || target.contains(active)));
+            return inView || focused;
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!landedDirectly) {
+        return { pass: false, detail: 'Cross-file link did not land directly on #image3-extended-desc' };
       }
+
+      const backBtn = destFrame.locator('#image3-extended-desc a[href*="testDetailsEndOfBookSingle.xhtml"]').first();
+      if ((await backBtn.count()) === 0) {
+        return { pass: false, detail: 'Backlink to testDetailsEndOfBookSingle.xhtml not found inside #image3-extended-desc' };
+      }
+      await backBtn.click();
       const returned = await waitForChapterFrameWithSelector(page, '#extdesc-230', 6000);
-      if (!returned) return { pass: false, detail: 'Did not return to #extdesc-230 from end-of-book description' };
-      return { pass: true, detail: 'Navigated to end-of-book single-description file and returned to #extdesc-230' };
+      if (!returned) return { pass: false, detail: 'Backlink did not return to #extdesc-230' };
+      return { pass: true, detail: 'Jumped directly to #image3-extended-desc and returned to #extdesc-230 via backlink' };
     },
   },
 ];

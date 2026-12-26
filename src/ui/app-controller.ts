@@ -185,6 +185,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   let activeSession: BookSession | null = null;
   let activeBookId: string | null = null;
+  let lastNavigatedFragment: { sectionIndex: number; fragment: string } | null = null;
+  const bookmarkMediaOverlayFragments = new Map<string, string>();
   let lastSectionIndex: number | null = null;
   let lastSectionFraction: number | null = null;
   let lastCharacterOffset: number | null = null;
@@ -479,6 +481,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         const flushTime = Date.now();
         const savePromise = flushActivePosition(flushTime);
         activeBookId = null;
+        lastNavigatedFragment = null;
         // Synchronously clear activeBookId in localStorage, then persist to IDB after position flush
         void savePromise.then(() => positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1)));
         void positionStore.setActiveBook(null, Math.max(Date.now(), flushTime + 1));
@@ -1016,9 +1019,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       const pos = activeSession.currentPosition();
-      const savedFragment = loadMediaOverlayFragment(activeBookId, pos.sectionIndex);
+      const targetFragment =
+        lastNavigatedFragment && lastNavigatedFragment.sectionIndex === pos.sectionIndex
+          ? lastNavigatedFragment.fragment
+          : loadMediaOverlayFragment(activeBookId, pos.sectionIndex);
+      lastNavigatedFragment = null;
       overlay.setRate(preferredReadAloudRate);
-      const started = await overlay.start(pos.sectionIndex, savedFragment);
+      const started = await overlay.start(pos.sectionIndex, targetFragment);
       if (!started) {
         announceError('Could not start media overlay playback for this section.');
       }
@@ -2051,8 +2058,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const total = session.sections.length;
       const current = nextPosition.sectionIndex + 1;
       announceStatus(`Moved to "${item.label}", Section ${current} of ${total}.`);
+      const tocFragment = extractHrefFragment(item.href);
+      lastNavigatedFragment = tocFragment
+        ? { sectionIndex: nextPosition.sectionIndex, fragment: tocFragment }
+        : null;
       if (wasMoPlaying && isMediaOverlaySession(session)) {
-        void session.mediaOverlay!.start(nextPosition.sectionIndex, extractHrefFragment(item.href));
+        lastNavigatedFragment = null;
+        void session.mediaOverlay!.start(nextPosition.sectionIndex, tocFragment);
       }
     } else {
       readerView.setSelectedTocHref(null);
@@ -2096,8 +2108,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
       readerView.viewport.focus();
       announceStatus(formatSectionAnnouncement(session, nextPosition));
+      const noteFragment = extractHrefFragment(href);
+      lastNavigatedFragment = noteFragment
+        ? { sectionIndex: nextPosition.sectionIndex, fragment: noteFragment }
+        : null;
       if (wasMoPlaying && isMediaOverlaySession(session)) {
-        void session.mediaOverlay!.start(nextPosition.sectionIndex, extractHrefFragment(href));
+        lastNavigatedFragment = null;
+        void session.mediaOverlay!.start(nextPosition.sectionIndex, noteFragment);
       }
     } else {
       announceError('Could not navigate to that note.');
@@ -2203,13 +2220,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
     const wasMoPlaying = isMediaOverlayPlaying(session);
     pushNavigationHistory(session.currentPosition());
-    stopReadAloud();
     isExplicitJump = true;
     try {
       const moved = await session.navigateHeading(direction);
       if (activeSession !== session) {
         return;
       }
+      stopReadAloud();
       if (moved) {
         const position = session.currentPosition();
         readerView.closeExternalLink();
@@ -2267,8 +2284,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
         readerView.closeTocIfNarrow();
         ensureFocusInsideViewport();
         announceStatus(`Moved to print page "${item.label}".`);
+        const pageFragment = extractHrefFragment(item.href);
+        lastNavigatedFragment = pageFragment
+          ? { sectionIndex: nextPosition.sectionIndex, fragment: pageFragment }
+          : null;
         if (wasMoPlaying && isMediaOverlaySession(session)) {
-          void session.mediaOverlay!.start(nextPosition.sectionIndex, extractHrefFragment(item.href));
+          lastNavigatedFragment = null;
+          void session.mediaOverlay!.start(nextPosition.sectionIndex, pageFragment);
         }
       } else {
         announceError(`Could not navigate to print page "${item.label}".`);
@@ -2427,6 +2449,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
         sectionTitle,
         snippet,
       });
+      if (isMediaOverlaySession(session)) {
+        const moFragment = extractHrefFragment(session.mediaOverlay!.getSnapshot().activeHref);
+        if (moFragment) {
+          bookmarkMediaOverlayFragments.set(saved.id, moFragment);
+        }
+      }
       if (activeSession !== session || activeBookId !== bookId) {
         return;
       }
@@ -2482,8 +2510,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const total = session.sections.length;
       const current = nextPosition.sectionIndex + 1;
       announceStatus(`Moved to bookmark in ${bookmark.sectionTitle}, Section ${current} of ${total}.`);
+      const bookmarkFragment = bookmarkMediaOverlayFragments.get(bookmark.id);
+      lastNavigatedFragment = bookmarkFragment
+        ? { sectionIndex: nextPosition.sectionIndex, fragment: bookmarkFragment }
+        : null;
       if (wasMoPlaying && isMediaOverlaySession(session)) {
-        void session.mediaOverlay!.start(nextPosition.sectionIndex);
+        lastNavigatedFragment = null;
+        void session.mediaOverlay!.start(nextPosition.sectionIndex, bookmarkFragment);
       }
     } else {
       announceError(`Could not navigate to bookmark in ${bookmark.sectionTitle}.`);

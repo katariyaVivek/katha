@@ -300,69 +300,62 @@ Experimental books not yet supported) is recorded as `not_covered` and never cou
 | `mathml-020` | `epub30-test-0360` | Verifies inline MathML in `#mathml-020` renders inline with non-zero dimensions. |
 | `math-image-030` | `epub30-test-0360` | Verifies the block math image in `#math-image-030` loads with `alt` text followed by a collapsed `<details>`/`<summary>` that reveals native MathML on expansion. |
 | `math-image-040` | `epub30-test-0360` | Verifies the inline math image in `#math-image-040` loads with `alt` text while commented-out MathML remains hidden. |
-| `reading-010` | `epub30-test-0302` | Verifies Read Aloud can be initiated from the navigated section position ("read from here"). |
-| `reading-110` | `epub30-test-0302` | Verifies stopping Read Aloud and restarting resumes from the last spoken location rather than resetting to the start of the chapter. |
-| `reading-510` | `epub30-test-0302` | Verifies TTS segments headings, paragraphs, and list items into distinct utterances so speech pauses naturally at block boundaries. |
-| `reading-1410` | `epub30-test-0302` | Verifies MathML content in `#reading-1410` is preserved in the DOM and spoken aloud by Read Aloud. |
-| `visual-710` | `epub30-test-0303` | Verifies SVG image in `#visual-710` enlarges cleanly when reading font size is increased. |
-| `AdvancedReadAloud-200` | `epub30-test-0370` | Verifies Read Aloud switches utterance language and voice automatically for inline `de`, `fr`, and `it` phrases. |
-| `AdvancedReadAloud-400` | `epub30-test-0370` | Verifies image alternate text is spoken when `#read-aloud-announce-images` is enabled and skipped when unchecked. |
-| `AdvancedReadAloud-600` | `epub30-test-0370` | Verifies the user can change the Read Aloud highlight color via `#read-aloud-highlight-style` and the computed background color updates. |
-| `AdvancedReadAloud-800` | `epub30-test-0370` | Verifies Read Aloud speaks MathML expressions in `#AdvancedReadAloud-800`. |
-| `history-010` | `epub30-test-exp-01` | Verifies following links to footnote, endnote, glossary, and bibliography entries and returning via `#history-back` or dialog dismissal. |
-| `history-020` | `epub30-test-exp-01` | Verifies jumping to a search match and returning to the original reading location via `#history-back`. |
-| `history-030` | `epub30-test-exp-01` | Verifies jumping via Go to Page and returning to the previous location via `#history-back`. |
-| `history-040` | `epub30-test-exp-01` | Verifies navigating via the Table of Contents and returning to the previous location via `#history-back`. |
-| `history-050` | `epub30-test-exp-01` | Verifies multiple consecutive jumps are stacked in reading history and `#history-back` unwinds them in LIFO order. |
-| `Exp02-0010` | `epub30-test-exp-02` | Verifies Read Aloud selects matching language voices across supported languages (`de`, `fr`, `it`, `zh-Hans`, `hi`, `ru`) and returns to English. |
-| `Exp02-0020` | `epub30-test-exp-02` | Verifies Read Aloud gracefully handles unsupported languages (tags utterance `lang` without crashing or skipping) and continues reading. |
-| `Exp02-0030` | `epub30-test-exp-02` | Verifies image alternative text in `#Exp02-0030` can be read when enabled and skipped when `#read-aloud-announce-images` is unchecked. |
-| `Exp02-0040` | `epub30-test-exp-02` | Verifies Read Aloud speaks MathML expressions in `#Exp02-0040`. |
-| `MOA-BASIC-010` | `epub30-test-0320` | Verifies Media Overlays availability is announced on open and starting playback highlights the synchronized SMIL element. |
-| `MOA-BASIC-020` | `epub30-test-0320` | Verifies pausing and resuming Media Overlay playback preserves the active SMIL position without closing the book. |
-| `MOA-BASIC-030` | `epub30-test-0320` | Verifies closing the book to the library and reopening restores the saved Media Overlay section and fragment on playback. |
-| `MOA-NAV-010` | `epub30-test-0320` | Verifies Next Phrase and Previous Phrase controls step synchronized Media Overlay highlights forward and backward. |
-| `MOA-NAV-020` | `epub30-test-0320` | Verifies navigating to the previous section during Media Overlay playback updates both text and synchronized audio. |
-| `MOA-NAV-030` | `epub30-test-0320` | Verifies navigating to the next section during Media Overlay playback updates both text and synchronized audio. |
-| `MOA-NAV-040` | `epub30-test-0320` | Verifies navigating with the print page-list during Media Overlay playback moves text and synchronized audio to the chosen page. |
-| `MOA-NAV-050` | `epub30-test-0320` | Verifies moving to the next page in paginated layout during Media Overlay playback keeps synchronized audio active. |
-| `MOA-NAV-060` | `epub30-test-0320` | Verifies moving to the previous page in paginated layout during Media Overlay playback keeps synchronized audio active. |
-| `MOA-NAV-070` | `epub30-test-0320` | Verifies text and media overlay synchronization highlights the spoken SMIL element visibly and updates as phrases advance. |
-| `MOA-NAV-080` | `epub30-test-0320` | Verifies setting a bookmark during Media Overlay playback and navigating back to it resumes synchronized playback. |
-| `MOA-NAV-090` | `epub30-test-0320` | Verifies navigating via the Table of Contents during Media Overlay playback starts synchronized playback at the selected TOC target. |
-| `MOA-NAV-100` | `epub30-test-0320` | Verifies continuous Media Overlay playback follows the active SMIL highlight across paginated page boundaries. |
-| `math-010` | `epub30-test-0330` | Verifies MathML fallback image in `#math-010` loads with non-zero dimensions and descriptive `alt` text. |
-| `math-030` | `epub30-test-0330` | Verifies `#math-030` preserves off-screen MathML in the DOM/AX tree for AT while visually displaying the fallback image. |
-| `math-040` | `epub30-test-0330` | Verifies inline MathML in `#math-040` retains semantic MathML structure (`<mrow>`/`<mfrac>`/`<msup>`/etc.) in the DOM and renders visibly. |
-| `math-050` | `epub30-test-0330` | Verifies block MathML in `#math-050` retains semantic MathML elements in the DOM and renders visibly. |
-| `math-060` | `epub30-test-0330` | Verifies inline MathML expressions in `#math-060` render with non-zero bounding boxes. |
-| `math-070` | `epub30-test-0330` | Verifies block MathML expressions in `#math-070` render with non-zero bounding boxes. |
-| `math-080` | `epub30-test-0330` | Verifies SVG image `alt` text and `aria-details` link to `<details>` containing MathML in `#math-080`. |
-| `math-090` | `epub30-test-0330` | Verifies MathML with fallback PNG inside `<annotation-xml>` renders the MathML expression and does not display the fallback annotation visibly. |
-| `math-110` | `epub30-test-0330` | Verifies MathML with `aria-label` fallback in `#math-110` renders native MathML with accessible structure preserved. |
-| `math-130` | `epub30-test-0330` | Verifies MathML using XML `m:` namespace prefix in `#math-130` is preserved by sanitization and renders visibly. |
-| `math-140` | `epub30-test-0330` | Verifies MathML with `role="math"` in `#math-140` preserves `role="math"` and renders visibly. |
-| `math-150` | `epub30-test-0330` | Verifies Read Aloud speaks the MathML expression in `#math-150`. |
-| `extdesc-010` | `epub30-test-0340` | Verifies `aria-details` on `<img>` inside `<figure>` is preserved and resolves to a valid extended description target. |
-| `extdesc-020` | `epub30-test-0340` | Verifies keyboard activation on `img[aria-details]` inside `<figure>` moves focus to the extended description inside `<figcaption>`. |
-| `extdesc-030` | `epub30-test-0340` | Verifies `<details>` and `<summary>` inside `<figcaption>` expand to reveal the extended description and collapse cleanly. |
-| `extdesc-040` | `epub30-test-0340` | Verifies `aria-details` on standalone `<img>` next to `<details>` is preserved and resolves to `#image2-extended-desc`. |
+| `reading-010` | `epub30-test-0302` | Verifies Read Aloud starts at `#reading-010` when initiated from the navigated section position ("read from here"), not the top of the chapter. |
+| `reading-110` | `epub30-test-0302` | Verifies stopping Read Aloud and restarting resumes at the last spoken utterance (`#reading-110`) rather than resetting to the start of the chapter. |
+| `reading-510` | `epub30-test-0302` | Verifies TTS segments headings, paragraphs, and list items in `#reading-510` into distinct utterances so speech pauses naturally at block boundaries. |
+| `visual-710` | `epub30-test-0303` | Verifies the SVG image in `#visual-710` enlarges proportionally when reading font size increases without clipping or horizontal overflow. |
+| `AdvancedReadAloud-200` | `epub30-test-0370` | Verifies Read Aloud switches utterance language and voice automatically for inline `de`, `fr`, and `it` phrases and returns to `en-US`. |
+| `AdvancedReadAloud-400` | `epub30-test-0370` | Verifies standalone image alternate text (`#img267`) is spoken when `#read-aloud-announce-images` is enabled and skipped when unchecked. |
+| `AdvancedReadAloud-600` | `epub30-test-0370` | Verifies changing `#read-aloud-highlight-style` updates the live Read Aloud highlight background color (including disabling highlight). |
+| `AdvancedReadAloud-800` | `epub30-test-0370` | Verifies Read Aloud speaks both block and inline MathML expressions in `#AdvancedReadAloud-800` with full mathematical structure. |
+| `history-010` | `epub30-test-exp-01` | Verifies following links to footnote, endnote (via dialog), glossary, and bibliography entries and returning directly to `#history-010`. |
+| `history-020` | `epub30-test-exp-01` | Verifies searching `"Apollo 13"`, jumping to a match in `Sample Text`, and returning directly to `#history-020` via `#history-back`. |
+| `history-030` | `epub30-test-exp-01` | Verifies jumping to page 20 via the page list and returning directly to `#history-030` via `#history-back`. |
+| `history-040` | `epub30-test-exp-01` | Verifies navigating via the Table of Contents to `Sample Text` and returning directly to `#history-040` via `#history-back`. |
+| `history-050` | `epub30-test-exp-01` | Verifies branching navigation history (`Contents -> Index -> Frontmatter -> Back -> Introduction`) unwinds cleanly back to `#history-050`. |
+| `Exp02-0010` | `epub30-test-exp-02` | Verifies Read Aloud selects matching language voices across all 6 inline languages (`de`, `fr`, `it`, `zh`, `hi`, `ru`) and returns to `en-US`. |
+| `Exp02-0020` | `epub30-test-exp-02` | Verifies Read Aloud announces missing voices for unsupported inline languages (`de`), leaves `utterance.voice = null` with `lang` preserved, and continues in `en-US`. |
+| `Exp02-0030` | `epub30-test-exp-02` | Verifies `#Exp02-0030` image alt text is spoken between surrounding paragraphs when enabled and skipped when `#read-aloud-announce-images` is unchecked. |
+| `Exp02-0040` | `epub30-test-exp-02` | Verifies Read Aloud speaks both display (`sigma`, `square root`, `fraction`, `sum`) and inline (`phi`, `square root of 5`, `over 2`) MathML in `#Exp02-0040`. |
+| `MOA-BASIC-010` | `epub30-test-0320` | Verifies Media Overlays availability is announced on open, starting playback highlights the synchronized SMIL element, and pausing stops cleanly. |
+| `MOA-BASIC-020` | `epub30-test-0320` | Verifies pausing (`aria-pressed="mixed"`) and resuming Media Overlay playback continues at the exact active SMIL phrase. |
+| `MOA-BASIC-030` | `epub30-test-0320` | Verifies closing the book to the library and reopening restores and resumes Media Overlay playback at the exact saved SMIL phrase. |
+| `MOA-NAV-010` | `epub30-test-0320` | Verifies Next Phrase and Previous Phrase controls step through paragraph, sentence, and word-level SMIL highlights (`#MOA-NAV-010-3`..`#MOA-NAV-010-6`) and back. |
+| `MOA-NAV-020` | `epub30-test-0320` | Verifies moving to the previous section (`Alt+[`) from `#MOA-NAV-020` moves Media Overlay playback into `#MOA-NAV-010`. |
+| `MOA-NAV-030` | `epub30-test-0320` | Verifies moving to the next section (`Alt+]`) from `#MOA-NAV-030` moves Media Overlay playback into `#MOA-NAV-040`. |
+| `MOA-NAV-040` | `epub30-test-0320` | Verifies jumping to page 3 via the print page-list during Media Overlay playback synchronizes MO at `#page3`. |
+| `MOA-NAV-050` | `epub30-test-0320` | Verifies moving to the next reflowed page in paginated mode during Media Overlay playback advances the page and moves MO to the new page. |
+| `MOA-NAV-060` | `epub30-test-0320` | Verifies moving to the previous reflowed page in paginated mode during Media Overlay playback turns back and moves MO to the previous page. |
+| `MOA-NAV-070` | `epub30-test-0320` | Verifies moving from `#MOA-NAV-070` to `#MOA-NAV-080` during Media Overlay playback synchronizes the visible highlight inside `#MOA-NAV-080`. |
+| `MOA-NAV-080` | `epub30-test-0320` | Verifies setting a bookmark during Media Overlay playback on `#MOA-NAV-080`, navigating away to `Basic Tests`, and returning via Bookmarks resumes MO inside `#MOA-NAV-080`. |
+| `MOA-NAV-090` | `epub30-test-0320` | Verifies jumping via TOC to `Section Navigation, Part 2` during Media Overlay playback starts synchronized MO inside the destination chapter. |
+| `MOA-NAV-100` | `epub30-test-0320` | Verifies continuous Media Overlay playback turns paginated pages automatically while staying active. |
+| `math-010` | `epub30-test-0330` | Verifies the MathML fallback image in `#math-010` renders visibly and is exposed in the Chromium AXTree with its full descriptive `alt` text. |
+| `math-060` | `epub30-test-0330` | Verifies inline MathML in `#math-060` renders inline with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout. |
+| `math-070` | `epub30-test-0330` | Verifies block MathML in `#math-070` renders with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout. |
+| `math-080` | `epub30-test-0330` | Verifies `#math-080` exposes SVG `alt` + `aria-details` in the AXTree, expands the `DisclosureTriangle`, and renders the nested MathML. |
+| `math-090` | `epub30-test-0330` | Verifies `#math-090` renders native MathML, exposes `MathMLMath` without the fallback image in the AXTree, and speaks MathML without `<annotation-xml>` fallback. |
+| `math-150` | `epub30-test-0330` | Verifies Read Aloud speaks the `#math-150` MathML expression with its fraction and subscript structure. |
+| `extdesc-010` | `epub30-test-0340` | Verifies the Chromium AXTree exposes `role=image` with `details="image1-extended-desc"` on the `<figure>` image in `#extdesc-010`. |
+| `extdesc-020` | `epub30-test-0340` | Verifies keyboard activation on `img[aria-details]` inside `<figure>` moves focus into `#image1-extended-desc` inside `<figcaption>`. |
+| `extdesc-030` | `epub30-test-0340` | Verifies the `DisclosureTriangle` inside `<figcaption>` toggles `expanded` (`false -> true -> false`), grows/shrinks in height, and keeps focus on `<summary>`. |
+| `extdesc-040` | `epub30-test-0340` | Verifies the Chromium AXTree exposes `role=image` with `details="image2-extended-desc"` on the standalone image in `#extdesc-040`. |
 | `extdesc-050` | `epub30-test-0340` | Verifies keyboard activation on `img[aria-details="image2-extended-desc"]` moves focus to the adjacent extended description. |
-| `extdesc-060` | `epub30-test-0340` | Verifies standalone `<details>`/`<summary>` (`#image2-extended-desc`) expands and collapses cleanly. |
-| `extdesc-070` | `epub30-test-0340` | Verifies `aria-details` on image in `testDetailsEndOfChapter.xhtml` resolves to the end-of-chapter extended description. |
-| `extdesc-080` | `epub30-test-0340` | Verifies keyboard activation on `img[aria-details]` jumps to the end-of-chapter extended description `#image1-extended-desc`. |
-| `extdesc-090` | `epub30-test-0340` | Verifies text hyperlink fallback (`#image1-link`) navigates to the end-of-chapter extended description and backlink returns. |
-| `extdesc-100` | `epub30-test-0340` | Verifies image hyperlink fallback (`#image2-link`) navigates to the end-of-chapter extended description and backlink returns. |
-| `extdesc-110` | `epub30-test-0340` | Verifies `img[aria-describedby="image1-extended-desc"]` resolves to the `<aside>` inside `<figcaption>`. |
-| `extdesc-120` | `epub30-test-0340` | Verifies `img[aria-describedby="image2-extended-desc"]` resolves to the `<aside>` at the end of the chapter. |
-| `extdesc-150` | `epub30-test-0340` | Verifies block-level decorative image with `role="presentation"` and `alt=""` is excluded from Read Aloud and preserves presentation semantics. |
-| `extdesc-160` | `epub30-test-0340` | Verifies inline decorative image with `role="presentation"` and `alt=""` is excluded from Read Aloud and preserves presentation semantics. |
-| `extdesc-170` | `epub30-test-0340` | Verifies expanding a long `<details>` element in `#extdesc-170` reveals full readable content without clipping. |
-| `extdesc-180` | `epub30-test-0340` | Verifies expanding and collapsing `<details>` in paginated mode reflows cleanly without breaking pagination. |
-| `extdesc-220` | `epub30-test-0340` | Verifies cross-document extended description link to end-of-book (multiple descriptions) navigates and returns cleanly. |
-| `extdesc-230` | `epub30-test-0340` | Verifies cross-document extended description link to end-of-book (single description) navigates and returns cleanly. |
+| `extdesc-060` | `epub30-test-0340` | Verifies the standalone `DisclosureTriangle` (`#image2-extended-desc`) toggles `expanded` cleanly and keeps focus on `<summary>`. |
+| `extdesc-070` | `epub30-test-0340` | Verifies the Chromium AXTree exposes `role=image` with `details="image1-extended-desc"` for the end-of-chapter description in `#extdesc-070`. |
+| `extdesc-080` | `epub30-test-0340` | Verifies keyboard activation on `img[aria-details]` moves focus to the end-of-chapter `#image1-extended-desc`. |
+| `extdesc-090` | `epub30-test-0340` | Verifies following text link `#image1-link` moves focus to `#image1-extended-desc` and its backlink returns focus to `#image1-link`. |
+| `extdesc-100` | `epub30-test-0340` | Verifies following image link `#image2-link` moves focus to `#image2-extended-desc` and its backlink returns focus to `#image2-link`. |
+| `extdesc-110` | `epub30-test-0340` | Verifies the Chromium AXTree computes the image's full accessible description from the `<aside>` inside `<figcaption>`. |
+| `extdesc-120` | `epub30-test-0340` | Verifies the Chromium AXTree computes the image's full accessible description from the end-of-chapter `<aside>`. |
+| `extdesc-150` | `epub30-test-0340` | Verifies block decorative image (`role="presentation"`, `alt=""`) is omitted from the AXTree (`0` image nodes) and skipped seamlessly by Read Aloud. |
+| `extdesc-160` | `epub30-test-0340` | Verifies inline decorative graphic (`role="presentation"`, `alt=""`) is omitted from the AXTree (`0` image nodes) and skipped seamlessly by Read Aloud. |
+| `extdesc-170` | `epub30-test-0340` | Verifies expanding the long `<details>` in `#extdesc-170` reveals full content in both scrolled and paginated views with the End-of-Chapter heading unclipped. |
+| `extdesc-180` | `epub30-test-0340` | Verifies expanding and collapsing `<details>` in both scrolled and paginated views leaves zero leftover whitespace or blank pages. |
+| `extdesc-220` | `epub30-test-0340` | Verifies cross-document extended description link jumps directly to `#image3-extended-desc` and its backlink returns to `#extdesc-220`. |
+| `extdesc-230` | `epub30-test-0340` | Verifies cross-document extended description link jumps directly to `#image3-extended-desc` and its backlink returns to `#extdesc-230`. |
 
-The remaining **16** criteria stay `not_covered` because they require an external screen reader, OS/store installer, or untrusted EPUB scripting that Katha intentionally blocks: `file-010` (app-store / OS download), `reading-810`..`reading-1110` (external screen-reader cursor navigation by character/word/line/paragraph), `visual-210` (OS high-contrast/display-brightness setting), `Exp02-0050`..`Exp02-0060` (SSML/PLS speech-engine lexicons unsupported by Web Speech API), `math-020` / `math-100` / `math-120` (AT-specific braille/speech-engine MathML navigation modes), and `extdesc-130`..`extdesc-140` / `extdesc-190`..`extdesc-210` (AT-only hidden description browsing and scripted progressive enhancement blocked by Katha's no-script CSP).
+The remaining **23** criteria stay `not_covered` because they require an external screen reader/assistive technology, OS/store installer, or untrusted EPUB scripting that Katha intentionally blocks: `file-010` (app-store / OS download), `reading-810`..`reading-1110` (external screen-reader cursor navigation by character/word/line/paragraph), `reading-1410` (external AT MathML speech and sub-expression navigation), `visual-210` (OS high-contrast/display-brightness setting), `Exp02-0050`..`Exp02-0060` (SSML/PLS speech-engine lexicons unsupported by Web Speech API), `math-020` / `math-030` / `math-040` / `math-050` / `math-100` / `math-110` / `math-120` / `math-130` / `math-140` (external AT MathML speech, sub-expression navigation, highlighting, and braille/screen-reader modes that cannot be honestly verified in headless Chromium), and `extdesc-130`..`extdesc-140` / `extdesc-190`..`extdesc-210` (AT-only hidden description browsing and scripted progressive enhancement blocked by Katha's no-script CSP).
 
 ## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
 
