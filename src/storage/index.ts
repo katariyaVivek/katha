@@ -1,4 +1,5 @@
 export {
+  ANALYSIS_CACHE_LIMITS,
   ANALYSIS_CACHE_VERSION,
   BOOKMARK_LIMITS,
   buildStoryAnalysisCacheKey,
@@ -10,6 +11,7 @@ export {
   LibraryStorageError,
   maskApiKey,
   MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK,
+  MAX_STORAGE_ID_LENGTH,
   type ActiveSessionState,
   type AiProviderId,
   type IndexedDbLibraryStore,

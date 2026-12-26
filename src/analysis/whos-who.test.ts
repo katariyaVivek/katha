@@ -160,4 +160,33 @@ describe("Who's who analysis helpers", () => {
       runner.destroy();
     }
   });
+
+  it('clamps oversized section titles in resolved appearance locations without splitting surrogate pairs', () => {
+    const hugeTitle = `Chapter 1: ${'A'.repeat(4096)}`;
+    const surrogateTitle = `${'B'.repeat(255)}😀trailing`;
+    const prefixSections = ['Jim Hawkins walked into the inn.', 'Billy Bones greeted Jim Hawkins.'];
+    const bookSections = [
+      { index: 0, id: 'ch1', title: `   ${hugeTitle}   ` },
+      { index: 1, id: 'ch2', title: surrogateTitle },
+    ];
+
+    const loc0 = mapPrefixOffsetToLocation(prefixSections, bookSections, 5);
+    expect(loc0.sectionTitle.length).toBeLessThanOrEqual(256);
+    expect(loc0.sectionTitle).toBe(hugeTitle.slice(0, 256));
+
+    const loc1 = mapPrefixOffsetToLocation(prefixSections, bookSections, prefixSections[0]!.length + 5);
+    expect(loc1.sectionTitle.length).toBe(255);
+    expect(loc1.sectionTitle).toBe('B'.repeat(255));
+
+    const result = analyzeStory({ text: prefixSections.join('\n') });
+    const characters = buildWhosWhoCharacters(result, prefixSections, bookSections);
+    expect(characters.length).toBeGreaterThan(0);
+    for (const character of characters) {
+      expect(character.firstAppearance.sectionTitle.length).toBeLessThanOrEqual(256);
+      expect(character.lastAppearance.sectionTitle.length).toBeLessThanOrEqual(256);
+      for (const rel of character.relations ?? []) {
+        expect(rel.passage.sectionTitle.length).toBeLessThanOrEqual(256);
+      }
+    }
+  });
 });
