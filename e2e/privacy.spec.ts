@@ -74,7 +74,7 @@ test.describe('privacy and Content Security Policy', () => {
     expect(directives.get('default-src')).toBe("'self'");
     expect(directives.get('script-src')).toBe("'self'");
     expect(directives.get('style-src')).toBe("'self' blob:");
-    expect(directives.get('connect-src')).toBe("'self'");
+    expect(directives.get('connect-src')).toBe("'self' https://api.anthropic.com");
     expect(directives.get('base-uri')).toBe("'self'");
     expect(directives.get('form-action')).toBe("'self'");
     expect(directives.get('object-src')).toBe("'none'");

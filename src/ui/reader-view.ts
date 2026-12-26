@@ -96,6 +96,8 @@ export interface ReaderViewCallbacks {
   readonly onSaveAiKey?: (apiKey: string) => void;
   readonly onRemoveAiKey?: () => void;
   readonly onToggleAiEnabled?: (enabled: boolean) => void;
+  readonly onSelectAiModel?: (model: string) => void;
+  readonly onTestAiKey?: () => void;
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
   readonly onSelectTocItem: (item: TocItem) => void;
@@ -282,6 +284,12 @@ export function createReaderView(
       },
       onToggleAiEnabled: (enabled) => {
         callbacks.onToggleAiEnabled?.(enabled);
+      },
+      onSelectAiModel: (model) => {
+        callbacks.onSelectAiModel?.(model);
+      },
+      onTestAiKey: () => {
+        callbacks.onTestAiKey?.();
       },
     },
     initialTheme,

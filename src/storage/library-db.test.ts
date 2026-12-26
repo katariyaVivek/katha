@@ -1586,6 +1586,26 @@ describe('IndexedDB library storage', () => {
     expect(await store.getAiSettings()).toBeNull();
   });
 
+  it('persists and reads optional model selection in aiSettings', async () => {
+    const store = createIndexedDbLibraryStore('katha-ai-model-db', createMockIdbFactory());
+    const saved = await store.saveAiSettings({
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'example-key-model-1234',
+      model: '  claude-haiku-4-5  ',
+      updatedAt: 500,
+    });
+    expect(saved).toEqual({
+      key: 'ai',
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'example-key-model-1234',
+      model: 'claude-haiku-4-5',
+      updatedAt: 500,
+    });
+    expect(await store.getAiSettings()).toEqual(saved);
+  });
+
   it('masks API keys safely and never leaks the key in storage errors', async () => {
     expect(maskApiKey(null)).toBe('');
     expect(maskApiKey(undefined)).toBe('');
