@@ -159,9 +159,9 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await expect(page.locator('#ai-key-error')).toBeVisible();
     await expect(page.locator('#ai-api-key-input')).toHaveAttribute('aria-invalid', 'true');
 
-    // Save a synthetic Anthropic API key
-    const secretKey = 'sk-ant-api03-local-browser-only-7890';
-    await page.locator('#ai-api-key-input').fill(secretKey);
+    // Save a synthetic placeholder API key
+    const testPlaceholderKey = 'example-key-local-browser-7890';
+    await page.locator('#ai-api-key-input').fill(testPlaceholderKey);
     await page.getByRole('button', { name: 'Save key' }).click();
 
     // Key is masked in UI, input is cleared, plaintext never appears in DOM, URL, console, or Web Storage
@@ -183,14 +183,14 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
         inBodyText: bodyText.includes(key),
         inUrl: window.location.href.includes(key),
       };
-    }, secretKey);
+    }, testPlaceholderKey);
     expect(leakCheck).toEqual({
       inLocalStorage: false,
       inSessionStorage: false,
       inBodyText: false,
       inUrl: false,
     });
-    expect(consoleMessages.some((msg) => msg.includes(secretKey))).toBe(false);
+    expect(consoleMessages.some((msg) => msg.includes(testPlaceholderKey))).toBe(false);
 
     // Verify stored in IndexedDB katha-library v6 aiSettings store
     const storedRecord = await page.evaluate(
@@ -216,7 +216,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
         }),
     );
     expect(storedRecord.version).toBe(6);
-    expect(storedRecord.record?.apiKey).toBe(secretKey);
+    expect(storedRecord.record?.apiKey).toBe(testPlaceholderKey);
     expect(storedRecord.record?.enabled).toBe(false);
     expect(storedRecord.record?.provider).toBe('anthropic');
 
@@ -300,7 +300,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
       },
     });
 
-    await page.locator('#ai-api-key-input').fill('sk-ant-api03-theme-matrix-1234');
+    await page.locator('#ai-api-key-input').fill('example-key-theme-matrix-1234');
     await page.getByRole('button', { name: 'Save key' }).click();
     await expect(page.locator('#ai-saved-key-mask')).toHaveText('Saved key: ••••••••1234');
 

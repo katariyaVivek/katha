@@ -304,6 +304,7 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(aiTab.getAttribute('aria-selected')).toBe('false');
     expect(displayPanel.hidden).toBe(false);
     expect(aiPanel.hidden).toBe(true);
+    expect(keyInput.type).toBe('text');
 
     // Switch to AI tab via ArrowRight keyboard navigation
     const preventDefault = vi.fn();
@@ -327,6 +328,22 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(disclosureText).toMatch(/Anthropic/i);
     expect(disclosureText).toMatch(/cost you money/i);
     expect(disclosureText).toMatch(/only in this browser/i);
+
+    // Switching back to Display tab or hiding the panel clears unsaved input and removes password type
+    keyInput.value = 'unsaved-draft-key';
+    aiTab.dispatch('keydown', { key: 'Home', preventDefault });
+    expect(panel.getActiveTab()).toBe('display');
+    expect(keyInput.value).toBe('');
+    expect(keyInput.type).toBe('text');
+
+    panel.setActiveTab('ai');
+    expect(keyInput.type).toBe('password');
+    keyInput.value = 'unsaved-draft-key';
+    panel.setHidden(true);
+    expect(keyInput.value).toBe('');
+    expect(keyInput.type).toBe('text');
+    panel.setHidden(false);
+    expect(keyInput.type).toBe('password');
   });
 
   it('validates empty keys, clears input on save, displays masked key, toggles enabled, and removes in one step', () => {
@@ -360,10 +377,10 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(keyInput.getAttribute('aria-invalid')).toBe('true');
 
     // Submitting a real key clears the input and invokes callback with trimmed key
-    const secretKey = 'sk-ant-api03-secret-4321';
-    keyInput.value = `  ${secretKey}  `;
+    const testKey = 'example-key-panel-4321';
+    keyInput.value = `  ${testKey}  `;
     form.dispatch('submit', { preventDefault: vi.fn() });
-    expect(onSaveAiKey).toHaveBeenCalledWith(secretKey);
+    expect(onSaveAiKey).toHaveBeenCalledWith(testKey);
     expect(keyInput.value).toBe('');
     expect(keyError.hidden).toBe(true);
 
@@ -371,7 +388,7 @@ describe('TypographyPanel Settings › AI section', () => {
     panel.setAiSettings({ enabled: false, hasKey: true, maskedKey: '••••••••4321' });
     expect(savedKeyBox.hidden).toBe(false);
     expect(savedKeyMask.textContent).toBe('Saved key: ••••••••4321');
-    expect(savedKeyMask.textContent).not.toContain(secretKey);
+    expect(savedKeyMask.textContent).not.toContain(testKey);
     expect(removeButton.hidden).toBe(false);
     expect(enableToggle.disabled).toBe(false);
     expect(enableToggle.checked).toBe(false);

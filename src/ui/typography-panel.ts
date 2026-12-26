@@ -366,7 +366,7 @@ export function createTypographyPanel(
 
   const aiKeyInput = document.createElement('input');
   aiKeyInput.id = 'ai-api-key-input';
-  aiKeyInput.type = 'password';
+  aiKeyInput.type = 'text';
   aiKeyInput.className = 'ai-key-input';
   aiKeyInput.setAttribute('autocomplete', 'off');
   aiKeyInput.setAttribute('spellcheck', 'false');
@@ -413,6 +413,13 @@ export function createTypographyPanel(
     aiTab.setAttribute('aria-selected', isDisplay ? 'false' : 'true');
     aiTab.tabIndex = isDisplay ? -1 : 0;
     aiPanel.hidden = isDisplay;
+
+    if (isDisplay) {
+      aiKeyInput.value = '';
+      aiKeyInput.type = 'text';
+    } else {
+      aiKeyInput.type = 'password';
+    }
 
     if (focusTab) {
       if (isDisplay) {
@@ -584,6 +591,12 @@ export function createTypographyPanel(
     root,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
+      if (hidden) {
+        aiKeyInput.value = '';
+        aiKeyInput.type = 'text';
+      } else {
+        aiKeyInput.type = activeTab === 'ai' ? 'password' : 'text';
+      }
     },
     getActiveTab(): SettingsPanelTab {
       return activeTab;

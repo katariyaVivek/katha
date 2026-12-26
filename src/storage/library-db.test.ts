@@ -1520,14 +1520,14 @@ describe('IndexedDB library storage', () => {
     const saved = await store.saveAiSettings({
       enabled: false,
       provider: 'anthropic',
-      apiKey: '  sk-ant-test-key-9876  ',
+      apiKey: '  example-key-trim-9876  ',
       updatedAt: 1000,
     });
     expect(saved).toEqual({
       key: 'ai',
       enabled: false,
       provider: 'anthropic',
-      apiKey: 'sk-ant-test-key-9876',
+      apiKey: 'example-key-trim-9876',
       updatedAt: 1000,
     });
     expect(await store.getAiSettings()).toEqual(saved);
@@ -1553,17 +1553,17 @@ describe('IndexedDB library storage', () => {
     const withKeyOff = await store.saveAiSettings({
       enabled: false,
       provider: 'anthropic',
-      apiKey: 'sk-ant-api03-example-1234',
+      apiKey: 'example-key-sample-1234',
       updatedAt: 200,
     });
-    expect(withKeyOff.apiKey).toBe('sk-ant-api03-example-1234');
+    expect(withKeyOff.apiKey).toBe('example-key-sample-1234');
     expect(withKeyOff.enabled).toBe(false);
 
     // Enable AI with the saved key
     const withKeyOn = await store.saveAiSettings({
       enabled: true,
       provider: 'anthropic',
-      apiKey: 'sk-ant-api03-example-1234',
+      apiKey: 'example-key-sample-1234',
       updatedAt: 300,
     });
     expect(withKeyOn.enabled).toBe(true);
@@ -1592,20 +1592,20 @@ describe('IndexedDB library storage', () => {
     expect(maskApiKey('   ')).toBe('');
     expect(maskApiKey('short')).toBe('••••••••');
     expect(maskApiKey('12345678')).toBe('••••••••');
-    expect(maskApiKey('sk-ant-api03-secret-5678')).toBe('••••••••5678');
+    expect(maskApiKey('example-key-mask-5678')).toBe('••••••••5678');
 
-    const secretKey = 'sk-ant-api03-never-leak-9999';
+    const testPlaceholderKey = 'example-key-no-leak-9999';
     const failingStore = createIndexedDbLibraryStore('katha-ai-fail-db', undefined);
     try {
       await failingStore.saveAiSettings({
         enabled: true,
         provider: 'anthropic',
-        apiKey: secretKey,
+        apiKey: testPlaceholderKey,
       });
       expect.unreachable('Expected LibraryStorageError');
     } catch (err) {
       expect(err).toBeInstanceOf(LibraryStorageError);
-      expect((err as Error).message).not.toContain(secretKey);
+      expect((err as Error).message).not.toContain(testPlaceholderKey);
     }
   });
 });
