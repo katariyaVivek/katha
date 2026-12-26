@@ -25,7 +25,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 
 ## M2: Works for blind and low-vision readers
 
-- [ ] Every control reachable and usable from the keyboard and with a screen reader (tested through the accessibility
+- [x] Every control reachable and usable from the keyboard and with a screen reader (tested through the accessibility
       tree in Playwright)
 - [x] Read-aloud with sentence and word highlight, speed, voice, across chapters, with media session controls
 - [x] Book semantics exposed: headings, lists, tables, image descriptions, language changes, page-list navigation
