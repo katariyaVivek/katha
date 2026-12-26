@@ -5,6 +5,8 @@
  * across reloads and restarts with zero server dependency.
  */
 
+import type { AiBookCorrections } from '../ai/story-refinement';
+import type { AiStoryAnalysisResponse } from '../ai/types';
 import type { WhosWhoCharacter } from '../analysis/whos-who';
 import type { TextDirection } from '../renderer/contract';
 
@@ -202,6 +204,44 @@ export function buildStoryAnalysisCacheKey(
   characterOffset: number,
 ): string {
   return `${bookId}:${sectionIndex}:${characterOffset}`;
+}
+
+export interface StoredAiChapterCacheEntry {
+  readonly key: string;
+  readonly recordKind: 'ai-chapter';
+  readonly bookId: string;
+  readonly sectionIndex: number;
+  readonly requestKey: string;
+  readonly response: AiStoryAnalysisResponse;
+  readonly updatedAt: number;
+}
+
+export interface SaveAiChapterCacheInput {
+  readonly bookId: string;
+  readonly sectionIndex: number;
+  readonly requestKey: string;
+  readonly response: AiStoryAnalysisResponse;
+  readonly updatedAt?: number;
+}
+
+export interface StoredAiBookCorrections extends AiBookCorrections {
+  readonly key: string;
+  readonly recordKind: 'ai-corrections';
+  readonly bookId: string;
+  readonly updatedAt: number;
+}
+
+export interface SaveAiBookCorrectionsInput extends AiBookCorrections {
+  readonly bookId: string;
+  readonly updatedAt?: number;
+}
+
+export function buildAiChapterCacheKey(bookId: string, sectionIndex: number): string {
+  return `ai-chapter:${bookId}:${sectionIndex}`;
+}
+
+export function buildAiCorrectionsKey(bookId: string): string {
+  return `ai-corrections:${bookId}`;
 }
 
 export interface ActiveSessionState {
@@ -730,6 +770,10 @@ export interface LibraryStore {
   ): Promise<StoredStoryAnalysisEntry | null>;
   saveStoryAnalysis?(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
   deleteStoryAnalysisForBook?(bookId: string): Promise<void>;
+  getAiChapterCache?(bookId: string, sectionIndex: number): Promise<StoredAiChapterCacheEntry | null>;
+  saveAiChapterCache?(input: SaveAiChapterCacheInput): Promise<StoredAiChapterCacheEntry>;
+  getAiCorrections?(bookId: string): Promise<StoredAiBookCorrections | null>;
+  saveAiCorrections?(input: SaveAiBookCorrectionsInput): Promise<StoredAiBookCorrections>;
   getAiSettings?(): Promise<StoredAiSettings | null>;
   saveAiSettings?(input: SaveAiSettingsInput): Promise<StoredAiSettings>;
   clearAiSettings?(): Promise<void>;
@@ -747,6 +791,10 @@ export interface IndexedDbLibraryStore extends LibraryStore {
   ): Promise<StoredStoryAnalysisEntry | null>;
   saveStoryAnalysis(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
   deleteStoryAnalysisForBook(bookId: string): Promise<void>;
+  getAiChapterCache(bookId: string, sectionIndex: number): Promise<StoredAiChapterCacheEntry | null>;
+  saveAiChapterCache(input: SaveAiChapterCacheInput): Promise<StoredAiChapterCacheEntry>;
+  getAiCorrections(bookId: string): Promise<StoredAiBookCorrections | null>;
+  saveAiCorrections(input: SaveAiBookCorrectionsInput): Promise<StoredAiBookCorrections>;
   getAiSettings(): Promise<StoredAiSettings | null>;
   saveAiSettings(input: SaveAiSettingsInput): Promise<StoredAiSettings>;
   clearAiSettings(): Promise<void>;
@@ -1482,7 +1530,11 @@ export function createIndexedDbLibraryStore(
               (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || b.key.localeCompare(a.key);
 
             const otherEntries = allEntries.filter(
-              (entry) => entry && typeof entry.key === 'string' && entry.key !== key,
+              (entry) =>
+                entry &&
+                typeof entry.key === 'string' &&
+                entry.key !== key &&
+                (entry as { recordKind?: string }).recordKind === undefined,
             );
             const keysToEvict = new Set<string>();
 
@@ -1554,6 +1606,171 @@ export function createIndexedDbLibraryStore(
         await done;
       } catch (err) {
         throw classifyStorageError(err, 'Could not remove cached story analysis from browser storage.');
+      }
+    },
+
+    async getAiChapterCache(
+      bookId: string,
+      sectionIndex: number,
+    ): Promise<StoredAiChapterCacheEntry | null> {
+      try {
+        const trimmedBookId = typeof bookId === 'string' ? bookId.trim() : '';
+        if (
+          trimmedBookId.length === 0 ||
+          trimmedBookId.length > ANALYSIS_CACHE_LIMITS.maxIdLength ||
+          !Number.isInteger(sectionIndex) ||
+          sectionIndex < 0
+        ) {
+          return null;
+        }
+        const key = buildAiChapterCacheKey(trimmedBookId, sectionIndex);
+        const db = await openDb();
+        const tx = db.transaction(STORE_ANALYSIS_CACHE, 'readonly');
+        const done = transactionComplete(tx);
+        const record = await requestToPromise<StoredAiChapterCacheEntry | undefined>(
+          tx.objectStore(STORE_ANALYSIS_CACHE).get(key) as IDBRequest<
+            StoredAiChapterCacheEntry | undefined
+          >,
+        );
+        await done;
+        if (
+          !record ||
+          typeof record !== 'object' ||
+          record.recordKind !== 'ai-chapter' ||
+          record.bookId !== trimmedBookId ||
+          typeof record.requestKey !== 'string' ||
+          !record.response ||
+          record.response.source !== 'ai'
+        ) {
+          return null;
+        }
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read cached AI chapter analysis from browser storage.');
+      }
+    },
+
+    async saveAiChapterCache(input: SaveAiChapterCacheInput): Promise<StoredAiChapterCacheEntry> {
+      try {
+        const bookId = typeof input.bookId === 'string' ? input.bookId.trim() : '';
+        if (bookId.length === 0 || bookId.length > ANALYSIS_CACHE_LIMITS.maxIdLength) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache AI chapter analysis: invalid book identifier.');
+        }
+        if (!Number.isInteger(input.sectionIndex) || input.sectionIndex < 0) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache AI chapter analysis: invalid section index.');
+        }
+        const requestKey = typeof input.requestKey === 'string' ? input.requestKey.trim() : '';
+        if (requestKey.length === 0) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache AI chapter analysis: missing request key.');
+        }
+        const updatedAt =
+          typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt)
+            ? input.updatedAt
+            : Date.now();
+        const record: StoredAiChapterCacheEntry = {
+          key: buildAiChapterCacheKey(bookId, input.sectionIndex),
+          recordKind: 'ai-chapter',
+          bookId,
+          sectionIndex: input.sectionIndex,
+          requestKey,
+          response: input.response,
+          updatedAt,
+        };
+
+        const db = await openDb();
+        const tx = db.transaction([STORE_BOOKS, STORE_ANALYSIS_CACHE], 'readwrite');
+        const done = transactionComplete(tx);
+        const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
+          tx.objectStore(STORE_BOOKS).get(bookId) as IDBRequest<StoredBookMetadata | undefined>,
+        );
+        if (existingBook) {
+          tx.objectStore(STORE_ANALYSIS_CACHE).put(record);
+        }
+        await done;
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not cache AI chapter analysis in browser storage.');
+      }
+    },
+
+    async getAiCorrections(bookId: string): Promise<StoredAiBookCorrections | null> {
+      try {
+        const trimmedBookId = typeof bookId === 'string' ? bookId.trim() : '';
+        if (trimmedBookId.length === 0 || trimmedBookId.length > ANALYSIS_CACHE_LIMITS.maxIdLength) {
+          return null;
+        }
+        const key = buildAiCorrectionsKey(trimmedBookId);
+        const db = await openDb();
+        const tx = db.transaction(STORE_ANALYSIS_CACHE, 'readonly');
+        const done = transactionComplete(tx);
+        const record = await requestToPromise<StoredAiBookCorrections | undefined>(
+          tx.objectStore(STORE_ANALYSIS_CACHE).get(key) as IDBRequest<
+            StoredAiBookCorrections | undefined
+          >,
+        );
+        await done;
+        if (
+          !record ||
+          typeof record !== 'object' ||
+          record.recordKind !== 'ai-corrections' ||
+          record.bookId !== trimmedBookId
+        ) {
+          return null;
+        }
+        return {
+          key: record.key,
+          recordKind: 'ai-corrections',
+          bookId: trimmedBookId,
+          descriptions: record.descriptions && typeof record.descriptions === 'object' ? { ...record.descriptions } : {},
+          removedCharacterIds: Array.isArray(record.removedCharacterIds) ? [...record.removedCharacterIds] : [],
+          renamedCharacters:
+            record.renamedCharacters && typeof record.renamedCharacters === 'object'
+              ? { ...record.renamedCharacters }
+              : {},
+          undoneMergeIds: Array.isArray(record.undoneMergeIds) ? [...record.undoneMergeIds] : [],
+          relations: record.relations && typeof record.relations === 'object' ? { ...record.relations } : {},
+          updatedAt: typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0,
+        };
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not read AI corrections from browser storage.');
+      }
+    },
+
+    async saveAiCorrections(input: SaveAiBookCorrectionsInput): Promise<StoredAiBookCorrections> {
+      try {
+        const bookId = typeof input.bookId === 'string' ? input.bookId.trim() : '';
+        if (bookId.length === 0 || bookId.length > ANALYSIS_CACHE_LIMITS.maxIdLength) {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not save AI corrections: invalid book identifier.');
+        }
+        const updatedAt =
+          typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt)
+            ? input.updatedAt
+            : Date.now();
+        const record: StoredAiBookCorrections = {
+          key: buildAiCorrectionsKey(bookId),
+          recordKind: 'ai-corrections',
+          bookId,
+          descriptions: { ...input.descriptions },
+          removedCharacterIds: [...input.removedCharacterIds],
+          renamedCharacters: { ...input.renamedCharacters },
+          undoneMergeIds: [...input.undoneMergeIds],
+          relations: { ...input.relations },
+          updatedAt,
+        };
+
+        const db = await openDb();
+        const tx = db.transaction([STORE_BOOKS, STORE_ANALYSIS_CACHE], 'readwrite');
+        const done = transactionComplete(tx);
+        const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
+          tx.objectStore(STORE_BOOKS).get(bookId) as IDBRequest<StoredBookMetadata | undefined>,
+        );
+        if (existingBook) {
+          tx.objectStore(STORE_ANALYSIS_CACHE).put(record);
+        }
+        await done;
+        return record;
+      } catch (err) {
+        throw classifyStorageError(err, 'Could not save AI corrections to browser storage.');
       }
     },
 

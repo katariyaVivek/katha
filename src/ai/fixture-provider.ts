@@ -122,6 +122,15 @@ function validateCharacterSuggestion(value: unknown, index: number): AiCharacter
       `Invalid AI character suggestion at index ${index}: mergeWithCharacterId must be a string or null.`,
     );
   }
+  if (
+    record.splitFromCharacterId !== undefined &&
+    record.splitFromCharacterId !== null &&
+    typeof record.splitFromCharacterId !== 'string'
+  ) {
+    throw new Error(
+      `Invalid AI character suggestion at index ${index}: splitFromCharacterId must be a string or null.`,
+    );
+  }
 
   return {
     characterId: record.characterId,
@@ -129,6 +138,7 @@ function validateCharacterSuggestion(value: unknown, index: number): AiCharacter
     ...(record.aliases !== undefined ? { aliases: [...record.aliases] } : {}),
     ...(record.descriptionSoFar !== undefined ? { descriptionSoFar: record.descriptionSoFar } : {}),
     ...(record.mergeWithCharacterId !== undefined ? { mergeWithCharacterId: record.mergeWithCharacterId } : {}),
+    ...(record.splitFromCharacterId !== undefined ? { splitFromCharacterId: record.splitFromCharacterId } : {}),
   };
 }
 

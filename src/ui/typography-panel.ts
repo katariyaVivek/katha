@@ -27,6 +27,7 @@ export interface AiSettingsViewState {
   readonly maskedKey: string;
   readonly model?: string;
   readonly testState?: AiKeyTestViewState;
+  readonly requestCount?: number;
 }
 
 export interface TypographyPanelCallbacks {
@@ -135,12 +136,14 @@ export function createTypographyPanel(
     maskedKey: string;
     model: string;
     testState: AiKeyTestViewState;
+    requestCount: number;
   } = {
     enabled: false,
     hasKey: false,
     maskedKey: '',
     model: DEFAULT_ANTHROPIC_MODEL,
     testState: { status: 'idle', message: '' },
+    requestCount: 0,
   };
 
   const root = document.createElement('aside');
@@ -300,6 +303,11 @@ export function createTypographyPanel(
   const aiStatus = document.createElement('p');
   aiStatus.id = 'ai-settings-status';
   aiStatus.className = 'ai-status';
+
+  const aiRequestCount = document.createElement('p');
+  aiRequestCount.id = 'ai-request-count';
+  aiRequestCount.className = 'ai-request-count';
+  aiRequestCount.textContent = 'AI requests this session: 0';
 
   const aiEnableField = document.createElement('div');
   aiEnableField.className = 'ai-enable-field';
@@ -463,7 +471,7 @@ export function createTypographyPanel(
   aiKeyForm.append(aiKeyLabel, aiKeyInput, aiKeyError, aiKeyActions);
 
   aiSettings.append(aiEnableField, aiDisclosure, aiSavedKeyBox, aiKeyForm, aiModelField.group);
-  aiPanel.append(aiStatus, aiSettings);
+  aiPanel.append(aiStatus, aiRequestCount, aiSettings);
 
   root.append(header, displayPanel, aiPanel);
 
@@ -525,6 +533,7 @@ export function createTypographyPanel(
     aiEnableCheckbox.checked = effectiveEnabled;
     aiEnableCheckbox.disabled = !aiState.hasKey;
     aiModelField.select.value = normalizeAnthropicModel(aiState.model);
+    aiRequestCount.textContent = `AI requests this session: ${aiState.requestCount}`;
 
     if (!aiState.hasKey) {
       aiStatus.textContent = 'Status: Off — no API key saved.';
@@ -732,6 +741,10 @@ export function createTypographyPanel(
         testState: state.hasKey
           ? (state.testState ?? { status: 'idle', message: '' })
           : { status: 'idle', message: '' },
+        requestCount:
+          typeof state.requestCount === 'number' && Number.isFinite(state.requestCount) && state.requestCount >= 0
+            ? Math.floor(state.requestCount)
+            : aiState.requestCount,
       };
       syncAiStates();
     },
