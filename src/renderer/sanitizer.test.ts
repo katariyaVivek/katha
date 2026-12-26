@@ -1560,6 +1560,69 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     createSpy.mockRestore();
   });
 
+  it('preserves blob: @import rules inside extracted <style> links when wrapping SVG spine items under STRICT_EPUB_CSP', async () => {
+    const createdBlobs = new Map<string, Blob>();
+    let blobCounter = 0;
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:http://127.0.0.1/svg-import-${blobCounter++}`;
+      if (obj instanceof Blob) {
+        createdBlobs.set(url, obj);
+      }
+      return url;
+    });
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          const styleEl = new FakeElement(
+            'style',
+            {},
+            {
+              namespaceURI: 'http://www.w3.org/2000/svg',
+              textContent:
+                '@import url("blob:http://127.0.0.1/style-css-1"); @import url("https://evil.example/remote.css");',
+            },
+          );
+          const groupEl = new FakeElement('g', { id: 'first' }, { namespaceURI: 'http://www.w3.org/2000/svg' });
+          const svg = new FakeElement(
+            'svg',
+            { viewBox: '0 0 360 110' },
+            { namespaceURI: 'http://www.w3.org/2000/svg' },
+          );
+          svg.appendChild(styleEl);
+          svg.appendChild(groupEl);
+          return new FakeDocument(svg);
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<svg/>', 'image/svg+xml', { wrapSvgInXhtml: true });
+    expect(result.mediaType).toBe('application/xhtml+xml');
+    expect(result.content).toContain('<head><meta http-equiv="Content-Security-Policy"');
+    expect(result.content).toContain(STRICT_EPUB_CSP);
+    expect(result.content).toContain('<meta name="viewport" content="width=360, height=110"></meta>');
+    expect(result.content).toContain('<link rel="stylesheet" href="blob:http://127.0.0.1/svg-import-0"></link>');
+    expect(result.content).toContain('<link rel="stylesheet" href="blob:http://127.0.0.1/svg-import-1"></link>');
+    expect(result.content).not.toContain('<style');
+    expect(result.content).toContain('<body><svg viewBox="0 0 360 110"><g id="first"></g></svg></body>');
+
+    const extractedCssBlob = createdBlobs.get('blob:http://127.0.0.1/svg-import-0');
+    expect(extractedCssBlob).toBeDefined();
+    const extractedCssText = await extractedCssBlob!.text();
+    expect(extractedCssText).toContain('@import url("blob:http://127.0.0.1/style-css-1");');
+    expect(extractedCssText).not.toContain('evil.example');
+
+    createSpy.mockRestore();
+  });
+
   it('returns a minimal XHTML fallback with <head> CSP on SVG or XML parse errors', () => {
     vi.stubGlobal(
       'DOMParser',

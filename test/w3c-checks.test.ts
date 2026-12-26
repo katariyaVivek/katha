@@ -104,6 +104,11 @@ interface MockPageOptions {
   getBookmarksCountText?: () => string;
   getBookmarkJumpCount?: () => number;
   onBookmarkJumpClick?: (index: number) => void;
+  isReadAloudPressed?: () => boolean;
+  onReadAloudToggle?: () => void;
+  onReadAloudStop?: () => void;
+  getMolAudioLatest?: () => Record<string, unknown> | null;
+  onMolAudioSeek?: (time: number, dispatchTimeUpdate: boolean) => boolean;
 }
 
 async function loadChecksModule(): Promise<W3cChecksModule> {
@@ -204,6 +209,11 @@ function createMockPage(options: MockPageOptions = {}) {
     getBookmarksCountText,
     getBookmarkJumpCount,
     onBookmarkJumpClick,
+    isReadAloudPressed,
+    onReadAloudToggle,
+    onReadAloudStop,
+    getMolAudioLatest,
+    onMolAudioSeek,
   } = options;
   let tocPanelVisible = false;
   let currentViewport = { width: 1280, height: 800 };
@@ -228,6 +238,9 @@ function createMockPage(options: MockPageOptions = {}) {
       getAttribute: async (attr: string) => {
         if (selector === '#bookmark-toggle' && attr === 'aria-pressed') {
           return getBookmarkPressed?.() ?? 'false';
+        }
+        if (selector === '#read-aloud-toggle' && attr === 'aria-pressed') {
+          return isReadAloudPressed?.() ? 'true' : 'false';
         }
         return null;
       },
@@ -263,6 +276,10 @@ function createMockPage(options: MockPageOptions = {}) {
           onBookmarkToggle?.();
         } else if (selector === '#bookmarks-toggle') {
           onBookmarksToggle?.();
+        } else if (selector === '#read-aloud-toggle') {
+          onReadAloudToggle?.();
+        } else if (selector === '#read-aloud-stop') {
+          onReadAloudStop?.();
         } else if (selector === '#orientation-hint-dismiss') {
           onOrientationDismiss?.();
         } else if (selector === '#fxl-zoom-in' || selector === '#fxl-zoom-out' || selector === '#fxl-zoom-reset') {
@@ -320,6 +337,17 @@ function createMockPage(options: MockPageOptions = {}) {
           return undefined;
         }
         return getMailtoClicks ? getMailtoClicks() : [];
+      }
+      if (src.includes('__kathaMolAudioTracker')) {
+        if (src.includes('OriginalAudio')) {
+          return undefined;
+        }
+        if (src.includes('seekLatest')) {
+          return onMolAudioSeek ? onMolAudioSeek(44.9, true) : true;
+        }
+        if (src.includes('getLatest')) {
+          return getMolAudioLatest ? getMolAudioLatest() : null;
+        }
       }
       if (src.includes('#toc-list')) {
         return tocResult;
@@ -2910,5 +2938,99 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await check.run(createCtx(makePage('connected-anchor')))).pass).toBe(false);
       expect((await check.run(createCtx(makePage('no-dialog')))).pass).toBe(false);
     }, 10_000);
+  });
+
+  describe('mol-timing-synchronization_svg and mol-timing-synchronization_svg-fxl', () => {
+    for (const { id, expectFxl } of [
+      { id: 'mol-timing-synchronization_svg', expectFxl: false },
+      { id: 'mol-timing-synchronization_svg-fxl', expectFxl: true },
+    ] as const) {
+      it(`${id} passes on full SVG media overlay lifecycle and fails when SVG styling, root class, or engine is missing`, async () => {
+        const check = await getCheck(id);
+
+        const makePage = (
+          mode: 'pass' | 'missing-import-css' | 'missing-svg-pb-class' | 'missing-fxl' | 'stale-stop',
+        ) => {
+          let onSvgSection = false;
+          let playing = false;
+          let activeId: 'first' | 'second' | null = null;
+
+          const introFrame = createMockFrame(() => false, 'blob:http://127.0.0.1/content_001.xhtml');
+          const svgFrame = createMockFrame((fnSource: string, arg?: unknown) => {
+            if (fnSource.includes('svg.contains(excerpt)')) {
+              return true;
+            }
+            if (fnSource.includes('hasSvg:')) {
+              return {
+                hasSvg: true,
+                width: 360,
+                height: 110,
+                fontSize: mode === 'missing-import-css' ? '16px' : '5px',
+                fill: 'rgb(0, 0, 0)',
+              };
+            }
+            if (fnSource.includes('firstStillActive')) {
+              const targetId = arg as string | null;
+              if (!activeId || (targetId && activeId !== targetId)) return null;
+              return {
+                id: activeId,
+                classes: ['-epub-media-overlay-active', 'active-item'],
+                htmlClasses: ['rendered-with-mo'],
+                svgClasses: mode === 'missing-svg-pb-class' ? [] : ['rendered-with-mo'],
+                bg: 'rgb(251, 244, 239)',
+                textFontWeight: '700',
+                firstStillActive: false,
+                hasReadAloudAttr: false,
+              };
+            }
+            if (fnSource.includes('hasSvgPb')) {
+              if (mode === 'stale-stop') return false;
+              return !playing && activeId === null;
+            }
+            return null;
+          }, 'blob:http://127.0.0.1/mobydick.svg');
+
+          return createMockPage({
+            hasFxl: expectFxl && mode !== 'missing-fxl',
+            getFrames: () => (onSvgSection ? [svgFrame] : [introFrame]),
+            onNextSection: () => {
+              onSvgSection = true;
+            },
+            isReadAloudPressed: () => playing,
+            onReadAloudToggle: () => {
+              playing = true;
+              activeId = 'first';
+            },
+            onReadAloudStop: () => {
+              playing = false;
+              activeId = null;
+            },
+            getMolAudioLatest: () => ({
+              count: 1,
+              src: 'blob:http://127.0.0.1/mobydick.mp3',
+              readyState: 4,
+              duration: 87.85,
+              currentTime: 30,
+              paused: false,
+              ended: false,
+              decodedBytes: 4096,
+              error: null,
+            }),
+            onMolAudioSeek: () => {
+              activeId = 'second';
+              return true;
+            },
+          });
+        };
+
+        expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
+        expect((await check.run(createCtx(makePage('missing-import-css')))).pass).toBe(false);
+        expect((await check.run(createCtx(makePage('missing-svg-pb-class')))).pass).toBe(false);
+        expect((await check.run(createCtx(makePage('stale-stop')))).pass).toBe(false);
+        if (expectFxl) {
+          expect((await check.run(createCtx(makePage('missing-fxl')))).pass).toBe(false);
+        }
+      }, 15_000);
+    }
   });
 });
