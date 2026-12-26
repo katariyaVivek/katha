@@ -931,19 +931,25 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await expect(externalDialog).toBeVisible();
     const extSnapshot = await externalDialog.ariaSnapshot();
     expect(extSnapshot).toContain('heading "Open external link?"');
+    expect(extSnapshot).toContain('region "Open external link?"');
     expect(extSnapshot).toContain('button "Open link"');
     expect(extSnapshot).toContain('button "Cancel"');
     expect(extSnapshot).toContain('https://example.org/harbor-guide');
 
+    const externalDialogBody = externalDialog.getByRole('region', { name: 'Open external link?' });
     const openLinkBtn = externalDialog.getByRole('button', { name: 'Open link' });
     const cancelLinkBtn = externalDialog.getByRole('button', { name: 'Cancel' });
 
+    await page.keyboard.press('Tab');
+    await expect(externalDialogBody).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(openLinkBtn).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(cancelLinkBtn).toBeFocused();
     await page.keyboard.press('Shift+Tab');
     await expect(openLinkBtn).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(externalDialogBody).toBeFocused();
 
     // Escape dismisses without calling window.open
     await page.keyboard.press('Escape');
@@ -957,6 +963,8 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await webLink.focus();
     await page.keyboard.press('Enter');
     await expect(externalDialog).toBeVisible();
+    await page.keyboard.press('Tab');
+    await expect(externalDialogBody).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(openLinkBtn).toBeFocused();
     await page.keyboard.press('Enter');
