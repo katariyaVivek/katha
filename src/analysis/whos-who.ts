@@ -76,15 +76,30 @@ const HONORIFIC_TOKENS = new Set([
   'the',
 ]);
 
+export const MAX_SECTION_TITLE_LENGTH = 256;
+
+function clampSectionTitle(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLength) {
+    return trimmed;
+  }
+  let end = maxLength;
+  const lastCodeUnit = trimmed.charCodeAt(end - 1);
+  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+    end -= 1;
+  }
+  return trimmed.slice(0, end).trimEnd();
+}
+
 function resolveSectionTitle(
   sections: readonly Pick<SectionInfo, 'index' | 'title'>[],
   sectionIndex: number,
 ): string {
   const rawTitle = sections[sectionIndex]?.title;
   if (typeof rawTitle === 'string') {
-    const trimmed = rawTitle.trim();
-    if (trimmed.length > 0) {
-      return trimmed;
+    const clamped = clampSectionTitle(rawTitle, MAX_SECTION_TITLE_LENGTH);
+    if (clamped.length > 0) {
+      return clamped;
     }
   }
   return `Section ${sectionIndex + 1}`;

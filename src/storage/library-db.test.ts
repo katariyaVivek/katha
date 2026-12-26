@@ -1628,4 +1628,506 @@ describe('IndexedDB library storage', () => {
       expect((err as Error).message).not.toContain(testPlaceholderKey);
     }
   });
+
+  it('bounds oversized story analysis payloads by character count, alias count, string lengths, and serialized bytes', async () => {
+    const store = createIndexedDbLibraryStore('katha-bounded-analysis-db', createMockIdbFactory());
+    const book = await store.saveBook({
+      id: 'book-hostile',
+      title: 'Hostile EPUB',
+      authors: ['Adversary'],
+      fileName: 'hostile.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+
+    const oversizedCharacters = Array.from({ length: 600 }, (_, i) => ({
+      id: `char-${i}-${'x'.repeat(200)}`,
+      mainName: `Character ${i} ${'N'.repeat(200)}`,
+      aliases: Array.from({ length: 40 }, (_, j) => `Alias ${i}-${j} ${'A'.repeat(200)}`),
+      firstAppearanceOffset: i * 10,
+      lastAppearanceOffset: i * 10 + 5,
+      mentionCount: 600 - i,
+      firstAppearance: {
+        sectionIndex: 0,
+        characterOffset: i * 10,
+        sectionTitle: `Chapter 1 ${'T'.repeat(4096)}`,
+      },
+      lastAppearance: {
+        sectionIndex: 0,
+        characterOffset: i * 10 + 5,
+        sectionTitle: `Chapter 1 ${'Z'.repeat(4096)}`,
+      },
+    }));
+
+    const saved = await store.saveStoryAnalysis({
+      bookId: book.id,
+      sectionIndex: 0,
+      characterOffset: 5000,
+      textLength: 5000,
+      characters: oversizedCharacters,
+      updatedAt: 1000,
+    });
+
+    expect(saved.characters.length).toBeGreaterThan(0);
+    expect(saved.characters.length).toBeLessThanOrEqual(200);
+    for (const character of saved.characters) {
+      expect(character.id.length).toBeLessThanOrEqual(128);
+      expect(character.mainName.length).toBeLessThanOrEqual(128);
+      expect(character.aliases.length).toBeLessThanOrEqual(16);
+      for (const alias of character.aliases) {
+        expect(alias.length).toBeLessThanOrEqual(128);
+      }
+      expect(character.firstAppearance.sectionTitle.length).toBeLessThanOrEqual(256);
+      expect(character.lastAppearance.sectionTitle.length).toBeLessThanOrEqual(256);
+    }
+
+    const serializedBytes = new TextEncoder().encode(JSON.stringify(saved)).byteLength;
+    expect(serializedBytes).toBeLessThanOrEqual(64 * 1024);
+
+    const loaded = await store.getStoryAnalysis(book.id, 0, 5000);
+    expect(loaded).toEqual(saved);
+
+    // Rejects oversized bookId
+    await expect(
+      store.saveStoryAnalysis({
+        bookId: 'b'.repeat(129),
+        sectionIndex: 0,
+        characterOffset: 0,
+        textLength: 0,
+        characters: [],
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+  });
+
+  it('evicts oldest analysisCache entries across all books to enforce global entry and byte caps', async () => {
+    const store = createIndexedDbLibraryStore('katha-global-analysis-cap-db', createMockIdbFactory(), {
+      maxAnalysisCacheEntriesPerBook: 10,
+      maxAnalysisCacheEntries: 4,
+      maxAnalysisCacheEntryBytes: 64 * 1024,
+      maxAnalysisCacheBytes: 64 * 1024,
+    });
+
+    const bookIds = ['book-1', 'book-2', 'book-3'];
+    for (let i = 0; i < bookIds.length; i += 1) {
+      await store.saveBook({
+        id: bookIds[i]!,
+        title: `Book ${i + 1}`,
+        authors: ['Author'],
+        fileName: `book-${i + 1}.epub`,
+        data: new Uint8Array([i + 1, i + 2]),
+      });
+    }
+
+    // Save 6 entries across 3 books with strictly increasing timestamps
+    await store.saveStoryAnalysis({
+      bookId: 'book-1',
+      sectionIndex: 0,
+      characterOffset: 10,
+      textLength: 10,
+      characters: [],
+      updatedAt: 100,
+    });
+    await store.saveStoryAnalysis({
+      bookId: 'book-2',
+      sectionIndex: 0,
+      characterOffset: 10,
+      textLength: 10,
+      characters: [],
+      updatedAt: 200,
+    });
+    await store.saveStoryAnalysis({
+      bookId: 'book-3',
+      sectionIndex: 0,
+      characterOffset: 10,
+      textLength: 10,
+      characters: [],
+      updatedAt: 300,
+    });
+    await store.saveStoryAnalysis({
+      bookId: 'book-1',
+      sectionIndex: 0,
+      characterOffset: 20,
+      textLength: 20,
+      characters: [],
+      updatedAt: 400,
+    });
+    await store.saveStoryAnalysis({
+      bookId: 'book-2',
+      sectionIndex: 0,
+      characterOffset: 20,
+      textLength: 20,
+      characters: [],
+      updatedAt: 500,
+    });
+    await store.saveStoryAnalysis({
+      bookId: 'book-3',
+      sectionIndex: 0,
+      characterOffset: 20,
+      textLength: 20,
+      characters: [],
+      updatedAt: 600,
+    });
+
+    // Oldest 2 entries globally (updatedAt 100 and 200) must be evicted
+    expect(await store.getStoryAnalysis('book-1', 0, 10)).toBeNull();
+    expect(await store.getStoryAnalysis('book-2', 0, 10)).toBeNull();
+
+    // Newest 4 entries remain
+    expect(await store.getStoryAnalysis('book-3', 0, 10)).not.toBeNull();
+    expect(await store.getStoryAnalysis('book-1', 0, 20)).not.toBeNull();
+    expect(await store.getStoryAnalysis('book-2', 0, 20)).not.toBeNull();
+    expect(await store.getStoryAnalysis('book-3', 0, 20)).not.toBeNull();
+
+    // Global byte cap evicts oldest entries across books when serialized bytes would exceed maxAnalysisCacheBytes
+    const byteStore = createIndexedDbLibraryStore('katha-global-analysis-bytes-db', createMockIdbFactory(), {
+      maxAnalysisCacheEntriesPerBook: 10,
+      maxAnalysisCacheEntries: 50,
+      maxAnalysisCacheEntryBytes: 2048,
+      maxAnalysisCacheBytes: 3000,
+    });
+    await byteStore.saveBook({
+      id: 'b-a',
+      title: 'Book A',
+      authors: ['Author'],
+      fileName: 'a.epub',
+      data: new Uint8Array([1]),
+    });
+    await byteStore.saveBook({
+      id: 'b-b',
+      title: 'Book B',
+      authors: ['Author'],
+      fileName: 'b.epub',
+      data: new Uint8Array([2]),
+    });
+
+    const makeChars = (prefix: string) =>
+      Array.from({ length: 4 }, (_, idx) => ({
+        id: `${prefix}-${idx}`,
+        mainName: `${prefix} Character ${idx} ${'X'.repeat(60)}`,
+        aliases: [`${prefix} Alias ${idx} ${'Y'.repeat(60)}`],
+        firstAppearanceOffset: idx,
+        lastAppearanceOffset: idx + 1,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: idx, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: idx + 1, sectionTitle: 'Chapter 1' },
+      }));
+
+    await byteStore.saveStoryAnalysis({
+      bookId: 'b-a',
+      sectionIndex: 0,
+      characterOffset: 10,
+      textLength: 10,
+      characters: makeChars('one'),
+      updatedAt: 100,
+    });
+    await byteStore.saveStoryAnalysis({
+      bookId: 'b-b',
+      sectionIndex: 0,
+      characterOffset: 10,
+      textLength: 10,
+      characters: makeChars('two'),
+      updatedAt: 200,
+    });
+    await byteStore.saveStoryAnalysis({
+      bookId: 'b-a',
+      sectionIndex: 0,
+      characterOffset: 20,
+      textLength: 20,
+      characters: makeChars('three'),
+      updatedAt: 300,
+    });
+
+    // Entry 1 (oldest) must have been evicted so total bytes remain <= 3000
+    expect(await byteStore.getStoryAnalysis('b-a', 0, 10)).toBeNull();
+    const keptTwo = await byteStore.getStoryAnalysis('b-b', 0, 10);
+    const keptThree = await byteStore.getStoryAnalysis('b-a', 0, 20);
+    expect(keptThree).not.toBeNull();
+    const totalKeptBytes =
+      (keptTwo ? new TextEncoder().encode(JSON.stringify(keptTwo)).byteLength : 0) +
+      new TextEncoder().encode(JSON.stringify(keptThree)).byteLength;
+    expect(totalKeptBytes).toBeLessThanOrEqual(3000);
+  });
+
+  it('enforces ID length limits and per-book/global count caps for bookmarks and highlights while allowing in-place updates', async () => {
+    const factory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-secondary-caps-db', factory, {
+      maxBookmarksPerBook: 2,
+      maxTotalBookmarks: 3,
+      maxHighlightsPerBook: 2,
+      maxTotalHighlights: 3,
+    });
+
+    const bookA = await store.saveBook({
+      id: 'book-a',
+      title: 'Book A',
+      authors: ['Author A'],
+      fileName: 'a.epub',
+      data: new Uint8Array([1, 2]),
+    });
+    const bookB = await store.saveBook({
+      id: 'book-b',
+      title: 'Book B',
+      authors: ['Author B'],
+      fileName: 'b.epub',
+      data: new Uint8Array([3, 4]),
+    });
+
+    // Oversized id and bookId rejected with STORAGE_ERROR
+    await expect(
+      store.saveBookmark({
+        id: 'i'.repeat(129),
+        bookId: bookA.id,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Ch 1',
+        snippet: 'Snippet',
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+
+    await expect(
+      store.saveBookmark({
+        bookId: 'b'.repeat(129),
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Ch 1',
+        snippet: 'Snippet',
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+
+    await expect(
+      store.saveHighlight({
+        id: 'h'.repeat(129),
+        bookId: bookA.id,
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:5)',
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Ch 1',
+        text: 'Passage',
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+
+    await expect(
+      store.saveHighlight({
+        bookId: 'b'.repeat(129),
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:5)',
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Ch 1',
+        text: 'Passage',
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+
+    // Bookmarks: fill bookA to per-book cap (2)
+    const bmA1 = await store.saveBookmark({
+      id: 'bm-a-1',
+      bookId: bookA.id,
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Ch 1',
+      snippet: 'One',
+    });
+    await store.saveBookmark({
+      id: 'bm-a-2',
+      bookId: bookA.id,
+      cfi: 'epubcfi(/6/2!/4/2/1:10)',
+      sectionIndex: 0,
+      characterOffset: 10,
+      sectionTitle: 'Ch 1',
+      snippet: 'Two',
+    });
+
+    // Third new bookmark in bookA exceeds maxBookmarksPerBook (2)
+    await expect(
+      store.saveBookmark({
+        id: 'bm-a-3',
+        bookId: bookA.id,
+        cfi: 'epubcfi(/6/2!/4/2/1:20)',
+        sectionIndex: 0,
+        characterOffset: 20,
+        sectionTitle: 'Ch 1',
+        snippet: 'Three',
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+
+    // In-place update for existing bookmark ID succeeds even at per-book cap
+    const updatedBmA1 = await store.saveBookmark({
+      ...bmA1,
+      snippet: 'Updated one',
+    });
+    expect(updatedBmA1.snippet).toBe('Updated one');
+
+    // Fill global bookmark cap (3) via bookB
+    await store.saveBookmark({
+      id: 'bm-b-1',
+      bookId: bookB.id,
+      cfi: 'epubcfi(/6/2!/4/2/1:0)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Ch 1',
+      snippet: 'B One',
+    });
+
+    // Second bookmark in bookB exceeds maxTotalBookmarks (3)
+    await expect(
+      store.saveBookmark({
+        id: 'bm-b-2',
+        bookId: bookB.id,
+        cfi: 'epubcfi(/6/2!/4/2/1:10)',
+        sectionIndex: 0,
+        characterOffset: 10,
+        sectionTitle: 'Ch 1',
+        snippet: 'B Two',
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+
+    // In-place update still succeeds at global cap
+    const updatedAtGlobalCap = await store.saveBookmark({
+      ...bmA1,
+      snippet: 'Updated at global cap',
+    });
+    expect(updatedAtGlobalCap.snippet).toBe('Updated at global cap');
+
+    // Highlights: fill bookA to per-book cap (2)
+    const hlA1 = await store.saveHighlight({
+      id: 'hl-a-1',
+      bookId: bookA.id,
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:5)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Ch 1',
+      text: 'Quote one',
+      note: 'Note 1',
+    });
+    await store.saveHighlight({
+      id: 'hl-a-2',
+      bookId: bookA.id,
+      cfi: 'epubcfi(/6/2!/4/2,/1:10,/1:15)',
+      sectionIndex: 0,
+      characterOffset: 10,
+      sectionTitle: 'Ch 1',
+      text: 'Quote two',
+    });
+
+    // Third new highlight in bookA exceeds maxHighlightsPerBook (2)
+    await expect(
+      store.saveHighlight({
+        id: 'hl-a-3',
+        bookId: bookA.id,
+        cfi: 'epubcfi(/6/2!/4/2,/1:20,/1:25)',
+        sectionIndex: 0,
+        characterOffset: 20,
+        sectionTitle: 'Ch 1',
+        text: 'Quote three',
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+
+    // In-place update for existing highlight ID succeeds even at per-book cap
+    const updatedHlA1 = await store.saveHighlight({
+      ...hlA1,
+      note: 'Updated note',
+    });
+    expect(updatedHlA1.note).toBe('Updated note');
+
+    // Fill global highlight cap (3) via bookB
+    await store.saveHighlight({
+      id: 'hl-b-1',
+      bookId: bookB.id,
+      cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:5)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Ch 1',
+      text: 'B Quote one',
+    });
+
+    // Second highlight in bookB exceeds maxTotalHighlights (3)
+    await expect(
+      store.saveHighlight({
+        id: 'hl-b-2',
+        bookId: bookB.id,
+        cfi: 'epubcfi(/6/2!/4/2,/1:10,/1:15)',
+        sectionIndex: 0,
+        characterOffset: 10,
+        sectionTitle: 'Ch 1',
+        text: 'B Quote two',
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+
+    // Concurrent tab writes cannot bypass bookmark or highlight caps
+    const raceFactory = createMockIdbFactory();
+    const tabA = createIndexedDbLibraryStore('katha-secondary-race-db', raceFactory, {
+      maxBookmarksPerBook: 1,
+      maxTotalBookmarks: 1,
+      maxHighlightsPerBook: 1,
+      maxTotalHighlights: 1,
+    });
+    const tabB = createIndexedDbLibraryStore('katha-secondary-race-db', raceFactory, {
+      maxBookmarksPerBook: 1,
+      maxTotalBookmarks: 1,
+      maxHighlightsPerBook: 1,
+      maxTotalHighlights: 1,
+    });
+
+    const raceBook = await tabA.saveBook({
+      id: 'race-cap-book',
+      title: 'Race Cap Book',
+      authors: ['Author'],
+      fileName: 'race-cap.epub',
+      data: new Uint8Array([9, 8]),
+    });
+    await tabB.listBooks();
+
+    const bmRace = await Promise.allSettled([
+      tabA.saveBookmark({
+        id: 'race-bm-a',
+        bookId: raceBook.id,
+        cfi: 'epubcfi(/6/2!/4/2/1:0)',
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Ch 1',
+        snippet: 'A',
+      }),
+      tabB.saveBookmark({
+        id: 'race-bm-b',
+        bookId: raceBook.id,
+        cfi: 'epubcfi(/6/2!/4/2/1:5)',
+        sectionIndex: 0,
+        characterOffset: 5,
+        sectionTitle: 'Ch 1',
+        snippet: 'B',
+      }),
+    ]);
+    expect(bmRace.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const bmRejected = bmRace.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(bmRejected).toHaveLength(1);
+    expect(bmRejected[0]!.reason).toMatchObject({ code: 'QUOTA_EXCEEDED' });
+    expect(await tabA.listBookmarks(raceBook.id)).toHaveLength(1);
+
+    const hlRace = await Promise.allSettled([
+      tabA.saveHighlight({
+        id: 'race-hl-a',
+        bookId: raceBook.id,
+        cfi: 'epubcfi(/6/2!/4/2,/1:0,/1:4)',
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionTitle: 'Ch 1',
+        text: 'Quote A',
+      }),
+      tabB.saveHighlight({
+        id: 'race-hl-b',
+        bookId: raceBook.id,
+        cfi: 'epubcfi(/6/2!/4/2,/1:5,/1:9)',
+        sectionIndex: 0,
+        characterOffset: 5,
+        sectionTitle: 'Ch 1',
+        text: 'Quote B',
+      }),
+    ]);
+    expect(hlRace.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+    const hlRejected = hlRace.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+    expect(hlRejected).toHaveLength(1);
+    expect(hlRejected[0]!.reason).toMatchObject({ code: 'QUOTA_EXCEEDED' });
+    expect(await tabA.listHighlights(raceBook.id)).toHaveLength(1);
+  });
 });
