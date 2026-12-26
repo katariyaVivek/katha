@@ -1,4 +1,9 @@
 import {
+  ANTHROPIC_MODEL_OPTIONS,
+  DEFAULT_ANTHROPIC_MODEL,
+  normalizeAnthropicModel,
+} from '../ai';
+import {
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
   FONT_SIZE_STEP,
@@ -11,10 +16,17 @@ import {
 
 export type SettingsPanelTab = 'display' | 'ai';
 
+export interface AiKeyTestViewState {
+  readonly status: 'idle' | 'testing' | 'success' | 'error';
+  readonly message: string;
+}
+
 export interface AiSettingsViewState {
   readonly enabled: boolean;
   readonly hasKey: boolean;
   readonly maskedKey: string;
+  readonly model?: string;
+  readonly testState?: AiKeyTestViewState;
 }
 
 export interface TypographyPanelCallbacks {
@@ -24,6 +36,8 @@ export interface TypographyPanelCallbacks {
   readonly onSaveAiKey?: (apiKey: string) => void;
   readonly onRemoveAiKey?: () => void;
   readonly onToggleAiEnabled?: (enabled: boolean) => void;
+  readonly onSelectAiModel?: (model: string) => void;
+  readonly onTestAiKey?: () => void;
 }
 
 export interface TypographyPanel {
@@ -115,10 +129,18 @@ export function createTypographyPanel(
   let currentTheme: ReadingTheme = initialTheme;
   let typographyDisabled = false;
   let activeTab: SettingsPanelTab = 'display';
-  let aiState: AiSettingsViewState = {
+  let aiState: {
+    enabled: boolean;
+    hasKey: boolean;
+    maskedKey: string;
+    model: string;
+    testState: AiKeyTestViewState;
+  } = {
     enabled: false,
     hasKey: false,
     maskedKey: '',
+    model: DEFAULT_ANTHROPIC_MODEL,
+    testState: { status: 'idle', message: '' },
   };
 
   const root = document.createElement('aside');
@@ -339,6 +361,17 @@ export function createTypographyPanel(
 
   aiDisclosure.append(aiDisclosureTitle, aiDisclosureList);
 
+  const aiModelField = createSelectField(
+    'ai-model-select',
+    'Model',
+    ANTHROPIC_MODEL_OPTIONS.map((option) => ({ value: option.id, label: option.label })),
+    DEFAULT_ANTHROPIC_MODEL,
+    (model) => {
+      aiState = { ...aiState, model: normalizeAnthropicModel(model) };
+      callbacks.onSelectAiModel?.(aiState.model);
+    },
+  );
+
   const aiSavedKeyBox = document.createElement('div');
   aiSavedKeyBox.id = 'ai-saved-key-box';
   aiSavedKeyBox.className = 'ai-saved-key-box';
@@ -348,11 +381,41 @@ export function createTypographyPanel(
   aiSavedKeyMask.id = 'ai-saved-key-mask';
   aiSavedKeyMask.className = 'ai-saved-key-mask';
 
-  const aiSavedKeyNote = document.createElement('p');
-  aiSavedKeyNote.className = 'ai-saved-key-note';
-  aiSavedKeyNote.textContent = 'Stored only in this browser (IndexedDB). No network test was performed.';
+  const aiTestKeyNote = document.createElement('p');
+  aiTestKeyNote.id = 'ai-test-key-note';
+  aiTestKeyNote.className = 'ai-test-key-note';
+  aiTestKeyNote.textContent =
+    'Stored only in this browser. Testing sends one small request to Anthropic and bills your account.';
 
-  aiSavedKeyBox.append(aiSavedKeyMask, aiSavedKeyNote);
+  const aiTestActions = document.createElement('div');
+  aiTestActions.className = 'ai-test-actions';
+
+  const aiTestButton = document.createElement('button');
+  aiTestButton.id = 'ai-test-key';
+  aiTestButton.type = 'button';
+  aiTestButton.className = 'button ai-test-button';
+  aiTestButton.textContent = 'Test key';
+  aiTestButton.setAttribute('aria-describedby', aiTestKeyNote.id);
+  aiTestButton.disabled = true;
+
+  aiTestActions.append(aiTestButton);
+
+  const aiTestStatus = document.createElement('p');
+  aiTestStatus.id = 'ai-test-status';
+  aiTestStatus.className = 'ai-test-status';
+  aiTestStatus.setAttribute('role', 'status');
+  aiTestStatus.setAttribute('aria-live', 'polite');
+  aiTestStatus.setAttribute('aria-atomic', 'true');
+  aiTestStatus.hidden = true;
+
+  const aiTestError = document.createElement('p');
+  aiTestError.id = 'ai-test-error';
+  aiTestError.className = 'ai-key-error ai-test-error';
+  aiTestError.setAttribute('role', 'alert');
+  aiTestError.setAttribute('aria-atomic', 'true');
+  aiTestError.hidden = true;
+
+  aiSavedKeyBox.append(aiSavedKeyMask, aiTestKeyNote, aiTestActions, aiTestStatus, aiTestError);
 
   const aiKeyForm = document.createElement('form');
   aiKeyForm.id = 'ai-key-form';
@@ -399,7 +462,7 @@ export function createTypographyPanel(
   aiKeyActions.append(aiSaveButton, aiRemoveButton);
   aiKeyForm.append(aiKeyLabel, aiKeyInput, aiKeyError, aiKeyActions);
 
-  aiSettings.append(aiEnableField, aiDisclosure, aiSavedKeyBox, aiKeyForm);
+  aiSettings.append(aiEnableField, aiDisclosure, aiSavedKeyBox, aiKeyForm, aiModelField.group);
   aiPanel.append(aiStatus, aiSettings);
 
   root.append(header, displayPanel, aiPanel);
@@ -461,12 +524,20 @@ export function createTypographyPanel(
     const effectiveEnabled = aiState.hasKey && aiState.enabled;
     aiEnableCheckbox.checked = effectiveEnabled;
     aiEnableCheckbox.disabled = !aiState.hasKey;
+    aiModelField.select.value = normalizeAnthropicModel(aiState.model);
 
     if (!aiState.hasKey) {
       aiStatus.textContent = 'Status: Off — no API key saved.';
       aiSavedKeyBox.hidden = true;
       aiSavedKeyMask.textContent = '';
       aiRemoveButton.hidden = true;
+      aiTestButton.disabled = true;
+      aiTestButton.textContent = 'Test key';
+      aiTestButton.removeAttribute('aria-busy');
+      aiTestStatus.textContent = '';
+      aiTestStatus.hidden = true;
+      aiTestError.textContent = '';
+      aiTestError.hidden = true;
     } else {
       aiStatus.textContent = effectiveEnabled
         ? `Status: On — Anthropic (${aiState.maskedKey}).`
@@ -474,8 +545,50 @@ export function createTypographyPanel(
       aiSavedKeyMask.textContent = `Saved key: ${aiState.maskedKey}`;
       aiSavedKeyBox.hidden = false;
       aiRemoveButton.hidden = false;
+
+      const { status, message } = aiState.testState;
+      if (status === 'testing') {
+        aiTestButton.disabled = true;
+        aiTestButton.textContent = 'Testing…';
+        aiTestButton.setAttribute('aria-busy', 'true');
+        aiTestError.textContent = '';
+        aiTestError.hidden = true;
+        aiTestStatus.textContent = message || 'Testing Anthropic API key…';
+        aiTestStatus.hidden = false;
+      } else if (status === 'success') {
+        aiTestButton.disabled = false;
+        aiTestButton.textContent = 'Test key';
+        aiTestButton.removeAttribute('aria-busy');
+        aiTestError.textContent = '';
+        aiTestError.hidden = true;
+        aiTestStatus.textContent = message;
+        aiTestStatus.hidden = message.length === 0;
+      } else if (status === 'error') {
+        aiTestButton.disabled = false;
+        aiTestButton.textContent = 'Test key';
+        aiTestButton.removeAttribute('aria-busy');
+        aiTestStatus.textContent = '';
+        aiTestStatus.hidden = true;
+        aiTestError.textContent = message;
+        aiTestError.hidden = message.length === 0;
+      } else {
+        aiTestButton.disabled = false;
+        aiTestButton.textContent = 'Test key';
+        aiTestButton.removeAttribute('aria-busy');
+        aiTestStatus.textContent = '';
+        aiTestStatus.hidden = true;
+        aiTestError.textContent = '';
+        aiTestError.hidden = true;
+      }
     }
   };
+
+  aiTestButton.addEventListener('click', () => {
+    if (!aiState.hasKey || aiState.testState.status === 'testing') {
+      return;
+    }
+    callbacks.onTestAiKey?.();
+  });
 
   aiEnableCheckbox.addEventListener('change', () => {
     if (!aiState.hasKey) {
@@ -615,6 +728,10 @@ export function createTypographyPanel(
         enabled: state.hasKey && state.enabled,
         hasKey: state.hasKey,
         maskedKey: state.hasKey ? state.maskedKey : '',
+        model: normalizeAnthropicModel(state.model ?? aiState.model),
+        testState: state.hasKey
+          ? (state.testState ?? { status: 'idle', message: '' })
+          : { status: 'idle', message: '' },
       };
       syncAiStates();
     },

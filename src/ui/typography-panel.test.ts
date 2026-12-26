@@ -403,4 +403,97 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(onRemoveAiKey).toHaveBeenCalledTimes(1);
     expect(dom.getActiveElement()).toBe(keyInput);
   });
+
+  it('exposes model choice defaulting to claude-sonnet-5-6, shows cost note before Test key button, and renders accessible test feedback', () => {
+    const dom = installStubDocument();
+    const onSelectAiModel = vi.fn();
+    const onTestAiKey = vi.fn();
+
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onThemeChange: vi.fn(),
+      onReset: vi.fn(),
+      onSelectAiModel,
+      onTestAiKey,
+    });
+
+    const modelSelect = dom.elementsById.get('ai-model-select')!;
+    const savedKeyBox = dom.elementsById.get('ai-saved-key-box')!;
+    const costNote = dom.elementsById.get('ai-test-key-note')!;
+    const testButton = dom.elementsById.get('ai-test-key')!;
+    const testStatus = dom.elementsById.get('ai-test-status')!;
+    const testError = dom.elementsById.get('ai-test-error')!;
+
+    expect(modelSelect.value).toBe('claude-sonnet-5-6');
+    expect(testButton.disabled).toBe(true);
+    expect(testButton.getAttribute('aria-describedby')).toBe('ai-test-key-note');
+    expect(costNote.textContent).toMatch(/small request|bills your account/i);
+
+    // Cost note appears before Test key button inside saved-key box
+    const costNoteIdx = savedKeyBox.children.indexOf(costNote);
+    const testActionsIdx = savedKeyBox.children.findIndex((child) => child.children.includes(testButton));
+    expect(costNoteIdx).toBeGreaterThanOrEqual(0);
+    expect(testActionsIdx).toBeGreaterThan(costNoteIdx);
+
+    // Model selection fires callback
+    modelSelect.value = 'claude-haiku-4-5';
+    modelSelect.dispatch('change');
+    expect(onSelectAiModel).toHaveBeenCalledWith('claude-haiku-4-5');
+
+    // Clicking Test key while no key is saved does nothing
+    testButton.dispatch('click');
+    expect(onTestAiKey).not.toHaveBeenCalled();
+
+    // With key saved, Test key is enabled and invokes callback
+    panel.setAiSettings({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      model: 'claude-haiku-4-5',
+      testState: { status: 'idle', message: '' },
+    });
+    expect(testButton.disabled).toBe(false);
+    testButton.dispatch('click');
+    expect(onTestAiKey).toHaveBeenCalledTimes(1);
+
+    // Testing state disables button and announces via polite status live region
+    panel.setAiSettings({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      model: 'claude-haiku-4-5',
+      testState: { status: 'testing', message: 'Testing Anthropic API key…' },
+    });
+    expect(testButton.disabled).toBe(true);
+    expect(testButton.getAttribute('aria-busy')).toBe('true');
+    expect(testStatus.hidden).toBe(false);
+    expect(testStatus.getAttribute('role')).toBe('status');
+    expect(testError.hidden).toBe(true);
+
+    // Error state shows accessible alert and clears status region
+    panel.setAiSettings({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      model: 'claude-haiku-4-5',
+      testState: { status: 'error', message: 'Anthropic rejected your API key (401).' },
+    });
+    expect(testButton.disabled).toBe(false);
+    expect(testStatus.hidden).toBe(true);
+    expect(testError.hidden).toBe(false);
+    expect(testError.getAttribute('role')).toBe('alert');
+    expect(testError.textContent).toContain('401');
+
+    // Success state shows status and clears alert
+    panel.setAiSettings({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      model: 'claude-haiku-4-5',
+      testState: { status: 'success', message: 'Connection succeeded with claude-haiku-4-5.' },
+    });
+    expect(testError.hidden).toBe(true);
+    expect(testStatus.hidden).toBe(false);
+    expect(testStatus.textContent).toContain('Connection succeeded');
+  });
 });
