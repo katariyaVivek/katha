@@ -2,6 +2,7 @@ import {
   DEFAULT_READING_TYPOGRAPHY,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  type ReadAloudHighlightStyle,
   type ReadingFontFamily,
   type ReadingLineHeight,
   type ReadingMargins,
@@ -25,7 +26,7 @@ interface ReaderThemePalette {
 }
 
 const READ_ALOUD_HIGHLIGHT_SELECTOR =
-  'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"]';
+  'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"], .-epub-media-overlay-active';
 
 const READ_ALOUD_WORD_HIGHLIGHT_SELECTOR =
   'span[data-katha-read-aloud-word="true"], a:any-link span[data-katha-read-aloud-word="true"], a:visited span[data-katha-read-aloud-word="true"]';
@@ -302,9 +303,74 @@ export function normalizeTypography(
   };
 }
 
+interface HighlightPaletteOverride {
+  readonly highlightBg: string;
+  readonly highlightColor: string;
+  readonly highlightOutline: string;
+  readonly highlightUnderline: string;
+  readonly wordHighlightBg: string;
+  readonly wordHighlightColor: string;
+  readonly wordHighlightOutline: string;
+}
+
+const HIGHLIGHT_STYLE_OVERRIDES: Readonly<
+  Record<Exclude<ReadAloudHighlightStyle, 'default' | 'none'>, { readonly light: HighlightPaletteOverride; readonly dark: HighlightPaletteOverride }>
+> = {
+  blue: {
+    light: {
+      highlightBg: '#bfdbfe',
+      highlightColor: '#0f172a',
+      highlightOutline: '#1d4ed8',
+      highlightUnderline: '#1d4ed8',
+      wordHighlightBg: '#60a5fa',
+      wordHighlightColor: '#000000',
+      wordHighlightOutline: '#1e3a8a',
+    },
+    dark: {
+      highlightBg: '#1e3a8a',
+      highlightColor: '#ffffff',
+      highlightOutline: '#93c5fd',
+      highlightUnderline: '#93c5fd',
+      wordHighlightBg: '#60a5fa',
+      wordHighlightColor: '#000000',
+      wordHighlightOutline: '#ffffff',
+    },
+  },
+  green: {
+    light: {
+      highlightBg: '#bbf7d0',
+      highlightColor: '#052e16',
+      highlightOutline: '#15803d',
+      highlightUnderline: '#15803d',
+      wordHighlightBg: '#4ade80',
+      wordHighlightColor: '#000000',
+      wordHighlightOutline: '#14532d',
+    },
+    dark: {
+      highlightBg: '#14532d',
+      highlightColor: '#ffffff',
+      highlightOutline: '#86efac',
+      highlightUnderline: '#86efac',
+      wordHighlightBg: '#4ade80',
+      wordHighlightColor: '#000000',
+      wordHighlightOutline: '#ffffff',
+    },
+  },
+};
+
+function buildDisabledReadAloudHighlightRules(): string {
+  return `${READ_ALOUD_HIGHLIGHT_SELECTOR},
+${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
+  background-color: transparent !important;
+  outline: none !important;
+  text-decoration-line: none !important;
+}`;
+}
+
 export function buildReaderContentStyles(
   typography: ReadingTypography = DEFAULT_READING_TYPOGRAPHY,
   theme?: ReadingTheme,
+  readAloudHighlightStyle: ReadAloudHighlightStyle = 'default',
 ): string {
   const normalized = normalizeTypography(typography);
   const normalizedTheme = normalizeTheme(theme);
@@ -314,7 +380,7 @@ export function buildReaderContentStyles(
 
   const htmlFontSizeRule =
     normalized.fontSize !== DEFAULT_READING_TYPOGRAPHY.fontSize
-      ? `\nhtml {\n  font-size: ${normalized.fontSize}% !important;\n}`
+      ? `\nhtml {\n  font-size: ${normalized.fontSize}% !important;\n}\nimg:not([role="presentation"]):not([alt=""]) {\n  zoom: ${normalized.fontSize / 100};\n}`
       : '';
 
   const fontOverrideRule =
@@ -329,6 +395,48 @@ export function buildReaderContentStyles(
 
   const palette = normalizedTheme ? READER_THEME_PALETTES[normalizedTheme] : null;
   const colorSchemeValue = palette ? palette.colorScheme : 'light dark';
+
+  const resolveHighlightRules = (isDark: boolean, base: HighlightPaletteOverride): string => {
+    if (readAloudHighlightStyle === 'none') {
+      return buildDisabledReadAloudHighlightRules();
+    }
+    const chosen =
+      readAloudHighlightStyle === 'default'
+        ? base
+        : isDark
+          ? HIGHLIGHT_STYLE_OVERRIDES[readAloudHighlightStyle].dark
+          : HIGHLIGHT_STYLE_OVERRIDES[readAloudHighlightStyle].light;
+    return `${buildReadAloudHighlightRule(
+      chosen.highlightBg,
+      chosen.highlightColor,
+      chosen.highlightOutline,
+      chosen.highlightUnderline,
+    )}
+${buildReadAloudWordHighlightRule(
+  chosen.wordHighlightBg,
+  chosen.wordHighlightColor,
+  chosen.wordHighlightOutline,
+)}`;
+  };
+
+  const defaultLightHighlight: HighlightPaletteOverride = {
+    highlightBg: '#fef08a',
+    highlightColor: '#111827',
+    highlightOutline: '#92400e',
+    highlightUnderline: '#92400e',
+    wordHighlightBg: '#f59e0b',
+    wordHighlightColor: '#000000',
+    wordHighlightOutline: '#78350f',
+  };
+  const defaultDarkHighlight: HighlightPaletteOverride = {
+    highlightBg: '#4a3700',
+    highlightColor: '#ffffff',
+    highlightOutline: '#fbbf24',
+    highlightUnderline: '#fbbf24',
+    wordHighlightBg: '#fbbf24',
+    wordHighlightColor: '#000000',
+    wordHighlightOutline: '#ffffff',
+  };
 
   const themeRules = palette
     ? `html, body {
@@ -348,19 +456,8 @@ a:visited,
 a:visited :is(${THEME_CONTENT_SELECTOR}) {
   color: ${palette.visited} !important;
 }
-${buildReadAloudHighlightRule(
-  palette.highlightBg,
-  palette.highlightColor,
-  palette.highlightOutline,
-  palette.highlightUnderline,
-)}
-${buildReadAloudWordHighlightRule(
-  palette.wordHighlightBg,
-  palette.wordHighlightColor,
-  palette.wordHighlightOutline,
-)}`
-    : `${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
-${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
+${resolveHighlightRules(palette.colorScheme === 'dark', palette)}`
+    : `${resolveHighlightRules(false, defaultLightHighlight)}
 @media (prefers-color-scheme: dark) {
   body {
     color: #ece6dc;
@@ -371,18 +468,7 @@ ${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
   a:visited {
     color: #d0b3ff;
   }
-  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
-    background-color: #4a3700 !important;
-    color: #ffffff !important;
-    outline-color: #fbbf24 !important;
-    text-decoration-color: #fbbf24 !important;
-  }
-  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
-    background-color: #fbbf24 !important;
-    color: #000000 !important;
-    outline-color: #ffffff !important;
-    text-decoration-color: #000000 !important;
-  }
+  ${resolveHighlightRules(true, defaultDarkHighlight)}
 }
 @media (prefers-contrast: more) {
   body {

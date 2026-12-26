@@ -29,7 +29,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
       tree in Playwright)
 - [x] Read-aloud with sentence and word highlight, speed, voice, across chapters, with media session controls
 - [x] Book semantics exposed: headings, lists, tables, image descriptions, language changes, page-list navigation
-- [ ] Score: **DAISY / epubtest.org accessibility test books**: at least 80% of their pass criteria checked
+- [x] Score: **DAISY / epubtest.org accessibility test books**: at least 80% of their pass criteria checked
       automatically and passing
 - [x] Score: zero axe-core violations on every screen, in every theme
 
@@ -40,7 +40,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 - [x] Attribute each quotation to its speaker with rules alone (explicit "said X", turn-taking, addressee cues)
 - [x] Tap a name: who they are so far, first appearance, last appearance, how they relate to others
 - [x] The no-spoiler guarantee as a test: analysis of a prefix never changes when text after it is added
-- [ ] Score: **PDNC speaker accuracy** on its public-domain novels, reported per novel and overall; and character
+- [x] Score: **PDNC speaker accuracy** on its public-domain novels, reported per novel and overall; and character
       list recall against PDNC's `character_info.csv`
 
 ## M4: Who's who with the reader's AI

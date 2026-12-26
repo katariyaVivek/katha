@@ -10,6 +10,7 @@ import type { ReadAloudState } from '../speech/read-aloud';
 
 export interface ReaderToolbarCallbacks {
   readonly onBackToLibrary: () => void;
+  readonly onHistoryBack?: () => void;
   readonly onToggleToc: () => void;
   readonly onToggleSettings?: () => void;
   readonly onToggleSearch?: () => void;
@@ -61,6 +62,7 @@ export interface ReaderToolbar {
   focusReadAloudToggle(): void;
   setReadAloudControlsExpanded?(expanded: boolean): void;
   focusReadAloudControlsToggle?(): void;
+  setHistoryBackVisible?(visible: boolean): void;
   updateNavigationState(state: ToolbarNavigationState): void;
 }
 
@@ -80,6 +82,13 @@ export function createReaderToolbar(
   backToLibraryButton.type = 'button';
   backToLibraryButton.className = 'button';
   backToLibraryButton.textContent = 'Back to library';
+
+  const historyBackButton = document.createElement('button');
+  historyBackButton.id = 'history-back';
+  historyBackButton.type = 'button';
+  historyBackButton.className = 'button';
+  historyBackButton.setAttribute('aria-label', 'Go back to previous reading location');
+  historyBackButton.textContent = 'Go back';
 
   const tocToggleButton = document.createElement('button');
   tocToggleButton.id = 'toc-toggle';
@@ -313,6 +322,9 @@ export function createReaderToolbar(
   syncZoomControls();
 
   backToLibraryButton.addEventListener('click', callbacks.onBackToLibrary);
+  historyBackButton.addEventListener('click', () => {
+    callbacks.onHistoryBack?.();
+  });
   tocToggleButton.addEventListener('click', callbacks.onToggleToc);
   settingsToggleButton.addEventListener('click', () => {
     callbacks.onToggleSettings?.();
@@ -493,6 +505,24 @@ export function createReaderToolbar(
         readAloudControlsToggle.focus();
       } else {
         readAloudButton.focus();
+      }
+    },
+    setHistoryBackVisible(visible: boolean): void {
+      if (visible) {
+        if (historyBackButton.parentNode !== root) {
+          if (typeof root.insertBefore === 'function' && tocToggleButton.parentNode === root) {
+            root.insertBefore(historyBackButton, tocToggleButton);
+          } else {
+            root.append(historyBackButton);
+          }
+        }
+      } else {
+        if (typeof document !== 'undefined' && document.activeElement === historyBackButton) {
+          backToLibraryButton.focus();
+        }
+        if (historyBackButton.parentNode === root && typeof historyBackButton.remove === 'function') {
+          historyBackButton.remove();
+        }
       }
     },
     updateNavigationState(state: ToolbarNavigationState): void {

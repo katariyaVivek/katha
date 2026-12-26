@@ -171,6 +171,60 @@ export function enhanceDocumentSemantics(doc: Document): void {
       svg.setAttribute('role', 'img');
     }
   }
+
+  // 4. Make images with valid same-document aria-details targets keyboard-navigable to their extended description
+  const detailedImages = Array.from(doc.querySelectorAll('img[aria-details]'));
+  for (const img of detailedImages) {
+    if (isDecorativeImage(img)) {
+      continue;
+    }
+    const detailsIds = (img.getAttribute?.('aria-details') ?? '')
+      .trim()
+      .split(/\s+/)
+      .filter((token) => token.length > 0);
+    if (detailsIds.length === 0) {
+      continue;
+    }
+    const targetId = detailsIds.find((id) => Boolean(doc.getElementById?.(id)));
+    if (!targetId) {
+      continue;
+    }
+    if (img.getAttribute?.('data-katha-aria-details-bound') === 'true') {
+      continue;
+    }
+    img.setAttribute('data-katha-aria-details-bound', 'true');
+    if (!img.hasAttribute?.('tabindex') && !(typeof img.closest === 'function' && img.closest('a[href]'))) {
+      img.setAttribute('tabindex', '0');
+    }
+    if (typeof img.addEventListener === 'function') {
+      const jumpToDetails = (): void => {
+        const target = doc.getElementById?.(targetId);
+        if (!target) {
+          return;
+        }
+        const localName = (target.localName ?? target.tagName ?? '').toLowerCase();
+        const focusTarget =
+          localName === 'details' && typeof target.querySelector === 'function'
+            ? (target.querySelector('summary') ?? target)
+            : target;
+        if (typeof (focusTarget as HTMLElement).scrollIntoView === 'function') {
+          try {
+            (focusTarget as HTMLElement).scrollIntoView({ block: 'nearest' });
+          } catch {
+            // Ignore scrollIntoView errors in minimal DOM environments
+          }
+        }
+        focusElementInDocument(doc, focusTarget);
+      };
+      img.addEventListener('keydown', (event: Event) => {
+        const key = (event as KeyboardEvent).key;
+        if (key === 'Enter' || key === ' ') {
+          event.preventDefault();
+          jumpToDetails();
+        }
+      });
+    }
+  }
 }
 
 function isElementHiddenForA11y(element: Element, doc: Document): boolean {

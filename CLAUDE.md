@@ -52,6 +52,7 @@ npm run suites:fetch  # outside suites into .suites/ (needs network)
 npm run scores        # writes scores/latest.json
 npm run scores:clean  # removes stale .scores/*.json files from earlier local runs
 npm run scores:check  # fails if any score is below scores/baseline.json
+npm run scores:report # updates docs/SCORES.md PDNC report from scores/baseline.json
 ```
 
 ## Working rules

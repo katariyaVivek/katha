@@ -4,6 +4,7 @@ import {
   type BookPosition,
   type BookSentence,
   type PrefixText,
+  type ReadAloudExtractOptions,
   type SectionInfo,
 } from './contract';
 import type { FoliateRendererElement } from './foliate-lifecycle';
@@ -12,6 +13,7 @@ import {
   buildSentencePosition,
   computeSectionCharacterOffset,
   extractSectionSentencesWithLanguageRuns,
+  segmentTextIntoSentences,
   type LanguageRun,
 } from './sentence-anchor';
 import type { EPUB } from './vendor/foliate-js/epub.js';
@@ -97,16 +99,435 @@ export interface PositionTracker {
   handleRelocate(detail: RelocateDetail | undefined): void;
   readPrefixText(upTo?: BookPosition): Promise<PrefixText>;
   readSnippetAt(targetPosition?: BookPosition, maxChars?: number): Promise<string>;
-  readSectionSentences(from?: BookPosition): Promise<readonly BookSentence[]>;
+  readSectionSentences(
+    from?: BookPosition,
+    options?: ReadAloudExtractOptions,
+  ): Promise<readonly BookSentence[]>;
 }
 
 interface CachedSectionContent {
   readonly text: string;
   readonly language?: string;
   readonly languageRuns?: readonly LanguageRun[];
+  readonly doc?: Document;
 }
 
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+
+const SPEECH_BLOCK_TAGS = new Set([
+  'address',
+  'article',
+  'aside',
+  'blockquote',
+  'caption',
+  'dd',
+  'details',
+  'div',
+  'dl',
+  'dt',
+  'fieldset',
+  'figcaption',
+  'figure',
+  'footer',
+  'form',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'header',
+  'hgroup',
+  'hr',
+  'li',
+  'main',
+  'nav',
+  'ol',
+  'p',
+  'pre',
+  'section',
+  'summary',
+  'table',
+  'tbody',
+  'td',
+  'tfoot',
+  'th',
+  'thead',
+  'tr',
+  'ul',
+]);
+
+const MATH_OPERATOR_SPEECH: Readonly<Record<string, string>> = {
+  '=': 'equals',
+  '+': 'plus',
+  '-': 'minus',
+  '\u2212': 'minus',
+  '\u00d7': 'times',
+  '\u22c5': 'times',
+  '\u00f7': 'divided by',
+  '\u00b1': 'plus or minus',
+  '\u2211': 'sum',
+  '\u222b': 'integral',
+  '\u221a': 'square root',
+  '(': 'open parenthesis',
+  ')': 'close parenthesis',
+  '[': 'open bracket',
+  ']': 'close bracket',
+  '\u2264': 'less than or equal to',
+  '\u2265': 'greater than or equal to',
+  '\u2260': 'not equal to',
+  '<': 'less than',
+  '>': 'greater than',
+};
+
+const MATH_IDENT_SPEECH: Readonly<Record<string, string>> = {
+  '\u03c3': 'sigma',
+  '\u03a3': 'sigma',
+  '\u03c0': 'pi',
+  '\u03b1': 'alpha',
+  '\u03b2': 'beta',
+  '\u03b3': 'gamma',
+  '\u03b4': 'delta',
+  '\u0394': 'delta',
+  '\u03b8': 'theta',
+  '\u03bc': 'mu',
+  '\u03bb': 'lambda',
+  '\u221e': 'infinity',
+};
+
+function getLocalTagName(node: Node): string {
+  const el = node as Element;
+  const raw = (el.localName ?? el.nodeName ?? '').toLowerCase();
+  const colonIdx = raw.indexOf(':');
+  return colonIdx >= 0 ? raw.slice(colonIdx + 1) : raw;
+}
+
+function getElementChildren(el: Element): Element[] {
+  const result: Element[] = [];
+  const children = el.childNodes ? Array.from(el.childNodes) : [];
+  for (const child of children) {
+    if (child.nodeType === 1) {
+      result.push(child as Element);
+    }
+  }
+  return result;
+}
+
+function serializeMathNodeToSpeech(node: Node): string {
+  if (node.nodeType === 3) {
+    return (node.nodeValue ?? '').replace(/\s+/g, ' ').trim();
+  }
+  if (node.nodeType !== 1) {
+    return '';
+  }
+  const el = node as Element;
+  const tag = getLocalTagName(el);
+  if (tag === 'annotation' || tag === 'annotation-xml') {
+    return '';
+  }
+  if (tag === 'mo') {
+    const raw = (el.textContent ?? '').trim();
+    return MATH_OPERATOR_SPEECH[raw] ?? raw;
+  }
+  if (tag === 'mi' || tag === 'mn' || tag === 'mtext' || tag === 'ms') {
+    const raw = (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+    return MATH_IDENT_SPEECH[raw] ?? raw;
+  }
+  const children = getElementChildren(el);
+  if (tag === 'mfrac' && children.length >= 2) {
+    const num = serializeMathNodeToSpeech(children[0]!);
+    const den = serializeMathNodeToSpeech(children[1]!);
+    return `fraction ${num} over ${den}`;
+  }
+  if (tag === 'msqrt') {
+    const inner = children.map(serializeMathNodeToSpeech).filter(Boolean).join(' ');
+    return `square root of ${inner}`;
+  }
+  if (tag === 'mroot' && children.length >= 2) {
+    const base = serializeMathNodeToSpeech(children[0]!);
+    const idx = serializeMathNodeToSpeech(children[1]!);
+    return `${idx} root of ${base}`;
+  }
+  if (tag === 'msup' && children.length >= 2) {
+    const base = serializeMathNodeToSpeech(children[0]!);
+    const exp = serializeMathNodeToSpeech(children[1]!);
+    if (exp === '2') return `${base} squared`;
+    if (exp === '3') return `${base} cubed`;
+    return `${base} to the power of ${exp}`;
+  }
+  if (tag === 'msub' && children.length >= 2) {
+    const base = serializeMathNodeToSpeech(children[0]!);
+    const sub = serializeMathNodeToSpeech(children[1]!);
+    return `${base} sub ${sub}`;
+  }
+  if (tag === 'msubsup' && children.length >= 3) {
+    const base = serializeMathNodeToSpeech(children[0]!);
+    const sub = serializeMathNodeToSpeech(children[1]!);
+    const sup = serializeMathNodeToSpeech(children[2]!);
+    return `${base} sub ${sub} to the power of ${sup}`;
+  }
+  if (tag === 'munderover' && children.length >= 3) {
+    const base = serializeMathNodeToSpeech(children[0]!);
+    const under = serializeMathNodeToSpeech(children[1]!);
+    const over = serializeMathNodeToSpeech(children[2]!);
+    return `${base} from ${under} to ${over}`;
+  }
+  if (tag === 'mover' && children.length >= 2) {
+    const base = serializeMathNodeToSpeech(children[0]!);
+    const overRaw = (children[1]!.textContent ?? '').trim();
+    if (overRaw === '\u00af' || overRaw === '\u2212' || overRaw === '-' || overRaw === '\u0304') {
+      return `${base} bar`;
+    }
+    return `${base} over ${serializeMathNodeToSpeech(children[1]!)}`;
+  }
+  if (tag === 'munder' && children.length >= 2) {
+    const base = serializeMathNodeToSpeech(children[0]!);
+    const under = serializeMathNodeToSpeech(children[1]!);
+    return `${base} under ${under}`;
+  }
+  if (tag === 'semantics' && children.length >= 1) {
+    return serializeMathNodeToSpeech(children[0]!);
+  }
+  return children.map(serializeMathNodeToSpeech).filter(Boolean).join(' ');
+}
+
+export function mathElementToSpeechText(mathEl: Element): string {
+  const alttext = (mathEl.getAttribute?.('alttext') ?? '').replace(/\s+/g, ' ').trim();
+  if (alttext.length > 0) {
+    return alttext;
+  }
+  return serializeMathNodeToSpeech(mathEl).replace(/\s+/g, ' ').trim();
+}
+
+function isHiddenForSpeech(el: Element): boolean {
+  if (el.getAttribute?.('hidden') !== null && el.getAttribute?.('hidden') !== undefined) {
+    return true;
+  }
+  return (el.getAttribute?.('aria-hidden') ?? '').trim().toLowerCase() === 'true';
+}
+
+function isDecorativeImageElement(el: Element): boolean {
+  const alt = el.getAttribute?.('alt');
+  if (alt === null || alt === undefined || alt.trim().length === 0) {
+    return true;
+  }
+  const role = (el.getAttribute?.('role') ?? '').trim().toLowerCase();
+  if (role === 'presentation' || role === 'none') {
+    return true;
+  }
+  return isHiddenForSpeech(el);
+}
+
+interface RawSpeechChunk {
+  readonly kind: 'text' | 'image' | 'math';
+  readonly rawStart: number;
+  readonly rawEnd: number;
+  readonly text: string;
+  readonly language?: string;
+}
+
+export function extractSpeechSentencesFromDocument(
+  doc: Document,
+  sectionIndex: number,
+  fromOffset: number,
+  defaultLanguage?: string,
+  options?: ReadAloudExtractOptions,
+): BookSentence[] | null {
+  const container = doc.body ?? doc.documentElement;
+  if (!hasChildNodes(container)) {
+    return null;
+  }
+  if (isNonContentElement(container)) {
+    return [];
+  }
+
+  const announceImages = options?.announceImages !== false;
+  const chunks: RawSpeechChunk[] = [];
+  let rawOffset = 0;
+  let fullRawText = '';
+
+  let pendingText = '';
+  let pendingStart = 0;
+  let pendingLang: string | undefined;
+
+  const flushPendingText = (): void => {
+    if (pendingText.length > 0) {
+      if (pendingText.trim().length > 0) {
+        chunks.push({
+          kind: 'text',
+          rawStart: pendingStart,
+          rawEnd: pendingStart + pendingText.length,
+          text: pendingText,
+          ...(pendingLang !== undefined ? { language: pendingLang } : {}),
+        });
+      }
+      pendingText = '';
+    }
+  };
+
+  const advanceRawTextOnly = (node: Node): void => {
+    if (node.nodeType === 3) {
+      const value = node.nodeValue ?? '';
+      rawOffset += value.length;
+      fullRawText += value;
+      return;
+    }
+    if (node.nodeType === 1) {
+      if (isNonContentElement(node)) {
+        return;
+      }
+      const children = node.childNodes ? Array.from(node.childNodes) : [];
+      for (const child of children) {
+        advanceRawTextOnly(child);
+      }
+    }
+  };
+
+  const walk = (node: Node, inheritedLang: string | undefined): void => {
+    if (node.nodeType === 3) {
+      const value = node.nodeValue ?? '';
+      if (value.length === 0) {
+        return;
+      }
+      const start = rawOffset;
+      rawOffset += value.length;
+      fullRawText += value;
+      const isWs = value.trim().length === 0;
+      const sameLang = (pendingLang?.toLowerCase() ?? '') === (inheritedLang?.toLowerCase() ?? '');
+      if (pendingText.length === 0) {
+        pendingStart = start;
+        pendingLang = inheritedLang;
+        pendingText = value;
+      } else if (isWs || sameLang) {
+        pendingText += value;
+      } else {
+        flushPendingText();
+        pendingStart = start;
+        pendingLang = inheritedLang;
+        pendingText = value;
+      }
+      return;
+    }
+
+    if (node.nodeType !== 1) {
+      return;
+    }
+
+    const el = node as Element;
+    if (isNonContentElement(el)) {
+      flushPendingText();
+      return;
+    }
+    if (isHiddenForSpeech(el)) {
+      flushPendingText();
+      advanceRawTextOnly(el);
+      return;
+    }
+    const tag = getLocalTagName(el);
+
+    const nextLang = readElementLanguage(el) ?? inheritedLang;
+
+    if (tag === 'img') {
+      if (announceImages && !isDecorativeImageElement(el)) {
+        const alt = (el.getAttribute?.('alt') ?? '').replace(/\s+/g, ' ').trim();
+        if (alt.length > 0) {
+          flushPendingText();
+          chunks.push({
+            kind: 'image',
+            rawStart: rawOffset,
+            rawEnd: rawOffset,
+            text: alt,
+            ...(nextLang !== undefined ? { language: nextLang } : {}),
+          });
+        }
+      }
+      return;
+    }
+
+    if (tag === 'math') {
+      flushPendingText();
+      const mathStart = rawOffset;
+      advanceRawTextOnly(el);
+      const mathEnd = rawOffset;
+      const mathSpeech = mathElementToSpeechText(el);
+      if (mathSpeech.length > 0) {
+        chunks.push({
+          kind: 'math',
+          rawStart: mathStart,
+          rawEnd: mathEnd,
+          text: mathSpeech,
+          ...(nextLang !== undefined ? { language: nextLang } : {}),
+        });
+      }
+      return;
+    }
+
+    const isBlock = SPEECH_BLOCK_TAGS.has(tag);
+    if (isBlock) {
+      flushPendingText();
+    }
+
+    const children = el.childNodes ? Array.from(el.childNodes) : [];
+    for (const child of children) {
+      walk(child, nextLang);
+    }
+
+    if (isBlock) {
+      flushPendingText();
+    }
+  };
+
+  const containerLang = readElementLanguage(container) ?? defaultLanguage;
+  for (const child of Array.from(container.childNodes)) {
+    walk(child, containerLang);
+  }
+  flushPendingText();
+
+  const trimmed = fullRawText.trim();
+  const leadingTrim = fullRawText.length - fullRawText.trimStart().length;
+  const maxOffset = trimmed.length;
+
+  const allSentences: BookSentence[] = [];
+  for (const chunk of chunks) {
+    const baseStart = Math.max(0, Math.min(chunk.rawStart - leadingTrim, maxOffset));
+    const baseEnd = Math.max(baseStart, Math.min(chunk.rawEnd - leadingTrim, maxOffset));
+
+    if (chunk.kind === 'image' || chunk.kind === 'math') {
+      allSentences.push({
+        sectionIndex,
+        startOffset: baseStart,
+        endOffset: baseEnd,
+        text: chunk.text,
+        kind: chunk.kind,
+        ...(chunk.language !== undefined ? { language: chunk.language } : {}),
+      });
+      continue;
+    }
+
+    const spans = segmentTextIntoSentences(chunk.text, chunk.language);
+    for (const span of spans) {
+      const startOffset = Math.max(0, Math.min(chunk.rawStart + span.startOffset - leadingTrim, maxOffset));
+      const endOffset = Math.max(startOffset, Math.min(chunk.rawStart + span.endOffset - leadingTrim, maxOffset));
+      allSentences.push({
+        sectionIndex,
+        startOffset,
+        endOffset,
+        text: span.text,
+        ...(chunk.language !== undefined ? { language: chunk.language } : {}),
+      });
+    }
+  }
+
+  if (allSentences.length === 0) {
+    return [];
+  }
+
+  const clampedFrom = Math.max(0, Math.min(fromOffset, maxOffset));
+  const startIndex = allSentences.findIndex((sentence) =>
+    sentence.kind === 'image' ? sentence.startOffset >= clampedFrom : sentence.endOffset > clampedFrom,
+  );
+  return startIndex === -1 ? allSentences.slice(-1) : allSentences.slice(startIndex);
+}
 
 function readElementLanguage(element: Element | null | undefined): string | undefined {
   if (!element) {
@@ -257,6 +678,7 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
         text,
         ...(language !== undefined ? { language } : {}),
         ...(extracted !== null && extracted.runs.length > 0 ? { languageRuns: extracted.runs } : {}),
+        doc,
       };
       sectionContentCache.set(index, entry);
       return entry;
@@ -401,7 +823,10 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
     return `${clipped}...`;
   };
 
-  const readSectionSentences = async (from?: BookPosition): Promise<readonly BookSentence[]> => {
+  const readSectionSentences = async (
+    from?: BookPosition,
+    extractOptions?: ReadAloudExtractOptions,
+  ): Promise<readonly BookSentence[]> => {
     assertOpen();
     const target = from ?? position;
     if (
@@ -419,6 +844,18 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
       );
     }
     const content = await getSectionContent(target.sectionIndex);
+    if (content.doc) {
+      const richSentences = extractSpeechSentencesFromDocument(
+        content.doc,
+        target.sectionIndex,
+        target.characterOffset,
+        content.language,
+        extractOptions,
+      );
+      if (richSentences !== null) {
+        return richSentences;
+      }
+    }
     return extractSectionSentencesWithLanguageRuns(
       target.sectionIndex,
       content.text,

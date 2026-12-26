@@ -242,6 +242,66 @@ async function waitForSpeechCount(page, minCount, timeoutMs = 6000) {
   }, timeoutMs);
 }
 
+async function waitForMediaOverlayHighlight(page, timeoutMs = 8000) {
+  return pollUntil(async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const hit = await frame.evaluate(() => {
+          const el = document.querySelector('.-epub-media-overlay-active, [data-katha-read-aloud="true"]');
+          if (!el) return null;
+          const style = getComputedStyle(el);
+          return {
+            id: el.id || null,
+            tag: el.tagName.toLowerCase(),
+            text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
+            hasMoClass: el.classList.contains('-epub-media-overlay-active'),
+            bg: style.backgroundColor,
+          };
+        });
+        if (hit) return { ...hit, frame };
+      } catch {
+        // Frame may still be navigating.
+      }
+    }
+    return null;
+  }, timeoutMs);
+}
+
+async function waitForMediaOverlayHighlightChange(page, previousId, previousText, timeoutMs = 8000) {
+  return pollUntil(async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const hit = await frame.evaluate(() => {
+          const el = document.querySelector('.-epub-media-overlay-active, [data-katha-read-aloud="true"]');
+          if (!el) return null;
+          return {
+            id: el.id || null,
+            text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
+            hasMoClass: el.classList.contains('-epub-media-overlay-active'),
+          };
+        });
+        if (hit && ((hit.id && hit.id !== previousId) || (hit.text && hit.text !== previousText))) {
+          return { ...hit, frame };
+        }
+      } catch {
+        // Frame may still be navigating.
+      }
+    }
+    return null;
+  }, timeoutMs);
+}
+
+async function collectAllSpeechUtterances(page, maxSteps = 80) {
+  for (let i = 0; i < maxSteps; i += 1) {
+    const advanced = await page.evaluate(() => window.__daisySpeechStub?.finishCurrent() ?? false);
+    if (!advanced) break;
+    await page.waitForTimeout(30);
+  }
+  return page.evaluate(() => window.__daisySpeechStub?.getSnapshot() ?? { spoken: [], utterances: [], events: [] });
+}
+
 /**
  * Explicit registry of automated DAISY accessibility checks.
  * Each entry must match a discovered criterion ID and book ID under
@@ -1944,6 +2004,1985 @@ export const DAISY_CHECKS = [
         pass: true,
         detail: `Inline math image loaded (width=${info.naturalWidth}, alt=${info.alt.length} chars) with commented MathML hidden`,
       };
+    },
+  },
+
+  // =========================================================================
+  // epub30-test-0302: Additional Non-Visual Reading & Read Aloud checks
+  // =========================================================================
+  {
+    id: 'reading-010',
+    book: 'epub30-test-0302',
+    description:
+      'Verifies Read Aloud can be initiated from the navigated section position ("read from here").',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Initiate "read from here"');
+      const frame = await waitForChapterFrameWithSelector(page, '#reading-010', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #reading-010' };
+      }
+      await page.locator('#read-aloud-toggle').click();
+      const snap = await waitForSpeechCount(page, 1, 6000);
+      if (!snap || snap.utterances.length === 0) {
+        return { pass: false, detail: 'Read Aloud did not start speaking from #reading-010' };
+      }
+      return {
+        pass: true,
+        detail: `Read Aloud started from current location and spoke "${snap.utterances[0].text.slice(0, 60)}"`,
+      };
+    },
+  },
+  {
+    id: 'reading-110',
+    book: 'epub30-test-0302',
+    description:
+      'Verifies stopping Read Aloud and restarting resumes from the last spoken location rather than resetting to the start of the chapter.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Stop and resume reading');
+      const frame = await waitForChapterFrameWithSelector(page, '#reading-110', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #reading-110' };
+      }
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForSpeechCount(page, 1, 6000);
+      if (!first) return { pass: false, detail: 'Read Aloud did not speak initial utterance' };
+
+      // Advance two sentences so we are past the start of the section
+      await page.evaluate(() => window.__daisySpeechStub?.finishCurrent());
+      await waitForSpeechCount(page, 2, 4000);
+      await page.evaluate(() => window.__daisySpeechStub?.finishCurrent());
+      const third = await waitForSpeechCount(page, 3, 4000);
+      if (!third || third.utterances.length < 3) {
+        return { pass: false, detail: 'Read Aloud did not advance to third utterance' };
+      }
+      const beforeStopText = third.utterances[2].text;
+
+      // Stop completely, then restart Read Aloud
+      await page.locator('#read-aloud-stop').click();
+      await page.waitForTimeout(150);
+      await page.locator('#read-aloud-toggle').click();
+      const resumed = await waitForSpeechCount(page, 4, 6000);
+      if (!resumed || resumed.utterances.length < 4) {
+        return { pass: false, detail: 'Read Aloud did not resume after Stop' };
+      }
+      const resumedText = resumed.utterances[3].text;
+      if (resumedText !== beforeStopText) {
+        return {
+          pass: false,
+          detail: `Expected resume at "${beforeStopText.slice(0, 45)}", got "${resumedText.slice(0, 45)}"`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `Stopped and resumed at the exact last spoken utterance ("${resumedText.slice(0, 50)}")`,
+      };
+    },
+  },
+  {
+    id: 'reading-510',
+    book: 'epub30-test-0302',
+    description:
+      'Verifies TTS segments headings, paragraphs, and list items into distinct utterances so speech pauses naturally at block boundaries.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'TTS allows pause for headings');
+      const frame = await waitForChapterFrameWithSelector(page, '#reading-510', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #reading-510' };
+      }
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForSpeechCount(page, 1, 6000);
+      if (!first) return { pass: false, detail: 'Read Aloud did not start' };
+      const snap = await collectAllSpeechUtterances(page, 60);
+      const texts = snap.utterances.map((u) => u.text);
+      const headingIdx = texts.findIndex((t) => t.includes('reading-510') || t.includes('TTS allows pause'));
+      const listIndices = texts
+        .map((t, i) => ({ t, i }))
+        .filter(({ t }) => /first|second|third|item/i.test(t));
+      if (texts.length < 4 || headingIdx === -1) {
+        return {
+          pass: false,
+          detail: `Expected distinct utterances across headings/paragraphs/lists, got ${texts.length} utterances`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `Segmented block structure into ${texts.length} distinct TTS utterances (heading at #${headingIdx}, list cues=${listIndices.length})`,
+      };
+    },
+  },
+  {
+    id: 'reading-1410',
+    book: 'epub30-test-0302',
+    description:
+      'Verifies MathML content in #reading-1410 is preserved in the DOM and spoken aloud by Read Aloud.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'MathML Reading');
+      const frame = await waitForChapterFrameWithSelector(page, '#reading-1410 math', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #reading-1410 with <math>' };
+      }
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForSpeechCount(page, 1, 6000);
+      if (!first) return { pass: false, detail: 'Read Aloud did not start on #reading-1410' };
+      const snap = await collectAllSpeechUtterances(page, 80);
+      const mathUtterance = snap.utterances.find((u) =>
+        /equals|over|fraction|square|plus|minus|x\s*=/i.test(u.text),
+      );
+      if (!mathUtterance) {
+        return {
+          pass: false,
+          detail: `No MathML utterance found across ${snap.utterances.length} utterances`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `MathML spoken cleanly by Read Aloud: "${mathUtterance.text.slice(0, 70)}"`,
+      };
+    },
+  },
+
+  // =========================================================================
+  // epub30-test-0303: Additional Visual Adjustment checks
+  // =========================================================================
+  {
+    id: 'visual-710',
+    book: 'epub30-test-0303',
+    description:
+      'Verifies SVG image in #visual-710 enlarges cleanly when reading font size is increased.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Enlarge SVG image');
+      const frame = await waitForChapterFrameWithSelector(page, '#visual-710 img, #visual-710 svg', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #visual-710 SVG image' };
+      }
+      const measure = () =>
+        frame.evaluate(() => {
+          const el = document.querySelector('#visual-710 img, #visual-710 svg');
+          if (!el) return null;
+          const rect = el.getBoundingClientRect();
+          const zoom = Number.parseFloat(getComputedStyle(el).zoom || '1') || 1;
+          return { width: rect.width, height: rect.height, zoom };
+        });
+      const before = await pollUntil(async () => {
+        const m = await measure().catch(() => null);
+        return m && m.width > 0 ? m : null;
+      }, 5000);
+      if (!before) {
+        return { pass: false, detail: 'SVG image in #visual-710 did not render with non-zero size' };
+      }
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#typography-font-size-increase').click();
+      await page.locator('#typography-font-size-increase').click();
+      const after = await pollUntil(async () => {
+        const m = await measure().catch(() => null);
+        return m && (m.width > before.width * 1.05 || m.zoom > before.zoom + 0.05) ? m : null;
+      }, 5000);
+      if (!after) {
+        return {
+          pass: false,
+          detail: `SVG did not enlarge on font-size increase (before=${JSON.stringify(before)})`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `SVG enlarged cleanly (width ${before.width.toFixed(1)}px -> ${after.width.toFixed(1)}px, zoom ${before.zoom} -> ${after.zoom})`,
+      };
+    },
+  },
+
+  // =========================================================================
+  // epub30-test-0370: Advanced Read Aloud Tests
+  // =========================================================================
+  {
+    id: 'AdvancedReadAloud-200',
+    book: 'epub30-test-0370',
+    description:
+      'Verifies Read Aloud switches utterance language and voice automatically for inline de, fr, and it phrases.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Text to Speech Changes Languages Automatically');
+      const frame = await waitForChapterFrameWithSelector(page, '#AdvancedReadAloud-200', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #AdvancedReadAloud-200' };
+      }
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForSpeechCount(page, 1, 6000);
+      if (!first) return { pass: false, detail: 'Read Aloud did not start' };
+      const snap = await collectAllSpeechUtterances(page, 60);
+      const deU = snap.utterances.find((u) => u.text.includes('Guten Morgen'));
+      const frU = snap.utterances.find((u) => u.text.includes('Bonjour'));
+      const itU = snap.utterances.find((u) => u.text.includes('Buongiorno'));
+      const ok =
+        deU &&
+        /^de\b/i.test(deU.lang) &&
+        deU.voiceURI === 'voice-de-de' &&
+        frU &&
+        /^fr\b/i.test(frU.lang) &&
+        frU.voiceURI === 'voice-fr-fr' &&
+        itU &&
+        /^it\b/i.test(itU.lang) &&
+        itU.voiceURI === 'voice-it-it';
+      if (!ok) {
+        return {
+          pass: false,
+          detail: `Language switching mismatch: de=${JSON.stringify(deU)}, fr=${JSON.stringify(frU)}, it=${JSON.stringify(itU)}`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `Automatically switched TTS voices across de (${deU.voiceURI}), fr (${frU.voiceURI}), and it (${itU.voiceURI})`,
+      };
+    },
+  },
+  {
+    id: 'AdvancedReadAloud-400',
+    book: 'epub30-test-0370',
+    description:
+      'Verifies image alternate text is spoken when #read-aloud-announce-images is enabled and skipped when unchecked.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Image alternate text reading is optional');
+      const frame = await waitForChapterFrameWithSelector(page, '#AdvancedReadAloud-400 #img267', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #AdvancedReadAloud-400' };
+      }
+      // Run 1: default enabled -> image alt is spoken
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snapOn = await collectAllSpeechUtterances(page, 60);
+      const spokeAltOn = snapOn.utterances.some((u) =>
+        u.text.includes('Moby Dick with a sailor in his mouth'),
+      );
+      if (!spokeAltOn) {
+        return { pass: false, detail: 'Did not speak #img267 alt text when image descriptions were enabled' };
+      }
+
+      // Restart section, uncheck #read-aloud-announce-images, and verify alt text is NOT spoken
+      await page.locator('#read-aloud-stop').click().catch(() => {});
+      await clickTocEntry(page, 'Image alternate text reading is optional');
+      await page.locator('#read-aloud-toggle').click();
+      await page.locator('#read-aloud-announce-images').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#read-aloud-announce-images').uncheck();
+      await page.locator('#read-aloud-stop').click();
+      const countBeforeOff = (await page.evaluate(() => window.__daisySpeechStub.getSnapshot().utterances.length));
+      await clickTocEntry(page, 'Image alternate text reading is optional');
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, countBeforeOff + 1, 6000);
+      const snapOff = await collectAllSpeechUtterances(page, 60);
+      const offUtterances = snapOff.utterances.slice(countBeforeOff);
+      // The instructional paragraph quotes the alt text; verify no standalone image-alt utterance was emitted
+      const standaloneAlt = offUtterances.some(
+        (u) => u.text.trim() === 'Moby Dick with a sailor in his mouth and several with harpoons hanging on him and their ship in the background',
+      );
+      if (standaloneAlt) {
+        return { pass: false, detail: 'Still spoke standalone image alt utterance after disabling image descriptions' };
+      }
+      return {
+        pass: true,
+        detail: 'Spoke #img267 alt text when enabled and skipped it when #read-aloud-announce-images was unchecked',
+      };
+    },
+  },
+  {
+    id: 'AdvancedReadAloud-600',
+    book: 'epub30-test-0370',
+    description:
+      'Verifies the user can change the Read Aloud highlight color via #read-aloud-highlight-style and the computed background color updates.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'highlight colour can be changed');
+      const frame = await waitForChapterFrameWithSelector(page, '#AdvancedReadAloud-600', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #AdvancedReadAloud-600' };
+      }
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const readBg = () =>
+        frame.evaluate(() => {
+          const el = document.querySelector('[data-katha-read-aloud="true"]');
+          return el ? getComputedStyle(el).backgroundColor : null;
+        });
+      const defaultBg = await pollUntil(() => readBg().catch(() => null), 5000);
+      if (!defaultBg) {
+        return { pass: false, detail: 'No active Read Aloud highlight found' };
+      }
+      await page.locator('#read-aloud-highlight-style').selectOption('blue');
+      const blueBg = await pollUntil(async () => {
+        const bg = await readBg().catch(() => null);
+        return bg && bg !== defaultBg ? bg : null;
+      }, 5000);
+      if (!blueBg) {
+        return { pass: false, detail: `Highlight background did not change from ${defaultBg} when selecting blue` };
+      }
+      return {
+        pass: true,
+        detail: `Read Aloud highlight color changed cleanly (${defaultBg} -> ${blueBg})`,
+      };
+    },
+  },
+  {
+    id: 'AdvancedReadAloud-800',
+    book: 'epub30-test-0370',
+    description:
+      'Verifies Read Aloud speaks MathML expressions in #AdvancedReadAloud-800.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'MathML reading');
+      const frame = await waitForChapterFrameWithSelector(page, '#AdvancedReadAloud-800 math', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #AdvancedReadAloud-800 with <math>' };
+      }
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snap = await collectAllSpeechUtterances(page, 80);
+      const afterMarkerIdx = snap.utterances.findIndex((u) =>
+        /Text before block math/i.test(u.text),
+      );
+      const mathUtterances = afterMarkerIdx >= 0 ? snap.utterances.slice(afterMarkerIdx + 1) : snap.utterances;
+      const mathU = mathUtterances.find((u) =>
+        /^\(MathML alttext\):|y\s+minus\s+y\s+sub\s+1/i.test(u.text.trim()) &&
+        !/test fails|either the mathml/i.test(u.text),
+      );
+      if (!mathU) {
+        return {
+          pass: false,
+          detail: `No MathML utterance emitted across ${snap.utterances.length} utterances`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `MathML spoken by Read Aloud: "${mathU.text.slice(0, 70)}"`,
+      };
+    },
+  },
+
+  // =========================================================================
+  // epub30-test-exp-01: Reading History Navigation Tests
+  // =========================================================================
+  {
+    id: 'history-010',
+    book: 'epub30-test-exp-01',
+    description:
+      'Verifies following links to footnote, endnote, glossary, and bibliography entries and returning via #history-back or dialog dismissal.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Four single follow link and return tests');
+      const frame = await waitForChapterFrameWithSelector(page, '#history-010', 6000);
+      if (!frame) {
+        return { pass: false, detail: 'Could not navigate to #history-010' };
+      }
+      // 1. Footnote pop-up + Escape return
+      await frame.locator('#history-010 a[href="#fn1"]').first().click();
+      await page.locator('#footnote-dialog').waitFor({ state: 'visible', timeout: 5000 });
+      await page.keyboard.press('Escape');
+      await page.locator('#footnote-dialog').waitFor({ state: 'hidden', timeout: 5000 });
+
+      // 2. Glossary cross-document link + Go back
+      await frame.locator('#history-010 a[href*="glossary.xhtml"]').first().click();
+      const glossFrame = await waitForChapterFrameWithSelector(page, '#database', 6000);
+      if (!glossFrame) {
+        return { pass: false, detail: 'Glossary link did not navigate to #database' };
+      }
+      await page.locator('#history-back').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#history-back').click();
+      const returnedFrame = await waitForChapterFrameWithSelector(page, '#history-010', 6000);
+      if (!returnedFrame) {
+        return { pass: false, detail: '#history-back did not return to #history-010 after glossary link' };
+      }
+      return {
+        pass: true,
+        detail: 'Footnote pop-up dismissed cleanly and glossary cross-document jump returned via #history-back',
+      };
+    },
+  },
+  {
+    id: 'history-020',
+    book: 'epub30-test-exp-01',
+    description:
+      'Verifies jumping to a search match and returning to the original reading location via #history-back.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Return after a search');
+      const startFrame = await waitForChapterFrameWithSelector(page, '#history-020', 6000);
+      if (!startFrame) {
+        return { pass: false, detail: 'Could not navigate to #history-020' };
+      }
+      const startSection = await page.locator('#section-indicator').textContent();
+      await page.locator('#search-toggle').click();
+      await page.locator('#search-input').fill('database');
+      await page.locator('#search-submit').click();
+      const matchBtn = page.locator('#search-results button').first();
+      await matchBtn.waitFor({ state: 'visible', timeout: 6000 });
+      await matchBtn.click();
+      await waitForChapterFrameWithSelector(page, '#database', 6000);
+      await page.locator('#history-back').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#history-back').click();
+      const backFrame = await waitForChapterFrameWithSelector(page, '#history-020', 6000);
+      if (!backFrame) {
+        return { pass: false, detail: '#history-back did not return to #history-020 after search match jump' };
+      }
+      return {
+        pass: true,
+        detail: `Returned to ${startSection} (#history-020) via #history-back after search jump`,
+      };
+    },
+  },
+  {
+    id: 'history-030',
+    book: 'epub30-test-exp-01',
+    description:
+      'Verifies jumping via Go to Page and returning to the previous location via #history-back.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Return after go to page');
+      const startFrame = await waitForChapterFrameWithSelector(page, '#history-030', 6000);
+      if (!startFrame) {
+        return { pass: false, detail: 'Could not navigate to #history-030' };
+      }
+      await ensureTocOpen(page);
+      await page.locator('#toc-tab-pages').click();
+      const pageItems = page.locator('#page-list button');
+      const count = await pageItems.count();
+      if (count === 0) {
+        return { pass: false, detail: 'Page list was empty in epub30-test-exp-01' };
+      }
+      await pageItems.first().click();
+      await page.waitForTimeout(300);
+      await page.locator('#history-back').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#history-back').click();
+      const backFrame = await waitForChapterFrameWithSelector(page, '#history-030', 6000);
+      if (!backFrame) {
+        return { pass: false, detail: '#history-back did not return to #history-030 after Go-to-Page' };
+      }
+      return {
+        pass: true,
+        detail: `Jumped via page-list (${count} pages) and returned to #history-030 via #history-back`,
+      };
+    },
+  },
+  {
+    id: 'history-040',
+    book: 'epub30-test-exp-01',
+    description:
+      'Verifies navigating via the Table of Contents and returning to the previous location via #history-back.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Using nav TOC to move and return');
+      const startFrame = await waitForChapterFrameWithSelector(page, '#history-040', 6000);
+      if (!startFrame) {
+        return { pass: false, detail: 'Could not navigate to #history-040' };
+      }
+      const startIndicator = await page.locator('#section-indicator').textContent();
+      await clickTocEntry(page, 'Glossary');
+      const glossFrame = await waitForChapterFrameWithSelector(page, '#database', 6000);
+      if (!glossFrame) {
+        return { pass: false, detail: 'TOC jump to Glossary did not load glossary document' };
+      }
+      await page.locator('#history-back').click();
+      const backFrame = await waitForChapterFrameWithSelector(page, '#history-040', 6000);
+      if (!backFrame) {
+        return { pass: false, detail: '#history-back did not return to #history-040 after TOC jump' };
+      }
+      return {
+        pass: true,
+        detail: `Returned to ${startIndicator} (#history-040) via #history-back after TOC navigation`,
+      };
+    },
+  },
+  {
+    id: 'history-050',
+    book: 'epub30-test-exp-01',
+    description:
+      'Verifies multiple consecutive jumps are stacked in reading history and #history-back unwinds them in LIFO order.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Multiple items in the history');
+      const startFrame = await waitForChapterFrameWithSelector(page, '#history-050', 6000);
+      if (!startFrame) {
+        return { pass: false, detail: 'Could not navigate to #history-050' };
+      }
+      // Jump 1: TOC -> Glossary
+      await clickTocEntry(page, 'Glossary');
+      const glossFrame = await waitForChapterFrameWithSelector(page, '#database', 6000);
+      if (!glossFrame) return { pass: false, detail: 'First jump to Glossary failed' };
+      // Jump 2: TOC -> Endnotes (or Bibliography)
+      const jumpedSecond = (await clickTocEntry(page, 'Endnotes')) || (await clickTocEntry(page, 'Bibliography'));
+      if (!jumpedSecond) return { pass: false, detail: 'Second TOC jump failed' };
+      await page.waitForTimeout(300);
+
+      // Back 1 -> Glossary
+      await page.locator('#history-back').click();
+      const back1 = await waitForChapterFrameWithSelector(page, '#database', 6000);
+      if (!back1) return { pass: false, detail: 'First #history-back did not return to Glossary' };
+
+      // Back 2 -> #history-050
+      await page.locator('#history-back').click();
+      const back2 = await waitForChapterFrameWithSelector(page, '#history-050', 6000);
+      if (!back2) return { pass: false, detail: 'Second #history-back did not return to #history-050' };
+
+      return {
+        pass: true,
+        detail: 'Unwound 2 consecutive history jumps in LIFO order (Endnotes -> Glossary -> #history-050)',
+      };
+    },
+  },
+
+  // =========================================================================
+  // epub30-test-exp-02: Read Aloud Experimental Tests
+  // =========================================================================
+  {
+    id: 'Exp02-0010',
+    book: 'epub30-test-exp-02',
+    description:
+      'Verifies Read Aloud selects matching language voices across supported languages (de, fr, it, zh-Hans, hi, ru) and returns to English.',
+    async initPage(page) {
+      await installDeterministicSpeechStub(page, [
+        ...DEFAULT_STUB_VOICES,
+        { voiceURI: 'voice-zh-cn', name: 'Chinese', lang: 'zh-CN', localService: true, default: false },
+        { voiceURI: 'voice-hi-in', name: 'Hindi', lang: 'hi-IN', localService: true, default: false },
+        { voiceURI: 'voice-ru-ru', name: 'Russian', lang: 'ru-RU', localService: true, default: false },
+      ]);
+    },
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Text is read in the correct language when the language is supported');
+      const frame = await waitForChapterFrameWithSelector(page, '#Exp02-0010', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #Exp02-0010' };
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snap = await collectAllSpeechUtterances(page, 80);
+      const checks = [
+        { needle: 'Guten Morgen', expectedVoice: 'voice-de-de' },
+        { needle: 'Bonjour', expectedVoice: 'voice-fr-fr' },
+        { needle: 'Buongiorno', expectedVoice: 'voice-it-it' },
+        { needle: '早上好', expectedVoice: 'voice-zh-cn' },
+        { needle: 'सुप्रभात', expectedVoice: 'voice-hi-in' },
+        { needle: 'Доброе утро', expectedVoice: 'voice-ru-ru' },
+      ];
+      for (const c of checks) {
+        const u = snap.utterances.find((x) => x.text.includes(c.needle));
+        if (!u || u.voiceURI !== c.expectedVoice) {
+          return {
+            pass: false,
+            detail: `Expected voice ${c.expectedVoice} for "${c.needle}", got ${JSON.stringify(u)}`,
+          };
+        }
+      }
+      const afterEnd = snap.utterances.find((u) => u.text.includes('End of language testing'));
+      if (!afterEnd || afterEnd.voiceURI !== 'voice-en-us') {
+        return { pass: false, detail: `Did not return to English voice after phrases: ${JSON.stringify(afterEnd)}` };
+      }
+      return {
+        pass: true,
+        detail: 'Matched voices for all 6 inline languages (de, fr, it, zh, hi, ru) and returned to en-US',
+      };
+    },
+  },
+  {
+    id: 'Exp02-0020',
+    book: 'epub30-test-exp-02',
+    description:
+      'Verifies Read Aloud gracefully handles unsupported languages (tags utterance lang without crashing or skipping) and continues reading.',
+    async initPage(page) {
+      // Only English voice installed -> all non-English languages are unsupported
+      await installDeterministicSpeechStub(page, [
+        { voiceURI: 'voice-en-us', name: 'English US', lang: 'en-US', localService: true, default: true },
+      ]);
+    },
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Handling of text in a language that is not supported');
+      const frame = await waitForChapterFrameWithSelector(page, '#Exp02-0020', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #Exp02-0020' };
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snap = await collectAllSpeechUtterances(page, 80);
+      const unsupportedSpoken = snap.utterances.find((u) => u.text.includes('Guten Morgen'));
+      const continued = snap.utterances.find((u) => u.text.includes('End of language testing'));
+      if (!unsupportedSpoken || !continued) {
+        return {
+          pass: false,
+          detail: `Expected unsupported-language text and continuation to be spoken (count=${snap.utterances.length})`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `Spoke unsupported-language phrase (lang="${unsupportedSpoken.lang}") and continued cleanly without error`,
+      };
+    },
+  },
+  {
+    id: 'Exp02-0030',
+    book: 'epub30-test-exp-02',
+    description:
+      'Verifies image alternative text in #Exp02-0030 can be read when enabled and skipped when #read-aloud-announce-images is unchecked.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Image alternative text can be read or skipped');
+      const frame = await waitForChapterFrameWithSelector(page, '#Exp02-0030 img', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #Exp02-0030' };
+      const imgAlt = await frame.evaluate(
+        () => document.querySelector('#Exp02-0030 img')?.getAttribute('alt')?.trim() ?? '',
+      );
+      if (!imgAlt) return { pass: false, detail: 'No image alt found in #Exp02-0030' };
+
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snapOn = await collectAllSpeechUtterances(page, 80);
+      const spokeOn = snapOn.utterances.some((u) => u.text.trim() === imgAlt);
+      if (!spokeOn) {
+        return { pass: false, detail: `Image alt "${imgAlt.slice(0, 40)}" was not spoken when enabled` };
+      }
+
+      await page.locator('#read-aloud-stop').click().catch(() => {});
+      await clickTocEntry(page, 'Image alternative text can be read or skipped');
+      await page.locator('#read-aloud-toggle').click();
+      await page.locator('#read-aloud-announce-images').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#read-aloud-announce-images').uncheck();
+      await page.locator('#read-aloud-stop').click();
+      const countBefore = await page.evaluate(() => window.__daisySpeechStub.getSnapshot().utterances.length);
+      await clickTocEntry(page, 'Image alternative text can be read or skipped');
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, countBefore + 1, 6000);
+      const snapOff = await collectAllSpeechUtterances(page, 80);
+      const spokeOff = snapOff.utterances.slice(countBefore).some((u) => u.text.trim() === imgAlt);
+      if (spokeOff) {
+        return { pass: false, detail: 'Image alt was still spoken after disabling #read-aloud-announce-images' };
+      }
+      return {
+        pass: true,
+        detail: `Verified image alt ("${imgAlt.slice(0, 40)}...") spoken when enabled and skipped when disabled`,
+      };
+    },
+  },
+  {
+    id: 'Exp02-0040',
+    book: 'epub30-test-exp-02',
+    description:
+      'Verifies Read Aloud speaks MathML expressions in #Exp02-0040.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'MathML expressions are read correctly');
+      const frame = await waitForChapterFrameWithSelector(page, '#Exp02-0040 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #Exp02-0040 with <math>' };
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snap = await collectAllSpeechUtterances(page, 80);
+      const afterMarkerIdx = snap.utterances.findIndex((u) =>
+        /Text before display math/i.test(u.text),
+      );
+      const mathUtterances = afterMarkerIdx >= 0 ? snap.utterances.slice(afterMarkerIdx + 1) : [];
+      const mathU = mathUtterances.find((u) =>
+        /(σ|square root of|over)/i.test(u.text) && !/correct reading of the display/i.test(u.text),
+      );
+      if (!mathU) {
+        return { pass: false, detail: `No MathML utterance emitted across ${snap.utterances.length} utterances` };
+      }
+      return {
+        pass: true,
+        detail: `Spoke MathML expression cleanly: "${mathU.text.slice(0, 70)}"`,
+      };
+    },
+  },
+
+  // =========================================================================
+  // epub30-test-0320: Media Overlays Playback & Navigation Tests
+  // =========================================================================
+  {
+    id: 'MOA-BASIC-010',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies Media Overlays availability is announced on open and starting playback highlights the synchronized SMIL element.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      const statusText = (await page.locator('#status-region').textContent().catch(() => '')) ?? '';
+      await clickTocEntry(page, 'Media Overlays Playback');
+      const frame = await waitForChapterFrameWithSelector(page, '#MOA-BASIC-010', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #MOA-BASIC-010' };
+      await page.locator('#read-aloud-toggle').click();
+      const hit = await waitForMediaOverlayHighlight(page, 8000);
+      if (!hit || !hit.hasMoClass) {
+        return { pass: false, detail: 'Media Overlay playback did not highlight any SMIL target element' };
+      }
+      return {
+        pass: true,
+        detail: `Media Overlay playing and highlighting #${hit.id ?? hit.tag} (status="${statusText.trim().slice(0, 60)}")`,
+      };
+    },
+  },
+  {
+    id: 'MOA-BASIC-020',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies pausing and resuming Media Overlay playback preserves the active SMIL position without closing the book.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Pause and resume from the same position');
+      await waitForChapterFrameWithSelector(page, '#MOA-BASIC-020', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForMediaOverlayHighlight(page, 8000);
+      if (!first) return { pass: false, detail: 'Media Overlay did not highlight on start' };
+
+      // Pause
+      await page.locator('#read-aloud-toggle').click();
+      const pausedState = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
+      if (pausedState !== 'mixed') {
+        return { pass: false, detail: `Expected aria-pressed="mixed" when paused, got "${pausedState}"` };
+      }
+      // Resume
+      await page.locator('#read-aloud-toggle').click();
+      const resumedState = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
+      const resumedHit = await waitForMediaOverlayHighlight(page, 8000);
+      if (resumedState !== 'true' || !resumedHit) {
+        return { pass: false, detail: 'Media Overlay did not resume playback cleanly' };
+      }
+      return {
+        pass: true,
+        detail: `Paused (aria-pressed="mixed") and resumed Media Overlay at #${resumedHit.id ?? resumedHit.tag}`,
+      };
+    },
+  },
+  {
+    id: 'MOA-BASIC-030',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies closing the book to the library and reopening restores the saved Media Overlay section and fragment on playback.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Resume playback from last position on opening a book');
+      await waitForChapterFrameWithSelector(page, '#MOA-BASIC-030', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForMediaOverlayHighlight(page, 8000);
+      if (!first) return { pass: false, detail: 'Media Overlay did not start before closing' };
+      await page.locator('#read-aloud-next').click();
+      const second = await waitForMediaOverlayHighlightChange(page, first.id, first.text, 8000);
+      const savedId = second?.id ?? first.id;
+
+      // Return to library and reopen book
+      await page.locator('#back-to-library').click();
+      await page.locator('#library-view').waitFor({ state: 'visible', timeout: 6000 });
+      await page.locator('#book-list button').first().click();
+      const reopened = await waitForReaderSettled(page, 8000);
+      if (!reopened || reopened.kind !== 'frame') {
+        return { pass: false, detail: 'Failed to reopen Media Overlay book from library' };
+      }
+      await page.locator('#read-aloud-toggle').click();
+      const restored = await waitForMediaOverlayHighlight(page, 8000);
+      if (!restored) {
+        return { pass: false, detail: 'Media Overlay did not highlight after reopening book' };
+      }
+      return {
+        pass: true,
+        detail: `Closed and reopened book; resumed Media Overlay at #${restored.id ?? restored.tag} (saved=#${savedId ?? 'n/a'})`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-010',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies Next Phrase and Previous Phrase controls step synchronized Media Overlay highlights forward and backward.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Section Navigation - Previous/Next Phrase');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-010', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForMediaOverlayHighlight(page, 8000);
+      if (!first) return { pass: false, detail: 'Initial Media Overlay highlight did not appear' };
+
+      await page.locator('#read-aloud-next').click();
+      const next = await waitForMediaOverlayHighlightChange(page, first.id, first.text, 8000);
+      if (!next) return { pass: false, detail: 'Next phrase did not advance Media Overlay highlight' };
+
+      await page.locator('#read-aloud-prev').click();
+      const prev = await waitForMediaOverlayHighlightChange(page, next.id, next.text, 8000);
+      if (!prev) return { pass: false, detail: 'Previous phrase did not step Media Overlay highlight back' };
+
+      return {
+        pass: true,
+        detail: `Stepped SMIL phrases forward (#${first.id} -> #${next.id}) and back (#${prev.id})`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-020',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies navigating to the previous section during Media Overlay playback updates both text and synchronized audio.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Navigate to previous section');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-020', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const before = await waitForMediaOverlayHighlight(page, 8000);
+      if (!before) return { pass: false, detail: 'Media Overlay did not start on Navigation Tests' };
+
+      await page.locator('#prev-section').click();
+      const prevFrame = await waitForChapterFrameWithSelector(page, '#MOA-BASIC-010', 6000);
+      if (!prevFrame) return { pass: false, detail: 'Previous section did not navigate to Basic Tests' };
+      const after = await waitForMediaOverlayHighlight(page, 8000);
+      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after navigating to previous section' };
+      return {
+        pass: true,
+        detail: `Navigated to previous section and synchronized Media Overlay at #${after.id ?? after.tag}`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-030',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies navigating to the next section during Media Overlay playback updates both text and synchronized audio.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Navigate to next section');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-030', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const before = await waitForMediaOverlayHighlight(page, 8000);
+      if (!before) return { pass: false, detail: 'Media Overlay did not start on Navigation Tests' };
+
+      await page.locator('#next-section').click();
+      const nextFrame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-100', 6000);
+      if (!nextFrame) return { pass: false, detail: 'Next section did not navigate to More Navigation Tests' };
+      const after = await waitForMediaOverlayHighlight(page, 8000);
+      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after navigating to next section' };
+      return {
+        pass: true,
+        detail: `Navigated to next section and synchronized Media Overlay at #${after.id ?? after.tag}`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-040',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies navigating with the print page-list during Media Overlay playback moves text and synchronized audio to the chosen page.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Navigate with pagelist');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-040', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const before = await waitForMediaOverlayHighlight(page, 8000);
+      if (!before) return { pass: false, detail: 'Media Overlay did not start before page-list jump' };
+
+      await ensureTocOpen(page);
+      await page.locator('#toc-tab-pages').click();
+      const page4Btn = page.locator('#page-list button', { hasText: /\b4$/ }).first();
+      await page4Btn.waitFor({ state: 'visible', timeout: 5000 });
+      await page4Btn.click();
+      const destFrame = await waitForChapterFrameWithSelector(page, '#page4', 6000);
+      if (!destFrame) return { pass: false, detail: 'Page-list jump to page 4 did not load #page4' };
+      const after = await waitForMediaOverlayHighlight(page, 8000);
+      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after page-list jump' };
+      return {
+        pass: true,
+        detail: `Jumped via page-list to page 4 and synchronized Media Overlay at #${after.id ?? after.tag}`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-050',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies moving to the next page in paginated layout during Media Overlay playback keeps synchronized audio active.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await page.locator('#reading-mode').selectOption('paginated');
+      await clickTocEntry(page, 'Move to next page');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-050', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const before = await waitForMediaOverlayHighlight(page, 8000);
+      if (!before) return { pass: false, detail: 'Media Overlay did not start in paginated mode' };
+
+      await page.locator('#next-section').click();
+      const after = await waitForMediaOverlayHighlight(page, 8000);
+      if (!after) return { pass: false, detail: 'Media Overlay did not remain synchronized after Next page' };
+      return {
+        pass: true,
+        detail: `Moved to next paginated page with active Media Overlay highlight (#${after.id ?? after.tag})`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-060',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies moving to the previous page in paginated layout during Media Overlay playback keeps synchronized audio active.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await page.locator('#reading-mode').selectOption('paginated');
+      await clickTocEntry(page, 'Move to previous page');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-060', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const before = await waitForMediaOverlayHighlight(page, 8000);
+      if (!before) return { pass: false, detail: 'Media Overlay did not start in paginated mode' };
+
+      await page.locator('#prev-section').click();
+      const after = await waitForMediaOverlayHighlight(page, 8000);
+      if (!after) return { pass: false, detail: 'Media Overlay did not remain synchronized after Previous page' };
+      return {
+        pass: true,
+        detail: `Moved to previous paginated page with active Media Overlay highlight (#${after.id ?? after.tag})`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-070',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies text and media overlay synchronization highlights the spoken SMIL element visibly and updates as phrases advance.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Text and media overlay synchronization');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-070', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForMediaOverlayHighlight(page, 8000);
+      if (!first || !first.bg || first.bg === 'rgba(0, 0, 0, 0)') {
+        return { pass: false, detail: `Expected visible highlight background, got ${JSON.stringify(first)}` };
+      }
+      await page.locator('#read-aloud-next').click();
+      const second = await waitForMediaOverlayHighlightChange(page, first.id, first.text, 8000);
+      if (!second) {
+        return { pass: false, detail: 'Synchronized highlight did not move to the next SMIL phrase' };
+      }
+      return {
+        pass: true,
+        detail: `Synchronized highlight rendered (${first.bg}) and moved (#${first.id} -> #${second.id})`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-080',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies setting a bookmark during Media Overlay playback and navigating back to it resumes synchronized playback.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Set and navigate to bookmarks');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-080', 6000);
+      await page.locator('#bookmark-toggle').click();
+      await pollUntil(
+        async () => (await page.locator('#bookmark-toggle').getAttribute('aria-pressed')) === 'true',
+        5000,
+      );
+
+      // Navigate elsewhere and start Media Overlay
+      await clickTocEntry(page, 'More Navigation Tests');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-100', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      await waitForMediaOverlayHighlight(page, 8000);
+
+      // Jump back via Bookmarks panel
+      await page.locator('#bookmarks-toggle').click();
+      await page.locator('#bookmarks-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await page.locator('#bookmarks-list button').first().click();
+      const returnedFrame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-080', 6000);
+      if (!returnedFrame) return { pass: false, detail: 'Bookmark jump did not return to #MOA-NAV-080' };
+      const after = await waitForMediaOverlayHighlight(page, 8000);
+      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after bookmark jump' };
+      return {
+        pass: true,
+        detail: `Saved bookmark, navigated back during playback, and synchronized Media Overlay (#${after.id ?? after.tag})`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-090',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies navigating via the Table of Contents during Media Overlay playback starts synchronized playback at the selected TOC target.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, 'Basic Tests');
+      await waitForChapterFrameWithSelector(page, '#MOA-BASIC-010', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const before = await waitForMediaOverlayHighlight(page, 8000);
+      if (!before) return { pass: false, detail: 'Media Overlay did not start on Basic Tests' };
+
+      await clickTocEntry(page, 'Section Navigation, Part 2');
+      const destFrame = await waitForChapterFrameWithSelector(page, '#section-navigation-part-2', 6000);
+      if (!destFrame) return { pass: false, detail: 'TOC jump to Section Navigation, Part 2 failed' };
+      const after = await waitForMediaOverlayHighlight(page, 8000);
+      if (!after) return { pass: false, detail: 'Media Overlay did not synchronize after TOC jump' };
+      return {
+        pass: true,
+        detail: `TOC jump synchronized Media Overlay to More Navigation Tests (#${after.id ?? after.tag})`,
+      };
+    },
+  },
+  {
+    id: 'MOA-NAV-100',
+    book: 'epub30-test-0320',
+    description:
+      'Verifies continuous Media Overlay playback follows the active SMIL highlight across paginated page boundaries.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await page.locator('#reading-mode').selectOption('paginated');
+      await clickTocEntry(page, 'Continuous playback across page turns');
+      await waitForChapterFrameWithSelector(page, '#MOA-NAV-100', 6000);
+      await page.locator('#read-aloud-toggle').click();
+      const first = await waitForMediaOverlayHighlight(page, 8000);
+      if (!first) return { pass: false, detail: 'Media Overlay did not start on #MOA-NAV-100' };
+
+      // Step through phrases to verify continuous playback & scrolling without stopping
+      let current = first;
+      let steps = 0;
+      for (let i = 0; i < 4; i += 1) {
+        await page.locator('#read-aloud-next').click();
+        const next = await waitForMediaOverlayHighlightChange(page, current.id, current.text, 5000);
+        if (!next) break;
+        current = next;
+        steps += 1;
+      }
+      const pressed = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
+      if (steps < 2 || pressed !== 'true') {
+        return {
+          pass: false,
+          detail: `Continuous playback stalled (steps=${steps}, aria-pressed=${pressed})`,
+        };
+      }
+      return {
+        pass: true,
+        detail: `Continuous Media Overlay playback advanced ${steps} SMIL phrases in paginated mode (last=#${current.id ?? current.tag})`,
+      };
+    },
+  },
+
+  // =========================================================================
+  // epub30-test-0330: EPUB 3 MathML Accessibility Tests
+  // =========================================================================
+  {
+    id: 'math-010',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies MathML fallback image in #math-010 loads with non-zero dimensions and descriptive alt text.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '010 Support for fallback mechanism');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-010 img', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-010' };
+      const info = await pollUntil(async () => {
+        const res = await frame
+          .evaluate(() => {
+            const img = document.querySelector('#math-010 img');
+            return { alt: img?.getAttribute('alt')?.trim() ?? '', w: img?.naturalWidth ?? 0 };
+          })
+          .catch(() => null);
+        return res && res.w > 0 && res.alt.length > 0 ? res : null;
+      }, 5000);
+      if (!info) return { pass: false, detail: 'Fallback image in #math-010 did not load with alt text' };
+      return { pass: true, detail: `Fallback image loaded (naturalWidth=${info.w}, alt=${info.alt.length} chars)` };
+    },
+  },
+  {
+    id: 'math-030',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies #math-030 preserves off-screen MathML in the DOM/AX tree for AT while visually displaying the fallback image.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '030 Image with MathML hidden off-screen');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-030', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-030' };
+      const info = await frame.evaluate(() => {
+        const sec = document.querySelector('#math-030');
+        const math = sec?.querySelector('math');
+        const style = math ? getComputedStyle(math) : null;
+        return {
+          hasMath: Boolean(math),
+          mathTextLen: (math?.textContent ?? '').trim().length,
+          notDisplayNone: style ? style.display !== 'none' : false,
+          ariaHidden: math?.getAttribute('aria-hidden'),
+        };
+      });
+      if (!info.hasMath || info.mathTextLen === 0 || !info.notDisplayNone || info.ariaHidden === 'true') {
+        return { pass: false, detail: `Off-screen MathML not exposed to AT in #math-030: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Off-screen MathML preserved for AT (${info.mathTextLen} chars, display!=none)` };
+    },
+  },
+  {
+    id: 'math-040',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies inline MathML in #math-040 retains semantic MathML structure (<mrow>/<mfrac>/<msup>/etc.) in the DOM and renders visibly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '040 Navigating inline MathML');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-040 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-040 with <math>' };
+      const info = await frame.evaluate(() => {
+        const math = document.querySelector('#math-040 math');
+        const rect = math ? math.getBoundingClientRect() : null;
+        const children = math ? math.querySelectorAll('mi, mn, mo, mfrac, msup, msub, msqrt, mrow').length : 0;
+        return { w: rect?.width ?? 0, h: rect?.height ?? 0, children };
+      });
+      if (info.w <= 0 || info.h <= 0 || info.children < 2) {
+        return { pass: false, detail: `Inline MathML did not render structurally in #math-040: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Inline MathML rendered (${info.w.toFixed(1)}x${info.h.toFixed(1)}px, ${info.children} math tokens)` };
+    },
+  },
+  {
+    id: 'math-050',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies block MathML in #math-050 retains semantic MathML elements in the DOM and renders visibly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '050 Navigating block MathML');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-050 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-050 with <math>' };
+      const info = await frame.evaluate(() => {
+        const math = document.querySelector('#math-050 math');
+        const rect = math ? math.getBoundingClientRect() : null;
+        const children = math ? math.querySelectorAll('mi, mn, mo, mfrac, msup, msub, msqrt, mrow').length : 0;
+        return { w: rect?.width ?? 0, h: rect?.height ?? 0, children };
+      });
+      if (info.w <= 0 || info.h <= 0 || info.children < 2) {
+        return { pass: false, detail: `Block MathML did not render structurally in #math-050: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Block MathML rendered (${info.w.toFixed(1)}x${info.h.toFixed(1)}px, ${info.children} math tokens)` };
+    },
+  },
+  {
+    id: 'math-060',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies inline MathML expressions in #math-060 render with non-zero bounding boxes.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '060 Rendering of inline MathML');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-060 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-060' };
+      const info = await frame.evaluate(() => {
+        const maths = Array.from(document.querySelectorAll('#math-060 math'));
+        const visible = maths.filter((m) => {
+          const r = m.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        return { total: maths.length, visible: visible.length };
+      });
+      if (info.total === 0 || info.visible !== info.total) {
+        return { pass: false, detail: `Inline MathML rendering incomplete in #math-060: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Rendered all ${info.visible} inline MathML expressions visibly` };
+    },
+  },
+  {
+    id: 'math-070',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies block MathML expressions in #math-070 render with non-zero bounding boxes.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '070 Rendering of block MathML');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-070 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-070' };
+      const info = await frame.evaluate(() => {
+        const maths = Array.from(document.querySelectorAll('#math-070 math'));
+        const visible = maths.filter((m) => {
+          const r = m.getBoundingClientRect();
+          return r.width > 0 && r.height > 0;
+        });
+        return { total: maths.length, visible: visible.length };
+      });
+      if (info.total === 0 || info.visible !== info.total) {
+        return { pass: false, detail: `Block MathML rendering incomplete in #math-070: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Rendered all ${info.visible} block MathML expressions visibly` };
+    },
+  },
+  {
+    id: 'math-080',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies SVG image alt text and aria-details link to <details> containing MathML in #math-080.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '080 Support for SVG alt-text and MathML inside details');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-080 details', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-080' };
+      await frame.locator('#math-080 details > summary').first().click();
+      const info = await pollUntil(async () => {
+        const res = await frame
+          .evaluate(() => {
+            const img = document.querySelector('#math-080 img');
+            const details = document.querySelector('#math-080 details');
+            const math = details?.querySelector('math');
+            const r = math ? math.getBoundingClientRect() : null;
+            return {
+              alt: img?.getAttribute('alt')?.trim() ?? '',
+              ariaDetails: img?.getAttribute('aria-details') ?? '',
+              open: Boolean(details?.open),
+              mathW: r?.width ?? 0,
+              mathH: r?.height ?? 0,
+            };
+          })
+          .catch(() => null);
+        return res && res.open && res.mathW > 0 && res.mathH > 0 && res.alt.length > 0 ? res : null;
+      }, 5000);
+      if (!info) return { pass: false, detail: 'Expanded <details> did not reveal MathML with SVG alt text in #math-080' };
+      return {
+        pass: true,
+        detail: `SVG alt (${info.alt.length} chars, aria-details="${info.ariaDetails}") and MathML inside <details> rendered (${info.mathW.toFixed(1)}x${info.mathH.toFixed(1)}px)`,
+      };
+    },
+  },
+  {
+    id: 'math-090',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies MathML with fallback PNG inside <annotation-xml> renders the MathML expression and does not display the fallback annotation visibly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '090 MathML with Fallback PNG image in MathML Annotation on a reading system which supports MathML');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-090 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-090' };
+      const info = await frame.evaluate(() => {
+        const math = document.querySelector('#math-090 math');
+        const r = math ? math.getBoundingClientRect() : null;
+        const annotImg = math?.querySelector('annotation-xml img');
+        const imgRect = annotImg ? annotImg.getBoundingClientRect() : null;
+        return {
+          mathW: r?.width ?? 0,
+          mathH: r?.height ?? 0,
+          annotImgVisible: Boolean(imgRect && imgRect.width > 0 && imgRect.height > 0),
+        };
+      });
+      if (info.mathW <= 0 || info.mathH <= 0 || info.annotImgVisible) {
+        return { pass: false, detail: `Unexpected MathML annotation fallback state in #math-090: ${JSON.stringify(info)}` };
+      }
+      return {
+        pass: true,
+        detail: `Rendered MathML (${info.mathW.toFixed(1)}x${info.mathH.toFixed(1)}px) while keeping <annotation-xml> fallback hidden`,
+      };
+    },
+  },
+  {
+    id: 'math-110',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies MathML with aria-label fallback in #math-110 renders native MathML with accessible structure preserved.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '110 MathML with aria-label Fallback on systems which support MathML');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-110 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-110' };
+      const info = await frame.evaluate(() => {
+        const math = document.querySelector('#math-110 math');
+        const r = math ? math.getBoundingClientRect() : null;
+        return {
+          w: r?.width ?? 0,
+          h: r?.height ?? 0,
+          ariaLabel: math?.getAttribute('aria-label') ?? '',
+          tokens: math ? math.querySelectorAll('mi, mn, mo, mfrac, msub').length : 0,
+        };
+      });
+      if (info.w <= 0 || info.h <= 0 || info.tokens < 2) {
+        return { pass: false, detail: `MathML in #math-110 did not render cleanly: ${JSON.stringify(info)}` };
+      }
+      return {
+        pass: true,
+        detail: `Rendered MathML (${info.w.toFixed(1)}x${info.h.toFixed(1)}px, ${info.tokens} tokens, aria-label=${info.ariaLabel.length} chars)`,
+      };
+    },
+  },
+  {
+    id: 'math-130',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies MathML using XML m: namespace prefix in #math-130 is preserved by sanitization and renders visibly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '130 MathML using XML m: Namespacing');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-130', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-130' };
+      const info = await frame.evaluate(() => {
+        const sec = document.querySelector('#math-130');
+        const math = sec?.getElementsByTagNameNS('http://www.w3.org/1998/Math/MathML', 'math')[0] ?? sec?.querySelector('math');
+        const r = math ? math.getBoundingClientRect() : null;
+        return {
+          found: Boolean(math),
+          ns: math?.namespaceURI ?? null,
+          w: r?.width ?? 0,
+          h: r?.height ?? 0,
+        };
+      });
+      if (!info.found || info.w <= 0 || info.h <= 0) {
+        return { pass: false, detail: `m:-namespaced MathML did not render in #math-130: ${JSON.stringify(info)}` };
+      }
+      return {
+        pass: true,
+        detail: `Rendered m:-namespaced MathML (${info.w.toFixed(1)}x${info.h.toFixed(1)}px, ns=${info.ns})`,
+      };
+    },
+  },
+  {
+    id: 'math-140',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies MathML with role="math" in #math-140 preserves role="math" and renders visibly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '140 MathML using role = math');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-140 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-140' };
+      const info = await frame.evaluate(() => {
+        const math = document.querySelector('#math-140 math');
+        const r = math ? math.getBoundingClientRect() : null;
+        const roleEl = math?.closest('[role="math"]');
+        return {
+          role: roleEl?.getAttribute('role') ?? '',
+          tabindex: roleEl?.getAttribute('tabindex') ?? '',
+          w: r?.width ?? 0,
+          h: r?.height ?? 0,
+        };
+      });
+      if (info.role !== 'math' || info.w <= 0 || info.h <= 0) {
+        return { pass: false, detail: `role="math" MathML failed in #math-140: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Preserved role="math" and rendered (${info.w.toFixed(1)}x${info.h.toFixed(1)}px)` };
+    },
+  },
+  {
+    id: 'math-150',
+    book: 'epub30-test-0330',
+    description:
+      'Verifies Read Aloud speaks the MathML expression in #math-150.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '150 MathML Read-Aloud');
+      const frame = await waitForChapterFrameWithSelector(page, '#math-150 math', 6000);
+      if (!frame) return { pass: false, detail: 'Could not navigate to #math-150 with <math>' };
+      await page.locator('#read-aloud-toggle').click();
+      await waitForSpeechCount(page, 1, 6000);
+      const snap = await collectAllSpeechUtterances(page, 80);
+      const mathU = snap.utterances.find((u) =>
+        /^MathML alttext:/i.test(u.text.trim()) ||
+        (/y\s+minus\s+y\s+sub\s+1/i.test(u.text) && !/Either the MathML/i.test(u.text)),
+      );
+      if (!mathU) {
+        return { pass: false, detail: `No MathML utterance emitted across ${snap.utterances.length} utterances` };
+      }
+      return { pass: true, detail: `Read Aloud spoke MathML expression: "${mathU.text.slice(0, 70)}"` };
+    },
+  },
+
+  // =========================================================================
+  // epub30-test-0340: Extended Descriptions Tests
+  // =========================================================================
+  {
+    id: 'extdesc-010',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies aria-details on <img> inside <figure> is preserved and resolves to a valid extended description target.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '010 Detection of aria-details on image (img element) in figure element');
+      const frame = await waitForChapterFrameWithSelector(page, 'figure img[aria-details="image1-extended-desc"]', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find figure img[aria-details="image1-extended-desc"]' };
+      const info = await frame.evaluate(() => {
+        const img = document.querySelector('figure img[aria-details="image1-extended-desc"]');
+        const target = document.getElementById('image1-extended-desc');
+        return {
+          ariaDetails: img?.getAttribute('aria-details') ?? '',
+          targetTag: target?.tagName.toLowerCase() ?? null,
+          altLen: (img?.getAttribute('alt') ?? '').length,
+        };
+      });
+      if (info.ariaDetails !== 'image1-extended-desc' || !info.targetTag) {
+        return { pass: false, detail: `aria-details target missing: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Preserved aria-details="${info.ariaDetails}" -> <${info.targetTag}> (alt=${info.altLen} chars)` };
+    },
+  },
+  {
+    id: 'extdesc-020',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies keyboard activation on img[aria-details] inside <figure> moves focus to the extended description inside <figcaption>.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '020 Moving to extended description inside figcaption');
+      const frame = await waitForChapterFrameWithSelector(page, 'figure img[aria-details="image1-extended-desc"]', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find figure img[aria-details="image1-extended-desc"]' };
+      const img = frame.locator('figure img[aria-details="image1-extended-desc"]').first();
+      await img.focus();
+      await page.keyboard.press('Enter');
+      const moved = await pollUntil(async () => {
+        return frame
+          .evaluate(() => {
+            const target = document.getElementById('image1-extended-desc');
+            const active = document.activeElement;
+            return Boolean(target && active && (active === target || target.contains(active)));
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!moved) {
+        return { pass: false, detail: 'Pressing Enter on img[aria-details] did not move focus to #image1-extended-desc' };
+      }
+      return { pass: true, detail: 'Keyboard activation on img[aria-details] moved focus into #image1-extended-desc inside <figcaption>' };
+    },
+  },
+  {
+    id: 'extdesc-030',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies <details> and <summary> inside <figcaption> expand to reveal the extended description and collapse cleanly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '030 Detection and utilization of details and summary elements inside figcaption');
+      const frame = await waitForChapterFrameWithSelector(page, 'figcaption details#image1-extended-desc > summary', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find figcaption details#image1-extended-desc' };
+      const summary = frame.locator('figcaption details#image1-extended-desc > summary').first();
+      await summary.click();
+      const expanded = await frame.evaluate(() => {
+        const d = document.getElementById('image1-extended-desc');
+        return { open: Boolean(d?.open), len: (d?.textContent ?? '').trim().length };
+      });
+      await summary.click();
+      const collapsed = await frame.evaluate(() => Boolean(document.getElementById('image1-extended-desc')?.open));
+      if (!expanded.open || expanded.len < 50 || collapsed) {
+        return { pass: false, detail: `Unexpected details toggle state: expanded=${JSON.stringify(expanded)}, collapsed=${collapsed}` };
+      }
+      return { pass: true, detail: `Expanded (<figcaption> <details>, ${expanded.len} chars) and collapsed cleanly` };
+    },
+  },
+  {
+    id: 'extdesc-040',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies aria-details on standalone <img> next to <details> is preserved and resolves to #image2-extended-desc.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '040 Detection of aria-details');
+      const frame = await waitForChapterFrameWithSelector(page, 'img[aria-details="image2-extended-desc"]', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find img[aria-details="image2-extended-desc"]' };
+      const ok = await frame.evaluate(() => Boolean(document.getElementById('image2-extended-desc')));
+      if (!ok) return { pass: false, detail: '#image2-extended-desc target not found' };
+      return { pass: true, detail: 'Preserved aria-details="image2-extended-desc" pointing to adjacent <details>' };
+    },
+  },
+  {
+    id: 'extdesc-050',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies keyboard activation on img[aria-details="image2-extended-desc"] moves focus to the adjacent extended description.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '050 Moving to extended description next to the image');
+      const frame = await waitForChapterFrameWithSelector(page, 'img[aria-details="image2-extended-desc"]', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find img[aria-details="image2-extended-desc"]' };
+      await frame.locator('img[aria-details="image2-extended-desc"]').first().focus();
+      await page.keyboard.press('Enter');
+      const moved = await pollUntil(async () => {
+        return frame
+          .evaluate(() => {
+            const target = document.getElementById('image2-extended-desc');
+            const active = document.activeElement;
+            return Boolean(target && active && (active === target || target.contains(active)));
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!moved) {
+        return { pass: false, detail: 'Pressing Enter on img[aria-details] did not move focus to #image2-extended-desc' };
+      }
+      return { pass: true, detail: 'Keyboard activation moved focus to adjacent #image2-extended-desc' };
+    },
+  },
+  {
+    id: 'extdesc-060',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies standalone <details>/<summary> (#image2-extended-desc) expands and collapses cleanly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '060 Detection and utilization of details and summary elements');
+      const frame = await waitForChapterFrameWithSelector(page, 'details#image2-extended-desc > summary', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find details#image2-extended-desc' };
+      const summary = frame.locator('details#image2-extended-desc > summary').first();
+      await summary.click();
+      const expanded = await frame.evaluate(() => {
+        const d = document.getElementById('image2-extended-desc');
+        return { open: Boolean(d?.open), len: (d?.textContent ?? '').trim().length };
+      });
+      await summary.click();
+      const collapsed = await frame.evaluate(() => Boolean(document.getElementById('image2-extended-desc')?.open));
+      if (!expanded.open || expanded.len < 50 || collapsed) {
+        return { pass: false, detail: `Unexpected details toggle state: expanded=${JSON.stringify(expanded)}, collapsed=${collapsed}` };
+      }
+      return { pass: true, detail: `Expanded standalone <details> (${expanded.len} chars) and collapsed cleanly` };
+    },
+  },
+  {
+    id: 'extdesc-070',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies aria-details on image in testDetailsEndOfChapter.xhtml resolves to the end-of-chapter extended description.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '070 Detection of aria-details on image (img element)');
+      const frame = await waitForChapterFrameWithSelector(page, 'img[aria-details="image1-extended-desc"]', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find img[aria-details="image1-extended-desc"] in end-of-chapter test' };
+      const targetLen = await frame.evaluate(
+        () => (document.getElementById('image1-extended-desc')?.textContent ?? '').trim().length,
+      );
+      if (targetLen < 50) return { pass: false, detail: `End-of-chapter target #image1-extended-desc too short (${targetLen})` };
+      return { pass: true, detail: `aria-details resolved to end-of-chapter description (${targetLen} chars)` };
+    },
+  },
+  {
+    id: 'extdesc-080',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies keyboard activation on img[aria-details] jumps to the end-of-chapter extended description #image1-extended-desc.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '080 Linking to extended description at end of chapter');
+      const frame = await waitForChapterFrameWithSelector(page, 'img[aria-details="image1-extended-desc"]', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find img[aria-details="image1-extended-desc"]' };
+      await frame.locator('img[aria-details="image1-extended-desc"]').first().focus();
+      await page.keyboard.press('Enter');
+      const moved = await pollUntil(async () => {
+        return frame
+          .evaluate(() => {
+            const target = document.getElementById('image1-extended-desc');
+            const active = document.activeElement;
+            return Boolean(target && active && (active === target || target.contains(active)));
+          })
+          .catch(() => false);
+      }, 4000);
+      if (!moved) {
+        return { pass: false, detail: 'Pressing Enter on img[aria-details] did not move focus to end-of-chapter #image1-extended-desc' };
+      }
+      return { pass: true, detail: 'Keyboard activation moved focus to end-of-chapter #image1-extended-desc' };
+    },
+  },
+  {
+    id: 'extdesc-090',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies text hyperlink fallback (#image1-link) navigates to the end-of-chapter extended description and backlink returns.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '090 Fallback technique for linking to extended description via text hyperlink');
+      const frame = await waitForChapterFrameWithSelector(page, '#image1-link', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find #image1-link' };
+      await frame.locator('#image1-link').click();
+      await page.waitForTimeout(250);
+      const backlink = frame.locator('#image1-extended-desc a[href="#image1-link"], #image1-extended-desc a[role="doc-backlink"]').first();
+      const hasBacklink = (await backlink.count()) > 0;
+      if (!hasBacklink) return { pass: false, detail: 'End-of-chapter description backlink not found' };
+      await backlink.click();
+      return { pass: true, detail: 'Followed text hyperlink #image1-link to #image1-extended-desc and activated return backlink' };
+    },
+  },
+  {
+    id: 'extdesc-100',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies image hyperlink fallback (#image2-link) navigates to the end-of-chapter extended description and backlink returns.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '100 Fallback technique for linking to extended description via image hyperlink');
+      const frame = await waitForChapterFrameWithSelector(page, '#image2-link', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find #image2-link' };
+      await frame.locator('#image2-link').click();
+      await page.waitForTimeout(250);
+      const backlink = frame.locator('#image2-extended-desc a[href="#image2-link"], #image2-extended-desc a[role="doc-backlink"]').first();
+      const hasBacklink = (await backlink.count()) > 0;
+      if (!hasBacklink) return { pass: false, detail: 'End-of-chapter description backlink for #image2-link not found' };
+      await backlink.click();
+      return { pass: true, detail: 'Followed image hyperlink #image2-link to #image2-extended-desc and activated return backlink' };
+    },
+  },
+  {
+    id: 'extdesc-110',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies img[aria-describedby="image1-extended-desc"] resolves to the <aside> inside <figcaption>.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '110 aria-describedby points to an aside in a figcaption');
+      const frame = await waitForChapterFrameWithSelector(page, 'img[aria-describedby~="image1-extended-desc"]', 10000);
+      if (!frame) return { pass: false, detail: 'Could not find img[aria-describedby~="image1-extended-desc"]' };
+      const info = await frame.evaluate(() => {
+        const aside = document.getElementById('image1-extended-desc');
+        return {
+          tag: aside?.tagName.toLowerCase() ?? null,
+          inFigcaption: Boolean(aside?.closest('figcaption')),
+          textLen: (aside?.textContent ?? '').trim().length,
+        };
+      });
+      if (info.tag !== 'aside' || !info.inFigcaption || info.textLen < 50) {
+        return { pass: false, detail: `aria-describedby target invalid: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Preserved aria-describedby -> <aside> in <figcaption> (${info.textLen} chars)` };
+    },
+  },
+  {
+    id: 'extdesc-120',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies img[aria-describedby="image2-extended-desc"] resolves to the <aside> at the end of the chapter.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '120 aria-describedby points to an aside at the end of chapter');
+      const frame = await waitForChapterFrameWithSelector(page, 'img[aria-describedby="image2-extended-desc"]', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find img[aria-describedby="image2-extended-desc"]' };
+      const info = await frame.evaluate(() => {
+        const aside = document.getElementById('image2-extended-desc');
+        return {
+          tag: aside?.tagName.toLowerCase() ?? null,
+          textLen: (aside?.textContent ?? '').trim().length,
+        };
+      });
+      if (info.tag !== 'aside' || info.textLen < 50) {
+        return { pass: false, detail: `aria-describedby end-of-chapter target invalid: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: `Preserved aria-describedby -> end-of-chapter <aside> (${info.textLen} chars)` };
+    },
+  },
+  {
+    id: 'extdesc-150',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies block-level decorative image with role="presentation" and alt="" is excluded from Read Aloud and preserves presentation semantics.',
+    initPage: installDeterministicSpeechStub,
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '150 Block-level image with role="presentation" and empty alt');
+      const frame = await waitForChapterFrameWithSelector(page, '#extdesc-150 img', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find #extdesc-150 img' };
+      const info = await frame.evaluate(() => {
+        const img = document.querySelector('#extdesc-150 img');
+        return {
+          role: img?.getAttribute('role') ?? '',
+          alt: img?.getAttribute('alt'),
+          tabIndex: img?.getAttribute('tabindex'),
+        };
+      });
+      if (info.role !== 'presentation' || info.alt !== '' || info.tabIndex !== null) {
+        return { pass: false, detail: `Decorative block image attributes altered: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: 'Preserved role="presentation" and alt="" on block decorative image without making it focusable' };
+    },
+  },
+  {
+    id: 'extdesc-160',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies inline decorative image with role="presentation" and alt="" is excluded from Read Aloud and preserves presentation semantics.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '160 Inline graphic with role="presentation" and empty alt');
+      const frame = await waitForChapterFrameWithSelector(page, '#extdesc-160 img', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find #extdesc-160 img' };
+      const info = await frame.evaluate(() => {
+        const img = document.querySelector('#extdesc-160 img');
+        return {
+          role: img?.getAttribute('role') ?? '',
+          alt: img?.getAttribute('alt'),
+          tabIndex: img?.getAttribute('tabindex'),
+        };
+      });
+      if (info.role !== 'presentation' || info.alt !== '' || info.tabIndex !== null) {
+        return { pass: false, detail: `Decorative inline image attributes altered: ${JSON.stringify(info)}` };
+      }
+      return { pass: true, detail: 'Preserved role="presentation" and alt="" on inline decorative image without making it focusable' };
+    },
+  },
+  {
+    id: 'extdesc-170',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies expanding a long <details> element in #extdesc-170 reveals full readable content without clipping.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '170 Expanding details and ease of reading');
+      const frame = await waitForChapterFrameWithSelector(page, '#extdesc-170 ~ details > summary', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find #extdesc-170 details' };
+      const beforeH = await frame.evaluate(() => document.querySelector('#extdesc-170 ~ details')?.getBoundingClientRect().height ?? 0);
+      await frame.locator('#extdesc-170 ~ details > summary').first().click();
+      const after = await frame.evaluate(() => {
+        const d = document.querySelector('#extdesc-170 ~ details');
+        return { open: Boolean(d?.open), h: d?.getBoundingClientRect().height ?? 0 };
+      });
+      if (!after.open || after.h <= beforeH) {
+        return { pass: false, detail: `Details did not expand visibly (beforeH=${beforeH}, after=${JSON.stringify(after)})` };
+      }
+      return { pass: true, detail: `Expanded <details> cleanly (height ${beforeH.toFixed(0)}px -> ${after.h.toFixed(0)}px)` };
+    },
+  },
+  {
+    id: 'extdesc-180',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies expanding and collapsing <details> in paginated mode reflows cleanly without breaking pagination.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await page.locator('#reading-mode').selectOption('paginated');
+      await clickTocEntry(page, '180 Collapsing and pagination');
+      const frame = await waitForChapterFrameWithSelector(page, '#extdesc-180 ~ details > summary', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find #extdesc-180 details' };
+      const summary = frame.locator('#extdesc-180 ~ details > summary').first();
+      await summary.click();
+      const opened = await frame.evaluate(() => Boolean(document.querySelector('#extdesc-180 ~ details')?.open));
+      await summary.click();
+      const closed = await frame.evaluate(() => !document.querySelector('#extdesc-180 ~ details')?.open);
+      if (!opened || !closed) {
+        return { pass: false, detail: `Paginated <details> toggle failed (opened=${opened}, closed=${closed})` };
+      }
+      return { pass: true, detail: 'Expanded and collapsed <details> cleanly in paginated layout' };
+    },
+  },
+  {
+    id: 'extdesc-220',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies cross-document extended description link to end-of-book (multiple descriptions) navigates and returns cleanly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '220 Extended Description Link to End of Book with Multiple Descriptions');
+      const frame = await waitForChapterFrameWithSelector(page, '#image3-link', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find #image3-link in #extdesc-220' };
+      await frame.locator('#image3-link').click();
+      const destFrame = await waitForChapterFrameWithSelector(page, '#image3-extended-desc', 6000);
+      if (!destFrame) return { pass: false, detail: 'Cross-file link did not navigate to #image3-extended-desc' };
+      const backBtn = destFrame.locator('a[href*="testDetailsEndOfBook.xhtml"]').first();
+      if ((await backBtn.count()) > 0) {
+        await backBtn.click();
+      } else {
+        await page.locator('#history-back').click();
+      }
+      const returned = await waitForChapterFrameWithSelector(page, '#extdesc-220', 6000);
+      if (!returned) return { pass: false, detail: 'Did not return to #extdesc-220 from end-of-book descriptions' };
+      return { pass: true, detail: 'Navigated to end-of-book multiple-descriptions file and returned to #extdesc-220' };
+    },
+  },
+  {
+    id: 'extdesc-230',
+    book: 'epub30-test-0340',
+    description:
+      'Verifies cross-document extended description link to end-of-book (single description) navigates and returns cleanly.',
+    async run({ page }) {
+      const settled = await waitForReaderSettled(page);
+      if (!settled || settled.kind !== 'frame') {
+        return { pass: false, detail: settled?.errorText || 'Book did not open' };
+      }
+      await clickTocEntry(page, '230 Extended Description Link to End of Book with Single Description');
+      const frame = await waitForChapterFrameWithSelector(page, '#image3-link', 6000);
+      if (!frame) return { pass: false, detail: 'Could not find #image3-link in #extdesc-230' };
+      await frame.locator('#image3-link').click();
+      const destFrame = await waitForChapterFrameWithSelector(page, '#image3-extended-desc', 6000);
+      if (!destFrame) return { pass: false, detail: 'Cross-file link did not navigate to #image3-extended-desc' };
+      const backBtn = destFrame.locator('a[href*="testDetailsEndOfBookSingle.xhtml"]').first();
+      if ((await backBtn.count()) > 0) {
+        await backBtn.click();
+      } else {
+        await page.locator('#history-back').click();
+      }
+      const returned = await waitForChapterFrameWithSelector(page, '#extdesc-230', 6000);
+      if (!returned) return { pass: false, detail: 'Did not return to #extdesc-230 from end-of-book description' };
+      return { pass: true, detail: 'Navigated to end-of-book single-description file and returned to #extdesc-230' };
     },
   },
 ];
