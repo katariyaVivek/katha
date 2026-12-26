@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DEFAULT_READING_TYPOGRAPHY } from './contract';
+import { DEFAULT_READING_TYPOGRAPHY, type BookPosition } from './contract';
 import {
   applySentenceHighlightInDocument,
   clearSentenceHighlightSpans,
@@ -7,7 +7,11 @@ import {
   READ_ALOUD_HIGHLIGHT_ATTR,
 } from './foliate-read-aloud';
 import { buildReaderContentStyles, FIXED_LAYOUT_CONTENT_STYLES } from './foliate-styles';
-import { extractSectionSentences, resolveSentenceRangeInDocument } from './sentence-anchor';
+import {
+  buildSentencePosition,
+  extractSectionSentences,
+  resolveSentenceRangeInDocument,
+} from './sentence-anchor';
 
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 
@@ -18,6 +22,7 @@ interface FakeNode {
   namespaceURI?: string;
   nodeValue: string | null;
   parentNode: FakeElement | null;
+  ownerDocument: Document | null;
   childNodes: FakeNode[];
   readonly textContent: string;
 }
@@ -26,6 +31,7 @@ class FakeText implements FakeNode {
   readonly nodeType = 3;
   readonly nodeName = '#text';
   parentNode: FakeElement | null = null;
+  ownerDocument: Document | null = null;
   readonly childNodes: FakeNode[] = [];
   nodeValue: string;
 
@@ -41,6 +47,7 @@ class FakeText implements FakeNode {
     const rest = this.nodeValue.slice(offset);
     this.nodeValue = this.nodeValue.slice(0, offset);
     const next = new FakeText(rest);
+    next.ownerDocument = this.ownerDocument;
     if (this.parentNode) {
       const idx = this.parentNode.childNodes.indexOf(this);
       this.parentNode.insertChildAt(next, idx + 1);
@@ -56,6 +63,7 @@ class FakeElement implements FakeNode {
   readonly namespaceURI: string;
   readonly nodeValue = null;
   parentNode: FakeElement | null = null;
+  ownerDocument: Document | null = null;
   childNodes: FakeNode[] = [];
   readonly attributes = new Map<string, string>();
   normalizeCalls = 0;
@@ -147,15 +155,29 @@ class FakeRange {
   startOffset = 0;
   endContainer: FakeNode | null = null;
   endOffset = 0;
+  collapsed = true;
 
   setStart(node: FakeNode, offset: number): void {
     this.startContainer = node;
     this.startOffset = offset;
+    this.collapsed = this.startContainer === this.endContainer && this.startOffset === this.endOffset;
   }
 
   setEnd(node: FakeNode, offset: number): void {
     this.endContainer = node;
     this.endOffset = offset;
+    this.collapsed = this.startContainer === this.endContainer && this.startOffset === this.endOffset;
+  }
+
+  collapse(toStart = false): void {
+    if (toStart) {
+      this.endContainer = this.startContainer;
+      this.endOffset = this.startOffset;
+    } else {
+      this.startContainer = this.endContainer;
+      this.startOffset = this.endOffset;
+    }
+    this.collapsed = true;
   }
 
   setStartBefore(node: FakeNode): void {
@@ -195,18 +217,37 @@ function createFakeDocument(bodyChildren: FakeNode[]): {
   readonly body: FakeElement;
 } {
   const html = new FakeElement('html');
+  const head = new FakeElement('head');
   const body = new FakeElement('body');
   for (const child of bodyChildren) {
     body.appendChild(child);
   }
+  html.appendChild(head);
   html.appendChild(body);
   const doc = {
     documentElement: html,
     body,
     createRange: () => new FakeRange(),
-    createElementNS: (ns: string, tag: string) => new FakeElement(tag, ns),
-    createElement: (tag: string) => new FakeElement(tag, XHTML_NS),
+    createElementNS: (ns: string, tag: string) => {
+      const el = new FakeElement(tag, ns);
+      el.ownerDocument = doc;
+      return el;
+    },
+    createElement: (tag: string) => {
+      const el = new FakeElement(tag, XHTML_NS);
+      el.ownerDocument = doc;
+      return el;
+    },
   } as unknown as Document;
+
+  const assignOwnerDocument = (node: FakeNode): void => {
+    node.ownerDocument = doc;
+    for (const child of node.childNodes) {
+      assignOwnerDocument(child);
+    }
+  };
+  assignOwnerDocument(html);
+
   return { doc, body };
 }
 
@@ -381,6 +422,82 @@ describe('createReadAloudHighlightController', () => {
     resolveScroll(true);
     expect(await promise).toBe(false);
     expect(collectHighlightedSpans(body)).toHaveLength(0);
+  });
+
+  it('emits mid-chapter sentence position with canonical pre-wrap CFI even when scrollRangeIntoView returns false', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('First sentence on the pier. Second sentence by the lighthouse! Third sentence.'));
+    const { doc, body } = createFakeDocument([p]);
+    const sentences = extractSectionSentences(1, body.textContent.trim(), 0, 'en');
+    const secondSentence = sentences[1]!;
+    const sectionCfi = 'epubcfi(/6/6[ch2])';
+
+    // Capture canonical position on the clean DOM before any highlight spans exist
+    const cleanRange = resolveSentenceRangeInDocument(doc, secondSentence);
+    expect(cleanRange).not.toBeNull();
+    const expectedPosition = buildSentencePosition(1, sectionCfi, cleanRange, 'en');
+    expect(expectedPosition.characterOffset).toBeGreaterThan(0);
+    expect(expectedPosition.cfi).toMatch(/^epubcfi\(\/6\/6\[ch2\]!/);
+
+    const emittedPositions: BookPosition[] = [];
+    const scrollRangeIntoView = vi.fn(async () => false);
+    const controller = createReadAloudHighlightController({
+      getRendererEl: () => ({ getContents: () => [{ index: 1, doc }], scrollRangeIntoView }) as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => false,
+      getSectionCfi: (idx) => (idx === 1 ? sectionCfi : undefined),
+      getLanguage: () => 'en',
+      onSentencePosition: (pos) => {
+        emittedPositions.push(pos);
+      },
+    });
+
+    expect(await controller.highlightSentence(secondSentence)).toBe(true);
+    expect(scrollRangeIntoView).toHaveBeenCalledTimes(1);
+    expect(collectHighlightedSpans(body).map((s) => s.textContent).join('')).toBe(
+      'Second sentence by the lighthouse!',
+    );
+    expect(emittedPositions).toEqual([expectedPosition]);
+  });
+
+  it('does not emit onSentencePosition when an async highlight is cancelled or session closes', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('Alpha sentence. Beta sentence.'));
+    const { doc, body } = createFakeDocument([p]);
+    const sentences = extractSectionSentences(0, body.textContent.trim(), 0, 'en');
+
+    // 1. Cancelled by clearHighlight() while scrollRangeIntoView is pending
+    let resolveScroll!: (value: boolean) => void;
+    const onSentencePosition = vi.fn();
+    let closed = false;
+    const controller = createReadAloudHighlightController({
+      getRendererEl: () =>
+        ({
+          getContents: () => [{ index: 0, doc }],
+          scrollRangeIntoView: () =>
+            new Promise<boolean>((resolve) => {
+              resolveScroll = resolve;
+            }),
+        }) as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => closed,
+      getSectionCfi: () => 'epubcfi(/6/4[ch1])',
+      getLanguage: () => 'en',
+      onSentencePosition,
+    });
+
+    const cancelledPromise = controller.highlightSentence(sentences[1]!);
+    controller.clearHighlight();
+    resolveScroll(false);
+    expect(await cancelledPromise).toBe(false);
+    expect(onSentencePosition).not.toHaveBeenCalled();
+
+    // 2. Cancelled by session close while scrollRangeIntoView is pending
+    const closedPromise = controller.highlightSentence(sentences[1]!);
+    closed = true;
+    resolveScroll(false);
+    expect(await closedPromise).toBe(false);
+    expect(onSentencePosition).not.toHaveBeenCalled();
   });
 });
 

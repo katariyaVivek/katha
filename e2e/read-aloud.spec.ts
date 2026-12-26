@@ -1562,4 +1562,65 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     expect(forcedPaused.bg).toBe(forcedProbe.canvas);
     expect(forcedPaused.bg).not.toBe(forcedPlaying.bg);
   });
+
+  test('syncs and persists mid-chapter sentence position during read-aloud across stop and page reload', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'long-tide-reload.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createMultiPageReflowEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain('Paragraph 1 describes');
+
+    // Advance several sentences mid-chapter (including sentences already visible without scrolling)
+    for (let step = 0; step < 5; step += 1) {
+      expect(await finishCurrentUtterance(page)).toBe(true);
+      await expect
+        .poll(async () => (await inspectActiveHighlight(page)).text)
+        .toContain(`Paragraph ${step + 2} describes`);
+    }
+
+    // Stop read-aloud and verify the saved position in storage reflects the mid-chapter sentence
+    await page.locator('#read-aloud-stop').click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+
+    const savedPosition = await page.evaluate(() => {
+      const raw = localStorage.getItem('katha:reading-position-journal');
+      if (!raw) return null;
+      const journal = JSON.parse(raw) as {
+        activeBookId: string | null;
+        positions: Record<string, { sectionIndex: number; characterOffset: number; cfi?: string }>;
+      };
+      if (!journal.activeBookId) return null;
+      return journal.positions[journal.activeBookId] ?? null;
+    });
+    expect(savedPosition).not.toBeNull();
+    expect(savedPosition!.sectionIndex).toBe(0);
+    expect(savedPosition!.characterOffset).toBeGreaterThan(0);
+    expect(savedPosition!.cfi).toMatch(/^epubcfi\(/);
+
+    // Reload the page and verify read-aloud resumes from the saved mid-chapter sentence
+    await page.reload();
+    await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+    await expect(readAloudBtn).toBeVisible();
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).spoken[0]?.text ?? '')
+      .toContain('Paragraph 6 describes');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain('Paragraph 6 describes');
+  });
 });

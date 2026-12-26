@@ -1,7 +1,7 @@
-import type { BookSentence, ReadAloudWordBoundary } from './contract';
+import type { BookPosition, BookSentence, ReadAloudWordBoundary } from './contract';
 import type { FoliateEngineKind, FoliateRendererElement } from './foliate-lifecycle';
 import type { FoliateRoll } from './foliate-roll';
-import { resolveSentenceRangeInDocument } from './sentence-anchor';
+import { buildSentencePosition, resolveSentenceRangeInDocument } from './sentence-anchor';
 import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
 import type { Paginator } from './vendor/foliate-js/paginator.js';
 
@@ -278,6 +278,9 @@ export interface ReadAloudHighlightControllerOptions {
   readonly getRendererEl: () => FoliateRendererElement | null;
   readonly getCurrentEngine: () => FoliateEngineKind | null;
   readonly isClosed: () => boolean;
+  readonly getSectionCfi?: (sectionIndex: number) => string | undefined;
+  readonly getLanguage?: () => string | undefined;
+  readonly onSentencePosition?: (position: BookPosition) => void;
 }
 
 export interface ReadAloudHighlightController {
@@ -290,7 +293,14 @@ export interface ReadAloudHighlightController {
 export function createReadAloudHighlightController(
   options: ReadAloudHighlightControllerOptions,
 ): ReadAloudHighlightController {
-  const { getRendererEl, getCurrentEngine, isClosed } = options;
+  const {
+    getRendererEl,
+    getCurrentEngine,
+    isClosed,
+    getSectionCfi,
+    getLanguage,
+    onSentencePosition,
+  } = options;
 
   let activeSpans: HTMLElement[] = [];
   let activeWordSpans: HTMLElement[] = [];
@@ -359,6 +369,15 @@ export function createReadAloudHighlightController(
       return false;
     }
 
+    const sentencePosition = onSentencePosition
+      ? buildSentencePosition(
+          sentence.sectionIndex,
+          getSectionCfi?.(sentence.sectionIndex),
+          range,
+          sentence.language ?? getLanguage?.(),
+        )
+      : null;
+
     const spans = applySentenceHighlightInDocument(doc, range);
     activeSpans = spans;
     activeDoc = spans.length > 0 ? doc : null;
@@ -395,6 +414,10 @@ export function createReadAloudHighlightController(
     if (token !== highlightToken || isClosed()) {
       clearHighlightInternal();
       return false;
+    }
+
+    if (sentencePosition) {
+      onSentencePosition?.(sentencePosition);
     }
 
     return spans.length > 0;
