@@ -599,6 +599,9 @@ const KIND_ORDER: Record<CharacterRelationKind, number> = {
   'appears-with': 2,
 };
 
+const ANONYMOUS_DEMOGRAPHIC_ROLE_RE =
+  /^the\s+(?:(?:old|young|little|big|small|tall|short|fat|thin|elder|elderly|blind|deaf|poor|dark|fair|strange|new|other|first|second|third)\s+)?(?:man|woman|girl|boy|lady|gentleman|child|baby|youth|fellow|visitor|guest|traveller|traveler|passenger)$/i;
+
 /**
  * Extracts character relations strictly from the analyzed text prefix:
  * - explicit kinship and role words adjacent to two names
@@ -617,6 +620,17 @@ export function extractCharacterRelations(
 
   const accumulators = new Map<string, MutableRelationAccumulator>();
 
+  // Identify anonymous generic demographic role phrases (e.g. "the young man", "the girl").
+  const isAnonymousDemoCluster = (clusterIndex: number): boolean => {
+    const cluster = clusters[clusterIndex];
+    if (!cluster || cluster.snapshots.length === 0) return false;
+    const firstName = cluster.snapshots[0]!.speakerName;
+    if (!ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(firstName)) return false;
+    // Only treat as anonymous demographic role if no named surface ever joined the cluster
+    const lastName = cluster.snapshots[cluster.snapshots.length - 1]!.speakerName;
+    return ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(lastName);
+  };
+
   // 1. Speaker-addressee dialogue pairs (`talks-to`)
   for (const pair of dialoguePairs) {
     const speakerCluster = clusters[pair.speakerClusterIndex];
@@ -625,6 +639,12 @@ export function extractCharacterRelations(
       continue;
     }
     if (speakerCluster.id === addresseeCluster.id) {
+      continue;
+    }
+    if (
+      isAnonymousDemoCluster(pair.speakerClusterIndex) ||
+      isAnonymousDemoCluster(pair.addresseeClusterIndex)
+    ) {
       continue;
     }
     recordRelation(

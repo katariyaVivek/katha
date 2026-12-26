@@ -138,7 +138,7 @@ export function buildAnthropicStoryAnalysisPrompt(
   const system = [
     'You are a careful literary assistant helping an e-book reader track characters and dialogue speakers.',
     'CRITICAL NO-SPOILER RULE: Base every suggestion strictly on the provided chapter text up to the reader\'s current position. Never invent or infer events, names, or facts beyond the provided text.',
-    'Focus on: (1) speakers for quotations the rules left unattributed (speaker: null) or marked low confidence (never override high-confidence rule attributions), (2) merges (mergeWithCharacterId) or splits (splitFromCharacterId) of rule-based characters, and (3) a concise one-sentence descriptionSoFar for each character based only on the provided text.',
+    'Focus on: (1) speakers for quotations the rules left unattributed (speaker: null) or marked low confidence (never override high-confidence rule speakers), (2) addressees (addressee, addresseeCharacterId, addresseeConfidence) for quotations where rules left addressee missing or marked low confidence (never override high-confidence rule addressees, and never set addressee equal to speaker), (3) merges (mergeWithCharacterId) or splits (splitFromCharacterId) of rule-based characters, and (4) a concise one-sentence descriptionSoFar for each character based only on the provided text.',
     'Return ONLY a single raw JSON object (no markdown fences, no commentary) matching this exact schema:',
     JSON.stringify({
       provider: 'anthropic',
@@ -150,6 +150,9 @@ export function buildAnthropicStoryAnalysisPrompt(
           speaker: 'string or null',
           characterId: 'string or null',
           confidence: 'high | medium | low',
+          addressee: 'string or null',
+          addresseeCharacterId: 'string or null',
+          addresseeConfidence: 'high | medium | low',
           rationale: 'short string',
         },
       ],
@@ -183,6 +186,9 @@ export function buildAnthropicStoryAnalysisPrompt(
       speaker: a.speaker,
       characterId: a.characterId,
       ...(a.confidence !== undefined ? { confidence: a.confidence } : {}),
+      ...(a.addressee !== undefined ? { addressee: a.addressee } : {}),
+      ...(a.addresseeCharacterId !== undefined ? { addresseeCharacterId: a.addresseeCharacterId } : {}),
+      ...(a.addresseeConfidence !== undefined ? { addresseeConfidence: a.addresseeConfidence } : {}),
     })),
   };
 

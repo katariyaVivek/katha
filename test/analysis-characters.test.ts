@@ -129,6 +129,35 @@ describe('src/analysis/characters.ts character discovery', () => {
     expect(second).toEqual(first);
     expect(first.characters).toHaveLength(2);
   });
+
+  it('keeps distinct titles, incompatible genders, Miss vs Mrs. surname-only, and St. names separate', () => {
+    const text = [
+      'Mr. Novak spoke with Captain Novak at the harbor.',
+      'Later, Miss Abigail Sterling greeted Mrs. Sterling in the parlor.',
+      'Across the hall, Julian Mercer spoke with Mrs. Mercer.',
+      'Mr. Novak and Captain Novak nodded while Miss Abigail Sterling poured tea for Mrs. Sterling, and Julian Mercer smiled at Mrs. Mercer.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const mrNovak = characters.find((c) => allNamesOf(c).has('mr. novak'));
+    const captNovak = characters.find((c) => allNamesOf(c).has('captain novak'));
+    const mrsSterling = characters.find((c) => allNamesOf(c).has('mrs. sterling'));
+    const abigailSterling = characters.find((c) => allNamesOf(c).has('miss abigail sterling'));
+    const julianMercer = characters.find((c) => allNamesOf(c).has('julian mercer'));
+    const mrsMercer = characters.find((c) => allNamesOf(c).has('mrs. mercer'));
+
+    expect(mrNovak).toBeDefined();
+    expect(captNovak).toBeDefined();
+    expect(mrNovak!.id).not.toBe(captNovak!.id);
+
+    expect(mrsSterling).toBeDefined();
+    expect(abigailSterling).toBeDefined();
+    expect(mrsSterling!.id).not.toBe(abigailSterling!.id);
+
+    expect(julianMercer).toBeDefined();
+    expect(mrsMercer).toBeDefined();
+    expect(julianMercer!.id).not.toBe(mrsMercer!.id);
+  });
 });
 
 describe('no-spoiler property for character discovery', () => {

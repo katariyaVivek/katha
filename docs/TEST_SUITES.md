@@ -471,7 +471,8 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
    come from real model runs—never hand-written.
 3. **Free, offline CI replay**: CI's `scores` job runs `npm run scores:pdnc`, which replays recorded fixtures through
    `createFixtureAiProvider` with zero network calls and emits `pdnc.speakerAccuracy.ai`, `pdnc.speakerAccuracy.ai.dev`,
-   and `pdnc.speakerAccuracy.ai.heldOut` alongside the rule-based scores. Any chapter without a recorded fixture falls back
+   `pdnc.speakerAccuracy.ai.heldOut`, `pdnc.mapEdgeAgreement.ai`, `pdnc.mapEdgeAgreement.ai.dev`, and
+   `pdnc.mapEdgeAgreement.ai.heldOut` alongside the rule-based scores. Any chapter without a recorded fixture falls back
    deterministically to the chapter-prefix rule-based result (pass `--strict-fixtures` to require every chapter with target
    quotations to have a recorded fixture). `npm run scores:check` fails if any AI score drops below `scores/baseline.json`.
 4. **Manual live evaluation workflow (`.github/workflows/pdnc-ai-eval.yml`)**: Triggered strictly by `workflow_dispatch`

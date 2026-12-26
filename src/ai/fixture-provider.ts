@@ -51,6 +51,7 @@ export function computeAiRequestKey(request: AiStoryAnalysisRequest): string {
       quoteId: a.quoteId,
       speaker: a.speaker,
       characterId: a.characterId,
+      ...(a.addresseeCharacterId !== undefined ? { addresseeCharacterId: a.addresseeCharacterId } : {}),
     })),
   });
 
@@ -80,6 +81,27 @@ function validateSpeakerSuggestion(value: unknown, index: number): AiSpeakerSugg
   if (record.confidence !== undefined && !isConfidence(record.confidence)) {
     throw new Error(`Invalid AI speaker suggestion at index ${index}: confidence must be high, medium, or low.`);
   }
+  if (
+    record.addressee !== undefined &&
+    record.addressee !== null &&
+    typeof record.addressee !== 'string'
+  ) {
+    throw new Error(`Invalid AI speaker suggestion at index ${index}: addressee must be a string or null.`);
+  }
+  if (
+    record.addresseeCharacterId !== undefined &&
+    record.addresseeCharacterId !== null &&
+    typeof record.addresseeCharacterId !== 'string'
+  ) {
+    throw new Error(
+      `Invalid AI speaker suggestion at index ${index}: addresseeCharacterId must be a string or null.`,
+    );
+  }
+  if (record.addresseeConfidence !== undefined && !isConfidence(record.addresseeConfidence)) {
+    throw new Error(
+      `Invalid AI speaker suggestion at index ${index}: addresseeConfidence must be high, medium, or low.`,
+    );
+  }
   if (record.rationale !== undefined && typeof record.rationale !== 'string') {
     throw new Error(`Invalid AI speaker suggestion at index ${index}: rationale must be a string.`);
   }
@@ -89,6 +111,13 @@ function validateSpeakerSuggestion(value: unknown, index: number): AiSpeakerSugg
     speaker: record.speaker,
     characterId: record.characterId,
     ...(record.confidence !== undefined ? { confidence: record.confidence } : {}),
+    ...(record.addressee !== undefined ? { addressee: record.addressee } : {}),
+    ...(record.addresseeCharacterId !== undefined
+      ? { addresseeCharacterId: record.addresseeCharacterId }
+      : {}),
+    ...(record.addresseeConfidence !== undefined
+      ? { addresseeConfidence: record.addresseeConfidence }
+      : {}),
     ...(record.rationale !== undefined ? { rationale: record.rationale } : {}),
   };
 }

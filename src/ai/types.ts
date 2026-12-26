@@ -35,6 +35,9 @@ export interface AiSpeakerSuggestion {
   readonly speaker: string | null;
   readonly characterId: string | null;
   readonly confidence?: AiSuggestionConfidence;
+  readonly addressee?: string | null;
+  readonly addresseeCharacterId?: string | null;
+  readonly addresseeConfidence?: AiSuggestionConfidence;
   readonly rationale?: string;
 }
 

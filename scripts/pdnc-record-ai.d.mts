@@ -4,6 +4,9 @@ import type { AnalyzeStoryInput, StoryAnalysisResult } from '../src/analysis/typ
 export const DEFAULT_ROADMAP_PATH: string;
 export const ROADMAP_M4_AI_SCORE_UNCHECKED: string;
 export const ROADMAP_M4_AI_SCORE_CHECKED: string;
+export const ROADMAP_M5_MAP_AGREEMENT_UNCHECKED: string;
+export const ROADMAP_M5_MAP_AGREEMENT_CHECKED: string;
+export const M5_MAP_AGREEMENT_TARGET: number;
 
 export interface RecordPdncArgs {
   corpusDir: string;
@@ -47,6 +50,11 @@ export interface RecordPdncAiResult {
     overall: number;
     dev: number;
     heldOut: number;
+    mapEdgeAgreement?: {
+      overall: number;
+      dev: number;
+      heldOut: number;
+    };
   };
 }
 

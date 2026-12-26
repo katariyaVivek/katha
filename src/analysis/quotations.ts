@@ -105,6 +105,8 @@ interface ExplicitTagMatch {
 const WORD_CHAR_RE = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/;
 const SCENE_BREAK_RE =
   /(?:^|\n)[ \t]*(?:CHAPTER|BOOK|PART|SECTION|ACT|SCENE)\b|(?:^|\n)[ \t]*(?:\*\s*\*\s*\*|-\s*-\s*-|_\s*_\s*_)|\n[ \t]*\n[ \t]*\n/;
+const SECOND_PERSON_RE =
+  /\b(?:you|your|yours|yourself|yourselves|you['\u2019](?:re|ve|ll|d)|ye|thou|thee|thy|thine)\b/i;
 
 const ADVERB_SKIP_WORDS: ReadonlySet<string> = new Set([
   'again', 'also', 'already', 'always', 'angrily', 'anxiously', 'calmly', 'coldly',
@@ -1326,10 +1328,15 @@ export function attributeQuotationsWithPairs(
   // Causal conversation state
   let lastSpeaker: number | null = null;
   let lastAddressee: number | null = null;
+  let lastTurnAddressee: number | null = null;
   let activePair: [number, number] | null = null;
+  let activeDialoguePair: [number, number] | null = null;
   let lastQuoteEnd = 0;
   let lastAttributionEnd = 0;
   let lastParagraphIdx = -1;
+  const sceneParticipants = new Map<number, number>();
+  const activeSpeakersAndAddressees = new Set<number>();
+  let sceneMentionCursor = 0;
 
   // Causal first-person narrator tracker (from vocatives in turns immediately preceding `"I" said`)
   const firstPersonVotes = new Map<number, number>();
@@ -1382,7 +1389,21 @@ export function attributeQuotationsWithPairs(
     if (sceneBreak) {
       lastSpeaker = null;
       lastAddressee = null;
+      lastTurnAddressee = null;
       activePair = null;
+      activeDialoguePair = null;
+      sceneParticipants.clear();
+      // Seed scene participants from immediate pre-quote narrative context (up to 600 chars before quote)
+      sceneMentionCursor = lowerBoundMentions(mentions, Math.max(0, firstStart - 600));
+    }
+
+    // Advance causal scene participant tracker using narrative mentions up to firstStart
+    while (sceneMentionCursor < mentions.length && mentions[sceneMentionCursor]!.start < firstStart) {
+      const m = mentions[sceneMentionCursor]!;
+      sceneMentionCursor += 1;
+      if (!m.insideQuotes && getCausalClusterState(clusters, m.clusterIndex, windowEnd) !== null) {
+        sceneParticipants.set(m.clusterIndex, m.end);
+      }
     }
 
     const sameParagraphAsPrev = !sceneBreak && idx > 0 && startParaIdx === lastParagraphIdx;
@@ -1682,14 +1703,9 @@ export function attributeQuotationsWithPairs(
         ? getCausalClusterState(clusters, attributedCluster, windowEnd)
         : null;
 
-    if (resolvedState !== null) {
-      results[origIdx] = {
-        quoteId: q.id,
-        speaker: resolvedState.speakerName,
-        characterId: resolvedState.id,
-        ...(attributionConfidence !== undefined ? { confidence: attributionConfidence } : {}),
-      };
+    let resolvedTurnPrimaryAddressee: number | null = null;
 
+    if (resolvedState !== null) {
       // Supplement addressee detection from surrounding post/pre-quote clauses even when
       // speaker attribution succeeded in an earlier step (e.g. `Clara turned to Julian. "Wait," she said.`).
       let extraAddressee: number | null = detectedAddressee;
@@ -1728,6 +1744,7 @@ export function attributeQuotationsWithPairs(
       }
 
       // Resolve pronoun addressee (`him`, `her`, `me`) to the nearest fitting character
+      let resolvedFromPronoun = false;
       if (extraAddressee === null && extraPronoun !== null) {
         extraAddressee = resolveAddresseePronoun(
           extraPronoun,
@@ -1743,17 +1760,25 @@ export function attributeQuotationsWithPairs(
           clusters,
           windowEnd,
         );
+        if (extraAddressee !== null) {
+          resolvedFromPronoun = true;
+        }
       }
 
       // Record causal speaker-addressee evidence from explicit addressees, pronoun addressees,
-      // vocatives, reply verbs (`replied X`), or two-person turn-taking
+      // vocatives, reply verbs (`replied X`), multi-turn carry, active pair, or scene participants ('you').
       const turnAddressees = new Set<number>();
+      let addresseeConfidence: AttributionConfidence | undefined = undefined;
+      let explicitTarget: number | null = null;
+
       if (
         extraAddressee !== null &&
         extraAddressee !== resolvedState.clusterIndex &&
         getCausalClusterState(clusters, extraAddressee, windowEnd) !== null
       ) {
         turnAddressees.add(extraAddressee);
+        explicitTarget = extraAddressee;
+        addresseeConfidence = resolvedFromPronoun ? 'medium' : 'high';
       }
       for (const vocCluster of vocatives) {
         if (
@@ -1761,31 +1786,130 @@ export function attributeQuotationsWithPairs(
           getCausalClusterState(clusters, vocCluster, windowEnd) !== null
         ) {
           turnAddressees.add(vocCluster);
+          if (explicitTarget === null) {
+            explicitTarget = vocCluster;
+          }
+          addresseeConfidence ??= 'high';
         }
       }
-      if (
-        turnAddressees.size === 0 &&
-        !sceneBreak &&
-        lastSpeaker !== null &&
-        lastSpeaker !== resolvedState.clusterIndex &&
-        (isReplyTag ||
-          closeToPrev ||
-          (activePair !== null &&
-            (activePair[0] === resolvedState.clusterIndex ||
-              activePair[1] === resolvedState.clusterIndex))) &&
-        getCausalClusterState(clusters, lastSpeaker, windowEnd) !== null
-      ) {
-        turnAddressees.add(lastSpeaker);
-      }
-      for (const addresseeClusterIndex of turnAddressees) {
-        dialoguePairs.push({
-          speakerClusterIndex: resolvedState.clusterIndex,
-          addresseeClusterIndex,
-          evidenceOffset: firstStart,
-        });
+
+      // Multi-turn exchange & scene carry when no explicit addressee or vocative was found
+      let speculativeAddressee = false;
+      if (turnAddressees.size === 0 && !sceneBreak) {
+        if (
+          lastSpeaker !== null &&
+          lastSpeaker !== resolvedState.clusterIndex &&
+          (isReplyTag ||
+            closeToPrev ||
+            (activePair !== null &&
+              (activePair[0] === resolvedState.clusterIndex ||
+                activePair[1] === resolvedState.clusterIndex))) &&
+          getCausalClusterState(clusters, lastSpeaker, windowEnd) !== null
+        ) {
+          turnAddressees.add(lastSpeaker);
+          addresseeConfidence = isReplyTag ? 'medium' : 'low';
+        } else if (
+          lastSpeaker === resolvedState.clusterIndex &&
+          lastTurnAddressee !== null &&
+          lastTurnAddressee !== resolvedState.clusterIndex &&
+          (sameParagraphAsPrev || closeToPrev) &&
+          getCausalClusterState(clusters, lastTurnAddressee, windowEnd) !== null
+        ) {
+          // Same speaker continuing across turns: carry the previous addressee
+          turnAddressees.add(lastTurnAddressee);
+          addresseeConfidence = 'low';
+          speculativeAddressee = true;
+        } else if (
+          activeDialoguePair !== null &&
+          firstStart - lastQuoteEnd <= 500 &&
+          (activeDialoguePair[0] === resolvedState.clusterIndex ||
+            activeDialoguePair[1] === resolvedState.clusterIndex)
+        ) {
+          const partner =
+            activeDialoguePair[0] === resolvedState.clusterIndex
+              ? activeDialoguePair[1]
+              : activeDialoguePair[0];
+          if (
+            partner !== resolvedState.clusterIndex &&
+            getCausalClusterState(clusters, partner, windowEnd) !== null
+          ) {
+            turnAddressees.add(partner);
+            addresseeConfidence = 'low';
+            speculativeAddressee = true;
+          }
+        }
       }
 
-      // Update active two-person conversation pair
+      // Resolve 'you' / second-person address against immediate scene participants (<= 350 chars)
+      if (turnAddressees.size === 0 && SECOND_PERSON_RE.test(q.text)) {
+        // Also incorporate narrative mentions in the post-quote window up to windowEnd
+        let postMCursor = lowerBoundMentions(mentions, lastEnd);
+        while (postMCursor < mentions.length && mentions[postMCursor]!.start < windowEnd) {
+          const pm = mentions[postMCursor]!;
+          postMCursor += 1;
+          if (!pm.insideQuotes && getCausalClusterState(clusters, pm.clusterIndex, windowEnd) !== null) {
+            sceneParticipants.set(pm.clusterIndex, pm.end);
+          }
+        }
+
+        const immediateOthers: number[] = [];
+        for (const [cIdx, seenAt] of sceneParticipants) {
+          if (
+            cIdx !== resolvedState.clusterIndex &&
+            activeSpeakersAndAddressees.has(cIdx) &&
+            firstStart - seenAt <= 350 &&
+            getCausalClusterState(clusters, cIdx, windowEnd) !== null
+          ) {
+            immediateOthers.push(cIdx);
+          }
+        }
+        if (immediateOthers.length === 1) {
+          turnAddressees.add(immediateOthers[0]!);
+          addresseeConfidence = 'low';
+          speculativeAddressee = true;
+        }
+      }
+
+      for (const addresseeClusterIndex of turnAddressees) {
+        if (!speculativeAddressee) {
+          dialoguePairs.push({
+            speakerClusterIndex: resolvedState.clusterIndex,
+            addresseeClusterIndex,
+            evidenceOffset: firstStart,
+          });
+        }
+        sceneParticipants.set(addresseeClusterIndex, windowEnd);
+        if (addresseeConfidence === 'high' || addresseeConfidence === 'medium') {
+          activeSpeakersAndAddressees.add(addresseeClusterIndex);
+        }
+      }
+
+      sceneParticipants.set(resolvedState.clusterIndex, windowEnd);
+      activeSpeakersAndAddressees.add(resolvedState.clusterIndex);
+
+      const firstAddresseeCluster = turnAddressees.values().next().value;
+      resolvedTurnPrimaryAddressee =
+        typeof firstAddresseeCluster === 'number' ? firstAddresseeCluster : null;
+      const primaryAddresseeState =
+        resolvedTurnPrimaryAddressee !== null
+          ? getCausalClusterState(clusters, resolvedTurnPrimaryAddressee, windowEnd)
+          : null;
+
+      results[origIdx] = {
+        quoteId: q.id,
+        speaker: resolvedState.speakerName,
+        characterId: resolvedState.id,
+        ...(attributionConfidence !== undefined ? { confidence: attributionConfidence } : {}),
+        ...(primaryAddresseeState !== null
+          ? {
+              addressee: primaryAddresseeState.speakerName,
+              addresseeCharacterId: primaryAddresseeState.id,
+              ...(addresseeConfidence !== undefined ? { addresseeConfidence } : {}),
+            }
+          : {}),
+      };
+
+      // Update speaker-attribution activePair (preserve existing turn-taking behavior)
       if (lastSpeaker !== null && lastSpeaker !== resolvedState.clusterIndex && !sceneBreak) {
         activePair = [lastSpeaker, resolvedState.clusterIndex];
       } else if (
@@ -1793,6 +1917,18 @@ export function attributeQuotationsWithPairs(
         detectedAddressee !== resolvedState.clusterIndex
       ) {
         activePair = [resolvedState.clusterIndex, detectedAddressee];
+      }
+
+      // Update addressee-tracking activeDialoguePair (explicit addressee takes precedence)
+      if (explicitTarget !== null && explicitTarget !== resolvedState.clusterIndex) {
+        activeDialoguePair = [resolvedState.clusterIndex, explicitTarget];
+      } else if (lastSpeaker !== null && lastSpeaker !== resolvedState.clusterIndex && !sceneBreak) {
+        activeDialoguePair = [lastSpeaker, resolvedState.clusterIndex];
+      } else if (
+        resolvedTurnPrimaryAddressee !== null &&
+        resolvedTurnPrimaryAddressee !== resolvedState.clusterIndex
+      ) {
+        activeDialoguePair = [resolvedState.clusterIndex, resolvedTurnPrimaryAddressee];
       }
       lastSpeaker = resolvedState.clusterIndex;
     } else {
@@ -1808,6 +1944,7 @@ export function attributeQuotationsWithPairs(
     }
 
     lastAddressee = detectedAddressee;
+    lastTurnAddressee = resolvedTurnPrimaryAddressee ?? detectedAddressee;
     lastQuoteEnd = lastEnd;
     lastAttributionEnd = windowEnd;
     lastParagraphIdx = endParaIdx;

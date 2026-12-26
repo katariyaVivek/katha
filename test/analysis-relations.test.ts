@@ -163,6 +163,45 @@ describe('src/analysis/relations.ts character relation extraction', () => {
     expect(findRelation(result.relations, orlov!.id, julian!.id, 'explicit', 'friend of')).toBeDefined();
   });
 
+  it('carries addressees across multi-turn exchanges, resolves second-person you against scene partner, and skips anonymous demographic talks-to edges', () => {
+    const text = [
+      'Clara Vance and Julian Novak sat in the study.',
+      '"Did you bring the map?" asked Clara Vance.',
+      '"I left it on the desk," said Julian Novak.',
+      '"You always forget it," replied Clara Vance.',
+      'Meanwhile, an old man walked past the window.',
+      '"Good evening, Clara," said the old man.',
+      '"Good evening," said Clara Vance.',
+    ].join('\n\n');
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const julian = findCharByName(result.characters, 'julian novak');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+
+    // Clara <-> Julian talks-to relation is derived across the multi-turn exchange
+    const claraToJulian = findRelation(result.relations, clara!.id, julian!.id, 'talks-to');
+    expect(claraToJulian).toBeDefined();
+    expect(claraToJulian!.count).toBeGreaterThanOrEqual(2);
+
+    // At least one quotation carries resolved addressee fields
+    expect(
+      result.quotations.some(
+        (q) =>
+          (q.characterId === clara!.id && q.addresseeCharacterId === julian!.id) ||
+          (q.characterId === julian!.id && q.addresseeCharacterId === clara!.id),
+      ),
+    ).toBe(true);
+
+    // Anonymous demographic role phrase ("the old man") is filtered out of talks-to edges
+    const oldMan = findCharByName(result.characters, 'the old man');
+    if (oldMan) {
+      expect(findRelation(result.relations, oldMan.id, clara!.id, 'talks-to')).toBeUndefined();
+      expect(findRelation(result.relations, clara!.id, oldMan.id, 'talks-to')).toBeUndefined();
+    }
+  });
+
   it('is strictly deterministic across repeated invocations', () => {
     const text = [
       "Mr. Vance's daughter Clara Vance met Julian Novak at the harbor.",

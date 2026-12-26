@@ -97,6 +97,7 @@ export {
   buildAiRelationCorrectionKey,
   buildChapterAiAnalysisRequest,
   EMPTY_AI_BOOK_CORRECTIONS,
+  getTargetAddresseeQuotationsForAi,
   getTargetQuotationsForAi,
   MAX_AI_DESCRIPTION_LENGTH,
   mergeAiAnalysisWithRules,
