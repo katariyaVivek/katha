@@ -223,6 +223,7 @@ export interface MediaOverlaySession {
   nextPhrase(): Promise<boolean>;
   previousPhrase(): Promise<boolean>;
   setRate(rate: number): number;
+  setVoiceURI?(voiceURI: string | undefined): void;
   subscribe(listener: (snapshot: MediaOverlaySnapshot) => void): () => void;
   destroy(): void;
 }

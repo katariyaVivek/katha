@@ -260,6 +260,9 @@ export async function runW3cSuite(options = {}) {
       let outcome;
       try {
         const page = await context.newPage();
+        if (typeof check.initPage === 'function') {
+          await check.initPage(page);
+        }
         await page.goto(preview.baseUrl, { waitUntil: 'domcontentloaded' });
         const loadEpub = async (targetTestId) => {
           if (!allTestSet.has(targetTestId)) {
