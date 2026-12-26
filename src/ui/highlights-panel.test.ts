@@ -369,4 +369,80 @@ describe('highlights-panel', () => {
     expect(panel.emptyState.hidden).toBe(false);
     expect(panel.list.hidden).toBe(true);
   });
+
+  it('moves focus to #highlight-select-current when clearing selection from focused composer action buttons', () => {
+    const dom = installStubDom();
+    const panel = createHighlightsPanel({
+      onSelectSentence: vi.fn(),
+      onClearSelection: vi.fn(),
+      onSaveNewHighlight: vi.fn(),
+      onSelectHighlight: vi.fn(),
+      onSaveHighlightNote: vi.fn(),
+      onRemoveHighlight: vi.fn(),
+    });
+
+    panel.setHidden(false);
+    const selectCurrentBtn = dom.elementsById.get('highlight-select-current')!;
+    const saveBtn = dom.elementsById.get('highlight-save-button')!;
+    const clearBtn = dom.elementsById.get('highlight-clear-selection')!;
+
+    // Clearing while #highlight-clear-selection is focused moves focus to #highlight-select-current
+    panel.setSelection(makeSelection());
+    clearBtn.focus();
+    panel.setSelection(null);
+    expect(clearBtn.hidden).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+    expect(dom.getActiveElement()).toBe(selectCurrentBtn);
+
+    // Clearing while #highlight-save-button is focused also moves focus to #highlight-select-current
+    panel.setSelection(makeSelection());
+    saveBtn.focus();
+    panel.setSelection(null);
+    expect(dom.getActiveElement()).toBe(selectCurrentBtn);
+
+    // Clearing while focus is elsewhere (e.g. #highlight-note-input) does not steal focus
+    panel.setSelection(makeSelection());
+    panel.noteInput.focus();
+    panel.setSelection(null);
+    expect(dom.getActiveElement()).toBe(panel.noteInput);
+
+    // Clearing while panel is hidden does not move focus to #highlight-select-current
+    panel.setSelection(makeSelection());
+    clearBtn.focus();
+    panel.setHidden(true);
+    panel.setSelection(null);
+    expect(dom.getActiveElement()).toBe(clearBtn);
+  });
+
+  it('focuses specific highlight rows and edit buttons via focusSelectCurrent, focusHighlightById, and focusEditButton', () => {
+    const dom = installStubDom();
+    const panel = createHighlightsPanel({
+      onSelectSentence: vi.fn(),
+      onClearSelection: vi.fn(),
+      onSaveNewHighlight: vi.fn(),
+      onSelectHighlight: vi.fn(),
+      onSaveHighlightNote: vi.fn(),
+      onRemoveHighlight: vi.fn(),
+    });
+
+    const hl1 = makeHighlight({ id: 'hl-1' });
+    const hl2 = makeHighlight({ id: 'hl-2', sectionIndex: 1, sectionTitle: 'Chapter 2' });
+    panel.setHighlights([hl1, hl2], null);
+
+    const listEl = panel.list as unknown as StubElement;
+    const secondRow = listEl.children[1] as StubElement;
+    const secondJumpBtn = secondRow.children[0] as StubElement;
+    const secondEditBtn = (secondRow.children[1] as StubElement).children[0] as StubElement;
+
+    expect(panel.focusHighlightById('hl-2')).toBe(true);
+    expect(dom.getActiveElement()).toBe(secondJumpBtn);
+    expect(panel.focusHighlightById('missing')).toBe(false);
+
+    expect(panel.focusEditButton('hl-2')).toBe(true);
+    expect(dom.getActiveElement()).toBe(secondEditBtn);
+    expect(panel.focusEditButton('missing')).toBe(false);
+
+    panel.focusSelectCurrent();
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('highlight-select-current'));
+  });
 });
