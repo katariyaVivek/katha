@@ -1707,7 +1707,8 @@ foliate-fxl.katha-foliate-view {
   display: none;
 }
 
-.external-link-dialog:focus-visible {
+.external-link-dialog:focus-visible,
+.external-link-dialog-body:focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
@@ -1736,6 +1737,10 @@ foliate-fxl.katha-foliate-view {
   flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
+  flex: 0 0 auto;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border);
 }
 
 .external-link-dialog-body {
@@ -2006,6 +2011,12 @@ foliate-fxl.katha-foliate-view {
     font-size: 0.875rem;
     line-height: 1.45;
   }
+
+  .external-link-dialog-actions {
+    gap: 0.35rem 0.5rem;
+    margin-top: 0.35rem;
+    padding-top: 0.35rem;
+  }
 }
 
 @media (max-height: 30rem) {
@@ -2211,6 +2222,11 @@ foliate-fxl.katha-foliate-view {
     padding: 0.2rem 0.5rem;
     font-size: 0.8rem;
   }
+
+  .external-link-dialog-actions {
+    margin-top: 0.25rem;
+    padding-top: 0.25rem;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -2397,7 +2413,8 @@ foliate-fxl.katha-foliate-view {
   .reader-viewport:focus-within,
   .footnote-dialog:focus-visible,
   .footnote-dialog-body:focus-visible,
-  .external-link-dialog:focus-visible {
+  .external-link-dialog:focus-visible,
+  .external-link-dialog-body:focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
