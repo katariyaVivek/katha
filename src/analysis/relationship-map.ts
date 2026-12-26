@@ -7,6 +7,7 @@ import type {
   CharacterRelationKind,
   DiscoveredCharacter,
   StoryAnalysisResult,
+  StoryItemSource,
 } from './types.ts';
 
 export interface RelationshipMapNode {
@@ -17,6 +18,7 @@ export interface RelationshipMapNode {
   readonly degree: number;
   readonly x: number;
   readonly y: number;
+  readonly source?: StoryItemSource;
 }
 
 export interface RelationshipMapEdge {
@@ -35,6 +37,7 @@ export interface RelationshipMapEdge {
   readonly targetY: number;
   readonly labelX: number;
   readonly labelY: number;
+  readonly source?: StoryItemSource;
 }
 
 export interface RelationshipMap {
@@ -47,7 +50,7 @@ export interface RelationshipMap {
 export interface RelationshipMapInput {
   readonly characters: readonly Pick<
     DiscoveredCharacter,
-    'id' | 'mainName' | 'mentionCount' | 'firstAppearanceOffset'
+    'id' | 'mainName' | 'mentionCount' | 'firstAppearanceOffset' | 'source' | 'descriptionSource' | 'aiMergedFrom'
   >[];
   readonly relations?: readonly CharacterRelation[] | undefined;
 }
@@ -99,13 +102,23 @@ interface PendingEdge {
   readonly label: string;
   readonly weight: number;
   readonly evidenceOffset: number;
+  readonly source?: StoryItemSource;
+}
+
+type LayoutCharInput = Pick<
+  DiscoveredCharacter,
+  'id' | 'mainName' | 'mentionCount' | 'firstAppearanceOffset' | 'source' | 'descriptionSource' | 'aiMergedFrom'
+>;
+
+function resolveNodeSource(ch: LayoutCharInput): StoryItemSource | undefined {
+  if (ch.source === 'ai' || (ch.aiMergedFrom && ch.aiMergedFrom.length > 0)) {
+    return 'ai';
+  }
+  return ch.source;
 }
 
 function layoutNodesDeterministically(
-  orderedChars: readonly Pick<
-    DiscoveredCharacter,
-    'id' | 'mainName' | 'mentionCount' | 'firstAppearanceOffset'
-  >[],
+  orderedChars: readonly LayoutCharInput[],
   degreeById: ReadonlyMap<string, number>,
 ): { readonly width: number; readonly height: number; readonly nodes: RelationshipMapNode[] } {
   const count = orderedChars.length;
@@ -117,6 +130,7 @@ function layoutNodesDeterministically(
     const ch = orderedChars[0]!;
     const width = 360;
     const height = 220;
+    const nodeSource = resolveNodeSource(ch);
     return {
       width,
       height,
@@ -129,6 +143,7 @@ function layoutNodesDeterministically(
           degree: degreeById.get(ch.id) ?? 0,
           x: width / 2,
           y: height / 2,
+          ...(nodeSource !== undefined ? { source: nodeSource } : {}),
         },
       ],
     };
@@ -144,15 +159,19 @@ function layoutNodesDeterministically(
     return {
       width,
       height,
-      nodes: orderedChars.map((ch, idx) => ({
-        id: ch.id,
-        name: ch.mainName,
-        mentionCount: ch.mentionCount,
-        firstAppearanceOffset: ch.firstAppearanceOffset,
-        degree: degreeById.get(ch.id) ?? 0,
-        x: positions[idx]!.x,
-        y: positions[idx]!.y,
-      })),
+      nodes: orderedChars.map((ch, idx) => {
+        const nodeSource = resolveNodeSource(ch);
+        return {
+          id: ch.id,
+          name: ch.mainName,
+          mentionCount: ch.mentionCount,
+          firstAppearanceOffset: ch.firstAppearanceOffset,
+          degree: degreeById.get(ch.id) ?? 0,
+          x: positions[idx]!.x,
+          y: positions[idx]!.y,
+          ...(nodeSource !== undefined ? { source: nodeSource } : {}),
+        };
+      }),
     };
   }
 
@@ -170,6 +189,7 @@ function layoutNodesDeterministically(
 
     const nodes: RelationshipMapNode[] = orderedChars.map((ch, idx) => {
       const angle = -Math.PI / 2 + (2 * Math.PI * idx) / count;
+      const nodeSource = resolveNodeSource(ch);
       return {
         id: ch.id,
         name: ch.mainName,
@@ -178,6 +198,7 @@ function layoutNodesDeterministically(
         degree: degreeById.get(ch.id) ?? 0,
         x: roundCoord(cx + radiusX * Math.cos(angle)),
         y: roundCoord(cy + radiusY * Math.sin(angle)),
+        ...(nodeSource !== undefined ? { source: nodeSource } : {}),
       };
     });
 
@@ -185,9 +206,7 @@ function layoutNodesDeterministically(
   }
 
   // Concentric rings: inner ring holds up to 8 earliest characters, outer rings hold the rest.
-  const rings: Array<
-    Array<Pick<DiscoveredCharacter, 'id' | 'mainName' | 'mentionCount' | 'firstAppearanceOffset'>>
-  > = [];
+  const rings: Array<Array<LayoutCharInput>> = [];
   let cursor = 0;
   let ringCapacity = 8;
   while (cursor < count) {
@@ -220,6 +239,7 @@ function layoutNodesDeterministically(
     for (let i = 0; i < ring.length; i += 1) {
       const ch = ring[i]!;
       const angle = -Math.PI / 2 + phaseOffset + (2 * Math.PI * i) / ring.length;
+      const nodeSource = resolveNodeSource(ch);
       nodes.push({
         id: ch.id,
         name: ch.mainName,
@@ -228,6 +248,7 @@ function layoutNodesDeterministically(
         degree: degreeById.get(ch.id) ?? 0,
         x: roundCoord(cx + rx * Math.cos(angle)),
         y: roundCoord(cy + ry * Math.sin(angle)),
+        ...(nodeSource !== undefined ? { source: nodeSource } : {}),
       });
     }
   }
@@ -274,6 +295,7 @@ export function buildRelationshipMap(
     forwardCount: number;
     reverseCount: number;
     evidenceOffset: number;
+    source?: StoryItemSource;
   }
 
   const buckets = new Map<string, PairBucket>();
@@ -303,6 +325,7 @@ export function buildRelationshipMap(
         forwardCount: isForward ? rel.count : 0,
         reverseCount: isForward ? 0 : rel.count,
         evidenceOffset: rel.evidenceOffset,
+        ...(rel.source !== undefined ? { source: rel.source } : {}),
       };
       buckets.set(pairKey, bucket);
       continue;
@@ -318,9 +341,19 @@ export function buildRelationshipMap(
       bucket.forwardCount = isForward ? rel.count : 0;
       bucket.reverseCount = isForward ? 0 : rel.count;
       bucket.evidenceOffset = rel.evidenceOffset;
+      if (rel.source !== undefined) {
+        bucket.source = rel.source;
+      } else {
+        delete bucket.source;
+      }
     } else if (incomingPriority === currentPriority) {
       if (rel.evidenceOffset < bucket.evidenceOffset) {
         bucket.evidenceOffset = rel.evidenceOffset;
+      }
+      if (rel.source === 'ai' && bucket.source !== 'user') {
+        bucket.source = 'ai';
+      } else if (rel.source === 'user') {
+        bucket.source = 'user';
       }
       if (isForward) {
         if (bucket.forwardLabel === null) {
@@ -343,6 +376,7 @@ export function buildRelationshipMap(
     label: formatUndirectedEdgeLabel(bucket.bestKind, bucket.forwardLabel, bucket.reverseLabel),
     weight: Math.max(1, bucket.forwardCount, bucket.reverseCount),
     evidenceOffset: bucket.evidenceOffset,
+    ...(bucket.source !== undefined ? { source: bucket.source } : {}),
   }));
 
   pendingEdges.sort((a, b) => {
@@ -402,6 +436,7 @@ export function buildRelationshipMap(
       targetY: targetNode.y,
       labelX: roundCoord(sourceNode.x + dx * t + nx * perpOffset),
       labelY: roundCoord(sourceNode.y + dy * t + ny * perpOffset),
+      ...(edge.source !== undefined ? { source: edge.source } : {}),
     });
   }
 

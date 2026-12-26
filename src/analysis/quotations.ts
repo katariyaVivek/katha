@@ -20,6 +20,7 @@ import {
 } from './resources.ts';
 import type {
   AnalysisQuotationInput,
+  AttributionConfidence,
   QuotationAttribution,
   TextSpan,
 } from './types.ts';
@@ -1193,6 +1194,7 @@ export function attributeQuotationsWithPairs(
     const vocativeSet = new Set<number>(vocatives);
 
     let attributedCluster: number | null = null;
+    let attributionConfidence: AttributionConfidence | undefined = undefined;
     let detectedAddressee: number | null = vocatives[0] ?? null;
     let explicitPronoun: 'he' | 'she' | 'i' | null = null;
 
@@ -1207,6 +1209,7 @@ export function attributeQuotationsWithPairs(
           if (tag) {
             if (tag.speakerClusterIndex !== null) {
               attributedCluster = tag.speakerClusterIndex;
+              attributionConfidence = 'high';
             } else if (tag.speakerPronoun !== null) {
               explicitPronoun = tag.speakerPronoun;
             }
@@ -1227,6 +1230,7 @@ export function attributeQuotationsWithPairs(
       if (tag) {
         if (tag.speakerClusterIndex !== null) {
           attributedCluster = tag.speakerClusterIndex;
+          attributionConfidence = 'high';
         } else if (tag.speakerPronoun !== null) {
           explicitPronoun = tag.speakerPronoun;
         }
@@ -1255,6 +1259,7 @@ export function attributeQuotationsWithPairs(
       if (tag) {
         if (tag.speakerClusterIndex !== null) {
           attributedCluster = tag.speakerClusterIndex;
+          attributionConfidence = 'high';
         } else if (tag.speakerPronoun !== null) {
           explicitPronoun = tag.speakerPronoun;
         }
@@ -1290,6 +1295,9 @@ export function attributeQuotationsWithPairs(
           windowEnd,
         );
       }
+      if (attributedCluster !== null) {
+        attributionConfidence = 'medium';
+      }
     }
 
     // 5. Same-paragraph action beat (before or after quote) when no explicit speech verb was found
@@ -1301,6 +1309,7 @@ export function attributeQuotationsWithPairs(
         if (beat) {
           if (beat.speakerClusterIndex !== null) {
             attributedCluster = beat.speakerClusterIndex;
+            attributionConfidence = 'medium';
           } else if (beat.speakerPronoun !== null) {
             beatPronoun = beat.speakerPronoun;
           }
@@ -1315,6 +1324,7 @@ export function attributeQuotationsWithPairs(
         if (beat) {
           if (beat.speakerClusterIndex !== null) {
             attributedCluster = beat.speakerClusterIndex;
+            attributionConfidence = 'medium';
           } else if (beat.speakerPronoun !== null) {
             beatPronoun = beat.speakerPronoun;
           }
@@ -1339,6 +1349,9 @@ export function attributeQuotationsWithPairs(
           clusters,
           windowEnd,
         );
+        if (attributedCluster !== null) {
+          attributionConfidence = 'low';
+        }
       }
     }
 
@@ -1360,6 +1373,7 @@ export function attributeQuotationsWithPairs(
         }
         if (!interveningOther) {
           attributedCluster = lastSpeaker;
+          attributionConfidence = 'low';
         }
       } else if (!sameParagraphAsPrev && closeToPrev) {
         // 6a. Previous turn explicitly addressed someone (vocative or `said to X`)
@@ -1370,6 +1384,7 @@ export function attributeQuotationsWithPairs(
           getCausalClusterState(clusters, lastAddressee, windowEnd) !== null
         ) {
           attributedCluster = lastAddressee;
+          attributionConfidence = 'low';
         }
         // 6b. Active two-person exchange alternation
         else if (activePair !== null && lastSpeaker !== null) {
@@ -1385,6 +1400,7 @@ export function attributeQuotationsWithPairs(
             getCausalClusterState(clusters, other, windowEnd) !== null
           ) {
             attributedCluster = other;
+            attributionConfidence = 'low';
           }
         }
         // 6c. Bootstrap two-person exchange from a unique other character present in the immediate scene
@@ -1406,6 +1422,7 @@ export function attributeQuotationsWithPairs(
               const [soleOther] = recentOthers;
               if (soleOther !== undefined && !vocativeSet.has(soleOther)) {
                 attributedCluster = soleOther;
+                attributionConfidence = 'low';
               }
               break;
             }
@@ -1428,6 +1445,7 @@ export function attributeQuotationsWithPairs(
         quoteId: q.id,
         speaker: resolvedState.speakerName,
         characterId: resolvedState.id,
+        ...(attributionConfidence !== undefined ? { confidence: attributionConfidence } : {}),
       };
 
       // Record causal speaker-addressee evidence from explicit addressees, vocatives, or turn-taking

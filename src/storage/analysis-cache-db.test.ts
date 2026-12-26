@@ -339,4 +339,81 @@ describe('IndexedDB v5 story analysis cache', () => {
     expect(await store.listBooks()).toEqual([]);
     expect(await store.getStoryAnalysis('book-race', 0, 180)).toBeNull();
   });
+
+  it('persists AI chapter cache and reader corrections beside the book, preserves them across LRU eviction, and deletes them with the book', async () => {
+    const dbName = 'katha-test-ai-storage';
+    const factory = createMockIdbFactoryV4({
+      name: dbName,
+      books: [
+        {
+          id: 'book-ai',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 4,
+          addedAt: 1000,
+          lastOpenedAt: 1000,
+        },
+      ],
+      blobs: [{ id: 'book-ai', data: new Uint8Array([1, 2, 3, 4]).buffer }],
+    });
+
+    const store = createIndexedDbLibraryStore(dbName, factory);
+
+    await store.saveAiChapterCache({
+      bookId: 'book-ai',
+      sectionIndex: 0,
+      requestKey: 'req-hash-ch0',
+      response: {
+        provider: 'fixture',
+        model: 'fixture-v1',
+        source: 'ai',
+        speakerSuggestions: [{ quoteId: 'quote-2', speaker: 'Jim Hawkins', characterId: 'char-1', confidence: 'high' }],
+        characterSuggestions: [{ characterId: 'char-1', mainName: 'Jim Hawkins', descriptionSoFar: 'Keeps watch at the pier.' }],
+      },
+      updatedAt: 100,
+    });
+
+    await store.saveAiCorrections({
+      bookId: 'book-ai',
+      descriptions: { 'char-1': { action: 'edit', text: 'Harbor keeper on duty.' } },
+      removedCharacterIds: ['ai-split-1'],
+      renamedCharacters: { 'ai-split-2': 'Old Rowan' },
+      undoneMergeIds: ['char-2'],
+      relations: { 'char-1|char-2': { action: 'remove' } },
+      updatedAt: 100,
+    });
+
+    // Fill standard story analysis cache beyond LRU cap to ensure AI records are NOT evicted
+    const totalEntries = MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK + 3;
+    for (let i = 0; i < totalEntries; i += 1) {
+      await store.saveStoryAnalysis({
+        bookId: 'book-ai',
+        sectionIndex: 0,
+        characterOffset: i * 100,
+        textLength: i * 100,
+        characters: SAMPLE_CHARACTERS,
+        updatedAt: 500 + i,
+      });
+    }
+
+    const cachedChapter = await store.getAiChapterCache('book-ai', 0);
+    expect(cachedChapter?.requestKey).toBe('req-hash-ch0');
+    expect(cachedChapter?.response.speakerSuggestions).toHaveLength(1);
+
+    const savedCorrections = await store.getAiCorrections('book-ai');
+    expect(savedCorrections?.descriptions['char-1']).toEqual({
+      action: 'edit',
+      text: 'Harbor keeper on duty.',
+    });
+    expect(savedCorrections?.removedCharacterIds).toEqual(['ai-split-1']);
+    expect(savedCorrections?.renamedCharacters).toEqual({ 'ai-split-2': 'Old Rowan' });
+    expect(savedCorrections?.undoneMergeIds).toEqual(['char-2']);
+    expect(savedCorrections?.relations['char-1|char-2']).toEqual({ action: 'remove' });
+
+    // Deleting the book must cascade-delete AI chapter cache and AI corrections
+    await store.deleteBook('book-ai');
+    expect(await store.getAiChapterCache('book-ai', 0)).toBeNull();
+    expect(await store.getAiCorrections('book-ai')).toBeNull();
+  });
 });

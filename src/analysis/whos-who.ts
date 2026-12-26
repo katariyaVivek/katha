@@ -4,6 +4,7 @@ import type {
   CharacterRelationKind,
   DiscoveredCharacter,
   StoryAnalysisResult,
+  StoryItemSource,
 } from './types';
 
 export interface CharacterAppearanceLocation {
@@ -20,6 +21,7 @@ export interface WhosWhoCharacterRelation {
   readonly count: number;
   readonly evidenceOffset: number;
   readonly passage: CharacterAppearanceLocation;
+  readonly source?: StoryItemSource;
 }
 
 export interface WhosWhoCharacter {
@@ -32,6 +34,10 @@ export interface WhosWhoCharacter {
   readonly firstAppearance: CharacterAppearanceLocation;
   readonly lastAppearance: CharacterAppearanceLocation;
   readonly relations?: readonly WhosWhoCharacterRelation[];
+  readonly descriptionSoFar?: string;
+  readonly descriptionSource?: StoryItemSource;
+  readonly source?: StoryItemSource;
+  readonly aiMergedFrom?: readonly string[];
 }
 
 const HONORIFIC_TOKENS = new Set([
@@ -206,6 +212,7 @@ function curateRelationsForCharacter(
     count: rel.count,
     evidenceOffset: rel.evidenceOffset,
     passage: mapPrefixOffsetToLocation(prefixSections, sectionInfos, rel.evidenceOffset),
+    ...(rel.source !== undefined ? { source: rel.source } : {}),
   }));
 }
 
@@ -248,6 +255,12 @@ export function buildWhosWhoCharacters(
       prefixSections,
       sectionInfos,
     ),
+    ...(character.descriptionSoFar !== undefined ? { descriptionSoFar: character.descriptionSoFar } : {}),
+    ...(character.descriptionSource !== undefined ? { descriptionSource: character.descriptionSource } : {}),
+    ...(character.source !== undefined ? { source: character.source } : {}),
+    ...(character.aiMergedFrom !== undefined && character.aiMergedFrom.length > 0
+      ? { aiMergedFrom: [...character.aiMergedFrom] }
+      : {}),
   }));
 }
 

@@ -133,6 +133,12 @@ export interface ReaderViewCallbacks {
     character: WhosWhoCharacter,
     relation: WhosWhoCharacterRelation,
   ) => void;
+  readonly onCorrectAiDescription?: (character: WhosWhoCharacter, nextDescription: string) => void;
+  readonly onRemoveAiDescription?: (character: WhosWhoCharacter) => void;
+  readonly onRenameAiCharacter?: (character: WhosWhoCharacter, nextName: string) => void;
+  readonly onRemoveAiCharacter?: (character: WhosWhoCharacter) => void;
+  readonly onUndoAiMerge?: (character: WhosWhoCharacter) => void;
+  readonly onRemoveAiRelation?: (character: WhosWhoCharacter, relation: WhosWhoCharacterRelation) => void;
   readonly onToggleReadAloud?: () => void;
   readonly onStopReadAloud?: () => void;
   readonly onReadAloudPreviousSentence?: () => void;
@@ -339,6 +345,24 @@ export function createReaderView(
     },
     onSelectRelation: (character, relation) => {
       callbacks.onSelectCharacterRelation?.(character, relation);
+    },
+    onCorrectAiDescription: (character, nextDescription) => {
+      callbacks.onCorrectAiDescription?.(character, nextDescription);
+    },
+    onRemoveAiDescription: (character) => {
+      callbacks.onRemoveAiDescription?.(character);
+    },
+    onRenameAiCharacter: (character, nextName) => {
+      callbacks.onRenameAiCharacter?.(character, nextName);
+    },
+    onRemoveAiCharacter: (character) => {
+      callbacks.onRemoveAiCharacter?.(character);
+    },
+    onUndoAiMerge: (character) => {
+      callbacks.onUndoAiMerge?.(character);
+    },
+    onRemoveAiRelation: (character, relation) => {
+      callbacks.onRemoveAiRelation?.(character, relation);
     },
   });
   const viewport = createReaderViewport();
