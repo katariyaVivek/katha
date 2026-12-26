@@ -123,6 +123,7 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `pkg-spine-order` | `pkg` | Steps through all 4 spine items and verifies exact spine order (`first`, `second`, `third`, `last`) rather than filename or manifest order. |
 | `pkg-spine-order-svg` | `pkg` | Steps through all 4 SVG spine items and verifies exact order (`Page 1` through `Page 4`). |
 | `pkg-spine-duplicate-item-rendering` | `pkg` | Verifies duplicate `<itemref>` entries in the spine each mount a fresh chapter frame (`Section 1 of 4` through `Section 4 of 4`) and disable `#next-section` only at the final duplicate. |
+| `pkg-spine-duplicate-item-ui` | `pkg` | Verifies duplicate `<itemref>` entries in the spine can each be independently bookmarked (`Section 2 of 4`, `Section 3 of 4`, `Section 4 of 4`) and clicking each bookmark jumps to its exact duplicate section. |
 | `pkg-spine-unknown` | `pkg` | Verifies an unknown property on a spine `<itemref>` is ignored and the EPUB opens cleanly. |
 | `pkg-manifest-unknown` | `pkg` | Verifies an unknown property on a manifest `<item>` is ignored and the EPUB opens cleanly. |
 | `pkg-meta-unknown` | `pkg` | Verifies an unknown property on a package `<meta>` element is ignored and the EPUB opens cleanly. |

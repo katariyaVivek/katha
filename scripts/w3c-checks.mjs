@@ -3606,6 +3606,136 @@ export const W3C_CHECKS = [
     },
   },
   {
+    id: 'pkg-spine-duplicate-item-ui',
+    group: 'pkg',
+    description:
+      'Verifies duplicate `<itemref>` entries in the spine can each be independently bookmarked (`Section 2 of 4`, `Section 3 of 4`, `Section 4 of 4`) and clicking each bookmark jumps to its exact duplicate section.',
+    run: async (ctx) => {
+      const first = await checkOpensWithExpectedText(
+        ctx,
+        'recognizes the following three identical documents independently in the UI',
+      );
+      if (!first.pass) return first;
+      const indicator1 = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+      if (indicator1 !== 'Section 1 of 4') {
+        return { pass: false, detail: `Expected "Section 1 of 4", got "${indicator1}"` };
+      }
+
+      const frame1 = await waitForChapterFrameWithText(
+        ctx.page,
+        'recognizes the following three identical documents independently in the UI',
+        4000,
+      );
+      if (!frame1) {
+        return { pass: false, detail: 'Could not locate initial frame for Section 1 of 4' };
+      }
+      await frame1.evaluate(() => {
+        window.__kathaDupStep = 1;
+      });
+
+      for (let sec = 2; sec <= 4; sec += 1) {
+        await ctx.page.locator('#next-section').click();
+        const freshFrame = await pollUntil(async () => {
+          const text = (await ctx.page.locator('#section-indicator').textContent())?.trim();
+          if (text !== `Section ${sec} of 4`) return null;
+          for (const frame of ctx.page.frames()) {
+            if (!frame.url().startsWith('blob:')) continue;
+            try {
+              const state = await frame.evaluate(() => ({
+                text: document.documentElement?.textContent ?? '',
+                prevMarker: window.__kathaDupStep ?? null,
+              }));
+              if (state.text.includes('This document occurs three times in the spine.') && state.prevMarker === null) {
+                return frame;
+              }
+            } catch {
+              // Frame may still be navigating.
+            }
+          }
+          return null;
+        }, 4000);
+        if (!freshFrame) {
+          const actual = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+          return {
+            pass: false,
+            detail: `Duplicate spine section ${sec} did not mount a fresh frame (indicator="${actual}")`,
+          };
+        }
+        await freshFrame.evaluate((step) => {
+          window.__kathaDupStep = step;
+        }, sec);
+
+        const pressedBefore = await ctx.page.locator('#bookmark-toggle').getAttribute('aria-pressed');
+        if (pressedBefore !== 'false') {
+          return {
+            pass: false,
+            detail: `Expected #bookmark-toggle aria-pressed="false" on Section ${sec} of 4 before bookmarking, got "${pressedBefore}"`,
+          };
+        }
+        await ctx.page.locator('#bookmark-toggle').click();
+        const bookmarked = await pollUntil(async () => {
+          const pressed = await ctx.page.locator('#bookmark-toggle').getAttribute('aria-pressed');
+          return pressed === 'true' ? true : null;
+        }, 4000);
+        if (!bookmarked) {
+          return {
+            pass: false,
+            detail: `Bookmarking duplicate Section ${sec} of 4 did not set #bookmark-toggle aria-pressed="true"`,
+          };
+        }
+      }
+
+      if (!(await ctx.page.locator('#bookmarks-panel').isVisible())) {
+        await ctx.page.locator('#bookmarks-toggle').click();
+      }
+      const panelReady = await pollUntil(async () => {
+        if (!(await ctx.page.locator('#bookmarks-panel').isVisible())) return null;
+        const countText = (await ctx.page.locator('#bookmarks-count').textContent())?.trim() ?? '';
+        return countText === '3 bookmarks' ? countText : null;
+      }, 4000);
+      if (!panelReady) {
+        const countText = (await ctx.page.locator('#bookmarks-count').textContent())?.trim() ?? '';
+        return {
+          pass: false,
+          detail: `Expected 3 independent bookmarks in #bookmarks-panel, got "${countText}"`,
+        };
+      }
+
+      const jumpButtons = ctx.page.locator('#bookmarks-list .bookmark-jump-button');
+      const buttonCount = await jumpButtons.count();
+      if (buttonCount !== 3) {
+        return {
+          pass: false,
+          detail: `Expected 3 bookmark jump buttons, got ${buttonCount}`,
+        };
+      }
+
+      for (let i = 0; i < 3; i += 1) {
+        const expectedSection = i + 2;
+        if (!(await ctx.page.locator('#bookmarks-panel').isVisible())) {
+          await ctx.page.locator('#bookmarks-toggle').click();
+        }
+        await jumpButtons.nth(i).click();
+        const landed = await pollUntil(async () => {
+          const indicator = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+          return indicator === `Section ${expectedSection} of 4` ? indicator : null;
+        }, 4000);
+        if (!landed) {
+          const actual = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
+          return {
+            pass: false,
+            detail: `Clicking bookmark ${i + 1} expected "Section ${expectedSection} of 4", got "${actual}"`,
+          };
+        }
+      }
+
+      return {
+        pass: true,
+        detail: 'All 3 duplicate spine items bookmarked independently and jumped to Sections 2, 3, and 4 of 4',
+      };
+    },
+  },
+  {
     id: 'pkg-spine-unknown',
     group: 'pkg',
     description: 'Verifies an unknown property on a spine `<itemref>` is ignored and the EPUB opens cleanly.',

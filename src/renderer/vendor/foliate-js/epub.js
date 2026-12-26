@@ -950,6 +950,7 @@ class Resources {
         const $manifest = $(opf.documentElement, 'manifest')
         const $spine = $(opf.documentElement, 'spine')
         const $$itemref = $$($spine, 'itemref')
+        this.itemrefs = $$itemref
 
         this.manifest = $$($manifest, 'item')
             .map(getAttributes('href', 'id', 'media-type', 'properties', 'media-overlay', 'fallback'))
@@ -1014,15 +1015,19 @@ class Resources {
         const parts = CFI.parse(cfi)
         const top = (parts.parent ?? parts).shift()
         let $itemref = CFI.toElement(this.opf, top)
-        // make sure it's an idref; if not, try again without the ID assertion
+        // make sure it's an itemref; if not, try again without the ID assertion
         // mainly because Epub.js used to generate wrong ID assertions
         // https://github.com/futurepress/epub.js/issues/1236
-        if ($itemref && $itemref.nodeName !== 'idref') {
-            top.at(-1).id = null
+        if ($itemref && ($itemref.localName ?? $itemref.nodeName) !== 'itemref') {
+            const last = top?.at(-1)
+            if (last) last.id = null
             $itemref = CFI.toElement(this.opf, top)
         }
-        const idref = $itemref?.getAttribute('idref')
-        const index = this.spine.findIndex(item => item.idref === idref)
+        let index = $itemref ? this.itemrefs.indexOf($itemref) : -1
+        if (index === -1) {
+            const idref = $itemref?.getAttribute('idref')
+            if (idref) index = this.spine.findIndex(item => item.idref === idref)
+        }
         const anchor = doc => CFI.toRange(doc, parts)
         return { index, anchor }
     }
