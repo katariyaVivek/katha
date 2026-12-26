@@ -54,7 +54,31 @@ export interface FoliateMediaOverlayItem {
   readonly text: string;
   readonly begin?: number;
   readonly end?: number;
+  readonly audio?: null;
 }
+
+export interface FoliateMediaOverlayTTSSession {
+  pause?(): void;
+  resume?(): void;
+  stop?(): void;
+  setRate?(rate: number): void;
+}
+
+export interface FoliateMediaOverlayTTSContext {
+  readonly rate: number;
+  readonly paused: boolean;
+  readonly onEnd: () => void;
+  readonly onError: (error: unknown) => void;
+}
+
+export type FoliateMediaOverlayTTSHandler = (
+  item: FoliateMediaOverlayItem,
+  context: FoliateMediaOverlayTTSContext,
+) =>
+  | FoliateMediaOverlayTTSSession
+  | null
+  | undefined
+  | Promise<FoliateMediaOverlayTTSSession | null | undefined>;
 
 export interface FoliateMediaOverlay extends EventTarget {
   start(
@@ -68,6 +92,7 @@ export interface FoliateMediaOverlay extends EventTarget {
   next(): void;
   setVolume(volume: number): void;
   setRate(rate: number): void;
+  setTTSHandler?(handler: FoliateMediaOverlayTTSHandler | null): void;
 }
 
 export interface FoliateTocItem {

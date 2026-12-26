@@ -5276,6 +5276,22 @@ export const W3C_CHECKS = [
       'Verifies the Moby Dick extract renders cleanly without unintended Media Overlays styling or audio interference when Media Overlays are inactive.',
     run: (ctx) => checkMolIgnore(ctx),
   },
+  {
+    id: 'mol-tts_single',
+    group: 'mol',
+    description:
+      'Verifies audio-free single-fragment SMIL falls back to SpeechSynthesisUtterance for `#mobyexcerpt`, applies `active-item` and `rendered-with-mo`, and returns to `idle` after speech ends.',
+    initPage: (page) => installDeterministicW3cSpeechStub(page),
+    run: (ctx) => checkMolTtsSingle(ctx),
+  },
+  {
+    id: 'mol-tts_multi',
+    group: 'mol',
+    description:
+      'Verifies audio-free multi-fragment SMIL falls back to SpeechSynthesisUtterance sequentially for `#first`, `#second`, `#third`, and `#fourth` in SMIL order with highlight transitions and returns to `idle`.',
+    initPage: (page) => installDeterministicW3cSpeechStub(page),
+    run: (ctx) => checkMolTtsMulti(ctx),
+  },
 ];
 
 async function getStackedRollFrames(page) {
@@ -6473,6 +6489,243 @@ async function checkMolIgnore(ctx) {
   return {
     pass: true,
     detail: 'Rendered mobydick.xhtml cleanly with no unintended Media Overlays styling or audio interference',
+  };
+}
+
+const DEFAULT_W3C_STUB_VOICES = [
+  { voiceURI: 'voice-en-us', name: 'English US', lang: 'en-US', localService: true, default: true },
+  { voiceURI: 'voice-de-de', name: 'German Germany', lang: 'de-DE', localService: true, default: false },
+  { voiceURI: 'voice-fr-fr', name: 'French France', lang: 'fr-FR', localService: true, default: false },
+];
+
+async function installDeterministicW3cSpeechStub(page, voices = DEFAULT_W3C_STUB_VOICES) {
+  await page.addInitScript((initialVoices) => {
+    const spoken = [];
+    const utterances = [];
+    const events = [];
+    const voiceList = initialVoices.map((v) => ({
+      voiceURI: v.voiceURI,
+      name: v.name,
+      lang: v.lang,
+      localService: v.localService ?? true,
+      default: v.default ?? false,
+    }));
+    const listeners = new Set();
+    let activeUtterance = null;
+
+    class StubSpeechSynthesisUtterance {
+      constructor(text = '') {
+        this.text = text;
+        this.lang = '';
+        this.rate = 1;
+        this.voice = null;
+        this.onend = null;
+        this.onerror = null;
+        this.onboundary = null;
+      }
+    }
+
+    const stubSynthesis = {
+      speak(utterance) {
+        activeUtterance = utterance;
+        spoken.push({ text: utterance.text, lang: utterance.lang });
+        utterances.push({
+          text: utterance.text,
+          lang: utterance.lang,
+          rate: utterance.rate,
+          voiceURI: utterance.voice?.voiceURI ?? null,
+        });
+        events.push(`speak:${utterance.text}`);
+      },
+      pause() {
+        events.push('pause');
+      },
+      resume() {
+        events.push('resume');
+      },
+      cancel() {
+        events.push('cancel');
+        activeUtterance = null;
+      },
+      getVoices() {
+        return [...voiceList];
+      },
+      addEventListener(type, listener) {
+        if (type === 'voiceschanged') listeners.add(listener);
+      },
+      removeEventListener(type, listener) {
+        if (type === 'voiceschanged') listeners.delete(listener);
+      },
+    };
+
+    Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+      configurable: true,
+      writable: true,
+      value: StubSpeechSynthesisUtterance,
+    });
+    Object.defineProperty(window, 'speechSynthesis', {
+      configurable: true,
+      writable: true,
+      value: stubSynthesis,
+    });
+    window.__w3cSpeechStub = {
+      getSnapshot() {
+        return {
+          spoken: [...spoken],
+          utterances: [...utterances],
+          events: [...events],
+          hasActive: activeUtterance !== null,
+        };
+      },
+      finishCurrent() {
+        const current = activeUtterance;
+        if (!current) return false;
+        activeUtterance = null;
+        current.onend?.(new Event('end'));
+        return true;
+      },
+    };
+  }, voices);
+}
+
+async function waitForW3cSpeechCount(page, minCount, timeoutMs = 6000) {
+  return pollUntil(async () => {
+    const snap = await page.evaluate(() => window.__w3cSpeechStub?.getSnapshot() ?? null);
+    if (snap && snap.utterances.length >= minCount) return snap;
+    return null;
+  }, timeoutMs);
+}
+
+async function checkMolTtsSingle(ctx) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+
+  await ctx.page.locator('#read-aloud-toggle').click();
+  const active = await waitForMolActiveState(ctx.page, 'mobyexcerpt', 8000);
+  if (!active) {
+    return { pass: false, detail: 'TTS fallback did not highlight #mobyexcerpt with .-epub-media-overlay-active' };
+  }
+  if (!active.htmlClasses.includes('rendered-with-mo')) {
+    return { pass: false, detail: `Expected <html> to have class "rendered-with-mo", got [${active.htmlClasses.join(', ')}]` };
+  }
+  if (!active.classes.includes('active-item')) {
+    return { pass: false, detail: `Expected #mobyexcerpt to have class "active-item", got [${active.classes.join(', ')}]` };
+  }
+  if (active.bg !== 'rgb(13, 146, 95)' || active.color !== 'rgb(241, 241, 220)') {
+    return {
+      pass: false,
+      detail: `Expected #mobyexcerpt bg=rgb(13, 146, 95) color=rgb(241, 241, 220), got bg=${active.bg} color=${active.color}`,
+    };
+  }
+  if (active.hasReadAloudAttr) {
+    return { pass: false, detail: 'Media overlay TTS fallback must not carry data-katha-read-aloud="true"' };
+  }
+
+  const speech = await waitForW3cSpeechCount(ctx.page, 1, 6000);
+  if (!speech) {
+    return { pass: false, detail: 'Expected SpeechSynthesisUtterance to be spoken for #mobyexcerpt' };
+  }
+  const firstUtterance = speech.utterances[0];
+  if (
+    !firstUtterance?.text.includes('Call me Ishmael.') ||
+    !firstUtterance?.text.includes('cherish very nearly the same feelings towards the ocean with me.')
+  ) {
+    return {
+      pass: false,
+      detail: `Unexpected spoken text for #mobyexcerpt: "${firstUtterance?.text.slice(0, 120) ?? ''}"`,
+    };
+  }
+
+  const finished = await ctx.page.evaluate(() => window.__w3cSpeechStub?.finishCurrent() ?? false);
+  if (!finished) {
+    return { pass: false, detail: 'No active SpeechSynthesisUtterance to finish for #mobyexcerpt' };
+  }
+
+  const idle = await waitForMolIdle(ctx.page, active.frame, 'rendered-with-mo', 'active-item', 6000);
+  if (!idle) {
+    return { pass: false, detail: 'Read Aloud did not return to idle with overlay classes cleared after TTS ended' };
+  }
+
+  return {
+    pass: true,
+    detail: `Spoke #mobyexcerpt via SpeechSynthesisUtterance (${firstUtterance.text.length} chars, lang="${firstUtterance.lang}"), applied active-item + rendered-with-mo, and returned to idle`,
+  };
+}
+
+async function checkMolTtsMulti(ctx) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+
+  await ctx.page.locator('#read-aloud-toggle').click();
+
+  const expectedFragments = [
+    { id: 'first', snippet: 'Call me Ishmael.' },
+    { id: 'second', snippet: 'driving off the spleen and regulating the circulation.' },
+    { id: 'third', snippet: 'damp, drizzly November in my soul' },
+    { id: 'fourth', snippet: 'With a philosophical flourish Cato' },
+  ];
+
+  let activeFrame = frame;
+  for (let i = 0; i < expectedFragments.length; i += 1) {
+    const expected = expectedFragments[i];
+    const active = await waitForMolActiveState(ctx.page, expected.id, 8000);
+    if (!active) {
+      return {
+        pass: false,
+        detail: `TTS fallback did not highlight #${expected.id} at step ${i + 1}`,
+      };
+    }
+    activeFrame = active.frame;
+    if (!active.htmlClasses.includes('rendered-with-mo') || !active.classes.includes('active-item')) {
+      return {
+        pass: false,
+        detail: `Missing rendered-with-mo or active-item at #${expected.id} (html=[${active.htmlClasses.join(', ')}], el=[${active.classes.join(', ')}])`,
+      };
+    }
+
+    const speech = await waitForW3cSpeechCount(ctx.page, i + 1, 6000);
+    if (!speech) {
+      return {
+        pass: false,
+        detail: `Expected utterance #${i + 1} for #${expected.id}`,
+      };
+    }
+    const utterance = speech.utterances[i];
+    if (!utterance?.text.includes(expected.snippet)) {
+      return {
+        pass: false,
+        detail: `Utterance #${i + 1} for #${expected.id} missing "${expected.snippet}", got "${utterance?.text.slice(0, 120) ?? ''}"`,
+      };
+    }
+
+    const finished = await ctx.page.evaluate(() => window.__w3cSpeechStub?.finishCurrent() ?? false);
+    if (!finished) {
+      return {
+        pass: false,
+        detail: `No active SpeechSynthesisUtterance to finish at #${expected.id}`,
+      };
+    }
+  }
+
+  const idle = await waitForMolIdle(ctx.page, activeFrame, 'rendered-with-mo', 'active-item', 6000);
+  if (!idle) {
+    return {
+      pass: false,
+      detail: 'Read Aloud did not return to idle after final TTS fragment #fourth ended',
+    };
+  }
+
+  const finalSnap = await ctx.page.evaluate(() => window.__w3cSpeechStub?.getSnapshot() ?? null);
+  if (!finalSnap || finalSnap.utterances.length !== expectedFragments.length) {
+    return {
+      pass: false,
+      detail: `Expected ${expectedFragments.length} spoken utterances, got ${finalSnap?.utterances.length ?? 0}`,
+    };
+  }
+
+  return {
+    pass: true,
+    detail: `Spoke #first, #second, #third, and #fourth sequentially via SpeechSynthesisUtterance with active-item + rendered-with-mo transitions and returned to idle`,
   };
 }
 

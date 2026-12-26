@@ -246,6 +246,8 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `mol-audio-no-clipend` | `mol` | Verifies omitted `clipEnd` plays until the end of the audio track and transitions cleanly to `idle` with overlay classes removed. |
 | `mol-audio-exceeding-clipend` | `mol` | Verifies `clipEnd` exceeding audio duration advances to the next audio file on `ended` and on `next()` across multi-audio SMIL entries. |
 | `mol-ignore` | `mol` | Verifies the Moby Dick extract renders cleanly without unintended Media Overlays styling or audio interference when Media Overlays are inactive. |
+| `mol-tts_single` | `mol` | Verifies audio-free single-fragment SMIL falls back to `SpeechSynthesisUtterance` for `#mobyexcerpt`, applies `active-item` and `rendered-with-mo`, and returns to `idle` after speech ends. |
+| `mol-tts_multi` | `mol` | Verifies audio-free multi-fragment SMIL falls back to `SpeechSynthesisUtterance` sequentially for `#first`, `#second`, `#third`, and `#fourth` in SMIL order with highlight transitions and returns to `idle`. |
 
 ## Automated DAISY accessibility check inventory (`scripts/daisy-checks.mjs`)
 

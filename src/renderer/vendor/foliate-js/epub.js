@@ -630,6 +630,9 @@ class MediaOverlay extends EventTarget {
     #audioIndex
     #itemIndex
     #audio
+    #ttsHandler = null
+    #ttsSession = null
+    #playToken = 0
     #volume = 1
     #rate = 1
     #state
@@ -637,6 +640,9 @@ class MediaOverlay extends EventTarget {
         super()
         this.book = book
         this.loadXML = loadXML
+    }
+    setTTSHandler(handler) {
+        this.#ttsHandler = typeof handler === 'function' ? handler : null
     }
     async #loadSMIL(item) {
         if (this.#lastMediaOverlayItem === item) return
@@ -647,9 +653,13 @@ class MediaOverlay extends EventTarget {
         this.#itemIndex = -1
         this.#entries = $$$(doc, 'par').reduce((arr, $par) => {
             const text = resolve($($par, 'text')?.getAttribute('src'))
+            if (!text) return arr
             const $audio = $($par, 'audio')
-            if (!text || !$audio) return arr
-            const src = resolve($audio.getAttribute('src'))
+            const src = $audio ? resolve($audio.getAttribute('src')) : null
+            if (!src) {
+                arr.push({ src: null, items: [{ text, audio: null }] })
+                return arr
+            }
             const begin = parseClock($audio.getAttribute('clipBegin')) ?? 0
             const end = parseClock($audio.getAttribute('clipEnd'))
             const last = arr.at(-1)
@@ -677,18 +687,61 @@ class MediaOverlay extends EventTarget {
     }
     async #play(audioIndex, itemIndex) {
         this.#stop()
+        const token = ++this.#playToken
         this.#audioIndex = audioIndex
         this.#itemIndex = itemIndex
-        const src = this.#activeAudio?.src
-        if (!src || !this.#activeItem) return this.start(this.#sectionIndex + 1)
+        const activeAudio = this.#activeAudio
+        const activeItem = this.#activeItem
+        if (!activeAudio || !activeItem) return this.start(this.#sectionIndex + 1)
 
-        const url = URL.createObjectURL(await this.book.loadBlob(src))
+        const { src } = activeAudio
+        if (!src) {
+            if (typeof this.#ttsHandler !== 'function') {
+                return this.start(this.#sectionIndex + 1)
+            }
+            const isPaused = this.#state === 'paused'
+            if (!isPaused) this.#state = 'playing'
+            this.#highlight()
+            const handleEnd = () => {
+                if (token !== this.#playToken) return
+                this.#ttsSession = null
+                this.#unhighlight()
+                this.#play(audioIndex + 1, 0).catch(e => this.#error(e))
+            }
+            const handleError = e => {
+                if (token !== this.#playToken) return
+                this.#playToken++
+                this.#ttsSession = null
+                this.#unhighlight()
+                this.#error(e)
+            }
+            try {
+                const session = await this.#ttsHandler(activeItem, {
+                    rate: this.#rate,
+                    paused: isPaused,
+                    onEnd: handleEnd,
+                    onError: handleError,
+                })
+                if (token !== this.#playToken) {
+                    session?.stop?.()
+                    return
+                }
+                this.#ttsSession = session ?? null
+            } catch (e) {
+                handleError(e)
+            }
+            return
+        }
+
+        const blob = await this.book.loadBlob(src)
+        if (token !== this.#playToken) return
+        const url = URL.createObjectURL(blob)
         const audio = new Audio(url)
         this.#audio = audio
         audio.volume = this.#volume
         audio.playbackRate = this.#rate
         audio.addEventListener('timeupdate', () => {
-            if (audio.paused) return
+            if (audio.paused || token !== this.#playToken) return
             const t = audio.currentTime
             const { items } = this.#activeAudio
             if (t > this.#activeItem?.end) {
@@ -702,10 +755,16 @@ class MediaOverlay extends EventTarget {
             while (items[this.#itemIndex + 1]?.begin <= t) this.#itemIndex++
             if (this.#itemIndex !== oldIndex) this.#highlight()
         })
-        audio.addEventListener('error', () =>
-            this.#error(new Error(`Failed to load ${src}`)))
-        audio.addEventListener('playing', () => this.#highlight())
+        audio.addEventListener('error', () => {
+            if (token !== this.#playToken) return
+            this.#error(new Error(`Failed to load ${src}`))
+        })
+        audio.addEventListener('playing', () => {
+            if (token !== this.#playToken) return
+            this.#highlight()
+        })
         audio.addEventListener('ended', () => {
+            if (token !== this.#playToken) return
             this.#unhighlight()
             URL.revokeObjectURL(url)
             this.#audio = null
@@ -716,6 +775,7 @@ class MediaOverlay extends EventTarget {
             audio.currentTime = this.#activeItem.begin ?? 0
         }
         else audio.addEventListener('canplaythrough', () => {
+            if (token !== this.#playToken) return
             // for some reason need to seek in `canplaythrough`
             // or it won't play when skipping in WebKit
             audio.currentTime = this.#activeItem.begin ?? 0
@@ -724,7 +784,7 @@ class MediaOverlay extends EventTarget {
         }, { once: true })
     }
     async start(sectionIndex, filter = () => true) {
-        this.#audio?.pause()
+        this.#stop()
         const section = this.book.sections[sectionIndex]
         const href = section?.id
         if (!href) {
@@ -738,6 +798,7 @@ class MediaOverlay extends EventTarget {
         if (!mediaOverlay) return this.start(sectionIndex + 1)
         this.#sectionIndex = sectionIndex
         await this.#loadSMIL(mediaOverlay)
+        if (!this.#entries.length) return this.start(sectionIndex + 1)
 
         for (let i = 0; i < this.#entries.length; i++) {
             const { items } = this.#entries[i]
@@ -750,16 +811,25 @@ class MediaOverlay extends EventTarget {
     pause() {
         this.#state = 'paused'
         this.#audio?.pause()
+        this.#ttsSession?.pause?.()
     }
     resume() {
         this.#state = 'playing'
         this.#audio?.play().catch(e => this.#error(e))
+        this.#ttsSession?.resume?.()
     }
     #stop() {
+        this.#playToken++
         if (this.#audio) {
             this.#audio.pause()
             URL.revokeObjectURL(this.#audio.src)
             this.#audio = null
+            this.#unhighlight()
+        }
+        if (this.#ttsSession) {
+            const session = this.#ttsSession
+            this.#ttsSession = null
+            session.stop?.()
             this.#unhighlight()
         }
     }
@@ -789,6 +859,7 @@ class MediaOverlay extends EventTarget {
     setRate(rate) {
         this.#rate = rate
         if (this.#audio) this.#audio.playbackRate = rate
+        this.#ttsSession?.setRate?.(rate)
     }
 }
 
