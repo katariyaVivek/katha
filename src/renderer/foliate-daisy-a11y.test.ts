@@ -1,0 +1,207 @@
+import { describe, expect, it } from 'vitest';
+import { DEFAULT_READING_TYPOGRAPHY } from './contract';
+import {
+  extractSpeechSentencesFromDocument,
+  mathElementToSpeechText,
+} from './foliate-position';
+import { buildReaderContentStyles } from './foliate-styles';
+import {
+  DEFAULT_READING_PREFERENCES,
+  loadReadingPreferences,
+  saveReadingPreferences,
+} from '../storage/reading-preferences';
+
+class StubText {
+  readonly nodeType = 3;
+  constructor(public textContent: string) {}
+  get nodeValue(): string {
+    return this.textContent;
+  }
+}
+
+class StubEl {
+  readonly nodeType = 1;
+  readonly localName: string;
+  readonly tagName: string;
+  readonly childNodes: Array<StubEl | StubText> = [];
+  readonly children: StubEl[] = [];
+  private readonly attrs = new Map<string, string>();
+  parentElement: StubEl | null = null;
+
+  constructor(
+    tag: string,
+    attrs: Record<string, string> = {},
+    children: Array<StubEl | string> = [],
+  ) {
+    this.localName = tag.toLowerCase();
+    this.tagName = tag.toUpperCase();
+    for (const [k, v] of Object.entries(attrs)) {
+      this.attrs.set(k, v);
+    }
+    for (const child of children) {
+      if (typeof child === 'string') {
+        this.childNodes.push(new StubText(child));
+      } else {
+        child.parentElement = this;
+        this.childNodes.push(child);
+        this.children.push(child);
+      }
+    }
+  }
+
+  get textContent(): string {
+    return this.childNodes.map((n) => n.textContent).join('');
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attrs.get(name) ?? null;
+  }
+
+  getAttributeNS(_ns: string, name: string): string | null {
+    return this.attrs.get(`xml:${name}`) ?? this.attrs.get(name) ?? null;
+  }
+}
+
+function makeDoc(bodyChildren: Array<StubEl | string>, htmlLang = 'en'): Document {
+  const body = new StubEl('body', {}, bodyChildren);
+  const html = new StubEl('html', { lang: htmlLang }, [body]);
+  return {
+    documentElement: html,
+    body,
+  } as unknown as Document;
+}
+
+describe('DAISY accessibility renderer helpers', () => {
+  describe('extractSpeechSentencesFromDocument', () => {
+    it('announces informative image alt text when enabled and skips decorative images', () => {
+      const doc = makeDoc([
+        new StubEl('p', {}, ['First sentence.']),
+        new StubEl('img', { alt: 'Moby Dick breaching', src: 'whale.png' }),
+        new StubEl('img', { alt: '', role: 'presentation', src: 'divider.png' }),
+        new StubEl('p', {}, ['Second sentence.']),
+      ]);
+
+      const withImages = extractSpeechSentencesFromDocument(doc, 0, 0, 'en', {
+        announceImages: true,
+      });
+      expect(withImages).not.toBeNull();
+      expect(withImages!.map((s) => s.text)).toEqual([
+        'First sentence.',
+        'Moby Dick breaching',
+        'Second sentence.',
+      ]);
+      expect(withImages![1]?.kind).toBe('image');
+
+      const withoutImages = extractSpeechSentencesFromDocument(doc, 0, 0, 'en', {
+        announceImages: false,
+      });
+      expect(withoutImages).not.toBeNull();
+      expect(withoutImages!.map((s) => s.text)).toEqual([
+        'First sentence.',
+        'Second sentence.',
+      ]);
+    });
+
+    it('splits inline language changes into separate speech segments with accurate language tags', () => {
+      const doc = makeDoc([
+        new StubEl('p', {}, [
+          'Hello ',
+          new StubEl('span', { lang: 'de' }, ['Guten Morgen']),
+          ' and ',
+          new StubEl('span', { lang: 'fr' }, ['Bonjour']),
+          ' friend.',
+        ]),
+      ]);
+
+      const sentences = extractSpeechSentencesFromDocument(doc, 0, 0, 'en');
+      expect(sentences).not.toBeNull();
+      expect(sentences!.map((s) => ({ text: s.text, language: s.language }))).toEqual([
+        { text: 'Hello', language: 'en' },
+        { text: 'Guten Morgen', language: 'de' },
+        { text: 'and', language: 'en' },
+        { text: 'Bonjour', language: 'fr' },
+        { text: 'friend.', language: 'en' },
+      ]);
+    });
+
+    it('serializes MathML via alttext or Presentation MathML while skipping <annotation>', () => {
+      const withAlt = new StubEl('math', { alttext: 'y equals x squared' }, [
+        new StubEl('mi', {}, ['y']),
+      ]);
+      expect(mathElementToSpeechText(withAlt as unknown as Element)).toBe('y equals x squared');
+
+      const presentationMath = new StubEl('math', {}, [
+        new StubEl('semantics', {}, [
+          new StubEl('mrow', {}, [
+            new StubEl('mi', {}, ['σ']),
+            new StubEl('mo', {}, ['=']),
+            new StubEl('msqrt', {}, [
+              new StubEl('mfrac', {}, [
+                new StubEl('mi', {}, ['a']),
+                new StubEl('mi', {}, ['b']),
+              ]),
+            ]),
+          ]),
+          new StubEl('annotation', { encoding: 'application/x-tex' }, ['\\sigma = \\sqrt{a/b}']),
+        ]),
+      ]);
+      const spoken = mathElementToSpeechText(presentationMath as unknown as Element);
+      expect(spoken).toContain('sigma');
+      expect(spoken).toContain('square root of');
+      expect(spoken).toContain('over');
+      expect(spoken).not.toContain('x-tex');
+    });
+  });
+
+  describe('buildReaderContentStyles', () => {
+    it('supports selectable Read Aloud highlight colors and Media Overlay active class', () => {
+      const blueCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, undefined, 'blue');
+      expect(blueCss).toContain('.-epub-media-overlay-active');
+      expect(blueCss).toContain('#bfdbfe');
+
+      const greenCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, undefined, 'green');
+      expect(greenCss).toContain('#bbf7d0');
+
+      const noneCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, undefined, 'none');
+      expect(noneCss).toContain('background-color: transparent');
+    });
+
+    it('scales non-decorative images with fontSize when fontSize differs from 100', () => {
+      const defaultCss = buildReaderContentStyles({ ...DEFAULT_READING_TYPOGRAPHY, fontSize: 100 });
+      expect(defaultCss).not.toContain('zoom:');
+
+      const scaledCss = buildReaderContentStyles({ ...DEFAULT_READING_TYPOGRAPHY, fontSize: 140 });
+      expect(scaledCss).toContain('img:not([role="presentation"]):not([alt=""])');
+      expect(scaledCss).toContain('zoom: 1.4');
+    });
+  });
+
+  describe('reading preferences persistence for Read Aloud options', () => {
+    it('persists and validates readAloudAnnounceImages and readAloudHighlightStyle', () => {
+      const store = new Map<string, string>();
+      const storage = {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+        removeItem: (k: string) => {
+          store.delete(k);
+        },
+      };
+
+      expect(loadReadingPreferences(storage)).toEqual(DEFAULT_READING_PREFERENCES);
+
+      saveReadingPreferences(
+        {
+          ...DEFAULT_READING_PREFERENCES,
+          readAloudAnnounceImages: false,
+          readAloudHighlightStyle: 'green',
+        },
+        storage,
+      );
+      const loaded = loadReadingPreferences(storage);
+      expect(loaded.readAloudAnnounceImages).toBe(false);
+      expect(loaded.readAloudHighlightStyle).toBe('green');
+    });
+  });
+});

@@ -1,0 +1,382 @@
+import type { MediaOverlaySession, MediaOverlaySnapshot, MediaOverlayState } from './contract';
+import type { FoliateEngineKind, FoliateRendererElement } from './foliate-lifecycle';
+import type { FoliateRoll } from './foliate-roll';
+import { READ_ALOUD_HIGHLIGHT_ATTR } from './foliate-read-aloud';
+import type { EPUB, FoliateMediaOverlay, FoliateMediaOverlayItem } from './vendor/foliate-js/epub';
+import type { FixedLayout } from './vendor/foliate-js/fixed-layout.js';
+import type { Paginator } from './vendor/foliate-js/paginator.js';
+
+export const DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS = '-epub-media-overlay-active';
+
+export interface MediaOverlayControllerOptions {
+  readonly book: EPUB;
+  readonly getRendererEl: () => FoliateRendererElement | null;
+  readonly getCurrentEngine: () => FoliateEngineKind | null;
+  readonly goToSection: (index: number) => Promise<unknown>;
+  readonly isClosed: () => boolean;
+}
+
+export interface MediaOverlayController extends MediaOverlaySession {
+  destroy(): void;
+}
+
+function splitHrefFragment(href: string): { path: string; fragment: string | null } {
+  const hashIndex = href.indexOf('#');
+  if (hashIndex === -1) {
+    return { path: href, fragment: null };
+  }
+  const path = href.slice(0, hashIndex);
+  const rawFragment = href.slice(hashIndex + 1);
+  if (!rawFragment) {
+    return { path, fragment: null };
+  }
+  try {
+    return { path, fragment: decodeURIComponent(rawFragment) };
+  } catch {
+    return { path, fragment: rawFragment };
+  }
+}
+
+function findLoadedSectionDocument(
+  rendererEl: FoliateRendererElement,
+  sectionIndex: number,
+): Document | null {
+  if (!('getContents' in rendererEl) || typeof rendererEl.getContents !== 'function') {
+    return null;
+  }
+  const contents = rendererEl.getContents();
+  for (const item of contents) {
+    if (item?.doc && item.index === sectionIndex) {
+      return item.doc;
+    }
+  }
+  if (contents.length === 1 && contents[0]?.doc && contents[0].index === undefined) {
+    return contents[0].doc;
+  }
+  return null;
+}
+
+/**
+ * Wraps foliate-js `EPUB.getMediaOverlay()` with section synchronization,
+ * active-element highlighting (`-epub-media-overlay-active` + `data-katha-read-aloud`),
+ * paginated/scrolled viewport following, and subscriber notifications.
+ */
+export function createMediaOverlayController(
+  options: MediaOverlayControllerOptions,
+): MediaOverlayController | null {
+  const { book, getRendererEl, getCurrentEngine, goToSection, isClosed } = options;
+
+  const hasAnyOverlay = book.sections.some((section) => Boolean(section.mediaOverlay));
+  if (!hasAnyOverlay || typeof book.getMediaOverlay !== 'function') {
+    return null;
+  }
+
+  const overlay: FoliateMediaOverlay = book.getMediaOverlay();
+  const customActiveClass =
+    typeof book.media?.activeClass === 'string' && book.media.activeClass.trim().length > 0
+      ? book.media.activeClass.trim()
+      : null;
+
+  let state: MediaOverlayState = 'idle';
+  let activeSectionIndex = 0;
+  let activeHref: string | null = null;
+  let playbackRate = 1;
+  let highlightedElement: Element | null = null;
+  let highlightToken = 0;
+
+  const listeners = new Set<(snapshot: MediaOverlaySnapshot) => void>();
+
+  const getState = (): MediaOverlayState => state;
+
+  const getSnapshot = (): MediaOverlaySnapshot => ({
+    state,
+    sectionIndex: activeSectionIndex,
+    activeHref,
+    rate: playbackRate,
+  });
+
+  const emit = (): void => {
+    const snapshot = getSnapshot();
+    for (const listener of listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Isolate subscriber errors
+      }
+    }
+  };
+
+  const clearElementHighlight = (): void => {
+    if (!highlightedElement) {
+      return;
+    }
+    const el = highlightedElement;
+    highlightedElement = null;
+    try {
+      el.classList.remove(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS);
+      if (customActiveClass && customActiveClass !== DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS) {
+        el.classList.remove(customActiveClass);
+      }
+      el.removeAttribute(READ_ALOUD_HIGHLIGHT_ATTR);
+    } catch {
+      // Ignore detached document errors
+    }
+  };
+
+  const resolveSectionIndexForPath = (path: string): number => {
+    const exact = book.sections.findIndex((section) => section.id === path);
+    if (exact !== -1) {
+      return exact;
+    }
+    const resolved = book.resolveHref?.(path);
+    if (resolved && typeof resolved.index === 'number' && resolved.index >= 0) {
+      return resolved.index;
+    }
+    return -1;
+  };
+
+  const applyHighlightForItem = async (item: FoliateMediaOverlayItem | null | undefined): Promise<void> => {
+    const token = ++highlightToken;
+    clearElementHighlight();
+    if (!item || typeof item.text !== 'string' || isClosed()) {
+      return;
+    }
+
+    const { path, fragment } = splitHrefFragment(item.text);
+    const sectionIndex = resolveSectionIndexForPath(path);
+    if (sectionIndex < 0) {
+      return;
+    }
+
+    activeSectionIndex = sectionIndex;
+    activeHref = item.text;
+    emit();
+
+    let rendererEl = getRendererEl();
+    if (!rendererEl) {
+      return;
+    }
+
+    let doc = findLoadedSectionDocument(rendererEl, sectionIndex);
+    if (!doc) {
+      try {
+        await goToSection(sectionIndex);
+      } catch {
+        return;
+      }
+      if (token !== highlightToken || isClosed()) {
+        return;
+      }
+      rendererEl = getRendererEl();
+      if (!rendererEl) {
+        return;
+      }
+      doc = findLoadedSectionDocument(rendererEl, sectionIndex);
+    }
+    if (!doc || token !== highlightToken || isClosed()) {
+      return;
+    }
+
+    const targetEl = fragment
+      ? (doc.getElementById(fragment) ?? book.getTOCFragment?.(doc, fragment) ?? null)
+      : doc.body;
+    if (!targetEl) {
+      return;
+    }
+
+    targetEl.classList.add(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS);
+    if (customActiveClass && customActiveClass !== DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS) {
+      targetEl.classList.add(customActiveClass);
+    }
+    targetEl.setAttribute(READ_ALOUD_HIGHLIGHT_ATTR, 'true');
+    highlightedElement = targetEl;
+
+    if (typeof doc.createRange === 'function') {
+      try {
+        const range = doc.createRange();
+        range.selectNodeContents(targetEl);
+        const engine = getCurrentEngine();
+        if (engine === 'paginator') {
+          const paginator = rendererEl as Paginator;
+          await paginator.scrollRangeIntoView?.(range);
+        } else if (engine === 'roll') {
+          const roll = rendererEl as FoliateRoll;
+          roll.scrollRangeIntoView?.(sectionIndex, range);
+        } else if (engine === 'fxl') {
+          const fxl = rendererEl as FixedLayout;
+          fxl.scrollRangeIntoView?.(sectionIndex, range);
+        }
+      } catch {
+        // Non-fatal in minimal DOM environments
+      }
+    }
+  };
+
+  const handleHighlightEvent = (event: Event): void => {
+    if (isClosed() || state === 'idle') {
+      return;
+    }
+    const detail = (event as CustomEvent<FoliateMediaOverlayItem | undefined>).detail;
+    void applyHighlightForItem(detail);
+  };
+
+  const handleUnhighlightEvent = (): void => {
+    clearElementHighlight();
+  };
+
+  const handleErrorEvent = (): void => {
+    if (isClosed()) {
+      return;
+    }
+    // Keep going cleanly if an individual audio resource fails; if idle, ignore.
+    if (state !== 'idle') {
+      state = 'idle';
+      clearElementHighlight();
+      emit();
+    }
+  };
+
+  overlay.addEventListener('highlight', handleHighlightEvent);
+  overlay.addEventListener('unhighlight', handleUnhighlightEvent);
+  overlay.addEventListener('error', handleErrorEvent);
+
+  const findNextOverlaySection = (fromSectionIndex: number): number => {
+    const start = Math.max(0, fromSectionIndex);
+    for (let i = start; i < book.sections.length; i += 1) {
+      if (book.sections[i]?.mediaOverlay) {
+        return i;
+      }
+    }
+    return -1;
+  };
+
+  const start = async (sectionIndex = 0, targetFragment?: string): Promise<boolean> => {
+    if (isClosed()) {
+      return false;
+    }
+    const targetSection = findNextOverlaySection(sectionIndex);
+    if (targetSection < 0) {
+      return false;
+    }
+
+    // Reset paused state inside foliate-js MediaOverlay so `canplaythrough` starts playback.
+    if (state === 'paused') {
+      overlay.stop();
+    }
+
+    state = 'playing';
+    activeSectionIndex = targetSection;
+    overlay.setRate(playbackRate);
+    emit();
+
+    const normalizedFragment =
+      typeof targetFragment === 'string' && targetFragment.trim().length > 0
+        ? targetFragment.trim().replace(/^#/, '')
+        : null;
+
+    if (normalizedFragment && targetSection === sectionIndex) {
+      let matched = false;
+      await overlay.start(targetSection, (item) => {
+        const { fragment } = splitHrefFragment(item.text);
+        if (fragment === normalizedFragment) {
+          matched = true;
+          return true;
+        }
+        return false;
+      });
+      if (!matched && !isClosed() && state === 'playing') {
+        await overlay.start(targetSection);
+      }
+    } else {
+      await overlay.start(targetSection);
+    }
+
+    return !isClosed() && state === 'playing';
+  };
+
+  const pause = (): boolean => {
+    if (state !== 'playing') {
+      return false;
+    }
+    state = 'paused';
+    overlay.pause();
+    emit();
+    return true;
+  };
+
+  const resume = (): boolean => {
+    if (isClosed() || state !== 'paused') {
+      return false;
+    }
+    state = 'playing';
+    overlay.resume();
+    emit();
+    return true;
+  };
+
+  const stop = (): void => {
+    highlightToken += 1;
+    clearElementHighlight();
+    if (state === 'idle') {
+      return;
+    }
+    state = 'idle';
+    overlay.stop();
+    emit();
+  };
+
+  const nextPhrase = async (): Promise<boolean> => {
+    if (isClosed() || state === 'idle') {
+      return false;
+    }
+    overlay.next();
+    return true;
+  };
+
+  const previousPhrase = async (): Promise<boolean> => {
+    if (isClosed() || state === 'idle') {
+      return false;
+    }
+    overlay.prev();
+    return true;
+  };
+
+  const setRate = (rate: number): number => {
+    if (!Number.isFinite(rate) || rate <= 0) {
+      return playbackRate;
+    }
+    playbackRate = Math.min(4, Math.max(0.5, rate));
+    overlay.setRate(playbackRate);
+    emit();
+    return playbackRate;
+  };
+
+  const subscribe = (listener: (snapshot: MediaOverlaySnapshot) => void): (() => void) => {
+    listeners.add(listener);
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+
+  const destroy = (): void => {
+    stop();
+    overlay.removeEventListener('highlight', handleHighlightEvent);
+    overlay.removeEventListener('unhighlight', handleUnhighlightEvent);
+    overlay.removeEventListener('error', handleErrorEvent);
+    listeners.clear();
+  };
+
+  return {
+    getState,
+    getSnapshot,
+    start,
+    pause,
+    resume,
+    stop,
+    nextPhrase,
+    previousPhrase,
+    setRate,
+    subscribe,
+    destroy,
+  };
+}

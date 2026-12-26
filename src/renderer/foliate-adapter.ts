@@ -12,6 +12,7 @@ import {
   type FootnoteActivateHandler,
   type OpenBookOptions,
   type PageProgressionDirection,
+  type ReadAloudHighlightStyle,
   type ReadingLayout,
   type ReadingTheme,
   type ReadingTypography,
@@ -29,6 +30,7 @@ import {
   type FoliateRendererElement,
 } from './foliate-lifecycle';
 import { inspectEpubMetadata, loadValidatedEpub } from './foliate-loader';
+import { createMediaOverlayController } from './foliate-media-overlay';
 import { createNavigationController } from './foliate-navigation';
 import { createPositionTracker, type ResolvedNavigationTarget } from './foliate-position';
 import { createReadAloudHighlightController } from './foliate-read-aloud';
@@ -166,6 +168,8 @@ export class FoliateBookRenderer implements BookRenderer {
           : null;
     let activeTypography: ReadingTypography = normalizeTypography(options?.typography);
     let activeTheme: ReadingTheme | undefined = normalizeTheme(options?.theme);
+    let activeReadAloudHighlightStyle: ReadAloudHighlightStyle =
+      options?.readAloudHighlightStyle ?? 'default';
 
     const getEffectiveReflowLayout = (sectionIndex: number): ReadingLayout => {
       if (!userLayoutOverride) {
@@ -213,7 +217,7 @@ export class FoliateBookRenderer implements BookRenderer {
     const styles = createReaderStylesManager(
       initialSectionIsFixed || isRollLayout
         ? FIXED_LAYOUT_CONTENT_STYLES
-        : buildReaderContentStyles(activeTypography, activeTheme),
+        : buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
     );
 
     const positions = createPositionTracker({
@@ -324,7 +328,7 @@ export class FoliateBookRenderer implements BookRenderer {
         styles.updateStyles(
           targetIsFixed || isRollLayout
             ? FIXED_LAYOUT_CONTENT_STYLES
-            : buildReaderContentStyles(activeTypography, activeTheme),
+            : buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
         );
 
         const targetLayout = targetIsFixed ? 'paginated' : getEffectiveReflowLayout(target.index);
@@ -433,6 +437,15 @@ export class FoliateBookRenderer implements BookRenderer {
       assertOpen,
     });
 
+    const mediaOverlay = createMediaOverlayController({
+      book,
+      getRendererEl: () => rendererEl,
+      getCurrentEngine: () => currentEngine,
+      goToSection: navigation.goToSection,
+      isClosed: () => closed,
+    });
+    const hasMediaOverlays = mediaOverlay !== null;
+
     return {
       metadata,
       sections,
@@ -442,6 +455,8 @@ export class FoliateBookRenderer implements BookRenderer {
       renditionOrientation,
       supportsLayoutSwitching,
       supportsTypography,
+      hasMediaOverlays,
+      ...(mediaOverlay !== null ? { mediaOverlay } : {}),
       getZoom(): FixedLayoutZoom {
         assertOpen();
         return activeZoom;
@@ -555,7 +570,10 @@ export class FoliateBookRenderer implements BookRenderer {
         activeTypography = nextTypography;
 
         if (!isCurrentSectionFixed()) {
-          styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());
+          styles.updateStyles(
+            buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
+            getLoadedDocuments(),
+          );
 
           if (marginsChanged && rendererEl && currentEngine !== 'fxl') {
             const marginAttrs = getPaginatorMarginAttributes(activeTypography.margins);
@@ -580,9 +598,26 @@ export class FoliateBookRenderer implements BookRenderer {
         if (isRollLayout || isCurrentSectionFixed()) {
           return;
         }
-        styles.updateStyles(buildReaderContentStyles(activeTypography, activeTheme), getLoadedDocuments());
+        styles.updateStyles(
+          buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
+          getLoadedDocuments(),
+        );
         highlightsController.redraw(activeTheme);
         searchController.redraw(activeTheme);
+      },
+      setReadAloudHighlightStyle(style: ReadAloudHighlightStyle): void {
+        assertOpen();
+        if (style === activeReadAloudHighlightStyle) {
+          return;
+        }
+        activeReadAloudHighlightStyle = style;
+        if (isRollLayout || isCurrentSectionFixed()) {
+          return;
+        }
+        styles.updateStyles(
+          buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
+          getLoadedDocuments(),
+        );
       },
       currentPosition(): BookPosition {
         assertOpen();
@@ -644,6 +679,7 @@ export class FoliateBookRenderer implements BookRenderer {
         if (closed) return;
         closed = true;
         readAloudHighlight.destroy();
+        mediaOverlay?.destroy();
         searchController.destroy();
         highlightsController.destroy();
         await closeFoliateSession({
