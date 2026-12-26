@@ -116,9 +116,18 @@ export function getRollDocumentViewport(
   return null;
 }
 
+function isLazyImage(img: HTMLImageElement): boolean {
+  const prop = typeof img.loading === 'string' ? img.loading.trim().toLowerCase() : '';
+  if (prop === 'lazy') {
+    return true;
+  }
+  const attr = img.getAttribute?.('loading')?.trim().toLowerCase() ?? '';
+  return attr === 'lazy';
+}
+
 async function waitForDocumentImages(doc: Document): Promise<void> {
   const imgs = Array.from(doc.querySelectorAll?.('img') ?? []);
-  const pending = imgs.filter((img) => !img.complete);
+  const pending = imgs.filter((img) => !img.complete && !isLazyImage(img));
   if (pending.length === 0) {
     return;
   }
@@ -213,6 +222,7 @@ export class FoliateRoll extends BaseHTMLElement {
   #slotBySectionIndex = new Map<number, RollSlot>();
   #defaultViewport: unknown = undefined;
   #frameTitle = DEFAULT_FRAME_TITLE;
+  #sectionFrameTitles = new Map<number, string>();
   #activeSlotPos = 0;
   #destroyed = false;
   #intersectionObserver: IntersectionObserver | null = null;
@@ -425,7 +435,9 @@ export class FoliateRoll extends BaseHTMLElement {
       iframe.setAttribute('sandbox', 'allow-same-origin allow-scripts');
       iframe.setAttribute('scrolling', 'no');
       iframe.setAttribute('part', 'filter');
-      iframe.setAttribute('title', this.#frameTitle);
+      iframe.setAttribute('title', this.#sectionFrameTitles.get(slot.index) ?? this.#frameTitle);
+      iframe.inert = true;
+      iframe.style.pointerEvents = 'none';
       slot.iframe = iframe;
       slot.element.replaceChildren(iframe);
 
@@ -438,16 +450,15 @@ export class FoliateRoll extends BaseHTMLElement {
           const doc = iframe.contentDocument;
           slot.doc = doc;
           if (doc) {
-            await waitForDocumentImages(doc);
-            if (this.#destroyed || slot.iframe !== iframe) {
-              resolve();
-              return;
-            }
             this.dispatchEvent(
               new CustomEvent('load', {
                 detail: { doc, index: slot.index },
               }),
             );
+            if (this.#destroyed || slot.iframe !== iframe) {
+              resolve();
+              return;
+            }
             if (this.mode === 'continuous') {
               this.dispatchEvent(
                 new CustomEvent('create-overlayer', {
@@ -466,8 +477,30 @@ export class FoliateRoll extends BaseHTMLElement {
                   },
                 }),
               );
+              if (this.#destroyed || slot.iframe !== iframe) {
+                resolve();
+                return;
+              }
             }
             this.#configureSlotSizing(slot, doc);
+            iframe.inert = false;
+            iframe.style.pointerEvents = '';
+
+            await waitForDocumentImages(doc);
+            if (this.#destroyed || slot.iframe !== iframe) {
+              resolve();
+              return;
+            }
+            if (this.mode === 'roll' && slot.aspectRatio === null) {
+              const viewport = getRollDocumentViewport(doc, this.#defaultViewport);
+              if (viewport) {
+                slot.aspectRatio = viewport.height / viewport.width;
+              }
+            }
+            this.#applySlotHeight(slot);
+          } else {
+            iframe.inert = false;
+            iframe.style.pointerEvents = '';
           }
           resolve();
         };
@@ -523,6 +556,26 @@ export class FoliateRoll extends BaseHTMLElement {
         this.#applySlotHeight(slot);
       }
     });
+
+    const pendingImages = Array.from(doc.querySelectorAll?.('img') ?? []).filter((img) => !img.complete);
+    for (const img of pendingImages) {
+      img.addEventListener(
+        'load',
+        () => {
+          if (this.#destroyed || slot.doc !== doc) {
+            return;
+          }
+          if (this.mode === 'roll' && slot.aspectRatio === null) {
+            const viewport = getRollDocumentViewport(doc, this.#defaultViewport);
+            if (viewport) {
+              slot.aspectRatio = viewport.height / viewport.width;
+            }
+          }
+          this.#applySlotHeight(slot);
+        },
+        { once: true },
+      );
+    }
   }
 
   #applySlotHeight(slot: RollSlot): void {
@@ -674,6 +727,7 @@ export class FoliateRoll extends BaseHTMLElement {
     const targetTop = Math.max(0, slot.element.offsetTop + anchorOffset);
     this.#container.scrollTop = targetTop;
     const fraction = Math.min(1, Math.max(0, anchorOffset / Math.max(1, slot.measuredHeight)));
+    this.#activeSlotPos = slot.position;
     this.#preloadNeighbors(slot.position);
     this.#unloadDistantSlots();
     this.#emitRelocate(slot, fraction, 'navigation');
@@ -794,10 +848,19 @@ export class FoliateRoll extends BaseHTMLElement {
     return contents;
   }
 
-  setFrameTitle(title: string): void {
-    this.#frameTitle = normalizeFrameTitle(title);
+  setFrameTitle(title: string, sectionIndex?: number): void {
+    const normalized = normalizeFrameTitle(title);
+    if (typeof sectionIndex === 'number' && Number.isFinite(sectionIndex)) {
+      this.#sectionFrameTitles.set(sectionIndex, normalized);
+      const slot = this.#slotBySectionIndex.get(sectionIndex);
+      if (slot?.iframe) {
+        slot.iframe.setAttribute('title', normalized);
+      }
+      return;
+    }
+    this.#frameTitle = normalized;
     for (const slot of this.#slots) {
-      if (slot.iframe) {
+      if (slot.iframe && !this.#sectionFrameTitles.has(slot.index)) {
         slot.iframe.setAttribute('title', this.#frameTitle);
       }
     }
@@ -817,6 +880,7 @@ export class FoliateRoll extends BaseHTMLElement {
     }
     this.#slots = [];
     this.#slotBySectionIndex.clear();
+    this.#sectionFrameTitles.clear();
     this.#container.replaceChildren();
   }
 

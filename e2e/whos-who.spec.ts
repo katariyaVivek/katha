@@ -161,7 +161,9 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(whosWhoList).not.toContainText('Trelawney');
 
     // Verify aliases ("Other names") and first/last appearance links are rendered
-    const bonesItem = whosWhoList.locator('li', { hasText: 'Billy Bones' });
+    const bonesItem = whosWhoList.locator('li.whos-who-item', {
+      has: page.locator('h3', { hasText: 'Billy Bones' }),
+    });
     await expect(bonesItem).toContainText('Other names:');
     await expect(bonesItem).toContainText('Captain Bones');
     await expect(bonesItem.locator('a[data-appearance="first"]')).toContainText(
@@ -178,7 +180,9 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     // Chapter 2 characters now appear, and Jim Hawkins's last appearance updates to Chapter 2
     await expect(whosWhoList).toContainText('Silver');
     await expect(whosWhoList).toContainText('Trelawney');
-    const jimItemCh2 = whosWhoList.locator('li', { hasText: 'Jim Hawkins' });
+    const jimItemCh2 = whosWhoList.locator('li.whos-who-item', {
+      has: page.locator('h3', { hasText: 'Jim Hawkins' }),
+    });
     await expect(jimItemCh2.locator('a[data-appearance="first"]')).toContainText(
       'Chapter 1: At the Benbow Inn',
     );
@@ -491,6 +495,157 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     const bonesRow = page.locator('#whos-who-list li.is-active');
     await expect(bonesRow).toContainText('Billy Bones');
     await expect(bonesRow.locator('h3')).toBeFocused();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('derives explicit, talks-to, and appears-with character relations without spoilers, links to passages, and passes axe scans', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-aaaa-4bbb-8ccc-dddddddddddd</dc:identifier>
+    <dc:title>Treasure Island Relations</dc:title>
+    <dc:creator>Robert Louis Stevenson</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: At the Benbow Inn</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: At the Bristol Docks</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: At the Benbow Inn</title></head>
+  <body>
+    <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
+    <p>Mrs. Sarah Hawkins watched Billy Bones haul his sea-chest indoors while Jim Hawkins bolted the door.</p>
+    <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>
+    <p>"Right away, Billy Bones," replied Jim Hawkins.</p>
+    <p>Dr. Livesey rode in from the village and stood quietly beside Mrs. Sarah Hawkins.</p>
+    <p>Dr. Livesey warned Billy Bones to keep his temper.</p>
+  </body>
+</html>`;
+
+    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2: At the Bristol Docks</title></head>
+  <body>
+    <h1>Chapter 2: At the Bristol Docks</h1>
+    <p>Weeks later, Dr. Livesey greeted his friend, Squire Trelawney, at the Bristol quays.</p>
+    <p>Squire Trelawney introduced Long John Silver to Jim Hawkins and Dr. Livesey.</p>
+    <p>"Welcome aboard the Hispaniola, Jim Hawkins," said Long John Silver.</p>
+    <p>"Thank you, Long John Silver," answered Jim Hawkins.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, epubBuffer, 'treasure-island-relations.epub');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    await page.locator('#whos-who-toggle').click();
+    const whosWhoPanel = page.locator('#whos-who-panel');
+    const whosWhoList = page.locator('#whos-who-list');
+    await expect(whosWhoPanel).toBeVisible();
+
+    const jimCardCh1 = whosWhoList.locator('li.whos-who-item', {
+      has: page.locator('h3', { hasText: 'Jim Hawkins' }),
+    });
+    await expect(jimCardCh1).toBeVisible();
+
+    // Screen-reader semantic structure: h4 heading + ul[aria-labelledby] + passage links
+    const relListCh1 = jimCardCh1.locator('ul.whos-who-relations-list');
+    await expect(relListCh1).toBeVisible();
+    await expect(jimCardCh1.locator('h4.whos-who-relations-heading')).toHaveText('Relations so far');
+
+    // Explicit kinship relation ("Mother of" / "Son of") and dialogue pair ("Talks with") appear in Ch1
+    await expect(relListCh1).toContainText('Son of Mrs. Sarah Hawkins');
+    await expect(relListCh1).toContainText('Talks with Billy Bones');
+
+    // No-spoiler: Chapter 2 relations MUST NOT appear while on Chapter 1
+    await expect(whosWhoList).not.toContainText('Squire Trelawney');
+    await expect(whosWhoList).not.toContainText('Long John Silver');
+
+    // Advance to Chapter 2: new explicit ("Friend of") and dialogue relations appear
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+
+    const liveseyCardCh2 = whosWhoList.locator('li.whos-who-item', {
+      has: page.locator('h3', { hasText: 'Dr. Livesey' }),
+    });
+    await expect(liveseyCardCh2.locator('ul.whos-who-relations-list')).toContainText(
+      'Friend of Squire Trelawney',
+    );
+
+    const jimCardCh2 = whosWhoList.locator('li.whos-who-item', {
+      has: page.locator('h3', { hasText: 'Jim Hawkins' }),
+    });
+    const jimCh1RelationLink = jimCardCh2.locator(
+      'a.whos-who-relation-link[data-relation-kind="explicit"]',
+    ).first();
+    await expect(jimCh1RelationLink).toContainText('Chapter 1: At the Benbow Inn');
+    await expect(jimCh1RelationLink).toHaveAttribute('aria-label', /Jim Hawkins.*Chapter 1: At the Benbow Inn/);
+
+    // Axe accessibility scan with relations visible in Chapter 2
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who relations light',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    // Click Jim's Chapter 1 relation link -> navigates back to Chapter 1 and hides Chapter 2 relations
+    await jimCh1RelationLink.click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(page.locator('#status-region')).toContainText(
+      'Moved to passage for Jim Hawkins',
+    );
+    await expect(whosWhoList).not.toContainText('Squire Trelawney');
+    await expect(whosWhoList).not.toContainText('Long John Silver');
 
     expect(pageErrors).toEqual([]);
   });

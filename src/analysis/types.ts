@@ -35,7 +35,19 @@ export interface QuotationAttribution {
   readonly characterId: string | null;
 }
 
+export type CharacterRelationKind = 'explicit' | 'talks-to' | 'appears-with';
+
+export interface CharacterRelation {
+  readonly sourceCharacterId: string;
+  readonly targetCharacterId: string;
+  readonly kind: CharacterRelationKind;
+  readonly label: string;
+  readonly count: number;
+  readonly evidenceOffset: number;
+}
+
 export interface StoryAnalysisResult {
   readonly characters: readonly DiscoveredCharacter[];
   readonly quotations: readonly QuotationAttribution[];
+  readonly relations?: readonly CharacterRelation[];
 }

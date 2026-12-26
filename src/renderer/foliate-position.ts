@@ -8,6 +8,7 @@ import {
   type SectionInfo,
 } from './contract';
 import type { FoliateRendererElement } from './foliate-lifecycle';
+import { isNonContentElement } from './non-content-tags';
 import {
   buildSentencePosition,
   computeSectionCharacterOffset,
@@ -552,13 +553,27 @@ function readDocumentLanguage(doc: Document, fallbackLanguage?: string): string 
   return undefined;
 }
 
+function hasChildNodes(node: unknown): node is Node & { readonly childNodes: ArrayLike<Node> } {
+  return (
+    node !== null &&
+    typeof node === 'object' &&
+    'childNodes' in node &&
+    node.childNodes !== null &&
+    node.childNodes !== undefined &&
+    typeof (node.childNodes as { length?: unknown }).length === 'number'
+  );
+}
+
 function extractLanguageRunsFromDocument(
   doc: Document,
   defaultLanguage?: string,
 ): { readonly text: string; readonly runs: readonly LanguageRun[] } | null {
   const container = doc.body ?? doc.documentElement;
-  if (!container || !('childNodes' in container) || !container.childNodes) {
+  if (!hasChildNodes(container)) {
     return null;
+  }
+  if (isNonContentElement(container)) {
+    return { text: '', runs: [] };
   }
 
   const rawRuns: Array<{ rawStart: number; rawEnd: number; language: string | undefined }> = [];
@@ -587,6 +602,9 @@ function extractLanguageRunsFromDocument(
     }
 
     if (node.nodeType === 1 /* ELEMENT_NODE */) {
+      if (isNonContentElement(node)) {
+        return;
+      }
       const el = node as Element;
       const nextLang = readElementLanguage(el) ?? inheritedLang;
       const children = el.childNodes ? Array.from(el.childNodes) : [];
@@ -643,10 +661,12 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
       const doc = await section.createDocument();
       const language = readDocumentLanguage(doc, metadata.language);
       const extracted = extractLanguageRunsFromDocument(doc, language);
+      const fallbackContainer: { readonly textContent?: string | null } | null | undefined =
+        doc.body ?? doc.documentElement;
       const text =
         extracted !== null
           ? extracted.text
-          : (doc.body?.textContent ?? doc.documentElement?.textContent ?? '').trim();
+          : (fallbackContainer?.textContent ?? '').trim();
       const entry: CachedSectionContent = {
         text,
         ...(language !== undefined ? { language } : {}),

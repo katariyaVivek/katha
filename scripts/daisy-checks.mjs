@@ -36,7 +36,11 @@ export async function waitForReaderSettled(page, timeoutMs = DEFAULT_WAIT_MS) {
       if (!frame.url().startsWith('blob:')) continue;
       try {
         const ready = await frame.evaluate(
-          () => document.readyState === 'complete' && Boolean(document.documentElement),
+          () =>
+            document.readyState === 'complete' &&
+            Boolean(document.documentElement) &&
+            window.innerWidth > 0 &&
+            window.innerHeight > 0,
         );
         if (ready) {
           return { kind: 'frame', errorText: '', frame };
@@ -54,8 +58,15 @@ async function waitForChapterFrameWithText(page, expectedText, timeoutMs = DEFAU
     for (const frame of page.frames()) {
       if (!frame.url().startsWith('blob:')) continue;
       try {
-        const text = await frame.evaluate(() => document.documentElement?.textContent ?? '');
-        if (text.includes(expectedText)) {
+        const matched = await frame.evaluate(
+          (text) =>
+            document.readyState === 'complete' &&
+            window.innerWidth > 0 &&
+            window.innerHeight > 0 &&
+            (document.documentElement?.textContent ?? '').includes(text),
+          expectedText,
+        );
+        if (matched) {
           return frame;
         }
       } catch {
@@ -71,7 +82,14 @@ async function waitForChapterFrameWithSelector(page, selector, timeoutMs = DEFAU
     for (const frame of page.frames()) {
       if (!frame.url().startsWith('blob:')) continue;
       try {
-        const found = await frame.evaluate((sel) => Boolean(document.querySelector(sel)), selector);
+        const found = await frame.evaluate(
+          (sel) =>
+            document.readyState === 'complete' &&
+            window.innerWidth > 0 &&
+            window.innerHeight > 0 &&
+            Boolean(document.querySelector(sel)),
+          selector,
+        );
         if (found) return frame;
       } catch {
         // Frame may still be navigating.

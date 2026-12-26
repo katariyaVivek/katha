@@ -18,7 +18,11 @@ import {
   type SearchMatch,
   type TocItem,
 } from '../renderer';
-import type { CharacterAppearanceLocation, WhosWhoCharacter } from '../analysis/whos-who';
+import type {
+  CharacterAppearanceLocation,
+  WhosWhoCharacter,
+  WhosWhoCharacterRelation,
+} from '../analysis/whos-who';
 import type { ReadAloudState, ReadAloudVoiceOption } from '../speech/read-aloud';
 import {
   DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES,
@@ -119,6 +123,10 @@ export interface ReaderViewCallbacks {
     character: WhosWhoCharacter,
     kind: AppearanceKind,
     location: CharacterAppearanceLocation,
+  ) => void;
+  readonly onSelectCharacterRelation?: (
+    character: WhosWhoCharacter,
+    relation: WhosWhoCharacterRelation,
   ) => void;
   readonly onToggleReadAloud?: () => void;
   readonly onStopReadAloud?: () => void;
@@ -307,6 +315,9 @@ export function createReaderView(
   const whosWhoPanel = createWhosWhoPanel({
     onSelectAppearance: (character, kind, location) => {
       callbacks.onSelectCharacterAppearance?.(character, kind, location);
+    },
+    onSelectRelation: (character, relation) => {
+      callbacks.onSelectCharacterRelation?.(character, relation);
     },
   });
   const viewport = createReaderViewport();

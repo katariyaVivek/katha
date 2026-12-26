@@ -1070,6 +1070,17 @@ function resolveThirdPersonPronoun(
   return fallbackQuoteExact ?? fallbackUnknown;
 }
 
+export interface DialoguePairEvidence {
+  readonly speakerClusterIndex: number;
+  readonly addresseeClusterIndex: number;
+  readonly evidenceOffset: number;
+}
+
+export interface QuotationAttributionPassResult {
+  readonly attributions: QuotationAttribution[];
+  readonly dialoguePairs: readonly DialoguePairEvidence[];
+}
+
 /**
  * Attributes each quotation in `quotations` to a discovered character using strictly causal,
  * offline, deterministic rules. Leaves `speaker` and `characterId` as `null` when unsure.
@@ -1079,7 +1090,19 @@ export function attributeQuotations(
   quotations: readonly AnalysisQuotationInput[],
   characterPass: CharacterAnalysisPass,
 ): QuotationAttribution[] {
-  if (quotations.length === 0) return [];
+  return attributeQuotationsWithPairs(text, quotations, characterPass).attributions;
+}
+
+/**
+ * Same strictly causal speaker attribution pass as `attributeQuotations`, also returning
+ * speaker-addressee pairs derived from explicit addressees, vocatives, and turn-taking.
+ */
+export function attributeQuotationsWithPairs(
+  text: string,
+  quotations: readonly AnalysisQuotationInput[],
+  characterPass: CharacterAnalysisPass,
+): QuotationAttributionPassResult {
+  if (quotations.length === 0) return { attributions: [], dialoguePairs: [] };
 
   const { mentions, clusters } = characterPass;
   const paragraphStarts = buildParagraphStarts(text);
@@ -1094,6 +1117,7 @@ export function attributeQuotations(
   indexed.sort((a, b) => a.firstStart - b.firstStart || a.origIdx - b.origIdx);
 
   const results = new Array<QuotationAttribution>(quotations.length);
+  const dialoguePairs: DialoguePairEvidence[] = [];
 
   // Causal conversation state
   let lastSpeaker: number | null = null;
@@ -1406,6 +1430,40 @@ export function attributeQuotations(
         characterId: resolvedState.id,
       };
 
+      // Record causal speaker-addressee evidence from explicit addressees, vocatives, or turn-taking
+      const turnAddressees = new Set<number>();
+      if (
+        detectedAddressee !== null &&
+        detectedAddressee !== resolvedState.clusterIndex &&
+        getCausalClusterState(clusters, detectedAddressee, windowEnd) !== null
+      ) {
+        turnAddressees.add(detectedAddressee);
+      }
+      for (const vocCluster of vocatives) {
+        if (
+          vocCluster !== resolvedState.clusterIndex &&
+          getCausalClusterState(clusters, vocCluster, windowEnd) !== null
+        ) {
+          turnAddressees.add(vocCluster);
+        }
+      }
+      if (
+        turnAddressees.size === 0 &&
+        !sceneBreak &&
+        lastSpeaker !== null &&
+        lastSpeaker !== resolvedState.clusterIndex &&
+        getCausalClusterState(clusters, lastSpeaker, windowEnd) !== null
+      ) {
+        turnAddressees.add(lastSpeaker);
+      }
+      for (const addresseeClusterIndex of turnAddressees) {
+        dialoguePairs.push({
+          speakerClusterIndex: resolvedState.clusterIndex,
+          addresseeClusterIndex,
+          evidenceOffset: firstStart,
+        });
+      }
+
       // Update active two-person conversation pair
       if (lastSpeaker !== null && lastSpeaker !== resolvedState.clusterIndex && !sceneBreak) {
         activePair = [lastSpeaker, resolvedState.clusterIndex];
@@ -1434,5 +1492,5 @@ export function attributeQuotations(
     lastParagraphIdx = endParaIdx;
   }
 
-  return results;
+  return { attributions: results, dialoguePairs };
 }
