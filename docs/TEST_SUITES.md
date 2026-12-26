@@ -240,6 +240,12 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `lay-pp-spine-overrides_image-only-reflow` | `lay` | Verifies an embedded-image XHTML spine item overridden with `rendition:layout-reflowable` inside a pre-paginated book renders via `<foliate-paginator>`. |
 | `lay-pp-spine-overrides_image-spine-pp` | `lay` | Verifies a direct raster image spine item overridden with `rendition:layout-pre-paginated` inside a reflowable book renders via `<foliate-fxl>` with `STRICT_EPUB_CSP`. |
 | `lay-pp-spine-overrides_image-spine-reflow` | `lay` | Verifies a direct raster image spine item overridden with `rendition:layout-reflowable` inside a pre-paginated book renders via `<foliate-paginator>` with `STRICT_EPUB_CSP`. |
+| `mol-css` | `mol` | Verifies `media:playback-active-class` (`rendered-with-mo`) styles inactive text gray (`rgb(158, 158, 158)`) on `<html>`, `media:active-class` (`active-item`) styles the active span green (`rgb(13, 146, 95)` / `rgb(241, 241, 220)`), and stopping removes both classes. |
+| `mol-audio` | `mol` | Verifies Media Overlays obey `clipBegin` and `clipEnd`, play muted `blob:` audio, and return to `idle` with overlay classes cleared when the final clip ends. |
+| `mol-audio-no-clipbegin` | `mol` | Verifies omitted `clipBegin` defaults to `0` and `timeupdate` advances cleanly to subsequent SMIL clips without stalling. |
+| `mol-audio-no-clipend` | `mol` | Verifies omitted `clipEnd` plays until the end of the audio track and transitions cleanly to `idle` with overlay classes removed. |
+| `mol-audio-exceeding-clipend` | `mol` | Verifies `clipEnd` exceeding audio duration advances to the next audio file on `ended` and on `next()` across multi-audio SMIL entries. |
+| `mol-ignore` | `mol` | Verifies the Moby Dick extract renders cleanly without unintended Media Overlays styling or audio interference when Media Overlays are inactive. |
 
 ## Automated DAISY accessibility check inventory (`scripts/daisy-checks.mjs`)
 

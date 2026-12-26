@@ -25,8 +25,12 @@ interface ReaderThemePalette {
   readonly wordHighlightOutline: string;
 }
 
-const READ_ALOUD_HIGHLIGHT_SELECTOR =
-  'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"], .-epub-media-overlay-active';
+const READ_ALOUD_TTS_HIGHLIGHT_SELECTOR =
+  'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"]';
+
+const MEDIA_OVERLAY_ACTIVE_SELECTOR = '.-epub-media-overlay-active';
+
+const READ_ALOUD_HIGHLIGHT_SELECTOR = `${READ_ALOUD_TTS_HIGHLIGHT_SELECTOR}, ${MEDIA_OVERLAY_ACTIVE_SELECTOR}`;
 
 const READ_ALOUD_WORD_HIGHLIGHT_SELECTOR =
   'span[data-katha-read-aloud-word="true"], a:any-link span[data-katha-read-aloud-word="true"], a:visited span[data-katha-read-aloud-word="true"]';
@@ -116,8 +120,9 @@ function buildReadAloudHighlightRule(
   outlineColor: string,
   underlineColor: string,
   extra = '',
+  selector = READ_ALOUD_HIGHLIGHT_SELECTOR,
 ): string {
-  return `${READ_ALOUD_HIGHLIGHT_SELECTOR} {${extra}
+  return `${selector} {${extra}
   background-color: ${bg} !important;
   color: ${color} !important;
   outline: 2px solid ${outlineColor} !important;
@@ -127,6 +132,28 @@ function buildReadAloudHighlightRule(
   text-decoration-style: solid !important;
   text-decoration-thickness: 2px !important;
   text-decoration-color: ${underlineColor} !important;
+  text-underline-offset: 0.15em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}`;
+}
+
+function buildDefaultMediaOverlayHighlightRule(
+  bg: string,
+  color: string,
+  outlineColor: string,
+  underlineColor: string,
+): string {
+  return `:where(${MEDIA_OVERLAY_ACTIVE_SELECTOR}) {
+  background-color: ${bg};
+  color: ${color};
+  outline: 2px solid ${outlineColor};
+  outline-offset: 1px;
+  border-radius: 2px;
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-thickness: 2px;
+  text-decoration-color: ${underlineColor};
   text-underline-offset: 0.15em;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
@@ -396,7 +423,11 @@ export function buildReaderContentStyles(
   const palette = normalizedTheme ? READER_THEME_PALETTES[normalizedTheme] : null;
   const colorSchemeValue = palette ? palette.colorScheme : 'light dark';
 
-  const resolveHighlightRules = (isDark: boolean, base: HighlightPaletteOverride): string => {
+  const resolveHighlightRules = (
+    isDark: boolean,
+    base: HighlightPaletteOverride,
+    forceMediaOverlayOverride = true,
+  ): string => {
     if (readAloudHighlightStyle === 'none') {
       return buildDisabledReadAloudHighlightRules();
     }
@@ -406,12 +437,30 @@ export function buildReaderContentStyles(
         : isDark
           ? HIGHLIGHT_STYLE_OVERRIDES[readAloudHighlightStyle].dark
           : HIGHLIGHT_STYLE_OVERRIDES[readAloudHighlightStyle].light;
-    return `${buildReadAloudHighlightRule(
-      chosen.highlightBg,
-      chosen.highlightColor,
-      chosen.highlightOutline,
-      chosen.highlightUnderline,
-    )}
+    const useLowSpecificityMediaOverlay =
+      !forceMediaOverlayOverride && readAloudHighlightStyle === 'default';
+    const highlightRules = useLowSpecificityMediaOverlay
+      ? `${buildReadAloudHighlightRule(
+          chosen.highlightBg,
+          chosen.highlightColor,
+          chosen.highlightOutline,
+          chosen.highlightUnderline,
+          '',
+          READ_ALOUD_TTS_HIGHLIGHT_SELECTOR,
+        )}
+${buildDefaultMediaOverlayHighlightRule(
+  chosen.highlightBg,
+  chosen.highlightColor,
+  chosen.highlightOutline,
+  chosen.highlightUnderline,
+)}`
+      : buildReadAloudHighlightRule(
+          chosen.highlightBg,
+          chosen.highlightColor,
+          chosen.highlightOutline,
+          chosen.highlightUnderline,
+        );
+    return `${highlightRules}
 ${buildReadAloudWordHighlightRule(
   chosen.wordHighlightBg,
   chosen.wordHighlightColor,
@@ -456,8 +505,8 @@ a:visited,
 a:visited :is(${THEME_CONTENT_SELECTOR}) {
   color: ${palette.visited} !important;
 }
-${resolveHighlightRules(palette.colorScheme === 'dark', palette)}`
-    : `${resolveHighlightRules(false, defaultLightHighlight)}
+${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
+    : `${resolveHighlightRules(false, defaultLightHighlight, false)}
 @media (prefers-color-scheme: dark) {
   body {
     color: #ece6dc;
@@ -468,7 +517,7 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette)}`
   a:visited {
     color: #d0b3ff;
   }
-  ${resolveHighlightRules(true, defaultDarkHighlight)}
+  ${resolveHighlightRules(true, defaultDarkHighlight, true)}
 }
 @media (prefers-contrast: more) {
   body {
@@ -563,6 +612,8 @@ ${FORCED_COLORS_READ_ALOUD_RULE}
 ${FORCED_COLORS_READ_ALOUD_RULE}
 }`;
 
+  const defaultHtmlColorRule = palette ? '' : '\n:where(html) {\n  color: #1f1b16;\n}';
+
   return `
 :root {
   color-scheme: ${colorSchemeValue};
@@ -570,11 +621,10 @@ ${FORCED_COLORS_READ_ALOUD_RULE}
 html, body {
   margin: 0;
   padding: 0;
-}${htmlFontSizeRule}
+}${defaultHtmlColorRule}${htmlFontSizeRule}
 body {
   font-family: ${fontStack};
   line-height: ${lineHeightValue};
-  color: #1f1b16;
   background: transparent;
   padding: ${bodyPadding};
   overflow-wrap: anywhere;
@@ -617,7 +667,8 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
-${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
+${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e', '', READ_ALOUD_TTS_HIGHLIGHT_SELECTOR)}
+${buildDefaultMediaOverlayHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
 ${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
 @media (forced-colors: active) {
   :where(html) {

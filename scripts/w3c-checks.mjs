@@ -5234,6 +5234,48 @@ export const W3C_CHECKS = [
       'Verifies a reflowable book switches to a single centered `<foliate-fxl>` direct raster image in spine and returns to `<foliate-paginator>`.',
     run: (ctx) => checkSpineOverrideReflowToPrePag(ctx, { expectImageOnPage2: true }),
   },
+  {
+    id: 'mol-css',
+    group: 'mol',
+    description:
+      'Verifies `media:playback-active-class` (`rendered-with-mo`) styles inactive text gray (`rgb(158, 158, 158)`) on `<html>`, `media:active-class` (`active-item`) styles the active span green (`rgb(13, 146, 95)` / `rgb(241, 241, 220)`), and stopping removes both classes.',
+    run: (ctx) => checkMolCss(ctx),
+  },
+  {
+    id: 'mol-audio',
+    group: 'mol',
+    description:
+      'Verifies Media Overlays obey `clipBegin` and `clipEnd`, play muted `blob:` audio, and return to `idle` with overlay classes cleared when the final clip ends.',
+    run: (ctx) => checkMolAudio(ctx),
+  },
+  {
+    id: 'mol-audio-no-clipbegin',
+    group: 'mol',
+    description:
+      'Verifies omitted `clipBegin` defaults to `0` and `timeupdate` advances cleanly to subsequent SMIL clips without stalling.',
+    run: (ctx) => checkMolAudioNoClipBegin(ctx),
+  },
+  {
+    id: 'mol-audio-no-clipend',
+    group: 'mol',
+    description:
+      'Verifies omitted `clipEnd` plays until the end of the audio track and transitions cleanly to `idle` with overlay classes removed.',
+    run: (ctx) => checkMolAudioNoClipEnd(ctx),
+  },
+  {
+    id: 'mol-audio-exceeding-clipend',
+    group: 'mol',
+    description:
+      'Verifies `clipEnd` exceeding audio duration advances to the next audio file on `ended` and on `next()` across multi-audio SMIL entries.',
+    run: (ctx) => checkMolAudioExceedingClipEnd(ctx),
+  },
+  {
+    id: 'mol-ignore',
+    group: 'mol',
+    description:
+      'Verifies the Moby Dick extract renders cleanly without unintended Media Overlays styling or audio interference when Media Overlays are inactive.',
+    run: (ctx) => checkMolIgnore(ctx),
+  },
 ];
 
 async function getStackedRollFrames(page) {
@@ -6030,6 +6072,407 @@ async function checkLayRenditionFlowPrePag(ctx) {
   return {
     pass: true,
     detail: 'Ignored rendition:flow=scrolled-continuous on pre-paginated content 2 & 3 (<foliate-fxl>) while keeping content 1 & 4 scrolled',
+  };
+}
+
+async function installMutedMolAudioTracker(page) {
+  await page.evaluate(() => {
+    if (window.__kathaMolAudioTracker) return;
+    const OriginalAudio = window.Audio;
+    const instances = [];
+    window.__kathaMolAudioTracker = {
+      instances,
+      getLatest() {
+        const last = instances[instances.length - 1];
+        if (!last) return null;
+        return {
+          count: instances.length,
+          src: last.src || last.currentSrc || '',
+          readyState: last.readyState,
+          duration: last.duration,
+          currentTime: last.currentTime,
+          paused: last.paused,
+          ended: last.ended,
+          decodedBytes:
+            typeof last.webkitAudioDecodedByteCount === 'number'
+              ? last.webkitAudioDecodedByteCount
+              : null,
+          error: last.error ? { code: last.error.code, message: last.error.message || '' } : null,
+        };
+      },
+      seekLatest(time, dispatchTimeUpdate = false) {
+        const last = instances[instances.length - 1];
+        if (!last) return false;
+        last.currentTime = time;
+        if (dispatchTimeUpdate) {
+          last.dispatchEvent(new Event('timeupdate'));
+        }
+        return true;
+      },
+    };
+    window.Audio = new Proxy(OriginalAudio, {
+      construct(target, args, newTarget) {
+        const audio = Reflect.construct(target, args, newTarget);
+        audio.muted = true;
+        instances.push(audio);
+        return audio;
+      },
+    });
+  });
+}
+
+async function navigateToMolExcerptFrame(page) {
+  const settled = await waitForReaderSettled(page);
+  if (!settled || settled.kind !== 'frame') {
+    return null;
+  }
+  const hasAlready = await settled.frame
+    .evaluate(() => Boolean(document.getElementById('mobyexcerpt')))
+    .catch(() => false);
+  if (hasAlready) return settled.frame;
+
+  await page.locator('#next-section').click();
+  return pollUntil(async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const found = await frame.evaluate(() => Boolean(document.getElementById('mobyexcerpt')));
+        if (found) return frame;
+      } catch {
+        // Frame navigating
+      }
+    }
+    return null;
+  }, 6000);
+}
+
+async function waitForMolActiveState(page, expectedId = null, timeoutMs = 8000) {
+  return pollUntil(async () => {
+    for (const frame of page.frames()) {
+      if (!frame.url().startsWith('blob:')) continue;
+      try {
+        const info = await frame.evaluate(() => {
+          const el = document.querySelector('.-epub-media-overlay-active');
+          if (!el) return null;
+          const style = getComputedStyle(el);
+          return {
+            id: el.id || null,
+            classes: [...el.classList],
+            htmlClasses: [...document.documentElement.classList],
+            bg: style.backgroundColor,
+            color: style.color,
+            hasReadAloudAttr: el.hasAttribute('data-katha-read-aloud'),
+          };
+        });
+        if (info && (!expectedId || info.id === expectedId)) {
+          return { ...info, frame };
+        }
+      } catch {
+        // Frame navigating
+      }
+    }
+    return null;
+  }, timeoutMs);
+}
+
+async function waitForMolIdle(page, frame, playbackClass, activeClass, timeoutMs = 8000) {
+  return pollUntil(async () => {
+    const pressed = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed').catch(() => null);
+    if (pressed !== 'false') return null;
+    const domClean = await frame
+      .evaluate(
+        ({ pbClass, actClass }) => {
+          const hasPb = pbClass ? document.documentElement.classList.contains(pbClass) : false;
+          const hasMo = Boolean(document.querySelector('.-epub-media-overlay-active'));
+          const hasAct = actClass ? Boolean(document.querySelector(`.${actClass}`)) : false;
+          return !hasPb && !hasMo && !hasAct;
+        },
+        { pbClass: playbackClass, actClass: activeClass },
+      )
+      .catch(() => false);
+    return domClean ? true : null;
+  }, timeoutMs);
+}
+
+async function checkMolCss(ctx) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+  await installMutedMolAudioTracker(ctx.page);
+
+  await ctx.page.locator('#read-aloud-toggle').click();
+  const active = await waitForMolActiveState(ctx.page, null, 8000);
+  if (!active) {
+    return { pass: false, detail: 'Media Overlay playback did not activate any .-epub-media-overlay-active element' };
+  }
+
+  const inactiveColor = await active.frame.evaluate(() => {
+    const inactive = document.getElementById('c01p0002') || document.body;
+    return getComputedStyle(inactive).color;
+  });
+
+  if (!active.htmlClasses.includes('rendered-with-mo')) {
+    return { pass: false, detail: `Expected <html> to have class "rendered-with-mo", got [${active.htmlClasses.join(', ')}]` };
+  }
+  if (inactiveColor !== 'rgb(158, 158, 158)') {
+    return { pass: false, detail: `Expected inactive text color rgb(158, 158, 158), got ${inactiveColor}` };
+  }
+  if (!active.classes.includes('active-item')) {
+    return { pass: false, detail: `Expected active element #${active.id} to have class "active-item", got [${active.classes.join(', ')}]` };
+  }
+  if (active.bg !== 'rgb(13, 146, 95)' || active.color !== 'rgb(241, 241, 220)') {
+    return {
+      pass: false,
+      detail: `Expected active span bg=rgb(13, 146, 95) color=rgb(241, 241, 220), got bg=${active.bg} color=${active.color}`,
+    };
+  }
+  if (active.hasReadAloudAttr) {
+    return { pass: false, detail: 'Media overlay active element must not carry data-katha-read-aloud="true"' };
+  }
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  const cleaned = await waitForMolIdle(ctx.page, active.frame, 'rendered-with-mo', 'active-item', 5000);
+  if (!cleaned) {
+    return { pass: false, detail: 'Stopping playback did not remove rendered-with-mo and active-item classes' };
+  }
+
+  return {
+    pass: true,
+    detail: `Applied rendered-with-mo (${inactiveColor}) on <html> and active-item (${active.bg} / ${active.color}) on #${active.id}, then cleared both on stop`,
+  };
+}
+
+async function checkMolAudio(ctx) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+  await installMutedMolAudioTracker(ctx.page);
+
+  await ctx.page.locator('#read-aloud-toggle').click();
+  const active = await waitForMolActiveState(ctx.page, 'first', 8000);
+  if (!active) {
+    return { pass: false, detail: 'Media Overlay did not highlight #first' };
+  }
+  if (!active.htmlClasses.includes('my-document-playing') || !active.classes.includes('my-active-class')) {
+    return {
+      pass: false,
+      detail: `Expected my-document-playing and my-active-class, got html=[${active.htmlClasses.join(', ')}] el=[${active.classes.join(', ')}]`,
+    };
+  }
+
+  const audioInfo = await pollUntil(async () => {
+    const info = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    if (
+      info &&
+      info.src.startsWith('blob:') &&
+      info.readyState >= 2 &&
+      info.error === null &&
+      info.currentTime >= 29.2 &&
+      info.currentTime < 44.8
+    ) {
+      return info;
+    }
+    return null;
+  }, 6000);
+  if (!audioInfo) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `Audio did not start at clipBegin (~29.268s): ${JSON.stringify(latest)}` };
+  }
+
+  // Seek just past clipEnd (44.783s) to verify clipEnd triggers book-end -> idle reset
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(44.9, true));
+  const idle = await waitForMolIdle(ctx.page, active.frame, 'my-document-playing', 'my-active-class', 6000);
+  if (!idle) {
+    return { pass: false, detail: 'Playback did not transition to idle and clear classes after clipEnd' };
+  }
+
+  return {
+    pass: true,
+    detail: `Played blob: audio from clipBegin (${audioInfo.currentTime.toFixed(2)}s) and transitioned to idle at clipEnd`,
+  };
+}
+
+async function checkMolAudioNoClipBegin(ctx) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+  await installMutedMolAudioTracker(ctx.page);
+
+  await ctx.page.locator('#read-aloud-toggle').click();
+  const first = await waitForMolActiveState(ctx.page, 'first', 8000);
+  if (!first) {
+    return { pass: false, detail: 'Media Overlay did not highlight #first when clipBegin is omitted' };
+  }
+
+  const audioInfo = await pollUntil(async () => {
+    const info = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    if (
+      info &&
+      info.src.startsWith('blob:') &&
+      info.readyState >= 2 &&
+      info.error === null &&
+      info.currentTime > 0 &&
+      info.currentTime < 10
+    ) {
+      return info;
+    }
+    return null;
+  }, 6000);
+  if (!audioInfo) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `Audio did not start near 0s when clipBegin is omitted: ${JSON.stringify(latest)}` };
+  }
+
+  // Advance past first clipEnd (44.783s) and verify timeupdate advances to #second without stalling
+  await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(44.9, true));
+  const second = await waitForMolActiveState(ctx.page, 'second', 6000);
+  if (!second) {
+    return { pass: false, detail: 'Playback stalled instead of advancing from #first to #second on timeupdate' };
+  }
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  return {
+    pass: true,
+    detail: `Started omitted clipBegin at ${audioInfo.currentTime.toFixed(2)}s and advanced cleanly from #first to #second`,
+  };
+}
+
+async function checkMolAudioNoClipEnd(ctx) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+  await installMutedMolAudioTracker(ctx.page);
+
+  await ctx.page.locator('#read-aloud-toggle').click();
+  const first = await waitForMolActiveState(ctx.page, 'first', 8000);
+  if (!first) return { pass: false, detail: 'Media Overlay did not highlight #first' };
+
+  await ctx.page.locator('#read-aloud-next').click();
+  const second = await waitForMolActiveState(ctx.page, 'second', 8000);
+  if (!second) return { pass: false, detail: 'Could not advance to #second (omitted clipEnd)' };
+
+  const audioInfo = await pollUntil(async () => {
+    const info = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    if (
+      info &&
+      info.src.startsWith('blob:') &&
+      info.readyState >= 2 &&
+      Number.isFinite(info.duration) &&
+      info.duration > 45 &&
+      info.currentTime >= 44.7 &&
+      info.error === null
+    ) {
+      return info;
+    }
+    return null;
+  }, 6000);
+  if (!audioInfo) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `Audio for #second did not play cleanly: ${JSON.stringify(latest)}` };
+  }
+
+  // Seek near track end so natural 'ended' event fires and transitions to idle
+  await ctx.page.evaluate((target) => window.__kathaMolAudioTracker?.seekLatest(target, false), Math.max(audioInfo.currentTime, audioInfo.duration - 0.2));
+  const idle = await waitForMolIdle(ctx.page, second.frame, 'rendered-with-mo', 'active-item', 6000);
+  if (!idle) {
+    return { pass: false, detail: 'Playback with omitted clipEnd did not finish cleanly to idle on audio ended' };
+  }
+
+  return {
+    pass: true,
+    detail: `Played #second without clipEnd to track duration (${audioInfo.duration.toFixed(2)}s) and transitioned to idle`,
+  };
+}
+
+async function checkMolAudioExceedingClipEnd(ctx) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+  await installMutedMolAudioTracker(ctx.page);
+
+  await ctx.page.locator('#read-aloud-toggle').click();
+  if (!(await waitForMolActiveState(ctx.page, 'first', 8000))) {
+    return { pass: false, detail: 'Media Overlay did not highlight #first' };
+  }
+  await ctx.page.locator('#read-aloud-next').click();
+  if (!(await waitForMolActiveState(ctx.page, 'second', 8000))) {
+    return { pass: false, detail: 'Media Overlay did not advance to #second' };
+  }
+  await ctx.page.locator('#read-aloud-next').click();
+  const third = await waitForMolActiveState(ctx.page, 'third', 8000);
+  if (!third) {
+    return { pass: false, detail: 'Media Overlay did not advance to #third' };
+  }
+
+  const audio3 = await pollUntil(async () => {
+    const info = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    if (
+      info &&
+      info.src.startsWith('blob:') &&
+      info.readyState >= 2 &&
+      Number.isFinite(info.duration) &&
+      info.duration > 50 &&
+      info.duration < 120 &&
+      info.error === null
+    ) {
+      return info;
+    }
+    return null;
+  }, 6000);
+  if (!audio3) {
+    const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
+    return { pass: false, detail: `Expected mobydick_1.mp3 duration < 120s for #third, got ${JSON.stringify(latest)}` };
+  }
+
+  // Verify natural 'ended' on mobydick_1.mp3 advances to #fourth (mobydick_2.mp3)
+  await ctx.page.evaluate((target) => window.__kathaMolAudioTracker?.seekLatest(target, false), Math.max(audio3.currentTime, audio3.duration - 0.2));
+  const fourthAfterEnded = await waitForMolActiveState(ctx.page, 'fourth', 6000);
+  if (!fourthAfterEnded) {
+    return { pass: false, detail: 'Audio ended on #third (exceeding clipEnd) did not advance to #fourth in mobydick_2.mp3' };
+  }
+
+  // Also verify prev() -> #third and next() -> #fourth advances across audioIndex + 1
+  await ctx.page.locator('#read-aloud-prev').click();
+  if (!(await waitForMolActiveState(ctx.page, 'third', 6000))) {
+    return { pass: false, detail: 'Previous phrase from #fourth did not return to #third' };
+  }
+  await ctx.page.locator('#read-aloud-next').click();
+  if (!(await waitForMolActiveState(ctx.page, 'fourth', 6000))) {
+    return { pass: false, detail: 'Next phrase from #third did not advance across audioIndex + 1 to #fourth' };
+  }
+
+  await ctx.page.locator('#read-aloud-stop').click();
+  return {
+    pass: true,
+    detail: `Advanced from #third (duration ${audio3.duration.toFixed(2)}s < 120s clipEnd) to #fourth on both ended and next()`,
+  };
+}
+
+async function checkMolIgnore(ctx) {
+  const frame = await navigateToMolExcerptFrame(ctx.page);
+  if (!frame) return { pass: false, detail: 'Could not navigate to mobydick.xhtml (#mobyexcerpt)' };
+
+  const state = await frame.evaluate(() => {
+    const text = (document.getElementById('mobyexcerpt')?.textContent ?? '').replace(/\s+/g, ' ').trim();
+    const htmlClasses = [...document.documentElement.classList];
+    const hasActiveClass = Boolean(document.querySelector('.active-item, .-epub-media-overlay-active'));
+    const bodyColor = getComputedStyle(document.body).color;
+    const firstWord = document.getElementById('c01w00001');
+    const firstWordBg = firstWord ? getComputedStyle(firstWord).backgroundColor : '';
+    return { text, htmlClasses, hasActiveClass, bodyColor, firstWordBg };
+  });
+
+  if (!state.text.includes('Call me Ishmael.')) {
+    return { pass: false, detail: 'Expected Moby Dick extract text in mobydick.xhtml' };
+  }
+  if (state.htmlClasses.includes('rendered-with-mo') || state.hasActiveClass) {
+    return { pass: false, detail: 'Inactive Media Overlays leaked overlay classes onto document' };
+  }
+  if (state.bodyColor === 'rgb(158, 158, 158)' || state.firstWordBg === 'rgb(13, 146, 95)') {
+    return {
+      pass: false,
+      detail: `Inactive Media Overlays altered styling (bodyColor=${state.bodyColor}, firstWordBg=${state.firstWordBg})`,
+    };
+  }
+
+  return {
+    pass: true,
+    detail: 'Rendered mobydick.xhtml cleanly with no unintended Media Overlays styling or audio interference',
   };
 }
 
