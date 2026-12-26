@@ -3,15 +3,18 @@ import type { StoredBookmark } from '../storage';
 export interface BookmarksPanelCallbacks {
   readonly onSelectBookmark: (bookmark: StoredBookmark) => void;
   readonly onRemoveBookmark: (bookmark: StoredBookmark) => void;
+  readonly onExportNotes?: () => void;
 }
 
 export interface BookmarksPanel {
   readonly root: HTMLElement;
   readonly heading: HTMLHeadingElement;
   readonly count: HTMLParagraphElement;
+  readonly exportButton: HTMLButtonElement;
   readonly emptyState: HTMLParagraphElement;
   readonly list: HTMLOListElement;
   setHidden(hidden: boolean): void;
+  setCanExport?(canExport: boolean): void;
   setBookmarks(bookmarks: readonly StoredBookmark[], activeBookmarkId?: string | null): void;
   setActiveBookmark(bookmarkId: string | null): void;
   focusHeading(): void;
@@ -77,7 +80,24 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
   count.className = 'bookmarks-count';
   count.textContent = formatBookmarkCount(0);
 
-  header.append(heading, count);
+  const headerActions = document.createElement('div');
+  headerActions.className = 'highlight-item-actions';
+
+  const exportButton = document.createElement('button');
+  exportButton.id = 'bookmarks-export-button';
+  exportButton.type = 'button';
+  exportButton.className = 'button';
+  exportButton.textContent = 'Export notes';
+  exportButton.disabled = true;
+  exportButton.addEventListener('click', () => {
+    if (exportButton.disabled) {
+      return;
+    }
+    callbacks.onExportNotes?.();
+  });
+
+  headerActions.append(exportButton);
+  header.append(heading, count, headerActions);
 
   const emptyState = document.createElement('p');
   emptyState.id = 'bookmarks-empty';
@@ -104,15 +124,27 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
     }
   };
 
+  const setCanExport = (canExport: boolean): void => {
+    if (!canExport) {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      if (activeEl === exportButton && !root.hidden) {
+        heading.focus();
+      }
+    }
+    exportButton.disabled = !canExport;
+  };
+
   return {
     root,
     heading,
     count,
+    exportButton,
     emptyState,
     list,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
     },
+    setCanExport,
     setBookmarks(bookmarks: readonly StoredBookmark[], nextActiveId?: string | null): void {
       if (nextActiveId !== undefined) {
         activeBookmarkId = nextActiveId;
@@ -209,6 +241,7 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
       activeBookmarkId = null;
       renderedRows = [];
       count.textContent = formatBookmarkCount(0);
+      setCanExport(false);
       emptyState.hidden = false;
       list.hidden = true;
       list.replaceChildren();
