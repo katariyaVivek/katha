@@ -540,4 +540,39 @@ describe('dual-layer ReadingPositionStore', () => {
     expect(journalAfter.activeBookId).toBe('book-1');
     expect(Object.keys(journalAfter.positions)).toEqual(['book-1']);
   });
+
+  it('invokes pruneOrphanedRecords on reconcileOnStartup when listBooks succeeds and ignores pruning failures', async () => {
+    const pruneOrphanedRecords = vi.fn(async () => {});
+    const idb: LibraryStore = {
+      ...createFakeLibraryStore([createStoredBook('book-1')]),
+      pruneOrphanedRecords,
+    };
+    const storage = createMemoryStorage();
+    const store = createReadingPositionStore(idb, storage);
+
+    await store.reconcileOnStartup();
+    expect(pruneOrphanedRecords).toHaveBeenCalledTimes(1);
+
+    // Rejection from pruneOrphanedRecords must not fail startup reconciliation
+    pruneOrphanedRecords.mockRejectedValueOnce(new Error('Transient IDB error'));
+    await expect(store.reconcileOnStartup()).resolves.toEqual({
+      activeBookId: null,
+      positions: new Map(),
+    });
+    expect(pruneOrphanedRecords).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips pruneOrphanedRecords on reconcileOnStartup when listBooks rejects', async () => {
+    const pruneOrphanedRecords = vi.fn(async () => {});
+    const idb: LibraryStore = {
+      ...createFakeLibraryStore(),
+      pruneOrphanedRecords,
+    };
+    vi.spyOn(idb, 'listBooks').mockRejectedValue(new Error('IndexedDB unavailable'));
+    const storage = createMemoryStorage();
+    const store = createReadingPositionStore(idb, storage);
+
+    await store.reconcileOnStartup();
+    expect(pruneOrphanedRecords).not.toHaveBeenCalled();
+  });
 });
