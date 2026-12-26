@@ -1,4 +1,10 @@
 import type { SectionInfo } from '../renderer/contract';
+import {
+  buildFamilyTree,
+  type FamilyGroup,
+  type FamilyLink,
+  type FamilyTree,
+} from './family-tree';
 import type {
   CharacterRelation,
   CharacterRelationKind,
@@ -10,6 +16,18 @@ export interface CharacterAppearanceLocation {
   readonly sectionIndex: number;
   readonly characterOffset: number;
   readonly sectionTitle: string;
+}
+
+export interface WhosWhoFamilyLink extends FamilyLink {
+  readonly passage: CharacterAppearanceLocation;
+}
+
+export interface WhosWhoFamilyGroup extends Omit<FamilyGroup, 'links'> {
+  readonly links: readonly WhosWhoFamilyLink[];
+}
+
+export interface WhosWhoFamilyTree {
+  readonly families: readonly WhosWhoFamilyGroup[];
 }
 
 export interface WhosWhoCharacterRelation {
@@ -249,6 +267,86 @@ export function buildWhosWhoCharacters(
       sectionInfos,
     ),
   }));
+}
+
+function attachFamilyPassages(
+  tree: FamilyTree,
+  resolvePassage: (link: FamilyLink) => CharacterAppearanceLocation,
+): WhosWhoFamilyTree {
+  return {
+    families: tree.families.map((family) => ({
+      ...family,
+      links: family.links.map((link) => ({
+        ...link,
+        passage: resolvePassage(link),
+      })),
+    })),
+  };
+}
+
+/**
+ * Builds a UI-ready `WhosWhoFamilyTree` from a `StoryAnalysisResult` computed
+ * strictly from the no-spoiler prefix, resolving every link's `evidenceOffset`
+ * to its exact book passage location.
+ */
+export function buildWhosWhoFamilyTree(
+  result: StoryAnalysisResult,
+  prefixSections: readonly string[],
+  sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+): WhosWhoFamilyTree {
+  const tree = buildFamilyTree(result);
+  return attachFamilyPassages(tree, (link) =>
+    mapPrefixOffsetToLocation(prefixSections, sectionInfos, link.evidenceOffset),
+  );
+}
+
+/**
+ * Fallback helper that builds a `WhosWhoFamilyTree` directly from already-resolved
+ * `WhosWhoCharacter` entries (e.g. when loaded from IndexedDB cache or unit tests).
+ */
+export function buildWhosWhoFamilyTreeFromCharacters(
+  characters: readonly WhosWhoCharacter[],
+): WhosWhoFamilyTree {
+  const relations: CharacterRelation[] = [];
+  const passageByKey = new Map<string, CharacterAppearanceLocation>();
+  const charById = new Map<string, WhosWhoCharacter>();
+
+  for (const character of characters) {
+    charById.set(character.id, character);
+    for (const rel of character.relations ?? []) {
+      relations.push({
+        sourceCharacterId: character.id,
+        targetCharacterId: rel.targetCharacterId,
+        kind: rel.kind,
+        label: rel.label,
+        count: rel.count,
+        evidenceOffset: rel.evidenceOffset,
+      });
+      passageByKey.set(`${character.id}|${rel.targetCharacterId}`, rel.passage);
+      if (!passageByKey.has(`${rel.targetCharacterId}|${character.id}`)) {
+        passageByKey.set(`${rel.targetCharacterId}|${character.id}`, rel.passage);
+      }
+    }
+  }
+
+  const tree = buildFamilyTree({ characters, relations });
+  return attachFamilyPassages(tree, (link) => {
+    const exact = passageByKey.get(`${link.sourceId}|${link.targetId}`);
+    if (exact) {
+      return exact;
+    }
+    const target = charById.get(link.targetId);
+    const source = charById.get(link.sourceId);
+    if (target && source) {
+      return target.firstAppearanceOffset >= source.firstAppearanceOffset
+        ? target.firstAppearance
+        : source.firstAppearance;
+    }
+    return (
+      target?.firstAppearance ??
+      source?.firstAppearance ?? { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Section 1' }
+    );
+  });
 }
 
 /**
