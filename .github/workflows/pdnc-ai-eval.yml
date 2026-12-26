@@ -1,0 +1,86 @@
+name: PDNC AI Live Evaluation
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Anthropic model ID to evaluate
+        required: false
+        default: claude-sonnet-5-6
+        type: string
+      novels:
+        description: Optional comma-separated PDNC novel slugs (empty = all 28 novels)
+        required: false
+        default: ''
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: pdnc-ai-live-eval
+  cancel-in-progress: false
+
+jobs:
+  live-eval:
+    name: Record and verify PDNC AI fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check ANTHROPIC_API_KEY secret
+        id: check-key
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+            echo "skipped: no key"
+            echo "skipped: no key (add the ANTHROPIC_API_KEY repository secret and re-run this workflow)." >> "$GITHUB_STEP_SUMMARY"
+            echo "has_key=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_key=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.check-key.outputs.has_key == 'true'
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.check-key.outputs.has_key == 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        if: steps.check-key.outputs.has_key == 'true'
+        run: npm ci
+
+      - name: Fetch pinned outside suites
+        if: steps.check-key.outputs.has_key == 'true'
+        run: npm run suites:fetch
+
+      - name: Record live AI fixtures for PDNC novels
+        if: steps.check-key.outputs.has_key == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_MODEL: ${{ inputs.model }}
+          EVAL_NOVELS: ${{ inputs.novels }}
+        run: |
+          args=(--model "$EVAL_MODEL")
+          if [ -n "${EVAL_NOVELS:-}" ]; then
+            args+=(--novels "$EVAL_NOVELS")
+          fi
+          npm run scores:pdnc:record -- "${args[@]}"
+
+      - name: Verify offline replay from recorded fixtures
+        if: steps.check-key.outputs.has_key == 'true'
+        env:
+          EVAL_NOVELS: ${{ inputs.novels }}
+        run: |
+          if [ -n "${EVAL_NOVELS:-}" ]; then
+            npm run scores:pdnc
+          else
+            npm run scores:pdnc -- --strict-fixtures
+          fi
+          cat .scores/pdnc.json >> "$GITHUB_STEP_SUMMARY"

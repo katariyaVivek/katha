@@ -35,6 +35,18 @@
     "value": 0.703799,
     "better": "higher"
   },
+  "pdnc.speakerAccuracy.ai": {
+    "value": 0.565296,
+    "better": "higher"
+  },
+  "pdnc.speakerAccuracy.ai.dev": {
+    "value": 0.552652,
+    "better": "higher"
+  },
+  "pdnc.speakerAccuracy.ai.heldOut": {
+    "value": 0.703799,
+    "better": "higher"
+  },
   "pdnc.characterRecall": {
     "value": 0.662866,
     "better": "higher"

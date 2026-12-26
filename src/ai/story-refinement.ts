@@ -1,6 +1,6 @@
 // Pure, erasable TypeScript module for spoiler-free AI story refinement:
 // request building, strict validation, rule-preserving merging, and reader corrections.
-import { extractQuotations } from '../analysis/quotations';
+import { extractQuotations } from '../analysis/quotations.ts';
 import type {
   AnalysisQuotationInput,
   CharacterRelation,
@@ -8,20 +8,20 @@ import type {
   QuotationAttribution,
   StoryAnalysisResult,
   StoryItemSource,
-} from '../analysis/types';
+} from '../analysis/types.ts';
 import {
   buildAiRelationCorrectionKey,
   EMPTY_AI_BOOK_CORRECTIONS,
   type AiBookCorrections,
   type AiDescriptionCorrection,
   type AiRelationCorrection,
-} from './corrections-types';
+} from './corrections-types.ts';
 import type {
   AiCharacterSuggestion,
   AiSpeakerSuggestion,
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
-} from './types';
+} from './types.ts';
 
 export {
   buildAiRelationCorrectionKey,
