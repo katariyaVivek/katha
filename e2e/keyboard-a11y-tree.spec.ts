@@ -205,6 +205,52 @@ async function waitForChapterFrameWithText(page: Page, expectedText: string): Pr
   return matchedFrame!;
 }
 
+async function waitForPaginatorRelocateAfter(page: Page, action: () => Promise<void>): Promise<void> {
+  await page.evaluate(() => {
+    const paginator = document.querySelector('foliate-paginator');
+    const win = window as unknown as { __kathaNextRelocate?: Promise<void> };
+    if (!paginator) {
+      win.__kathaNextRelocate = Promise.resolve();
+      return;
+    }
+    win.__kathaNextRelocate = new Promise<void>((resolve) => {
+      let sawRelocate = false;
+      let idleRaf1 = 0;
+      let idleRaf2 = 0;
+      const done = () => {
+        paginator.removeEventListener('relocate', onRelocate);
+        cancelAnimationFrame(idleRaf1);
+        cancelAnimationFrame(idleRaf2);
+        clearTimeout(fallbackTimer);
+        resolve();
+      };
+      const scheduleSettle = () => {
+        cancelAnimationFrame(idleRaf1);
+        cancelAnimationFrame(idleRaf2);
+        idleRaf1 = requestAnimationFrame(() => {
+          idleRaf2 = requestAnimationFrame(() => {
+            if (sawRelocate) {
+              done();
+            }
+          });
+        });
+      };
+      const onRelocate = () => {
+        sawRelocate = true;
+        scheduleSettle();
+      };
+      const fallbackTimer = setTimeout(done, 1500);
+      paginator.addEventListener('relocate', onRelocate);
+    });
+  });
+  await action();
+  await page.evaluate(async () => {
+    const win = window as unknown as { __kathaNextRelocate?: Promise<void> };
+    await win.__kathaNextRelocate;
+    delete win.__kathaNextRelocate;
+  });
+}
+
 async function openEpub(
   page: Page,
   buffer: Buffer,
@@ -610,9 +656,11 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await expect(searchInput).toHaveValue('');
     await expect(searchInput).toBeFocused();
 
-    await page.keyboard.press('Escape');
-    await expect(searchPanel).toBeHidden();
-    await expect(searchToggle).toBeFocused();
+    await waitForPaginatorRelocateAfter(page, async () => {
+      await page.keyboard.press('Escape');
+      await expect(searchPanel).toBeHidden();
+      await expect(searchToggle).toBeFocused();
+    });
 
     // --- Bookmarks panel ---
     const bookmarkToggle = toolbar.getByRole('button', { name: 'Bookmark', exact: true });
@@ -621,12 +669,13 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
 
     const bookmarksToggle = toolbar.getByRole('button', { name: 'Bookmarks', exact: true });
-    await bookmarksToggle.focus();
-    await page.keyboard.press('Enter');
-
     const bookmarksPanel = page.getByRole('complementary', { name: 'Bookmarks' });
-    await expect(bookmarksPanel).toBeVisible();
-    await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'true');
+    await bookmarksToggle.focus();
+    await waitForPaginatorRelocateAfter(page, async () => {
+      await page.keyboard.press('Enter');
+      await expect(bookmarksPanel).toBeVisible();
+      await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'true');
+    });
 
     const bookmarksSnapshot = await bookmarksPanel.ariaSnapshot();
     expect(bookmarksSnapshot).toContain('heading "Bookmarks"');
