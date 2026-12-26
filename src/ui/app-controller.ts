@@ -5,6 +5,7 @@ import {
   findCharacterBySelectedName,
   type CharacterAppearanceLocation,
   type WhosWhoCharacter,
+  type WhosWhoCharacterRelation,
 } from '../analysis/whos-who';
 import {
   createBookRenderer,
@@ -459,6 +460,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onSelectCharacterAppearance: (character, kind, location) => {
         void handleSelectCharacterAppearance(character, kind, location);
+      },
+      onSelectCharacterRelation: (character, relation) => {
+        void handleSelectCharacterRelation(character, relation);
       },
       onToggleReadAloud: () => {
         void handleToggleReadAloud();
@@ -1052,6 +1056,55 @@ export function initKathaApp(options?: AppControllerOptions): void {
       );
     } else {
       announceError(`Could not navigate to ${character.mainName} in ${location.sectionTitle}.`);
+    }
+  };
+
+  const handleSelectCharacterRelation = async (
+    character: WhosWhoCharacter,
+    relation: WhosWhoCharacterRelation,
+  ): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    stopReadAloud();
+    const session = activeSession;
+    const location = relation.passage;
+    let nextPosition: BookPosition | null;
+    try {
+      if (typeof session.goToCharacterOffset === 'function') {
+        nextPosition = await session.goToCharacterOffset(location.sectionIndex, location.characterOffset);
+      } else {
+        nextPosition = await session.goToSection(location.sectionIndex);
+      }
+    } catch (err) {
+      if (activeSession === session) {
+        announceError(describeError(err));
+      }
+      return;
+    }
+    if (activeSession !== session) {
+      return;
+    }
+
+    if (nextPosition) {
+      readerView.closeExternalLink();
+      readerView.closeFootnote();
+      readerView.updateSectionControls(session, nextPosition);
+      syncTrackedPosition(nextPosition);
+      readerView.whosWhoPanel?.setActiveCharacter(character.id);
+      if (activeBookId) {
+        void positionStore.savePosition(activeBookId, nextPosition);
+      }
+      scheduleWhosWhoRefresh(session, activeBookId, nextPosition, false);
+      readerView.closeWhosWhoIfNarrow?.();
+      readerView.viewport.focus();
+      const total = session.sections.length;
+      const current = nextPosition.sectionIndex + 1;
+      announceStatus(
+        `Moved to passage for ${character.mainName} (${relation.label} ${relation.targetName}) in ${location.sectionTitle}, Section ${current} of ${total}.`,
+      );
+    } else {
+      announceError(`Could not navigate to passage for ${character.mainName} in ${location.sectionTitle}.`);
     }
   };
 

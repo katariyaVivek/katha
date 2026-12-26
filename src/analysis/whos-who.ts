@@ -1,10 +1,25 @@
 import type { SectionInfo } from '../renderer/contract';
-import type { DiscoveredCharacter, StoryAnalysisResult } from './types';
+import type {
+  CharacterRelation,
+  CharacterRelationKind,
+  DiscoveredCharacter,
+  StoryAnalysisResult,
+} from './types';
 
 export interface CharacterAppearanceLocation {
   readonly sectionIndex: number;
   readonly characterOffset: number;
   readonly sectionTitle: string;
+}
+
+export interface WhosWhoCharacterRelation {
+  readonly targetCharacterId: string;
+  readonly targetName: string;
+  readonly kind: CharacterRelationKind;
+  readonly label: string;
+  readonly count: number;
+  readonly evidenceOffset: number;
+  readonly passage: CharacterAppearanceLocation;
 }
 
 export interface WhosWhoCharacter {
@@ -16,6 +31,7 @@ export interface WhosWhoCharacter {
   readonly mentionCount: number;
   readonly firstAppearance: CharacterAppearanceLocation;
   readonly lastAppearance: CharacterAppearanceLocation;
+  readonly relations?: readonly WhosWhoCharacterRelation[];
 }
 
 const HONORIFIC_TOKENS = new Set([
@@ -120,15 +136,79 @@ export function mapPrefixOffsetToLocation(
   };
 }
 
+const MAX_DISPLAY_RELATIONS_PER_CHARACTER = 5;
+
+function curateRelationsForCharacter(
+  characterId: string,
+  allRelations: readonly CharacterRelation[] | undefined,
+  nameById: ReadonlyMap<string, string>,
+  prefixSections: readonly string[],
+  sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+): WhosWhoCharacterRelation[] {
+  if (!allRelations || allRelations.length === 0) {
+    return [];
+  }
+
+  const mine = allRelations.filter(
+    (rel) =>
+      rel.sourceCharacterId === characterId &&
+      rel.targetCharacterId !== characterId &&
+      nameById.has(rel.targetCharacterId),
+  );
+  if (mine.length === 0) {
+    return [];
+  }
+
+  const explicit = mine.filter((rel) => rel.kind === 'explicit');
+  const talksTo = mine.filter((rel) => rel.kind === 'talks-to');
+  const appearsWith = mine.filter((rel) => rel.kind === 'appears-with');
+
+  const selected: CharacterRelation[] = [];
+  const talkedToTargets = new Set<string>();
+
+  for (const rel of explicit) {
+    if (selected.length >= MAX_DISPLAY_RELATIONS_PER_CHARACTER) break;
+    selected.push(rel);
+  }
+  for (const rel of talksTo) {
+    if (selected.length >= MAX_DISPLAY_RELATIONS_PER_CHARACTER) break;
+    selected.push(rel);
+    talkedToTargets.add(rel.targetCharacterId);
+  }
+  for (const rel of appearsWith) {
+    if (selected.length >= MAX_DISPLAY_RELATIONS_PER_CHARACTER) break;
+    if (talkedToTargets.has(rel.targetCharacterId)) {
+      continue;
+    }
+    selected.push(rel);
+  }
+
+  return selected.map((rel) => ({
+    targetCharacterId: rel.targetCharacterId,
+    targetName: nameById.get(rel.targetCharacterId) ?? rel.targetCharacterId,
+    kind: rel.kind,
+    label: rel.label,
+    count: rel.count,
+    evidenceOffset: rel.evidenceOffset,
+    passage: mapPrefixOffsetToLocation(prefixSections, sectionInfos, rel.evidenceOffset),
+  }));
+}
+
 /**
  * Converts a `StoryAnalysisResult` computed from a no-spoiler prefix into
- * UI-ready `WhosWhoCharacter` entries with resolved section appearance links.
+ * UI-ready `WhosWhoCharacter` entries with resolved section appearance and
+ * relation passage links.
  */
 export function buildWhosWhoCharacters(
   result: StoryAnalysisResult,
   prefixSections: readonly string[],
   sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
 ): WhosWhoCharacter[] {
+  const nameById = new Map<string, string>();
+  for (const character of result.characters) {
+    nameById.set(character.id, character.mainName);
+  }
+
   return result.characters.map((character: DiscoveredCharacter) => ({
     id: character.id,
     mainName: character.mainName,
@@ -145,6 +225,13 @@ export function buildWhosWhoCharacters(
       prefixSections,
       sectionInfos,
       character.lastAppearanceOffset,
+    ),
+    relations: curateRelationsForCharacter(
+      character.id,
+      result.relations,
+      nameById,
+      prefixSections,
+      sectionInfos,
     ),
   }));
 }
