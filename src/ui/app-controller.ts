@@ -37,11 +37,14 @@ import {
 } from '../renderer';
 import {
   ANALYSIS_CACHE_VERSION,
+  buildAnnotationsFilename,
   createIndexedDbLibraryStore,
   createReadingPositionStore,
   DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES,
   DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE,
   DEFAULT_READ_ALOUD_RATE,
+  downloadMarkdownFile,
+  formatAnnotationsMarkdown,
   LibraryStorageError,
   loadExplicitLayoutPreference,
   loadReadingPreferences,
@@ -585,6 +588,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onRemoveHighlight: (highlight) => {
         void handleRemoveHighlight(highlight);
       },
+      onExportNotes: () => {
+        handleExportNotes();
+      },
       onWhosWhoOpen: () => {
         handleWhosWhoOpen();
       },
@@ -1046,10 +1052,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     readerView.bookmarksPanel.setActiveBookmark(matched?.id ?? null);
   };
 
+  const syncAnnotationsExportState = (): void => {
+    const hasAnnotations = currentBookmarks.length > 0 || currentHighlights.length > 0;
+    readerView.bookmarksPanel.setCanExport?.(hasAnnotations);
+    readerView.highlightsPanel?.setCanExport?.(hasAnnotations);
+  };
+
   const renderBookmarksList = (position?: BookPosition | null): void => {
     const matched = findBookmarkAtPosition(currentBookmarks, position);
     readerView.setBookmarked(matched !== null);
     readerView.bookmarksPanel.setBookmarks(currentBookmarks, matched?.id ?? null);
+    syncAnnotationsExportState();
   };
 
   const syncSessionHighlights = (session: BookSession): void => {
@@ -1065,6 +1078,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const renderHighlightsList = (): void => {
     readerView.highlightsPanel?.setHighlights(currentHighlights);
+    syncAnnotationsExportState();
     if (activeSession) {
       syncSessionHighlights(activeSession);
     }
@@ -1492,6 +1506,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     currentHighlights = [];
     pendingHighlightSelection = null;
     highlightMutationInFlight = false;
+    syncAnnotationsExportState();
     cancelPendingWhosWhoIdle();
     whosWhoRequestToken += 1;
     inFlightWhosWhoPromise = null;
@@ -2359,6 +2374,37 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
     } finally {
       highlightMutationInFlight = false;
+    }
+  };
+
+  const handleExportNotes = (): void => {
+    if (!activeSession) {
+      return;
+    }
+    const bookmarkCount = currentBookmarks.length;
+    const highlightCount = currentHighlights.length;
+    if (bookmarkCount === 0 && highlightCount === 0) {
+      return;
+    }
+    try {
+      const filename = buildAnnotationsFilename(activeSession.metadata.title);
+      const markdown = formatAnnotationsMarkdown({
+        title: activeSession.metadata.title,
+        authors: activeSession.metadata.authors,
+        bookmarks: currentBookmarks,
+        highlights: currentHighlights,
+      });
+      downloadMarkdownFile(filename, markdown);
+      const parts: string[] = [];
+      if (bookmarkCount > 0) {
+        parts.push(bookmarkCount === 1 ? '1 bookmark' : `${bookmarkCount} bookmarks`);
+      }
+      if (highlightCount > 0) {
+        parts.push(highlightCount === 1 ? '1 highlight' : `${highlightCount} highlights`);
+      }
+      announceStatus(`Exported ${parts.join(' and ')} to ${filename}.`);
+    } catch (err) {
+      announceError(`Could not export notes: ${describeError(err)}`);
     }
   };
 

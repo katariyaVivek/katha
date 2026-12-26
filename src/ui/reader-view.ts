@@ -123,6 +123,7 @@ export interface ReaderViewCallbacks {
   readonly onSelectHighlight?: (highlight: StoredHighlight) => void;
   readonly onSaveHighlightNote?: (highlight: StoredHighlight, note: string) => void;
   readonly onRemoveHighlight?: (highlight: StoredHighlight) => void;
+  readonly onExportNotes?: () => void;
   readonly onWhosWhoOpen?: () => void;
   readonly onSelectCharacterAppearance?: (
     character: WhosWhoCharacter,
@@ -312,6 +313,9 @@ export function createReaderView(
     onRemoveBookmark: (bookmark) => {
       callbacks.onRemoveBookmark?.(bookmark);
     },
+    onExportNotes: () => {
+      callbacks.onExportNotes?.();
+    },
   });
   const highlightsPanel = createHighlightsPanel({
     onSelectSentence: (step, extend) => {
@@ -331,6 +335,9 @@ export function createReaderView(
     },
     onRemoveHighlight: (highlight) => {
       callbacks.onRemoveHighlight?.(highlight);
+    },
+    onExportNotes: () => {
+      callbacks.onExportNotes?.();
     },
   });
   const whosWhoPanel = createWhosWhoPanel({
