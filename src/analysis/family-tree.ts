@@ -234,7 +234,7 @@ export function extractCharacterSurname(
     }
   }
 
-  // Pass 2: Honorific + single surname ("Mr. Hawkins", "Mrs. Bennet")
+  // Pass 2: Honorific + single surname ("Mr. Hawkins", "Mrs. Hawkins")
   for (const raw of candidates) {
     const tokens = raw
       .trim()
