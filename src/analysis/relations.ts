@@ -1,0 +1,734 @@
+// Offline, deterministic, rule-based character relation extraction.
+// Pure erasable TypeScript (Node 22 native type-stripping compatible).
+// Derives three relation signals strictly from the text read so far (no-spoiler):
+// 1. Explicit kinship and role words found next to two character names
+// 2. Speaker-addressee dialogue pairs from attributed quotations and vocatives
+// 3. Paragraph co-mentions between discovered characters
+// Uses only a small generic English kinship and role lexicon (zero corpus data).
+import type {
+  CharacterAnalysisPass,
+  CharacterMentionRecord,
+  ClusterCausalInfo,
+} from './characters.ts';
+import type { DialoguePairEvidence } from './quotations.ts';
+import type { InferredGender } from './resources.ts';
+import type { CharacterRelation, CharacterRelationKind } from './types.ts';
+
+interface RelationLexiconEntry {
+  readonly canonical: string;
+  readonly inverseMale: string;
+  readonly inverseFemale: string;
+  readonly inverseNeutral: string;
+}
+
+const RELATION_LEXICON: ReadonlyMap<string, RelationLexiconEntry> = new Map<
+  string,
+  RelationLexiconEntry
+>([
+  // Immediate family
+  ['mother', { canonical: 'mother', inverseMale: 'son', inverseFemale: 'daughter', inverseNeutral: 'child' }],
+  ['mom', { canonical: 'mother', inverseMale: 'son', inverseFemale: 'daughter', inverseNeutral: 'child' }],
+  ['mama', { canonical: 'mother', inverseMale: 'son', inverseFemale: 'daughter', inverseNeutral: 'child' }],
+  ['mamma', { canonical: 'mother', inverseMale: 'son', inverseFemale: 'daughter', inverseNeutral: 'child' }],
+  ['father', { canonical: 'father', inverseMale: 'son', inverseFemale: 'daughter', inverseNeutral: 'child' }],
+  ['dad', { canonical: 'father', inverseMale: 'son', inverseFemale: 'daughter', inverseNeutral: 'child' }],
+  ['papa', { canonical: 'father', inverseMale: 'son', inverseFemale: 'daughter', inverseNeutral: 'child' }],
+  ['parent', { canonical: 'parent', inverseMale: 'son', inverseFemale: 'daughter', inverseNeutral: 'child' }],
+  ['son', { canonical: 'son', inverseMale: 'father', inverseFemale: 'mother', inverseNeutral: 'parent' }],
+  ['daughter', { canonical: 'daughter', inverseMale: 'father', inverseFemale: 'mother', inverseNeutral: 'parent' }],
+  ['child', { canonical: 'child', inverseMale: 'father', inverseFemale: 'mother', inverseNeutral: 'parent' }],
+  ['sister', { canonical: 'sister', inverseMale: 'brother', inverseFemale: 'sister', inverseNeutral: 'sibling' }],
+  ['brother', { canonical: 'brother', inverseMale: 'brother', inverseFemale: 'sister', inverseNeutral: 'sibling' }],
+  ['sibling', { canonical: 'sibling', inverseMale: 'brother', inverseFemale: 'sister', inverseNeutral: 'sibling' }],
+  ['twin', { canonical: 'twin', inverseMale: 'twin', inverseFemale: 'twin', inverseNeutral: 'twin' }],
+  ['wife', { canonical: 'wife', inverseMale: 'husband', inverseFemale: 'wife', inverseNeutral: 'spouse' }],
+  ['husband', { canonical: 'husband', inverseMale: 'husband', inverseFemale: 'wife', inverseNeutral: 'spouse' }],
+  ['spouse', { canonical: 'spouse', inverseMale: 'husband', inverseFemale: 'wife', inverseNeutral: 'spouse' }],
+  ['fiance', { canonical: 'betrothed', inverseMale: 'betrothed', inverseFemale: 'betrothed', inverseNeutral: 'betrothed' }],
+  ['fiancee', { canonical: 'betrothed', inverseMale: 'betrothed', inverseFemale: 'betrothed', inverseNeutral: 'betrothed' }],
+  ['fiancé', { canonical: 'betrothed', inverseMale: 'betrothed', inverseFemale: 'betrothed', inverseNeutral: 'betrothed' }],
+  ['fiancée', { canonical: 'betrothed', inverseMale: 'betrothed', inverseFemale: 'betrothed', inverseNeutral: 'betrothed' }],
+  ['betrothed', { canonical: 'betrothed', inverseMale: 'betrothed', inverseFemale: 'betrothed', inverseNeutral: 'betrothed' }],
+
+  // Extended family
+  ['aunt', { canonical: 'aunt', inverseMale: 'nephew', inverseFemale: 'niece', inverseNeutral: 'relative' }],
+  ['auntie', { canonical: 'aunt', inverseMale: 'nephew', inverseFemale: 'niece', inverseNeutral: 'relative' }],
+  ['uncle', { canonical: 'uncle', inverseMale: 'nephew', inverseFemale: 'niece', inverseNeutral: 'relative' }],
+  ['niece', { canonical: 'niece', inverseMale: 'uncle', inverseFemale: 'aunt', inverseNeutral: 'relative' }],
+  ['nephew', { canonical: 'nephew', inverseMale: 'uncle', inverseFemale: 'aunt', inverseNeutral: 'relative' }],
+  ['cousin', { canonical: 'cousin', inverseMale: 'cousin', inverseFemale: 'cousin', inverseNeutral: 'cousin' }],
+  ['grandmother', { canonical: 'grandmother', inverseMale: 'grandson', inverseFemale: 'granddaughter', inverseNeutral: 'grandchild' }],
+  ['grandma', { canonical: 'grandmother', inverseMale: 'grandson', inverseFemale: 'granddaughter', inverseNeutral: 'grandchild' }],
+  ['grandfather', { canonical: 'grandfather', inverseMale: 'grandson', inverseFemale: 'granddaughter', inverseNeutral: 'grandchild' }],
+  ['grandpa', { canonical: 'grandfather', inverseMale: 'grandson', inverseFemale: 'granddaughter', inverseNeutral: 'grandchild' }],
+  ['grandson', { canonical: 'grandson', inverseMale: 'grandfather', inverseFemale: 'grandmother', inverseNeutral: 'grandparent' }],
+  ['granddaughter', { canonical: 'granddaughter', inverseMale: 'grandfather', inverseFemale: 'grandmother', inverseNeutral: 'grandparent' }],
+  ['grandchild', { canonical: 'grandchild', inverseMale: 'grandfather', inverseFemale: 'grandmother', inverseNeutral: 'grandparent' }],
+  ['stepmother', { canonical: 'stepmother', inverseMale: 'stepson', inverseFemale: 'stepdaughter', inverseNeutral: 'stepchild' }],
+  ['stepfather', { canonical: 'stepfather', inverseMale: 'stepson', inverseFemale: 'stepdaughter', inverseNeutral: 'stepchild' }],
+  ['stepson', { canonical: 'stepson', inverseMale: 'stepfather', inverseFemale: 'stepmother', inverseNeutral: 'stepparent' }],
+  ['stepdaughter', { canonical: 'stepdaughter', inverseMale: 'stepfather', inverseFemale: 'stepmother', inverseNeutral: 'stepparent' }],
+  ['stepbrother', { canonical: 'stepbrother', inverseMale: 'stepbrother', inverseFemale: 'stepsister', inverseNeutral: 'stepsibling' }],
+  ['stepsister', { canonical: 'stepsister', inverseMale: 'stepbrother', inverseFemale: 'stepsister', inverseNeutral: 'stepsibling' }],
+  ['mother-in-law', { canonical: 'mother-in-law', inverseMale: 'son-in-law', inverseFemale: 'daughter-in-law', inverseNeutral: 'relative' }],
+  ['father-in-law', { canonical: 'father-in-law', inverseMale: 'son-in-law', inverseFemale: 'daughter-in-law', inverseNeutral: 'relative' }],
+  ['son-in-law', { canonical: 'son-in-law', inverseMale: 'father-in-law', inverseFemale: 'mother-in-law', inverseNeutral: 'relative' }],
+  ['daughter-in-law', { canonical: 'daughter-in-law', inverseMale: 'father-in-law', inverseFemale: 'mother-in-law', inverseNeutral: 'relative' }],
+  ['brother-in-law', { canonical: 'brother-in-law', inverseMale: 'brother-in-law', inverseFemale: 'sister-in-law', inverseNeutral: 'relative' }],
+  ['sister-in-law', { canonical: 'sister-in-law', inverseMale: 'brother-in-law', inverseFemale: 'sister-in-law', inverseNeutral: 'relative' }],
+  ['godfather', { canonical: 'godfather', inverseMale: 'godson', inverseFemale: 'goddaughter', inverseNeutral: 'godchild' }],
+  ['godmother', { canonical: 'godmother', inverseMale: 'godson', inverseFemale: 'goddaughter', inverseNeutral: 'godchild' }],
+  ['godson', { canonical: 'godson', inverseMale: 'godfather', inverseFemale: 'godmother', inverseNeutral: 'godparent' }],
+  ['goddaughter', { canonical: 'goddaughter', inverseMale: 'godfather', inverseFemale: 'godmother', inverseNeutral: 'godparent' }],
+  ['guardian', { canonical: 'guardian', inverseMale: 'ward', inverseFemale: 'ward', inverseNeutral: 'ward' }],
+  ['ward', { canonical: 'ward', inverseMale: 'guardian', inverseFemale: 'guardian', inverseNeutral: 'guardian' }],
+
+  // Social and role relationships
+  ['friend', { canonical: 'friend', inverseMale: 'friend', inverseFemale: 'friend', inverseNeutral: 'friend' }],
+  ['companion', { canonical: 'companion', inverseMale: 'companion', inverseFemale: 'companion', inverseNeutral: 'companion' }],
+  ['partner', { canonical: 'partner', inverseMale: 'partner', inverseFemale: 'partner', inverseNeutral: 'partner' }],
+  ['colleague', { canonical: 'colleague', inverseMale: 'colleague', inverseFemale: 'colleague', inverseNeutral: 'colleague' }],
+  ['ally', { canonical: 'ally', inverseMale: 'ally', inverseFemale: 'ally', inverseNeutral: 'ally' }],
+  ['confidant', { canonical: 'confidant', inverseMale: 'confidant', inverseFemale: 'confidante', inverseNeutral: 'confidant' }],
+  ['confidante', { canonical: 'confidante', inverseMale: 'confidant', inverseFemale: 'confidante', inverseNeutral: 'confidant' }],
+  ['neighbor', { canonical: 'neighbor', inverseMale: 'neighbor', inverseFemale: 'neighbor', inverseNeutral: 'neighbor' }],
+  ['neighbour', { canonical: 'neighbour', inverseMale: 'neighbour', inverseFemale: 'neighbour', inverseNeutral: 'neighbour' }],
+  ['classmate', { canonical: 'classmate', inverseMale: 'classmate', inverseFemale: 'classmate', inverseNeutral: 'classmate' }],
+  ['roommate', { canonical: 'roommate', inverseMale: 'roommate', inverseFemale: 'roommate', inverseNeutral: 'roommate' }],
+  ['acquaintance', { canonical: 'acquaintance', inverseMale: 'acquaintance', inverseFemale: 'acquaintance', inverseNeutral: 'acquaintance' }],
+  ['rival', { canonical: 'rival', inverseMale: 'rival', inverseFemale: 'rival', inverseNeutral: 'rival' }],
+  ['enemy', { canonical: 'enemy', inverseMale: 'enemy', inverseFemale: 'enemy', inverseNeutral: 'enemy' }],
+  ['master', { canonical: 'master', inverseMale: 'servant', inverseFemale: 'servant', inverseNeutral: 'servant' }],
+  ['mistress', { canonical: 'mistress', inverseMale: 'servant', inverseFemale: 'servant', inverseNeutral: 'servant' }],
+  ['employer', { canonical: 'employer', inverseMale: 'employee', inverseFemale: 'employee', inverseNeutral: 'employee' }],
+  ['servant', { canonical: 'servant', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['maid', { canonical: 'maid', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['valet', { canonical: 'valet', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['butler', { canonical: 'butler', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['housekeeper', { canonical: 'housekeeper', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['governess', { canonical: 'governess', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['steward', { canonical: 'steward', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['employee', { canonical: 'employee', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['assistant', { canonical: 'assistant', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['secretary', { canonical: 'secretary', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['clerk', { canonical: 'clerk', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['attendant', { canonical: 'attendant', inverseMale: 'employer', inverseFemale: 'employer', inverseNeutral: 'employer' }],
+  ['mentor', { canonical: 'mentor', inverseMale: 'student', inverseFemale: 'student', inverseNeutral: 'student' }],
+  ['teacher', { canonical: 'teacher', inverseMale: 'student', inverseFemale: 'student', inverseNeutral: 'student' }],
+  ['tutor', { canonical: 'tutor', inverseMale: 'pupil', inverseFemale: 'pupil', inverseNeutral: 'pupil' }],
+  ['student', { canonical: 'student', inverseMale: 'teacher', inverseFemale: 'teacher', inverseNeutral: 'teacher' }],
+  ['pupil', { canonical: 'pupil', inverseMale: 'tutor', inverseFemale: 'tutor', inverseNeutral: 'tutor' }],
+  ['apprentice', { canonical: 'apprentice', inverseMale: 'master', inverseFemale: 'mistress', inverseNeutral: 'mentor' }],
+  ['doctor', { canonical: 'doctor', inverseMale: 'patient', inverseFemale: 'patient', inverseNeutral: 'patient' }],
+  ['physician', { canonical: 'physician', inverseMale: 'patient', inverseFemale: 'patient', inverseNeutral: 'patient' }],
+  ['patient', { canonical: 'patient', inverseMale: 'doctor', inverseFemale: 'doctor', inverseNeutral: 'doctor' }],
+  ['lawyer', { canonical: 'lawyer', inverseMale: 'client', inverseFemale: 'client', inverseNeutral: 'client' }],
+  ['solicitor', { canonical: 'solicitor', inverseMale: 'client', inverseFemale: 'client', inverseNeutral: 'client' }],
+  ['client', { canonical: 'client', inverseMale: 'lawyer', inverseFemale: 'lawyer', inverseNeutral: 'lawyer' }],
+  ['host', { canonical: 'host', inverseMale: 'guest', inverseFemale: 'guest', inverseNeutral: 'guest' }],
+  ['hostess', { canonical: 'hostess', inverseMale: 'guest', inverseFemale: 'guest', inverseNeutral: 'guest' }],
+  ['guest', { canonical: 'guest', inverseMale: 'host', inverseFemale: 'hostess', inverseNeutral: 'host' }],
+  ['landlord', { canonical: 'landlord', inverseMale: 'tenant', inverseFemale: 'tenant', inverseNeutral: 'tenant' }],
+  ['landlady', { canonical: 'landlady', inverseMale: 'tenant', inverseFemale: 'tenant', inverseNeutral: 'tenant' }],
+  ['tenant', { canonical: 'tenant', inverseMale: 'landlord', inverseFemale: 'landlady', inverseNeutral: 'landlord' }],
+]);
+
+const RELATION_MODIFIER_WORDS: ReadonlySet<string> = new Set([
+  'old', 'older', 'oldest', 'elder', 'eldest', 'young', 'younger', 'youngest',
+  'little', 'dear', 'dearest', 'close', 'closest', 'best', 'good', 'great',
+  'faithful', 'trusted', 'loyal', 'devoted', 'beloved', 'favorite', 'favourite',
+  'only', 'own', 'late', 'former', 'new', 'first', 'second', 'third',
+  'adopted', 'foster', 'step', 'half', 'estranged', 'distant', 'childhood',
+  'lifelong', 'personal', 'private', 'chief', 'head', 'senior', 'junior',
+  'chief', 'family', 'true', 'sworn', 'bitter', 'chief', 'longtime',
+]);
+
+const COPULA_WORDS: ReadonlySet<string> = new Set([
+  'is', 'was', 'were', 'be', 'being', 'been', 'became', 'remained', 'proved',
+]);
+
+const WORD_CHAR_RE = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/;
+
+interface MutableRelationAccumulator {
+  readonly sourceCharacterId: string;
+  readonly targetCharacterId: string;
+  readonly kind: CharacterRelationKind;
+  readonly label: string;
+  count: number;
+  evidenceOffset: number;
+}
+
+type SentenceItem =
+  | {
+      readonly kind: 'mention';
+      readonly clusterIndex: number;
+      readonly characterId: string;
+      readonly isPossessive: boolean;
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'word';
+      readonly lower: string;
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'punct';
+      readonly raw: string;
+      readonly start: number;
+      readonly end: number;
+    };
+
+function getCausalGenderAtOffset(
+  clusters: readonly ClusterCausalInfo[],
+  clusterIndex: number,
+  offset: number,
+): InferredGender {
+  const cluster = clusters[clusterIndex];
+  if (!cluster || cluster.snapshots.length === 0) {
+    return 'unknown';
+  }
+  let lo = 0;
+  let hi = cluster.snapshots.length - 1;
+  let bestIdx = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (cluster.snapshots[mid]!.offset <= offset) {
+      bestIdx = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return bestIdx >= 0 ? cluster.snapshots[bestIdx]!.gender : 'unknown';
+}
+
+function resolveInverseRelation(
+  entry: RelationLexiconEntry,
+  ownerGender: InferredGender,
+): string {
+  if (ownerGender === 'male') return entry.inverseMale;
+  if (ownerGender === 'female') return entry.inverseFemale;
+  return entry.inverseNeutral;
+}
+
+function recordRelation(
+  map: Map<string, MutableRelationAccumulator>,
+  sourceCharacterId: string,
+  targetCharacterId: string,
+  kind: CharacterRelationKind,
+  label: string,
+  evidenceOffset: number,
+): void {
+  if (sourceCharacterId === targetCharacterId) {
+    return;
+  }
+  const key = `${sourceCharacterId}|${targetCharacterId}|${kind}|${label}`;
+  const existing = map.get(key);
+  if (existing) {
+    existing.count += 1;
+    if (evidenceOffset < existing.evidenceOffset) {
+      existing.evidenceOffset = evidenceOffset;
+    }
+  } else {
+    map.set(key, {
+      sourceCharacterId,
+      targetCharacterId,
+      kind,
+      label,
+      count: 1,
+      evidenceOffset,
+    });
+  }
+}
+
+function buildLineParagraphStarts(text: string): number[] {
+  const starts: number[] = [0];
+  const re = /\r?\n+/g;
+  let match: RegExpExecArray | null = re.exec(text);
+  while (match !== null) {
+    const nextStart = match.index + match[0].length;
+    if (nextStart < text.length) {
+      starts.push(nextStart);
+    }
+    match = re.exec(text);
+  }
+  return starts;
+}
+
+function getParagraphIndex(paragraphStarts: readonly number[], offset: number): number {
+  let lo = 0;
+  let hi = paragraphStarts.length - 1;
+  let ans = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    if (paragraphStarts[mid]! <= offset) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
+function tokenizeSentenceWindow(
+  text: string,
+  start: number,
+  end: number,
+  mentions: readonly CharacterMentionRecord[],
+  clusters: readonly ClusterCausalInfo[],
+): SentenceItem[] {
+  const items: SentenceItem[] = [];
+  let mIdx = 0;
+  let i = start;
+
+  while (i < end) {
+    while (mIdx < mentions.length && mentions[mIdx]!.end <= i) {
+      mIdx += 1;
+    }
+    const curMention = mentions[mIdx];
+    if (curMention && i >= curMention.start && i < curMention.end) {
+      const cluster = clusters[curMention.clusterIndex];
+      if (cluster && cluster.id !== null) {
+        items.push({
+          kind: 'mention',
+          clusterIndex: curMention.clusterIndex,
+          characterId: cluster.id,
+          isPossessive: curMention.isPossessive,
+          start: curMention.start,
+          end: curMention.end,
+        });
+      }
+      i = curMention.end;
+      if (
+        curMention.isPossessive &&
+        i + 1 < end &&
+        (text[i] === "'" || text[i] === '\u2019') &&
+        (text[i + 1] === 's' || text[i + 1] === 'S')
+      ) {
+        i += 2;
+      }
+      mIdx += 1;
+      continue;
+    }
+
+    const ch = text[i]!;
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\u00A0') {
+      i += 1;
+      continue;
+    }
+
+    if (WORD_CHAR_RE.test(ch)) {
+      const wStart = i;
+      i += 1;
+      while (i < end) {
+        const cur = text[i]!;
+        if (WORD_CHAR_RE.test(cur)) {
+          i += 1;
+        } else if (
+          (cur === '-' || cur === "'" || cur === '\u2019') &&
+          i + 1 < end &&
+          WORD_CHAR_RE.test(text[i + 1]!)
+        ) {
+          i += 2;
+        } else {
+          break;
+        }
+      }
+      items.push({
+        kind: 'word',
+        lower: text.slice(wStart, i).toLowerCase(),
+        start: wStart,
+        end: i,
+      });
+      continue;
+    }
+
+    items.push({ kind: 'punct', raw: ch, start: i, end: i + 1 });
+    i += 1;
+  }
+
+  return items;
+}
+
+function splitIntoSentences(items: readonly SentenceItem[]): SentenceItem[][] {
+  const sentences: SentenceItem[][] = [];
+  let current: SentenceItem[] = [];
+  for (const item of items) {
+    if (item.kind === 'punct' && (item.raw === '.' || item.raw === '!' || item.raw === '?')) {
+      if (current.length > 0) {
+        sentences.push(current);
+        current = [];
+      }
+      continue;
+    }
+    current.push(item);
+  }
+  if (current.length > 0) {
+    sentences.push(current);
+  }
+  return sentences;
+}
+
+function matchRelationWordAfterModifiers(
+  sentence: readonly SentenceItem[],
+  startIndex: number,
+): { readonly entry: RelationLexiconEntry; readonly index: number } | null {
+  let idx = startIndex;
+  let skipped = 0;
+  while (idx < sentence.length && skipped < 3) {
+    const item = sentence[idx]!;
+    if (item.kind !== 'word') {
+      return null;
+    }
+    const entry = RELATION_LEXICON.get(item.lower);
+    if (entry) {
+      return { entry, index: idx };
+    }
+    if (RELATION_MODIFIER_WORDS.has(item.lower)) {
+      idx += 1;
+      skipped += 1;
+      continue;
+    }
+    return null;
+  }
+  return null;
+}
+
+function findFollowingMention(
+  sentence: readonly SentenceItem[],
+  afterIndex: number,
+): Extract<SentenceItem, { kind: 'mention' }> | null {
+  let idx = afterIndex + 1;
+  if (idx < sentence.length) {
+    const cur = sentence[idx]!;
+    if (cur.kind === 'punct' && (cur.raw === ',' || cur.raw === '\u2014' || cur.raw === '-')) {
+      idx += 1;
+    }
+  }
+  const target = sentence[idx];
+  if (target && target.kind === 'mention' && !target.isPossessive) {
+    return target;
+  }
+  return null;
+}
+
+function findPrecedingPronounOwner(
+  sentence: readonly SentenceItem[],
+  beforeIndex: number,
+  pronoun: 'his' | 'her',
+  clusters: readonly ClusterCausalInfo[],
+  sentenceEnd: number,
+): Extract<SentenceItem, { kind: 'mention' }> | null {
+  const desiredGender: InferredGender = pronoun === 'his' ? 'male' : 'female';
+  let fallbackUnknown: Extract<SentenceItem, { kind: 'mention' }> | null = null;
+  let unknownCount = 0;
+
+  for (let i = beforeIndex - 1; i >= 0; i -= 1) {
+    const item = sentence[i]!;
+    if (item.kind !== 'mention') continue;
+    const gender = getCausalGenderAtOffset(clusters, item.clusterIndex, sentenceEnd);
+    if (gender === desiredGender) {
+      return item;
+    }
+    if (gender === 'unknown') {
+      if (fallbackUnknown === null) {
+        fallbackUnknown = item;
+      }
+      unknownCount += 1;
+    }
+  }
+
+  return unknownCount === 1 ? fallbackUnknown : null;
+}
+
+function extractExplicitRelationsInParagraph(
+  text: string,
+  paraStart: number,
+  paraEnd: number,
+  paraMentions: readonly CharacterMentionRecord[],
+  clusters: readonly ClusterCausalInfo[],
+  accumulators: Map<string, MutableRelationAccumulator>,
+): void {
+  if (paraMentions.length < 2) {
+    return;
+  }
+
+  const items = tokenizeSentenceWindow(text, paraStart, paraEnd, paraMentions, clusters);
+  const sentences = splitIntoSentences(items);
+
+  for (const sentence of sentences) {
+    let mentionCount = 0;
+    for (const item of sentence) {
+      if (item.kind === 'mention') mentionCount += 1;
+    }
+    if (mentionCount < 2) {
+      continue;
+    }
+
+    const sentenceEnd = sentence[sentence.length - 1]?.end ?? paraEnd;
+    const recordedInSentence = new Set<string>();
+
+    const recordPair = (
+      subjectMention: Extract<SentenceItem, { kind: 'mention' }>,
+      ownerMention: Extract<SentenceItem, { kind: 'mention' }>,
+      entry: RelationLexiconEntry,
+      evidenceOffset: number,
+    ): void => {
+      if (subjectMention.characterId === ownerMention.characterId) {
+        return;
+      }
+      const dedupKey = `${subjectMention.characterId}|${ownerMention.characterId}|${entry.canonical}`;
+      if (recordedInSentence.has(dedupKey)) {
+        return;
+      }
+      recordedInSentence.add(dedupKey);
+
+      const ownerGender = getCausalGenderAtOffset(
+        clusters,
+        ownerMention.clusterIndex,
+        sentenceEnd,
+      );
+      const inverse = resolveInverseRelation(entry, ownerGender);
+
+      recordRelation(
+        accumulators,
+        subjectMention.characterId,
+        ownerMention.characterId,
+        'explicit',
+        `${entry.canonical} of`,
+        evidenceOffset,
+      );
+      recordRelation(
+        accumulators,
+        ownerMention.characterId,
+        subjectMention.characterId,
+        'explicit',
+        `${inverse} of`,
+        evidenceOffset,
+      );
+    };
+
+    for (let i = 0; i < sentence.length; i += 1) {
+      const item = sentence[i]!;
+
+      // Pattern 1 & 2: Possessive mention `A's [adj] <rel> [,] B` or `B [,/is/was] A's [adj] <rel>`
+      if (item.kind === 'mention' && item.isPossessive) {
+        const relMatch = matchRelationWordAfterModifiers(sentence, i + 1);
+        if (!relMatch) continue;
+
+        // Pattern 1: `A's [adj] <rel>[,] B`
+        const afterMention = findFollowingMention(sentence, relMatch.index);
+        if (afterMention && afterMention.characterId !== item.characterId) {
+          recordPair(afterMention, item, relMatch.entry, Math.min(item.start, afterMention.start));
+          continue;
+        }
+
+        // Pattern 2: `B, A's [adj] <rel>` or `B was/is A's [adj] <rel>`
+        if (i >= 2) {
+          const prev1 = sentence[i - 1]!;
+          const prev2 = sentence[i - 2]!;
+          const hasCommaOrCopula =
+            (prev1.kind === 'punct' && (prev1.raw === ',' || prev1.raw === '\u2014')) ||
+            (prev1.kind === 'word' && COPULA_WORDS.has(prev1.lower));
+          if (hasCommaOrCopula && prev2.kind === 'mention' && !prev2.isPossessive) {
+            recordPair(prev2, item, relMatch.entry, prev2.start);
+          }
+        }
+        continue;
+      }
+
+      // Pattern 3: `B [,/is/was] the/a [adj] <rel> of A`
+      if (
+        item.kind === 'word' &&
+        (item.lower === 'the' || item.lower === 'a' || item.lower === 'an')
+      ) {
+        const relMatch = matchRelationWordAfterModifiers(sentence, i + 1);
+        if (!relMatch) continue;
+        const afterRel = sentence[relMatch.index + 1];
+        const ownerMention = sentence[relMatch.index + 2];
+        if (
+          afterRel &&
+          afterRel.kind === 'word' &&
+          afterRel.lower === 'of' &&
+          ownerMention &&
+          ownerMention.kind === 'mention' &&
+          !ownerMention.isPossessive &&
+          i >= 2
+        ) {
+          const prev1 = sentence[i - 1]!;
+          const prev2 = sentence[i - 2]!;
+          const hasCommaOrCopula =
+            (prev1.kind === 'punct' && (prev1.raw === ',' || prev1.raw === '\u2014')) ||
+            (prev1.kind === 'word' && COPULA_WORDS.has(prev1.lower));
+          if (hasCommaOrCopula && prev2.kind === 'mention' && !prev2.isPossessive) {
+            recordPair(prev2, ownerMention, relMatch.entry, prev2.start);
+          }
+        }
+        continue;
+      }
+
+      // Pattern 4: `A ... his/her [adj] <rel> [,] B`
+      if (item.kind === 'word' && (item.lower === 'his' || item.lower === 'her')) {
+        const relMatch = matchRelationWordAfterModifiers(sentence, i + 1);
+        if (!relMatch) continue;
+
+        const ownerMention = findPrecedingPronounOwner(
+          sentence,
+          i,
+          item.lower,
+          clusters,
+          sentenceEnd,
+        );
+        if (!ownerMention) continue;
+
+        const afterMention = findFollowingMention(sentence, relMatch.index);
+        if (afterMention && afterMention.characterId !== ownerMention.characterId) {
+          recordPair(afterMention, ownerMention, relMatch.entry, ownerMention.start);
+        }
+      }
+    }
+  }
+}
+
+const KIND_ORDER: Record<CharacterRelationKind, number> = {
+  explicit: 0,
+  'talks-to': 1,
+  'appears-with': 2,
+};
+
+/**
+ * Extracts character relations strictly from the analyzed text prefix:
+ * - explicit kinship and role words adjacent to two names
+ * - speaker-addressee pairs from attributed quotations and vocatives
+ * - paragraph co-mentions between discovered characters
+ */
+export function extractCharacterRelations(
+  text: string,
+  characterPass: CharacterAnalysisPass,
+  dialoguePairs: readonly DialoguePairEvidence[],
+): CharacterRelation[] {
+  const { mentions, clusters } = characterPass;
+  if (!text || clusters.length === 0) {
+    return [];
+  }
+
+  const accumulators = new Map<string, MutableRelationAccumulator>();
+
+  // 1. Speaker-addressee dialogue pairs (`talks-to`)
+  for (const pair of dialoguePairs) {
+    const speakerCluster = clusters[pair.speakerClusterIndex];
+    const addresseeCluster = clusters[pair.addresseeClusterIndex];
+    if (!speakerCluster?.id || !addresseeCluster?.id) {
+      continue;
+    }
+    if (speakerCluster.id === addresseeCluster.id) {
+      continue;
+    }
+    recordRelation(
+      accumulators,
+      speakerCluster.id,
+      addresseeCluster.id,
+      'talks-to',
+      'talks with',
+      pair.evidenceOffset,
+    );
+    recordRelation(
+      accumulators,
+      addresseeCluster.id,
+      speakerCluster.id,
+      'talks-to',
+      'talks with',
+      pair.evidenceOffset,
+    );
+  }
+
+  // 2. Group mentions by paragraph for co-mentions (`appears-with`) and explicit patterns
+  const paragraphStarts = buildLineParagraphStarts(text);
+  const mentionsByParagraph = new Map<number, CharacterMentionRecord[]>();
+
+  for (const mention of mentions) {
+    const cluster = clusters[mention.clusterIndex];
+    if (!cluster || cluster.id === null) {
+      continue;
+    }
+    const paraIdx = getParagraphIndex(paragraphStarts, mention.start);
+    let list = mentionsByParagraph.get(paraIdx);
+    if (!list) {
+      list = [];
+      mentionsByParagraph.set(paraIdx, list);
+    }
+    list.push(mention);
+  }
+
+  for (const [paraIdx, paraMentions] of mentionsByParagraph) {
+    const paraStart = paragraphStarts[paraIdx] ?? 0;
+    const paraEnd =
+      paraIdx + 1 < paragraphStarts.length ? paragraphStarts[paraIdx + 1]! : text.length;
+
+    // 2a. Paragraph co-mentions (`appears-with`)
+    const firstOffsetByChar = new Map<string, number>();
+    for (const mention of paraMentions) {
+      const charId = clusters[mention.clusterIndex]?.id;
+      if (!charId) continue;
+      if (!firstOffsetByChar.has(charId)) {
+        firstOffsetByChar.set(charId, mention.start);
+      }
+    }
+
+    if (firstOffsetByChar.size >= 2) {
+      const present = Array.from(firstOffsetByChar.entries());
+      for (let i = 0; i < present.length; i += 1) {
+        const [charA, offsetA] = present[i]!;
+        for (let j = i + 1; j < present.length; j += 1) {
+          const [charB, offsetB] = present[j]!;
+          const evidenceOffset = Math.min(offsetA, offsetB);
+          recordRelation(accumulators, charA, charB, 'appears-with', 'appears with', evidenceOffset);
+          recordRelation(accumulators, charB, charA, 'appears-with', 'appears with', evidenceOffset);
+        }
+      }
+    }
+
+    // 2b. Explicit kinship and role words within the same sentence
+    extractExplicitRelationsInParagraph(
+      text,
+      paraStart,
+      paraEnd,
+      paraMentions,
+      clusters,
+      accumulators,
+    );
+  }
+
+  const results: CharacterRelation[] = Array.from(accumulators.values()).map((entry) => ({
+    sourceCharacterId: entry.sourceCharacterId,
+    targetCharacterId: entry.targetCharacterId,
+    kind: entry.kind,
+    label: entry.label,
+    count: entry.count,
+    evidenceOffset: entry.evidenceOffset,
+  }));
+
+  results.sort((a, b) => {
+    if (a.sourceCharacterId !== b.sourceCharacterId) {
+      return a.sourceCharacterId.localeCompare(b.sourceCharacterId);
+    }
+    if (a.kind !== b.kind) {
+      return KIND_ORDER[a.kind] - KIND_ORDER[b.kind];
+    }
+    if (a.count !== b.count) {
+      return b.count - a.count;
+    }
+    if (a.evidenceOffset !== b.evidenceOffset) {
+      return a.evidenceOffset - b.evidenceOffset;
+    }
+    if (a.targetCharacterId !== b.targetCharacterId) {
+      return a.targetCharacterId.localeCompare(b.targetCharacterId);
+    }
+    return a.label.localeCompare(b.label);
+  });
+
+  return results;
+}

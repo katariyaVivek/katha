@@ -71,6 +71,44 @@ describe("Who's who analysis helpers", () => {
     expect(silver?.lastAppearance.sectionIndex).toBe(1);
   });
 
+  it('maps curated character relations with resolved passage locations in buildWhosWhoCharacters', () => {
+    const ch1 = [
+      'Jim Hawkins watched his friend Dr. Livesey enter the Benbow Inn.',
+      '"Bring rum, Jim," said Billy Bones.',
+      '"Right away, Billy Bones," replied Jim Hawkins while Dr. Livesey watched.',
+    ].join('\n');
+    const ch2 = [
+      'At the dock, Squire Trelawney greeted Long John Silver and Jim Hawkins.',
+      '"Welcome aboard, Jim Hawkins," said Long John Silver.',
+      'Squire Trelawney smiled at Long John Silver.',
+    ].join('\n');
+
+    const combined = `${ch1}\n${ch2}`;
+    const prefixSections = [ch1, ch2];
+    const bookSections = [
+      { index: 0, id: 'ch1', title: 'Chapter 1: At the Benbow Inn' },
+      { index: 1, id: 'ch2', title: 'Chapter 2: At the Bristol Docks' },
+    ];
+
+    const result = analyzeStory({ text: combined });
+    const characters = buildWhosWhoCharacters(result, prefixSections, bookSections);
+
+    const jim = characters.find((c) => c.mainName.includes('Jim'));
+    expect(jim).toBeDefined();
+    expect(jim?.relations?.length).toBeGreaterThan(0);
+
+    const liveseyRel = jim?.relations?.find(
+      (r) => r.kind === 'explicit' && r.targetName.includes('Livesey'),
+    );
+    expect(liveseyRel).toBeDefined();
+    expect(liveseyRel?.passage.sectionIndex).toBe(0);
+    expect(liveseyRel?.passage.sectionTitle).toBe('Chapter 1: At the Benbow Inn');
+
+    const talksRel = jim?.relations?.find((r) => r.kind === 'talks-to');
+    expect(talksRel).toBeDefined();
+    expect(talksRel?.passage.sectionTitle).toBeTruthy();
+  });
+
   it('matches selected character names and aliases while ignoring full sentences', () => {
     const characters = [
       {
