@@ -42,10 +42,31 @@ export interface FoliateSection {
   };
   readonly rendition?: FoliateSectionRendition;
   readonly alignXCenter?: boolean;
+  readonly mediaOverlay?: { readonly id?: string; readonly href: string; readonly mediaType?: string } | null;
   load: () => Promise<string | null>;
   unload: () => void;
   createDocument: () => Promise<Document>;
   resolveHref?: (href: string) => string;
+}
+
+export interface FoliateMediaOverlayItem {
+  readonly text: string;
+  readonly begin?: number;
+  readonly end?: number;
+}
+
+export interface FoliateMediaOverlay extends EventTarget {
+  start(
+    sectionIndex: number,
+    filter?: (item: FoliateMediaOverlayItem, index: number, items: FoliateMediaOverlayItem[]) => boolean,
+  ): Promise<void>;
+  pause(): void;
+  resume(): void;
+  stop(): void;
+  prev(): void;
+  next(): void;
+  setVolume(volume: number): void;
+  setRate(rate: number): void;
 }
 
 export interface FoliateTocItem {
@@ -73,7 +94,9 @@ export class EPUB {
   toc?: FoliateTocItem[];
   pageList?: FoliateTocItem[] | null;
   rendition?: { layout?: string; orientation?: string; flow?: string; spread?: string; viewport?: string };
+  media?: { activeClass?: string; playbackActiveClass?: string; duration?: string };
   dir?: string;
+  getMediaOverlay?: () => FoliateMediaOverlay;
   splitTOCHref?: (href: string) => [string, string | null];
   getTOCFragment?: (doc: Document, id: string) => Element | null;
   resolveCFI?: (cfi: string) => { index: number; anchor: (doc: Document) => Element | Range | null } | null;

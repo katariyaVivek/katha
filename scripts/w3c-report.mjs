@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readScoreFile } from './score-schema.mjs';
+import { extractMarkedPdncSection, mergePdncSection } from './scores-report.mjs';
 import { W3C_CHECKS } from './w3c-checks.mjs';
 
 const DEFAULT_REPORTS_DIR = '.suites/w3c-epub-tests/reports';
@@ -284,7 +285,7 @@ export function generateW3cReport(options = {}) {
   const coveredTestIds = options.coveredTestIds ?? W3C_CHECKS.map((check) => check.id);
   const commitSha = options.commitSha ?? readPinnedCommit(cwd);
 
-  const markdown = buildScoresMarkdown({
+  const w3cMarkdown = buildScoresMarkdown({
     katha,
     vendorReports,
     totalTests,
@@ -292,6 +293,13 @@ export function generateW3cReport(options = {}) {
     coveredTestIds,
     commitSha,
   });
+
+  const existingPdncSection = existsSync(outputPath)
+    ? extractMarkedPdncSection(readFileSync(outputPath, 'utf8'))
+    : null;
+  const markdown = existingPdncSection
+    ? mergePdncSection(w3cMarkdown, existingPdncSection)
+    : w3cMarkdown;
 
   mkdirSync(resolve(outputPath, '..'), { recursive: true });
   writeFileSync(outputPath, markdown);

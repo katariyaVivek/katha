@@ -132,6 +132,8 @@ describe('getRollDocumentViewport', () => {
 interface FakeIframe {
   readonly tagName: 'IFRAME';
   readonly attrs: Map<string, string>;
+  inert: boolean;
+  style: { pointerEvents: string };
   contentDocument: Document | null;
   src: string;
   setAttribute(name: string, value: string): void;
@@ -184,6 +186,7 @@ function makeFakeChapterDoc(title: string): Document {
 
 function installRollTestDom(docsBySrc: Map<string, Document>) {
   const mountedIframesBySection = new Map<number, FakeIframe>();
+  const mountStateBySection = new Map<number, { inert: boolean; pointerEvents: string }>();
   const slotsBySection = new Map<number, FakeDiv>();
 
   const createDiv = (): FakeDiv => {
@@ -219,6 +222,10 @@ function installRollTestDom(docsBySrc: Map<string, Document>) {
           const first = expanded[0] as FakeIframe | undefined;
           if (first && first.tagName === 'IFRAME') {
             mountedIframesBySection.set(sectionIndex, first);
+            mountStateBySection.set(sectionIndex, {
+              inert: first.inert,
+              pointerEvents: first.style.pointerEvents,
+            });
           } else {
             mountedIframesBySection.delete(sectionIndex);
           }
@@ -248,6 +255,8 @@ function installRollTestDom(docsBySrc: Map<string, Document>) {
     const iframe: FakeIframe = {
       tagName: 'IFRAME',
       attrs,
+      inert: false,
+      style: { pointerEvents: '' },
       contentDocument: null,
       get src() {
         return currentSrc;
@@ -298,7 +307,7 @@ function installRollTestDom(docsBySrc: Map<string, Document>) {
     },
   });
 
-  return { mountedIframesBySection, slotsBySection };
+  return { mountedIframesBySection, mountStateBySection, slotsBySection };
 }
 
 function makeFakeBook(sectionCount: number, docsBySrc: Map<string, Document>): EPUB {
@@ -406,6 +415,243 @@ describe('FoliateRoll per-section frame titles', () => {
     roll.open(makeFakeBook(2, docsBySrc));
     await roll.goTo({ index: 0 });
     expect(mountedIframesBySection.get(0)?.getAttribute('title')).toBe('Fallback Book Title');
+
+    roll.destroy();
+  });
+});
+
+interface FakeImageElement {
+  complete: boolean;
+  loading: string;
+  naturalWidth: number;
+  naturalHeight: number;
+  getAttribute(name: string): string | null;
+  addEventListener(type: string, listener: () => void, options?: { once?: boolean }): void;
+  dispatchLoad(): void;
+}
+
+function makeFakeImage(options: { readonly complete?: boolean; readonly loading?: string } = {}): FakeImageElement {
+  const listeners = new Map<string, Array<() => void>>();
+  const img: FakeImageElement = {
+    complete: options.complete ?? false,
+    loading: options.loading ?? 'eager',
+    naturalWidth: 0,
+    naturalHeight: 0,
+    getAttribute(name: string) {
+      return name === 'loading' ? img.loading : null;
+    },
+    addEventListener(type: string, listener: () => void) {
+      const list = listeners.get(type) ?? [];
+      list.push(listener);
+      listeners.set(type, list);
+    },
+    dispatchLoad() {
+      img.complete = true;
+      for (const listener of (listeners.get('load') ?? []).splice(0)) {
+        listener();
+      }
+    },
+  };
+  return img;
+}
+
+describe('FoliateRoll iframe inert gating, early load dispatch, and lazy image handling', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps the mounted iframe inert with pointerEvents=none until load, create-overlayer, and initial sizing complete', async () => {
+    const docsBySrc = new Map<string, Document>();
+    const { mountedIframesBySection, mountStateBySection, slotsBySection } = installRollTestDom(docsBySrc);
+
+    const events: string[] = [];
+    const statesDuringEvents: Array<{
+      event: string;
+      inert: boolean | undefined;
+      pointerEvents: string | undefined;
+    }> = [];
+
+    const roll = new FoliateRoll();
+    roll.setAttribute('mode', 'continuous');
+    roll.open(makeFakeBook(1, docsBySrc));
+
+    roll.addEventListener('load', () => {
+      const iframe = mountedIframesBySection.get(0);
+      events.push('load');
+      statesDuringEvents.push({
+        event: 'load',
+        inert: iframe?.inert,
+        pointerEvents: iframe?.style.pointerEvents,
+      });
+    });
+
+    roll.addEventListener('create-overlayer', () => {
+      const iframe = mountedIframesBySection.get(0);
+      events.push('create-overlayer');
+      statesDuringEvents.push({
+        event: 'create-overlayer',
+        inert: iframe?.inert,
+        pointerEvents: iframe?.style.pointerEvents,
+      });
+    });
+
+    await roll.goTo({ index: 0 });
+
+    // Verified synchronously at the exact moment slot.element.replaceChildren(iframe) was called
+    expect(mountStateBySection.get(0)).toEqual({
+      inert: true,
+      pointerEvents: 'none',
+    });
+
+    expect(events).toEqual(['load', 'create-overlayer']);
+    expect(statesDuringEvents).toEqual([
+      { event: 'load', inert: true, pointerEvents: 'none' },
+      { event: 'create-overlayer', inert: true, pointerEvents: 'none' },
+    ]);
+
+    const mountedAfterLoad = mountedIframesBySection.get(0);
+    expect(mountedAfterLoad?.inert).toBe(false);
+    expect(mountedAfterLoad?.style.pointerEvents).toBe('');
+    expect(slotsBySection.get(0)?.style.height).toBe('300px');
+
+    roll.destroy();
+  });
+
+  it('dispatches load before awaiting incomplete eager images and re-measures slot height once they load', async () => {
+    const docsBySrc = new Map<string, Document>();
+    const { mountedIframesBySection, slotsBySection } = installRollTestDom(docsBySrc);
+
+    const eagerImg = makeFakeImage({ complete: false, loading: 'eager' });
+    let docHeight = 300;
+    const chapterDoc = {
+      title: 'Chapter with eager image',
+      documentElement: {
+        localName: 'html',
+        style: { setProperty: () => {} },
+        get scrollHeight() {
+          return docHeight;
+        },
+        getBoundingClientRect: () => ({ height: docHeight }),
+      },
+      body: {
+        children: [],
+        firstElementChild: null,
+        get scrollHeight() {
+          return docHeight;
+        },
+        getBoundingClientRect: () => ({ height: docHeight }),
+      },
+      querySelector: () => null,
+      querySelectorAll: (selector: string) => (selector === 'img' ? [eagerImg] : []),
+    } as unknown as Document;
+
+    docsBySrc.set('blob:eager-ch', chapterDoc);
+    const book = {
+      sections: [
+        {
+          id: 'eager.xhtml',
+          linear: 'yes',
+          load: async () => 'blob:eager-ch',
+          unload: () => {},
+        },
+      ],
+    } as unknown as EPUB;
+
+    const roll = new FoliateRoll();
+    roll.setAttribute('mode', 'continuous');
+    roll.open(book);
+
+    const order: string[] = [];
+    roll.addEventListener('load', () => {
+      order.push('load');
+      // Eager image is still incomplete when load dispatches
+      expect(eagerImg.complete).toBe(false);
+    });
+
+    let goToResolved = false;
+    const goToPromise = roll.goTo({ index: 0 }).then(() => {
+      goToResolved = true;
+      order.push('goTo-resolved');
+    });
+
+    // Wait a couple of microtasks for iframe load -> early custom 'load' event -> waitForDocumentImages
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(order).toEqual(['load']);
+    expect(goToResolved).toBe(false);
+    // Iframe is already interactive because load + create-overlayer + initial sizing finished
+    expect(mountedIframesBySection.get(0)?.inert).toBe(false);
+    expect(mountedIframesBySection.get(0)?.style.pointerEvents).toBe('');
+    expect(slotsBySection.get(0)?.style.height).toBe('300px');
+
+    // Now finish loading the eager image with taller layout
+    docHeight = 720;
+    eagerImg.dispatchLoad();
+    await goToPromise;
+
+    expect(order).toEqual(['load', 'goTo-resolved']);
+    expect(slotsBySection.get(0)?.style.height).toBe('720px');
+
+    roll.destroy();
+  });
+
+  it('skips loading="lazy" images in waitForDocumentImages and re-measures slot height when a lazy image later loads', async () => {
+    vi.useFakeTimers();
+    const docsBySrc = new Map<string, Document>();
+    const { slotsBySection } = installRollTestDom(docsBySrc);
+
+    const lazyImg = makeFakeImage({ complete: false, loading: 'lazy' });
+    let docHeight = 400;
+    const chapterDoc = {
+      title: 'Chapter with lazy image',
+      documentElement: {
+        localName: 'html',
+        style: { setProperty: () => {} },
+        get scrollHeight() {
+          return docHeight;
+        },
+        getBoundingClientRect: () => ({ height: docHeight }),
+      },
+      body: {
+        children: [],
+        firstElementChild: null,
+        get scrollHeight() {
+          return docHeight;
+        },
+        getBoundingClientRect: () => ({ height: docHeight }),
+      },
+      querySelector: () => null,
+      querySelectorAll: (selector: string) => (selector === 'img' ? [lazyImg] : []),
+    } as unknown as Document;
+
+    docsBySrc.set('blob:lazy-ch', chapterDoc);
+    const book = {
+      sections: [
+        {
+          id: 'lazy.xhtml',
+          linear: 'yes',
+          load: async () => 'blob:lazy-ch',
+          unload: () => {},
+        },
+      ],
+    } as unknown as EPUB;
+
+    const roll = new FoliateRoll();
+    roll.setAttribute('mode', 'continuous');
+    roll.open(book);
+
+    // Must resolve without advancing fake timers (proving it does NOT wait for IMAGE_LOAD_TIMEOUT_MS = 4000ms)
+    await roll.goTo({ index: 0 });
+    expect(lazyImg.complete).toBe(false);
+    expect(slotsBySection.get(0)?.style.height).toBe('400px');
+
+    // When the lazy image later loads, the image load listener re-measures the slot height
+    docHeight = 950;
+    lazyImg.dispatchLoad();
+    expect(slotsBySection.get(0)?.style.height).toBe('950px');
 
     roll.destroy();
   });

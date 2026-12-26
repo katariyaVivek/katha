@@ -1331,6 +1331,18 @@ main#app:focus-visible {
   min-width: 0;
 }
 
+.read-aloud-bar-checkbox {
+  cursor: pointer;
+  gap: 0.4rem;
+}
+
+.read-aloud-bar-checkbox input[type='checkbox'] {
+  width: 1.1rem;
+  height: 1.1rem;
+  margin: 0;
+  accent-color: var(--accent, currentColor);
+}
+
 @media (forced-colors: active) {
   .read-aloud-bar {
     border-color: ButtonBorder;

@@ -2,6 +2,7 @@ import {
   DEFAULT_READING_TYPOGRAPHY,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
+  type ReadAloudHighlightStyle,
   type ReadingFontFamily,
   type ReadingLayout,
   type ReadingLineHeight,
@@ -28,6 +29,20 @@ export const DEFAULT_READ_ALOUD_RATE = 1;
 /** Preset read-aloud speech rate multipliers exposed in the reader UI. */
 export const READ_ALOUD_RATE_PRESETS: readonly number[] = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
+/** Default preference for announcing image alt text during read-aloud. */
+export const DEFAULT_READ_ALOUD_ANNOUNCE_IMAGES = true;
+
+/** Default read-aloud highlight color style. */
+export const DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE: ReadAloudHighlightStyle = 'default';
+
+/** Supported read-aloud highlight color styles. */
+export const READ_ALOUD_HIGHLIGHT_STYLES: readonly ReadAloudHighlightStyle[] = [
+  'default',
+  'blue',
+  'green',
+  'none',
+];
+
 /** Minimal Storage subset needed to read and write preferences. */
 export interface PreferencesStorageLike {
   getItem(key: string): string | null;
@@ -41,15 +56,22 @@ export interface ReadingPreferences extends ReadingTypography {
   readonly theme?: ReadingTheme;
   readonly readAloudRate?: number;
   readonly readAloudVoiceURI?: string;
+  readonly readAloudAnnounceImages?: boolean;
+  readonly readAloudHighlightStyle?: ReadAloudHighlightStyle;
 }
 
 /** Partial update accepted by `saveReadingPreferences`. Passing `theme: undefined` or `readAloudVoiceURI: undefined` clears the saved value. */
 export type ReadingPreferencesUpdate = Partial<
-  Omit<ReadingPreferences, 'version' | 'theme' | 'readAloudRate' | 'readAloudVoiceURI'>
+  Omit<
+    ReadingPreferences,
+    'version' | 'theme' | 'readAloudRate' | 'readAloudVoiceURI' | 'readAloudAnnounceImages' | 'readAloudHighlightStyle'
+  >
 > & {
   readonly theme?: ReadingTheme | undefined;
   readonly readAloudRate?: number | undefined;
   readonly readAloudVoiceURI?: string | undefined;
+  readonly readAloudAnnounceImages?: boolean | undefined;
+  readonly readAloudHighlightStyle?: ReadAloudHighlightStyle | undefined;
 };
 
 export const DEFAULT_READING_PREFERENCES: ReadingPreferences = {
@@ -104,6 +126,14 @@ export function normalizeReadAloudVoiceURI(value: unknown): string | undefined {
   }
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function isReadAloudHighlightStyle(value: unknown): value is ReadAloudHighlightStyle {
+  return value === 'default' || value === 'blue' || value === 'green' || value === 'none';
+}
+
+export function normalizeReadAloudHighlightStyle(value: unknown): ReadAloudHighlightStyle {
+  return isReadAloudHighlightStyle(value) ? value : DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE;
 }
 
 function resolveStorage(storage?: PreferencesStorageLike | null): PreferencesStorageLike | null {
@@ -165,6 +195,12 @@ export function loadReadingPreferences(storage?: PreferencesStorageLike | null):
         ? { readAloudRate: normalizeReadAloudRate(record.readAloudRate) }
         : {}),
       ...(loadedVoiceURI !== undefined ? { readAloudVoiceURI: loadedVoiceURI } : {}),
+      ...(typeof record.readAloudAnnounceImages === 'boolean'
+        ? { readAloudAnnounceImages: record.readAloudAnnounceImages }
+        : {}),
+      ...(isReadAloudHighlightStyle(record.readAloudHighlightStyle)
+        ? { readAloudHighlightStyle: record.readAloudHighlightStyle }
+        : {}),
     };
   } catch {
     return { ...DEFAULT_READING_PREFERENCES };
@@ -247,6 +283,20 @@ export function saveReadingPreferences(
       ? normalizeReadAloudVoiceURI(update.readAloudVoiceURI)
       : current.readAloudVoiceURI;
 
+  const nextReadAloudAnnounceImages: boolean | undefined =
+    'readAloudAnnounceImages' in update
+      ? typeof update.readAloudAnnounceImages === 'boolean'
+        ? update.readAloudAnnounceImages
+        : undefined
+      : current.readAloudAnnounceImages;
+
+  const nextReadAloudHighlightStyle: ReadAloudHighlightStyle | undefined =
+    'readAloudHighlightStyle' in update
+      ? isReadAloudHighlightStyle(update.readAloudHighlightStyle)
+        ? update.readAloudHighlightStyle
+        : undefined
+      : current.readAloudHighlightStyle;
+
   const next: ReadingPreferences = {
     version: READING_PREFERENCES_VERSION,
     layout: isReadingLayout(update.layout) ? update.layout : current.layout,
@@ -257,6 +307,12 @@ export function saveReadingPreferences(
     ...(nextTheme !== undefined ? { theme: nextTheme } : {}),
     ...(nextReadAloudRate !== undefined ? { readAloudRate: nextReadAloudRate } : {}),
     ...(nextReadAloudVoiceURI !== undefined ? { readAloudVoiceURI: nextReadAloudVoiceURI } : {}),
+    ...(nextReadAloudAnnounceImages !== undefined
+      ? { readAloudAnnounceImages: nextReadAloudAnnounceImages }
+      : {}),
+    ...(nextReadAloudHighlightStyle !== undefined
+      ? { readAloudHighlightStyle: nextReadAloudHighlightStyle }
+      : {}),
   };
 
   const target = resolveStorage(storage);
