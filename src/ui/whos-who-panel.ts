@@ -8,6 +8,7 @@ import {
   type WhosWhoCharacterRelation,
   type WhosWhoFamilyTree,
 } from '../analysis/whos-who';
+import type { StoredSceneIllustration } from '../storage';
 
 export type AppearanceKind = 'first' | 'last';
 export type WhosWhoViewTab = 'list' | 'map' | 'family' | 'timeline';
@@ -30,6 +31,8 @@ export interface WhosWhoPanelCallbacks {
     character: WhosWhoCharacter,
     relation: WhosWhoCharacterRelation,
   ) => void;
+  readonly onSelectIllustration?: (illustration: StoredSceneIllustration) => void;
+  readonly onRemoveIllustration?: (illustration: StoredSceneIllustration) => void;
   readonly onCorrectAiDescription?: (character: WhosWhoCharacter, nextDescription: string) => void;
   readonly onRemoveAiDescription?: (character: WhosWhoCharacter) => void;
   readonly onRenameAiCharacter?: (character: WhosWhoCharacter, nextName: string) => void;
@@ -55,12 +58,14 @@ export interface WhosWhoPanel {
   readonly familySvg: SVGSVGElement;
   readonly familyList: HTMLOListElement;
   readonly timelineList: HTMLOListElement;
+  readonly illustrationsList?: HTMLOListElement;
   getActiveTab(): WhosWhoViewTab;
   setActiveTab(tab: WhosWhoViewTab, options?: { readonly focusTab?: boolean }): void;
   setHidden(hidden: boolean): void;
   setLoading(loading: boolean): void;
   setAiStatus?(state: WhosWhoAiStatusState): void;
   setCharacters(characters: readonly WhosWhoCharacter[], activeCharacterId?: string | null): void;
+  setIllustrations?(illustrations: readonly StoredSceneIllustration[]): void;
   setFamilyTree?(tree: WhosWhoFamilyTree): void;
   setTimeline?(timeline: StoryTimeline): void;
   setActiveCharacter(characterId: string | null): void;
@@ -224,6 +229,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   let renderedFamilySignature: string | null = null;
   let renderedTimelineSignature: string | null = null;
   let currentCharacters: readonly WhosWhoCharacter[] = [];
+  let currentIllustrations: readonly StoredSceneIllustration[] = [];
+  let illustrationObjectUrls: string[] = [];
   let currentFamilyTree: WhosWhoFamilyTree = { families: [] };
   let currentTimeline: StoryTimeline = { chapters: [] };
   let renderedRows: Array<{
@@ -416,7 +423,31 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   mapList.className = 'whos-who-map-list';
   mapList.setAttribute('aria-labelledby', mapListHeading.id);
 
-  mapPanel.append(mapLegend, mapCanvas, mapNoEdges, mapListHeading, mapList);
+  // Scene illustrations section inside Map view (lists saved AI-made scene illustrations at their chapter)
+  const illustrationsSection = document.createElement('section');
+  illustrationsSection.id = 'whos-who-illustrations-section';
+  illustrationsSection.className = 'whos-who-illustrations-section';
+  illustrationsSection.setAttribute('aria-labelledby', 'whos-who-illustrations-heading');
+
+  const illustrationsHeading = document.createElement('h3');
+  illustrationsHeading.id = 'whos-who-illustrations-heading';
+  illustrationsHeading.className = 'whos-who-illustrations-heading';
+  illustrationsHeading.textContent = 'Scene illustrations';
+
+  const illustrationsEmpty = document.createElement('p');
+  illustrationsEmpty.id = 'whos-who-illustrations-empty';
+  illustrationsEmpty.className = 'whos-who-empty';
+  illustrationsEmpty.textContent = 'No saved scene illustrations yet.';
+
+  const illustrationsList = document.createElement('ol');
+  illustrationsList.id = 'whos-who-illustrations-list';
+  illustrationsList.className = 'whos-who-illustrations-list';
+  illustrationsList.setAttribute('aria-labelledby', illustrationsHeading.id);
+  illustrationsList.hidden = true;
+
+  illustrationsSection.append(illustrationsHeading, illustrationsEmpty, illustrationsList);
+
+  mapPanel.append(mapLegend, mapCanvas, mapNoEdges, mapListHeading, mapList, illustrationsSection);
 
   // Tabpanel 3: Accessible SVG Family Tree + equivalent keyboard-navigable list (shown only when families exist)
   const familyPanel = document.createElement('div');
@@ -514,8 +545,129 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     return tabs;
   };
 
+  const revokeIllustrationUrls = (): void => {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      for (const url of illustrationObjectUrls) {
+        URL.revokeObjectURL(url);
+      }
+    }
+    illustrationObjectUrls = [];
+  };
+
+  const renderIllustrations = (illustrations: readonly StoredSceneIllustration[]): void => {
+    revokeIllustrationUrls();
+    currentIllustrations = illustrations;
+
+    if (illustrations.length === 0) {
+      illustrationsEmpty.hidden = false;
+      illustrationsList.hidden = true;
+      illustrationsList.replaceChildren();
+      return;
+    }
+
+    illustrationsEmpty.hidden = true;
+    illustrationsList.hidden = false;
+
+    // Group saved illustrations by chapter in reading order
+    const sortedIllustrations = [...illustrations].sort((a, b) => {
+      if (a.sectionIndex !== b.sectionIndex) return a.sectionIndex - b.sectionIndex;
+      return a.createdAt - b.createdAt;
+    });
+    const chapterGroups: Array<{
+      readonly sectionIndex: number;
+      readonly sectionTitle: string;
+      readonly items: StoredSceneIllustration[];
+    }> = [];
+    for (const ill of sortedIllustrations) {
+      const lastGroup = chapterGroups[chapterGroups.length - 1];
+      if (lastGroup && lastGroup.sectionIndex === ill.sectionIndex) {
+        lastGroup.items.push(ill);
+      } else {
+        chapterGroups.push({
+          sectionIndex: ill.sectionIndex,
+          sectionTitle: ill.sectionTitle,
+          items: [ill],
+        });
+      }
+    }
+
+    const chapterElements: HTMLLIElement[] = [];
+    for (const group of chapterGroups) {
+      const chapterLi = document.createElement('li');
+      chapterLi.className = 'whos-who-illustrations-chapter';
+      chapterLi.dataset.sectionIndex = String(group.sectionIndex);
+
+      const chapterHeading = document.createElement('h4');
+      chapterHeading.className = 'whos-who-illustrations-chapter-heading';
+      chapterHeading.append(document.createTextNode(group.sectionTitle));
+
+      const itemsList = document.createElement('ol');
+      itemsList.className = 'whos-who-illustrations-items';
+      itemsList.setAttribute('aria-label', `Scene illustrations in ${group.sectionTitle}`);
+
+      for (const ill of group.items) {
+        const itemLi = document.createElement('li');
+        itemLi.className = 'whos-who-illustrations-item';
+        itemLi.dataset.illustrationId = ill.id;
+
+        if (
+          typeof Blob !== 'undefined' &&
+          typeof URL !== 'undefined' &&
+          typeof URL.createObjectURL === 'function'
+        ) {
+          const url = URL.createObjectURL(new Blob([ill.imageData], { type: ill.mimeType }));
+          illustrationObjectUrls.push(url);
+          const thumb = document.createElement('img');
+          thumb.className = 'whos-who-illustrations-thumb';
+          thumb.src = url;
+          thumb.alt = ill.altText;
+          itemLi.append(thumb);
+        }
+
+        const badge = document.createElement('span');
+        badge.className = 'illustration-ai-badge whos-who-illustrations-badge';
+        badge.textContent = 'AI-made';
+
+        const caption = document.createElement('p');
+        caption.className = 'whos-who-illustrations-caption';
+        caption.append(document.createTextNode(ill.altText));
+
+        const itemActions = document.createElement('div');
+        itemActions.className = 'whos-who-illustrations-actions';
+
+        const viewBtn = document.createElement('button');
+        viewBtn.type = 'button';
+        viewBtn.className = 'button whos-who-illustrations-view-button';
+        viewBtn.textContent = 'View';
+        viewBtn.setAttribute('aria-label', `View scene illustration from ${group.sectionTitle}`);
+        viewBtn.addEventListener('click', () => {
+          callbacks.onSelectIllustration?.(ill);
+        });
+
+        const removeBtn = document.createElement('button');
+        removeBtn.type = 'button';
+        removeBtn.className = 'button whos-who-illustrations-remove-button';
+        removeBtn.textContent = 'Remove';
+        removeBtn.setAttribute('aria-label', `Remove scene illustration from ${group.sectionTitle}`);
+        removeBtn.addEventListener('click', () => {
+          callbacks.onRemoveIllustration?.(ill);
+        });
+
+        itemActions.append(viewBtn, removeBtn);
+        itemLi.append(badge, caption, itemActions);
+        itemsList.append(itemLi);
+      }
+
+      chapterLi.append(chapterHeading, itemsList);
+      chapterElements.push(chapterLi);
+    }
+
+    illustrationsList.replaceChildren(...chapterElements);
+  };
+
   const syncPanelVisibility = (): void => {
     const hasCharacters = currentCharacters.length > 0;
+    const hasIllustrations = currentIllustrations.length > 0;
     const hasFamilies = currentFamilyTree.families.length > 0;
     const hasTimeline = currentTimeline.chapters.length > 0;
 
@@ -532,7 +684,6 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       btn.tabIndex = isSelected ? 0 : -1;
     }
 
-    const showListOrMap = hasCharacters;
     if (activeTab === 'timeline') {
       emptyState.hidden = true;
       listPanel.hidden = true;
@@ -547,7 +698,21 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
     timelinePanel.hidden = true;
 
-    if (!showListOrMap) {
+    if (activeTab === 'map' && !hasCharacters && hasIllustrations) {
+      emptyState.hidden = true;
+      listPanel.hidden = true;
+      list.hidden = true;
+      familyPanel.hidden = true;
+      mapPanel.hidden = false;
+      mapLegend.hidden = true;
+      mapCanvas.hidden = true;
+      mapNoEdges.hidden = true;
+      mapListHeading.hidden = true;
+      mapList.hidden = true;
+      return;
+    }
+
+    if (!hasCharacters) {
       emptyState.hidden = loadingState.hidden === false;
       listPanel.hidden = true;
       mapPanel.hidden = true;
@@ -560,6 +725,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     listPanel.hidden = activeTab !== 'list';
     list.hidden = activeTab !== 'list';
     mapPanel.hidden = activeTab !== 'map';
+    if (activeTab === 'map') {
+      mapLegend.hidden = false;
+      mapCanvas.hidden = false;
+      mapListHeading.hidden = false;
+      mapList.hidden = false;
+    }
     familyPanel.hidden = activeTab !== 'family' || !hasFamilies;
   };
 
@@ -1303,6 +1474,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     familySvg,
     familyList,
     timelineList,
+    illustrationsList,
     getActiveTab(): WhosWhoViewTab {
       return activeTab;
     },
@@ -1812,6 +1984,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       activeCharacterId = characterId;
       syncActiveRows();
     },
+    setIllustrations(illustrations: readonly StoredSceneIllustration[]): void {
+      renderIllustrations(illustrations);
+      syncPanelVisibility();
+    },
     focusHeading(): void {
       heading.focus();
     },
@@ -1849,6 +2025,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       list.replaceChildren();
       mapSvg.replaceChildren();
       mapList.replaceChildren();
+      renderIllustrations([]);
       familySvg.replaceChildren();
       familyList.replaceChildren();
       timelineList.replaceChildren();
