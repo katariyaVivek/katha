@@ -953,3 +953,137 @@ describe('EPUB OPF metadata refines recursion and prefix parsing bounds', () => 
     book.destroy();
   });
 });
+
+describe('EPUB duplicate spine CFI resolution', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('resolves duplicate spine itemref CFIs to their exact spine indices', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">pkg-spine-duplicate-item-ui</dc:identifier>
+    <dc:title>pkg-spine-duplicate-item-ui</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="content_001" href="content_001.xhtml" media-type="application/xhtml+xml"/>
+    <item id="content_002" href="content_002.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="content_001"/>
+    <itemref idref="content_002"/>
+    <itemref idref="content_002"/>
+    <itemref idref="content_002"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/content_001.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>First</p></body></html>',
+        'OEBPS/content_002.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Duplicate</p></body></html>',
+      }),
+    ).init();
+
+    expect(book.sections).toHaveLength(4);
+    expect(book.resolveCFI?.('epubcfi(/6/2!/4/2)')?.index).toBe(0);
+    expect(book.resolveCFI?.('epubcfi(/6/4!/4/2)')?.index).toBe(1);
+    expect(book.resolveCFI?.('epubcfi(/6/6!/4/2)')?.index).toBe(2);
+    expect(book.resolveCFI?.('epubcfi(/6/8!/4/2)')?.index).toBe(3);
+
+    // Round-trip each section's generated base CFI.
+    for (let i = 0; i < book.sections.length; i += 1) {
+      const sectionCfi = book.sections[i]!.cfi;
+      expect(typeof sectionCfi).toBe('string');
+      expect(book.resolveCFI?.(sectionCfi!)?.index).toBe(i);
+    }
+
+    // Out-of-range and non-spine CFIs return -1.
+    expect(book.resolveCFI?.('epubcfi(/6/99!/4/2)')?.index).toBe(-1);
+    expect(book.resolveCFI?.('epubcfi(/2/2!/4/2)')?.index).toBe(-1);
+    book.destroy();
+  });
+
+  it('preserves valid itemref ID assertions and strips bogus non-itemref ID assertions', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">dup-id-assertions</dc:identifier>
+    <dc:title>Duplicate ID Assertions</dc:title>
+    <dc:language>en</dc:language>
+  </metadata>
+  <manifest>
+    <item id="content_001" href="content_001.xhtml" media-type="application/xhtml+xml"/>
+    <item id="content_002" href="content_002.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="content_001"/>
+    <itemref id="dup-1" idref="content_002"/>
+    <itemref id="dup-2" idref="content_002"/>
+    <itemref id="dup-3" idref="content_002"/>
+  </spine>
+</package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/content_001.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>First</p></body></html>',
+        'OEBPS/content_002.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Duplicate</p></body></html>',
+      }),
+    ).init();
+
+    // Valid ID assertion pointing to an <itemref> is kept (not stripped to step /6/4).
+    expect(book.resolveCFI?.('epubcfi(/6/4[dup-3]!/4/2)')?.index).toBe(3);
+
+    // Bogus ID assertion pointing to a <manifest> <item> is stripped and retried by step index.
+    expect(book.resolveCFI?.('epubcfi(/6/6[content_001]!/4/2)')?.index).toBe(2);
+    expect(book.resolveCFI?.('epubcfi(/6/8[content_002]!/4/2)')?.index).toBe(3);
+    book.destroy();
+  });
+
+  it('resolves duplicate XML-namespaced opf:itemref elements by index', async () => {
+    stubXmlGlobals();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<opf:package xmlns:opf="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="pub-id">
+  <opf:metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="pub-id">dup-namespaced-opf</dc:identifier>
+    <dc:title>Namespaced Duplicate Spine</dc:title>
+    <dc:language>en</dc:language>
+  </opf:metadata>
+  <opf:manifest>
+    <opf:item id="content_001" href="content_001.xhtml" media-type="application/xhtml+xml"/>
+    <opf:item id="content_002" href="content_002.xhtml" media-type="application/xhtml+xml"/>
+  </opf:manifest>
+  <opf:spine>
+    <opf:itemref idref="content_001"/>
+    <opf:itemref id="ns-dup-1" idref="content_002"/>
+    <opf:itemref id="ns-dup-2" idref="content_002"/>
+    <opf:itemref id="ns-dup-3" idref="content_002"/>
+  </opf:spine>
+</opf:package>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/content_001.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>First</p></body></html>',
+        'OEBPS/content_002.xhtml': '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>Duplicate</p></body></html>',
+      }),
+    ).init();
+
+    expect(book.resolveCFI?.('epubcfi(/6/4!/4/2)')?.index).toBe(1);
+    expect(book.resolveCFI?.('epubcfi(/6/6!/4/2)')?.index).toBe(2);
+    expect(book.resolveCFI?.('epubcfi(/6/8!/4/2)')?.index).toBe(3);
+    expect(book.resolveCFI?.('epubcfi(/6/4[ns-dup-3]!/4/2)')?.index).toBe(3);
+    book.destroy();
+  });
+});
