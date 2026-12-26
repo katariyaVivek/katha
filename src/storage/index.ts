@@ -1,4 +1,12 @@
 export {
+  buildAnnotationsFilename,
+  downloadMarkdownFile,
+  formatAnnotationsMarkdown,
+  sortBookmarksForExport,
+  sortHighlightsForExport,
+  type ExportAnnotationsInput,
+} from './annotations-export';
+export {
   ANALYSIS_CACHE_LIMITS,
   ANALYSIS_CACHE_VERSION,
   BOOKMARK_LIMITS,
