@@ -69,6 +69,57 @@ describe('kathaPrecachePlugin helpers', () => {
     expect(source).not.toContain('cache.put(');
   });
 
+  it('never intercepts, caches, or replays Anthropic API POST or GET requests', () => {
+    const source = generateServiceWorkerSource({
+      cacheName: `${CACHE_PREFIX}deadbeef1234`,
+      precacheUrls: ['./', './index.html', './assets/index-123.js'],
+    });
+
+    const listeners = new Map<string, (event: unknown) => void>();
+    const cacheOpenCalls: string[] = [];
+    const mockSelf = {
+      location: { origin: 'http://localhost:4173', href: 'http://localhost:4173/sw.js' },
+      registration: { scope: 'http://localhost:4173/' },
+      addEventListener(type: string, handler: (event: unknown) => void) {
+        listeners.set(type, handler);
+      },
+      skipWaiting: async () => undefined,
+      clients: { claim: async () => undefined },
+    };
+    const mockCaches = {
+      open: async (name: string) => {
+        cacheOpenCalls.push(name);
+        return { match: async () => undefined, addAll: async () => undefined };
+      },
+      keys: async () => [],
+      delete: async () => true,
+    };
+
+    const runSw = new Function('self', 'caches', source);
+    runSw(mockSelf, mockCaches);
+
+    const fetchListener = listeners.get('fetch');
+    expect(fetchListener).toBeTypeOf('function');
+
+    const testRequests = [
+      { method: 'POST', url: 'https://api.anthropic.com/v1/messages', mode: 'cors' },
+      { method: 'GET', url: 'https://api.anthropic.com/v1/messages', mode: 'cors' },
+      { method: 'POST', url: 'http://localhost:4173/api/proxy', mode: 'same-origin' },
+    ];
+
+    for (const req of testRequests) {
+      let respondWithCalled = false;
+      fetchListener!({
+        request: req,
+        respondWith() {
+          respondWithCalled = true;
+        },
+      });
+      expect(respondWithCalled, `SW must not intercept ${req.method} ${req.url}`).toBe(false);
+    }
+    expect(cacheOpenCalls).toEqual([]);
+  });
+
   it('walks publicDir recursively and emits sw.js via generateBundle', () => {
     const tempPublicDir = mkdtempSync(join(tmpdir(), 'katha-public-'));
     try {

@@ -151,6 +151,7 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   const { request } = event;
+  // Never cache or replay API requests (non-GET or cross-origin, e.g. api.anthropic.com).
   if (request.method !== 'GET') {
     return;
   }
