@@ -751,20 +751,22 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await expect(viewport).toBeFocused();
     await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
 
-    // 3. Selection bar Add note -> keeps selection active and focuses #highlight-note-input without stealing focus
+    // 3. Selection bar Add note -> opens highlights panel (hiding redundant selection bar) and focuses #highlight-note-input
     await selectTextInContentFrame(page, '#opening', 0, 16);
     await expect(selectionBar).toBeVisible();
     const addNoteBtn = page.locator('#highlight-selection-note');
     await addNoteBtn.focus();
     await page.keyboard.press('Enter');
     await expect(highlightsPanel).toBeVisible();
-    await expect(selectionBar).toBeVisible();
+    await expect(selectionBar).toBeHidden();
+    await expect(page.locator('#highlight-clear-selection')).toBeVisible();
     await expect(page.locator('#highlight-note-input')).toBeFocused();
 
-    // Clear selection via Escape while panel is open, then close panel via Alt+Shift+H -> focus returns to #highlights-toggle
+    // Close panel via Alt+Shift+H -> focus returns to #highlights-toggle and selection bar is restored
     await page.locator('#highlights-heading').focus();
     await page.keyboard.press('Alt+Shift+h');
     await expect(highlightsPanel).toBeHidden();
+    await expect(selectionBar).toBeVisible();
     await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
     await expect(highlightsToggle).toBeFocused();
 
@@ -783,31 +785,34 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     const highlightsPanel = page.locator('#highlights-panel');
     const highlightsToggle = page.locator('#highlights-toggle');
     const selectionBar = page.locator('#highlight-selection-bar');
+    const clearSelectionBtn = page.locator('#highlight-clear-selection');
 
     // Create a saved highlight first
     await page.keyboard.press('Alt+h');
     await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
 
-    // Open highlights panel, create an active selection (shows #highlight-selection-bar), and open inline note editor
+    // Open highlights panel, create an active selection (kept in panel while selection bar stays hidden), and open inline note editor
     await page.keyboard.press('Alt+Shift+h');
     await expect(highlightsPanel).toBeVisible();
     await page.locator('#highlight-select-current').click();
-    await expect(selectionBar).toBeVisible();
+    await expect(selectionBar).toBeHidden();
+    await expect(clearSelectionBtn).toBeVisible();
 
     const firstRow = page.locator('#highlights-list .highlight-item').first();
     await firstRow.locator('.highlight-edit-button').click();
     await expect(firstRow.locator('.highlight-edit-textarea')).toBeVisible();
     await expect(firstRow.locator('.highlight-edit-textarea')).toBeFocused();
 
-    // 1st Escape: cancels inline note editing only; selection bar and panel remain open
+    // 1st Escape: cancels inline note editing only; active selection and panel remain open
     await page.keyboard.press('Escape');
     await expect(firstRow.locator('.highlight-edit-textarea')).toBeHidden();
     await expect(firstRow.locator('.highlight-edit-button')).toBeFocused();
-    await expect(selectionBar).toBeVisible();
+    await expect(clearSelectionBtn).toBeVisible();
     await expect(highlightsPanel).toBeVisible();
 
-    // 2nd Escape: clears active selection bar while keeping #highlights-panel open
+    // 2nd Escape: clears active selection while keeping #highlights-panel open
     await page.keyboard.press('Escape');
+    await expect(clearSelectionBtn).toBeHidden();
     await expect(selectionBar).toBeHidden();
     await expect(highlightsPanel).toBeVisible();
     await expect(firstRow.locator('.highlight-edit-button')).toBeFocused();
