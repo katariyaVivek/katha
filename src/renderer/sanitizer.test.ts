@@ -517,6 +517,61 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(sanitizeCss(escapedSelector)).toBe(escapedSelector);
   });
 
+  it('decodes single-character escaped hyphens and underscores in CSS identifiers while preserving punctuation escapes', () => {
+    const escapedImageSetVectors: ReadonlyArray<{ name: string; input: string }> = [
+      {
+        name: 'image\\-set() with remote HTTPS URL',
+        input: '.a { background-image: image\\-set("https://evil.example/escaped-1.png" 1x); }',
+      },
+      {
+        name: '\\-webkit\\-image\\-set() with single-quoted remote HTTPS URL',
+        input: ".a { background-image: \\-webkit\\-image\\-set('https://evil.example/escaped-2.png' 1x); }",
+      },
+      {
+        name: '-webkit\\-image\\-set() with remote HTTPS URL',
+        input: '.a { background-image: -webkit\\-image\\-set("https://evil.example/escaped-3.png" 1x); }',
+      },
+      {
+        name: 'image\\-set() with data:image/svg+xml URI',
+        input: '.a { background-image: image\\-set("data:image/svg+xml,<svg xmlns=\'http://www.w3.org/2000/svg\'/>" 1x); }',
+      },
+      {
+        name: '\\-webkit\\-image\\-set() with data:image/svg+xml URI',
+        input: ".a { background-image: \\-webkit\\-image\\-set('data:image/svg+xml,<svg/>' 1x); }",
+      },
+    ];
+
+    for (const vector of escapedImageSetVectors) {
+      const cleaned = sanitizeCss(vector.input);
+      expect(cleaned, `Failed vector: ${vector.name}`).not.toMatch(/evil\.example/i);
+      expect(cleaned, `Failed vector: ${vector.name}`).not.toMatch(/data:\s*image\/svg\+xml/i);
+      expect(cleaned, `Expected neutralized value for: ${vector.name}`).toContain('background-image: none;');
+    }
+
+    // Mixed local and remote candidates in escaped image-set() keep safe local candidates and drop remote ones
+    expect(
+      sanitizeCss(
+        '.hero { background: image\\-set("https://evil.example/r.png" 1x, "local.png" type("image/png") 2x); }',
+      ),
+    ).toBe('.hero { background: image-set("local.png" type("image/png") 2x); }');
+
+    expect(
+      sanitizeCss(
+        ".hero { background: \\-webkit\\-image\\-set('local.webp' 1x, 'data:image/svg+xml,<svg/>' 2x); }",
+      ),
+    ).toBe(".hero { background: -webkit-image-set('local.webp' 1x); }");
+
+    // Underscore single-character escapes outside quotes unescape cleanly
+    expect(sanitizeCss('.foo\\_bar { color: red; }')).toBe('.foo_bar { color: red; }');
+
+    // Escaped punctuation outside quotes (such as \/, \*, \", \\) remains escaped
+    expect(sanitizeCss('.w-1\\/2 { width: 50%; }')).toBe('.w-1\\/2 { width: 50%; }');
+    expect(sanitizeCss('.a { x: \\" ; }')).toBe('.a { x: \\" ; }');
+    expect(sanitizeCss('.a { content: "keep \\"quoted\\" \\\\ slash"; }')).toBe(
+      '.a { content: "keep \\"quoted\\" \\\\ slash"; }',
+    );
+  });
+
   it('neutralizes unclosed EOF CSS tokens (@import, url(), image-set(), -webkit-image-set(), src()) including trailing backslashes', () => {
     const eofVectors: ReadonlyArray<{ name: string; input: string; expected: string }> = [
       {

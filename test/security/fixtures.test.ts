@@ -8,6 +8,7 @@ import {
   createBackslashUrlMarkerAttributionsrcEpub,
   createContainerPathTraversalEpub,
   createCorruptedCrc32Epub,
+  createCssEscapedHyphenImageSetEpub,
   createCyclicOpfRefinesEpub,
   createDuplicateEntryEpub,
   createExcessiveEntriesEpub,
@@ -125,6 +126,14 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(hardenedChapter).toContain('marker="url(https://evil.example/marker.svg#m)"');
     expect(hardenedChapter).toContain('attributionsrc="https://evil.example/attr-link"');
     expect(hardenedChapter).toContain('attributionsrc=""');
+
+    const escapedHyphenCssEpub = createCssEscapedHyphenImageSetEpub();
+    expect(validateZipArchive(escapedHyphenCssEpub).ok).toBe(true);
+    const escapedHyphenChapter = readEntryText(escapedHyphenCssEpub, 'OEBPS/chapter1.xhtml');
+    expect(escapedHyphenChapter).toContain('image\\-set("https://evil.example/escaped-imgset.png" 1x)');
+    expect(escapedHyphenChapter).toContain('\\-webkit\\-image\\-set(\'https://evil.example/escaped-webkit.png\' 1x)');
+    expect(escapedHyphenChapter).toContain('image\\-set("data:image/svg+xml,');
+    expect(escapedHyphenChapter).toContain('.w-1\\/2 { width: 50%; }');
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {
