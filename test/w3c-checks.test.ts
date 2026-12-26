@@ -97,6 +97,13 @@ interface MockPageOptions {
   onExternalLinkCancel?: () => void;
   getExternalOpens?: () => Array<{ url: string; target: string; features: string }>;
   getMailtoClicks?: () => Array<{ href: string; connected: boolean }>;
+  getBookmarkPressed?: () => string;
+  onBookmarkToggle?: () => void;
+  isBookmarksPanelVisible?: () => boolean;
+  onBookmarksToggle?: () => void;
+  getBookmarksCountText?: () => string;
+  getBookmarkJumpCount?: () => number;
+  onBookmarkJumpClick?: (index: number) => void;
 }
 
 async function loadChecksModule(): Promise<W3cChecksModule> {
@@ -190,6 +197,13 @@ function createMockPage(options: MockPageOptions = {}) {
     onExternalLinkCancel,
     getExternalOpens,
     getMailtoClicks,
+    getBookmarkPressed,
+    onBookmarkToggle,
+    isBookmarksPanelVisible,
+    onBookmarksToggle,
+    getBookmarksCountText,
+    getBookmarkJumpCount,
+    onBookmarkJumpClick,
   } = options;
   let tocPanelVisible = false;
   let currentViewport = { width: 1280, height: 800 };
@@ -201,6 +215,7 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#reader-view') return readerVisible;
         if (selector === '#book-list') return true;
         if (selector === '#toc-panel') return tocPanelVisible;
+        if (selector === '#bookmarks-panel') return isBookmarksPanelVisible?.() ?? false;
         if (selector === '#orientation-hint-banner') return getOrientationBannerVisible?.() ?? false;
         if (selector === '#footnote-dialog') return isFootnoteDialogVisible?.() ?? false;
         if (selector === '#external-link-dialog') return isExternalLinkDialogVisible?.() ?? false;
@@ -210,10 +225,30 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#next-section') return isNextSectionDisabled?.() ?? false;
         return false;
       },
+      getAttribute: async (attr: string) => {
+        if (selector === '#bookmark-toggle' && attr === 'aria-pressed') {
+          return getBookmarkPressed?.() ?? 'false';
+        }
+        return null;
+      },
+      count: async () => {
+        if (selector === '#bookmarks-list .bookmark-jump-button') {
+          return getBookmarkJumpCount?.() ?? 0;
+        }
+        return 0;
+      },
+      nth: (index: number) => ({
+        click: async () => {
+          if (selector === '#bookmarks-list .bookmark-jump-button') {
+            onBookmarkJumpClick?.(index);
+          }
+        },
+      }),
       textContent: async () => {
         if (selector === '#error-region') return errorText;
         if (selector === '#page-heading') return pageHeading;
         if (selector === '#section-indicator') return getSectionIndicator?.() ?? '';
+        if (selector === '#bookmarks-count') return getBookmarksCountText?.() ?? '';
         if (selector === '#orientation-hint-banner') return getOrientationBannerText?.() ?? '';
         if (selector === '#footnote-dialog-body') return getFootnoteDialogBody?.() ?? '';
         if (selector === '#external-link-dialog-url') return getExternalLinkDialogUrl?.() ?? '';
@@ -224,6 +259,10 @@ function createMockPage(options: MockPageOptions = {}) {
       click: async () => {
         if (selector === '#next-section') {
           onNextSection?.();
+        } else if (selector === '#bookmark-toggle') {
+          onBookmarkToggle?.();
+        } else if (selector === '#bookmarks-toggle') {
+          onBookmarksToggle?.();
         } else if (selector === '#orientation-hint-dismiss') {
           onOrientationDismiss?.();
         } else if (selector === '#fxl-zoom-in' || selector === '#fxl-zoom-out' || selector === '#fxl-zoom-reset') {
@@ -1912,6 +1951,81 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
         staleFrameOnStep: 4,
       });
       expect((await check.run(createCtx(stalePage))).pass).toBe(false);
+    }, 15_000);
+
+    it('pkg-spine-duplicate-item-ui passes when all 3 duplicates bookmark and jump independently and fails if jumps collapse to Section 2', async () => {
+      const check = await getCheck('pkg-spine-duplicate-item-ui');
+
+      function createDuplicateUiPage(options: {
+        collapseJumpsToFirstDuplicate?: boolean;
+        alreadyBookmarkedOnSection?: number;
+      } = {}) {
+        let sec = 1;
+        let marker: number | null = null;
+        let panelVisible = false;
+        const bookmarkedSections: number[] = [];
+
+        const frame = createMockFrame((fnSource, arg) => {
+          if (fnSource.includes('__kathaDupStep =') && !fnSource.includes('prevMarker')) {
+            marker = typeof arg === 'number' ? arg : 1;
+            return undefined;
+          }
+          if (fnSource.includes('prevMarker')) {
+            return {
+              text:
+                sec === 1
+                  ? 'Test passes if the reading system recognizes the following three identical documents independently in the UI.'
+                  : 'This document occurs three times in the spine.',
+              prevMarker: marker,
+            };
+          }
+          return sec === 1
+            ? 'Test passes if the reading system recognizes the following three identical documents independently in the UI.'
+            : 'This document occurs three times in the spine.';
+        });
+
+        return createMockPage({
+          frames: [frame],
+          getSectionIndicator: () => `Section ${sec} of 4`,
+          onNextSection: () => {
+            sec = Math.min(4, sec + 1);
+            marker = null;
+          },
+          getBookmarkPressed: () =>
+            bookmarkedSections.includes(sec) || options.alreadyBookmarkedOnSection === sec ? 'true' : 'false',
+          onBookmarkToggle: () => {
+            if (!bookmarkedSections.includes(sec)) {
+              bookmarkedSections.push(sec);
+            }
+          },
+          isBookmarksPanelVisible: () => panelVisible,
+          onBookmarksToggle: () => {
+            panelVisible = !panelVisible;
+          },
+          getBookmarksCountText: () =>
+            bookmarkedSections.length === 1 ? '1 bookmark' : `${bookmarkedSections.length} bookmarks`,
+          getBookmarkJumpCount: () => bookmarkedSections.length,
+          onBookmarkJumpClick: (index) => {
+            const target = bookmarkedSections[index];
+            if (target !== undefined) {
+              sec = options.collapseJumpsToFirstDuplicate ? 2 : target;
+              marker = null;
+            }
+          },
+        });
+      }
+
+      expect((await check.run(createCtx(createDuplicateUiPage()))).pass).toBe(true);
+
+      // Negative control: jumping to bookmark 2/3 collapses back to Section 2 of 4 -> must fail.
+      expect(
+        (await check.run(createCtx(createDuplicateUiPage({ collapseJumpsToFirstDuplicate: true })))).pass,
+      ).toBe(false);
+
+      // Negative control: duplicate Section 3 already shows bookmarked -> must fail.
+      expect(
+        (await check.run(createCtx(createDuplicateUiPage({ alreadyBookmarkedOnSection: 3 })))).pass,
+      ).toBe(false);
     }, 15_000);
   });
 
