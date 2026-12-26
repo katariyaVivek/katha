@@ -157,8 +157,6 @@ const SPEECH_BLOCK_TAGS = new Set([
   'ul',
 ]);
 
-const SPEECH_SKIPPED_TAGS = new Set(['script', 'style', 'noscript', 'title']);
-
 const MATH_OPERATOR_SPEECH: Readonly<Record<string, string>> = {
   '=': 'equals',
   '+': 'plus',
@@ -336,8 +334,11 @@ export function extractSpeechSentencesFromDocument(
   options?: ReadAloudExtractOptions,
 ): BookSentence[] | null {
   const container = doc.body ?? doc.documentElement;
-  if (!container || !('childNodes' in container) || !container.childNodes) {
+  if (!hasChildNodes(container)) {
     return null;
+  }
+  if (isNonContentElement(container)) {
+    return [];
   }
 
   const announceImages = options?.announceImages !== false;
@@ -372,6 +373,9 @@ export function extractSpeechSentencesFromDocument(
       return;
     }
     if (node.nodeType === 1) {
+      if (isNonContentElement(node)) {
+        return;
+      }
       const children = node.childNodes ? Array.from(node.childNodes) : [];
       for (const child of children) {
         advanceRawTextOnly(child);
@@ -410,12 +414,16 @@ export function extractSpeechSentencesFromDocument(
     }
 
     const el = node as Element;
-    const tag = getLocalTagName(el);
-    if (SPEECH_SKIPPED_TAGS.has(tag) || isHiddenForSpeech(el)) {
+    if (isNonContentElement(el)) {
+      flushPendingText();
+      return;
+    }
+    if (isHiddenForSpeech(el)) {
       flushPendingText();
       advanceRawTextOnly(el);
       return;
     }
+    const tag = getLocalTagName(el);
 
     const nextLang = readElementLanguage(el) ?? inheritedLang;
 
@@ -505,7 +513,6 @@ export function extractSpeechSentencesFromDocument(
         startOffset,
         endOffset,
         text: span.text,
-        kind: 'text',
         ...(chunk.language !== undefined ? { language: chunk.language } : {}),
       });
     }
