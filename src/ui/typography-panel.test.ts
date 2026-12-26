@@ -581,4 +581,82 @@ describe('TypographyPanel Settings › AI section', () => {
     removeButton.dispatch('click');
     expect(onRemoveIllustrationKey).toHaveBeenCalledTimes(1);
   });
+
+  it('supports Test key button, note, testing, success, and error states in Settings > AI > Illustrations', () => {
+    const dom = installStubDocument();
+    const onTestIllustrationKey = vi.fn();
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onTestIllustrationKey,
+    });
+
+    const testButton = dom.elementsById.get('ai-illustrations-test-key')!;
+    const testNote = dom.elementsById.get('ai-illustrations-test-key-note')!;
+    const testStatus = dom.elementsById.get('ai-illustrations-test-status')!;
+    const testError = dom.elementsById.get('ai-illustrations-test-error')!;
+
+    expect(testButton.disabled).toBe(true);
+    expect(testButton.getAttribute('aria-describedby')).toBe('ai-illustrations-test-key-note');
+    expect(testNote.textContent).toContain('OpenAI');
+
+    // Clicking while no key saved does nothing
+    testButton.dispatch('click');
+    expect(onTestIllustrationKey).not.toHaveBeenCalled();
+
+    // With a saved key, Test key is enabled and invokes callback
+    panel.setIllustrationSettings?.({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      testState: { status: 'idle', message: '' },
+    });
+    expect(testButton.disabled).toBe(false);
+    testButton.dispatch('click');
+    expect(onTestIllustrationKey).toHaveBeenCalledTimes(1);
+
+    // Testing state disables button and sets aria-busy
+    panel.setIllustrationSettings?.({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      testState: { status: 'testing', message: 'Testing OpenAI API key…' },
+    });
+    expect(testButton.disabled).toBe(true);
+    expect(testButton.getAttribute('aria-busy')).toBe('true');
+    expect(testStatus.hidden).toBe(false);
+    expect(testError.hidden).toBe(true);
+
+    // Success state displays polite status
+    panel.setIllustrationSettings?.({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      testState: { status: 'success', message: 'Connection succeeded with OpenAI (gpt-image-1).' },
+    });
+    expect(testButton.disabled).toBe(false);
+    expect(testStatus.hidden).toBe(false);
+    expect(testStatus.textContent).toContain('Connection succeeded');
+    expect(testError.hidden).toBe(true);
+
+    // Error state displays alert error
+    panel.setIllustrationSettings?.({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      testState: { status: 'error', message: 'OpenAI rejected your API key (401).' },
+    });
+    expect(testButton.disabled).toBe(false);
+    expect(testStatus.hidden).toBe(true);
+    expect(testError.hidden).toBe(false);
+    expect(testError.textContent).toContain('401');
+  });
 });

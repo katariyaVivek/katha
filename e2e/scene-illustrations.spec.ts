@@ -1,9 +1,24 @@
 import type { Frame, Page } from '@playwright/test';
+import sampleFixtureData from '../test/fixtures/ai/sample-scene-illustrations.json' with { type: 'json' };
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility, runThemeMatrixAxeSweep } from './a11y';
-import { expect, test } from './fixtures';
+import { expect, installOfflineGuard, test } from './fixtures';
 
 const CHAPTER_2_SPOILER = 'SPOILER_SECRET_VOLCANO_ERUPTION';
+const RECORDED_PNG_BASE64 = sampleFixtureData.defaultFixture.imageBase64;
+
+async function routeOpenAiSuccess(page: Page): Promise<void> {
+  await page.route('https://api.openai.com/v1/images/generations', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        created: 1700000000,
+        data: [{ b64_json: RECORDED_PNG_BASE64 }],
+      }),
+    });
+  });
+}
 
 function createTwoChapterEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -112,7 +127,10 @@ async function openSampleBook(page: Page): Promise<void> {
   await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
 }
 
-async function enableIllustrationsInSettings(page: Page, apiKey = 'sk-img-test-placeholder-4321'): Promise<void> {
+async function enableIllustrationsInSettings(
+  page: Page,
+  apiKey = 'img-demo-placeholder-4321',
+): Promise<void> {
   await page.getByRole('button', { name: 'Reading settings' }).click();
   await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeVisible();
   await page.getByRole('tab', { name: 'AI' }).click();
@@ -269,6 +287,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     page,
     offlineGuard,
   }) => {
+    await routeOpenAiSuccess(page);
     await openSampleBook(page);
     await enableIllustrationsInSettings(page);
 
@@ -356,6 +375,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     offlineGuard,
   }, testInfo) => {
     test.slow();
+    await routeOpenAiSuccess(page);
     await page.setViewportSize({ width: 1280, height: 720 });
     await openSampleBook(page);
 
@@ -398,6 +418,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     page,
     offlineGuard,
   }, testInfo) => {
+    await routeOpenAiSuccess(page);
     await page.setViewportSize({ width: 1280, height: 720 });
     await openSampleBook(page);
     await enableIllustrationsInSettings(page);
@@ -426,5 +447,337 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     });
 
     offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('routes OpenAI, Google Imagen, and Stability AI Test key and generate flows to recorded fixtures, verifies headers/no-spoilers/errors/SW-no-cache, and runs axe across all five themes', async ({
+    page,
+    offlineGuard,
+  }, testInfo) => {
+    test.slow();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const consoleMessages: string[] = [];
+    page.on('console', (msg) => consoleMessages.push(msg.text()));
+
+    await openSampleBook(page);
+
+    // Book frame CSP must remain locked to connect-src 'none' without any image provider origin
+    const chapterFrame = await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
+    const bookCsp = await chapterFrame.evaluate(
+      () => document.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute('content') ?? '',
+    );
+    expect(bookCsp).toContain("connect-src 'none'");
+    expect(bookCsp).not.toContain('api.openai.com');
+    expect(bookCsp).not.toContain('generativelanguage.googleapis.com');
+    expect(bookCsp).not.toContain('api.stability.ai');
+
+    const capturedRequests: Array<{
+      url: string;
+      method: string;
+      headers: Record<string, string>;
+      postData: string | null;
+    }> = [];
+
+    let openAiGenMode: 'ok' | '401' | '429' | 'refused' | 'offline' = 'ok';
+    let openAiTestMode: 'ok' | '401' | '429' | 'offline' = 'ok';
+
+    await page.route('https://api.openai.com/v1/models', async (route) => {
+      const req = route.request();
+      capturedRequests.push({
+        url: req.url(),
+        method: req.method(),
+        headers: req.headers(),
+        postData: req.postData(),
+      });
+      if (openAiTestMode === 'offline') {
+        await route.abort('internetdisconnected');
+        return;
+      }
+      if (openAiTestMode === '401') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'invalid_api_key', message: 'Invalid key openai-e2e-key-4321' } }),
+        });
+        return;
+      }
+      if (openAiTestMode === '429') {
+        await route.fulfill({
+          status: 429,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'insufficient_quota', message: 'Quota exceeded' } }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: [{ id: 'gpt-image-1' }] }),
+      });
+    });
+
+    await page.route('https://api.openai.com/v1/images/generations', async (route) => {
+      const req = route.request();
+      capturedRequests.push({
+        url: req.url(),
+        method: req.method(),
+        headers: req.headers(),
+        postData: req.postData(),
+      });
+      if (openAiGenMode === 'offline') {
+        await route.abort('internetdisconnected');
+        return;
+      }
+      if (openAiGenMode === '401') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'invalid_api_key', message: 'Invalid key' } }),
+        });
+        return;
+      }
+      if (openAiGenMode === '429') {
+        await route.fulfill({
+          status: 429,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'insufficient_quota', message: 'Quota exceeded' } }),
+        });
+        return;
+      }
+      if (openAiGenMode === 'refused') {
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: { code: 'content_policy_violation', message: 'Rejected by safety system' },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ created: 1700000000, data: [{ b64_json: RECORDED_PNG_BASE64 }] }),
+      });
+    });
+
+    await page.route(/^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models/, async (route) => {
+      const req = route.request();
+      capturedRequests.push({
+        url: req.url(),
+        method: req.method(),
+        headers: req.headers(),
+        postData: req.postData(),
+      });
+      if (req.url().endsWith(':predict')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            predictions: [{ bytesBase64Encoded: RECORDED_PNG_BASE64, mimeType: 'image/png' }],
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ models: [{ name: 'models/imagen-3.0-generate-002' }] }),
+      });
+    });
+
+    await page.route('https://api.stability.ai/**', async (route) => {
+      const req = route.request();
+      capturedRequests.push({
+        url: req.url(),
+        method: req.method(),
+        headers: req.headers(),
+        postData: req.postData(),
+      });
+      if (req.url().endsWith('/v1/user/account')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ id: 'user_e2e', email: 'reader@example.invalid' }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ image: RECORDED_PNG_BASE64, finish_reason: 'SUCCESS', seed: 1 }),
+      });
+    });
+
+    // 1. Open Settings › AI › Illustrations, save OpenAI key, and test Test key success & errors
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await page.locator('#ai-illustrations-heading').click();
+
+    const openAiKey = 'openai-e2e-key-4321';
+    await page.locator('#ai-illustrations-api-key-input').fill(openAiKey);
+    await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••4321');
+
+    const testKeyBtn = page.locator('#ai-illustrations-test-key');
+    await expect(testKeyBtn).toBeEnabled();
+    await expect(testKeyBtn).toHaveAttribute('aria-describedby', 'ai-illustrations-test-key-note');
+
+    // Test key success
+    openAiTestMode = 'ok';
+    await testKeyBtn.click();
+    await expect(page.locator('#ai-illustrations-test-status')).toContainText('Connection succeeded with OpenAI');
+    await expect(page.locator('#ai-illustrations-test-error')).toBeHidden();
+    await expect(page.locator('#error-region')).toBeHidden();
+
+    // Test key errors: 401, 429, offline — announced accessibly without leaking the key
+    for (const [mode, pattern] of [
+      ['401', /401|API key/i],
+      ['429', /429|quota|rate limit/i],
+      ['offline', /offline|network/i],
+    ] as const) {
+      openAiTestMode = mode;
+      await testKeyBtn.click();
+      const errBox = page.locator('#ai-illustrations-test-error');
+      await expect(errBox).toBeVisible();
+      await expect(errBox).toHaveAttribute('role', 'alert');
+      await expect(errBox).toContainText(pattern);
+      await expect(page.locator('#error-region')).toBeHidden();
+      expect((await page.locator('body').textContent()) ?? '').not.toContain(openAiKey);
+    }
+
+    // Run axe across all five themes on Settings › AI › Illustrations error state
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Settings › AI › Illustrations (Test key error)', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#ai-illustrations-test-error')).toBeVisible();
+      },
+    });
+
+    // Enable illustrations and close Settings
+    await page.locator('#ai-illustrations-enabled-toggle').check();
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+
+    // 2. Test generate error states (content refused) and then OpenAI generate success
+    openAiGenMode = 'refused';
+    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await expect(page.locator('#error-region')).toBeVisible();
+    await expect(page.locator('#error-region')).toContainText(/content policy|refused/i);
+
+    openAiGenMode = 'ok';
+    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await expect(page.locator('#illustration-dialog')).toBeVisible();
+    await expect(page.locator('#illustration-ai-badge')).toHaveText('AI-made');
+    await expect(page.locator('#illustration-dialog-meta')).toContainText('OpenAI (gpt-image-1)');
+    await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
+
+    // 3. Switch to Google Imagen: Test key + generate
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await page.getByRole('tab', { name: 'AI' }).click();
+    const illusHeading = page.locator('#ai-illustrations-heading');
+    if ((await illusHeading.getAttribute('aria-expanded')) !== 'true') {
+      await illusHeading.click();
+    }
+    await page.locator('#ai-illustrations-provider').selectOption('google');
+    const googleKey = 'google-e2e-key-5678';
+    await page.locator('#ai-illustrations-api-key-input').fill(googleKey);
+    await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await page.locator('#ai-illustrations-test-key').click();
+    await expect(page.locator('#ai-illustrations-test-status')).toContainText('Connection succeeded with Google Imagen');
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+
+    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await expect(page.locator('#illustration-dialog')).toBeVisible();
+    await expect(page.locator('#illustration-ai-badge')).toHaveText('AI-made');
+    await expect(page.locator('#illustration-dialog-meta')).toContainText('Google Imagen (imagen-3.0-generate-002)');
+    await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
+
+    // 4. Switch to Stability AI: Test key + generate
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await page.getByRole('tab', { name: 'AI' }).click();
+    if ((await illusHeading.getAttribute('aria-expanded')) !== 'true') {
+      await illusHeading.click();
+    }
+    await page.locator('#ai-illustrations-provider').selectOption('stability');
+    const stabilityKey = 'stability-e2e-key-9012';
+    await page.locator('#ai-illustrations-api-key-input').fill(stabilityKey);
+    await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await page.locator('#ai-illustrations-test-key').click();
+    await expect(page.locator('#ai-illustrations-test-status')).toContainText('Connection succeeded with Stability AI');
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+
+    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await expect(page.locator('#illustration-dialog')).toBeVisible();
+    await expect(page.locator('#illustration-ai-badge')).toHaveText('AI-made');
+    await expect(page.locator('#illustration-dialog-meta')).toContainText('Stability AI (stable-image-core)');
+    await expect(page.locator('#illustration-alt-input')).toBeVisible();
+    await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
+
+    // Verify headers, no keys in URLs, and no Chapter 2 spoiler in any outbound request
+    const openAiGenReq = capturedRequests.find((r) => r.url === 'https://api.openai.com/v1/images/generations');
+    expect(openAiGenReq?.headers.authorization).toBe(`Bearer ${openAiKey}`);
+    const googleGenReq = capturedRequests.find((r) => r.url.endsWith(':predict'));
+    expect(googleGenReq?.headers['x-goog-api-key']).toBe(googleKey);
+    expect(googleGenReq?.url).not.toContain('key=');
+    const stabilityGenReq = capturedRequests.find((r) => r.url.includes('/v2beta/stable-image/generate/core'));
+    expect(stabilityGenReq?.headers.authorization).toBe(`Bearer ${stabilityKey}`);
+
+    for (const req of capturedRequests) {
+      expect(req.url).not.toContain(openAiKey);
+      expect(req.url).not.toContain(googleKey);
+      expect(req.url).not.toContain(stabilityKey);
+      expect(req.postData ?? '').not.toContain(CHAPTER_2_SPOILER);
+    }
+
+    // Verify SW caches never store any image provider origin
+    const cachedProviderUrls = await page.evaluate(async () => {
+      if (!('caches' in window)) return [];
+      const names = await caches.keys();
+      const hits: string[] = [];
+      for (const name of names) {
+        const cache = await caches.open(name);
+        const keys = await cache.keys();
+        for (const req of keys) {
+          if (
+            req.url.includes('api.openai.com') ||
+            req.url.includes('generativelanguage.googleapis.com') ||
+            req.url.includes('api.stability.ai')
+          ) {
+            hits.push(req.url);
+          }
+        }
+      }
+      return hits;
+    });
+    expect(cachedProviderUrls).toEqual([]);
+    for (const secret of [openAiKey, googleKey, stabilityKey]) {
+      expect(consoleMessages.some((m) => m.includes(secret))).toBe(false);
+    }
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('offline network guard still blocks unrouted real outbound requests to image provider origins', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({ ...(baseURL ? { baseURL } : {}) });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await openSampleBook(page);
+
+      await page.getByRole('button', { name: 'Reading settings' }).click();
+      await page.getByRole('tab', { name: 'AI' }).click();
+      await page.locator('#ai-illustrations-heading').click();
+      await page.locator('#ai-illustrations-api-key-input').fill('unrouted-image-guard-5555');
+      await page.getByRole('button', { name: 'Save illustration key' }).click();
+      await page.locator('#ai-illustrations-test-key').click();
+
+      await expect(page.locator('#ai-illustrations-test-error')).toBeVisible();
+      expect(guard.blockedUrls.some((url) => url.startsWith('https://api.openai.com/v1/models'))).toBe(true);
+      expect(() => guard.assertNoBlockedRequests()).toThrow(/Offline test guard blocked external network request/);
+    } finally {
+      await context.close();
+    }
   });
 });

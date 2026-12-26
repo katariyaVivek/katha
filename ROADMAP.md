@@ -55,7 +55,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 
 - [x] Relationship map that grows as the reader reads, readable by a screen reader as a list
 - [x] Family tree where the book has families; timeline of events read so far
-- [ ] Illustration of the current scene from the reader's image model, marked as AI-made, with alt text
+- [x] Illustration of the current scene from the reader's image model, marked as AI-made, with alt text
 - [ ] Score: relationship map edges agree with PDNC addressee pairs at least 70%
 
 ## M6: Polish
