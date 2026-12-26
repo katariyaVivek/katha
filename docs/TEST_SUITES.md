@@ -465,9 +465,25 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
    deterministically to the chapter-prefix rule-based result (pass `--strict-fixtures` to require every chapter with target
    quotations to have a recorded fixture). `npm run scores:check` fails if any AI score drops below `scores/baseline.json`.
 4. **Manual live evaluation workflow (`.github/workflows/pdnc-ai-eval.yml`)**: Triggered strictly by `workflow_dispatch`
-   (never on `pull_request` or `push`). When the repository secret `ANTHROPIC_API_KEY` is absent, both the workflow and
-   `npm run scores:pdnc:record` exit cleanly with `skipped: no key`. When present, the key is passed only in the
-   `x-api-key` HTTP request header and never printed; the workflow records real model fixtures and verifies offline replay.
+   (never on `pull_request` or `push`), with `permissions: {}` at the workflow level. When the repository secret
+   `ANTHROPIC_API_KEY` is absent, both the workflow and `npm run scores:pdnc:record` exit cleanly with `skipped: no key`.
+   When the repository owner adds `ANTHROPIC_API_KEY` as a repository secret and manually runs **PDNC AI Live Evaluation**:
+   - The `live-eval` job (`permissions: { contents: read }`) passes the key only in the `x-api-key` HTTP request header
+     (never printed), records real model fixtures into `scores/fixtures/pdnc/`, and verifies offline replay via
+     `npm run scores:pdnc -- --strict-fixtures` (or `npm run scores:pdnc` for a subset of novels).
+   - From the replayed `.scores/pdnc.json`, `scripts/pdnc-record-ai.mjs --apply-replayed-scores` raises
+     `pdnc.speakerAccuracy.ai`, `pdnc.speakerAccuracy.ai.dev`, and `pdnc.speakerAccuracy.ai.heldOut` in
+     `scores/baseline.json` (raise-only; if `pdnc.speakerAccuracy.ai` is not above the rule-based
+     `pdnc.speakerAccuracy`, it writes that clearly to the step summary and leaves `scores/baseline.json`,
+     `docs/SCORES.md`, and `ROADMAP.md` unchanged), regenerates `docs/SCORES.md`, and ticks the M4 AI score box in
+     `ROADMAP.md` only when the AI score is above the rule-based score on both dev and held-out novels.
+   - `scores/fixtures/pdnc/` and the score report (`.scores/pdnc.json`, `.scores/pdnc-ai-report.md`, `docs/SCORES.md`)
+     are checked with `assertFixtureContainsNoSecrets` and uploaded as a workflow artifact.
+   - The final `publish-fixtures` job (the only job granted `permissions: { contents: write }`) re-runs
+     `assertFixtureContainsNoSecrets` over every recorded fixture and score file before committing, then commits and
+     pushes those changes using the default `GITHUB_TOKEN` to a new branch `pdnc-ai-fixtures/<run id>` (never pushing to
+     `main` and never opening a PR automatically). The repository owner's automation opens the pull request from the
+     `pdnc-ai-fixtures/<run id>` branch so normal `pull_request` CI and the **CI passed** gate run on it for owner review.
    Prompt design and tuning must never inspect or tune on the 3 held-out novels.
 
 ## Local open-book benchmark (`npm run bench:open`)

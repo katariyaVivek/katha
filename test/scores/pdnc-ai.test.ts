@@ -14,8 +14,15 @@ import {
   loadNovelAiFixtures,
   parseNovelAiFixtureFile,
   splitNovelIntoChapters,
+  verifyFilesContainNoSecrets,
 } from '../../scripts/pdnc-ai.mjs';
-import { parseRecordArgs, recordPdncAiFixtures } from '../../scripts/pdnc-record-ai.mjs';
+import {
+  ROADMAP_M4_AI_SCORE_CHECKED,
+  ROADMAP_M4_AI_SCORE_UNCHECKED,
+  parseRecordArgs,
+  recordPdncAiFixtures,
+  updateBaselineFromReplayedScores,
+} from '../../scripts/pdnc-record-ai.mjs';
 import {
   parseCharacterInfoCsv,
   parsePdncRunArgs,
@@ -511,15 +518,204 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
     expect(res.stdout).toContain('FAIL pdnc.speakerAccuracy.ai');
   });
 
-  it('configures .github/workflows/pdnc-ai-eval.yml as workflow_dispatch only and handles missing key safely', () => {
+  it('configures .github/workflows/pdnc-ai-eval.yml as workflow_dispatch only, persists fixtures on a branch with least privilege, and handles missing key safely', () => {
     const workflow = readFileSync(LIVE_WORKFLOW_PATH, 'utf8');
     expect(workflow).toContain('workflow_dispatch:');
     expect(workflow).not.toMatch(/^\s*pull_request:/m);
     expect(workflow).not.toMatch(/^\s*push:/m);
+    expect(workflow).toMatch(/^permissions:\s*\{\}/m);
+    expect(workflow).toContain('concurrency:');
     expect(workflow).toContain('ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}');
     expect(workflow).toContain('skipped: no key');
     // Ensure the secret value is never expanded in echo/printf commands
     expect(workflow).not.toMatch(/echo\s+.*\$\{?ANTHROPIC_API_KEY/);
     expect(workflow).not.toMatch(/echo\s+.*secrets\.ANTHROPIC_API_KEY/);
+    // Ensure contents: write is granted only to the final publish job
+    const writeMatches = workflow.match(/contents:\s*write/g) ?? [];
+    expect(writeMatches).toHaveLength(1);
+    expect(workflow).toContain('actions/upload-artifact@');
+    expect(workflow).toContain('actions/download-artifact@');
+    expect(workflow).toContain('--verify-no-secrets');
+    expect(workflow).toContain('--apply-replayed-scores');
+    expect(workflow).toContain('pdnc-ai-fixtures/${{ github.run_id }}');
+    expect(workflow).not.toContain('gh pr create');
+    expect(workflow).not.toContain('create-pull-request');
+  });
+});
+
+describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verification', () => {
+  function createMinimalBaseline(overrides: Record<string, number> = {}) {
+    const defaults: Record<string, number> = {
+      'pdnc.speakerAccuracy': 0.56,
+      'pdnc.speakerAccuracy.dev': 0.55,
+      'pdnc.speakerAccuracy.heldOut': 0.70,
+      'pdnc.speakerAccuracy.ai': 0.56,
+      'pdnc.speakerAccuracy.ai.dev': 0.55,
+      'pdnc.speakerAccuracy.ai.heldOut': 0.70,
+      'pdnc.characterRecall': 0.66,
+      'pdnc.characterRecall.dev': 0.67,
+      'pdnc.characterRecall.heldOut': 0.62,
+      'pdnc.characterPrecision': 0.25,
+      'pdnc.characterPrecision.dev': 0.24,
+      'pdnc.characterPrecision.heldOut': 0.35,
+      'pdnc.characterF1': 0.36,
+      'pdnc.characterF1.dev': 0.35,
+      'pdnc.characterF1.heldOut': 0.45,
+      'pdnc.mapEdgeAgreement': 0.26,
+      'pdnc.mapEdgeAgreement.dev': 0.27,
+      'pdnc.mapEdgeAgreement.heldOut': 0.21,
+      'pdnc.speakerAccuracy.ClockworkHarbor': 0.55,
+      [`pdnc.speakerAccuracy.${HELD_OUT_NOVEL_SLUGS[0]!}`]: 0.70,
+      ...overrides,
+    };
+    return Object.fromEntries(
+      Object.entries(defaults).map(([k, value]) => [k, { value, better: 'higher' as const }]),
+    );
+  }
+
+  function setupUpdateWorkspace(
+    baselineOverrides: Record<string, number>,
+    replayedOverrides: Record<string, number>,
+  ) {
+    const dir = createTempDir();
+    mkdirSync(join(dir, 'scores'), { recursive: true });
+    mkdirSync(join(dir, '.scores'), { recursive: true });
+    mkdirSync(join(dir, 'docs'), { recursive: true });
+
+    const baselinePath = join(dir, 'scores', 'baseline.json');
+    const replayedPath = join(dir, '.scores', 'pdnc.json');
+    const scoresDocPath = join(dir, 'docs', 'SCORES.md');
+    const roadmapPath = join(dir, 'ROADMAP.md');
+    const stepSummaryPath = join(dir, 'step-summary.md');
+
+    const baselineRaw = JSON.stringify(createMinimalBaseline(baselineOverrides), null, 2) + '\n';
+    writeFileSync(baselinePath, baselineRaw);
+    writeFileSync(
+      replayedPath,
+      JSON.stringify(createMinimalBaseline(replayedOverrides), null, 2) + '\n',
+    );
+    writeFileSync(scoresDocPath, '# Scores\n');
+    writeFileSync(
+      roadmapPath,
+      `# Roadmap\n\n## M4\n\n${ROADMAP_M4_AI_SCORE_UNCHECKED}\n`,
+    );
+
+    return { dir, baselinePath, replayedPath, scoresDocPath, roadmapPath, stepSummaryPath, baselineRaw };
+  }
+
+  it('leaves baseline, SCORES.md, and ROADMAP.md unchanged and writes clearly to step summary when AI overall is not above rule-based', () => {
+    const ws = setupUpdateWorkspace(
+      {},
+      {
+        'pdnc.speakerAccuracy.ai': 0.56,
+        'pdnc.speakerAccuracy.ai.dev': 0.55,
+        'pdnc.speakerAccuracy.ai.heldOut': 0.70,
+      },
+    );
+
+    const res = updateBaselineFromReplayedScores({
+      cwd: ws.dir,
+      stepSummaryPath: ws.stepSummaryPath,
+      quiet: true,
+    });
+
+    expect(res.aiAboveRuleOverall).toBe(false);
+    expect(res.updatedBaseline).toBe(false);
+    expect(res.updatedScoresDoc).toBe(false);
+    expect(res.tickedRoadmap).toBe(false);
+    expect(readFileSync(ws.baselinePath, 'utf8')).toBe(ws.baselineRaw);
+    expect(readFileSync(ws.scoresDocPath, 'utf8')).toBe('# Scores\n');
+    expect(readFileSync(ws.roadmapPath, 'utf8')).toContain(ROADMAP_M4_AI_SCORE_UNCHECKED);
+    expect(readFileSync(ws.stepSummaryPath, 'utf8')).toContain('not above the rule-based');
+  });
+
+  it('never lowers an existing baseline score and leaves ROADMAP unticked when only one split beats rule-based', () => {
+    const ws = setupUpdateWorkspace(
+      {
+        'pdnc.speakerAccuracy.ai': 0.60,
+        'pdnc.speakerAccuracy.ai.dev': 0.59,
+        'pdnc.speakerAccuracy.ai.heldOut': 0.74,
+      },
+      {
+        // Overall and dev improve, but heldOut is below both rule-based (0.70) and baseline (0.74).
+        'pdnc.speakerAccuracy.ai': 0.65,
+        'pdnc.speakerAccuracy.ai.dev': 0.66,
+        'pdnc.speakerAccuracy.ai.heldOut': 0.68,
+      },
+    );
+
+    const res = updateBaselineFromReplayedScores({
+      cwd: ws.dir,
+      stepSummaryPath: ws.stepSummaryPath,
+      quiet: true,
+    });
+
+    expect(res.aiAboveRuleOverall).toBe(true);
+    expect(res.aiAboveRuleDev).toBe(true);
+    expect(res.aiAboveRuleHeldOut).toBe(false);
+    expect(res.updatedBaseline).toBe(true);
+    expect(res.tickedRoadmap).toBe(false);
+
+    const updatedBaseline = JSON.parse(readFileSync(ws.baselinePath, 'utf8')) as Record<
+      string,
+      { value: number }
+    >;
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai']!.value).toBe(0.65);
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai.dev']!.value).toBe(0.66);
+    // Must NEVER lower heldOut from 0.74 to 0.68.
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai.heldOut']!.value).toBe(0.74);
+    // SCORES.md regenerated with the updated baseline.
+    expect(readFileSync(ws.scoresDocPath, 'utf8')).toContain('Speaker Accuracy (AI)');
+    // ROADMAP.md M4 score box stays unticked because heldOut did not beat rule-based.
+    expect(readFileSync(ws.roadmapPath, 'utf8')).toContain(ROADMAP_M4_AI_SCORE_UNCHECKED);
+  });
+
+  it('raises baseline scores, regenerates SCORES.md, and ticks ROADMAP.md only when AI beats rule-based on both dev and held-out', () => {
+    const ws = setupUpdateWorkspace(
+      {},
+      {
+        'pdnc.speakerAccuracy.ai': 0.72,
+        'pdnc.speakerAccuracy.ai.dev': 0.71,
+        'pdnc.speakerAccuracy.ai.heldOut': 0.78,
+      },
+    );
+
+    const res = updateBaselineFromReplayedScores({
+      cwd: ws.dir,
+      stepSummaryPath: ws.stepSummaryPath,
+      quiet: true,
+    });
+
+    expect(res.aiAboveRuleOverall).toBe(true);
+    expect(res.aiAboveRuleDev).toBe(true);
+    expect(res.aiAboveRuleHeldOut).toBe(true);
+    expect(res.updatedBaseline).toBe(true);
+    expect(res.tickedRoadmap).toBe(true);
+
+    const updatedBaseline = JSON.parse(readFileSync(ws.baselinePath, 'utf8')) as Record<
+      string,
+      { value: number }
+    >;
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai']!.value).toBe(0.72);
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai.dev']!.value).toBe(0.71);
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai.heldOut']!.value).toBe(0.78);
+    expect(readFileSync(ws.scoresDocPath, 'utf8')).toContain('72.0%');
+    expect(readFileSync(ws.roadmapPath, 'utf8')).toContain(ROADMAP_M4_AI_SCORE_CHECKED);
+    expect(readFileSync(ws.roadmapPath, 'utf8')).not.toContain(ROADMAP_M4_AI_SCORE_UNCHECKED);
+  });
+
+  it('verifies every file in fixtures directory with assertFixtureContainsNoSecrets and fails on any secret', () => {
+    const dir = createTempDir();
+    const fixturesDir = join(dir, 'fixtures');
+    mkdirSync(fixturesDir, { recursive: true });
+    writeFileSync(join(fixturesDir, 'manifest.json'), JSON.stringify({ schemaVersion: 1, novels: {} }));
+    writeFileSync(join(fixturesDir, 'ClockworkHarbor.json'), JSON.stringify({ schemaVersion: 1, chapters: [] }));
+
+    const clean = verifyFilesContainNoSecrets([fixturesDir]);
+    expect(clean.filesChecked).toHaveLength(2);
+
+    const dummyKey = ['sk', 'ant', 'placeholder9999'].join('-');
+    writeFileSync(join(fixturesDir, 'Leaky.json'), JSON.stringify({ leak: dummyKey }));
+    expect(() => verifyFilesContainNoSecrets([fixturesDir])).toThrow(/Leaky\.json/);
   });
 });

@@ -4,8 +4,8 @@
 //
 // No-spoiler invariant: for every chapter, only `novelText.slice(0, chapter.endOffset)`
 // is ever analyzed or sent to an AiProvider.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { analyzeStory } from '../src/analysis/index.ts';
 import {
   computeAiRequestKey,
@@ -69,6 +69,58 @@ export function assertFixtureContainsNoSecrets(serializedText, apiKey = null) {
       );
     }
   }
+}
+
+function collectFilesRecursively(targetPath, out) {
+  const stats = statSync(targetPath);
+  if (stats.isDirectory()) {
+    const entries = readdirSync(targetPath, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of entries) {
+      collectFilesRecursively(join(targetPath, entry.name), out);
+    }
+  } else if (stats.isFile()) {
+    out.push(targetPath);
+  }
+}
+
+/**
+ * Runs `assertFixtureContainsNoSecrets` over every file in the given file or
+ * directory paths and throws immediately if any file fails the check.
+ */
+export function verifyFilesContainNoSecrets(targets, options = {}) {
+  if (!Array.isArray(targets) || targets.length === 0) {
+    throw new Error('verifyFilesContainNoSecrets requires at least one file or directory path.');
+  }
+
+  const cwd = options.cwd ?? process.cwd();
+  const apiKey = options.apiKey ?? null;
+  const files = [];
+
+  for (const target of targets) {
+    const fullPath = resolve(cwd, target);
+    if (!existsSync(fullPath)) {
+      throw new Error(`Cannot verify secrets: path not found "${target}".`);
+    }
+    collectFilesRecursively(fullPath, files);
+  }
+
+  if (files.length === 0) {
+    throw new Error('Cannot verify secrets: no files found in the specified paths.');
+  }
+
+  for (const filePath of files) {
+    const content = readFileSync(filePath, 'utf8');
+    try {
+      assertFixtureContainsNoSecrets(content, apiKey);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`${filePath}: ${reason}`);
+    }
+  }
+
+  return { filesChecked: files };
 }
 
 /**

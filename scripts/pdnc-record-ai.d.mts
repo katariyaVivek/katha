@@ -1,6 +1,10 @@
 import type { AiProvider } from '../src/ai/types.ts';
 import type { AnalyzeStoryInput, StoryAnalysisResult } from '../src/analysis/types.ts';
 
+export const DEFAULT_ROADMAP_PATH: string;
+export const ROADMAP_M4_AI_SCORE_UNCHECKED: string;
+export const ROADMAP_M4_AI_SCORE_CHECKED: string;
+
 export interface RecordPdncArgs {
   corpusDir: string;
   fixturesDir: string;
@@ -8,6 +12,15 @@ export interface RecordPdncArgs {
   novels: string[] | null;
   maxChapters: number | null;
   maxChapterChars: number;
+  applyReplayedScores: boolean;
+  verifyNoSecrets: boolean;
+  replayedScoresPath: string;
+  baselinePath: string;
+  scoresDocPath: string;
+  roadmapPath: string;
+  reportPath: string | null;
+  stepSummaryPath: string | null;
+  checkFiles: string[];
 }
 
 export interface RecordPdncAiOptions {
@@ -37,5 +50,36 @@ export interface RecordPdncAiResult {
   };
 }
 
+export interface UpdateBaselineFromReplayedScoresOptions {
+  cwd?: string;
+  replayedScoresPath?: string;
+  baselinePath?: string;
+  scoresDocPath?: string;
+  roadmapPath?: string;
+  reportPath?: string | null;
+  stepSummaryPath?: string | null;
+  quiet?: boolean;
+}
+
+export interface UpdatedBaselineMetric {
+  metric: string;
+  before: number | null;
+  after: number;
+}
+
+export interface UpdateBaselineFromReplayedScoresResult {
+  aiAboveRuleOverall: boolean;
+  aiAboveRuleDev: boolean;
+  aiAboveRuleHeldOut: boolean;
+  updatedMetrics: UpdatedBaselineMetric[];
+  updatedBaseline: boolean;
+  updatedScoresDoc: boolean;
+  tickedRoadmap: boolean;
+  summaryMarkdown: string;
+}
+
 export function parseRecordArgs(argv?: readonly string[]): RecordPdncArgs;
 export function recordPdncAiFixtures(options?: RecordPdncAiOptions): Promise<RecordPdncAiResult>;
+export function updateBaselineFromReplayedScores(
+  options?: UpdateBaselineFromReplayedScoresOptions,
+): UpdateBaselineFromReplayedScoresResult;
