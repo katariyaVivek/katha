@@ -1014,20 +1014,24 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     expect(pageErrors).toEqual([]);
   });
 
-  test('scrolls Map and Family tabpanels vertically at 640x360 and 360x640 without collapsing lists or overflowing horizontally', async ({
-    page,
-  }) => {
-    const pageErrors: string[] = [];
-    page.on('pageerror', (err) => pageErrors.push(err.message));
+  for (const viewport of [
+    { width: 640, height: 360 },
+    { width: 360, height: 640 },
+  ]) {
+    test(`scrolls Map and Family tabpanels vertically at ${viewport.width}x${viewport.height} without collapsing lists or overflowing horizontally`, async ({
+      page,
+    }) => {
+      const pageErrors: string[] = [];
+      page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+      const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
     <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
   </rootfiles>
 </container>`;
 
-    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+      const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="bookid">urn:uuid:77777777-3434-4545-8686-909090909090</dc:identifier>
@@ -1047,7 +1051,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   </spine>
 </package>`;
 
-    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+      const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
   <head><title>Navigation</title></head>
   <body>
@@ -1061,7 +1065,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   </body>
 </html>`;
 
-    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+      const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
   <head><title>Chapter 1: The Hawkins Household</title></head>
   <body>
@@ -1075,7 +1079,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   </body>
 </html>`;
 
-    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+      const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
   <head><title>Chapter 2: At the Bristol Docks</title></head>
   <body>
@@ -1084,25 +1088,22 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   </body>
 </html>`;
 
-    const epubBuffer = buildZipBuffer([
-      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
-      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
-      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
-      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
-      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
-      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
-    ]);
+      const epubBuffer = buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+      ]);
 
-    for (const viewport of [
-      { width: 640, height: 360 },
-      { width: 360, height: 640 },
-    ]) {
       await page.setViewportSize(viewport);
       await openEpubBuffer(
         page,
         epubBuffer,
         `treasure-island-scroll-${viewport.width}x${viewport.height}.epub`,
       );
+      await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
       await page.locator('#next-section').click();
       await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
 
@@ -1224,8 +1225,8 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       });
       expect(timelineState.panelOverflowY).toBe('hidden');
       expect(timelineState.listOverflowY).toBe('auto');
-    }
 
-    expect(pageErrors).toEqual([]);
-  });
+      expect(pageErrors).toEqual([]);
+    });
+  }
 });
