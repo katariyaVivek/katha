@@ -211,6 +211,91 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
     }
   });
 
+  test('keeps publisher fixed-width figures and their captions inside the text column on phones', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    // Many Gutenberg books give illustration blocks a fixed pixel width wider than a phone,
+    // which pushed centred and right-aligned captions past the right edge of the screen.
+    const epub = createSyntheticEpub({
+      title: 'The Wide Plate',
+      author: 'Mira Solis',
+      language: 'en',
+      chapters: [
+        {
+          id: 'ch1',
+          href: 'ch1.xhtml',
+          title: 'Chapter 1: The Plate',
+          bodyHtml: `
+            <style>
+              .figcenter { width: 550px; margin: 1em auto; text-align: center; }
+              .caption p.right { text-align: right; }
+            </style>
+            <h1>Chapter 1: The Plate</h1>
+            <p>The harbour lay quiet under the morning fog while the bell buoy rang.</p>
+            <div id="wide-figure" class="figcenter" role="figure" aria-labelledby="wide-caption">
+              <div class="caption" id="wide-caption">
+                <p>“Walked back with them”</p>
+                <p id="wide-credit" class="right">[Engraved 1894 for the harbour edition of the tide tables]</p>
+              </div>
+            </div>
+            <p>After the plate, the chapter continued with ordinary prose about the pier.</p>
+          `,
+        },
+      ],
+    });
+
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 320, height: 640 },
+    ]) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: vp,
+      });
+      const guard = await installOfflineGuard(context);
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'wide-plate.epub',
+          mimeType: 'application/epub+zip',
+          buffer: epub,
+        });
+        await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+        const frame = await waitForChapterFrameWithText(page, 'Chapter 1: The Plate');
+        await expect(frame.locator('#wide-credit')).toBeVisible();
+
+        const metrics = await frame.evaluate(() => {
+          const body = document.body;
+          const bodyRect = body.getBoundingClientRect();
+          const style = getComputedStyle(body);
+          const contentRight = bodyRect.right - parseFloat(style.paddingRight);
+          const figure = document.getElementById('wide-figure')!.getBoundingClientRect();
+          const credit = document.getElementById('wide-credit')!;
+          const range = document.createRange();
+          range.selectNodeContents(credit);
+          const textRects = Array.from(range.getClientRects());
+          return {
+            contentRight,
+            figureRight: figure.right,
+            textRight: Math.max(...textRects.map((r) => r.right)),
+            scrollWidth: document.documentElement.scrollWidth,
+            clientWidth: document.documentElement.clientWidth,
+          };
+        });
+
+        expect(metrics.figureRight).toBeLessThanOrEqual(metrics.contentRight + 1);
+        expect(metrics.textRight).toBeLessThanOrEqual(metrics.contentRight + 1);
+        expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   test('all side panels open as modal bottom sheets with inert background, expand/close, swipe-down, and focus return', async ({
     browser,
   }, testInfo) => {
