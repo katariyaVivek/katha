@@ -1,6 +1,9 @@
 import { base64ToBytes, validateSceneIllustrationResponse } from './fixture-image-provider';
 import {
+  MAX_SCENE_ILLUSTRATION_BYTES,
   getImageProviderDisplayName,
+  isSceneIllustrationMimeType,
+  matchesIllustrationMagicBytes,
   normalizeImageModelForProvider,
   normalizeImageProvider,
   type ImageProvider,
@@ -405,32 +408,65 @@ function mapStabilityAspectRatio(size: SceneIllustrationSize): string {
   return '1:1';
 }
 
-function normalizeMimeType(raw: unknown): SceneIllustrationMimeType {
-  if (raw === 'image/png' || raw === 'image/jpeg' || raw === 'image/webp') {
-    return raw;
+const MAX_SCENE_ILLUSTRATION_BASE64_LENGTH = Math.ceil(MAX_SCENE_ILLUSTRATION_BYTES / 3) * 4;
+
+function normalizeMimeType(
+  provider: SelectableImageProviderId,
+  raw: unknown,
+  apiKey: string,
+): SceneIllustrationMimeType {
+  if (raw === undefined || raw === null) {
+    return 'image/png';
   }
-  return 'image/png';
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      return 'image/png';
+    }
+    if (isSceneIllustrationMimeType(trimmed)) {
+      return trimmed;
+    }
+  }
+  const providerName = getImageProviderDisplayName(provider);
+  throw new ImageProviderError(
+    'INVALID_RESPONSE',
+    `${providerName} returned an unsupported image format. Only PNG, JPEG, and WebP illustrations are allowed.`,
+    { provider, apiKey },
+  );
 }
 
 function decodeImageBytesOrThrow(
   provider: SelectableImageProviderId,
   base64: unknown,
+  mimeType: SceneIllustrationMimeType,
   apiKey: string,
 ): Uint8Array {
   const providerName = getImageProviderDisplayName(provider);
-  if (typeof base64 !== 'string' || base64.trim().length === 0) {
+  if (typeof base64 !== 'string') {
     throw new ImageProviderError(
       'INVALID_RESPONSE',
       `${providerName} returned an empty or invalid image payload.`,
       { provider, apiKey },
     );
   }
+  const cleaned = base64.replace(/\s+/g, '');
+  if (cleaned.length === 0) {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned an empty or invalid image payload.`,
+      { provider, apiKey },
+    );
+  }
+  if (cleaned.length > MAX_SCENE_ILLUSTRATION_BASE64_LENGTH) {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned an image that exceeds the 10 MiB size limit.`,
+      { provider, apiKey },
+    );
+  }
+  let bytes: Uint8Array;
   try {
-    const bytes = base64ToBytes(base64);
-    if (bytes.byteLength === 0) {
-      throw new Error('empty');
-    }
-    return bytes;
+    bytes = base64ToBytes(cleaned);
   } catch {
     throw new ImageProviderError(
       'INVALID_RESPONSE',
@@ -438,6 +474,28 @@ function decodeImageBytesOrThrow(
       { provider, apiKey },
     );
   }
+  if (bytes.byteLength === 0) {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned an empty or invalid image payload.`,
+      { provider, apiKey },
+    );
+  }
+  if (bytes.byteLength > MAX_SCENE_ILLUSTRATION_BYTES) {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned an image that exceeds the 10 MiB size limit.`,
+      { provider, apiKey },
+    );
+  }
+  if (!matchesIllustrationMagicBytes(bytes, mimeType)) {
+    throw new ImageProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned image data that does not match the expected ${mimeType} format.`,
+      { provider, apiKey },
+    );
+  }
+  return bytes;
 }
 
 /**
@@ -501,7 +559,12 @@ export function createOpenAiImageProvider(options: BrowserImageProviderBaseOptio
           { provider: 'openai', apiKey },
         );
       }
-      const imageBytes = decodeImageBytesOrThrow('openai', (first as Record<string, unknown>).b64_json, apiKey);
+      const imageBytes = decodeImageBytesOrThrow(
+        'openai',
+        (first as Record<string, unknown>).b64_json,
+        'image/png',
+        apiKey,
+      );
 
       return validateSceneIllustrationResponse({
         provider: 'openai',
@@ -595,8 +658,8 @@ export function createGoogleImagenProvider(options: BrowserImageProviderBaseOpti
           { provider: 'google', apiKey },
         );
       }
-      const imageBytes = decodeImageBytesOrThrow('google', prediction.bytesBase64Encoded, apiKey);
-      const mimeType = normalizeMimeType(prediction.mimeType);
+      const mimeType = normalizeMimeType('google', prediction.mimeType, apiKey);
+      const imageBytes = decodeImageBytesOrThrow('google', prediction.bytesBase64Encoded, mimeType, apiKey);
 
       return validateSceneIllustrationResponse({
         provider: 'google',
@@ -665,7 +728,7 @@ export function createStabilityImageProvider(options: BrowserImageProviderBaseOp
           { provider: 'stability', apiKey },
         );
       }
-      const imageBytes = decodeImageBytesOrThrow('stability', record.image, apiKey);
+      const imageBytes = decodeImageBytesOrThrow('stability', record.image, 'image/png', apiKey);
 
       return validateSceneIllustrationResponse({
         provider: 'stability',

@@ -1,3 +1,4 @@
+import { isSceneIllustrationMimeType, matchesIllustrationMagicBytes } from '../ai/image-types';
 import { buildRelationshipMap, type RelationshipMap } from '../analysis/relationship-map';
 import type { StoryTimeline } from '../analysis/timeline';
 import type { CharacterRelation } from '../analysis/types';
@@ -738,7 +739,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         if (
           typeof Blob !== 'undefined' &&
           typeof URL !== 'undefined' &&
-          typeof URL.createObjectURL === 'function'
+          typeof URL.createObjectURL === 'function' &&
+          isSceneIllustrationMimeType(ill.mimeType) &&
+          matchesIllustrationMagicBytes(new Uint8Array(ill.imageData), ill.mimeType)
         ) {
           const url = URL.createObjectURL(new Blob([ill.imageData], { type: ill.mimeType }));
           illustrationObjectUrls.push(url);

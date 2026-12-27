@@ -137,6 +137,37 @@ export function createLibraryView(callbacks: LibraryViewCallbacks): LibraryView 
       const li = document.createElement('li');
       li.className = 'book-item';
 
+      const coverDiv = document.createElement('div');
+      coverDiv.className = 'book-cover';
+      coverDiv.setAttribute('aria-hidden', 'true');
+
+      const coverSpine = document.createElement('span');
+      coverSpine.className = 'book-cover-spine';
+
+      const coverBody = document.createElement('div');
+      coverBody.className = 'book-cover-body';
+
+      const coverMonogram = document.createElement('span');
+      coverMonogram.className = 'book-cover-monogram';
+      const trimmedTitle = book.title.trim();
+      coverMonogram.textContent = trimmedTitle.length > 0 ? trimmedTitle[0]!.toUpperCase() : 'B';
+
+      const coverTitle = document.createElement('span');
+      coverTitle.className = 'book-cover-title';
+      coverTitle.textContent = book.title;
+      if (book.titleDir !== undefined) {
+        coverTitle.setAttribute('dir', book.titleDir);
+      }
+
+      coverBody.append(coverMonogram, coverTitle);
+      if (book.authors.length > 0) {
+        const coverAuthor = document.createElement('span');
+        coverAuthor.className = 'book-cover-author';
+        coverAuthor.textContent = book.authors.join(', ');
+        coverBody.append(coverAuthor);
+      }
+      coverDiv.append(coverSpine, coverBody);
+
       const metaDiv = document.createElement('div');
       metaDiv.className = 'book-meta';
 
@@ -196,7 +227,7 @@ export function createLibraryView(callbacks: LibraryViewCallbacks): LibraryView 
       });
 
       actionsDiv.append(readButton, removeButton);
-      li.append(metaDiv, actionsDiv);
+      li.append(coverDiv, metaDiv, actionsDiv);
       bookList.append(li);
     }
   };

@@ -252,6 +252,24 @@ describe('reading-preferences storage', () => {
     expect(loadExplicitLayoutPreference(legacyStorage)).toBe('paginated');
   });
 
+  it('persists keepJustified when enabled and clears it when disabled', () => {
+    const storage = createMemoryStorage();
+    expect(loadReadingPreferences(storage).keepJustified).toBeUndefined();
+
+    const enabled = saveReadingPreferences({ keepJustified: true }, storage);
+    expect(enabled.keepJustified).toBe(true);
+    expect(loadReadingPreferences(storage).keepJustified).toBe(true);
+
+    // Preserved across unrelated updates
+    saveReadingPreferences({ fontSize: 120 }, storage);
+    expect(loadReadingPreferences(storage).keepJustified).toBe(true);
+
+    // Cleared when disabled
+    const disabled = saveReadingPreferences({ keepJustified: false }, storage);
+    expect(disabled.keepJustified).toBeUndefined();
+    expect(loadReadingPreferences(storage).keepJustified).toBeUndefined();
+  });
+
   it('persists readAloudRate and readAloudVoiceURI, validates bounds, preserves across updates, and clears cleanly', () => {
     const storage = createMemoryStorage();
 
