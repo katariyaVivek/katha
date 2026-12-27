@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_READING_TYPOGRAPHY, type BookRenderer, type BookSession } from '../renderer/contract';
+import {
+  DEFAULT_READING_TYPOGRAPHY,
+  type BookPosition,
+  type BookRenderer,
+  type BookSession,
+} from '../renderer/contract';
 import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
 import { LibraryStorageError } from '../storage/library-db';
@@ -31,6 +36,8 @@ let capturedReaderHandlers:
       onNavigateHeading?: (direction: 'next' | 'previous') => void;
       onSelectPageListItem?: (item: { label: string; href: string }) => void;
       onJumpToPageQuery?: (query: string) => void;
+      onOpenPageJumpShortcut?: () => void;
+      onExportNotes?: () => void;
       onGoToFootnote?: (href: string) => void;
       onConfirmExternalLink?: (link: { url: string; kind: 'web' | 'email'; restoreFocus: () => boolean }) => void;
       onSearchSubmit?: (query: string) => void;
@@ -64,6 +71,7 @@ let capturedReaderHandlers:
         createdAt: number;
       }) => void;
       onToggleReadAloud?: () => void;
+      onStopReadAloud?: () => void;
       onIllustrateScene?: () => void;
       onSaveIllustration?: (altText: string) => void;
       onDiscardIllustration?: () => void;
@@ -188,6 +196,8 @@ vi.mock('./reader-view', () => ({
       onNavigateHeading?: (direction: 'next' | 'previous') => void;
       onSelectPageListItem?: (item: { label: string; href: string }) => void;
       onJumpToPageQuery?: (query: string) => void;
+      onOpenPageJumpShortcut?: () => void;
+      onExportNotes?: () => void;
       onGoToFootnote?: (href: string) => void;
       onConfirmExternalLink?: (link: { url: string; kind: 'web' | 'email'; restoreFocus: () => boolean }) => void;
       onSearchSubmit?: (query: string) => void;
@@ -221,6 +231,7 @@ vi.mock('./reader-view', () => ({
         createdAt: number;
       }) => void;
       onToggleReadAloud?: () => void;
+      onStopReadAloud?: () => void;
       onIllustrateScene?: () => void;
       onSaveIllustration?: (altText: string) => void;
       onDiscardIllustration?: () => void;
@@ -296,8 +307,8 @@ vi.mock('./status-region', () => ({
         suppressionStates.push(next);
       },
       isPoliteAnnouncementsSuppressed: () => suppressed,
-      announceStatus: (message: string) => {
-        if (!suppressed) {
+      announceStatus: (message: string, _undoAction?: unknown, options?: { userAction?: boolean }) => {
+        if (!suppressed || options?.userAction) {
           statusCalls.push(message);
         }
       },
@@ -1458,6 +1469,143 @@ describe('initKathaApp search coordination', () => {
     expect(statusCalls).toContain('Switched to paginated mode.');
   });
 
+  it('starts read-aloud from session.currentPosition() after stop and same-chapter navigation', async () => {
+    setupControllerDom();
+
+    const spoken: Array<{ text: string }> = [];
+    const synthesisMock = {
+      speaking: false,
+      paused: false,
+      pending: false,
+      speak: vi.fn((utterance: { text: string; onstart?: () => void }) => {
+        synthesisMock.speaking = true;
+        spoken.push(utterance);
+        utterance.onstart?.();
+      }),
+      cancel: vi.fn(() => {
+        synthesisMock.speaking = false;
+        synthesisMock.paused = false;
+      }),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      getVoices: vi.fn(() => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    class FakeUtterance {
+      text: string;
+      rate = 1;
+      lang = '';
+      voice: unknown = null;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((ev: { error: string }) => void) | null = null;
+      onboundary: ((ev: { name?: string; charIndex: number; charLength?: number }) => void) | null =
+        null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      speechSynthesis: synthesisMock,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const session = createFakeSession('The Spoken Sea');
+    let currentPos: BookPosition = { sectionIndex: 0, characterOffset: 0 };
+    session.currentPosition = vi.fn(() => currentPos);
+    const readSectionSentencesMock = vi.fn(async (from?: BookPosition) => {
+      const target = from ?? currentPos;
+      if (target.characterOffset >= 120) {
+        return [
+          {
+            sectionIndex: 0,
+            startOffset: 120,
+            endOffset: 137,
+            text: 'Second page line.',
+            language: 'en',
+          },
+        ];
+      }
+      return [
+        { sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Hello ocean.', language: 'en' },
+        { sectionIndex: 0, startOffset: 13, endOffset: 24, text: 'Calm tides.', language: 'en' },
+      ];
+    });
+    session.readSectionSentences = readSectionSentencesMock;
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'sea-2',
+          title: 'The Spoken Sea',
+          authors: ['Mira Solis'],
+          fileName: 'sea.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('sea-2');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // Start read-aloud at the beginning of section 0
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(1);
+    });
+    expect(spoken[0]?.text).toBe('Hello ocean.');
+    expect(readSectionSentencesMock).toHaveBeenNthCalledWith(1, undefined, {
+      announceImages: true,
+    });
+
+    // Stop read-aloud and move to a later position within the same chapter
+    capturedReaderHandlers!.onStopReadAloud?.();
+    currentPos = { sectionIndex: 0, characterOffset: 120 };
+
+    // Restart read-aloud -> must pass undefined (relying on session.currentPosition()) rather than stale offset 0
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(2);
+    });
+    expect(readSectionSentencesMock).toHaveBeenNthCalledWith(2, undefined, {
+      announceImages: true,
+    });
+    expect(spoken[1]?.text).toBe('Second page line.');
+  });
+
   it('omits layout from renderer.open when no explicit layout preference is stored, and passes it after user switches layout', async () => {
     setupControllerDom();
     const storageData = new Map<string, string>();
@@ -1835,6 +1983,161 @@ describe('initKathaApp search coordination', () => {
         value: originalDocument,
         configurable: true,
       });
+    }
+  });
+
+  it('delivers print-page validation and notes export feedback during active media-overlay Read aloud playback', async () => {
+    setupControllerDom();
+    statusCalls.length = 0;
+    errorCalls.length = 0;
+    suppressionStates.length = 0;
+
+    let mediaOverlayListener: ((snapshot: { state: 'idle' | 'playing' | 'paused'; sectionIndex: number; activeHref: string | null }) => void) | null =
+      null;
+    const savedBookmark = {
+      id: 'bm-play-1',
+      bookId: 'mo-feedback-1',
+      cfi: 'epubcfi(/6/2!/4/2)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Chapter 1',
+      snippet: 'Opening sentence.',
+      createdAt: 1700000000000,
+    };
+
+    const pageList = [{ label: '1', href: 'chapter1.xhtml#p1' }];
+    const session = {
+      metadata: { title: 'The Harbor Chronicles', authors: ['Mira Solis'], language: 'en' },
+      sections: [{ index: 0, title: 'Chapter 1', href: 'chapter1.xhtml' }],
+      toc: [{ label: 'Chapter 1', href: 'chapter1.xhtml', subitems: [] }],
+      pageList,
+      supportsLayoutSwitching: true,
+      hasMediaOverlays: true,
+      mediaOverlay: {
+        setRate: vi.fn(),
+        setVoiceURI: vi.fn(),
+        subscribe: vi.fn((cb: (snapshot: { state: 'idle' | 'playing' | 'paused'; sectionIndex: number; activeHref: string | null }) => void) => {
+          mediaOverlayListener = cb;
+          return () => {
+            mediaOverlayListener = null;
+          };
+        }),
+        start: vi.fn(async () => true),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        stop: vi.fn(),
+      },
+      sectionCount: 1,
+      currentLayout: () => 'scrolled' as const,
+      currentPosition: () => ({
+        sectionIndex: 0,
+        sectionCount: 1,
+        sectionTitle: 'Chapter 1',
+        characterOffset: 0,
+      }),
+      goToSection: vi.fn(async () => null),
+      goToHref: vi.fn(async () => null),
+      nextSection: vi.fn(async () => null),
+      prevSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      prevPage: vi.fn(async () => null),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      onPositionChange: vi.fn(() => () => {}),
+      onContentKeydown: vi.fn(() => () => {}),
+      readPrefixText: vi.fn(async () => ''),
+      destroy: vi.fn(),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockReturnValue({
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    } as BookRenderer);
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'mo-feedback-1',
+          title: 'The Harbor Chronicles',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ]),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'mo-feedback-1',
+          title: 'The Harbor Chronicles',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(16),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => [savedBookmark]),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const originalCreateElement = document.createElement;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-export');
+    URL.revokeObjectURL = vi.fn();
+    (document as unknown as { createElement: (tag: string) => unknown }).createElement = vi.fn(() => ({
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click: vi.fn(),
+      remove: vi.fn(),
+    }));
+
+    try {
+      initKathaApp({ store, positionStore });
+      capturedLibraryHandlers!.onReadBook('mo-feedback-1');
+      await vi.waitFor(() => {
+        expect(mediaOverlayListener).not.toBeNull();
+      });
+
+      // Simulate active media-overlay playback suppressing polite announcements
+      statusCalls.length = 0;
+      mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'chapter1.xhtml#s1' });
+      expect(suppressionStates.at(-1)).toBe(true);
+
+      // 1. Empty print page query announces validation error even while playing
+      capturedReaderHandlers!.onJumpToPageQuery?.('   ');
+      expect(statusCalls).toContain('Enter a print page number or label.');
+
+      // 2. Unknown print page announces not-found error even while playing
+      capturedReaderHandlers!.onJumpToPageQuery?.('999');
+      expect(statusCalls).toContain('Print page "999" not found.');
+
+      // 3. Export notes announces confirmation even while playing
+      capturedReaderHandlers!.onExportNotes?.();
+      expect(statusCalls).toContain('Exported 1 bookmark to the-harbor-chronicles-notes.md.');
+
+      // 4. Missing page list shortcut announces guidance even while playing
+      pageList.length = 0;
+      capturedReaderHandlers!.onOpenPageJumpShortcut?.();
+      expect(statusCalls).toContain('This book does not have a print page list.');
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+      (document as unknown as { createElement: typeof originalCreateElement }).createElement = originalCreateElement;
     }
   });
 });

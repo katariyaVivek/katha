@@ -85,7 +85,7 @@ import { createReadAloudMediaSession } from '../speech/media-session';
 import { createReadAloudController } from '../speech/read-aloud';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
-import { createStatusRegion } from './status-region';
+import { createStatusRegion, type StatusAnnouncementOptions } from './status-region';
 import { findPageListItem } from './toc-panel';
 import type { AppearanceKind } from './whos-who-panel';
 
@@ -209,7 +209,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let searchRequestToken = 0;
   let readAloudRequestToken = 0;
   let readAloudNavigatingSection = false;
-  let lastReadAloudResumePoint: { sectionIndex: number; characterOffset: number } | null = null;
   let unsubscribeMediaOverlay: (() => void) | null = null;
   let lastMediaOverlayFragment: { sectionIndex: number; fragment: string } | null = null;
   let activeSearchAbort: AbortController | null = null;
@@ -334,10 +333,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
-  const announceStatus = (message: string): void => {
+  const announceStatus = (message: string, options?: StatusAnnouncementOptions): void => {
     pendingUndo = null;
     lastStatusMessage = message;
-    status.announceStatus(message);
+    status.announceStatus(message, undefined, options);
   };
 
   const announceError = (message: string): void => {
@@ -982,10 +981,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
         snapshot.state === 'playing' ? 'playing' : snapshot.state === 'paused' ? 'paused' : 'none',
       );
       if (snapshot.state === 'playing' && snapshot.currentSentence !== null) {
-        lastReadAloudResumePoint = {
-          sectionIndex: snapshot.currentSentence.sectionIndex,
-          characterOffset: snapshot.currentSentence.startOffset,
-        };
         syncReadAloudMediaMetadata(activeSession, snapshot.currentSentence.sectionIndex);
         void activeSession?.highlightReadAloudSentence?.(snapshot.currentSentence)?.catch(() => {});
       } else {
@@ -1162,12 +1157,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const session = activeSession;
     const token = ++readAloudRequestToken;
     try {
-      const currentPos = session.currentPosition();
-      const startPos =
-        lastReadAloudResumePoint && lastReadAloudResumePoint.sectionIndex === currentPos.sectionIndex
-          ? lastReadAloudResumePoint
-          : undefined;
-      const sentences = await session.readSectionSentences(startPos, {
+      const sentences = await session.readSectionSentences(undefined, {
         announceImages: preferredReadAloudAnnounceImages,
       });
       if (activeSession !== session || token !== readAloudRequestToken) {
@@ -2101,7 +2091,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
         pushNavigationHistory(lastPositionSnapshot);
       }
       if (!readAloudNavigatingSection) {
-        lastReadAloudResumePoint = null;
         if (!isMediaOverlayPlaying(session)) {
           stopReadAloud();
         }
@@ -2209,7 +2198,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
       unsubscribeMediaOverlay = null;
     }
     lastMediaOverlayFragment = null;
-    lastReadAloudResumePoint = null;
     clearNavigationHistory();
     readAloud.setBookLanguage(undefined);
     readAloudMediaSession.clear();
@@ -2638,13 +2626,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const pageList = activeSession.pageList ?? [];
     const trimmed = query.trim();
     if (trimmed.length === 0) {
-      announceStatus('Enter a print page number or label.');
+      announceStatus('Enter a print page number or label.', { userAction: true });
       readerView.tocPanel.focusPageJumpInput();
       return;
     }
     const match = findPageListItem(pageList, trimmed);
     if (!match) {
-      announceStatus(`Print page "${trimmed}" not found.`);
+      announceStatus(`Print page "${trimmed}" not found.`, { userAction: true });
       readerView.tocPanel.focusPageJumpInput();
       return;
     }
@@ -2656,7 +2644,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return;
     }
     if ((activeSession.pageList?.length ?? 0) === 0) {
-      announceStatus('This book does not have a print page list.');
+      announceStatus('This book does not have a print page list.', { userAction: true });
       return;
     }
     readerView.openPagesTab?.();
@@ -3172,7 +3160,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (highlightCount > 0) {
         parts.push(highlightCount === 1 ? '1 highlight' : `${highlightCount} highlights`);
       }
-      announceStatus(`Exported ${parts.join(' and ')} to ${filename}.`);
+      announceStatus(`Exported ${parts.join(' and ')} to ${filename}.`, { userAction: true });
     } catch (err) {
       announceError(`Could not export notes: ${describeError(err)}`);
     }

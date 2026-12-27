@@ -1624,6 +1624,79 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
       .toContain('Paragraph 6 describes');
   });
 
+  test('starts read-aloud from the new page after stopping and turning pages within the same chapter', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'long-tide-same-chapter-turn.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createMultiPageReflowEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+
+    // Switch to paginated mode so Next turns pages within Chapter 1
+    await page.locator('#reading-mode').selectOption('paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain('Paragraph 1 describes');
+
+    // Advance a couple of sentences on the first page
+    for (let step = 0; step < 2; step += 1) {
+      expect(await finishCurrentUtterance(page)).toBe(true);
+      await expect
+        .poll(async () => (await inspectActiveHighlight(page)).text)
+        .toContain(`Paragraph ${step + 2} describes`);
+    }
+
+    // Stop read-aloud
+    await page.locator('#read-aloud-stop').click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Turn to another page within the same chapter (Section 1 of 2)
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    const getSavedOffset = async (): Promise<number> =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem('katha:reading-position-journal');
+        if (!raw) return -1;
+        const journal = JSON.parse(raw) as {
+          activeBookId: string | null;
+          positions: Record<string, { sectionIndex: number; characterOffset: number }>;
+        };
+        if (!journal.activeBookId) return -1;
+        return journal.positions[journal.activeBookId]?.characterOffset ?? -1;
+      });
+
+    const offsetBeforeTurn = await getSavedOffset();
+    await page.locator('#next-section').click();
+    await expect.poll(getSavedOffset).toBeGreaterThan(offsetBeforeTurn);
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    // Restart read-aloud and verify it begins from a sentence on the new page rather than Paragraph 3
+    const spokenCountBeforeRestart = (await getSpeechStubSnapshot(page)).spoken.length;
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).spoken.length)
+      .toBeGreaterThan(spokenCountBeforeRestart);
+
+    const restartedText = (await getSpeechStubSnapshot(page)).spoken[spokenCountBeforeRestart]?.text ?? '';
+    const restartedMatch = /Paragraph (\d+) describes/.exec(restartedText);
+    expect(restartedMatch).not.toBeNull();
+    const restartedParagraph = Number(restartedMatch![1]);
+    expect(restartedParagraph).toBeGreaterThan(3);
+
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain(`Paragraph ${restartedParagraph} describes`);
+  });
+
   test('preserves >= 4.5:1 contrast on nested inline elements and links in active EPUB 3 SMIL highlights across high-contrast and forced-colors, and honors Highlight Off under forced colors', async ({
     page,
   }) => {
@@ -1844,5 +1917,144 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
       expect(forcedOff.activeOutlineStyle).toBe('none');
       expect(forcedOff.activeTextDecorationLine).toBe('none');
     }
+  });
+
+  test('shows visible #status-bar feedback for print-page validation and notes export during Read aloud without overflow', async ({
+    page,
+  }) => {
+    const createPageListReadAloudEpub = (): Buffer => {
+      const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+      const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:7c420001-3333-4444-8555-666677778888</dc:identifier>
+    <dc:title>The Extraordinary Chronicles of the Lantern Harbor Watchtower</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+      const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Morning Watch</a></li>
+      </ol>
+    </nav>
+    <nav epub:type="page-list">
+      <h1>Page List</h1>
+      <ol>
+        <li><a href="chapter1.xhtml#p1">1</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+      const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Morning Watch</h1>
+    <p id="p1">First sentence on the pier. Second sentence by the lighthouse!</p>
+  </body>
+</html>`;
+
+      return buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      ]);
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'lantern-status-feedback.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createPageListReadAloudEpub(),
+    });
+    await expect(
+      page.getByRole('heading', { level: 1, name: 'The Extraordinary Chronicles of the Lantern Harbor Watchtower' }),
+    ).toBeVisible();
+
+    const statusBar = page.locator('#status-bar');
+    const statusRegion = page.locator('#status-region');
+
+    // #status-bar is visibly rendered in reader mode (not collapsed to 1x1px)
+    await expect(statusBar).toBeVisible();
+    const initialBox = await statusBar.boundingBox();
+    expect(initialBox).not.toBeNull();
+    expect(initialBox!.width).toBeGreaterThan(100);
+    expect(initialBox!.height).toBeGreaterThan(20);
+
+    // Save a bookmark so Export notes is enabled
+    await page.locator('#bookmark-toggle').click();
+    await expect(statusRegion).toContainText('Bookmarked');
+
+    // Start Read aloud playback -> passive polite announcements are suppressed
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(statusRegion).toHaveAttribute('aria-live', 'off');
+
+    // 1. Invalid print page "999" during Read aloud updates visible #status-bar
+    await page.keyboard.press('Alt+KeyG');
+    const pageInput = page.getByLabel('Go to print page');
+    await expect(pageInput).toBeFocused();
+    await pageInput.fill('999');
+    await page.keyboard.press('Enter');
+
+    await expect(statusRegion).toHaveText('Print page "999" not found.');
+    await expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    const invalidPageBox = await statusBar.boundingBox();
+    expect(invalidPageBox).not.toBeNull();
+    expect(invalidPageBox!.width).toBeGreaterThan(100);
+    expect(invalidPageBox!.height).toBeGreaterThan(20);
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // 2. Export notes during Read aloud on a narrow viewport shows visible feedback and wraps without horizontal overflow
+    await page.setViewportSize({ width: 360, height: 640 });
+    await page.locator('#bookmarks-toggle').click();
+    const exportBtn = page.locator('#bookmarks-export-button');
+    await expect(exportBtn).toBeEnabled();
+    const [download] = await Promise.all([page.waitForEvent('download'), exportBtn.click()]);
+    expect(download.suggestedFilename()).toBe(
+      'the-extraordinary-chronicles-of-the-lantern-harbor-watchtower-notes.md',
+    );
+
+    await expect(statusRegion).toHaveText(
+      'Exported 1 bookmark to the-extraordinary-chronicles-of-the-lantern-harbor-watchtower-notes.md.',
+    );
+    await expect(statusRegion).toHaveAttribute('aria-live', 'polite');
+    const exportBox = await statusBar.boundingBox();
+    expect(exportBox).not.toBeNull();
+    expect(exportBox!.width).toBeGreaterThan(100);
+    expect(exportBox!.height).toBeGreaterThan(20);
+
+    const overflow = await page.evaluate(() => ({
+      scrollWidth: document.documentElement.scrollWidth,
+      innerWidth: window.innerWidth,
+    }));
+    expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
   });
 });
