@@ -1,4 +1,4 @@
-import type { AiProvider } from '../src/ai/types.ts';
+import type { AiProvider, SelectableAiProviderId } from '../src/ai/types.ts';
 import type {
   AnalyzeStoryInput,
   StoryAnalysisResult,
@@ -13,6 +13,7 @@ export interface PdncRunArgs {
   scoreFile: string;
   fixturesDir?: string;
   strictFixtures?: boolean;
+  providerId?: SelectableAiProviderId;
 }
 
 export interface PdncCharacterRecord {
@@ -123,6 +124,7 @@ export declare function listPdncNovels(corpusDir?: string): string[];
 export interface RunPdncScoringWithAiOptions extends RunPdncScoringOptions {
   fixturesDir?: string;
   strictFixtures?: boolean;
+  providerId?: SelectableAiProviderId;
   maxChapterChars?: number;
   providerForNovel?: (slug: string) => AiProvider | null;
 }
