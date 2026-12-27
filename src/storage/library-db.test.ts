@@ -1528,6 +1528,7 @@ describe('IndexedDB library storage', () => {
       enabled: false,
       provider: 'anthropic',
       apiKey: 'example-key-trim-9876',
+      apiKeys: { anthropic: 'example-key-trim-9876' },
       updatedAt: 1000,
     });
     expect(await store.getAiSettings()).toEqual(saved);
@@ -1600,10 +1601,86 @@ describe('IndexedDB library storage', () => {
       enabled: true,
       provider: 'anthropic',
       apiKey: 'example-key-model-1234',
+      apiKeys: { anthropic: 'example-key-model-1234' },
       model: 'claude-haiku-4-5',
+      models: { anthropic: 'claude-haiku-4-5' },
       updatedAt: 500,
     });
     expect(await store.getAiSettings()).toEqual(saved);
+  });
+
+  it('stores per-provider API keys and models independently and allows local provider without an API key', async () => {
+    const store = createIndexedDbLibraryStore('katha-ai-multiprovider-db', createMockIdbFactory());
+
+    // Save Anthropic key and model
+    await store.saveAiSettings({
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'sk-ant-test-key-1111',
+      model: 'claude-sonnet-5-6',
+      updatedAt: 100,
+    });
+
+    // Save OpenAI key and model: Anthropic key and model must be preserved
+    const afterOpenAi = await store.saveAiSettings({
+      enabled: true,
+      provider: 'openai',
+      apiKey: 'sk-proj-test-key-2222',
+      model: 'gpt-4.1-mini',
+      updatedAt: 200,
+    });
+    expect(afterOpenAi.provider).toBe('openai');
+    expect(afterOpenAi.apiKey).toBe('sk-proj-test-key-2222');
+    expect(afterOpenAi.apiKeys).toEqual({
+      anthropic: 'sk-ant-test-key-1111',
+      openai: 'sk-proj-test-key-2222',
+    });
+    expect(afterOpenAi.models).toEqual({
+      anthropic: 'claude-sonnet-5-6',
+      openai: 'gpt-4.1-mini',
+    });
+
+    // Cloud provider without a key cannot be enabled
+    const googleWithoutKey = await store.saveAiSettings({
+      enabled: true,
+      provider: 'google',
+      apiKey: null,
+      model: 'gemini-2.5-flash',
+      updatedAt: 300,
+    });
+    expect(googleWithoutKey.enabled).toBe(false);
+    expect(googleWithoutKey.apiKey).toBeNull();
+    expect(googleWithoutKey.apiKeys?.anthropic).toBe('sk-ant-test-key-1111');
+    expect(googleWithoutKey.apiKeys?.openai).toBe('sk-proj-test-key-2222');
+
+    // Local provider CAN be enabled without an API key, and persists host + port
+    const localEnabled = await store.saveAiSettings({
+      enabled: true,
+      provider: 'local',
+      apiKey: null,
+      model: 'llama3.2',
+      localHost: '127.0.0.1',
+      localPort: 1234,
+      updatedAt: 400,
+    });
+    expect(localEnabled.enabled).toBe(true);
+    expect(localEnabled.provider).toBe('local');
+    expect(localEnabled.apiKey).toBeNull();
+    expect(localEnabled.localHost).toBe('127.0.0.1');
+    expect(localEnabled.localPort).toBe(1234);
+    expect(localEnabled.apiKeys?.anthropic).toBe('sk-ant-test-key-1111');
+    expect(localEnabled.apiKeys?.openai).toBe('sk-proj-test-key-2222');
+    expect(await store.getAiSettings()).toEqual(localEnabled);
+
+    // Removing only OpenAI's key preserves Anthropic's key
+    const removedOpenAi = await store.saveAiSettings({
+      enabled: false,
+      provider: 'openai',
+      apiKey: null,
+      updatedAt: 500,
+    });
+    expect(removedOpenAi.apiKey).toBeNull();
+    expect(removedOpenAi.apiKeys).toEqual({ anthropic: 'sk-ant-test-key-1111' });
   });
 
   it('masks API keys safely and never leaks the key in storage errors', async () => {

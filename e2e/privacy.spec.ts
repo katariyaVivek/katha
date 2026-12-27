@@ -75,7 +75,7 @@ test.describe('privacy and Content Security Policy', () => {
     expect(directives.get('script-src')).toBe("'self'");
     expect(directives.get('style-src')).toBe("'self' blob:");
     expect(directives.get('connect-src')).toBe(
-      "'self' https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com https://api.stability.ai",
+      "'self' https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com https://api.stability.ai https://openrouter.ai https://api.groq.com https://api.mistral.ai https://api.deepseek.com https://api.x.ai https://api.together.xyz http://localhost:* http://127.0.0.1:*",
     );
     expect(directives.get('base-uri')).toBe("'self'");
     expect(directives.get('form-action')).toBe("'self'");

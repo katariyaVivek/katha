@@ -1110,4 +1110,114 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       replayed.scores['pdnc.mapEdgeAgreement.ai']?.value,
     );
   });
+
+  it('supports recording and replaying per-provider fixtures (OpenAI, Gemini) without altering rule-based or Anthropic scores', async () => {
+    // Secret scrubbing catches OpenAI, Gemini, Groq, xAI, and header patterns
+    expect(() => assertFixtureContainsNoSecrets('{"key":"sk-proj-abcdef123456"}')).toThrow();
+    expect(() => assertFixtureContainsNoSecrets('{"key":"AIzaSyAbcdef123456789012345"}')).toThrow();
+    expect(() => assertFixtureContainsNoSecrets('{"header":"x-goog-api-key"}')).toThrow();
+    expect(() => assertFixtureContainsNoSecrets('{"header":"Authorization: Bearer secret"}')).toThrow();
+
+    // CLI arg parsing for --provider, --local-host, --local-port
+    const openAiArgs = parseRecordArgs(['--provider', 'openai']);
+    expect(openAiArgs.providerId).toBe('openai');
+    expect(openAiArgs.fixturesDir).toBe(join('scores/fixtures/pdnc', 'openai'));
+    expect(openAiArgs.model).toBe('gpt-4.1');
+
+    const localArgs = parseRecordArgs(['--provider=local', '--local-host=127.0.0.1', '--local-port=1234']);
+    expect(localArgs.providerId).toBe('local');
+    expect(localArgs.localHost).toBe('127.0.0.1');
+    expect(localArgs.localPort).toBe(1234);
+
+    // Record OpenAI fixtures into fixturesDir/openai using a mocked OpenAI fetch
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const fixturesDir = join(dir, 'fixtures');
+    const q1 = '"Check the compass," said Clara Vane.';
+    const q2 = '"Steady north," replied Captain Orlov.';
+    const text = `CHAPTER I\n\nClara Vane stood beside Captain Orlov.\n\n${q1}\n\n${q2}\n`;
+    const q1Start = text.indexOf('"Check the compass,"');
+    const q1End = q1Start + '"Check the compass,"'.length;
+    const q2Start = text.indexOf('"Steady north,"');
+    const q2End = q2Start + '"Steady north,"'.length;
+
+    writeSyntheticNovel(corpusDir, 'MultiProviderTestNovel', {
+      text,
+      characterRows: [
+        'c1,Clara Vane,"[\'Clara Vane\', \'Clara\']",F,major',
+        'c2,Captain Orlov,"[\'Captain Orlov\', \'Orlov\']",M,major',
+      ],
+      quotationRows: [
+        `Q1,"Check the compass,",[],"[[${q1Start}, ${q1End}]]",Clara Vane,"['Captain Orlov']",Explicit,,[],[],[]`,
+        `Q2,"Steady north,",[],"[[${q2Start}, ${q2End}]]",Captain Orlov,"['Clara Vane']",Explicit,,[],[],[]`,
+      ],
+    });
+
+    const mockOpenAiFetch: typeof fetch = vi.fn(async (_input, init) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        messages?: Array<{ content?: string }>;
+      };
+      const userPrompt = body.messages?.[1]?.content ?? '';
+      const qIds = Array.from(userPrompt.matchAll(/"id":\s*"(q-\d+)"/g)).map((m) => m[1]!);
+      const responseObj = {
+        provider: 'openai',
+        model: 'gpt-4.1-mini',
+        source: 'ai',
+        speakerSuggestions: [
+          {
+            quoteId: qIds[0] ?? 'q-1',
+            speaker: 'Clara Vane',
+            characterId: null,
+            confidence: 'high',
+            addressee: 'Captain Orlov',
+            addresseeCharacterId: null,
+            addresseeConfidence: 'high',
+          },
+          {
+            quoteId: qIds[1] ?? 'q-2',
+            speaker: 'Captain Orlov',
+            characterId: null,
+            confidence: 'high',
+            addressee: 'Clara Vane',
+            addresseeCharacterId: null,
+            addresseeConfidence: 'high',
+          },
+        ],
+        characterSuggestions: [],
+      };
+      return new Response(
+        JSON.stringify({
+          model: 'gpt-4.1-mini',
+          choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(responseObj) } }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      );
+    });
+
+    const recorded = await recordPdncAiFixtures({
+      corpusDir,
+      providerId: 'openai',
+      fixturesDir: join(fixturesDir, 'openai'),
+      apiKey: 'sk-proj-test-pdnc-openai-1234',
+      fetch: mockOpenAiFetch,
+      quiet: true,
+    });
+    expect(recorded.skipped).toBe(false);
+    expect(recorded.chaptersRecorded).toBeGreaterThan(0);
+
+    // Replay corpus: emits per-provider metrics alongside rule-based & default AI metrics
+    const replayed = await runPdncScoringWithAi({
+      corpusDir,
+      fixturesDir,
+      scoreFile: join(dir, 'scores.json'),
+      quiet: true,
+    });
+    expect(replayed.scores['pdnc.speakerAccuracy.ai.openai']?.value).toBe(1);
+    expect(replayed.scores['pdnc.speakerAccuracy.ai.openai.dev']?.value).toBe(1);
+    expect(replayed.scores['pdnc.mapEdgeAgreement.ai.openai']?.value).toBeGreaterThan(0);
+    // Default Anthropic AI score unaffected (rule fallback when root fixturesDir has no Anthropic files)
+    expect(replayed.scores['pdnc.speakerAccuracy.ai']?.value).toBe(
+      replayed.scores['pdnc.speakerAccuracy']?.value,
+    );
+  });
 });

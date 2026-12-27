@@ -1,7 +1,15 @@
 import {
-  DEFAULT_ANTHROPIC_MODEL,
-  normalizeAnthropicModel,
-} from '../ai/anthropic-models';
+  DEFAULT_LOCAL_AI_HOST,
+  DEFAULT_LOCAL_AI_PORT,
+  DEFAULT_TEXT_AI_PROVIDER,
+  getTextAiProviderDisplayName,
+  normalizeLocalAiHost,
+  normalizeLocalAiPort,
+  normalizeTextAiModel,
+  normalizeTextAiProvider,
+  providerRequiresApiKey,
+  type LocalAiHost,
+} from '../ai/text-provider-catalog';
 import {
   buildAiRelationCorrectionKey,
   EMPTY_AI_BOOK_CORRECTIONS,
@@ -24,6 +32,7 @@ import type {
   AiProvider,
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
+  SelectableAiProviderId,
 } from '../ai/types';
 import { appTitle } from '../app';
 import { createStoryAnalysisRunner, type StoryAnalysisOptions } from '../analysis/analysis-runner';
@@ -224,6 +233,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let preferredReadAloudRate: number = initialPrefs.readAloudRate ?? DEFAULT_READ_ALOUD_RATE;
   let preferredReadAloudVoiceURI: string | undefined = initialPrefs.readAloudVoiceURI;
   let currentAiSettings: StoredAiSettings | null = null;
+  let selectedAiProvider: SelectableAiProviderId = DEFAULT_TEXT_AI_PROVIDER;
+  let selectedAiModel: string = normalizeTextAiModel(DEFAULT_TEXT_AI_PROVIDER, undefined);
+  let selectedLocalAiHost: LocalAiHost = DEFAULT_LOCAL_AI_HOST;
+  let selectedLocalAiPort: number = DEFAULT_LOCAL_AI_PORT;
   let currentIllustrationSettings: StoredIllustrationSettings | null = null;
   let selectedImageProvider: SelectableImageProviderId = DEFAULT_IMAGE_PROVIDER;
   let selectedImageModel: string = DEFAULT_IMAGE_MODEL;
@@ -609,8 +622,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onToggleAiEnabled: (enabled) => {
         void handleToggleAiEnabled(enabled);
       },
+      onSelectAiProvider: (provider) => {
+        void handleSelectAiProvider(provider);
+      },
       onSelectAiModel: (model) => {
         void handleSelectAiModel(model);
+      },
+      onChangeLocalAiConfig: (config) => {
+        void handleChangeLocalAiConfig(config);
       },
       onTestAiKey: () => {
         void handleTestAiKey();
@@ -1265,10 +1284,69 @@ export function initKathaApp(options?: AppControllerOptions): void {
     return Math.max(0, Math.floor(position.characterOffset));
   };
 
-  const isAiAssistanceActive = (): boolean =>
-    currentAiSettings?.enabled === true &&
-    typeof currentAiSettings.apiKey === 'string' &&
-    currentAiSettings.apiKey.trim().length > 0;
+  const getStoredAiKeyForProvider = (
+    settings: StoredAiSettings | null,
+    provider: SelectableAiProviderId,
+  ): string | null => {
+    if (!settings) {
+      return null;
+    }
+    const fromMap = settings.apiKeys?.[provider];
+    if (typeof fromMap === 'string' && fromMap.trim().length > 0) {
+      return fromMap.trim();
+    }
+    if (
+      settings.provider === provider &&
+      typeof settings.apiKey === 'string' &&
+      settings.apiKey.trim().length > 0
+    ) {
+      return settings.apiKey.trim();
+    }
+    return null;
+  };
+
+  const getStoredAiModelForProvider = (
+    settings: StoredAiSettings | null,
+    provider: SelectableAiProviderId,
+  ): string => {
+    const fromMap = settings?.models?.[provider];
+    if (typeof fromMap === 'string' && fromMap.trim().length > 0) {
+      return normalizeTextAiModel(provider, fromMap);
+    }
+    if (
+      settings?.provider === provider &&
+      typeof settings.model === 'string' &&
+      settings.model.trim().length > 0
+    ) {
+      return normalizeTextAiModel(provider, settings.model);
+    }
+    return normalizeTextAiModel(provider, undefined);
+  };
+
+  const isAiAssistanceActive = (): boolean => {
+    if (currentAiSettings?.enabled !== true) {
+      return false;
+    }
+    const provider = normalizeTextAiProvider(currentAiSettings.provider);
+    if (!providerRequiresApiKey(provider)) {
+      return true;
+    }
+    return getStoredAiKeyForProvider(currentAiSettings, provider) !== null;
+  };
+
+  const getActiveAiPositionTag = (): string => {
+    if (!isAiAssistanceActive() || !currentAiSettings) {
+      return 'off';
+    }
+    const provider = normalizeTextAiProvider(currentAiSettings.provider);
+    const model = getStoredAiModelForProvider(currentAiSettings, provider);
+    if (provider === 'local') {
+      const host = normalizeLocalAiHost(currentAiSettings.localHost ?? selectedLocalAiHost);
+      const port = normalizeLocalAiPort(currentAiSettings.localPort ?? selectedLocalAiPort);
+      return `${provider}:${host}:${port}:${model}`;
+    }
+    return `${provider}:${model}`;
+  };
 
   const cancelInFlightAiAnalysis = (): void => {
     if (aiAnalysisAbortController) {
@@ -1293,7 +1371,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let aiStoryModulesPromise:
     | Promise<
         [
-          typeof import('../ai/anthropic-provider'),
+          typeof import('../ai/text-providers'),
           typeof import('../ai/fixture-provider'),
           typeof import('../ai/story-refinement'),
           typeof import('../analysis/quotations'),
@@ -1303,7 +1381,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const loadAiStoryModules = () => {
     if (!aiStoryModulesPromise) {
       aiStoryModulesPromise = Promise.all([
-        import('../ai/anthropic-provider'),
+        import('../ai/text-providers'),
         import('../ai/fixture-provider'),
         import('../ai/story-refinement'),
         import('../analysis/quotations'),
@@ -1332,7 +1410,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (typeof options?.aiProviderFactory === 'function') {
       return options.aiProviderFactory(currentAiSettings);
     }
-    const [anthropicMod, fixtureMod] = await loadAiStoryModules();
+    const [textProvidersMod, fixtureMod] = await loadAiStoryModules();
     const testFixtures = (globalThis as GlobalWithAiTestFixtures).__KATHA_AI_TEST_FIXTURES__;
     if (Array.isArray(testFixtures)) {
       return fixtureMod.createFixtureAiProvider(testFixtures);
@@ -1348,13 +1426,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
         },
       };
     }
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const provider = normalizeTextAiProvider(currentAiSettings.provider);
+    if (provider !== 'local' && typeof navigator !== 'undefined' && navigator.onLine === false) {
       return null;
     }
-    return anthropicMod.createAnthropicAiProvider({
+    const apiKey = getStoredAiKeyForProvider(currentAiSettings, provider);
+    const model = getStoredAiModelForProvider(currentAiSettings, provider);
+    const localHost = normalizeLocalAiHost(currentAiSettings.localHost ?? selectedLocalAiHost);
+    const localPort = normalizeLocalAiPort(currentAiSettings.localPort ?? selectedLocalAiPort);
+    return textProvidersMod.createTextAiProvider({
+      provider,
       enabled: true,
-      apiKey: currentAiSettings.apiKey!,
-      model: normalizeAnthropicModel(currentAiSettings.model),
+      apiKey,
+      model,
+      localHost,
+      localPort,
     });
   };
 
@@ -1393,7 +1479,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   ): Promise<readonly WhosWhoCharacter[]> => {
     const cutoffOffset = getWhosWhoCutoffOffset(position);
     const aiEnabled = isAiAssistanceActive();
-    const aiModelTag = aiEnabled ? normalizeAnthropicModel(currentAiSettings?.model) : 'off';
+    const aiModelTag = getActiveAiPositionTag();
     const positionKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${cutoffOffset}:ai=${aiModelTag}`;
 
     if (lastWhosWhoPositionKey === positionKey && inFlightWhosWhoPromise === null) {
@@ -1545,11 +1631,23 @@ export function initKathaApp(options?: AppControllerOptions): void {
                   ruleBasedAttributions: chapterAttributions,
                 });
                 const requestKey = fixtureMod.computeAiRequestKey(request);
-                const cacheKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}`;
+                const activeProvider = normalizeTextAiProvider(currentAiSettings?.provider);
+                const activeModel = getStoredAiModelForProvider(currentAiSettings, activeProvider);
+                const hasCustomTestProvider =
+                  (globalThis as GlobalWithAiTestFixtures).__KATHA_AI_TEST_FIXTURES__ !== undefined ||
+                  typeof options?.aiProviderFactory === 'function';
+                const matchesActiveAiConfig = (resp: AiStoryAnalysisResponse): boolean =>
+                  hasCustomTestProvider ||
+                  (resp.provider === activeProvider && resp.model === activeModel);
+                const cacheKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${activeProvider}:${activeModel}`;
 
                 let rawAiResponse: AiStoryAnalysisResponse | null = null;
                 const memCached = aiChapterMemoryCache.get(cacheKey);
-                if (memCached && memCached.requestKey === requestKey) {
+                if (
+                  memCached &&
+                  memCached.requestKey === requestKey &&
+                  matchesActiveAiConfig(memCached.response)
+                ) {
                   rawAiResponse = memCached.response;
                 } else if (bookId && typeof store.getAiChapterCache === 'function') {
                   const dbCached = await store
@@ -1558,7 +1656,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
                   if (activeSession !== session || token !== whosWhoRequestToken) {
                     return currentWhosWhoCharacters;
                   }
-                  if (dbCached && dbCached.requestKey === requestKey) {
+                  if (
+                    dbCached &&
+                    dbCached.requestKey === requestKey &&
+                    matchesActiveAiConfig(dbCached.response)
+                  ) {
                     rawAiResponse = dbCached.response;
                     aiChapterMemoryCache.set(cacheKey, {
                       requestKey,
@@ -1829,7 +1931,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
 
     const cutoffOffset = getWhosWhoCutoffOffset(position);
-    const aiModelTag = isAiAssistanceActive() ? normalizeAnthropicModel(currentAiSettings?.model) : 'off';
+    const aiModelTag = getActiveAiPositionTag();
     const positionKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${cutoffOffset}:ai=${aiModelTag}`;
     if (lastWhosWhoPositionKey === positionKey && inFlightWhosWhoPromise === null) {
       return;
@@ -3544,7 +3646,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   });
 
-  let selectedAiModel: string = DEFAULT_ANTHROPIC_MODEL;
   let aiTestState: { status: 'idle' | 'testing' | 'success' | 'error'; message: string } = {
     status: 'idle',
     message: '',
@@ -3559,18 +3660,26 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const syncAiSettingsView = (): void => {
-    const hasKey = currentAiSettings?.apiKey !== null && currentAiSettings?.apiKey !== undefined;
-    const enabled = hasKey && currentAiSettings?.enabled === true;
+    const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
+    const hasKey = activeKey !== null;
+    const canEnable = !providerRequiresApiKey(selectedAiProvider) || hasKey;
+    const enabled =
+      canEnable &&
+      currentAiSettings?.enabled === true &&
+      normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider;
     readerView.setAiSettings?.({
       enabled,
       hasKey,
-      maskedKey: hasKey ? maskApiKey(currentAiSettings?.apiKey) : '',
+      maskedKey: hasKey ? maskApiKey(activeKey) : '',
+      provider: selectedAiProvider,
       model: selectedAiModel,
-      testState: hasKey ? aiTestState : { status: 'idle', message: '' },
+      localHost: selectedLocalAiHost,
+      localPort: selectedLocalAiPort,
+      testState: canEnable ? aiTestState : { status: 'idle', message: '' },
       requestCount: aiRequestCount,
     });
     readerView.whosWhoPanel?.setAiStatus?.({
-      enabled,
+      enabled: isAiAssistanceActive(),
       requestCount: aiRequestCount,
     });
   };
@@ -3578,18 +3687,65 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const loadAiSettingsFromStorage = async (): Promise<void> => {
     if (typeof store.getAiSettings !== 'function') {
       currentAiSettings = null;
-      selectedAiModel = DEFAULT_ANTHROPIC_MODEL;
+      selectedAiProvider = DEFAULT_TEXT_AI_PROVIDER;
+      selectedAiModel = normalizeTextAiModel(DEFAULT_TEXT_AI_PROVIDER, undefined);
+      selectedLocalAiHost = DEFAULT_LOCAL_AI_HOST;
+      selectedLocalAiPort = DEFAULT_LOCAL_AI_PORT;
       syncAiSettingsView();
       return;
     }
     try {
       currentAiSettings = await store.getAiSettings();
-      selectedAiModel = normalizeAnthropicModel(currentAiSettings?.model);
+      selectedAiProvider = normalizeTextAiProvider(currentAiSettings?.provider);
+      selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
+      selectedLocalAiHost = normalizeLocalAiHost(currentAiSettings?.localHost);
+      selectedLocalAiPort = normalizeLocalAiPort(currentAiSettings?.localPort);
     } catch {
       currentAiSettings = null;
-      selectedAiModel = DEFAULT_ANTHROPIC_MODEL;
+      selectedAiProvider = DEFAULT_TEXT_AI_PROVIDER;
+      selectedAiModel = normalizeTextAiModel(DEFAULT_TEXT_AI_PROVIDER, undefined);
+      selectedLocalAiHost = DEFAULT_LOCAL_AI_HOST;
+      selectedLocalAiPort = DEFAULT_LOCAL_AI_PORT;
     }
     syncAiSettingsView();
+  };
+
+  const handleSelectAiProvider = async (provider: SelectableAiProviderId): Promise<void> => {
+    const nextProvider = normalizeTextAiProvider(provider);
+    const providerLabel = getTextAiProviderDisplayName(nextProvider);
+    cancelInFlightAiTest();
+    aiTestState = { status: 'idle', message: '' };
+    selectedAiProvider = nextProvider;
+    selectedAiModel = getStoredAiModelForProvider(currentAiSettings, nextProvider);
+
+    if (currentAiSettings && typeof store.saveAiSettings === 'function') {
+      const nextKey = getStoredAiKeyForProvider(currentAiSettings, nextProvider);
+      const canKeepEnabled =
+        currentAiSettings.enabled === true && (!providerRequiresApiKey(nextProvider) || nextKey !== null);
+      try {
+        currentAiSettings = await store.saveAiSettings({
+          enabled: canKeepEnabled,
+          provider: nextProvider,
+          apiKey: nextKey,
+          model: selectedAiModel,
+          localHost: selectedLocalAiHost,
+          localPort: selectedLocalAiPort,
+        });
+        selectedAiProvider = normalizeTextAiProvider(currentAiSettings.provider);
+        selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
+      } catch {
+        // Keep in-memory selection even if persistence fails.
+      }
+    }
+
+    syncAiSettingsView();
+    if (activeSession) {
+      lastWhosWhoPositionKey = null;
+      if (readerView.isWhosWhoOpen?.()) {
+        scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+      }
+    }
+    announceStatus(`Selected ${providerLabel} as AI provider.`);
   };
 
   const handleSaveAiKey = async (apiKey: string): Promise<void> => {
@@ -3597,30 +3753,37 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (trimmed.length === 0) {
       return;
     }
+    const providerLabel = getTextAiProviderDisplayName(selectedAiProvider);
     cancelInFlightAiTest();
     aiTestState = { status: 'idle', message: '' };
     if (typeof store.saveAiSettings !== 'function') {
-      announceError('Could not save Anthropic API key because browser storage is unavailable.');
+      announceError(`Could not save ${providerLabel} API key because browser storage is unavailable.`);
       return;
     }
     try {
-      const nextEnabled = currentAiSettings?.enabled === true;
+      const nextEnabled =
+        currentAiSettings?.enabled === true &&
+        normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider;
       currentAiSettings = await store.saveAiSettings({
         enabled: nextEnabled,
-        provider: 'anthropic',
+        provider: selectedAiProvider,
         apiKey: trimmed,
         model: selectedAiModel,
+        localHost: selectedLocalAiHost,
+        localPort: selectedLocalAiPort,
       });
-      selectedAiModel = normalizeAnthropicModel(currentAiSettings.model ?? selectedAiModel);
+      selectedAiProvider = normalizeTextAiProvider(currentAiSettings.provider);
+      selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
       syncAiSettingsView();
-      announceStatus('Saved Anthropic API key in this browser. No network call was made.');
+      announceStatus(`Saved ${providerLabel} API key in this browser. No network call was made.`);
     } catch {
-      announceError('Could not save Anthropic API key to browser storage.');
+      announceError(`Could not save ${providerLabel} API key to browser storage.`);
     }
   };
 
   const handleToggleAiEnabled = async (enabled: boolean): Promise<void> => {
-    if (!currentAiSettings?.apiKey) {
+    const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
+    if (providerRequiresApiKey(selectedAiProvider) && !activeKey) {
       syncAiSettingsView();
       return;
     }
@@ -3632,9 +3795,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     try {
       currentAiSettings = await store.saveAiSettings({
         enabled,
-        provider: currentAiSettings.provider,
-        apiKey: currentAiSettings.apiKey,
+        provider: selectedAiProvider,
+        apiKey: activeKey,
         model: selectedAiModel,
+        localHost: selectedLocalAiHost,
+        localPort: selectedLocalAiPort,
       });
       syncAiSettingsView();
       if (activeSession) {
@@ -3651,11 +3816,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleSelectAiModel = async (model: string): Promise<void> => {
-    const normalized = normalizeAnthropicModel(model);
+    const normalized = normalizeTextAiModel(selectedAiProvider, model);
+    const providerLabel = getTextAiProviderDisplayName(selectedAiProvider);
     cancelInFlightAiTest();
     aiTestState = { status: 'idle', message: '' };
     selectedAiModel = normalized;
-    if (!currentAiSettings?.apiKey) {
+    const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
+    if (!currentAiSettings && providerRequiresApiKey(selectedAiProvider)) {
       syncAiSettingsView();
       return;
     }
@@ -3665,27 +3832,80 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return;
     }
     try {
+      const nextEnabled =
+        currentAiSettings?.enabled === true &&
+        normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider &&
+        (!providerRequiresApiKey(selectedAiProvider) || activeKey !== null);
       currentAiSettings = await store.saveAiSettings({
-        enabled: currentAiSettings.enabled,
-        provider: currentAiSettings.provider,
-        apiKey: currentAiSettings.apiKey,
+        enabled: nextEnabled,
+        provider: selectedAiProvider,
+        apiKey: activeKey,
         model: normalized,
+        localHost: selectedLocalAiHost,
+        localPort: selectedLocalAiPort,
       });
-      selectedAiModel = normalizeAnthropicModel(currentAiSettings.model ?? normalized);
+      selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
       syncAiSettingsView();
-      announceStatus(`Selected Anthropic model ${selectedAiModel}.`);
+      if (activeSession && isAiAssistanceActive()) {
+        lastWhosWhoPositionKey = null;
+        if (readerView.isWhosWhoOpen?.()) {
+          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+        }
+      }
+      announceStatus(`Selected ${providerLabel} model ${selectedAiModel}.`);
     } catch {
       syncAiSettingsView();
       announceError('Could not save AI model choice to browser storage.');
     }
   };
 
+  const handleChangeLocalAiConfig = async (config: {
+    readonly host: LocalAiHost;
+    readonly port: number;
+  }): Promise<void> => {
+    const host = normalizeLocalAiHost(config.host);
+    const port = normalizeLocalAiPort(config.port);
+    cancelInFlightAiTest();
+    aiTestState = { status: 'idle', message: '' };
+    selectedLocalAiHost = host;
+    selectedLocalAiPort = port;
+    if (typeof store.saveAiSettings === 'function' && (currentAiSettings || selectedAiProvider === 'local')) {
+      const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
+      const nextEnabled =
+        currentAiSettings?.enabled === true &&
+        normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider &&
+        (!providerRequiresApiKey(selectedAiProvider) || activeKey !== null);
+      try {
+        currentAiSettings = await store.saveAiSettings({
+          enabled: nextEnabled,
+          provider: selectedAiProvider,
+          apiKey: activeKey,
+          model: selectedAiModel,
+          localHost: host,
+          localPort: port,
+        });
+      } catch {
+        // Keep in-memory local host/port selection.
+      }
+    }
+    syncAiSettingsView();
+    if (activeSession && isAiAssistanceActive() && selectedAiProvider === 'local') {
+      lastWhosWhoPositionKey = null;
+      if (readerView.isWhosWhoOpen?.()) {
+        scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+      }
+    }
+    announceStatus(`Updated local AI endpoint to http://${host}:${port}.`);
+  };
+
   const handleTestAiKey = async (): Promise<void> => {
-    const apiKey = currentAiSettings?.apiKey ?? null;
-    if (!apiKey) {
+    const provider = selectedAiProvider;
+    const providerLabel = getTextAiProviderDisplayName(provider);
+    const apiKey = getStoredAiKeyForProvider(currentAiSettings, provider);
+    if (providerRequiresApiKey(provider) && !apiKey) {
       aiTestState = {
         status: 'error',
-        message: 'Save an Anthropic API key before testing the connection.',
+        message: `Save a ${providerLabel} API key before testing the connection.`,
       };
       syncAiSettingsView();
       return;
@@ -3698,16 +3918,22 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
     aiTestState = {
       status: 'testing',
-      message: `Testing Anthropic API key with ${modelToTest}…`,
+      message:
+        provider === 'local'
+          ? `Testing local server at http://${selectedLocalAiHost}:${selectedLocalAiPort} with ${modelToTest}…`
+          : `Testing ${providerLabel} API key with ${modelToTest}…`,
     };
     syncAiSettingsView();
 
-    let anthropicMod: typeof import('../ai/anthropic-provider') | null = null;
+    let textProvidersMod: typeof import('../ai/text-providers') | null = null;
     try {
-      anthropicMod = await import('../ai/anthropic-provider');
-      const result = await anthropicMod.testAnthropicApiKey({
+      textProvidersMod = await import('../ai/text-providers');
+      const result = await textProvidersMod.testTextAiProviderConnection({
+        provider,
         apiKey,
         model: modelToTest,
+        localHost: selectedLocalAiHost,
+        localPort: selectedLocalAiPort,
         signal: controller.signal,
       });
       if (aiTestAbortController !== controller) {
@@ -3724,17 +3950,25 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       aiTestAbortController = null;
-      if (anthropicMod && err instanceof anthropicMod.AnthropicProviderError && err.code === 'ABORTED') {
+      if (
+        textProvidersMod &&
+        err instanceof textProvidersMod.TextAiProviderError &&
+        err.code === 'ABORTED'
+      ) {
         aiTestState = { status: 'idle', message: '' };
         syncAiSettingsView();
         return;
       }
+      const fallbackMsg =
+        provider === 'local'
+          ? `Could not reach your local AI server at http://${selectedLocalAiHost}:${selectedLocalAiPort}.`
+          : `Could not verify your ${providerLabel} API key. Please try again.`;
       const message =
-        anthropicMod && err instanceof anthropicMod.AnthropicProviderError
+        textProvidersMod && err instanceof textProvidersMod.TextAiProviderError
           ? err.message
-          : anthropicMod
-            ? anthropicMod.redactApiKey('Could not verify your Anthropic API key. Please try again.', apiKey)
-            : 'Could not verify your Anthropic API key. Please try again.';
+          : textProvidersMod
+            ? textProvidersMod.redactApiKey(fallbackMsg, apiKey)
+            : fallbackMsg;
       aiTestState = {
         status: 'error',
         message,
@@ -3744,16 +3978,35 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleRemoveAiKey = async (): Promise<void> => {
+    const providerLabel = getTextAiProviderDisplayName(selectedAiProvider);
     cancelInFlightAiTest();
     aiTestState = { status: 'idle', message: '' };
-    if (typeof store.clearAiSettings !== 'function') {
+    const otherSavedKeys = Object.entries(currentAiSettings?.apiKeys ?? {}).filter(
+      ([keyProvider, val]) =>
+        keyProvider !== selectedAiProvider && typeof val === 'string' && val.trim().length > 0,
+    );
+    const shouldPreserveOtherProviders =
+      otherSavedKeys.length > 0 && typeof store.saveAiSettings === 'function';
+
+    if (!shouldPreserveOtherProviders && typeof store.clearAiSettings !== 'function') {
       currentAiSettings = null;
       syncAiSettingsView();
       return;
     }
     try {
-      await store.clearAiSettings();
-      currentAiSettings = null;
+      if (shouldPreserveOtherProviders) {
+        currentAiSettings = await store.saveAiSettings!({
+          enabled: false,
+          provider: selectedAiProvider,
+          apiKey: null,
+          model: selectedAiModel,
+          localHost: selectedLocalAiHost,
+          localPort: selectedLocalAiPort,
+        });
+      } else {
+        await store.clearAiSettings!();
+        currentAiSettings = null;
+      }
       cancelInFlightAiAnalysis();
       syncAiSettingsView();
       if (activeSession) {
@@ -3762,9 +4015,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
           scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
         }
       }
-      announceStatus('Removed Anthropic API key from this browser. AI assistance is off.');
+      announceStatus(`Removed ${providerLabel} API key from this browser. AI assistance is off.`);
     } catch {
-      announceError('Could not remove Anthropic API key from browser storage.');
+      announceError(`Could not remove ${providerLabel} API key from browser storage.`);
     }
   };
 

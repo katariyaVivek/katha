@@ -688,9 +688,20 @@ describe('browser image providers (OpenAI, Google Imagen, Stability AI)', () => 
         "'self'",
         'https://api.anthropic.com',
         ...ALLOWED_IMAGE_PROVIDER_ORIGINS,
+        'https://openrouter.ai',
+        'https://api.groq.com',
+        'https://api.mistral.ai',
+        'https://api.deepseek.com',
+        'https://api.x.ai',
+        'https://api.together.xyz',
+        'http://localhost:*',
+        'http://127.0.0.1:*',
       ].join(' ');
-      expect(directives.get('connect-src')).toBe(expectedConnectSrc);
-      expect(directives.get('connect-src')).not.toContain('*');
+      const connectSrc = directives.get('connect-src')!;
+      expect(connectSrc).toBe(expectedConnectSrc);
+      expect(connectSrc).not.toMatch(/(?:^|\s)\*(?:\s|$)/);
+      expect(connectSrc).not.toContain('*.');
+      expect(connectSrc).not.toMatch(/(?:^|\s)https?:(?:\s|$)/i);
 
       // Nothing else in the CSP changed
       expect(directives.get('default-src')).toBe("'self'");

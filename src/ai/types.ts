@@ -8,7 +8,22 @@ import type {
   QuotationAttribution,
 } from '../analysis/types.ts';
 
-export type AiProviderId = 'anthropic' | 'fixture';
+export type OpenAiCompatiblePresetId =
+  | 'openrouter'
+  | 'groq'
+  | 'mistral'
+  | 'deepseek'
+  | 'xai'
+  | 'together';
+
+export type SelectableAiProviderId =
+  | 'anthropic'
+  | 'openai'
+  | 'google'
+  | OpenAiCompatiblePresetId
+  | 'local';
+
+export type AiProviderId = SelectableAiProviderId | 'fixture';
 
 export type AiSuggestionConfidence = 'high' | 'medium' | 'low';
 

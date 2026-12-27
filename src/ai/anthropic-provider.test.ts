@@ -833,9 +833,9 @@ describe('CSP boundary between app shell (index.html) and book frames (STRICT_EP
       }
     }
 
-    // App shell CSP opens connect-src ONLY to the exact optional BYO-key AI and image provider origins
+    // App shell CSP opens connect-src ONLY to the exact optional BYO-key AI, image provider, and loopback origins
     expect(directives.get('connect-src')).toBe(
-      "'self' https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com https://api.stability.ai",
+      "'self' https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com https://api.stability.ai https://openrouter.ai https://api.groq.com https://api.mistral.ai https://api.deepseek.com https://api.x.ai https://api.together.xyz http://localhost:* http://127.0.0.1:*",
     );
     expect(directives.get('default-src')).toBe("'self'");
     expect(directives.get('script-src')).toBe("'self'");

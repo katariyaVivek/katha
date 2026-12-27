@@ -1,3 +1,4 @@
+import { isAiProviderId } from './text-provider-catalog.ts';
 import type {
   AiCharacterSuggestion,
   AiProvider,
@@ -180,8 +181,8 @@ export function validateAiStoryAnalysisResponse(value: unknown): AiStoryAnalysis
     throw new Error('Invalid AI story analysis response: expected an object.');
   }
   const record = value as Record<string, unknown>;
-  if (record.provider !== 'anthropic' && record.provider !== 'fixture') {
-    throw new Error('Invalid AI story analysis response: provider must be "anthropic" or "fixture".');
+  if (!isAiProviderId(record.provider)) {
+    throw new Error('Invalid AI story analysis response: unsupported provider.');
   }
   if (typeof record.model !== 'string' || record.model.trim().length === 0) {
     throw new Error('Invalid AI story analysis response: model must be a non-empty string.');

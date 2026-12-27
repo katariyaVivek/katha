@@ -340,9 +340,9 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     expect(bookCsp).toContain("connect-src 'none'");
     expect(bookCsp).not.toContain('api.anthropic.com');
 
-    // Model selector defaults to claude-sonnet-5-6 and persists across reload
-    const modelSelect = page.locator('#ai-model-select');
-    await expect(modelSelect).toHaveValue('claude-sonnet-5-6');
+    // Model input defaults to claude-sonnet-5-6 and persists across reload
+    const modelInput = page.locator('#ai-model-input');
+    await expect(modelInput).toHaveValue('claude-sonnet-5-6');
 
     const secretKey = 'sk-ant-e2e-recorded-test-key-4321';
     await page.locator('#ai-api-key-input').fill(secretKey);
@@ -362,14 +362,15 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     expect(noteBox!.y).toBeLessThan(buttonBox!.y);
 
     // Change model and verify it persists across reload
-    await modelSelect.selectOption('claude-haiku-4-5');
-    await expect(modelSelect).toHaveValue('claude-haiku-4-5');
+    await modelInput.fill('claude-haiku-4-5');
+    await modelInput.dispatchEvent('change');
+    await expect(modelInput).toHaveValue('claude-haiku-4-5');
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
     await page.getByRole('button', { name: 'Reading settings' }).click();
     await page.getByRole('tab', { name: 'AI' }).click();
-    await expect(page.locator('#ai-model-select')).toHaveValue('claude-haiku-4-5');
+    await expect(page.locator('#ai-model-input')).toHaveValue('claude-haiku-4-5');
 
     // Route api.anthropic.com to recorded responses (the context offline guard still blocks any other host)
     const capturedRequests: Array<{

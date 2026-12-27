@@ -1,4 +1,6 @@
 import type { SelectableImageProviderId } from '../ai/image-types';
+import type { LocalAiHost } from '../ai/text-provider-catalog';
+import type { SelectableAiProviderId } from '../ai/types';
 import {
   DEFAULT_FIXED_LAYOUT_ZOOM,
   DEFAULT_READING_TYPOGRAPHY,
@@ -437,7 +439,9 @@ export interface ReaderViewCallbacks {
   readonly onSaveAiKey?: (apiKey: string) => void;
   readonly onRemoveAiKey?: () => void;
   readonly onToggleAiEnabled?: (enabled: boolean) => void;
+  readonly onSelectAiProvider?: (provider: SelectableAiProviderId) => void;
   readonly onSelectAiModel?: (model: string) => void;
+  readonly onChangeLocalAiConfig?: (config: { readonly host: LocalAiHost; readonly port: number }) => void;
   readonly onTestAiKey?: () => void;
   readonly onSaveIllustrationKey?: (apiKey: string) => void;
   readonly onRemoveIllustrationKey?: () => void;
@@ -662,8 +666,14 @@ export function createReaderView(
       onToggleAiEnabled: (enabled) => {
         callbacks.onToggleAiEnabled?.(enabled);
       },
+      onSelectAiProvider: (provider) => {
+        callbacks.onSelectAiProvider?.(provider);
+      },
       onSelectAiModel: (model) => {
         callbacks.onSelectAiModel?.(model);
+      },
+      onChangeLocalAiConfig: (config) => {
+        callbacks.onChangeLocalAiConfig?.(config);
       },
       onTestAiKey: () => {
         callbacks.onTestAiKey?.();
