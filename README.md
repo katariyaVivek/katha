@@ -47,10 +47,6 @@ Pass `-- --force` to re-download existing files.
   measure how well Katha reads books.
 - The Project Dialogism Novel Corpus (Vishnubhotla, Hammond and Hirst, LREC 2022; CC BY 4.0) and LitBank (Bamman et
   al.; CC BY 4.0) measure how well it tells who is who and who is speaking.
-- Interface typography uses self-hosted subsets of [Instrument Serif](https://github.com/Instrument/instrument-serif)
-  by Instrument ([SIL Open Font License 1.1](LICENSES/INSTRUMENT-SERIF-OFL.txt)), and
-  [Geist](https://github.com/vercel/geist-font) and Geist Mono by Vercel
-  ([SIL Open Font License 1.1](LICENSES/GEIST-FONTS-OFL.txt)).
 
 ## License
 

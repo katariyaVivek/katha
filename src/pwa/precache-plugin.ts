@@ -129,8 +129,6 @@ function withCacheControlHeader(response, requestUrl) {
   const pathname = new URL(requestUrl).pathname;
   if (/\\/assets\\/.+-[A-Za-z0-9_-]{8}\\.(js|css)$/.test(pathname)) {
     headers.set('Cache-Control', 'public, max-age=31536000, immutable');
-  } else if (/\\/fonts\\//.test(pathname)) {
-    headers.set('Cache-Control', 'public, max-age=31536000, immutable');
   } else if (/\\/icons\\//.test(pathname)) {
     headers.set('Cache-Control', 'public, max-age=86400');
   } else {

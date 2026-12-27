@@ -120,8 +120,8 @@ function indentCssBlock(css: string, indent: string): string {
 const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> = {
   light: {
     colorScheme: 'light',
-    background: '#f5f4eb',
-    color: '#333334',
+    background: '#f9f6f0',
+    color: '#2c2824',
     link: '#0b4f8c',
     visited: '#5b2c6f',
     highlightBg: '#fef08a',
@@ -154,8 +154,8 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
   },
   dark: {
     colorScheme: 'dark',
-    background: '#1e1e1c',
-    color: '#fffef1',
+    background: '#1b1917',
+    color: '#e6e0d6',
     link: '#9cc2ff',
     visited: '#d0b3ff',
     highlightBg: '#4a3700',
@@ -662,7 +662,7 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
 ${resolveHighlightRules(false, defaultLightHighlight, false)}
 @media (prefers-color-scheme: dark) {
   body {
-    color: #fffef1;
+    color: #e6e0d6;
   }
   a:any-link {
     color: #9cc2ff;
@@ -748,7 +748,7 @@ ${FORCED_COLORS_CHARACTER_NAME_RULE}
 ${forcedColorsHighlightRules}
 }`;
 
-  const defaultHtmlColorRule = palette ? '' : '\n:where(html) {\n  color: #333334;\n}';
+  const defaultHtmlColorRule = palette ? '' : '\n:where(html) {\n  color: #2c2824;\n}';
 
   return `
 :root {
@@ -798,7 +798,7 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
 :where(html) {
   color-scheme: light;
   background-color: #ffffff;
-  color: #333334;
+  color: #2c2824;
 }
 :focus-visible {
   outline: 2px solid currentColor;

@@ -12,7 +12,7 @@ function createSampleEpub(): Buffer {
 </container>`;
 
   const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+<package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="bookid">urn:uuid:aaaa1111-2222-4333-8444-555566667777</dc:identifier>
     <dc:title>The Paper Garden</dc:title>
@@ -91,51 +91,28 @@ const RESPONSIVE_VIEWPORTS = [
   { name: 'narrow phone 320x640', width: 320, height: 640 },
 ] as const;
 
-test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
-  test('loads self-hosted Instrument Serif, Geist, and Geist Mono without CDN requests, applies Ivory tokens, and preserves book font choices', async ({
+test.describe('Katha calm reading design tokens and typography', () => {
+  test('applies soft-contrast palette, calm controls, system UI type, gentle serif headings, and preserves book font choices', async ({
     page,
     offlineGuard,
   }) => {
     const cspViolations: string[] = [];
     await page.addInitScript(() => {
       const list: string[] = [];
-      (window as unknown as Record<string, unknown>).__ivoryCspViolations = list;
+      (window as unknown as Record<string, unknown>).__designCspViolations = list;
       document.addEventListener('securitypolicyviolation', (ev) => {
         list.push(`${ev.effectiveDirective}:${ev.blockedURI}`);
       });
     });
 
     await page.goto('/');
-    await page.evaluate(() => document.fonts.ready);
 
-    // Preload links exist for the three self-hosted first-screen WOFF2 subsets
-    const preloads = await page.evaluate(() =>
-      Array.from(document.querySelectorAll<HTMLLinkElement>('head link[rel="preload"]')).map((el) => ({
-        href: el.getAttribute('href'),
-        as: el.getAttribute('as'),
-        type: el.getAttribute('type'),
-      })),
-    );
-    expect(preloads).toEqual([
-      { href: './fonts/instrument-serif-latin.woff2', as: 'font', type: 'font/woff2' },
-      { href: './fonts/geist-latin.woff2', as: 'font', type: 'font/woff2' },
-      { href: './fonts/geist-mono-latin.woff2', as: 'font', type: 'font/woff2' },
-    ]);
-
-    // Self-hosted font families are loaded and used in the interface
-    const loadedFamilies = await page.evaluate(() =>
-      Array.from(document.fonts)
-        .filter((f) => f.status === 'loaded')
-        .map((f) => f.family.replace(/^['"]|['"]$/g, '')),
-    );
-    expect(loadedFamilies).toContain('Instrument Serif');
-    expect(loadedFamilies).toContain('Geist');
-
-    // Ivory default tokens & visual styling
+    // Warm off-white page, warm dark-grey text, system UI body, gentle serif heading, calm controls
     const uiStyles = await page.evaluate(() => {
       const rootStyle = getComputedStyle(document.documentElement);
       const h1Style = getComputedStyle(document.querySelector('h1')!);
-      const primaryBtnStyle = getComputedStyle(document.getElementById('open-epub-button')!);
+      const primaryBtn = document.getElementById('open-epub-button')!;
+      const primaryBtnStyle = getComputedStyle(primaryBtn);
       const dropzoneStyle = getComputedStyle(document.getElementById('epub-dropzone')!);
       return {
         bg: rootStyle.backgroundColor,
@@ -143,36 +120,32 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
         bodyFont: rootStyle.fontFamily,
         h1Font: h1Style.fontFamily,
         h1Weight: h1Style.fontWeight,
-        h1LetterSpacing: Number.parseFloat(h1Style.letterSpacing),
-        h1TextWrap: h1Style.textWrap,
-        h1TextAlign: h1Style.textAlign,
         primaryBg: primaryBtnStyle.backgroundColor,
         primaryFg: primaryBtnStyle.color,
-        primaryRadius: primaryBtnStyle.borderRadius,
+        primaryRadius: Number.parseFloat(primaryBtnStyle.borderRadius),
         primaryShadow: primaryBtnStyle.boxShadow,
-        primaryHeight: document.getElementById('open-epub-button')!.getBoundingClientRect().height,
+        primaryHeight: primaryBtn.getBoundingClientRect().height,
         dropzoneBg: dropzoneStyle.backgroundColor,
-        dropzoneRadius: dropzoneStyle.borderRadius,
+        dropzoneRadius: Number.parseFloat(dropzoneStyle.borderRadius),
       };
     });
 
-    expect(uiStyles.bg).toBe('rgb(245, 244, 235)');
-    expect(uiStyles.fg).toBe('rgb(51, 51, 52)');
-    expect(uiStyles.bodyFont).toContain('Geist');
-    expect(uiStyles.h1Font).toContain('Instrument Serif');
+    expect(uiStyles.bg).toBe('rgb(249, 246, 240)');
+    expect(uiStyles.fg).toBe('rgb(44, 40, 36)');
+    expect(uiStyles.bodyFont).toContain('system-ui');
+    expect(uiStyles.h1Font).toContain('Georgia');
     expect(uiStyles.h1Weight).toBe('400');
-    expect(uiStyles.h1LetterSpacing).toBeLessThan(0);
-    expect(uiStyles.h1TextWrap).toBe('balance');
-    expect(uiStyles.h1TextAlign).toBe('center');
-    expect(uiStyles.primaryBg).toBe('rgb(30, 30, 28)');
-    expect(uiStyles.primaryFg).toBe('rgb(255, 254, 241)');
-    expect(uiStyles.primaryRadius).toBe('6px');
-    expect(uiStyles.primaryShadow).not.toBe('none');
+    expect(uiStyles.primaryBg).toBe('rgb(44, 40, 36)');
+    expect(uiStyles.primaryFg).toBe('rgb(249, 246, 240)');
+    expect(uiStyles.primaryRadius).toBeGreaterThanOrEqual(6);
+    expect(uiStyles.primaryRadius).toBeLessThanOrEqual(8);
+    expect(uiStyles.primaryShadow).toBe('none');
     expect(uiStyles.primaryHeight).toBeGreaterThanOrEqual(44);
-    expect(uiStyles.dropzoneBg).toBe('rgb(255, 254, 241)');
-    expect(uiStyles.dropzoneRadius).toBe('16px');
+    expect(uiStyles.dropzoneBg).toBe('rgb(242, 237, 228)');
+    expect(uiStyles.dropzoneRadius).toBeGreaterThanOrEqual(6);
+    expect(uiStyles.dropzoneRadius).toBeLessThanOrEqual(8);
 
-    // Open a book and confirm book content retains reader's Publisher font (not Geist/Instrument Serif)
+    // Open a book and confirm book content retains reader's Publisher font
     await page.locator('#epub-file-input').setInputFiles({
       name: 'paper-garden.epub',
       mimeType: 'application/epub+zip',
@@ -184,55 +157,50 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
     const bookFontFamily = await chapterFrame.evaluate(
       () => getComputedStyle(document.getElementById('book-prose')!).fontFamily,
     );
-    expect(bookFontFamily).not.toContain('Geist');
-    expect(bookFontFamily).not.toContain('Instrument Serif');
     expect(bookFontFamily).toContain('Georgia');
 
-    // Verify secondary button tokens (transparent bg, 1px 50% #333334 border, 6px radius, >= 44px height)
+    // Quiet secondary button: transparent bg, no shadow, 6-8px radius, >= 44px height
     const secondaryBtnStyle = await page.evaluate(() => {
       const btn = document.getElementById('back-to-library')!;
       const style = getComputedStyle(btn);
       return {
         bg: style.backgroundColor,
-        borderWidth: style.borderTopWidth,
-        borderColor: style.borderTopColor,
-        radius: style.borderRadius,
+        shadow: style.boxShadow,
+        radius: Number.parseFloat(style.borderRadius),
         height: btn.getBoundingClientRect().height,
       };
     });
-    expect(secondaryBtnStyle.bg).toBe('rgb(245, 244, 235)');
-    expect(secondaryBtnStyle.borderWidth).toBe('1px');
-    expect(secondaryBtnStyle.borderColor).toBe('rgba(51, 51, 52, 0.5)');
-    expect(secondaryBtnStyle.radius).toBe('6px');
+    expect(secondaryBtnStyle.bg).toBe('rgb(249, 246, 240)');
+    expect(secondaryBtnStyle.shadow).toBe('none');
+    expect(secondaryBtnStyle.radius).toBeGreaterThanOrEqual(6);
+    expect(secondaryBtnStyle.radius).toBeLessThanOrEqual(8);
     expect(secondaryBtnStyle.height).toBeGreaterThanOrEqual(44);
 
-    // Verify theme selector exposes Ivory and Ink labels and Geist Mono labels are loaded
+    // Settings labels use normal case interface sans-serif (no uppercase, no monospace)
     await page.getByRole('button', { name: 'Reading settings' }).click();
-    await page.evaluate(() => document.fonts.ready);
-    const monoFontLoaded = await page.evaluate(() => {
+    const labelStyle = await page.evaluate(() => {
       const label = document.querySelector<HTMLElement>('.typography-label')!;
+      const style = getComputedStyle(label);
       return {
-        labelFont: getComputedStyle(label).fontFamily,
-        loaded: Array.from(document.fonts)
-          .filter((f) => f.status === 'loaded')
-          .map((f) => f.family.replace(/^['"]|['"]$/g, '')),
+        fontFamily: style.fontFamily,
+        textTransform: style.textTransform,
       };
     });
-    expect(monoFontLoaded.labelFont).toContain('Geist Mono');
-    expect(monoFontLoaded.loaded).toContain('Geist Mono');
+    expect(labelStyle.fontFamily).toContain('system-ui');
+    expect(labelStyle.textTransform).toBe('none');
 
     const themeOptions = await page
       .locator('#typography-theme option')
       .evaluateAll((opts) => opts.map((o) => ({ value: (o as HTMLOptionElement).value, label: o.textContent })));
     expect(themeOptions).toEqual([
-      { value: 'light', label: 'Ivory' },
+      { value: 'light', label: 'Light' },
       { value: 'sepia', label: 'Sepia' },
-      { value: 'dark', label: 'Ink' },
+      { value: 'dark', label: 'Dark' },
       { value: 'high-contrast', label: 'High contrast' },
     ]);
 
     const violations = await page.evaluate(
-      () => (window as unknown as { __ivoryCspViolations: string[] }).__ivoryCspViolations,
+      () => (window as unknown as { __designCspViolations: string[] }).__designCspViolations,
     );
     expect([...cspViolations, ...violations]).toEqual([]);
     offlineGuard.assertNoBlockedRequests();
@@ -246,7 +214,6 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await page.goto('/');
 
-      // Save one book so the hairline library list and metadata captions are exercised
       await page.locator('#epub-file-input').setInputFiles({
         name: `paper-garden-${viewport.width}.epub`,
         mimeType: 'application/epub+zip',
@@ -269,7 +236,7 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
           `no horizontal overflow at ${viewport.name} in ${mode.name}`,
         ).toBeLessThanOrEqual(overflow.innerWidth);
 
-        await runAxeScan(page, testInfo, `ivory-tokens library ${viewport.name} (${mode.name})`);
+        await runAxeScan(page, testInfo, `design-tokens library ${viewport.name} (${mode.name})`);
       }
 
       offlineGuard.assertNoBlockedRequests();
@@ -301,7 +268,7 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
           `no horizontal overflow at ${viewport.name} in ${mode.name}`,
         ).toBeLessThanOrEqual(overflow.innerWidth);
 
-        await runAxeScan(page, testInfo, `ivory-tokens reader ${viewport.name} (${mode.name})`);
+        await runAxeScan(page, testInfo, `design-tokens reader ${viewport.name} (${mode.name})`);
       }
 
       offlineGuard.assertNoBlockedRequests();
