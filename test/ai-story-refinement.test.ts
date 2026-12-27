@@ -87,7 +87,7 @@ describe('AI chapter request building (no-spoiler boundary)', () => {
     }
   });
 
-  it('selects only unattributed and low-confidence quotations as AI targets', () => {
+  it('selects unattributed, low-confidence, and medium-confidence quotations as AI targets while protecting high-confidence', () => {
     const targets = getTargetQuotationsForAi([
       { quoteId: 'quote-1', speaker: 'Billy Bones', characterId: 'char-1', confidence: 'high' },
       { quoteId: 'quote-2', speaker: 'Doctor Livesey', characterId: 'char-2', confidence: 'medium' },
@@ -95,7 +95,7 @@ describe('AI chapter request building (no-spoiler boundary)', () => {
       { quoteId: 'quote-4', speaker: null, characterId: null },
     ]);
 
-    expect(targets.map((t) => t.quoteId)).toEqual(['quote-3', 'quote-4']);
+    expect(targets.map((t) => t.quoteId)).toEqual(['quote-2', 'quote-3', 'quote-4']);
   });
 });
 
@@ -367,6 +367,156 @@ describe('rule-preserving merging and reader corrections', () => {
 
     expect(undone.characters.some((c) => c.id === first.id)).toBe(true);
     expect(undone.characters.some((c) => c.id === second.id)).toBe(true);
+  });
+
+  it('refines medium-confidence rule speakers and addressees with validated AI suggestions, protects high-confidence, and falls back to rules when AI omits or returns null', () => {
+    const ruleResult = {
+      characters: [
+        {
+          id: 'char-clara',
+          mainName: 'Clara Vance',
+          aliases: ['Clara'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: 20,
+          mentionCount: 4,
+        },
+        {
+          id: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 25,
+          lastAppearanceOffset: 45,
+          mentionCount: 4,
+        },
+        {
+          id: 'char-julian',
+          mainName: 'Julian Novak',
+          aliases: ['Julian'],
+          firstAppearanceOffset: 50,
+          lastAppearanceOffset: 70,
+          mentionCount: 2,
+        },
+      ],
+      quotations: [
+        {
+          quoteId: 'q-high',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'high' as const,
+          addressee: 'Captain Rowan',
+          addresseeCharacterId: 'char-rowan',
+          addresseeConfidence: 'high' as const,
+        },
+        {
+          quoteId: 'q-med-refined',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'medium' as const,
+          addressee: 'Captain Rowan',
+          addresseeCharacterId: 'char-rowan',
+          addresseeConfidence: 'medium' as const,
+        },
+        {
+          quoteId: 'q-med-null',
+          speaker: 'Captain Rowan',
+          characterId: 'char-rowan',
+          confidence: 'medium' as const,
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'medium' as const,
+        },
+        {
+          quoteId: 'q-med-omitted',
+          speaker: 'Julian Novak',
+          characterId: 'char-julian',
+          confidence: 'medium' as const,
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'medium' as const,
+        },
+      ],
+    };
+
+    const request = {
+      chapterTextUpToPosition:
+        'Clara Vance, Captain Rowan, and Julian Novak spoke at the pier.',
+      quotations: ruleResult.quotations.map((q, idx) => ({
+        id: q.quoteId,
+        text: `Quote ${idx + 1}`,
+        spans: [{ start: 0, end: 5 }],
+      })),
+      ruleBasedCharacters: ruleResult.characters,
+      ruleBasedAttributions: ruleResult.quotations,
+    };
+
+    const rawAi = makeAiResponse({
+      speakerSuggestions: [
+        // High-confidence speaker & addressee must NOT be overridden
+        {
+          quoteId: 'q-high',
+          speaker: 'Julian Novak',
+          characterId: 'char-julian',
+          confidence: 'high',
+          addressee: 'Julian Novak',
+          addresseeCharacterId: 'char-julian',
+          addresseeConfidence: 'high',
+        },
+        // Medium-confidence speaker & addressee accept validated AI refinement
+        {
+          quoteId: 'q-med-refined',
+          speaker: 'Captain Rowan',
+          characterId: 'char-rowan',
+          confidence: 'high',
+          addressee: 'Julian Novak',
+          addresseeCharacterId: 'char-julian',
+          addresseeConfidence: 'high',
+        },
+        // Medium-confidence quote where AI returns null -> falls back to rule speaker/addressee
+        {
+          quoteId: 'q-med-null',
+          speaker: null,
+          characterId: null,
+          addressee: null,
+          addresseeCharacterId: null,
+        },
+        // q-med-omitted is intentionally omitted by AI -> falls back to rule speaker/addressee
+      ],
+      characterSuggestions: [],
+    });
+
+    const validated = validateAndFilterAiResponse(request, rawAi, {
+      prefixText: request.chapterTextUpToPosition,
+    });
+    expect(validated.speakerSuggestions.map((s) => s.quoteId)).toEqual(['q-med-refined']);
+
+    const merged = mergeAiAnalysisWithRules(ruleResult, validated, {
+      prefixText: request.chapterTextUpToPosition,
+      quotations: request.quotations,
+    });
+
+    const qHigh = merged.quotations.find((q) => q.quoteId === 'q-high')!;
+    expect(qHigh.characterId).toBe('char-clara');
+    expect(qHigh.addresseeCharacterId).toBe('char-rowan');
+    expect(qHigh.source).toBe('rules');
+
+    const qRefined = merged.quotations.find((q) => q.quoteId === 'q-med-refined')!;
+    expect(qRefined.characterId).toBe('char-rowan');
+    expect(qRefined.speaker).toBe('Captain Rowan');
+    expect(qRefined.addresseeCharacterId).toBe('char-julian');
+    expect(qRefined.addressee).toBe('Julian Novak');
+    expect(qRefined.source).toBe('ai');
+
+    const qNull = merged.quotations.find((q) => q.quoteId === 'q-med-null')!;
+    expect(qNull.characterId).toBe('char-rowan');
+    expect(qNull.confidence).toBe('medium');
+    expect(qNull.addresseeCharacterId).toBe('char-clara');
+    expect(qNull.source).toBe('rules');
+
+    const qOmitted = merged.quotations.find((q) => q.quoteId === 'q-med-omitted')!;
+    expect(qOmitted.characterId).toBe('char-julian');
+    expect(qOmitted.confidence).toBe('medium');
+    expect(qOmitted.addresseeCharacterId).toBe('char-clara');
+    expect(qOmitted.source).toBe('rules');
   });
 });
 

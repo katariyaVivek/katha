@@ -13,6 +13,11 @@ on:
         required: false
         default: ''
         type: string
+      resume:
+        description: Resume from existing valid fixtures in scores/fixtures/pdnc/ (skip already-recorded chapters)
+        required: false
+        default: false
+        type: boolean
 
 permissions: {}
 
@@ -24,7 +29,7 @@ jobs:
   live-eval:
     name: Record and verify PDNC AI fixtures
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 180
     permissions:
       contents: read
     outputs:
@@ -69,10 +74,14 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           EVAL_MODEL: ${{ inputs.model }}
           EVAL_NOVELS: ${{ inputs.novels }}
+          EVAL_RESUME: ${{ inputs.resume }}
         run: |
           args=(--model "$EVAL_MODEL")
           if [ -n "${EVAL_NOVELS:-}" ]; then
             args+=(--novels "$EVAL_NOVELS")
+          fi
+          if [ "${EVAL_RESUME:-false}" = "true" ]; then
+            args+=(--resume)
           fi
           npm run scores:pdnc:record -- "${args[@]}"
 

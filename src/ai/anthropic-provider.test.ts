@@ -15,10 +15,12 @@ import {
   AnthropicProviderError,
   DEFAULT_ANTHROPIC_MAX_TOKENS,
   DEFAULT_ANTHROPIC_MODEL,
+  DEFAULT_ANTHROPIC_TIMEOUT_MS,
   TEST_KEY_MAX_TOKENS,
   buildAnthropicStoryAnalysisPrompt,
   createAnthropicAiProvider,
   normalizeAnthropicModel,
+  parseAndValidateAnthropicStoryResponse,
   redactApiKey,
   testAnthropicApiKey,
 } from './anthropic-provider';
@@ -91,8 +93,10 @@ function createMockResponse(status: number, body: unknown): Response {
 }
 
 describe('Anthropic AiProvider', () => {
-  it('defaults to claude-sonnet-5-6 and exposes model options', () => {
+  it('defaults to claude-sonnet-5-6, 4096 maxTokens, and 60s timeout and exposes model options', () => {
     expect(DEFAULT_ANTHROPIC_MODEL).toBe('claude-sonnet-5-6');
+    expect(DEFAULT_ANTHROPIC_MAX_TOKENS).toBe(4096);
+    expect(DEFAULT_ANTHROPIC_TIMEOUT_MS).toBe(60_000);
     expect(ANTHROPIC_MODEL_OPTIONS[0]?.id).toBe('claude-sonnet-5-6');
     expect(normalizeAnthropicModel('claude-haiku-4-5')).toBe('claude-haiku-4-5');
     expect(normalizeAnthropicModel('unknown-model')).toBe('claude-sonnet-5-6');
@@ -210,6 +214,92 @@ describe('Anthropic AiProvider', () => {
     const prompt = buildPromptForBook(fullBook, prefix.length);
     assertPrefixOnlyPrompt({ fullText: fullBook, readingPosition: prefix.length, promptText: prompt });
     assertPrefixInvariance(buildPromptForBook, prefix, suffixA, suffixB);
+  });
+
+  it('compacts prompt payload to focus on eligible quotations and concise characters while preserving medium-confidence eligibility', () => {
+    const manyCharacters = Array.from({ length: 75 }, (_, i) => ({
+      id: `char-${i + 1}`,
+      mainName: i === 0 ? 'Captain Rowan' : i === 1 ? 'Clara Vance' : `Bystander ${i + 1}`,
+      aliases: i === 0 ? ['Rowan', 'Captain', 'Cap', 'Skipper', 'Master', 'Chief'] : [],
+      mentionCount: 100 - i,
+      firstAppearanceOffset: i * 5,
+      lastAppearanceOffset: i * 5 + 4,
+    }));
+
+    const request: AiStoryAnalysisRequest = {
+      chapterTextUpToPosition:
+        '"Where is the logbook?" asked Captain Rowan. "In the boathouse," Clara Vance replied. "Check the tide."',
+      quotations: [
+        { id: 'q-locked', text: 'Where is the logbook?', spans: [{ start: 0, end: 23 }] },
+        { id: 'q-medium', text: 'In the boathouse,', spans: [{ start: 45, end: 64 }] },
+        { id: 'q-unattributed', text: 'Check the tide.', spans: [{ start: 86, end: 103 }] },
+      ],
+      ruleBasedCharacters: manyCharacters,
+      ruleBasedAttributions: [
+        {
+          quoteId: 'q-locked',
+          speaker: 'Captain Rowan',
+          characterId: 'char-1',
+          confidence: 'high',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-2',
+          addresseeConfidence: 'high',
+        },
+        {
+          quoteId: 'q-medium',
+          speaker: 'Clara Vance',
+          characterId: 'char-2',
+          confidence: 'medium',
+        },
+        {
+          quoteId: 'q-unattributed',
+          speaker: null,
+          characterId: null,
+        },
+      ],
+    };
+
+    const { system, user } = buildAnthropicStoryAnalysisPrompt(request, DEFAULT_ANTHROPIC_MODEL);
+    expect(system).toContain('low or medium confidence');
+
+    const jsonStart = user.indexOf('{');
+    const payload = JSON.parse(user.slice(jsonStart)) as {
+      quotations: Array<{ id: string; text: string; spans?: unknown }>;
+      ruleBasedCharacters: Array<{ id: string; mainName: string; aliases?: string[] }>;
+      ruleBasedAttributions: Array<{ quoteId: string }>;
+    };
+
+    // Locked high-confidence speaker+addressee quote is omitted; medium and unattributed quotes remain
+    expect(payload.quotations.map((q) => q.id)).toEqual(['q-medium', 'q-unattributed']);
+    expect(payload.quotations[0]?.spans).toBeUndefined();
+    expect(payload.ruleBasedAttributions.map((a) => a.quoteId)).toEqual(['q-medium', 'q-unattributed']);
+
+    // Character list is compacted to <= 60 entries, omits empty aliases, and caps aliases per character
+    expect(payload.ruleBasedCharacters.length).toBeLessThanOrEqual(60);
+    const rowan = payload.ruleBasedCharacters.find((c) => c.id === 'char-1');
+    const clara = payload.ruleBasedCharacters.find((c) => c.id === 'char-2');
+    expect(rowan?.aliases).toHaveLength(5);
+    expect(clara?.aliases).toBeUndefined();
+  });
+
+  it('parses valid raw JSON and markdown-fenced JSON responses in parseAndValidateAnthropicStoryResponse', () => {
+    const expected = createValidStoryResponse(DEFAULT_ANTHROPIC_MODEL);
+    const rawJson = JSON.stringify(expected);
+
+    const fencedVariants = [
+      rawJson,
+      `\`\`\`json\n${rawJson}\n\`\`\``,
+      `\`\`\`JSON\r\n${rawJson}\r\n\`\`\``,
+      `\`\`\`\n${rawJson}\n\`\`\``,
+      `  \`\`\`json  \n${rawJson}\n\`\`\`  `,
+    ];
+
+    for (const text of fencedVariants) {
+      const parsed = parseAndValidateAnthropicStoryResponse({
+        content: [{ type: 'text', text }],
+      });
+      expect(parsed).toEqual(expected);
+    }
   });
 
   it('classifies HTTP 401, 403, 429, 529, 503 overloaded, 500, and offline network errors without leaking API key', async () => {
@@ -344,9 +434,26 @@ describe('Anthropic AiProvider', () => {
         response: createMockResponse(200, { content: [{ type: 'text', text: 'Here is the analysis...' }] }),
       },
       {
-        name: 'markdown fenced JSON',
+        name: 'unclosed markdown fence',
         response: createMockResponse(200, {
-          content: [{ type: 'text', text: '```json\n' + JSON.stringify(createValidStoryResponse()) + '\n```' }],
+          content: [{ type: 'text', text: '```json\n' + JSON.stringify(createValidStoryResponse()) }],
+        }),
+      },
+      {
+        name: 'prose before markdown fenced JSON',
+        response: createMockResponse(200, {
+          content: [
+            {
+              type: 'text',
+              text: 'Here is the JSON:\n```json\n' + JSON.stringify(createValidStoryResponse()) + '\n```',
+            },
+          ],
+        }),
+      },
+      {
+        name: 'malformed JSON inside markdown fence',
+        response: createMockResponse(200, {
+          content: [{ type: 'text', text: '```json\n{ "provider": "anthropic", \n```' }],
         }),
       },
       {

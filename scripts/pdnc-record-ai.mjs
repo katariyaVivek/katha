@@ -13,6 +13,7 @@ import {
   createAnthropicAiProvider,
   redactApiKey,
 } from '../src/ai/anthropic-provider.ts';
+import { computeAiRequestKey } from '../src/ai/fixture-provider.ts';
 import { analyzeStory } from '../src/analysis/index.ts';
 import {
   DEFAULT_MAX_CHAPTER_CHARS,
@@ -20,6 +21,7 @@ import {
   PDNC_FIXTURE_SCHEMA_VERSION,
   buildPdncFixtureId,
   evaluateNovelWithAi,
+  loadNovelAiFixtures,
   verifyFilesContainNoSecrets,
   writeNovelAiFixtures,
   writePdncFixtureManifest,
@@ -40,6 +42,79 @@ import {
 } from './scores-report.mjs';
 
 export const DEFAULT_ROADMAP_PATH = 'ROADMAP.md';
+export const DEFAULT_RECORD_MAX_TOKENS = 8192;
+export const DEFAULT_RECORD_TIMEOUT_MS = 90_000;
+export const DEFAULT_RETRY_MAX_RETRIES = 3;
+export const DEFAULT_RETRY_BASE_DELAY_MS = 2_000;
+export const DEFAULT_RETRY_MAX_DELAY_MS = 30_000;
+
+const RETRYABLE_ERROR_CODES = new Set(['RATE_LIMIT', 'OVERLOADED', 'TIMEOUT']);
+
+function isRetryableAnthropicError(err) {
+  return (
+    err !== null &&
+    typeof err === 'object' &&
+    typeof err.code === 'string' &&
+    RETRYABLE_ERROR_CODES.has(err.code)
+  );
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolvePromise) => {
+    setTimeout(resolvePromise, ms);
+  });
+}
+
+function createRetryingProvider(baseProvider, retryOptions) {
+  const maxRetries =
+    typeof retryOptions.maxRetries === 'number' &&
+    Number.isInteger(retryOptions.maxRetries) &&
+    retryOptions.maxRetries >= 0
+      ? retryOptions.maxRetries
+      : DEFAULT_RETRY_MAX_RETRIES;
+  const baseDelayMs =
+    typeof retryOptions.baseDelayMs === 'number' &&
+    Number.isFinite(retryOptions.baseDelayMs) &&
+    retryOptions.baseDelayMs >= 0
+      ? retryOptions.baseDelayMs
+      : DEFAULT_RETRY_BASE_DELAY_MS;
+  const maxDelayMs =
+    typeof retryOptions.maxDelayMs === 'number' &&
+    Number.isFinite(retryOptions.maxDelayMs) &&
+    retryOptions.maxDelayMs >= 0
+      ? retryOptions.maxDelayMs
+      : DEFAULT_RETRY_MAX_DELAY_MS;
+  const sleep = typeof retryOptions.sleep === 'function' ? retryOptions.sleep : defaultSleep;
+  const quiet = retryOptions.quiet ?? false;
+  const apiKey = retryOptions.apiKey ?? null;
+
+  return {
+    id: baseProvider.id,
+    displayName: baseProvider.displayName,
+    async suggestStoryAnalysis(request, requestOptions) {
+      let attempt = 0;
+      while (true) {
+        try {
+          return await baseProvider.suggestStoryAnalysis(request, requestOptions);
+        } catch (err) {
+          if (!isRetryableAnthropicError(err) || attempt >= maxRetries) {
+            throw err;
+          }
+          const delayMs = Math.min(maxDelayMs, Math.floor(baseDelayMs * 2 ** attempt));
+          attempt += 1;
+          if (!quiet) {
+            const code = typeof err.code === 'string' ? err.code : 'TRANSIENT_ERROR';
+            const message = redactApiKey(err instanceof Error ? err.message : String(err), apiKey);
+            console.warn(
+              `Retry ${attempt}/${maxRetries} after ${code} (waiting ${delayMs}ms): ${message}`,
+            );
+          }
+          await sleep(delayMs);
+        }
+      }
+    },
+  };
+}
 export const ROADMAP_M4_AI_SCORE_UNCHECKED =
   '- [ ] Score: PDNC speaker accuracy with AI above the rule-based score';
 export const ROADMAP_M4_AI_SCORE_CHECKED =
@@ -69,6 +144,7 @@ export function parseRecordArgs(argv = process.argv.slice(2)) {
   let novels = null;
   let maxChapters = null;
   let maxChapterChars = DEFAULT_MAX_CHAPTER_CHARS;
+  let resume = false;
   let applyReplayedScores = false;
   let verifyNoSecrets = false;
   let replayedScoresPath = DEFAULT_SCORE_FILE;
@@ -83,6 +159,8 @@ export function parseRecordArgs(argv = process.argv.slice(2)) {
     const arg = argv[i];
     if (arg === '--apply-replayed-scores') {
       applyReplayedScores = true;
+    } else if (arg === '--resume') {
+      resume = true;
     } else if (arg === '--verify-no-secrets') {
       verifyNoSecrets = true;
     } else if (arg === '--corpus-dir') {
@@ -224,6 +302,7 @@ export function parseRecordArgs(argv = process.argv.slice(2)) {
     novels,
     maxChapters,
     maxChapterChars,
+    resume,
     applyReplayedScores,
     verifyNoSecrets,
     replayedScoresPath,
@@ -253,24 +332,44 @@ export async function recordPdncAiFixtures(options = {}) {
       : (process.env.ANTHROPIC_API_KEY ?? '').trim();
   const maxChapters = options.maxChapters ?? null;
   const maxChapterChars = options.maxChapterChars ?? DEFAULT_MAX_CHAPTER_CHARS;
+  const maxTokens = options.maxTokens ?? DEFAULT_RECORD_MAX_TOKENS;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_RECORD_TIMEOUT_MS;
+  const resume = Boolean(options.resume);
   const analyze = options.analyze ?? analyzeStory;
   const quiet = options.quiet ?? false;
 
-  let provider = options.provider ?? null;
-  if (!provider) {
+  let baseProvider = options.provider ?? null;
+  if (!baseProvider) {
     if (apiKey.length === 0) {
       if (!quiet) {
         console.log('skipped: no key (ANTHROPIC_API_KEY is not set)');
       }
-      return { skipped: true, reason: 'no key', novelsRecorded: 0, chaptersRecorded: 0 };
+      return {
+        skipped: true,
+        reason: 'no key',
+        novelsRecorded: 0,
+        chaptersRecorded: 0,
+        chaptersSkipped: 0,
+      };
     }
-    provider = createAnthropicAiProvider({
+    baseProvider = createAnthropicAiProvider({
       enabled: true,
       apiKey,
       model,
+      maxTokens,
+      timeoutMs,
       ...(options.fetch ? { fetch: options.fetch } : {}),
     });
   }
+
+  const provider = createRetryingProvider(baseProvider, {
+    maxRetries: options.maxRetries,
+    baseDelayMs: options.retryBaseDelayMs,
+    maxDelayMs: options.retryMaxDelayMs,
+    sleep: options.sleep,
+    quiet,
+    apiKey: apiKey || null,
+  });
 
   const allSlugs = listPdncNovels(corpusDir);
   const selectedSlugs =
@@ -285,7 +384,28 @@ export async function recordPdncAiFixtures(options = {}) {
   }
 
   const manifestNovels = {};
+  if (resume) {
+    const existingManifestPath = join(fixturesDir, 'manifest.json');
+    if (existsSync(existingManifestPath)) {
+      try {
+        const parsedManifest = JSON.parse(readFileSync(existingManifestPath, 'utf8'));
+        if (
+          parsedManifest &&
+          typeof parsedManifest === 'object' &&
+          parsedManifest.novels &&
+          typeof parsedManifest.novels === 'object' &&
+          !Array.isArray(parsedManifest.novels)
+        ) {
+          Object.assign(manifestNovels, parsedManifest.novels);
+        }
+      } catch {
+        // Ignore unreadable existing manifest and rebuild from recorded novels.
+      }
+    }
+  }
+
   let totalChaptersRecorded = 0;
+  let totalChaptersSkipped = 0;
   const totals = {
     overall: {
       correctSpeakers: 0,
@@ -333,6 +453,34 @@ export async function recordPdncAiFixtures(options = {}) {
       quotationInfoPath,
     );
 
+    const existingByRequestKey = new Map();
+    if (resume) {
+      const existingFixture = loadNovelAiFixtures(fixturesDir, slug);
+      if (existingFixture) {
+        for (const entry of existingFixture.chapters) {
+          existingByRequestKey.set(entry.requestKey, entry);
+        }
+      }
+    }
+
+    let novelChaptersSkipped = 0;
+    const novelProvider =
+      resume && existingByRequestKey.size > 0
+        ? {
+            id: provider.id,
+            displayName: provider.displayName,
+            async suggestStoryAnalysis(request, requestOptions) {
+              const key = computeAiRequestKey(request);
+              const cached = existingByRequestKey.get(key);
+              if (cached) {
+                novelChaptersSkipped += 1;
+                return cached.response;
+              }
+              return provider.suggestStoryAnalysis(request, requestOptions);
+            },
+          }
+        : provider;
+
     const recordedChapters = [];
     const evalResult = await evaluateNovelWithAi({
       slug,
@@ -340,7 +488,7 @@ export async function recordPdncAiFixtures(options = {}) {
       characters,
       aliasToCanonicalId,
       quotations,
-      provider,
+      provider: novelProvider,
       analyze,
       maxChapterChars,
       maxChapters,
@@ -356,6 +504,13 @@ export async function recordPdncAiFixtures(options = {}) {
             requestKey: chapterInfo.requestKey,
             response: chapterInfo.response,
           });
+          if (!existingByRequestKey.has(chapterInfo.requestKey)) {
+            writeNovelAiFixtures(
+              fixturesDir,
+              { novel: slug, chapters: recordedChapters },
+              { apiKey: apiKey || null },
+            );
+          }
         }
       },
     });
@@ -367,6 +522,7 @@ export async function recordPdncAiFixtures(options = {}) {
     );
 
     totalChaptersRecorded += recordedChapters.length;
+    totalChaptersSkipped += novelChaptersSkipped;
     manifestNovels[slug] = {
       split: evalResult.split,
       chaptersRecorded: recordedChapters.length,
@@ -383,8 +539,10 @@ export async function recordPdncAiFixtures(options = {}) {
     }
 
     if (!quiet) {
+      const skippedNote =
+        novelChaptersSkipped > 0 ? ` (${novelChaptersSkipped} reused via --resume)` : '';
       console.log(
-        `Recorded ${slug} (${evalResult.split}): ${recordedChapters.length} chapter(s), speakerAccuracy.ai=${evalResult.speakerAccuracy}, mapEdgeAgreement.ai=${evalResult.mapEdgeAgreement}`,
+        `Recorded ${slug} (${evalResult.split}): ${recordedChapters.length} chapter(s)${skippedNote}, speakerAccuracy.ai=${evalResult.speakerAccuracy}, mapEdgeAgreement.ai=${evalResult.mapEdgeAgreement}`,
       );
     }
   }
@@ -430,6 +588,7 @@ export async function recordPdncAiFixtures(options = {}) {
     skipped: false,
     novelsRecorded: selectedSlugs.length,
     chaptersRecorded: totalChaptersRecorded,
+    chaptersSkipped: totalChaptersSkipped,
     summary,
   };
 }
