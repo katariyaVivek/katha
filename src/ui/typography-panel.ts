@@ -82,9 +82,9 @@ export interface TypographyPanel {
 }
 
 const THEME_OPTIONS: ReadonlyArray<{ readonly value: ReadingTheme; readonly label: string }> = [
-  { value: 'light', label: 'Light' },
+  { value: 'light', label: 'Ivory' },
   { value: 'sepia', label: 'Sepia' },
-  { value: 'dark', label: 'Dark' },
+  { value: 'dark', label: 'Ink' },
   { value: 'high-contrast', label: 'High contrast' },
 ];
 

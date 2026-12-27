@@ -180,9 +180,9 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     expect(defaultCss).toContain('@media (prefers-contrast: more)');
 
     const expectedThemes = [
-      { theme: 'light' as const, bg: '#fbf7f0', fg: '#1f1b16', scheme: 'color-scheme: light;' },
+      { theme: 'light' as const, bg: '#f5f4eb', fg: '#1e1e1c', scheme: 'color-scheme: light;' },
       { theme: 'sepia' as const, bg: '#f4ecd8', fg: '#2c2115', scheme: 'color-scheme: light;' },
-      { theme: 'dark' as const, bg: '#17140f', fg: '#ece6dc', scheme: 'color-scheme: dark;' },
+      { theme: 'dark' as const, bg: '#1e1e1c', fg: '#f5f4eb', scheme: 'color-scheme: dark;' },
       { theme: 'high-contrast' as const, bg: '#000000', fg: '#ffffff', scheme: 'color-scheme: dark;' },
     ];
 
@@ -217,9 +217,9 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     const excludedElements = ['img', 'svg', 'canvas'];
 
     const expectedThemes = [
-      { theme: 'light' as const, fg: '#1f1b16', link: '#0b4f8c' },
+      { theme: 'light' as const, fg: '#1e1e1c', link: '#0b4f8c' },
       { theme: 'sepia' as const, fg: '#2c2115', link: '#0b4f8c' },
-      { theme: 'dark' as const, fg: '#ece6dc', link: '#9cc2ff' },
+      { theme: 'dark' as const, fg: '#f5f4eb', link: '#9cc2ff' },
       { theme: 'high-contrast' as const, fg: '#ffffff', link: '#9cc2ff' },
     ];
 

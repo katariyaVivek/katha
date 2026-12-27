@@ -112,9 +112,9 @@ interface GlobalWithAiTestFixtures {
 export type PageTurnDirection = 'next' | 'previous';
 
 const THEME_LABELS: Readonly<Record<ReadingTheme, string>> = {
-  light: 'Light',
+  light: 'Ivory',
   sepia: 'Sepia',
-  dark: 'Dark',
+  dark: 'Ink',
   'high-contrast': 'High contrast',
 };
 

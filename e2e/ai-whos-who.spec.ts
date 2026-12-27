@@ -464,9 +464,9 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
     };
 
     const themeExpectations = [
-      { theme: 'light', bg: 'rgb(251, 247, 240)' },
+      { theme: 'light', bg: 'rgb(245, 244, 235)' },
       { theme: 'sepia', bg: 'rgb(244, 236, 216)' },
-      { theme: 'dark', bg: 'rgb(23, 20, 15)' },
+      { theme: 'dark', bg: 'rgb(30, 30, 28)' },
       { theme: 'high-contrast', bg: 'rgb(0, 0, 0)' },
     ] as const;
 
