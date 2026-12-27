@@ -999,6 +999,7 @@ interface OpfManifestItem {
   readonly href: string | null;
   readonly mediaType: string | null;
   readonly properties: readonly string[];
+  readonly mediaOverlay: string | null;
 }
 
 type OpfStructureResult =
@@ -1008,17 +1009,18 @@ type OpfStructureResult =
       readonly manifestItemCount: number;
       readonly spineItemCount: number;
       readonly spineTocIds: ReadonlySet<string>;
+      readonly mediaOverlayIds: ReadonlySet<string>;
     }
   | { readonly ok: false; readonly reason: string };
 
-function recordSpineTocId(tocIds: Set<string>, rawToc: string | null | undefined): void {
-  if (rawToc === null || rawToc === undefined) return;
-  if (rawToc.length > 0) {
-    tocIds.add(rawToc);
+function recordIdRef(idRefs: Set<string>, rawIdRef: string | null | undefined): void {
+  if (rawIdRef === null || rawIdRef === undefined) return;
+  if (rawIdRef.length > 0) {
+    idRefs.add(rawIdRef);
   }
-  const trimmed = rawToc.trim();
+  const trimmed = rawIdRef.trim();
   if (trimmed.length > 0) {
-    tocIds.add(trimmed);
+    idRefs.add(trimmed);
   }
 }
 
@@ -1076,6 +1078,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
     const seenManifestItems = new Set<Element>();
     const seenSpineItemrefs = new Set<Element>();
     const spineTocIds = new Set<string>();
+    const mediaOverlayIds = new Set<string>();
 
     for (const el of Array.from(doc.getElementsByTagName('*'))) {
       const localName = el.localName.toLowerCase();
@@ -1083,15 +1086,18 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
         for (const itemEl of Array.from(el.getElementsByTagName('*'))) {
           if (itemEl.localName.toLowerCase() !== 'item' || seenManifestItems.has(itemEl)) continue;
           seenManifestItems.add(itemEl);
+          const mediaOverlay = itemEl.getAttribute('media-overlay');
+          recordIdRef(mediaOverlayIds, mediaOverlay);
           manifestItems.push({
             id: itemEl.getAttribute('id'),
             href: itemEl.getAttribute('href'),
             mediaType: itemEl.getAttribute('media-type'),
             properties: splitXmlTokens(itemEl.getAttribute('properties')),
+            mediaOverlay,
           });
         }
       } else if (localName === 'spine') {
-        recordSpineTocId(spineTocIds, el.getAttribute('toc'));
+        recordIdRef(spineTocIds, el.getAttribute('toc'));
         for (const refEl of Array.from(el.getElementsByTagName('*'))) {
           if (refEl.localName.toLowerCase() !== 'itemref' || seenSpineItemrefs.has(refEl)) continue;
           seenSpineItemrefs.add(refEl);
@@ -1105,6 +1111,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
       manifestItemCount: seenManifestItems.size,
       spineItemCount: seenSpineItemrefs.size,
       spineTocIds,
+      mediaOverlayIds,
     };
   }
 
@@ -1117,6 +1124,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
   let spineDepth = 0;
   let spineItemCount = 0;
   const spineTocIds = new Set<string>();
+  const mediaOverlayIds = new Set<string>();
 
   for (const tag of scanned.tags) {
     if (tag.localName === 'manifest') {
@@ -1134,16 +1142,19 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
         spineDepth = Math.max(0, spineDepth - 1);
       }
       if (tag.kind !== 'end') {
-        recordSpineTocId(spineTocIds, tag.attributes.get('toc'));
+        recordIdRef(spineTocIds, tag.attributes.get('toc'));
       }
       continue;
     }
     if (manifestDepth > 0 && tag.kind !== 'end' && tag.localName === 'item') {
+      const mediaOverlay = tag.attributes.get('media-overlay') ?? null;
+      recordIdRef(mediaOverlayIds, mediaOverlay);
       manifestItems.push({
         id: tag.attributes.get('id') ?? null,
         href: tag.attributes.get('href') ?? null,
         mediaType: tag.attributes.get('media-type') ?? null,
         properties: splitXmlTokens(tag.attributes.get('properties')),
+        mediaOverlay,
       });
     } else if (spineDepth > 0 && tag.kind !== 'end' && tag.localName === 'itemref') {
       spineItemCount += 1;
@@ -1155,6 +1166,7 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
     manifestItemCount: manifestItems.length,
     spineItemCount,
     spineTocIds,
+    mediaOverlayIds,
   };
 }
 
@@ -1163,20 +1175,27 @@ function isMetaInfControlXml(entryPath: string): boolean {
   return lower.startsWith('meta-inf/') && lower.endsWith('.xml');
 }
 
-function isNavOrNcxItem(item: OpfManifestItem, spineTocIds: ReadonlySet<string>): boolean {
+function isControlXmlManifestItem(
+  item: OpfManifestItem,
+  spineTocIds: ReadonlySet<string>,
+  mediaOverlayIds: ReadonlySet<string>,
+): boolean {
   if (item.properties.some((prop) => prop.toLowerCase() === 'nav')) {
     return true;
   }
   const normalizedMediaType = item.mediaType?.split(';')[0]?.trim().toLowerCase() ?? '';
-  if (normalizedMediaType === 'application/x-dtbncx+xml') {
+  if (
+    normalizedMediaType === 'application/x-dtbncx+xml' ||
+    normalizedMediaType === 'application/smil+xml'
+  ) {
     return true;
   }
   if (item.id !== null) {
-    if (spineTocIds.has(item.id)) {
+    if (spineTocIds.has(item.id) || mediaOverlayIds.has(item.id)) {
       return true;
     }
     const trimmedId = item.id.trim();
-    if (trimmedId.length > 0 && spineTocIds.has(trimmedId)) {
+    if (trimmedId.length > 0 && (spineTocIds.has(trimmedId) || mediaOverlayIds.has(trimmedId))) {
       return true;
     }
   }
@@ -1326,7 +1345,10 @@ export function validateEpubXmlReferences(
         });
         violations.push(...hrefCheck.violations);
 
-        if (hrefCheck.violations.length === 0 && isNavOrNcxItem(item, opfStructure.spineTocIds)) {
+        if (
+          hrefCheck.violations.length === 0 &&
+          isControlXmlManifestItem(item, opfStructure.spineTocIds, opfStructure.mediaOverlayIds)
+        ) {
           const controlCandidates = new Set<string>();
           if (hrefCheck.rawResolved !== null) controlCandidates.add(hrefCheck.rawResolved);
           if (hrefCheck.singleDecodedResolved !== null) controlCandidates.add(hrefCheck.singleDecodedResolved);

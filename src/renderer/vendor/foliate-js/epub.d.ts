@@ -113,6 +113,11 @@ export interface FoliateNavLimits {
   readonly maxDepth?: number;
 }
 
+export const SMIL_LIMITS: {
+  readonly maxNodes: number;
+  readonly maxDepth: number;
+};
+
 export interface FoliateNcxResult {
   toc: FoliateTocItem[] | null;
   pageList: FoliateTocItem[] | null;

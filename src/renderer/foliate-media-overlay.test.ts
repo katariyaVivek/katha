@@ -6,7 +6,7 @@ import {
 } from './foliate-media-overlay';
 import type { SpeechSynthesisLike } from '../speech/read-aloud';
 import { READ_ALOUD_HIGHLIGHT_ATTR } from './foliate-read-aloud';
-import { EPUB } from './vendor/foliate-js/epub.js';
+import { EPUB, SMIL_LIMITS } from './vendor/foliate-js/epub.js';
 import type { FoliateMediaOverlay, FoliateMediaOverlayItem } from './vendor/foliate-js/epub';
 
 class FakeClassList {
@@ -884,6 +884,86 @@ describe('foliate-js MediaOverlay SMIL lifecycle', () => {
     overlay.next();
     await new Promise((r) => setTimeout(r, 0));
     expect(endedCount).toBe(1);
+  });
+
+  it('caps parsed <par> entries and resolveURL calls at SMIL_LIMITS.maxNodes', async () => {
+    const excessCount = 50;
+    const totalPars = SMIL_LIMITS.maxNodes + excessCount;
+    const parNodes: SmilNode[] = [];
+    for (let i = 0; i < totalPars; i += 1) {
+      parNodes.push(
+        makeSmilNode('par', { id: `p${i}` }, [
+          makeSmilNode('text', { src: `../mobydick.xhtml#w${i}` }),
+          makeSmilNode('audio', {
+            src: '../audio/mobydick.mp3',
+            clipBegin: `${i}`,
+            clipEnd: `${i + 1}`,
+          }),
+        ]),
+      );
+    }
+    const smilDoc = makeSmilNode('smil', {}, [makeSmilNode('body', {}, parNodes)]);
+
+    const { overlay } = createRealMediaOverlay(smilDoc, {
+      'EPUB/audio/mobydick.mp3': 'mp3',
+    });
+
+    const OriginalURL = globalThis.URL;
+    let urlConstructorCalls = 0;
+    const CountingURL = new Proxy(OriginalURL, {
+      construct(target, args, newTarget) {
+        urlConstructorCalls += 1;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    vi.stubGlobal('URL', CountingURL);
+    try {
+      let seenItemsLength = -1;
+      await overlay.start(0, (_item, _index, items) => {
+        seenItemsLength = items.length;
+        return true;
+      });
+      expect(seenItemsLength).toBe(SMIL_LIMITS.maxNodes);
+      // Two resolveURL calls per <par> (text + audio), strictly capped at SMIL_LIMITS.maxNodes
+      expect(urlConstructorCalls).toBe(SMIL_LIMITS.maxNodes * 2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('skips <par> elements nested deeper than SMIL_LIMITS.maxDepth while preserving valid entries', async () => {
+    // Wrap a <par> deeper than SMIL_LIMITS.maxDepth inside nested <seq> elements
+    let deepBranch = makeSmilNode('par', { id: 'too-deep' }, [
+      makeSmilNode('text', { src: '../mobydick.xhtml#too-deep' }),
+      makeSmilNode('audio', { src: '../audio/mobydick.mp3', clipBegin: '0', clipEnd: '1' }),
+    ]);
+    for (let d = 0; d < SMIL_LIMITS.maxDepth + 10; d += 1) {
+      deepBranch = makeSmilNode('seq', { id: `seq-${d}` }, [deepBranch]);
+    }
+
+    // Wrap a valid <par> inside a moderate <seq> nesting well within SMIL_LIMITS.maxDepth
+    const validNestedPar = makeSmilNode('seq', { id: 'valid-seq' }, [
+      makeSmilNode('par', { id: 'valid-par' }, [
+        makeSmilNode('text', { src: '../mobydick.xhtml#valid' }),
+        makeSmilNode('audio', { src: '../audio/mobydick.mp3', clipBegin: '1', clipEnd: '2' }),
+      ]),
+    ]);
+
+    const smilDoc = makeSmilNode('smil', {}, [
+      makeSmilNode('body', {}, [deepBranch, validNestedPar]),
+    ]);
+
+    const { overlay } = createRealMediaOverlay(smilDoc, {
+      'EPUB/audio/mobydick.mp3': 'mp3',
+    });
+
+    const collectedTexts: string[] = [];
+    await overlay.start(0, (item) => {
+      collectedTexts.push(item.text);
+      return false;
+    });
+
+    expect(collectedTexts).toEqual(['EPUB/mobydick.xhtml#valid']);
   });
 });
 
