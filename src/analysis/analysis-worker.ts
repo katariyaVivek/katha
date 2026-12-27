@@ -1,9 +1,12 @@
 import { analyzeStory } from './index';
-import type { StoryAnalysisResult } from './types';
+import type { StoryAnalysisResult, TextSpan } from './types';
 
 export interface AnalysisWorkerRequest {
   readonly requestId: number;
   readonly text: string;
+  readonly authors?: readonly string[] | undefined;
+  readonly bookTitle?: string | undefined;
+  readonly excludedRanges?: readonly TextSpan[] | undefined;
 }
 
 export interface AnalysisWorkerResponse {
@@ -28,7 +31,12 @@ workerScope.addEventListener('message', (event) => {
     return;
   }
   try {
-    const result = analyzeStory({ text: payload.text });
+    const result = analyzeStory({
+      text: payload.text,
+      ...(payload.authors !== undefined ? { authors: payload.authors } : {}),
+      ...(payload.bookTitle !== undefined ? { bookTitle: payload.bookTitle } : {}),
+      ...(payload.excludedRanges !== undefined ? { excludedRanges: payload.excludedRanges } : {}),
+    });
     workerScope.postMessage({ requestId: payload.requestId, result });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Story analysis failed.';

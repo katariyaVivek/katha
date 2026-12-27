@@ -5,8 +5,10 @@
 // - main speakers in each chapter (from rule-based quotation attribution)
 // - short verbatim sentences from the book itself (never generated text) that name events,
 //   each linking back to its exact passage offset.
+import { splitPrefixIntoChapters } from './chapters.ts';
+import { maskNonStoryMatter, type DetectMatterOptions } from './matter.ts';
 import { extractQuotations } from './quotations.ts';
-import type { DiscoveredCharacter, StoryAnalysisResult } from './types.ts';
+import type { DiscoveredCharacter, StoryAnalysisResult, TextSpan } from './types.ts';
 
 export interface TimelinePassageLocation {
   readonly sectionIndex: number;
@@ -54,9 +56,11 @@ export interface BuildStoryTimelineInput {
   readonly prefixSections: readonly string[];
   readonly sectionInfos: readonly TimelineSectionInfo[];
   readonly analysisResult: StoryAnalysisResult;
+  readonly authors?: readonly string[] | undefined;
+  readonly bookTitle?: string | undefined;
+  readonly excludedRanges?: readonly TextSpan[] | undefined;
 }
 
-const MAX_SECTION_TITLE_LENGTH = 256;
 const MAX_SPEAKERS_PER_CHAPTER = 5;
 const MAX_EVENTS_PER_CHAPTER = 3;
 const MIN_EVENT_SENTENCE_CHARS = 24;
@@ -69,33 +73,6 @@ const EVENT_VERB_RE =
 // Generic English temporal / scene-transition cues (zero corpus data).
 const TEMPORAL_CUE_RE =
   /\b(?:that\s+(?:evening|morning|night|afternoon|day)|the\s+next\s+(?:day|morning|evening|night|week)|(?:days|weeks|months|years|hours)\s+later|at\s+(?:dawn|dusk|midnight|noon|sunset|sunrise)|suddenly|meanwhile|soon\s+after|before\s+long|at\s+last|finally|shortly\s+after|on\s+the\s+following\s+day)\b/i;
-
-function clampTitle(value: string, maxLength: number): string {
-  const trimmed = value.trim();
-  if (trimmed.length <= maxLength) {
-    return trimmed;
-  }
-  let end = maxLength;
-  const lastCodeUnit = trimmed.charCodeAt(end - 1);
-  if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
-    end -= 1;
-  }
-  return trimmed.slice(0, end).trimEnd();
-}
-
-function resolveChapterTitle(
-  sectionInfos: readonly TimelineSectionInfo[],
-  sectionIndex: number,
-): string {
-  const raw = sectionInfos[sectionIndex]?.title;
-  if (typeof raw === 'string') {
-    const clamped = clampTitle(raw, MAX_SECTION_TITLE_LENGTH);
-    if (clamped.length > 0) {
-      return clamped;
-    }
-  }
-  return `Section ${sectionIndex + 1}`;
-}
 
 interface RawSentenceSpan {
   readonly text: string;
@@ -212,6 +189,7 @@ function selectChapterEvents(
   sectionIndex: number,
   sectionTitle: string,
   causalCharacters: readonly DiscoveredCharacter[],
+  sectionStartOffset = 0,
 ): TimelineEvent[] {
   if (!sectionText.trim()) {
     return [];
@@ -300,7 +278,7 @@ function selectChapterEvents(
     text: item.span.text,
     passage: {
       sectionIndex,
-      characterOffset: item.span.startOffset,
+      characterOffset: sectionStartOffset + item.span.startOffset,
       sectionTitle,
     },
   }));
@@ -309,6 +287,7 @@ function selectChapterEvents(
 /**
  * Builds a deterministic, spoiler-free chapter-by-chapter timeline from the
  * text read so far:
+ * - Splits spine sections by in-file chapter headings and excludes front/back matter
  * - Each chapter lists the characters who first appear in it
  * - The main speakers in that chapter (with quote counts)
  * - Short verbatim sentences from the book itself that name events
@@ -316,24 +295,29 @@ function selectChapterEvents(
  * Every item cites its exact passage `(sectionIndex, characterOffset, sectionTitle)`.
  */
 export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimeline {
-  const { prefixSections, sectionInfos, analysisResult } = input;
+  const { prefixSections, sectionInfos, analysisResult, authors, bookTitle, excludedRanges } = input;
   if (prefixSections.length === 0) {
     return { chapters: [] };
   }
 
-  // Compute exact section offset bounds in the `\n`-joined prefix text
-  const sectionBounds: Array<{ readonly start: number; readonly end: number; readonly title: string }> = [];
-  let cursor = 0;
+  const matterOptions: DetectMatterOptions = {
+    ...(authors !== undefined ? { authors } : {}),
+    ...(bookTitle !== undefined ? { bookTitle } : {}),
+    ...(excludedRanges !== undefined ? { excludedRanges } : {}),
+  };
+
+  const allSpans = splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
+  const storySpans = allSpans.filter((span) => span.hasStoryText);
+  if (storySpans.length === 0) {
+    return { chapters: [] };
+  }
+
+  // Track exact start offset of each spine section in the `\n`-joined prefix text
+  const sectionPrefixStarts: number[] = [];
+  let sectionCursor = 0;
   for (let i = 0; i < prefixSections.length; i += 1) {
-    const text = prefixSections[i] ?? '';
-    const start = cursor;
-    const end = start + text.length;
-    sectionBounds.push({
-      start,
-      end,
-      title: resolveChapterTitle(sectionInfos, i),
-    });
-    cursor = end + 1; // '\n' joiner
+    sectionPrefixStarts.push(sectionCursor);
+    sectionCursor += (prefixSections[i]?.length ?? 0) + 1;
   }
 
   const charById = new Map<string, DiscoveredCharacter>();
@@ -341,9 +325,9 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
     charById.set(ch.id, ch);
   }
 
-  // Map attributed quotations to their start offset in the joined prefix text
-  const prefixText = prefixSections.join('\n');
-  const extractedQuotes = extractQuotations(prefixText);
+  // Map attributed quotations to their start offset in the masked prefix text
+  const { maskedText: maskedJoined } = maskNonStoryMatter(prefixSections.join('\n'), matterOptions);
+  const extractedQuotes = extractQuotations(maskedJoined);
   const quoteStartById = new Map<string, number>();
   for (const q of extractedQuotes) {
     const start = q.spans[0]?.start;
@@ -352,18 +336,27 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
     }
   }
 
-  const locateSectionIndex = (offset: number): number => {
-    for (let i = 0; i < sectionBounds.length; i += 1) {
-      const bound = sectionBounds[i]!;
-      if (offset <= bound.end || i === sectionBounds.length - 1) {
+  const locateSpanIndex = (offset: number): number => {
+    for (let i = 0; i < storySpans.length; i += 1) {
+      const span = storySpans[i]!;
+      const isLast = i === storySpans.length - 1;
+      if (
+        offset >= span.prefixStartOffset &&
+        (offset < span.prefixEndOffset ||
+          (offset === span.prefixEndOffset &&
+            (isLast || storySpans[i + 1]!.sectionIndex !== span.sectionIndex)))
+      ) {
+        return i;
+      }
+      if (offset < span.prefixStartOffset) {
         return i;
       }
     }
-    return sectionBounds.length - 1;
+    return storySpans.length - 1;
   };
 
-  // Group first appearances by section
-  const firstAppearancesBySection: TimelineCharacterAppearance[][] = prefixSections.map(() => []);
+  // Group first appearances by chapter span
+  const firstAppearancesBySpan: TimelineCharacterAppearance[][] = storySpans.map(() => []);
   const orderedChars = [...analysisResult.characters].sort((a, b) => {
     if (a.firstAppearanceOffset !== b.firstAppearanceOffset) {
       return a.firstAppearanceOffset - b.firstAppearanceOffset;
@@ -372,28 +365,30 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
   });
 
   for (const ch of orderedChars) {
-    const secIdx = locateSectionIndex(ch.firstAppearanceOffset);
-    const bound = sectionBounds[secIdx]!;
-    const relOffset = Math.max(0, Math.min(ch.firstAppearanceOffset - bound.start, (prefixSections[secIdx] ?? '').length));
-    firstAppearancesBySection[secIdx]!.push({
+    const spanIdx = locateSpanIndex(ch.firstAppearanceOffset);
+    const span = storySpans[spanIdx]!;
+    const sectionStart = sectionPrefixStarts[span.sectionIndex] ?? 0;
+    const sectionLen = (prefixSections[span.sectionIndex] ?? '').length;
+    const relOffset = Math.max(0, Math.min(ch.firstAppearanceOffset - sectionStart, sectionLen));
+    firstAppearancesBySpan[spanIdx]!.push({
       characterId: ch.id,
       name: ch.mainName,
       passage: {
-        sectionIndex: secIdx,
+        sectionIndex: span.sectionIndex,
         characterOffset: relOffset,
-        sectionTitle: bound.title,
+        sectionTitle: span.title,
       },
     });
   }
 
-  // Group attributed speaker counts by section
+  // Group attributed speaker counts by chapter span
   interface SpeakerAcc {
     readonly characterId: string;
     readonly name: string;
     count: number;
     firstQuoteOffset: number;
   }
-  const speakerAccBySection: Array<Map<string, SpeakerAcc>> = prefixSections.map(() => new Map());
+  const speakerAccBySpan: Array<Map<string, SpeakerAcc>> = storySpans.map(() => new Map());
 
   for (const attr of analysisResult.quotations) {
     if (!attr.characterId) {
@@ -407,18 +402,20 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
     if (quoteOffset === undefined) {
       continue;
     }
-    const secIdx = locateSectionIndex(quoteOffset);
-    const bound = sectionBounds[secIdx]!;
-    const relOffset = Math.max(0, Math.min(quoteOffset - bound.start, (prefixSections[secIdx] ?? '').length));
-    const secMap = speakerAccBySection[secIdx]!;
-    const existing = secMap.get(ch.id);
+    const spanIdx = locateSpanIndex(quoteOffset);
+    const span = storySpans[spanIdx]!;
+    const sectionStart = sectionPrefixStarts[span.sectionIndex] ?? 0;
+    const sectionLen = (prefixSections[span.sectionIndex] ?? '').length;
+    const relOffset = Math.max(0, Math.min(quoteOffset - sectionStart, sectionLen));
+    const spanMap = speakerAccBySpan[spanIdx]!;
+    const existing = spanMap.get(ch.id);
     if (existing) {
       existing.count += 1;
       if (relOffset < existing.firstQuoteOffset) {
         existing.firstQuoteOffset = relOffset;
       }
     } else {
-      secMap.set(ch.id, {
+      spanMap.set(ch.id, {
         characterId: ch.id,
         name: ch.mainName,
         count: 1,
@@ -428,11 +425,10 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
   }
 
   const chapters: TimelineChapter[] = [];
-  for (let secIdx = 0; secIdx < prefixSections.length; secIdx += 1) {
-    const bound = sectionBounds[secIdx]!;
-    const sectionText = prefixSections[secIdx] ?? '';
+  for (let spanIdx = 0; spanIdx < storySpans.length; spanIdx += 1) {
+    const span = storySpans[spanIdx]!;
 
-    const speakers: TimelineSpeaker[] = Array.from(speakerAccBySection[secIdx]!.values())
+    const speakers: TimelineSpeaker[] = Array.from(speakerAccBySpan[spanIdx]!.values())
       .sort((a, b) => {
         if (a.count !== b.count) {
           return b.count - a.count;
@@ -448,21 +444,27 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
         name: s.name,
         quoteCount: s.count,
         passage: {
-          sectionIndex: secIdx,
+          sectionIndex: span.sectionIndex,
           characterOffset: s.firstQuoteOffset,
-          sectionTitle: bound.title,
+          sectionTitle: span.title,
         },
       }));
 
     // Strictly causal character subset for scoring events in this chapter:
     // only characters who have appeared on or before the end of this chapter.
-    const causalChars = orderedChars.filter((c) => c.firstAppearanceOffset <= bound.end);
-    const events = selectChapterEvents(sectionText, secIdx, bound.title, causalChars);
+    const causalChars = orderedChars.filter((c) => c.firstAppearanceOffset <= span.prefixEndOffset);
+    const events = selectChapterEvents(
+      span.maskedText,
+      span.sectionIndex,
+      span.title,
+      causalChars,
+      span.sectionStartOffset,
+    );
 
     chapters.push({
-      sectionIndex: secIdx,
-      sectionTitle: bound.title,
-      firstAppearances: firstAppearancesBySection[secIdx]!,
+      sectionIndex: span.sectionIndex,
+      sectionTitle: span.title,
+      firstAppearances: firstAppearancesBySpan[spanIdx]!,
       mainSpeakers: speakers,
       events,
     });

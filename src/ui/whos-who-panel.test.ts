@@ -13,6 +13,7 @@ interface StubElement extends StubNode {
   id: string;
   href: string;
   className: string;
+  value: string;
   hidden: boolean;
   tabIndex: number;
   readonly dataset: Record<string, string>;
@@ -73,6 +74,7 @@ function installStubDom() {
       id: '',
       href: '',
       className: '',
+      value: '',
       textContent: '',
       hidden: false,
       tabIndex: 0,
@@ -1238,5 +1240,138 @@ describe("Who's who panel", () => {
       },
     ]);
     expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Highlight Jim Hawkins on relationship map');
+  });
+
+  it('sorts Who’s who list by importance by default and switches to first appearance via Sort by select', () => {
+    installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'char-minor',
+        mainName: 'Orson Fenwick',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 25,
+        mentionCount: 1,
+        speakingLineCount: 0,
+        totalRelationCount: 0,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'CHAPTER I.' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 25, sectionTitle: 'CHAPTER I.' },
+      },
+      {
+        id: 'char-lead',
+        mainName: 'Maren Halstead',
+        aliases: ['Maren'],
+        firstAppearanceOffset: 120,
+        lastAppearanceOffset: 600,
+        mentionCount: 14,
+        speakingLineCount: 6,
+        totalRelationCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 120, sectionTitle: 'CHAPTER I.' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 600, sectionTitle: 'CHAPTER II.' },
+      },
+      {
+        id: 'char-mid',
+        mainName: 'Corbin Vane',
+        aliases: [],
+        firstAppearanceOffset: 60,
+        lastAppearanceOffset: 420,
+        mentionCount: 5,
+        speakingLineCount: 2,
+        totalRelationCount: 1,
+        firstAppearance: { sectionIndex: 0, characterOffset: 60, sectionTitle: 'CHAPTER I.' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 420, sectionTitle: 'CHAPTER II.' },
+      },
+    ];
+
+    panel.setCharacters(characters);
+
+    const listEl = panel.list as unknown as StubElement;
+    const getDisplayedNames = (): string[] =>
+      listEl.children.map((li) => collectText(findElementsByTag(li as StubElement, 'H3')[0]!));
+
+    // Default sort order is importance so far
+    expect(panel.getSortOrder?.()).toBe('importance');
+    expect(getDisplayedNames()).toEqual(['Maren Halstead', 'Corbin Vane', 'Orson Fenwick']);
+
+    // Switch to first appearance via the select control
+    const sortSelectEl = panel.sortSelect as unknown as StubElement;
+    sortSelectEl.value = 'first-appearance';
+    sortSelectEl.listeners.change?.[0]?.({});
+    expect(panel.getSortOrder?.()).toBe('first-appearance');
+    expect(getDisplayedNames()).toEqual(['Orson Fenwick', 'Corbin Vane', 'Maren Halstead']);
+
+    // Switch back to importance via API
+    panel.setSortOrder?.('importance');
+    expect(getDisplayedNames()).toEqual(['Maren Halstead', 'Corbin Vane', 'Orson Fenwick']);
+  });
+
+  it('caps Relationship Map SVG to top 15 most important characters by default, expands with Show all, and always lists all characters in the accessible connections list', () => {
+    installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+
+    const characters: WhosWhoCharacter[] = Array.from({ length: 18 }, (_, i) => {
+      const rank = i + 1;
+      const targetIdx = i === 0 ? 1 : 0;
+      return {
+        id: `char-${rank}`,
+        mainName: `Character ${String(rank).padStart(2, '0')}`,
+        aliases: [],
+        firstAppearanceOffset: i * 100,
+        lastAppearanceOffset: i * 100 + 80,
+        // Reverse importance so Character 18 is most important and Character 01 is least
+        mentionCount: rank * 2,
+        speakingLineCount: rank,
+        totalRelationCount: 1,
+        firstAppearance: { sectionIndex: 0, characterOffset: i * 100, sectionTitle: 'CHAPTER I.' },
+        lastAppearance: { sectionIndex: 0, characterOffset: i * 100 + 80, sectionTitle: 'CHAPTER I.' },
+        relations: [
+          {
+            targetCharacterId: `char-${targetIdx + 1}`,
+            targetName: `Character ${String(targetIdx + 1).padStart(2, '0')}`,
+            kind: 'talks-to',
+            label: 'talks with',
+            count: 1,
+            evidenceOffset: i * 100 + 20,
+            passage: { sectionIndex: 0, characterOffset: i * 100 + 20, sectionTitle: 'CHAPTER I.' },
+          },
+        ],
+      };
+    });
+
+    panel.setCharacters(characters);
+    panel.setActiveTab('map');
+
+    const mapSvgEl = panel.mapSvg as unknown as StubElement;
+    const mapListEl = panel.mapList as unknown as StubElement;
+    const showAllBtn = panel.mapShowAllButton as unknown as StubElement;
+
+    const getSvgNodes = () =>
+      findElementsByTag(mapSvgEl, 'G').filter((g) => g.attributes['data-character-id']);
+
+    // Default: SVG shows top 15 most important (Character 18 down to Character 04)
+    expect(getSvgNodes()).toHaveLength(15);
+    expect(getSvgNodes().some((g) => g.attributes['data-character-id'] === 'char-18')).toBe(true);
+    expect(getSvgNodes().some((g) => g.attributes['data-character-id'] === 'char-1')).toBe(false);
+    expect(showAllBtn.hidden).toBe(false);
+    expect(showAllBtn.attributes['aria-pressed']).toBe('false');
+    expect(showAllBtn.textContent).toBe('Show all (18)');
+
+    // Accessible connections list ALWAYS includes all 18 characters
+    expect(mapListEl.children).toHaveLength(18);
+    expect(collectText(mapListEl)).toContain('Character 01');
+    expect(collectText(mapListEl)).toContain('Character 18');
+
+    // Clicking Show all expands SVG to all 18 nodes
+    showAllBtn.listeners.click?.[0]?.({});
+    expect(getSvgNodes()).toHaveLength(18);
+    expect(showAllBtn.attributes['aria-pressed']).toBe('true');
+    expect(showAllBtn.textContent).toBe('Show top 15');
+
+    // Clicking again collapses back to top 15
+    showAllBtn.listeners.click?.[0]?.({});
+    expect(getSvgNodes()).toHaveLength(15);
+    expect(showAllBtn.attributes['aria-pressed']).toBe('false');
   });
 });
