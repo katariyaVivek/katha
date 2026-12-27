@@ -1013,4 +1013,219 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('scrolls Map and Family tabpanels vertically at 640x360 and 360x640 without collapsing lists or overflowing horizontally', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-3434-4545-8686-909090909090</dc:identifier>
+    <dc:title>Treasure Island Scroll Check</dc:title>
+    <dc:creator>Robert Louis Stevenson</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: The Hawkins Household</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: At the Bristol Docks</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: The Hawkins Household</title></head>
+  <body>
+    <h1>Chapter 1: The Hawkins Household</h1>
+    <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
+    <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the parlor door.</p>
+    <p>Mr. Arthur Hawkins warned Jim Hawkins and Mrs. Sarah Hawkins about the storm.</p>
+    <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>
+    <p>"Right away, Billy Bones," replied Jim Hawkins.</p>
+    <p>Dr. Livesey rode in from the village and warned Billy Bones to keep his temper.</p>
+  </body>
+</html>`;
+
+    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2: At the Bristol Docks</title></head>
+  <body>
+    <h1>Chapter 2: At the Bristol Docks</h1>
+    <p>Morning light settled over the Bristol harbor as the crew prepared to sail.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    for (const viewport of [
+      { width: 640, height: 360 },
+      { width: 360, height: 640 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await openEpubBuffer(
+        page,
+        epubBuffer,
+        `treasure-island-scroll-${viewport.width}x${viewport.height}.epub`,
+      );
+      await page.locator('#next-section').click();
+      await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+
+      await page.locator('#whos-who-toggle').click();
+      await expect(page.locator('#whos-who-panel')).toBeVisible();
+      await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
+
+      // Map tabpanel: scrollable container, non-collapsed Connections list, reachable Scene illustrations
+      await page.locator('#whos-who-tab-map').click();
+      await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+      await expect(page.locator('#whos-who-map-list li')).not.toHaveCount(0);
+
+      const mapState = await page.evaluate(() => {
+        const panel = document.getElementById('whos-who-tabpanel-map')!;
+        const list = document.getElementById('whos-who-map-list')!;
+        const panelStyle = getComputedStyle(panel);
+        const listStyle = getComputedStyle(list);
+        return {
+          panelOverflowY: panelStyle.overflowY,
+          panelOverflowX: panelStyle.overflowX,
+          panelScrollHeight: panel.scrollHeight,
+          panelClientHeight: panel.clientHeight,
+          listOverflowY: listStyle.overflowY,
+          listClientHeight: list.clientHeight,
+          pageScrollWidth: document.documentElement.scrollWidth,
+        };
+      });
+      expect(mapState.panelOverflowY).toBe('auto');
+      expect(mapState.panelOverflowX).toBe('hidden');
+      expect(mapState.panelScrollHeight).toBeGreaterThan(mapState.panelClientHeight);
+      expect(mapState.listOverflowY).toBe('visible');
+      expect(mapState.listClientHeight).toBeGreaterThan(40);
+      expect(mapState.pageScrollWidth).toBeLessThanOrEqual(viewport.width);
+
+      // Focusing a Connections link scrolls it into the visible Map tabpanel viewport
+      const firstMapLink = page.locator('#whos-who-map-list a.whos-who-relation-link').first();
+      await firstMapLink.focus();
+      const focusedMapLinkPos = await page.evaluate(() => {
+        const panel = document.getElementById('whos-who-tabpanel-map')!;
+        const link = document.querySelector<HTMLElement>('#whos-who-map-list a.whos-who-relation-link')!;
+        const panelRect = panel.getBoundingClientRect();
+        const linkRect = link.getBoundingClientRect();
+        return {
+          scrollTop: panel.scrollTop,
+          visible: linkRect.top < panelRect.bottom && linkRect.bottom > panelRect.top,
+        };
+      });
+      expect(focusedMapLinkPos.scrollTop).toBeGreaterThan(0);
+      expect(focusedMapLinkPos.visible).toBe(true);
+
+      // Scene illustrations section scrolls into view below Connections list
+      const illustrationsPos = await page.evaluate(() => {
+        const panel = document.getElementById('whos-who-tabpanel-map')!;
+        const heading = document.getElementById('whos-who-illustrations-heading')!;
+        heading.scrollIntoView({ block: 'nearest' });
+        const panelRect = panel.getBoundingClientRect();
+        const headingRect = heading.getBoundingClientRect();
+        return {
+          scrollTop: panel.scrollTop,
+          visible: headingRect.top >= panelRect.top - 1 && headingRect.bottom <= panelRect.bottom + 1,
+        };
+      });
+      expect(illustrationsPos.scrollTop).toBeGreaterThan(0);
+      expect(illustrationsPos.visible).toBe(true);
+
+      // Family tabpanel: scrollable container, non-collapsed Families list
+      await page.locator('#whos-who-tab-family').click();
+      await expect(page.locator('#whos-who-family-svg')).toBeVisible();
+      await expect(page.locator('#whos-who-family-list li')).not.toHaveCount(0);
+
+      const familyState = await page.evaluate(() => {
+        const panel = document.getElementById('whos-who-tabpanel-family')!;
+        const list = document.getElementById('whos-who-family-list')!;
+        const panelStyle = getComputedStyle(panel);
+        const listStyle = getComputedStyle(list);
+        return {
+          panelOverflowY: panelStyle.overflowY,
+          panelOverflowX: panelStyle.overflowX,
+          panelScrollHeight: panel.scrollHeight,
+          panelClientHeight: panel.clientHeight,
+          listOverflowY: listStyle.overflowY,
+          listClientHeight: list.clientHeight,
+          pageScrollWidth: document.documentElement.scrollWidth,
+        };
+      });
+      expect(familyState.panelOverflowY).toBe('auto');
+      expect(familyState.panelOverflowX).toBe('hidden');
+      expect(familyState.panelScrollHeight).toBeGreaterThan(familyState.panelClientHeight);
+      expect(familyState.listOverflowY).toBe('visible');
+      expect(familyState.listClientHeight).toBeGreaterThan(40);
+      expect(familyState.pageScrollWidth).toBeLessThanOrEqual(viewport.width);
+
+      // Focusing a Families list link scrolls it into the visible Family tabpanel viewport
+      const firstFamilyLink = page.locator('#whos-who-family-list a.whos-who-relation-link').first();
+      await firstFamilyLink.focus();
+      const focusedFamilyLinkPos = await page.evaluate(() => {
+        const panel = document.getElementById('whos-who-tabpanel-family')!;
+        const link = document.querySelector<HTMLElement>('#whos-who-family-list a.whos-who-relation-link')!;
+        const panelRect = panel.getBoundingClientRect();
+        const linkRect = link.getBoundingClientRect();
+        return {
+          scrollTop: panel.scrollTop,
+          visible: linkRect.top < panelRect.bottom && linkRect.bottom > panelRect.top,
+        };
+      });
+      expect(focusedFamilyLinkPos.scrollTop).toBeGreaterThan(0);
+      expect(focusedFamilyLinkPos.visible).toBe(true);
+
+      // Timeline tabpanel stays intact (overflow: hidden with its own scrollable list)
+      await page.locator('#whos-who-tab-timeline').click();
+      await expect(page.locator('#whos-who-timeline-list')).toBeVisible();
+      const timelineState = await page.evaluate(() => {
+        const panel = document.getElementById('whos-who-tabpanel-timeline')!;
+        const list = document.getElementById('whos-who-timeline-list')!;
+        return {
+          panelOverflowY: getComputedStyle(panel).overflowY,
+          listOverflowY: getComputedStyle(list).overflowY,
+        };
+      });
+      expect(timelineState.panelOverflowY).toBe('hidden');
+      expect(timelineState.listOverflowY).toBe('auto');
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
 });
