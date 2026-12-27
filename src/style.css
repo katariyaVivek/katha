@@ -339,13 +339,6 @@ h1 {
   overflow-wrap: anywhere;
 }
 
-main.is-reading h1 {
-  margin: 0 0 0.25rem;
-  font-size: clamp(1.25rem, 2.8vw, 1.5rem);
-  line-height: 1.2;
-  text-align: start;
-}
-
 h2 {
   margin: 2.5rem 0 0.75rem;
   font-family: var(--font-heading);
@@ -664,6 +657,7 @@ main#app:focus-visible {
   font-size: 1.05rem;
   line-height: 1.25;
   font-weight: 400;
+  text-align: start;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -863,7 +857,7 @@ main#app:focus-visible {
   font-size: 0.875rem;
   line-height: 1.2;
   white-space: nowrap;
-  background: var(--bg);
+  background: transparent;
   border-color: transparent;
 }
 
@@ -3719,7 +3713,7 @@ foliate-fxl.katha-foliate-view {
   .notes-panel,
   .bookmarks-panel,
   .highlights-panel {
-    max-height: min(14rem, 30dvh);
+    max-height: min(14rem, 26dvh);
   }
 
   .notes-panel,
@@ -3910,13 +3904,20 @@ foliate-fxl.katha-foliate-view {
 
   .reader-zoom-group {
     flex: 1 1 100%;
+    flex-wrap: nowrap;
     justify-content: center;
-    gap: 0.25rem;
+    gap: 0.15rem;
   }
 
   .reader-zoom-button {
-    padding: 0.2rem 0.4rem;
-    font-size: 0.8rem;
+    padding: 0.2rem 0.3rem;
+    font-size: 0.78rem;
+    line-height: 1.2;
+    white-space: nowrap;
+  }
+
+  .reader-zoom-value {
+    min-width: 2.5rem;
   }
 
   .orientation-banner {
@@ -3925,6 +3926,10 @@ foliate-fxl.katha-foliate-view {
     padding: 0.3rem 0.5rem;
     font-size: 0.8125rem;
     line-height: 1.3;
+  }
+
+  .orientation-banner-message {
+    flex: 1 1 10rem;
   }
 
   .highlight-selection-bar {

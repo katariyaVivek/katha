@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { applyThemeMatrixMode, runAxeScan, THEME_MATRIX_MODES } from './a11y';
 import { expect, test } from './fixtures';
+import { openReadingSettings } from './toolbar-helpers';
 
 function createSampleEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -177,7 +178,7 @@ test.describe('Katha calm reading design tokens and typography', () => {
     expect(secondaryBtnStyle.height).toBeGreaterThanOrEqual(44);
 
     // Settings labels use normal case interface sans-serif (no uppercase, no monospace)
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     const labelStyle = await page.evaluate(() => {
       const label = document.querySelector<HTMLElement>('.typography-label')!;
       const style = getComputedStyle(label);
