@@ -30,10 +30,87 @@ const READ_ALOUD_TTS_HIGHLIGHT_SELECTOR =
 
 const MEDIA_OVERLAY_ACTIVE_SELECTOR = '.-epub-media-overlay-active';
 
-const READ_ALOUD_HIGHLIGHT_SELECTOR = `${READ_ALOUD_TTS_HIGHLIGHT_SELECTOR}, ${MEDIA_OVERLAY_ACTIVE_SELECTOR}`;
+const READ_ALOUD_HIGHLIGHT_SELECTOR = `${READ_ALOUD_TTS_HIGHLIGHT_SELECTOR}, a:any-link${MEDIA_OVERLAY_ACTIVE_SELECTOR}, a:visited${MEDIA_OVERLAY_ACTIVE_SELECTOR}, a:any-link ${MEDIA_OVERLAY_ACTIVE_SELECTOR}, a:visited ${MEDIA_OVERLAY_ACTIVE_SELECTOR}, ${MEDIA_OVERLAY_ACTIVE_SELECTOR}`;
 
 const READ_ALOUD_WORD_HIGHLIGHT_SELECTOR =
   'span[data-katha-read-aloud-word="true"], a:any-link span[data-katha-read-aloud-word="true"], a:visited span[data-katha-read-aloud-word="true"]';
+
+const THEME_CONTENT_ELEMENTS = [
+  'p',
+  'div',
+  'span',
+  'li',
+  'ul',
+  'ol',
+  'dl',
+  'dd',
+  'dt',
+  'blockquote',
+  'pre',
+  'code',
+  'kbd',
+  'samp',
+  'var',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'table',
+  'thead',
+  'tbody',
+  'tfoot',
+  'tr',
+  'th',
+  'td',
+  'caption',
+  'figure',
+  'figcaption',
+  'aside',
+  'section',
+  'article',
+  'header',
+  'footer',
+  'nav',
+  'main',
+  'address',
+  'details',
+  'summary',
+  'mark',
+  'small',
+  'sub',
+  'sup',
+  'em',
+  'strong',
+  'b',
+  'i',
+  'u',
+  's',
+  'abbr',
+  'cite',
+  'q',
+  'dfn',
+  'time',
+  'label',
+] as const;
+
+const THEME_CONTENT_SELECTOR = THEME_CONTENT_ELEMENTS.join(', ');
+
+function buildReadAloudHighlightDescendantSelector(
+  selector: string = READ_ALOUD_HIGHLIGHT_SELECTOR,
+): string {
+  return `:is(${selector}) :is(${THEME_CONTENT_SELECTOR}, a, a:any-link, a:visited):not([data-katha-read-aloud-word="true"])`;
+}
+
+const READ_ALOUD_HIGHLIGHT_DESCENDANT_SELECTOR = buildReadAloudHighlightDescendantSelector();
+
+function indentCssBlock(css: string, indent: string): string {
+  return css
+    .split('\n')
+    .map((line) => `${indent}${line}`)
+    .join('\n');
+}
 
 const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> = {
   light: {
@@ -135,6 +212,10 @@ function buildReadAloudHighlightRule(
   text-underline-offset: 0.15em;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+}
+${buildReadAloudHighlightDescendantSelector(selector)} {
+  color: ${color} !important;
+  text-decoration-color: ${color} !important;
 }`;
 }
 
@@ -157,6 +238,10 @@ function buildDefaultMediaOverlayHighlightRule(
   text-underline-offset: 0.15em;
   -webkit-box-decoration-break: clone;
   box-decoration-break: clone;
+}
+:where(${buildReadAloudHighlightDescendantSelector(MEDIA_OVERLAY_ACTIVE_SELECTOR)}) {
+  color: ${color};
+  text-decoration-color: ${color};
 }`;
 }
 
@@ -173,6 +258,11 @@ const FORCED_COLORS_READ_ALOUD_RULE = `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
     text-decoration-color: HighlightText !important;
     text-underline-offset: 0.15em;
   }
+  ${READ_ALOUD_HIGHLIGHT_DESCENDANT_SELECTOR} {
+    forced-color-adjust: none;
+    color: HighlightText !important;
+    text-decoration-color: HighlightText !important;
+  }
   ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
     forced-color-adjust: none;
     background-color: Canvas !important;
@@ -185,68 +275,6 @@ const FORCED_COLORS_READ_ALOUD_RULE = `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
     text-decoration-thickness: 2px !important;
     text-decoration-color: CanvasText !important;
   }`;
-
-const THEME_CONTENT_ELEMENTS = [
-  'p',
-  'div',
-  'span',
-  'li',
-  'ul',
-  'ol',
-  'dl',
-  'dd',
-  'dt',
-  'blockquote',
-  'pre',
-  'code',
-  'kbd',
-  'samp',
-  'var',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'table',
-  'thead',
-  'tbody',
-  'tfoot',
-  'tr',
-  'th',
-  'td',
-  'caption',
-  'figure',
-  'figcaption',
-  'aside',
-  'section',
-  'article',
-  'header',
-  'footer',
-  'nav',
-  'main',
-  'address',
-  'details',
-  'summary',
-  'mark',
-  'small',
-  'sub',
-  'sup',
-  'em',
-  'strong',
-  'b',
-  'i',
-  'u',
-  's',
-  'abbr',
-  'cite',
-  'q',
-  'dfn',
-  'time',
-  'label',
-] as const;
-
-const THEME_CONTENT_SELECTOR = THEME_CONTENT_ELEMENTS.join(', ');
 
 export function normalizeTheme(theme?: unknown): ReadingTheme | undefined {
   return theme === 'light' || theme === 'sepia' || theme === 'dark' || theme === 'high-contrast'
@@ -487,6 +515,51 @@ ${buildReadAloudWordHighlightRule(
     wordHighlightOutline: '#ffffff',
   };
 
+  const prefersContrastLightHighlightRules =
+    readAloudHighlightStyle === 'none'
+      ? indentCssBlock(buildDisabledReadAloudHighlightRules(), '  ')
+      : `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
+    background-color: #ffea00 !important;
+    color: #000000 !important;
+    outline-color: #000000 !important;
+    text-decoration-color: #000000 !important;
+  }
+  ${READ_ALOUD_HIGHLIGHT_DESCENDANT_SELECTOR} {
+    color: #000000 !important;
+    text-decoration-color: #000000 !important;
+  }
+  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    outline-color: #000000 !important;
+    text-decoration-color: #000000 !important;
+  }`;
+
+  const prefersContrastDarkHighlightRules =
+    readAloudHighlightStyle === 'none'
+      ? indentCssBlock(buildDisabledReadAloudHighlightRules(), '  ')
+      : `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
+    background-color: #ffea00 !important;
+    color: #000000 !important;
+    outline-color: #ffffff !important;
+    text-decoration-color: #000000 !important;
+  }
+  ${READ_ALOUD_HIGHLIGHT_DESCENDANT_SELECTOR} {
+    color: #000000 !important;
+    text-decoration-color: #000000 !important;
+  }
+  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    outline-color: #000000 !important;
+    text-decoration-color: #000000 !important;
+  }`;
+
+  const forcedColorsHighlightRules =
+    readAloudHighlightStyle === 'none'
+      ? indentCssBlock(buildDisabledReadAloudHighlightRules(), '  ')
+      : FORCED_COLORS_READ_ALOUD_RULE;
+
   const themeRules = palette
     ? `html, body {
   color: ${palette.color} !important;
@@ -530,18 +603,7 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
   a:visited {
     color: #551a8b;
   }
-  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
-    background-color: #ffea00 !important;
-    color: #000000 !important;
-    outline-color: #000000 !important;
-    text-decoration-color: #000000 !important;
-  }
-  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
-    background-color: #ffffff !important;
-    color: #000000 !important;
-    outline-color: #000000 !important;
-    text-decoration-color: #000000 !important;
-  }
+${prefersContrastLightHighlightRules}
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   body {
@@ -554,18 +616,7 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
   a:visited {
     color: #d0b3ff;
   }
-  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
-    background-color: #ffea00 !important;
-    color: #000000 !important;
-    outline-color: #ffffff !important;
-    text-decoration-color: #000000 !important;
-  }
-  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
-    background-color: #ffffff !important;
-    color: #000000 !important;
-    outline-color: #000000 !important;
-    text-decoration-color: #000000 !important;
-  }
+${prefersContrastDarkHighlightRules}
 }`;
 
   const forcedColorsRules = palette
@@ -592,7 +643,7 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
-${FORCED_COLORS_READ_ALOUD_RULE}
+${forcedColorsHighlightRules}
 }`
     : `@media (forced-colors: active) {
   body {
@@ -609,7 +660,7 @@ ${FORCED_COLORS_READ_ALOUD_RULE}
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
-${FORCED_COLORS_READ_ALOUD_RULE}
+${forcedColorsHighlightRules}
 }`;
 
   const defaultHtmlColorRule = palette ? '' : '\n:where(html) {\n  color: #1f1b16;\n}';
