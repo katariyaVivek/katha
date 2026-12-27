@@ -28,7 +28,7 @@ interface ReaderThemePalette {
   readonly characterNameFocusOutline: string;
 }
 
-const CHARACTER_NAME_BUTTON_SELECTOR = 'button[data-katha-character-name="true"]';
+const CHARACTER_NAME_BUTTON_SELECTOR = '[data-katha-character-name="true"]';
 
 const READ_ALOUD_TTS_HIGHLIGHT_SELECTOR =
   'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"]';
@@ -824,6 +824,9 @@ ${narrowTypographyRules}
 img, svg, video {
   max-width: 100%;
   height: auto;
+}
+body[data-katha-horizontal-tb="true"] :is(div, figure, table, blockquote, section, aside, p):not([data-katha-non-horizontal="true"]) {
+  max-width: 100%;
 }
 :focus-visible {
   outline: 2px solid currentColor;

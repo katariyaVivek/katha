@@ -4,7 +4,7 @@ import { getTagNameLower, isNonContentElement } from './non-content-tags';
 
 export const CHARACTER_NAME_ATTR = 'data-katha-character-name';
 export const CHARACTER_ID_ATTR = 'data-katha-character-id';
-export const CHARACTER_NAME_SELECTOR = `button[${CHARACTER_NAME_ATTR}="true"]`;
+export const CHARACTER_NAME_SELECTOR = `[${CHARACTER_NAME_ATTR}="true"]`;
 
 const NODE_TYPE_ELEMENT = 1;
 const NODE_TYPE_TEXT = 3;
@@ -261,12 +261,20 @@ function collectAnnotatableTextNodes(root: Node): Text[] {
   return result;
 }
 
-function createCharacterNameButton(doc: Document, characterId: string, surfaceText: string): HTMLButtonElement {
+/**
+ * Creates the inline control for one character name. It is a `<span role="button">`
+ * rather than a `<button>` because browsers lay a `<button>` out as an atomic
+ * inline-block that cannot break across lines, which tore multi-word names out
+ * of the paragraph's line boxes. A span wraps exactly like
+ * the surrounding text; keyboard activation is handled by the controller.
+ */
+function createCharacterNameButton(doc: Document, characterId: string, surfaceText: string): HTMLElement {
   const button =
     typeof doc.createElementNS === 'function'
-      ? (doc.createElementNS(XHTML_NS, 'button') as HTMLButtonElement)
-      : doc.createElement('button');
-  button.setAttribute('type', 'button');
+      ? (doc.createElementNS(XHTML_NS, 'span') as HTMLElement)
+      : doc.createElement('span');
+  button.setAttribute('role', 'button');
+  button.setAttribute('tabindex', '0');
   button.setAttribute(CHARACTER_NAME_ATTR, 'true');
   button.setAttribute(CHARACTER_ID_ATTR, characterId);
   button.textContent = surfaceText;
@@ -306,7 +314,7 @@ export function unwrapCharacterNamesInDocument(doc: Document): number {
 }
 
 /**
- * Annotates matched character names in `doc` as inline `<button type="button">`
+ * Annotates matched character names in `doc` as inline `<span role="button">`
  * controls strictly for characters in `characters`, skipping links, headings,
  * interactive controls, and non-content elements.
  */
@@ -351,7 +359,7 @@ export function annotateCharacterNamesInDocument(
   const textNodes = collectAnnotatableTextNodes(body);
   let createdCount = 0;
   let seenFocusedIdCount = 0;
-  let buttonToRefocus: HTMLButtonElement | null = null;
+  let buttonToRefocus: HTMLElement | null = null;
 
   for (const textNode of textNodes) {
     const parent = textNode.parentNode;
@@ -547,6 +555,48 @@ export function createCharacterNamesController(
         activate();
       }
     });
+    // A <span role="button"> has no native keyboard activation, so Enter and Space
+    // open Who's who the way a <button> would. Capture phase runs before the
+    // reader's scroll and shortcut routing, and preventDefault stops Space from
+    // scrolling and the key from turning the page.
+    doc.addEventListener(
+      'keydown',
+      (event) => {
+        const key = (event as KeyboardEvent).key;
+        if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') {
+          return;
+        }
+        const keyEvent = event as KeyboardEvent;
+        if (keyEvent.altKey || keyEvent.ctrlKey || keyEvent.metaKey || keyEvent.shiftKey) {
+          return;
+        }
+        const element = resolveClickElement(event.target, doc);
+        if (!element || typeof element.closest !== 'function') {
+          return;
+        }
+        const button = element.closest(CHARACTER_NAME_SELECTOR);
+        if (!button) {
+          return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        if (keyEvent.repeat || isClosed() || !onCharacterNameActivate) {
+          return;
+        }
+        const characterId = button.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '';
+        const surfaceText = (button.textContent ?? '').trim();
+        if (characterId.length === 0 || surfaceText.length === 0) {
+          return;
+        }
+        clearPendingClick();
+        onCharacterNameActivate({
+          characterId,
+          surfaceText,
+          restoreFocus: createRestoreFocus(button),
+        });
+      },
+      true,
+    );
   };
 
   const syncDocument = (doc: Document): void => {
