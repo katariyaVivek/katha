@@ -3,6 +3,7 @@ import { getTextAiProviderOption } from '../src/ai/text-provider-catalog';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { runThemeMatrixAxeSweep } from './a11y';
 import { expect, test } from './fixtures';
+import { closeReadingSettings, openReadingSettings } from './toolbar-helpers';
 
 function createSampleBookEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -70,7 +71,7 @@ async function openSampleBookAndAiTab(page: Page): Promise<void> {
     buffer: createSampleBookEpub(),
   });
   await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
-  await page.getByRole('button', { name: 'Reading settings' }).click();
+  await openReadingSettings(page);
   await page.getByRole('tab', { name: 'AI' }).click();
   await expect(page.locator('#ai-provider-select')).toBeVisible();
 }
@@ -291,7 +292,7 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     await page.locator('#ai-enabled-toggle').check();
     await expect(page.locator('#ai-enabled-toggle')).toBeChecked();
 
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await closeReadingSettings(page);
     await page.getByRole('button', { name: "Who's who" }).click();
     await expect(page.locator('#whos-who-panel')).toBeVisible();
     await expect(page.locator('#whos-who-panel')).toContainText('Captain Rowan');

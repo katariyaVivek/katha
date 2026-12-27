@@ -102,6 +102,7 @@ export interface TypographyPanel {
   setIllustrationSettings?(state: IllustrationSettingsViewState): void;
   setTypographyDisabled(disabled: boolean): void;
   setDisabled(disabled: boolean): void;
+  focusHeading?(): void;
   containsTarget(target: EventTarget | null): boolean;
 }
 
@@ -232,7 +233,9 @@ export function createTypographyPanel(
   header.className = 'typography-header';
 
   const heading = document.createElement('h2');
+  heading.id = 'typography-heading';
   heading.className = 'typography-heading';
+  heading.tabIndex = -1;
   heading.textContent = 'Reading settings';
 
   const tablist = document.createElement('div');
@@ -1787,6 +1790,9 @@ export function createTypographyPanel(
     setDisabled(disabled: boolean): void {
       typographyDisabled = disabled;
       syncControlStates();
+    },
+    focusHeading(): void {
+      heading.focus();
     },
     containsTarget(target: EventTarget | null): boolean {
       return typeof Node !== 'undefined' && target instanceof Node && root.contains(target);

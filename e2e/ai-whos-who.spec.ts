@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { runThemeMatrixAxeSweep } from './a11y';
 import { expect, test } from './fixtures';
+import { closeReadingSettings, openReadingSettings } from './toolbar-helpers';
 
 /**
  * Offline two-chapter EPUB fixture.
@@ -192,13 +193,13 @@ async function openBookAndEnableAi(page: Page): Promise<void> {
   await waitForChapterFrameWithText(page, 'Clara Vance stood at the lantern pier');
 
   // Enable AI in Settings > AI with a local synthetic placeholder key (fixture provider intercepts offline)
-  await page.getByRole('button', { name: 'Reading settings' }).click();
+  await openReadingSettings(page);
   await page.getByRole('tab', { name: 'AI' }).click();
   await page.locator('#ai-api-key-input').fill('example-key-fixture-offline-1234');
   await page.getByRole('button', { name: 'Save key' }).click();
   await page.locator('#ai-enabled-toggle').check();
   await expect(page.locator('#ai-enabled-toggle')).toBeChecked();
-  await page.getByRole('button', { name: 'Reading settings' }).click();
+  await closeReadingSettings(page);
 }
 
 test.describe('M4 AI speaker attribution & character descriptions (offline fixture)', () => {
@@ -226,12 +227,12 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
     await expect(page.locator('#whos-who-list')).not.toContainText('Inspector Hale');
 
     // Turn AI on in Settings > AI
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await page.locator('#ai-api-key-input').fill('example-key-fixture-offline-1234');
     await page.getByRole('button', { name: 'Save key' }).click();
     await page.locator('#ai-enabled-toggle').check();
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await closeReadingSettings(page);
 
     // Open Who's who -> AI descriptions, AI badges (visible + sr-only), request count = 1
     await page.getByRole('button', { name: "Who's who" }).click();
@@ -269,10 +270,10 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
     await expect(page.locator('#whos-who-ai-status')).toContainText('AI on · 1 request');
 
     // Check Settings > AI also shows the request count
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await expect(page.locator('#ai-request-count')).toContainText('AI requests this session: 1');
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await closeReadingSettings(page);
 
     // Edit Clara Vance's AI description -> persists with "Edited" badge and 0 extra AI requests
     await page.getByRole('button', { name: "Who's who" }).click();
@@ -471,7 +472,7 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
     ] as const;
 
     for (const { theme, bg } of themeExpectations) {
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#settings-tab-display').click();
       await page.locator('#typography-theme').selectOption(theme);
       await page.getByRole('button', { name: "Who's who" }).click();

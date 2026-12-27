@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { checkAccessibility, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { openNotesTab, toggleNotesPanel, toggleWhosWho } from './toolbar-helpers';
 
 function createReflowableWithExternalLinkEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -247,7 +248,7 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       const defaultMetrics = await measureReaderLayout(page);
       expect(defaultMetrics.scrollWidth).toBeLessThanOrEqual(360);
       expect(defaultMetrics.toolbarHeight).toBeLessThan(64);
-      expect(defaultMetrics.toolbarScrollWidth).toBeGreaterThan(defaultMetrics.toolbarClientWidth);
+      expect(defaultMetrics.toolbarScrollWidth).toBeLessThanOrEqual(defaultMetrics.toolbarClientWidth);
       expect(defaultMetrics.minControlHeight).toBeGreaterThanOrEqual(44);
       expect(defaultMetrics.viewportBottom).toBeLessThanOrEqual(640);
       expect(defaultMetrics.viewportHeight).toBeGreaterThanOrEqual(140);
@@ -261,9 +262,9 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
         reducedMotion: 'no-preference',
       });
 
-      // Selecting text shows #highlight-selection-bar while #highlights-panel is closed
+      // Selecting text shows #highlight-selection-bar while #notes-panel (Highlights tab) is closed
       const selectionBar = page.locator('#highlight-selection-bar');
-      const highlightsPanel = page.locator('#highlights-panel');
+      const notesPanel = page.locator('#notes-panel');
       await selectTextInContentFrame(page, '#opening', 0, 26);
       await expect(selectionBar).toBeVisible();
 
@@ -272,9 +273,9 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       expect(selectionMetrics.viewportBottom).toBeLessThanOrEqual(640);
       expect(selectionMetrics.viewportHeight).toBeGreaterThanOrEqual(140);
 
-      // Opening #highlights-panel hides the redundant #highlight-selection-bar
-      await page.locator('#highlights-toggle').click();
-      await expect(highlightsPanel).toBeVisible();
+      // Opening #notes-panel (Highlights tab) hides the redundant #highlight-selection-bar
+      await openNotesTab(page, 'highlights');
+      await expect(notesPanel).toBeVisible();
       await expect(selectionBar).toBeHidden();
 
       const panelMetrics = await measureReaderLayout(page);
@@ -283,9 +284,9 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       expect(panelMetrics.viewportHeight).toBeGreaterThanOrEqual(140);
       await runAxeScan(page, testInfo, '360x640 highlights panel with active selection');
 
-      // Closing #highlights-panel restores #highlight-selection-bar since selection is still active
-      await page.locator('#highlights-toggle').click();
-      await expect(highlightsPanel).toBeHidden();
+      // Closing #notes-panel restores #highlight-selection-bar since selection is still active
+      await toggleNotesPanel(page);
+      await expect(notesPanel).toBeHidden();
       await expect(selectionBar).toBeVisible();
 
       guard.assertNoBlockedRequests();
@@ -318,8 +319,8 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       await expect(page.locator('#orientation-hint-banner')).toBeVisible();
       await expect(page.locator('#fxl-zoom-group')).toBeVisible();
 
-      await page.locator('#highlights-toggle').click();
-      await expect(page.locator('#highlights-panel')).toBeVisible();
+      await openNotesTab(page, 'highlights');
+      await expect(page.locator('#notes-panel')).toBeVisible();
 
       const metrics = await measureReaderLayout(page);
       expect(metrics.scrollWidth).toBeLessThanOrEqual(360);
@@ -378,17 +379,17 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
         reducedMotion: 'no-preference',
       });
 
-      // 2. Highlights panel open
-      await page.locator('#highlights-toggle').click();
-      await expect(page.locator('#highlights-panel')).toBeVisible();
+      // 2. Notes panel (Highlights tab) open
+      await openNotesTab(page, 'highlights');
+      await expect(page.locator('#notes-panel')).toBeVisible();
       const highlightsMetrics = await measureReaderLayout(page);
       expect(highlightsMetrics.scrollWidth).toBeLessThanOrEqual(640);
       expect(highlightsMetrics.viewportBottom).toBeLessThanOrEqual(360);
       expect(highlightsMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
       await runAxeScan(page, testInfo, '640x360 highlights panel');
 
-      await page.locator('#highlights-toggle').click();
-      await expect(page.locator('#highlights-panel')).toBeHidden();
+      await toggleNotesPanel(page);
+      await expect(page.locator('#notes-panel')).toBeHidden();
 
       // 3. External link dialog open
       await chapterFrame.locator('#ext-link').click();
@@ -615,7 +616,7 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
         await page.locator('#next-section').click();
         await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
 
-        await page.locator('#whos-who-toggle').click();
+        await toggleWhosWho(page);
         await expect(page.locator('#whos-who-panel')).toBeVisible();
         await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
 

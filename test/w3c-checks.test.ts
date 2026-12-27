@@ -229,7 +229,9 @@ function createMockPage(options: MockPageOptions = {}) {
         if (selector === '#reader-view') return readerVisible;
         if (selector === '#book-list') return true;
         if (selector === '#toc-panel') return tocPanelVisible;
-        if (selector === '#bookmarks-panel') return isBookmarksPanelVisible?.() ?? false;
+        if (selector === '#notes-panel') return isBookmarksPanelVisible?.() ?? false;
+        if (selector === '#notes-toggle') return true;
+        if (selector === '#read-aloud-toggle') return true;
         if (selector === '#orientation-hint-banner') return getOrientationBannerVisible?.() ?? false;
         if (selector === '#footnote-dialog') return isFootnoteDialogVisible?.() ?? false;
         if (selector === '#external-link-dialog') return isExternalLinkDialogVisible?.() ?? false;
@@ -245,6 +247,9 @@ function createMockPage(options: MockPageOptions = {}) {
         }
         if (selector === '#read-aloud-toggle' && attr === 'aria-pressed') {
           return isReadAloudPressed?.() ? 'true' : 'false';
+        }
+        if (selector === '#notes-tab-bookmarks' && attr === 'aria-selected') {
+          return 'true';
         }
         return null;
       },
@@ -288,7 +293,7 @@ function createMockPage(options: MockPageOptions = {}) {
           onNextSection?.();
         } else if (selector === '#bookmark-toggle') {
           onBookmarkToggle?.();
-        } else if (selector === '#bookmarks-toggle') {
+        } else if (selector === '#notes-toggle') {
           onBookmarksToggle?.();
         } else if (selector === '#read-aloud-toggle') {
           onReadAloudToggle?.();
