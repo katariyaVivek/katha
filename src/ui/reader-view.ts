@@ -1069,6 +1069,9 @@ export function createReaderView(
     if (open && !wasOpen) {
       callbacks.onWhosWhoOpen?.();
     }
+    if (open && !bottomSheet.isOpen()) {
+      whosWhoPanel.focusHeading();
+    }
     if (!open && options?.restoreFocus) {
       const restored = pendingReturnFocus?.() ?? false;
       if (!restored) {
@@ -1258,13 +1261,13 @@ export function createReaderView(
       if (root.hidden) {
         return;
       }
-      setSettingsOpen(!settingsOpen);
+      setSettingsOpen(!settingsOpen, { restoreFocus: settingsOpen });
     },
     onToggleSearch: () => {
       if (root.hidden) {
         return;
       }
-      setSearchOpen(!searchOpen);
+      setSearchOpen(!searchOpen, { restoreFocus: searchOpen });
     },
     onToggleBookmark: () => {
       if (root.hidden) {
@@ -1276,25 +1279,27 @@ export function createReaderView(
       if (root.hidden) {
         return;
       }
-      setNotesOpen(!notesOpen, { focusHeading: !notesOpen });
+      setNotesOpen(!notesOpen, { focusHeading: !notesOpen, restoreFocus: notesOpen });
     },
     onToggleBookmarks: () => {
       if (root.hidden) {
         return;
       }
-      setBookmarksOpen(!isBookmarksOpen());
+      const nextOpen = !isBookmarksOpen();
+      setBookmarksOpen(nextOpen, { restoreFocus: !nextOpen });
     },
     onToggleHighlights: () => {
       if (root.hidden) {
         return;
       }
-      setHighlightsOpen(!isHighlightsOpen());
+      const nextOpen = !isHighlightsOpen();
+      setHighlightsOpen(nextOpen, { restoreFocus: !nextOpen });
     },
     onToggleWhosWho: () => {
       if (root.hidden) {
         return;
       }
-      setWhosWhoOpen(!whosWhoOpen);
+      setWhosWhoOpen(!whosWhoOpen, { restoreFocus: whosWhoOpen });
     },
     onIllustrateScene: () => {
       if (root.hidden) {
@@ -2545,9 +2550,6 @@ export function createReaderView(
       event.preventDefault();
       const nextOpen = !whosWhoOpen;
       setWhosWhoOpen(nextOpen, { restoreFocus: !nextOpen });
-      if (nextOpen) {
-        whosWhoPanel.focusHeading();
-      }
       return;
     }
     if (!isPaginatedNavigation(activeSession)) {

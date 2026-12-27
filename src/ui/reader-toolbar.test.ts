@@ -849,4 +849,56 @@ describe('ReaderToolbar illustrate scene disabled hint and busy state', () => {
   });
 });
 
+describe('ReaderToolbar More menu panel toggle focus restoration', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('restores focus to #more-menu-button before invoking panel toggle callbacks from More menu items', () => {
+    const dom = installStubDocument();
+    const activeWhenCalled: Record<string, StubElement | null> = {};
+    const toolbar = createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onToggleSearch: () => {
+        activeWhenCalled.search = dom.getActiveElement();
+      },
+      onToggleWhosWho: () => {
+        activeWhenCalled.whosWho = dom.getActiveElement();
+      },
+      onToggleNotes: () => {
+        activeWhenCalled.notes = dom.getActiveElement();
+      },
+      onToggleSettings: () => {
+        activeWhenCalled.settings = dom.getActiveElement();
+      },
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const moreBtn = dom.elementsById.get('more-menu-button')!;
+    const items: Array<[string, string]> = [
+      ['search', 'menu-search-toggle'],
+      ['whosWho', 'menu-whos-who-toggle'],
+      ['notes', 'menu-notes-toggle'],
+      ['settings', 'typography-toggle'],
+    ];
+
+    for (const [key, itemId] of items) {
+      moreBtn.click();
+      expect(toolbar.isMoreMenuOpen()).toBe(true);
+      const item = dom.elementsById.get(itemId)!;
+      item.focus();
+      expect(dom.getActiveElement()).toBe(item);
+
+      item.click();
+      expect(toolbar.isMoreMenuOpen()).toBe(false);
+      expect(activeWhenCalled[key]).toBe(moreBtn);
+      expect(dom.getActiveElement()).toBe(moreBtn);
+    }
+  });
+});
+
+
 
