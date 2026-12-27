@@ -337,4 +337,23 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
       }
     }
   });
+
+  it('uses compact paginator margins on narrow screens and switches justified text to left-aligned + hyphens unless keepJustified is enabled', () => {
+    expect(getPaginatorMarginAttributes('narrow', true)).toEqual({ margin: '8px', maxInlineSize: '840px' });
+    expect(getPaginatorMarginAttributes('normal', true)).toEqual({ margin: '12px', maxInlineSize: '720px' });
+    expect(getPaginatorMarginAttributes('wide', true)).toEqual({ margin: '24px', maxInlineSize: '560px' });
+
+    const defaultCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+    expect(defaultCss).toContain('@media (max-width: 699.98px)');
+    expect(defaultCss).toContain('hyphens: auto');
+    expect(defaultCss).toContain('[data-katha-was-justified="true"]');
+    expect(defaultCss).toContain('text-align: start !important');
+
+    const keepJustifiedCss = buildReaderContentStyles({
+      ...DEFAULT_READING_TYPOGRAPHY,
+      keepJustified: true,
+    });
+    expect(keepJustifiedCss).toContain('@media (max-width: 699.98px)');
+    expect(keepJustifiedCss).not.toContain('[data-katha-was-justified="true"]');
+  });
 });

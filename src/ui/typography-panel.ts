@@ -310,6 +310,26 @@ export function createTypographyPanel(
     },
   );
 
+  const keepJustifiedField = document.createElement('div');
+  keepJustifiedField.className = 'typography-field typography-checkbox-field';
+
+  const keepJustifiedCheckbox = document.createElement('input');
+  keepJustifiedCheckbox.id = 'typography-keep-justified';
+  keepJustifiedCheckbox.type = 'checkbox';
+  keepJustifiedCheckbox.className = 'typography-checkbox';
+  keepJustifiedCheckbox.checked = Boolean(current.keepJustified);
+
+  const keepJustifiedLabel = document.createElement('label');
+  keepJustifiedLabel.htmlFor = keepJustifiedCheckbox.id;
+  keepJustifiedLabel.className = 'typography-checkbox-label';
+  keepJustifiedLabel.textContent = 'Keep justified text on small screens';
+
+  keepJustifiedCheckbox.addEventListener('change', () => {
+    callbacks.onChange({ keepJustified: keepJustifiedCheckbox.checked });
+  });
+
+  keepJustifiedField.append(keepJustifiedCheckbox, keepJustifiedLabel);
+
   const footer = document.createElement('div');
   footer.className = 'typography-footer';
 
@@ -327,6 +347,7 @@ export function createTypographyPanel(
     fontSizeField,
     lineHeightField.group,
     marginsField.group,
+    keepJustifiedField,
     footer,
   );
   displayPanel.append(disabledHint, controls);
@@ -1118,6 +1139,7 @@ export function createTypographyPanel(
     increaseButton,
     lineHeightField.select,
     marginsField.select,
+    keepJustifiedCheckbox,
   ];
 
   const syncControlStates = (): void => {
@@ -1125,12 +1147,14 @@ export function createTypographyPanel(
     fontField.select.value = current.fontFamily;
     lineHeightField.select.value = current.lineHeight;
     marginsField.select.value = current.margins;
+    keepJustifiedCheckbox.checked = Boolean(current.keepJustified);
     fontSizeReadout.textContent = `${current.fontSize}%`;
 
     themeField.select.disabled = false;
     fontField.select.disabled = typographyDisabled;
     lineHeightField.select.disabled = typographyDisabled;
     marginsField.select.disabled = typographyDisabled;
+    keepJustifiedCheckbox.disabled = typographyDisabled;
     resetButton.disabled = false;
 
     disabledHint.hidden = !typographyDisabled;

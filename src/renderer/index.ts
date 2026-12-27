@@ -14,6 +14,8 @@ export type {
   BookSession,
   BookSource,
   ContentKeydownHandler,
+  ContentTapZoneAction,
+  ContentTapZoneHandler,
   ExternalLinkActivateHandler,
   ExternalLinkActivation,
   ExternalLinkKind,

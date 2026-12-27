@@ -5,6 +5,7 @@ import {
   type BookHeading,
   type BookPosition,
   type BookSession,
+  type ContentTapZoneAction,
   type ExternalLinkActivation,
   type FixedLayoutZoom,
   type FootnoteContent,
@@ -35,7 +36,9 @@ import {
   type StoredSceneIllustration,
 } from '../storage';
 import { createBookmarksPanel, type BookmarksPanel } from './bookmarks-panel';
+import { createBottomSheet, type BottomSheet } from './bottom-sheet';
 import { createExternalLinkDialog, type ExternalLinkDialog } from './external-link-dialog';
+import { bindVisualViewportSync } from './visual-viewport';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createHighlightsPanel, type HighlightsPanel } from './highlights-panel';
 import type {
@@ -386,8 +389,8 @@ function createLazyIllustrationDialog(callbacks: IllustrationDialogCallbacks): I
 
 function isNarrowViewport(): boolean {
   return typeof window.matchMedia === 'function'
-    ? window.matchMedia('(max-width: 47.99rem)').matches
-    : window.innerWidth < 768;
+    ? window.matchMedia('(max-width: 699.98px), (max-height: 30rem)').matches
+    : window.innerWidth < 700 || window.innerHeight <= 480;
 }
 
 function isFormControlTarget(target: EventTarget | null): boolean {
@@ -506,6 +509,7 @@ export interface ReaderViewCallbacks {
   readonly onReadAloudVoiceChange?: (voiceURI: string | undefined) => void;
   readonly onReadAloudAnnounceImagesChange?: (announceImages: boolean) => void;
   readonly onReadAloudHighlightStyleChange?: (style: ReadAloudHighlightStyle) => void;
+  readonly onChromeVisibilityChange?: (hidden: boolean) => void;
 }
 
 export interface ReaderView {
@@ -521,8 +525,13 @@ export interface ReaderView {
   readonly footnoteDialog: FootnoteDialog;
   readonly externalLinkDialog: ExternalLinkDialog;
   readonly illustrationDialog?: IllustrationDialog;
+  readonly bottomSheet?: BottomSheet;
   isHidden(): boolean;
   setHidden(hidden: boolean): void;
+  isChromeHidden?(): boolean;
+  setChromeHidden?(hidden: boolean): void;
+  toggleChrome?(): void;
+  handleContentTapZone?(action: ContentTapZoneAction): void;
   isTocOpen(): boolean;
   setTocOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleToc(): void;
@@ -618,6 +627,9 @@ export function createReaderView(
   let readAloudRateValue: number = DEFAULT_READ_ALOUD_RATE;
   let readAloudSelectedVoiceURI: string | undefined;
   let historyBackVisible = false;
+  let chromeHidden = false;
+  type PanelKey = 'toc' | 'settings' | 'search' | 'bookmarks' | 'highlights' | 'whosWho';
+  let activeSheetPanel: PanelKey | null = null;
 
   const root = document.createElement('section');
   root.id = 'reader-view';
@@ -784,12 +796,187 @@ export function createReaderView(
     viewport.root,
   );
 
-  const syncPanelLayoutClasses = (): void => {
+  const chromeToggleButton = document.createElement('button');
+  chromeToggleButton.id = 'reader-chrome-toggle';
+  chromeToggleButton.type = 'button';
+  chromeToggleButton.className = 'button reader-chrome-toggle';
+  chromeToggleButton.setAttribute('aria-pressed', 'false');
+  chromeToggleButton.setAttribute('aria-label', 'Hide reader controls');
+  chromeToggleButton.textContent = 'Hide controls';
+  chromeToggleButton.hidden = true;
+
+  const syncChromeVisibility = (): void => {
+    const isPaginated = currentSession !== null && isPaginatedNavigation(currentSession);
+    if (!isPaginated && chromeHidden) {
+      chromeHidden = false;
+    }
+    root.classList.toggle('is-chrome-hidden', chromeHidden);
+    mainEl.classList.toggle('is-chrome-hidden', chromeHidden);
+    chromeToggleButton.hidden = root.hidden || (!chromeHidden && !isPaginated);
+    chromeToggleButton.setAttribute('aria-pressed', String(chromeHidden));
+    chromeToggleButton.setAttribute('aria-label', chromeHidden ? 'Show reader controls' : 'Hide reader controls');
+    chromeToggleButton.textContent = chromeHidden ? 'Show controls' : 'Hide controls';
+  };
+
+  const setChromeHidden = (hidden: boolean, announce = true): void => {
+    const nextHidden = hidden && currentSession !== null && isPaginatedNavigation(currentSession);
+    if (chromeHidden === nextHidden) {
+      syncChromeVisibility();
+      return;
+    }
+    chromeHidden = nextHidden;
+    syncChromeVisibility();
+    if (announce) {
+      callbacks.onChromeVisibilityChange?.(chromeHidden);
+    }
+  };
+
+  const toggleChrome = (): void => {
+    setChromeHidden(!chromeHidden, true);
+  };
+
+  chromeToggleButton.addEventListener('click', () => {
+    toggleChrome();
+  });
+
+  const getOpenPanelKey = (): PanelKey | null => {
+    if (tocOpen) return 'toc';
+    if (settingsOpen) return 'settings';
+    if (searchOpen) return 'search';
+    if (bookmarksOpen) return 'bookmarks';
+    if (highlightsOpen) return 'highlights';
+    if (whosWhoOpen) return 'whosWho';
+    return null;
+  };
+
+  const closeActivePanel = (restoreFocus: boolean): void => {
+    const openKey = getOpenPanelKey();
+    if (openKey === 'toc') setTocOpen(false, { restoreFocus });
+    else if (openKey === 'settings') setSettingsOpen(false, { restoreFocus });
+    else if (openKey === 'search') setSearchOpen(false, { restoreFocus });
+    else if (openKey === 'bookmarks') setBookmarksOpen(false, { restoreFocus });
+    else if (openKey === 'highlights') setHighlightsOpen(false, { restoreFocus });
+    else if (openKey === 'whosWho') setWhosWhoOpen(false, { restoreFocus });
+  };
+
+  const bottomSheet = createBottomSheet({
+    getBackgroundElements: () => {
+      const elements: HTMLElement[] = [];
+      const collectSiblings = (container: HTMLElement | null): void => {
+        if (!container) {
+          return;
+        }
+        for (const child of Array.from(container.children ?? [])) {
+          const isElement = typeof HTMLElement === 'undefined' ? Boolean(child) : child instanceof HTMLElement;
+          const containsSheet =
+            typeof (child as HTMLElement).contains === 'function' &&
+            (child as HTMLElement).contains(bottomSheet.root);
+          if (
+            isElement &&
+            child !== bottomSheet.root &&
+            child !== bottomSheet.backdrop &&
+            !containsSheet
+          ) {
+            elements.push(child as HTMLElement);
+          }
+        }
+      };
+      if (typeof document !== 'undefined') {
+        collectSiblings(document.body);
+      }
+      collectSiblings(mainEl);
+      collectSiblings(root);
+      return elements;
+    },
+    onRequestClose: () => {
+      closeActivePanel(true);
+    },
+  });
+
+  bindVisualViewportSync({
+    getActiveContainer: () => (bottomSheet.isOpen() ? bottomSheet.root : null),
+  });
+
+  const getPanelSheetMeta = (
+    key: PanelKey,
+  ): { readonly getEl: () => HTMLElement; readonly label: string; readonly focusInside: () => void } => {
+    switch (key) {
+      case 'toc':
+        return {
+          getEl: () => tocPanel.root,
+          label: 'Table of contents',
+          focusInside: () => bottomSheet.focusFirstControl(),
+        };
+      case 'settings':
+        return {
+          getEl: () => typographyPanel.root,
+          label: 'Reading settings',
+          focusInside: () => bottomSheet.focusFirstControl(),
+        };
+      case 'search':
+        return {
+          getEl: () => searchPanel.root,
+          label: 'Search in book',
+          focusInside: () => searchPanel.focusInput(),
+        };
+      case 'bookmarks':
+        return {
+          getEl: () => bookmarksPanel.root,
+          label: 'Bookmarks',
+          focusInside: () => bottomSheet.focusFirstControl(),
+        };
+      case 'highlights':
+        return {
+          getEl: () => highlightsPanel.root,
+          label: 'Highlights',
+          focusInside: () => bottomSheet.focusFirstControl(),
+        };
+      case 'whosWho':
+        return {
+          getEl: () => whosWhoPanel.root,
+          label: "Who's who",
+          focusInside: () => bottomSheet.focusFirstControl(),
+        };
+    }
+  };
+
+  const syncActivePanelSheet = (justOpenedPanel: PanelKey | null = null): void => {
+    const openKey = getOpenPanelKey();
+    if (openKey && chromeHidden) {
+      setChromeHidden(false, false);
+    }
+    if (!openKey || !isNarrowViewport()) {
+      if (bottomSheet.isOpen()) {
+        bottomSheet.close();
+      }
+      activeSheetPanel = null;
+      return;
+    }
+    if (activeSheetPanel !== openKey || !bottomSheet.isOpen()) {
+      const meta = getPanelSheetMeta(openKey);
+      const panelEl = meta.getEl();
+      activeSheetPanel = openKey;
+      bottomSheet.open(panelEl, meta.label, () => {
+        const currentEl = meta.getEl();
+        if (typeof readerBody.insertBefore === 'function') {
+          readerBody.insertBefore(currentEl, viewport.root);
+        } else {
+          readerBody.append(currentEl);
+        }
+      });
+      if (justOpenedPanel === openKey) {
+        meta.focusInside();
+      }
+    }
+  };
+
+  const syncPanelLayoutClasses = (justOpenedPanel: PanelKey | null = null): void => {
     const anyPanelOpen = tocOpen || settingsOpen || searchOpen || bookmarksOpen || highlightsOpen || whosWhoOpen;
     readerBody.classList.toggle('is-toc-open', anyPanelOpen);
     readerBody.classList.toggle('is-panel-open', anyPanelOpen);
     mainEl.classList.toggle('has-toc-open', anyPanelOpen);
     mainEl.classList.toggle('has-panel-open', anyPanelOpen);
+    syncActivePanelSheet(justOpenedPanel);
     syncHighlightSelectionBar();
   };
 
@@ -824,7 +1011,7 @@ export function createReaderView(
     whosWhoOpen = open;
     whosWhoPanel.setHidden(!open);
     toolbar.setWhosWhoExpanded(open);
-    syncPanelLayoutClasses();
+    syncPanelLayoutClasses(open ? 'whosWho' : null);
     if (open && !wasOpen) {
       callbacks.onWhosWhoOpen?.();
     }
@@ -863,7 +1050,7 @@ export function createReaderView(
     highlightsOpen = open;
     highlightsPanel.setHidden(!open);
     toolbar.setHighlightsExpanded(open);
-    syncPanelLayoutClasses();
+    syncPanelLayoutClasses(open ? 'highlights' : null);
     if (!open && options?.restoreFocus) {
       toolbar.focusHighlightsToggle();
     }
@@ -899,7 +1086,7 @@ export function createReaderView(
     bookmarksOpen = open;
     bookmarksPanel.setHidden(!open);
     toolbar.setBookmarksExpanded(open);
-    syncPanelLayoutClasses();
+    syncPanelLayoutClasses(open ? 'bookmarks' : null);
     if (!open && options?.restoreFocus) {
       toolbar.focusBookmarksToggle();
     }
@@ -938,7 +1125,7 @@ export function createReaderView(
     searchOpen = open;
     searchPanel.setHidden(!open);
     toolbar.setSearchExpanded(open);
-    syncPanelLayoutClasses();
+    syncPanelLayoutClasses(open ? 'search' : null);
     if (open) {
       searchPanel.focusInput();
     } else if (wasOpen && !options?.preserveHighlights) {
@@ -979,7 +1166,7 @@ export function createReaderView(
     settingsOpen = open;
     typographyPanel.setHidden(!open);
     toolbar.setSettingsExpanded(open);
-    syncPanelLayoutClasses();
+    syncPanelLayoutClasses(open ? 'settings' : null);
     if (!open && options?.restoreFocus) {
       toolbar.focusSettingsToggle();
     }
@@ -1018,7 +1205,7 @@ export function createReaderView(
     }
     tocPanel.setHidden(!open);
     toolbar.setTocExpanded(open);
-    syncPanelLayoutClasses();
+    syncPanelLayoutClasses(open ? 'toc' : null);
     if (!open && options?.restoreFocus) {
       toolbar.focusTocToggle();
     }
@@ -1358,7 +1545,10 @@ export function createReaderView(
   });
 
   if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-    window.addEventListener('resize', syncOrientationHint);
+    window.addEventListener('resize', () => {
+      syncOrientationHint();
+      syncActivePanelSheet();
+    });
   }
   if (typeof ResizeObserver === 'function') {
     const viewportResizeObserver = new ResizeObserver(() => {
@@ -1654,15 +1844,108 @@ export function createReaderView(
     syncHighlightSelectionBar();
   };
 
+  const handleContentTapZone = (action: ContentTapZoneAction): void => {
+    if (
+      root.hidden ||
+      !currentSession ||
+      !isPaginatedNavigation(currentSession) ||
+      bottomSheet.isOpen() ||
+      footnoteOpen ||
+      externalLinkOpen ||
+      illustrationOpen
+    ) {
+      return;
+    }
+    if (action === 'previous') {
+      callbacks.onNavigatePrevious();
+    } else if (action === 'next') {
+      callbacks.onNavigateNext();
+    } else if (action === 'toggle-chrome') {
+      toggleChrome();
+    }
+  };
+
+  // Fallback tap/swipe handler on #reader-viewport for taps outside the iframe content box
+  let viewportPointerStart: { readonly x: number; readonly y: number; readonly time: number } | null = null;
+  viewport.root.addEventListener('pointerdown', (rawEvent) => {
+    const event = rawEvent as PointerEvent;
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      return;
+    }
+    viewportPointerStart = { x: event.clientX, y: event.clientY, time: Date.now() };
+  });
+  viewport.root.addEventListener('pointerup', (rawEvent) => {
+    const event = rawEvent as PointerEvent;
+    if (!viewportPointerStart) {
+      return;
+    }
+    const start = viewportPointerStart;
+    viewportPointerStart = null;
+    if (
+      root.hidden ||
+      !currentSession ||
+      !isPaginatedNavigation(currentSession) ||
+      bottomSheet.isOpen() ||
+      footnoteOpen ||
+      externalLinkOpen ||
+      illustrationOpen
+    ) {
+      return;
+    }
+    const target = event.target as Element | null;
+    if (
+      target &&
+      typeof target.closest === 'function' &&
+      target.closest('a, button, input, select, textarea, summary, details, [role="button"], [role="link"]')
+    ) {
+      return;
+    }
+    const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+    if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+      return;
+    }
+    const dx = event.clientX - start.x;
+    const dy = event.clientY - start.y;
+    const absDx = Math.abs(dx);
+    const absDy = Math.abs(dy);
+    const isRtl = currentSession.pageProgressionDirection === 'rtl';
+
+    if (absDx >= 48 && absDx > absDy * 1.5 && Date.now() - start.time <= 1000) {
+      if (dx < 0) {
+        handleContentTapZone(isRtl ? 'previous' : 'next');
+      } else {
+        handleContentTapZone(isRtl ? 'next' : 'previous');
+      }
+      return;
+    }
+    if (absDx <= 12 && absDy <= 12 && Date.now() - start.time <= 500) {
+      const rect = viewport.root.getBoundingClientRect();
+      if (rect.width <= 0) {
+        return;
+      }
+      const ratio = (event.clientX - rect.left) / rect.width;
+      if (ratio < 1 / 3) {
+        handleContentTapZone(isRtl ? 'next' : 'previous');
+      } else if (ratio > 2 / 3) {
+        handleContentTapZone(isRtl ? 'previous' : 'next');
+      } else {
+        handleContentTapZone('toggle-chrome');
+      }
+    }
+  });
+
   root.append(
     toolbar.root,
     readAloudControlsBar,
     orientationBanner,
     selectionBar,
     readerBody,
+    chromeToggleButton,
     footnoteDialog.root,
     externalLinkDialog.root,
     illustrationDialog.root,
+    bottomSheet.backdrop,
+    bottomSheet.root,
   );
 
   const syncTocLocation = (session: BookSession, position: BookPosition): void => {
@@ -1701,6 +1984,7 @@ export function createReaderView(
       ...(position.atEnd !== undefined ? { atEnd: position.atEnd } : {}),
     });
     syncTocLocation(session, position);
+    syncChromeVisibility();
     if (tocOpen) {
       syncHeadings(session);
     } else {
@@ -1725,6 +2009,8 @@ export function createReaderView(
     whosWhoPanel.clear();
     mainEl.classList.add('is-reading');
     root.hidden = false;
+    chromeHidden = false;
+    syncChromeVisibility();
     activeIsFixedLayout = !session.supportsLayoutSwitching && session.currentLayout() === 'paginated';
     activeRenditionOrientation = session.renditionOrientation;
     orientationHintDismissed = false;
@@ -1786,6 +2072,8 @@ export function createReaderView(
     readAloudControlsBar.hidden = true;
     toolbar.setReadAloudControlsExpanded?.(false);
     mainEl.classList.remove('is-reading');
+    chromeHidden = false;
+    syncChromeVisibility();
     root.hidden = true;
   };
 
@@ -1855,6 +2143,12 @@ export function createReaderView(
     if (tocOpen && event.key === 'Escape') {
       event.preventDefault();
       setTocOpen(false, { restoreFocus: true });
+      return;
+    }
+    if (chromeHidden && event.key === 'Escape') {
+      event.preventDefault();
+      setChromeHidden(false, true);
+      chromeToggleButton.focus();
       return;
     }
     if (!readAloudControlsBar.hidden && event.key === 'Escape' && isTargetInsideReadAloudBar(event.target)) {
@@ -1975,7 +2269,8 @@ export function createReaderView(
       whosWhoPanel.containsTarget(event.target) ||
       footnoteDialog.containsTarget(event.target) ||
       externalLinkDialog.containsTarget(event.target) ||
-      illustrationDialog.containsTarget(event.target)
+      illustrationDialog.containsTarget(event.target) ||
+      bottomSheet.isOpen()
     ) {
       return;
     }
@@ -2008,11 +2303,17 @@ export function createReaderView(
     footnoteDialog,
     externalLinkDialog,
     illustrationDialog,
+    bottomSheet,
     isHidden: () => root.hidden,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
+      syncChromeVisibility();
       syncHighlightSelectionBar();
     },
+    isChromeHidden: () => chromeHidden,
+    setChromeHidden: (hidden: boolean) => setChromeHidden(hidden, true),
+    toggleChrome,
+    handleContentTapZone,
     isTocOpen: () => tocOpen,
     setTocOpen,
     toggleToc(): void {

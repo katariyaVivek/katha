@@ -313,8 +313,34 @@ const PAGINATOR_MARGIN_PRESETS: Readonly<Record<ReadingMargins, PaginatorMarginA
   wide: { margin: '72px', maxInlineSize: '560px' },
 };
 
-export function getPaginatorMarginAttributes(margins: ReadingMargins): PaginatorMarginAttributes {
-  return PAGINATOR_MARGIN_PRESETS[margins] ?? PAGINATOR_MARGIN_PRESETS.normal;
+const NARROW_PAGINATOR_MARGIN_PRESETS: Readonly<Record<ReadingMargins, PaginatorMarginAttributes>> = {
+  narrow: { margin: '8px', maxInlineSize: '840px' },
+  normal: { margin: '12px', maxInlineSize: '720px' },
+  wide: { margin: '24px', maxInlineSize: '560px' },
+};
+
+const NARROW_SCROLLED_BODY_PADDING: Readonly<Record<ReadingMargins, string>> = {
+  narrow: '0.5rem 0.5rem 1.5rem',
+  normal: '0.5rem 0.75rem 1.5rem',
+  wide: '0.5rem 1.25rem 1.5rem',
+};
+
+export function isNarrowReaderViewport(): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  if (typeof window.matchMedia === 'function') {
+    return window.matchMedia('(max-width: 699.98px)').matches;
+  }
+  return typeof window.innerWidth === 'number' && window.innerWidth > 0 && window.innerWidth < 700;
+}
+
+export function getPaginatorMarginAttributes(
+  margins: ReadingMargins,
+  narrow: boolean = isNarrowReaderViewport(),
+): PaginatorMarginAttributes {
+  const presets = narrow ? NARROW_PAGINATOR_MARGIN_PRESETS : PAGINATOR_MARGIN_PRESETS;
+  return presets[margins] ?? presets.normal;
 }
 
 export function normalizeTypography(
@@ -350,11 +376,15 @@ export function normalizeTypography(
       ? update.margins
       : base.margins;
 
+  const keepJustified: boolean =
+    typeof update?.keepJustified === 'boolean' ? update.keepJustified : (base.keepJustified ?? false);
+
   return {
     fontFamily,
     fontSize,
     lineHeight,
     margins,
+    ...(keepJustified ? { keepJustified: true } : {}),
   };
 }
 
@@ -432,6 +462,29 @@ export function buildReaderContentStyles(
   const fontStack = FONT_FAMILY_STACKS[normalized.fontFamily];
   const lineHeightValue = LINE_HEIGHT_VALUES[normalized.lineHeight];
   const bodyPadding = SCROLLED_BODY_PADDING[normalized.margins];
+  const narrowBodyPadding = NARROW_SCROLLED_BODY_PADDING[normalized.margins];
+
+  const narrowTypographyRules = normalized.keepJustified
+    ? `@media (max-width: 699.98px) {
+  body {
+    padding: ${narrowBodyPadding};
+  }
+}`
+    : `@media (max-width: 699.98px) {
+  body {
+    padding: ${narrowBodyPadding};
+  }
+  body, p, li, blockquote, dd, dt {
+    -webkit-hyphens: auto;
+    hyphens: auto;
+  }
+  [data-katha-was-justified="true"] {
+    text-align: left !important;
+    text-align: start !important;
+    -webkit-hyphens: auto;
+    hyphens: auto;
+  }
+}`;
 
   const htmlFontSizeRule =
     normalized.fontSize !== DEFAULT_READING_TYPOGRAPHY.fontSize
@@ -680,6 +733,7 @@ body {
   padding: ${bodyPadding};
   overflow-wrap: anywhere;
 }${fontOverrideRule}${lineHeightOverrideRule}
+${narrowTypographyRules}
 img, svg, video {
   max-width: 100%;
   height: auto;

@@ -57,6 +57,8 @@ export interface ReadingTypography {
   readonly fontSize: number;
   readonly lineHeight: ReadingLineHeight;
   readonly margins: ReadingMargins;
+  /** When true, preserves publisher text-align: justify on narrow screens instead of left-aligning with hyphenation. */
+  readonly keepJustified?: boolean;
 }
 
 /** Default typography settings matching Katha's baseline reader styles. */
@@ -81,6 +83,12 @@ export interface ScrollOptions {
 
 /** Callback invoked for unhandled keydown events originating inside rendered chapter content. */
 export type ContentKeydownHandler = (event: KeyboardEvent) => void;
+
+/** Semantic action triggered by a paginated tap zone or horizontal swipe inside chapter content. */
+export type ContentTapZoneAction = 'previous' | 'next' | 'toggle-chrome';
+
+/** Callback invoked when a reader taps a paginated zone or swipes horizontally inside rendered chapter content. */
+export type ContentTapZoneHandler = (action: ContentTapZoneAction) => void;
 
 /** Allowlisted inline HTML tags preserved inside footnote dialog content. */
 export type FootnoteInlineTag = 'em' | 'strong' | 'sup' | 'sub' | 'code';

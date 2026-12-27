@@ -2,6 +2,7 @@ import type {
   BookMetadata,
   BookPosition,
   ContentKeydownHandler,
+  ContentTapZoneHandler,
   ExternalLinkActivateHandler,
   FixedLayoutZoom,
   FootnoteActivateHandler,
@@ -110,6 +111,172 @@ function resolveClickElement(target: EventTarget | null, doc: Document): Element
 
 const XLINK_NS = 'http://www.w3.org/1999/xlink';
 const CHAPTER_LINK_SELECTOR = 'a[href], a[*|href], area[href]';
+const INTERACTIVE_TAP_SELECTOR =
+  'a, area, button, input, select, textarea, summary, details, label, audio, video, [role="button"], [role="link"], [contenteditable="true"]';
+const JUSTIFIED_CHECK_SELECTOR = 'body, p, div, li, blockquote, dd, dt';
+
+function markJustifiedElements(doc: Document): void {
+  const view = doc.defaultView;
+  if (!view || typeof view.getComputedStyle !== 'function' || typeof doc.querySelectorAll !== 'function') {
+    return;
+  }
+  try {
+    const elements = doc.querySelectorAll(JUSTIFIED_CHECK_SELECTOR);
+    for (let i = 0; i < elements.length; i += 1) {
+      const el = elements[i];
+      if (!el) continue;
+      const align = view.getComputedStyle(el).textAlign;
+      if (align === 'justify' || align === 'justify-all') {
+        el.setAttribute('data-katha-was-justified', 'true');
+      }
+    }
+  } catch {
+    // Ignore computed-style errors on detached/synthetic documents
+  }
+}
+
+function isInteractiveTapTarget(target: EventTarget | null, doc: Document): boolean {
+  const element = resolveClickElement(target, doc);
+  if (!element || typeof element.closest !== 'function') {
+    return false;
+  }
+  if (element.closest(INTERACTIVE_TAP_SELECTOR)) {
+    return true;
+  }
+  let node: Element | null = element;
+  while (node) {
+    const epubType = node.getAttribute?.('epub:type') ?? '';
+    if (/\bnoteref\b/i.test(epubType)) {
+      return true;
+    }
+    node = node.parentElement;
+  }
+  return false;
+}
+
+function hasActiveSelection(doc: Document): boolean {
+  try {
+    const sel = doc.defaultView?.getSelection?.();
+    return Boolean(sel && !sel.isCollapsed && sel.toString().trim().length > 0);
+  } catch {
+    return false;
+  }
+}
+
+function attachPaginatedTapAndSwipeHandler(
+  doc: Document,
+  book: EPUB,
+  isPaginated: () => boolean,
+  onContentTapZone?: ContentTapZoneHandler,
+): void {
+  if (!onContentTapZone || typeof doc.addEventListener !== 'function') {
+    return;
+  }
+
+  let tracked: {
+    readonly pointerId: number;
+    readonly startX: number;
+    readonly startY: number;
+    readonly startTime: number;
+  } | null = null;
+
+  const isRtl = book.dir === 'rtl';
+
+  doc.addEventListener('pointerdown', (rawEvent) => {
+    const event = rawEvent as PointerEvent;
+    if (!isPaginated() || event.defaultPrevented) {
+      tracked = null;
+      return;
+    }
+    if (event.pointerType === 'mouse' && event.button !== 0) {
+      tracked = null;
+      return;
+    }
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+      tracked = null;
+      return;
+    }
+    if (isInteractiveTapTarget(event.target, doc) || hasActiveSelection(doc)) {
+      tracked = null;
+      return;
+    }
+    tracked = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startTime: Date.now(),
+    };
+  });
+
+  doc.addEventListener('pointercancel', () => {
+    tracked = null;
+  });
+
+  doc.addEventListener('pointerup', (rawEvent) => {
+    const event = rawEvent as PointerEvent;
+    if (!tracked || tracked.pointerId !== event.pointerId) {
+      return;
+    }
+    const start = tracked;
+    tracked = null;
+
+    if (!isPaginated() || event.defaultPrevented) {
+      return;
+    }
+    if (isInteractiveTapTarget(event.target, doc) || hasActiveSelection(doc)) {
+      return;
+    }
+
+    const dx = event.clientX - start.startX;
+    const dy = event.clientY - start.startY;
+    const absX = Math.abs(dx);
+    const absY = Math.abs(dy);
+    const elapsed = Date.now() - start.startTime;
+
+    if (absX >= 48 && absX > absY * 1.5) {
+      if (dx < 0) {
+        onContentTapZone(isRtl ? 'previous' : 'next');
+      } else {
+        onContentTapZone(isRtl ? 'next' : 'previous');
+      }
+      return;
+    }
+
+    if (absX <= 10 && absY <= 10 && elapsed < 500) {
+      let ratio = -1;
+      const frameEl = doc.defaultView?.frameElement as HTMLElement | null | undefined;
+      const frameRect =
+        frameEl && typeof frameEl.getBoundingClientRect === 'function' ? frameEl.getBoundingClientRect() : null;
+      const topWin = doc.defaultView?.top ?? (typeof window !== 'undefined' ? window : null);
+      const viewportEl = topWin?.document?.getElementById?.('reader-viewport') ?? null;
+      const hostRect =
+        viewportEl && typeof viewportEl.getBoundingClientRect === 'function'
+          ? viewportEl.getBoundingClientRect()
+          : null;
+
+      if (frameRect && hostRect && hostRect.width > 0) {
+        const topX = frameRect.left + event.clientX;
+        ratio = (topX - hostRect.left) / hostRect.width;
+      } else {
+        const width = doc.defaultView?.innerWidth || doc.documentElement?.clientWidth || 0;
+        if (width > 0) {
+          ratio = event.clientX / width;
+        }
+      }
+
+      if (ratio < 0 || ratio > 1) {
+        return;
+      }
+      if (ratio < 1 / 3) {
+        onContentTapZone(isRtl ? 'next' : 'previous');
+      } else if (ratio > 2 / 3) {
+        onContentTapZone(isRtl ? 'previous' : 'next');
+      } else {
+        onContentTapZone('toggle-chrome');
+      }
+    }
+  });
+}
 
 function getLinkHref(linkEl: Element): string {
   const directHref = linkEl.getAttribute('href');
@@ -238,6 +405,8 @@ export interface MountFoliateViewOptions {
   readonly styles: ReaderStylesManager;
   readonly scroll: ScrollController;
   readonly onContentKeydown?: ContentKeydownHandler;
+  readonly onContentTapZone?: ContentTapZoneHandler;
+  readonly isPaginated?: () => boolean;
   readonly onFootnoteActivate?: FootnoteActivateHandler;
   readonly onExternalLinkActivate?: ExternalLinkActivateHandler;
   readonly onNavigateTarget?: (target: ResolvedNavigationTarget) => Promise<void>;
@@ -289,6 +458,8 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
     styles,
     scroll,
     onContentKeydown,
+    onContentTapZone,
+    isPaginated,
     onFootnoteActivate,
     onExternalLinkActivate,
     onNavigateTarget,
@@ -345,6 +516,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
       const doc = detail?.doc;
       if (!doc) return;
 
+      markJustifiedElements(doc);
       styles.injectIntoDocument(doc);
       enhanceDocumentSemantics(doc);
 
@@ -374,6 +546,13 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
         onFootnoteActivate,
         onExternalLinkActivate,
         onNavigateTarget,
+      );
+
+      attachPaginatedTapAndSwipeHandler(
+        doc,
+        book,
+        () => isPaginated?.() ?? (isFixedLayout || activeLayout === 'paginated'),
+        onContentTapZone,
       );
 
       onDocumentLoaded?.(doc, detail.index);

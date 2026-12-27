@@ -284,7 +284,7 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       await runAxeScan(page, testInfo, '360x640 highlights panel with active selection');
 
       // Closing #highlights-panel restores #highlight-selection-bar since selection is still active
-      await page.locator('#highlights-toggle').click();
+      await page.locator('#bottom-sheet-close').click();
       await expect(highlightsPanel).toBeHidden();
       await expect(selectionBar).toBeVisible();
 
@@ -387,7 +387,7 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       expect(highlightsMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
       await runAxeScan(page, testInfo, '640x360 highlights panel');
 
-      await page.locator('#highlights-toggle').click();
+      await page.locator('#bottom-sheet-close').click();
       await expect(page.locator('#highlights-panel')).toBeHidden();
 
       // 3. External link dialog open
