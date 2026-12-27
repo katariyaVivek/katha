@@ -3261,16 +3261,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       analysisRunner.warmup?.();
-      const [session] = await Promise.all([
-        renderer.open(record.data, {
-          ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
-          typography: preferredTypography,
-          ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
-          readAloudHighlightStyle: preferredReadAloudHighlightStyle,
-          ...(initialPosition !== undefined ? { initialPosition } : {}),
-        }),
-        loadWhosWhoAnalysis().catch(() => undefined),
-      ]);
+      void loadWhosWhoAnalysis().catch(() => undefined);
+      const session = await renderer.open(record.data, {
+        ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
+        typography: preferredTypography,
+        ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
+        readAloudHighlightStyle: preferredReadAloudHighlightStyle,
+        ...(initialPosition !== undefined ? { initialPosition } : {}),
+      });
       if (requestToken !== openRequestToken) {
         await session.close().catch(() => {});
         return;
@@ -3434,15 +3432,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       // Open through the concrete foliate-js adapter (runs Layer 1 ZIP pre-validation,
       // Layer 2 DOM/CSS sanitization, and Layer 3 per-document CSP injection).
       analysisRunner.warmup?.();
-      const [session] = await Promise.all([
-        renderer.open(buffer, {
-          ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
-          typography: preferredTypography,
-          ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
-          readAloudHighlightStyle: preferredReadAloudHighlightStyle,
-        }),
-        loadWhosWhoAnalysis().catch(() => undefined),
-      ]);
+      void loadWhosWhoAnalysis().catch(() => undefined);
+      const session = await renderer.open(buffer, {
+        ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
+        typography: preferredTypography,
+        ...(preferredTheme !== undefined ? { theme: preferredTheme } : {}),
+        readAloudHighlightStyle: preferredReadAloudHighlightStyle,
+      });
       if (requestToken !== openRequestToken) {
         await session.close().catch(() => {});
         return;
