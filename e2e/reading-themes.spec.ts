@@ -480,7 +480,7 @@ test.describe('reading themes', () => {
 
         // 200% zoom (640x360) with zero horizontal overflow and axe-core
         await page.setViewportSize({ width: 640, height: 360 });
-        await page.mouse.click(0, 0);
+        await expect(page.locator('#reader-bottom-sheet')).toBeVisible();
         await checkAccessibility(page, testInfo, {
           name: `200% zoom theme=${theme}`,
           viewport: { width: 640, height: 360 },

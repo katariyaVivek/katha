@@ -568,7 +568,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
 
     // Also verify at 200% zoom (640x360) with axe scan and keyboard traversal
     await page.setViewportSize({ width: 640, height: 360 });
-    await page.mouse.click(0, 0);
+    await expect(page.locator('#reader-bottom-sheet')).toBeVisible();
     await checkAccessibility(page, testInfo, {
       name: '200% zoom (Settings › AI error state)',
       viewport: { width: 640, height: 360 },
