@@ -315,6 +315,95 @@ describe('src/analysis/relations.ts character relation extraction', () => {
     expect(findRelation(result.relations, clara!.id, orlov!.id, 'talks-to')).toBeDefined();
   });
 
+  it('extracts licensed with/of speech-verb addressees and filters saint/short-fragment talks-to endpoints', () => {
+    const text = [
+      'Clara Vance, Julian Novak, and Dr. Elena Reyes stood near the cathedral of St. Jude.',
+      'St. Jude overlooked the square while Dr. Elena Reyes checked the timetable and Clara Vance spoke with Julian Novak.',
+      '"We should leave before dusk," said Clara Vance, speaking with Julian Novak.',
+      'Clara Vance asked of Dr. Elena Reyes, "Will the ferry run?"',
+      '"The bells of St. Jude are loud," said St. Jude.',
+      '"Indeed they are," replied Clara Vance.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const julian = findCharByName(result.characters, 'julian novak');
+    const elena = findCharByName(result.characters, 'dr. elena reyes');
+    const stJude = findCharByName(result.characters, 'st. jude');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(elena).toBeDefined();
+
+    // Licensed "speaking with Julian Novak" and "asked of Dr. Elena Reyes" emit direct-explicit talks-to edges
+    expect(findRelation(result.relations, clara!.id, julian!.id, 'talks-to')).toBeDefined();
+    expect(findRelation(result.relations, clara!.id, elena!.id, 'talks-to')).toBeDefined();
+
+    // "St. Jude" is filtered out of talks-to edges
+    if (stJude) {
+      expect(findRelation(result.relations, clara!.id, stJude.id, 'talks-to')).toBeUndefined();
+    }
+  });
+
+  it('preserves multi-participant scene co-speaking across a moderate intra-scene narrative gap', () => {
+    const narrativeBridge =
+      'The harbor fog rolled slowly past the stone breakwater while lanterns flickered along the timber pilings. '.repeat(
+        15,
+      );
+    const text = [
+      'Clara Vance and Captain Orlov inspected the rigging together.',
+      'Clara Vance checked the manifest while Captain Orlov watched the tide.',
+      '',
+      '"The wind is shifting south," said Clara Vance.',
+      '',
+      narrativeBridge,
+      '',
+      '"Then we weigh anchor at dawn," said Captain Orlov.',
+    ].join('\n');
+
+    // Bridge is > 1200 chars (breaks immediate turn-taking) and < 2500 chars (same scene)
+    expect(narrativeBridge.length).toBeGreaterThan(1200);
+    expect(narrativeBridge.length).toBeLessThan(2500);
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const orlov = findCharByName(result.characters, 'captain orlov');
+    expect(clara).toBeDefined();
+    expect(orlov).toBeDefined();
+
+    expect(findRelation(result.relations, clara!.id, orlov!.id, 'talks-to')).toBeDefined();
+  });
+
+  it('corroborates repeated dialogue-paragraph narration co-presence between verified speakers', () => {
+    const text = [
+      'Clara Vance and Inspector Hale worked side by side in the archive.',
+      'Clara Vance sorted the ledgers while Inspector Hale examined the seals.',
+      '',
+      'Inspector Hale placed a brass weight on the map. "The ink is fresh," said Clara Vance.',
+      '',
+      'CHAPTER TWO.',
+      '',
+      'Inspector Hale unlocked the cedar cabinet. "These dates do not match," said Clara Vance.',
+      '',
+      'CHAPTER THREE.',
+      '',
+      'Inspector Hale pointed to the margin. "Then someone altered the ledger," said Clara Vance.',
+      '',
+      'CHAPTER FOUR.',
+      '',
+      '"I will draft the warrant tonight," said Inspector Hale.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const hale = findCharByName(result.characters, 'inspector hale');
+    expect(clara).toBeDefined();
+    expect(hale).toBeDefined();
+
+    // Clara and Inspector Hale never co-spoke in the same chapter, yet Inspector Hale
+    // appeared in the narration of 3 of Clara's speaking paragraphs and is a verified speaker.
+    expect(findRelation(result.relations, clara!.id, hale!.id, 'talks-to')).toBeDefined();
+  });
+
   it('is strictly deterministic across repeated invocations', () => {
     const text = [
       "Mr. Vance's daughter Clara Vance met Julian Novak at the harbor.",

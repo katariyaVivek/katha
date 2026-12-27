@@ -630,6 +630,8 @@ const KIND_ORDER: Record<CharacterRelationKind, number> = {
 const ANONYMOUS_DEMOGRAPHIC_ROLE_RE =
   /^the\s+(?:(?:old|young|little|big|small|tall|short|fat|thin|elder|elderly|blind|deaf|poor|dark|fair|strange|new|other|first|second|third)\s+)?(?:man|woman|girl|boy|lady|gentleman|child|baby|youth|fellow|visitor|guest|traveller|traveler|passenger)$/i;
 
+const SAINT_PREFIX_RE = /^(?:st\.?|saint)\s+/i;
+
 /**
  * Extracts character relations strictly from the analyzed text prefix:
  * - explicit kinship and role words adjacent to two names
@@ -649,17 +651,21 @@ export function extractCharacterRelations(
 
   const accumulators = new Map<string, MutableRelationAccumulator>();
 
-  // Identify anonymous generic demographic role phrases (e.g. "the young man", "the girl")
-  // using only the causal snapshot available at `offset`.
-  const isAnonymousDemoClusterAtOffset = (clusterIndex: number, offset: number): boolean => {
+  // Identify non-dialogic endpoints (anonymous demographic role phrases like "the young man",
+  // 1-2 character fragments, and "St./Saint ..." titles) using only the causal snapshot at `offset`.
+  const isNonDialogicClusterAtOffset = (clusterIndex: number, offset: number): boolean => {
     const cluster = clusters[clusterIndex];
     if (!cluster || cluster.snapshots.length === 0) return false;
     const firstSnap = cluster.snapshots[0]!;
     if (firstSnap.offset > offset) return false;
-    if (!ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(firstSnap.speakerName)) return false;
-    // Only treat as anonymous demographic role if no named surface has joined the cluster by `offset`
     const causalSnap = getCausalSnapshotAtOffset(clusters, clusterIndex, offset);
     if (!causalSnap) return false;
+    const causalName = causalSnap.speakerName.trim();
+    if (causalName.length <= 2 || SAINT_PREFIX_RE.test(causalName)) {
+      return true;
+    }
+    if (!ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(firstSnap.speakerName)) return false;
+    // Only treat as anonymous demographic role if no named surface has joined the cluster by `offset`
     return ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(causalSnap.speakerName);
   };
 
@@ -688,8 +694,8 @@ export function extractCharacterRelations(
       continue;
     }
     if (
-      isAnonymousDemoClusterAtOffset(pair.speakerClusterIndex, effectiveOffset) ||
-      isAnonymousDemoClusterAtOffset(pair.addresseeClusterIndex, effectiveOffset)
+      isNonDialogicClusterAtOffset(pair.speakerClusterIndex, effectiveOffset) ||
+      isNonDialogicClusterAtOffset(pair.addresseeClusterIndex, effectiveOffset)
     ) {
       continue;
     }
