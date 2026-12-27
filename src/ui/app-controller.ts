@@ -84,7 +84,7 @@ import { createReadAloudMediaSession } from '../speech/media-session';
 import { createReadAloudController } from '../speech/read-aloud';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
-import { createStatusRegion } from './status-region';
+import { createStatusRegion, type StatusAnnouncementOptions } from './status-region';
 import { findPageListItem } from './toc-panel';
 import type { AppearanceKind } from './whos-who-panel';
 
@@ -333,10 +333,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
-  const announceStatus = (message: string): void => {
+  const announceStatus = (message: string, options?: StatusAnnouncementOptions): void => {
     pendingUndo = null;
     lastStatusMessage = message;
-    status.announceStatus(message);
+    status.announceStatus(message, undefined, options);
   };
 
   const announceError = (message: string): void => {
@@ -2606,13 +2606,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const pageList = activeSession.pageList ?? [];
     const trimmed = query.trim();
     if (trimmed.length === 0) {
-      announceStatus('Enter a print page number or label.');
+      announceStatus('Enter a print page number or label.', { userAction: true });
       readerView.tocPanel.focusPageJumpInput();
       return;
     }
     const match = findPageListItem(pageList, trimmed);
     if (!match) {
-      announceStatus(`Print page "${trimmed}" not found.`);
+      announceStatus(`Print page "${trimmed}" not found.`, { userAction: true });
       readerView.tocPanel.focusPageJumpInput();
       return;
     }
@@ -2624,7 +2624,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return;
     }
     if ((activeSession.pageList?.length ?? 0) === 0) {
-      announceStatus('This book does not have a print page list.');
+      announceStatus('This book does not have a print page list.', { userAction: true });
       return;
     }
     readerView.openPagesTab?.();
@@ -3140,7 +3140,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (highlightCount > 0) {
         parts.push(highlightCount === 1 ? '1 highlight' : `${highlightCount} highlights`);
       }
-      announceStatus(`Exported ${parts.join(' and ')} to ${filename}.`);
+      announceStatus(`Exported ${parts.join(' and ')} to ${filename}.`, { userAction: true });
     } catch (err) {
       announceError(`Could not export notes: ${describeError(err)}`);
     }

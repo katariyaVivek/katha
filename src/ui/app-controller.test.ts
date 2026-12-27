@@ -36,6 +36,8 @@ let capturedReaderHandlers:
       onNavigateHeading?: (direction: 'next' | 'previous') => void;
       onSelectPageListItem?: (item: { label: string; href: string }) => void;
       onJumpToPageQuery?: (query: string) => void;
+      onOpenPageJumpShortcut?: () => void;
+      onExportNotes?: () => void;
       onGoToFootnote?: (href: string) => void;
       onConfirmExternalLink?: (link: { url: string; kind: 'web' | 'email'; restoreFocus: () => boolean }) => void;
       onSearchSubmit?: (query: string) => void;
@@ -194,6 +196,8 @@ vi.mock('./reader-view', () => ({
       onNavigateHeading?: (direction: 'next' | 'previous') => void;
       onSelectPageListItem?: (item: { label: string; href: string }) => void;
       onJumpToPageQuery?: (query: string) => void;
+      onOpenPageJumpShortcut?: () => void;
+      onExportNotes?: () => void;
       onGoToFootnote?: (href: string) => void;
       onConfirmExternalLink?: (link: { url: string; kind: 'web' | 'email'; restoreFocus: () => boolean }) => void;
       onSearchSubmit?: (query: string) => void;
@@ -303,8 +307,8 @@ vi.mock('./status-region', () => ({
         suppressionStates.push(next);
       },
       isPoliteAnnouncementsSuppressed: () => suppressed,
-      announceStatus: (message: string) => {
-        if (!suppressed) {
+      announceStatus: (message: string, _undoAction?: unknown, options?: { userAction?: boolean }) => {
+        if (!suppressed || options?.userAction) {
           statusCalls.push(message);
         }
       },
@@ -1979,6 +1983,161 @@ describe('initKathaApp search coordination', () => {
         value: originalDocument,
         configurable: true,
       });
+    }
+  });
+
+  it('delivers print-page validation and notes export feedback during active media-overlay Read aloud playback', async () => {
+    setupControllerDom();
+    statusCalls.length = 0;
+    errorCalls.length = 0;
+    suppressionStates.length = 0;
+
+    let mediaOverlayListener: ((snapshot: { state: 'idle' | 'playing' | 'paused'; sectionIndex: number; activeHref: string | null }) => void) | null =
+      null;
+    const savedBookmark = {
+      id: 'bm-play-1',
+      bookId: 'mo-feedback-1',
+      cfi: 'epubcfi(/6/2!/4/2)',
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionTitle: 'Chapter 1',
+      snippet: 'Opening sentence.',
+      createdAt: 1700000000000,
+    };
+
+    const pageList = [{ label: '1', href: 'chapter1.xhtml#p1' }];
+    const session = {
+      metadata: { title: 'The Harbor Chronicles', authors: ['Mira Solis'], language: 'en' },
+      sections: [{ index: 0, title: 'Chapter 1', href: 'chapter1.xhtml' }],
+      toc: [{ label: 'Chapter 1', href: 'chapter1.xhtml', subitems: [] }],
+      pageList,
+      supportsLayoutSwitching: true,
+      hasMediaOverlays: true,
+      mediaOverlay: {
+        setRate: vi.fn(),
+        setVoiceURI: vi.fn(),
+        subscribe: vi.fn((cb: (snapshot: { state: 'idle' | 'playing' | 'paused'; sectionIndex: number; activeHref: string | null }) => void) => {
+          mediaOverlayListener = cb;
+          return () => {
+            mediaOverlayListener = null;
+          };
+        }),
+        start: vi.fn(async () => true),
+        pause: vi.fn(),
+        resume: vi.fn(),
+        stop: vi.fn(),
+      },
+      sectionCount: 1,
+      currentLayout: () => 'scrolled' as const,
+      currentPosition: () => ({
+        sectionIndex: 0,
+        sectionCount: 1,
+        sectionTitle: 'Chapter 1',
+        characterOffset: 0,
+      }),
+      goToSection: vi.fn(async () => null),
+      goToHref: vi.fn(async () => null),
+      nextSection: vi.fn(async () => null),
+      prevSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      prevPage: vi.fn(async () => null),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      onPositionChange: vi.fn(() => () => {}),
+      onContentKeydown: vi.fn(() => () => {}),
+      readPrefixText: vi.fn(async () => ''),
+      destroy: vi.fn(),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockReturnValue({
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    } as BookRenderer);
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'mo-feedback-1',
+          title: 'The Harbor Chronicles',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ]),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'mo-feedback-1',
+          title: 'The Harbor Chronicles',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(16),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => [savedBookmark]),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    const originalCreateObjectURL = URL.createObjectURL;
+    const originalRevokeObjectURL = URL.revokeObjectURL;
+    const originalCreateElement = document.createElement;
+    URL.createObjectURL = vi.fn(() => 'blob:mock-export');
+    URL.revokeObjectURL = vi.fn();
+    (document as unknown as { createElement: (tag: string) => unknown }).createElement = vi.fn(() => ({
+      href: '',
+      download: '',
+      rel: '',
+      style: { display: '' },
+      click: vi.fn(),
+      remove: vi.fn(),
+    }));
+
+    try {
+      initKathaApp({ store, positionStore });
+      capturedLibraryHandlers!.onReadBook('mo-feedback-1');
+      await vi.waitFor(() => {
+        expect(mediaOverlayListener).not.toBeNull();
+      });
+
+      // Simulate active media-overlay playback suppressing polite announcements
+      statusCalls.length = 0;
+      mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'chapter1.xhtml#s1' });
+      expect(suppressionStates.at(-1)).toBe(true);
+
+      // 1. Empty print page query announces validation error even while playing
+      capturedReaderHandlers!.onJumpToPageQuery?.('   ');
+      expect(statusCalls).toContain('Enter a print page number or label.');
+
+      // 2. Unknown print page announces not-found error even while playing
+      capturedReaderHandlers!.onJumpToPageQuery?.('999');
+      expect(statusCalls).toContain('Print page "999" not found.');
+
+      // 3. Export notes announces confirmation even while playing
+      capturedReaderHandlers!.onExportNotes?.();
+      expect(statusCalls).toContain('Exported 1 bookmark to the-harbor-chronicles-notes.md.');
+
+      // 4. Missing page list shortcut announces guidance even while playing
+      pageList.length = 0;
+      capturedReaderHandlers!.onOpenPageJumpShortcut?.();
+      expect(statusCalls).toContain('This book does not have a print page list.');
+    } finally {
+      URL.createObjectURL = originalCreateObjectURL;
+      URL.revokeObjectURL = originalRevokeObjectURL;
+      (document as unknown as { createElement: typeof originalCreateElement }).createElement = originalCreateElement;
     }
   });
 });

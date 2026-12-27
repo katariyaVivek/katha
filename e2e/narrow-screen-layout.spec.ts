@@ -241,6 +241,35 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
         await expect(handle).toBeVisible();
         await expect(page.locator(panel)).toBeVisible();
 
+        if (toggle === '#typography-toggle') {
+          const sheetStyles = await page.evaluate(() => {
+            const sheetEl = document.getElementById('reader-bottom-sheet')!;
+            const computed = getComputedStyle(sheetEl);
+            const rootStyle = getComputedStyle(document.documentElement);
+            return {
+              topLeftRadius: computed.borderTopLeftRadius,
+              topRightRadius: computed.borderTopRightRadius,
+              bg: computed.backgroundColor,
+              bodyBg: getComputedStyle(document.body).backgroundColor,
+              sheetRadiusVar: rootStyle.getPropertyValue('--sheet-radius').trim(),
+            };
+          });
+          expect(sheetStyles.topLeftRadius).toBe('16px');
+          expect(sheetStyles.topRightRadius).toBe('16px');
+          expect(sheetStyles.bg).not.toBe(sheetStyles.bodyBg);
+          expect(sheetStyles.sheetRadiusVar).toBe('1rem');
+
+          // Overriding shared CSS custom properties updates the bottom sheet dynamically (e.g., Ivory theme)
+          const ivorySurfaceBg = await page.evaluate(() => {
+            const root = document.documentElement;
+            root.style.setProperty('--surface-elevated', '#E0DDCF');
+            const bg = getComputedStyle(document.getElementById('reader-bottom-sheet')!).backgroundColor;
+            root.style.removeProperty('--surface-elevated');
+            return bg;
+          });
+          expect(ivorySurfaceBg).toBe('rgb(224, 221, 207)');
+        }
+
         // Background toolbar and reader body are inert while sheet is open
         await expect(page.locator('.reader-toolbar')).toHaveAttribute('inert', '');
         await expect(page.locator('#reader-body')).toHaveAttribute('inert', '');
@@ -382,6 +411,19 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       await expect(chromeToggle).toBeVisible();
       await expect(chromeToggle).toHaveText('Hide controls');
 
+      // Floating controls use 6px radius and soft shadow via shared tokens
+      const floatingStyles = await page.evaluate(() => {
+        const btn = document.getElementById('reader-chrome-toggle')!;
+        const style = getComputedStyle(btn);
+        return {
+          radius: style.borderRadius,
+          shadow: style.boxShadow,
+        };
+      });
+      expect(floatingStyles.radius).toBe('6px');
+      expect(floatingStyles.shadow).toContain('rgba(0, 0, 0, 0.3)');
+      expect(floatingStyles.shadow).toContain('20px 45px');
+
       // Middle-third tap hides reader controls and announces it
       const viewportBox = (await page.locator('#reader-viewport').boundingBox())!;
       await page.mouse.click(viewportBox.x + viewportBox.width * 0.5, viewportBox.y + viewportBox.height * 0.5);
@@ -460,22 +502,39 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       const items = page.locator('.book-item');
       await expect(items).toHaveCount(3);
 
-      // Verify one-column layout and large cover cards
+      // Verify one-column layout, full-width hairline row dividers, floating sticky dropzone, and large cover cards
       const layout = await page.evaluate(() => {
-        const cards = Array.from(document.querySelectorAll<HTMLElement>('.book-item')).map((el) => el.getBoundingClientRect());
+        const listEl = document.getElementById('book-list')!;
+        const listRect = listEl.getBoundingClientRect();
+        const cardEls = Array.from(document.querySelectorAll<HTMLElement>('.book-item'));
+        const cards = cardEls.map((el) => el.getBoundingClientRect());
+        const firstCardStyle = getComputedStyle(cardEls[0]!);
         const covers = Array.from(document.querySelectorAll<HTMLElement>('.book-cover')).map((el) => el.getBoundingClientRect());
-        const dropzonePos = getComputedStyle(document.getElementById('epub-dropzone')!).position;
+        const dropzoneEl = document.getElementById('epub-dropzone')!;
+        const dropzoneStyle = getComputedStyle(dropzoneEl);
         return {
           scrollWidth: document.documentElement.scrollWidth,
           innerWidth: window.innerWidth,
+          listWidth: listRect.width,
           cards,
+          firstCardBorderBottom: firstCardStyle.borderBottomWidth,
+          firstCardBorderLeft: firstCardStyle.borderLeftWidth,
+          firstCardRadius: firstCardStyle.borderRadius,
           covers,
-          dropzonePos,
+          dropzonePos: dropzoneStyle.position,
+          dropzoneRadius: dropzoneStyle.borderRadius,
+          dropzoneShadow: dropzoneStyle.boxShadow,
         };
       });
       expect(layout.scrollWidth).toBeLessThanOrEqual(390);
       expect(layout.dropzonePos).toBe('sticky');
+      expect(layout.dropzoneRadius).toBe('6px');
+      expect(layout.dropzoneShadow).toContain('rgba(0, 0, 0, 0.3)');
       expect(layout.cards[1]!.top).toBeGreaterThanOrEqual(layout.cards[0]!.bottom - 1);
+      expect(Math.abs(layout.cards[0]!.width - layout.listWidth)).toBeLessThanOrEqual(1);
+      expect(layout.firstCardBorderBottom).toBe('1px');
+      expect(layout.firstCardBorderLeft).toBe('0px');
+      expect(layout.firstCardRadius).toBe('0px');
       expect(layout.covers[0]!.height).toBeGreaterThanOrEqual(120);
 
       // Scroll down and verify Open EPUB button remains visible in viewport
