@@ -971,7 +971,14 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#whos-who-illustrations-list')).toBeVisible();
 
     const viewButtons = page.locator('#whos-who-illustrations-list .whos-who-illustrations-view-button');
+    const removeButtons = page.locator('#whos-who-illustrations-list .whos-who-illustrations-remove-button');
     await expect(viewButtons).toHaveCount(2);
+    await expect(removeButtons).toHaveCount(2);
+
+    const viewLabels = await viewButtons.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+    const removeLabels = await removeButtons.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+    expect(new Set(viewLabels).size).toBe(2);
+    expect(new Set(removeLabels).size).toBe(2);
 
     // 2. Open the second saved illustration via Enter, edit and Save -> focus returns to that same item's View button
     await viewButtons.nth(1).focus();

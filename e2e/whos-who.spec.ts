@@ -1401,4 +1401,137 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('keeps active tabpanel visible with #whos-who-empty inside it on empty books, exposes polite loading status, and supports keyboard Relationship Map node selection with zero axe violations', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // 1. Empty-character EPUB: verifies loading live region + active tabpanel ownership + axe scan
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-eeee-4111-8222-333333333333</dc:identifier>
+    <dc:title>Quiet Harbor</dc:title>
+    <dc:creator>Test Author</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Still Water</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: Still Water</title></head>
+  <body>
+    <h1>Chapter 1: Still Water</h1>
+    <p>Waves lapped gently against the timber pilings as morning fog drifted across the quiet bay.</p>
+  </body>
+</html>`;
+
+    const emptyBookBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, emptyBookBuffer, 'quiet-harbor.epub');
+    await page.locator('#whos-who-toggle').click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+
+    // Loading state has polite live region semantics
+    const loadingEl = page.locator('#whos-who-loading');
+    await expect(loadingEl).toHaveAttribute('role', 'status');
+    await expect(loadingEl).toHaveAttribute('aria-live', 'polite');
+
+    // List tabpanel stays visible and owns #whos-who-empty
+    await expect(page.locator('#whos-who-tab-list')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#whos-who-tabpanel-list')).toBeVisible();
+    await expect(page.locator('#whos-who-tabpanel-list #whos-who-empty')).toBeVisible();
+    await page.screenshot({ path: '/tmp/whos-who-empty-tabpanel.png' });
+
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who empty list tabpanel light',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    // Map tabpanel stays visible and owns #whos-who-empty when switching tabs via keyboard
+    await page.locator('#whos-who-tab-list').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('#whos-who-tab-map')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#whos-who-tabpanel-map')).toBeVisible();
+    await expect(page.locator('#whos-who-tabpanel-map #whos-who-empty')).toBeVisible();
+
+    // 2. Populated book: keyboard selection in Relationship Map Connections list highlights SVG nodes & edges
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-map-kb.epub');
+    await page.locator('#whos-who-toggle').click();
+    await page.locator('#whos-who-tab-map').click();
+    await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+
+    const selectBtn = page
+      .locator('#whos-who-map-list button.whos-who-map-select-btn', { hasText: 'Highlight' })
+      .first();
+    await expect(selectBtn).toBeVisible();
+    await expect(selectBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Keyboard Enter activates selection and highlights matching SVG node and connected edges
+    await selectBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(selectBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-node.is-active')).toHaveCount(1);
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-edge.is-connected').first()).toBeVisible();
+    await expect(page.locator('#whos-who-map-list li.is-active')).toHaveAttribute('aria-current', 'true');
+    await page.screenshot({ path: '/tmp/whos-who-map-keyboard-select.png' });
+
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who map keyboard-selected light',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    // Keyboard Space toggles selection back off
+    await selectBtn.focus();
+    await page.keyboard.press('Space');
+    await expect(selectBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-node.is-active')).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+  });
 });
