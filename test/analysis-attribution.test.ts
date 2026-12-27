@@ -184,6 +184,139 @@ describe('src/analysis/quotations.ts rule-based speaker attribution', () => {
     const second = analyzeStory({ text });
     expect(second).toEqual(first);
   });
+
+  it('identifies a first-person narrator from narrative and quoted self-introductions and attributes I tags and action beats', () => {
+    const text = [
+      'Julian Novak waited beside the pier with a lantern. Julian Novak checked his watch.',
+      'My name is Clara Vance. Everyone at the harbor calls me Clara Vance.',
+      '',
+      '"The ferry is late," said Julian Novak.',
+      '',
+      'I shrugged. "It always is in fog."',
+      '',
+      '"Stay near the bell," Julian warned.',
+      '',
+      '"I hear it already." I nodded.',
+      '',
+      '"Good," I added.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const byId = new Map(result.characters.map((c) => [c.id, c]));
+
+    expect(result.quotations).toHaveLength(5);
+    expect(allNamesOf(byId.get(result.quotations[0]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(allNamesOf(byId.get(result.quotations[1]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(allNamesOf(byId.get(result.quotations[2]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(allNamesOf(byId.get(result.quotations[3]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(allNamesOf(byId.get(result.quotations[4]!.characterId!)!).has('clara vance')).toBe(true);
+
+    // Quoted self-introduction spoken by "I" also establishes narrator identity immediately
+    const quotedIntro = [
+      'Julian Novak opened the gate and Julian Novak bowed.',
+      'Captain Orlov watched from the steps while Captain Orlov held the lamp.',
+      '',
+      '"Who goes there?" asked Julian Novak.',
+      '',
+      '"Call me Captain Orlov," I said.',
+      '',
+      'I smiled. "May I come in?"',
+    ].join('\n');
+
+    const quotedResult = analyzeStory({ text: quotedIntro });
+    const quotedById = new Map(quotedResult.characters.map((c) => [c.id, c]));
+    expect(quotedResult.quotations).toHaveLength(3);
+    expect(allNamesOf(quotedById.get(quotedResult.quotations[1]!.characterId!)!).has('captain orlov')).toBe(true);
+    expect(allNamesOf(quotedById.get(quotedResult.quotations[2]!.characterId!)!).has('captain orlov')).toBe(true);
+  });
+
+  it('discovers a first-person narrator from vocative replies on I action beats and to-me addressee exchanges', () => {
+    const text = [
+      'Julian Novak and Arthur Pendelton stood on the platform.',
+      'Julian Novak checked the timetable while Arthur Pendelton was mentioned in the register.',
+      '',
+      '"Watch the step, Arthur," Julian said to me.',
+      '',
+      'I nodded. "I see the ice."',
+      '',
+      '"Hold the rail, Arthur," Julian told me.',
+      '',
+      'I shrugged. "We will make the train."',
+      '',
+      '"Only if we hurry," I replied.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const byId = new Map(result.characters.map((c) => [c.id, c]));
+
+    expect(result.quotations).toHaveLength(5);
+    expect(allNamesOf(byId.get(result.quotations[0]!.characterId!)!).has('julian novak')).toBe(true);
+    // Single to-me + vocative vote is not enough yet, so quote 1 abstains
+    expect(result.quotations[1]!.characterId).toBeNull();
+    expect(allNamesOf(byId.get(result.quotations[2]!.characterId!)!).has('julian novak')).toBe(true);
+    // Second to-me + vocative vote establishes Arthur Pendelton as the narrator
+    expect(allNamesOf(byId.get(result.quotations[3]!.characterId!)!).has('arthur pendelton')).toBe(true);
+    expect(allNamesOf(byId.get(result.quotations[4]!.characterId!)!).has('arthur pendelton')).toBe(true);
+  });
+
+  it('preserves activePair alternation across unresolved first-person turns and maps the sentinel once narrator is revealed', () => {
+    const text = [
+      'Julian Novak paced the quiet cabin. Julian Novak adjusted the compass.',
+      '',
+      '"Did you hear the bell?" asked Julian Novak.',
+      '',
+      '"Only the wind," I said.',
+      '',
+      '"Listen again."',
+      '',
+      'I shrugged. "Still nothing."',
+      '',
+      '"Wait a moment."',
+      '',
+      'My name is Clara Vance, and Clara Vance had sailed this channel before.',
+      '',
+      '"There it is," I whispered.',
+      '',
+      '"We are close to shore."',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const byId = new Map(result.characters.map((c) => [c.id, c]));
+
+    expect(result.quotations).toHaveLength(7);
+    // Companion turns attribute accurately even across unresolved narrator turns
+    expect(allNamesOf(byId.get(result.quotations[0]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(result.quotations[1]!.characterId).toBeNull();
+    expect(result.quotations[1]!.speaker).toBeNull();
+    expect(allNamesOf(byId.get(result.quotations[2]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(result.quotations[3]!.characterId).toBeNull();
+    expect(result.quotations[3]!.speaker).toBeNull();
+    expect(allNamesOf(byId.get(result.quotations[4]!.characterId!)!).has('julian novak')).toBe(true);
+    // Once Clara Vance is revealed, narrator turns attribute to Clara Vance and partner alternation continues
+    expect(allNamesOf(byId.get(result.quotations[5]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(allNamesOf(byId.get(result.quotations[6]!.characterId!)!).has('julian novak')).toBe(true);
+  });
+
+  it('does not false-trigger first-person narrator discovery from third-person dialogue self-introductions', () => {
+    const text = [
+      'Clara Vance met Julian Novak at the observatory.',
+      'Clara Vance opened the notebook while Julian Novak lit the lantern.',
+      '',
+      '"My name is Julian Novak," he said.',
+      '',
+      '"I am Clara Vance," she replied.',
+      '',
+      '"Did you bring the lens?" he asked.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const byId = new Map(result.characters.map((c) => [c.id, c]));
+
+    expect(result.quotations).toHaveLength(3);
+    expect(allNamesOf(byId.get(result.quotations[0]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(allNamesOf(byId.get(result.quotations[1]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(allNamesOf(byId.get(result.quotations[2]!.characterId!)!).has('julian novak')).toBe(true);
+  });
 });
 
 describe('no-spoiler property for speaker attribution', () => {
@@ -321,5 +454,46 @@ describe('no-spoiler property for speaker attribution', () => {
     expect(waitQuote).toBeDefined();
     expect(waitQuote!.text).toBe('Wait!');
     expect(waitQuote!.spans).toHaveLength(1);
+  });
+
+  it('never mutates earlier quotation attributions when later text reveals the first-person narrator name', () => {
+    const firstPersonSegments = [
+      'Chapter One.\n\n',
+      'Julian Novak lit the cabin lantern and Julian Novak unrolled the map.\n\n',
+      '"Did you bring the compass?" asked Julian Novak.\n\n',
+      '"Right here," I said.\n\n',
+      '"Set it by the chart."\n\n',
+      'I shrugged. "The needle is steady."\n\n',
+      '"Good, keep watching it."\n\n',
+      'Chapter Two.\n\n',
+      'My name is Clara Vance, and Clara Vance had charted this coast for years.\n\n',
+      '"Listen carefully, Clara," Julian Novak said to me.\n\n',
+      'I nodded. "I am ready."\n\n',
+      '"Then let us cast off," I added.\n',
+    ];
+
+    const fullStory = firstPersonSegments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    // Early narrator turns remain abstained in the full text even after Clara Vance is revealed in Chapter Two
+    expect(fullResult.quotations[1]!.characterId).toBeNull();
+    expect(fullResult.quotations[3]!.characterId).toBeNull();
+    // Companion's alternating untagged turns before Chapter Two still attribute to Julian Novak
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[4]!.characterId!)!).has('julian novak')).toBe(true);
+    // Narrator turns after Chapter Two's reveal attribute to Clara Vance
+    expect(allNamesOf(fullById.get(fullResult.quotations[6]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[7]!.characterId!)!).has('clara vance')).toBe(true);
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < firstPersonSegments.length; segIdx += 1) {
+      prefixLen += firstPersonSegments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
   });
 });
