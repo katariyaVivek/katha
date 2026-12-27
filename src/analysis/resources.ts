@@ -446,10 +446,34 @@ export function getDiminutiveEquivalents(name: string): ReadonlySet<string> | un
 }
 
 /**
+ * Book-structure, illustration, and publishing metadata words that are never
+ * standalone character names.
+ */
+export const BOOK_METADATA_STOPWORDS: ReadonlySet<string> = new Set([
+  'chapter', 'chapters', 'book', 'part', 'volume', 'letter', 'section', 'prologue', 'epilogue',
+  'contents', 'preface', 'introduction', 'foreword', 'afterword', 'appendix', 'index',
+  'note', 'notes', 'footnote', 'footnotes', 'endnote', 'endnotes', 'end',
+  'act', 'scene', 'stanza', 'canto', 'verse', 'page', 'line',
+  'copyright', 'copyrighted', 'rights', 'reserved', 'trademark', 'license', 'licence', 'permission',
+  'illustration', 'illustrations', 'illustrated', 'illustrator', 'frontispiece',
+  'figure', 'figures', 'fig', 'plate', 'plates', 'caption', 'captions', 'credit', 'credits',
+  'publisher', 'publishers', 'published', 'publishing', 'publication',
+  'edition', 'editions', 'editor', 'editors', 'edited',
+  'printer', 'printed', 'printing', 'press', 'reprint', 'reprinted',
+  'engraving', 'engravings', 'engraved', 'engraver',
+  'portrait', 'portraits', 'vignette', 'tailpiece', 'headpiece',
+  'colophon', 'imprint', 'dedication', 'acknowledgments', 'acknowledgements',
+  'bibliography', 'glossary', 'errata', 'addenda', 'addendum', 'corrigenda',
+  'transcriber', 'transcribed', 'gutenberg', 'ebook', 'etext',
+  'title', 'subtitle', 'diagram', 'photograph', 'photo', 'image', 'picture', 'drawing', 'sketch',
+]);
+
+/**
  * Common English words that should never be treated as standalone person names.
  * Stored lowercase so they apply uniformly regardless of capitalization.
  */
 export const STOPWORDS: ReadonlySet<string> = new Set([
+  ...BOOK_METADATA_STOPWORDS,
   // Pronouns, determiners, articles
   'i', 'me', 'my', 'mine', 'myself',
   'you', 'your', 'yours', 'yourself', 'yourselves',
@@ -605,6 +629,7 @@ export const NON_PERSON_SUFFIXES: ReadonlySet<string> = new Set([
   'cave', 'caves', 'grange', 'corner', 'end', 'case', 'hands', 'circus', 'crescent', 'mews',
   'quay', 'junction', 'depot', 'terminus', 'boulevard', 'parade', 'promenade', 'embankment',
   'arcade', 'piazza', 'plaza', 'rue', 'affair', 'scandal', 'trial', 'murder', 'poisoning', 'incident',
+  'press', 'publisher', 'publishers', 'publishing', 'edition', 'copyright', 'illustration', 'frontispiece', 'contents',
 ]);
 
 /**

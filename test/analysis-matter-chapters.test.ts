@@ -428,4 +428,72 @@ describe('No-spoiler property with front/back matter and in-file chapters', () =
     expect(names.some((n) => n === 'Sundays' || n === 'Mondays')).toBe(false);
     expect(names.some((n) => n.includes('Clara Aldridge'))).toBe(false);
   });
+
+  it('excludes repeated copyright, illustration, and publisher credit lines while keeping body characters and no-spoiler immutability', () => {
+    const ch1 = [
+      'CHAPTER I.',
+      '',
+      '[Illustration: Maren Halstead beside the stone pier.]',
+      '[Copyright 1894 by Herbert Bellamy.]',
+      '',
+      'Maren Halstead opened the harbour gate before dawn. "Stay close," said Corbin Vane.',
+      'Maren Halstead nodded to Corbin Vane and checked the lantern.',
+      '',
+      '[Copyright 1894 by Herbert Bellamy.]',
+      'Illustrated by Theodore Vance.',
+      'Published by Alder & Pine, London.',
+      '',
+      'Corbin Vane watched the tide rise while Maren Halstead bolted the shed.',
+    ].join('\n');
+
+    const ch2 = [
+      'CHAPTER II.',
+      '',
+      '[Illustration: Tamsin Rowan and Maren Halstead in the fog.]',
+      '[Copyright 1894 by Herbert Bellamy.]',
+      'Copyright, 1894, by Herbert Bellamy.',
+      '(Copyright 1894 by Herbert Bellamy.)',
+      '',
+      'Tamsin Rowan stepped ashore with a sealed dispatch for Maren Halstead.',
+      '"We must leave at noon," said Tamsin Rowan. "The packet boat is waiting."',
+      '[Copyright 1894 by Herbert Bellamy.]',
+    ].join('\n');
+
+    const fullText = `${ch1}\n\n${ch2}`;
+
+    // Verify masking preserves exact offsets and masks credits without touching body prose
+    const maskedCh1 = maskNonStoryMatter(ch1);
+    const maskedFull = maskNonStoryMatter(fullText);
+    expect(maskedFull.maskedText.length).toBe(fullText.length);
+    expect(maskedFull.excludedSpans.some((s) => s.category === 'caption-credit')).toBe(true);
+    expect(maskedFull.maskedText.slice(0, ch1.length)).toBe(maskedCh1.maskedText);
+
+    const earlyAnalysis = analyzeStory({ text: ch1 });
+    const earlyNames = earlyAnalysis.characters.map((c) => c.mainName.toLowerCase());
+    expect(earlyNames.some((n) => n.includes('maren halstead'))).toBe(true);
+    expect(earlyNames.some((n) => n.includes('corbin vane'))).toBe(true);
+    expect(earlyNames.some((n) => n.includes('copyright'))).toBe(false);
+    expect(earlyNames.some((n) => n.includes('herbert bellamy'))).toBe(false);
+    expect(earlyNames.some((n) => n.includes('theodore vance'))).toBe(false);
+    expect(earlyNames.some((n) => n.includes('alder'))).toBe(false);
+    expect(earlyNames.some((n) => n.includes('tamsin rowan'))).toBe(false);
+
+    // Real character Maren Halstead appears 3 times in ch1 body (the [Illustration: ...] mention is excluded)
+    const marenEarly = earlyAnalysis.characters.find((c) => c.mainName.toLowerCase().includes('maren halstead'));
+    expect(marenEarly?.mentionCount).toBe(3);
+    expect(marenEarly?.firstAppearanceOffset).toBe(ch1.indexOf('Maren Halstead opened'));
+
+    // Later analysis discovers Tamsin Rowan from ch2 body without mutating earlier character IDs/firstAppearances
+    const fullAnalysis = analyzeStory({ text: fullText });
+    const fullNames = fullAnalysis.characters.map((c) => c.mainName.toLowerCase());
+    expect(fullNames.some((n) => n.includes('tamsin rowan'))).toBe(true);
+    expect(fullNames.some((n) => n.includes('copyright'))).toBe(false);
+    expect(fullNames.some((n) => n.includes('herbert bellamy'))).toBe(false);
+    expect(fullNames.some((n) => n.includes('theodore vance'))).toBe(false);
+
+    const marenFull = fullAnalysis.characters.find((c) => c.id === marenEarly!.id);
+    expect(marenFull).toBeDefined();
+    expect(marenFull!.firstAppearanceOffset).toBe(marenEarly!.firstAppearanceOffset);
+    expect(marenFull!.mentionCount).toBe(4);
+  });
 });

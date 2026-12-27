@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { analyzeStory } from '../analysis';
 import type { BookMetadata, BookPosition, SectionInfo } from './contract';
 import { createPositionTracker } from './foliate-position';
 import { EXCLUDED_SEARCH_TAGS } from './foliate-search';
@@ -40,6 +41,9 @@ function makeEl(
   children: Array<TestNode | string> = [],
   options: {
     lang?: string;
+    className?: string;
+    role?: string;
+    epubType?: string;
     omitLocalName?: boolean;
     omitTagName?: boolean;
   } = {},
@@ -59,6 +63,15 @@ function makeEl(
     getAttribute(name: string) {
       if (name === 'lang' && options.lang !== undefined) {
         return options.lang;
+      }
+      if (name === 'class' && options.className !== undefined) {
+        return options.className;
+      }
+      if (name === 'role' && options.role !== undefined) {
+        return options.role;
+      }
+      if (name === 'epub:type' && options.epubType !== undefined) {
+        return options.epubType;
       }
       return null;
     },
@@ -284,5 +297,84 @@ describe('foliate-position non-content element filtering', () => {
         language: 'fr',
       },
     ]);
+  });
+
+  it('marks figure captions, role="figure", caption/credit/illustration classes, and epub:type ranges as excluded while keeping body prose characters', async () => {
+    const captionHeavyDoc = makeDoc([
+      makeEl('section', [
+        makeEl('figure', [
+          makeEl('figcaption', [
+            'Maren Halstead at the stone pier. [Copyright 1894 by Alder & Pine.]\n',
+          ]),
+        ]),
+        makeEl('p', [
+          makeEl('span', ['M'], { className: 'dropcap' }),
+          'aren Halstead carried the brass lantern along the stone pier.\n',
+        ]),
+        makeEl(
+          'div',
+          [
+            makeEl('p', ['Corbin Vane on the quay. [Copyright 1894 by Alder & Pine.]\n']),
+          ],
+          { role: 'figure' },
+        ),
+        makeEl('p', ['"Wait for the tide," said Corbin Vane to Maren Halstead.\n'], {
+          className: 'smallcaps',
+        }),
+        makeEl(
+          'div',
+          [
+            makeEl('p', ['Frontispiece by Theodore Vance. [Copyright 1894 by Alder & Pine.]\n'], {
+              className: 'caption',
+            }),
+          ],
+          { className: 'figcenter' },
+        ),
+        makeEl('p', ['Illustration credit: Herbert Bellamy.\n'], { className: 'img-credit' }),
+        makeEl('aside', ['Tamsin Rowan sketched in ink. [Copyright 1894 by Alder & Pine.]\n'], {
+          epubType: 'caption',
+        }),
+        makeEl('p', ['Engraved by Herbert Bellamy for Alder & Pine.\n'], {
+          epubType: 'credit',
+        }),
+        makeEl('div', ['Tamsin Rowan standing by the harbour bell.\n'], {
+          epubType: 'illustration',
+        }),
+        makeEl('p', ['Corbin Vane nodded to Maren Halstead before checking the moorings.\n']),
+      ], { epubType: 'chapter' }),
+    ]);
+
+    const tracker = createTrackerForDocs([captionHeavyDoc]);
+    const prefix = await tracker.readPrefixText({ sectionIndex: 0, characterOffset: 10000 });
+
+    expect(prefix.excludedRanges).toBeDefined();
+    expect(prefix.excludedRanges!.length).toBeGreaterThan(0);
+
+    const analysis = analyzeStory({
+      text: prefix.text,
+      excludedRanges: prefix.excludedRanges,
+    });
+    const names = analysis.characters.map((c) => c.mainName.toLowerCase());
+
+    // Real body-text characters are discovered with body-only mention counts
+    const maren = analysis.characters.find((c) => c.mainName.toLowerCase().includes('maren halstead'));
+    const corbin = analysis.characters.find((c) => c.mainName.toLowerCase().includes('corbin vane'));
+    expect(maren).toBeDefined();
+    expect(corbin).toBeDefined();
+    expect(maren!.mentionCount).toBe(3);
+    expect(corbin!.mentionCount).toBe(2);
+    // First appearance offset must point to body text, not the leading <figcaption>
+    expect(maren!.firstAppearanceOffset).toBeGreaterThan(
+      prefix.text.indexOf('[Copyright 1894 by Alder & Pine.]'),
+    );
+
+    // Captions, credits, publishers, illustrators, and caption-only characters are excluded
+    expect(names.some((n) => n.includes('copyright'))).toBe(false);
+    expect(names.some((n) => n.includes('alder'))).toBe(false);
+    expect(names.some((n) => n.includes('pine'))).toBe(false);
+    expect(names.some((n) => n.includes('theodore'))).toBe(false);
+    expect(names.some((n) => n.includes('herbert'))).toBe(false);
+    expect(names.some((n) => n.includes('tamsin'))).toBe(false);
+    expect(names.some((n) => n.includes('frontispiece'))).toBe(false);
   });
 });
