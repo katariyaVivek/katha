@@ -9,6 +9,7 @@ import {
   createContainerPathTraversalEpub,
   createCorruptedCrc32Epub,
   createCssEscapedHyphenImageSetEpub,
+  createCssQuoteDesyncBypassEpub,
   createCyclicOpfRefinesEpub,
   createDuplicateEntryEpub,
   createExcessiveEntriesEpub,
@@ -134,6 +135,17 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(escapedHyphenChapter).toContain('\\-webkit\\-image\\-set(\'https://evil.example/escaped-webkit.png\' 1x)');
     expect(escapedHyphenChapter).toContain('image\\-set("data:image/svg+xml,');
     expect(escapedHyphenChapter).toContain('.w-1\\/2 { width: 50%; }');
+
+    const quoteDesyncCssEpub = createCssQuoteDesyncBypassEpub();
+    expect(validateZipArchive(quoteDesyncCssEpub).ok).toBe(true);
+    const quoteDesyncChapter = readEntryText(quoteDesyncCssEpub, 'OEBPS/chapter1.xhtml');
+    expect(quoteDesyncChapter).toContain("content: 'url('; ");
+    expect(quoteDesyncChapter).toContain('url("https://evil.example/quote-desync-quoted.png")');
+    expect(quoteDesyncChapter).toContain('url(https://evil.example/quote-desync-unquoted.png)');
+    expect(quoteDesyncChapter).toContain('url("https://evil.example/quote-desync-font.woff2")');
+    expect(quoteDesyncChapter).toContain('url("data:image/svg+xml;base64,');
+    expect(quoteDesyncChapter).toContain('content: "src(";');
+    expect(quoteDesyncChapter).toContain("image-set('https://evil.example/quote-desync-imgset.png' 1x)");
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {

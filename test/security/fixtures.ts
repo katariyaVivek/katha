@@ -1987,6 +1987,33 @@ export function createCssEscapedHyphenImageSetEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-02 fixture: structurally valid EPUB attempting CSS sanitizer quote-desynchronization
+ * bypasses using preceding CSS string literals (`'url('` and `"src("`) across all 5 verified
+ * vectors (quoted remote `url()`, unquoted remote `url()`, `@font-face` remote `url()`, remote
+ * `image-set()` after `"src("`, and `data:image/svg+xml` background URI) in rules structured to
+ * survive `Loader.replaceCSS`.
+ */
+export function createCssQuoteDesyncBypassEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    `<style>
+      .desync-url::before { content: 'url('; }
+      .q1 { background-image: url("https://evil.example/quote-desync-quoted.png"); }
+      .q2 { background-image: url(https://evil.example/quote-desync-unquoted.png); }
+      @font-face { font-family: "DesyncFont"; src: url("https://evil.example/quote-desync-font.woff2"); }
+      .q4 { background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxyZWN0IHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIvPjwvc3ZnPg=="); }
+      .safe-note::after { content: "chapter (1) [ok]"; }
+    </style>
+    <style>
+      .desync-src::before { content: "src("; }
+      .q3 { background-image: image-set('https://evil.example/quote-desync-imgset.png' 1x); }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p class="desync-url q1 q2 q3 q4 desync-src safe-note">Quote-desync CSS sanitizer bypass fixture.</p>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2439,5 +2466,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Single-character escaped-hyphen image\\-set() and \\-webkit\\-image\\-set() with remote HTTPS and SVG data URIs',
     expectArchiveValid: true,
     build: createCssEscapedHyphenImageSetEpub,
+  },
+  {
+    id: 'css-quote-desync-bypass',
+    invariantId: 'SEC-02',
+    threatCategory: 'CSS quote-desynchronization via preceding "url(" / "src(" strings smuggling remote url(), @font-face, image-set(), and data:image/svg+xml',
+    expectArchiveValid: true,
+    build: createCssQuoteDesyncBypassEpub,
   },
 ];

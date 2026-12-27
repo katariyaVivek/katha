@@ -50,8 +50,8 @@ export interface BuildChapterAiRequestInput {
 
 /**
  * Returns rule-based quotations that AI is allowed to improve:
- * unattributed (`characterId === null`), `low` speaker confidence,
- * or explicitly missing (`addresseeCharacterId === null`) / `low` addressee confidence.
+ * unattributed (`characterId === null`), `low` or `medium` speaker confidence,
+ * or explicitly missing (`addresseeCharacterId === null`) / `low` or `medium` addressee confidence.
  */
 export function getTargetQuotationsForAi(
   attributions: readonly QuotationAttribution[],
@@ -60,13 +60,15 @@ export function getTargetQuotationsForAi(
     (attr) =>
       attr.characterId === null ||
       attr.confidence === 'low' ||
+      attr.confidence === 'medium' ||
       attr.addresseeCharacterId === null ||
-      attr.addresseeConfidence === 'low',
+      attr.addresseeConfidence === 'low' ||
+      attr.addresseeConfidence === 'medium',
   );
 }
 
 /**
- * Returns rule-based quotations whose addressee is missing or marked `low` confidence.
+ * Returns rule-based quotations whose addressee is missing or marked `low` or `medium` confidence.
  */
 export function getTargetAddresseeQuotationsForAi(
   attributions: readonly QuotationAttribution[],
@@ -75,7 +77,8 @@ export function getTargetAddresseeQuotationsForAi(
     (attr) =>
       attr.addresseeCharacterId === undefined ||
       attr.addresseeCharacterId === null ||
-      attr.addresseeConfidence === 'low',
+      attr.addresseeConfidence === 'low' ||
+      attr.addresseeConfidence === 'medium',
   );
 }
 
@@ -543,7 +546,7 @@ export interface MergeAiAnalysisOptions {
  * Merges a strictly validated AI story analysis response into the rule-based
  * `StoryAnalysisResult`:
  * - Never overrides a high-confidence rule-based quotation attribution.
- * - Fills unattributed or low-confidence quotations with AI speaker suggestions (`source: 'ai'`).
+ * - Fills unattributed, low-confidence, or medium-confidence quotations with AI speaker suggestions (`source: 'ai'`), falling back to rules when AI omits a quote.
  * - Applies character merges and splits (honoring reader undo/remove corrections).
  * - Attaches spoiler-free one-sentence AI character descriptions (`descriptionSource: 'ai'`).
  * - Marks AI-derived relations (`source: 'ai'`) and applies any reader edits/removals.
@@ -729,7 +732,7 @@ export function mergeAiAnalysisWithRules(
     }
   }
 
-  // 5. Merge quotation attributions (NEVER override high/medium-confidence rule speakers or addressees)
+  // 5. Merge quotation attributions (NEVER override high-confidence rule speakers or addressees)
   const aiSpeakerByQuoteId = new Map<string, AiSpeakerSuggestion>();
   for (const sug of validatedResponse.speakerSuggestions) {
     aiSpeakerByQuoteId.set(sug.quoteId, sug);
@@ -739,16 +742,15 @@ export function mergeAiAnalysisWithRules(
   const mergedQuotations: QuotationAttribution[] = ruleResult.quotations.map((ruleAttr) => {
     const aiSug = aiSpeakerByQuoteId.get(ruleAttr.quoteId);
 
-    const isHighOrMedRuleSpeaker =
-      ruleAttr.characterId !== null &&
-      (ruleAttr.confidence === 'high' || ruleAttr.confidence === 'medium');
+    const isHighRuleSpeaker =
+      ruleAttr.characterId !== null && ruleAttr.confidence === 'high';
 
     let finalSpeaker: string | null = null;
     let finalCharId: string | null = null;
     let finalConfidence: QuotationAttribution['confidence'] = undefined;
     let finalSource: StoryItemSource | undefined = undefined;
 
-    if (isHighOrMedRuleSpeaker) {
+    if (isHighRuleSpeaker) {
       const canonicalId = findRoot(ruleAttr.characterId!);
       const char = mergedById.get(canonicalId);
       finalSpeaker = char?.mainName ?? ruleAttr.speaker;
@@ -775,17 +777,17 @@ export function mergeAiAnalysisWithRules(
       finalSource = canonicalId !== ruleAttr.characterId ? 'ai' : 'rules';
     }
 
-    // Merge addressee (NEVER override high or medium confidence rule addressee)
-    const isHighOrMedRuleAddressee =
+    // Merge addressee (NEVER override high-confidence rule addressee)
+    const isHighRuleAddressee =
       typeof ruleAttr.addresseeCharacterId === 'string' &&
       ruleAttr.addresseeCharacterId.length > 0 &&
-      (ruleAttr.addresseeConfidence === 'high' || ruleAttr.addresseeConfidence === 'medium');
+      ruleAttr.addresseeConfidence === 'high';
 
     let finalAddressee: string | undefined = undefined;
     let finalAddresseeId: string | undefined = undefined;
     let finalAddresseeConfidence: QuotationAttribution['addresseeConfidence'] = undefined;
 
-    if (isHighOrMedRuleAddressee) {
+    if (isHighRuleAddressee) {
       const canonicalAddrId = findRoot(ruleAttr.addresseeCharacterId!);
       if (canonicalAddrId !== finalCharId) {
         const addrChar = mergedById.get(canonicalAddrId);
@@ -806,7 +808,10 @@ export function mergeAiAnalysisWithRules(
         finalAddresseeConfidence = aiSug.addresseeConfidence ?? 'medium';
         aiAddresseeQuoteIds.add(ruleAttr.quoteId);
       }
-    } else if (
+    }
+
+    if (
+      finalAddresseeId === undefined &&
       typeof ruleAttr.addresseeCharacterId === 'string' &&
       ruleAttr.addresseeCharacterId.length > 0
     ) {

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AnthropicProviderError } from '../../src/ai/anthropic-provider.ts';
 import type { AiProvider, AiStoryAnalysisRequest, AiStoryAnalysisResponse } from '../../src/ai/types.ts';
 import type { AnalyzeStoryInput } from '../../src/analysis/types.ts';
 import { HELD_OUT_NOVEL_SLUGS } from '../../scripts/check-pdnc-leakage.mjs';
@@ -17,6 +18,8 @@ import {
   verifyFilesContainNoSecrets,
 } from '../../scripts/pdnc-ai.mjs';
 import {
+  DEFAULT_RECORD_MAX_TOKENS,
+  DEFAULT_RECORD_TIMEOUT_MS,
   ROADMAP_M4_AI_SCORE_CHECKED,
   ROADMAP_M4_AI_SCORE_UNCHECKED,
   ROADMAP_M5_MAP_AGREEMENT_CHECKED,
@@ -456,10 +459,12 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
     });
     expect(() => parsePdncRunArgs(['--fixtures-dir'])).toThrow(/requires a directory path/);
 
-    expect(parseRecordArgs(['--novels', 'Emma,DaisyMiller', '--max-chapters', '2'])).toMatchObject({
+    expect(parseRecordArgs(['--novels', 'Emma,DaisyMiller', '--max-chapters', '2', '--resume'])).toMatchObject({
       novels: ['Emma', 'DaisyMiller'],
       maxChapters: 2,
+      resume: true,
     });
+    expect(parseRecordArgs([])).toMatchObject({ resume: false });
     expect(() => parseRecordArgs(['--max-chapters', '0'])).toThrow(/positive integer/);
     expect(() => parseRecordArgs(['--unknown'])).toThrow(/Unknown argument/);
   });
@@ -540,8 +545,253 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
     expect(workflow).toContain('--verify-no-secrets');
     expect(workflow).toContain('--apply-replayed-scores');
     expect(workflow).toContain('pdnc-ai-fixtures/${{ github.run_id }}');
+    expect(workflow).toContain('timeout-minutes: 180');
+    expect(workflow).toMatch(/^\s*resume:\s*$/m);
+    expect(workflow).toContain('--resume');
     expect(workflow).not.toContain('gh pr create');
     expect(workflow).not.toContain('create-pull-request');
+  });
+
+  it('passes explicit maxTokens (8192) and timeoutMs (90_000) overrides to Anthropic provider during recording', async () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const fixturesDir = join(dir, 'fixtures');
+    const text =
+      'CHAPTER I\n\nCaptain Orlov stood beside Clara Vane on the pier. '.repeat(5) +
+      '\n"Hold the lantern steady."\n';
+    const qStart = text.indexOf('Hold the lantern steady.');
+    const qEnd = qStart + 'Hold the lantern steady.'.length;
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text,
+      characterRows: [
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+      ],
+      quotationRows: [
+        `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${qStart}, ${qEnd}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+      ],
+    });
+
+    let capturedBody: Record<string, unknown> | null = null;
+    const mockFetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+      capturedBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      const responsePayload: AiStoryAnalysisResponse = {
+        provider: 'anthropic',
+        model: 'claude-sonnet-5-6',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [],
+      };
+      return {
+        ok: true,
+        status: 200,
+        text: async () =>
+          JSON.stringify({
+            id: 'msg_record',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-sonnet-5-6',
+            content: [{ type: 'text', text: JSON.stringify(responsePayload) }],
+          }),
+      } as Response;
+    });
+
+    expect(DEFAULT_RECORD_MAX_TOKENS).toBe(8192);
+    expect(DEFAULT_RECORD_TIMEOUT_MS).toBe(90_000);
+
+    const recorded = await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir,
+      apiKey: 'sk-ant-test-record-overrides-1234',
+      fetch: mockFetch,
+      quiet: true,
+    });
+
+    expect(recorded.skipped).toBe(false);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(capturedBody).not.toBeNull();
+    expect(capturedBody!['max_tokens']).toBe(8192);
+  });
+
+  it('retries RATE_LIMIT, OVERLOADED, and TIMEOUT errors with bounded exponential backoff and fails immediately on non-retryable errors', async () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const fixturesDir = join(dir, 'fixtures');
+    const text =
+      'CHAPTER I\n\nCaptain Orlov stood beside Clara Vane on the pier. '.repeat(5) +
+      '\n"Hold the lantern steady."\n';
+    const qStart = text.indexOf('Hold the lantern steady.');
+    const qEnd = qStart + 'Hold the lantern steady.'.length;
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text,
+      characterRows: [
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+      ],
+      quotationRows: [
+        `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${qStart}, ${qEnd}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+      ],
+    });
+
+    const delays: number[] = [];
+    let callCount = 0;
+    const flakyProvider: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Flaky Provider',
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        callCount += 1;
+        if (callCount === 1) {
+          throw new AnthropicProviderError('RATE_LIMIT', '429 rate limited', { status: 429 });
+        }
+        if (callCount === 2) {
+          throw new AnthropicProviderError('OVERLOADED', '529 overloaded', { status: 529 });
+        }
+        if (callCount === 3) {
+          throw new AnthropicProviderError('TIMEOUT', 'request timed out');
+        }
+        return {
+          provider: 'anthropic',
+          model: 'claude-sonnet-5-6',
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [],
+        };
+      },
+    };
+
+    const recorded = await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir,
+      provider: flakyProvider,
+      maxRetries: 3,
+      retryBaseDelayMs: 100,
+      retryMaxDelayMs: 250,
+      sleep: async (ms) => {
+        delays.push(ms);
+      },
+      quiet: true,
+    });
+
+    expect(recorded.skipped).toBe(false);
+    expect(callCount).toBe(4);
+    expect(delays).toEqual([100, 200, 250]);
+
+    // Non-retryable error (BAD_KEY) must not retry
+    let badKeyCalls = 0;
+    const badKeyProvider: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Bad Key Provider',
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        badKeyCalls += 1;
+        throw new AnthropicProviderError('BAD_KEY', '401 invalid key', { status: 401 });
+      },
+    };
+
+    await expect(
+      recordPdncAiFixtures({
+        corpusDir,
+        fixturesDir: join(dir, 'fixtures-bad-key'),
+        provider: badKeyProvider,
+        maxRetries: 3,
+        retryBaseDelayMs: 10,
+        sleep: async () => {},
+        quiet: true,
+      }),
+    ).rejects.toMatchObject({ code: 'BAD_KEY' });
+    expect(badKeyCalls).toBe(1);
+  });
+
+  it('reloads existing valid fixtures and skips already-recorded chapters when --resume is enabled', async () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const fixturesDir = join(dir, 'fixtures');
+    const ch1 =
+      'CHAPTER I\n\n' +
+      'Captain Orlov stood beside Clara Vane on the pier. '.repeat(6) +
+      '\n"Hold the lantern steady."\n\n';
+    const ch2 =
+      'CHAPTER II\n\n' +
+      'Captain Orlov checked the brass compass beside Clara Vane. '.repeat(6) +
+      '\n"We sail before dawn."\n';
+    const novelText = ch1 + ch2;
+
+    const q1Start = novelText.indexOf('Hold the lantern steady.');
+    const q1End = q1Start + 'Hold the lantern steady.'.length;
+    const q2Start = novelText.indexOf('We sail before dawn.');
+    const q2End = q2Start + 'We sail before dawn.'.length;
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text: novelText,
+      characterRows: [
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+      ],
+      quotationRows: [
+        `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${q1Start}, ${q1End}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+        `Q1,"We sail before dawn.","['We sail before dawn.']","[[${q2Start}, ${q2End}]]",Clara Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+      ],
+    });
+
+    // First run records only chapter 1 (--max-chapters 1)
+    let firstRunCalls = 0;
+    const provider1: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Run 1 Provider',
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        firstRunCalls += 1;
+        return {
+          provider: 'anthropic',
+          model: 'claude-sonnet-5-6',
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [],
+        };
+      },
+    };
+
+    const first = await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir,
+      provider: provider1,
+      maxChapters: 1,
+      quiet: true,
+    });
+    expect(first.chaptersRecorded).toBe(1);
+    expect(first.chaptersSkipped).toBe(0);
+    expect(firstRunCalls).toBe(1);
+
+    // Second run with resume: true covers both chapters, skipping chapter 1 and calling provider only for chapter 2
+    let secondRunCalls = 0;
+    const provider2: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Run 2 Provider',
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        secondRunCalls += 1;
+        return {
+          provider: 'anthropic',
+          model: 'claude-sonnet-5-6',
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [],
+        };
+      },
+    };
+
+    const resumed = await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir,
+      provider: provider2,
+      resume: true,
+      quiet: true,
+    });
+    expect(resumed.chaptersRecorded).toBe(2);
+    expect(resumed.chaptersSkipped).toBe(1);
+    expect(secondRunCalls).toBe(1);
+
+    const loaded = loadNovelAiFixtures(fixturesDir, 'ClockworkHarbor');
+    expect(loaded?.chapters).toHaveLength(2);
   });
 });
 

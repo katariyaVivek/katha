@@ -23,8 +23,8 @@ export {
 
 export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_API_VERSION = '2023-06-01';
-export const DEFAULT_ANTHROPIC_MAX_TOKENS = 2048;
-export const DEFAULT_ANTHROPIC_TIMEOUT_MS = 30_000;
+export const DEFAULT_ANTHROPIC_MAX_TOKENS = 4096;
+export const DEFAULT_ANTHROPIC_TIMEOUT_MS = 60_000;
 export const TEST_KEY_MAX_TOKENS = 16;
 export const TEST_KEY_TIMEOUT_MS = 15_000;
 
@@ -81,9 +81,9 @@ export interface AnthropicAiProviderOptions {
   readonly apiKey: string | null;
   /** Model ID to request. Defaults to `claude-sonnet-5-6`. */
   readonly model?: string;
-  /** Maximum output tokens for analysis responses. Defaults to `2048`. */
+  /** Maximum output tokens for analysis responses. Defaults to `4096`. */
   readonly maxTokens?: number;
-  /** Request timeout in milliseconds. Defaults to `30_000`. */
+  /** Request timeout in milliseconds. Defaults to `60_000`. */
   readonly timeoutMs?: number;
   /** Optional display name override. */
   readonly displayName?: string;
@@ -125,6 +125,82 @@ function buildAnthropicHeaders(apiKey: string): Record<string, string> {
   };
 }
 
+const MAX_PROMPT_CHARACTERS = 60;
+const MAX_PROMPT_ALIASES_PER_CHARACTER = 5;
+
+function isLockedHighConfidenceAttribution(
+  attr: AiStoryAnalysisRequest['ruleBasedAttributions'][number] | undefined,
+): boolean {
+  if (!attr) {
+    return false;
+  }
+  const speakerLocked = attr.characterId !== null && attr.confidence === 'high';
+  const addresseeLocked =
+    typeof attr.addresseeCharacterId === 'string' &&
+    attr.addresseeCharacterId.length > 0 &&
+    attr.addresseeConfidence === 'high';
+  return speakerLocked && addresseeLocked;
+}
+
+function selectCompactPromptCharacters(
+  request: AiStoryAnalysisRequest,
+  eligibleAttributions: AiStoryAnalysisRequest['ruleBasedAttributions'],
+): Array<{ readonly id: string; readonly mainName: string; readonly aliases?: readonly string[] }> {
+  const formatCharacter = (c: AiStoryAnalysisRequest['ruleBasedCharacters'][number]) => {
+    const aliases = c.aliases.slice(0, MAX_PROMPT_ALIASES_PER_CHARACTER);
+    return {
+      id: c.id,
+      mainName: c.mainName,
+      ...(aliases.length > 0 ? { aliases } : {}),
+    };
+  };
+
+  if (request.ruleBasedCharacters.length <= MAX_PROMPT_CHARACTERS) {
+    return request.ruleBasedCharacters.map(formatCharacter);
+  }
+
+  const chapterLower = request.chapterTextUpToPosition.toLowerCase();
+  const referencedIds = new Set<string>();
+  for (const attr of eligibleAttributions) {
+    if (attr.characterId) referencedIds.add(attr.characterId);
+    if (attr.addresseeCharacterId) referencedIds.add(attr.addresseeCharacterId);
+  }
+
+  const priorityIds = new Set<string>();
+  for (const ch of request.ruleBasedCharacters) {
+    if (referencedIds.has(ch.id)) {
+      priorityIds.add(ch.id);
+      continue;
+    }
+    const appearsInChapter = [ch.mainName, ...ch.aliases].some((name) => {
+      const trimmed = name.trim().toLowerCase();
+      return trimmed.length > 0 && chapterLower.includes(trimmed);
+    });
+    if (appearsInChapter) {
+      priorityIds.add(ch.id);
+    }
+  }
+
+  if (priorityIds.size < MAX_PROMPT_CHARACTERS) {
+    const remaining = request.ruleBasedCharacters
+      .filter((ch) => !priorityIds.has(ch.id))
+      .sort(
+        (a, b) =>
+          b.mentionCount - a.mentionCount ||
+          a.firstAppearanceOffset - b.firstAppearanceOffset ||
+          a.id.localeCompare(b.id),
+      );
+    for (const ch of remaining) {
+      if (priorityIds.size >= MAX_PROMPT_CHARACTERS) break;
+      priorityIds.add(ch.id);
+    }
+  }
+
+  return request.ruleBasedCharacters
+    .filter((ch) => priorityIds.has(ch.id))
+    .map(formatCharacter);
+}
+
 /**
  * Builds the spoiler-free system and user prompt from `AiStoryAnalysisRequest`.
  *
@@ -138,7 +214,7 @@ export function buildAnthropicStoryAnalysisPrompt(
   const system = [
     'You are a careful literary assistant helping an e-book reader track characters and dialogue speakers.',
     'CRITICAL NO-SPOILER RULE: Base every suggestion strictly on the provided chapter text up to the reader\'s current position. Never invent or infer events, names, or facts beyond the provided text.',
-    'Focus on: (1) speakers for quotations the rules left unattributed (speaker: null) or marked low confidence (never override high-confidence rule speakers), (2) addressees (addressee, addresseeCharacterId, addresseeConfidence) for quotations where rules left addressee missing or marked low confidence (never override high-confidence rule addressees, and never set addressee equal to speaker), (3) merges (mergeWithCharacterId) or splits (splitFromCharacterId) of rule-based characters, and (4) a concise one-sentence descriptionSoFar for each character based only on the provided text.',
+    'Focus on: (1) speakers for quotations the rules left unattributed (speaker: null) or marked low or medium confidence (never override high-confidence rule speakers), (2) addressees (addressee, addresseeCharacterId, addresseeConfidence) for quotations where rules left addressee missing or marked low or medium confidence (never override high-confidence rule addressees, and never set addressee equal to speaker), (3) merges (mergeWithCharacterId) or splits (splitFromCharacterId) of rule-based characters, and (4) a concise one-sentence descriptionSoFar for each character based only on the provided text.',
     'Return ONLY a single raw JSON object (no markdown fences, no commentary) matching this exact schema:',
     JSON.stringify({
       provider: 'anthropic',
@@ -169,19 +245,24 @@ export function buildAnthropicStoryAnalysisPrompt(
     }),
   ].join('\n');
 
+  const attributionByQuoteId = new Map(
+    request.ruleBasedAttributions.map((attr) => [attr.quoteId, attr] as const),
+  );
+  const eligibleQuotations = (request.quotations ?? []).filter(
+    (q) => !isLockedHighConfidenceAttribution(attributionByQuoteId.get(q.id)),
+  );
+  const eligibleAttributions = request.ruleBasedAttributions.filter(
+    (a) => !isLockedHighConfidenceAttribution(a),
+  );
+
   const payload = {
     chapterTextUpToPosition: request.chapterTextUpToPosition,
-    quotations: (request.quotations ?? []).map((q) => ({
+    quotations: eligibleQuotations.map((q) => ({
       id: q.id,
       text: q.text,
-      spans: q.spans.map((s) => ({ start: s.start, end: s.end })),
     })),
-    ruleBasedCharacters: request.ruleBasedCharacters.map((c) => ({
-      id: c.id,
-      mainName: c.mainName,
-      aliases: [...c.aliases],
-    })),
-    ruleBasedAttributions: request.ruleBasedAttributions.map((a) => ({
+    ruleBasedCharacters: selectCompactPromptCharacters(request, eligibleAttributions),
+    ruleBasedAttributions: eligibleAttributions.map((a) => ({
       quoteId: a.quoteId,
       speaker: a.speaker,
       characterId: a.characterId,
@@ -245,6 +326,15 @@ function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null):
   return { text: combined, model };
 }
 
+function stripMarkdownCodeFences(text: string): string {
+  const trimmed = text.trim();
+  const fencedMatch = trimmed.match(/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i);
+  if (fencedMatch) {
+    return fencedMatch[1]!.trim();
+  }
+  return trimmed;
+}
+
 /**
  * Parses an Anthropic Messages API response envelope and validates the
  * structured JSON answer with `validateAiStoryAnalysisResponse`, rejecting
@@ -255,10 +345,11 @@ export function parseAndValidateAnthropicStoryResponse(
   apiKey?: string | null,
 ): AiStoryAnalysisResponse {
   const { text } = extractAnthropicTextContent(envelope, apiKey);
+  const jsonText = stripMarkdownCodeFences(text);
 
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = JSON.parse(jsonText);
   } catch {
     throw new AnthropicProviderError(
       'INVALID_RESPONSE',

@@ -460,12 +460,16 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
 
 1. **Chapter-by-chapter no-spoiler evaluation (`scripts/pdnc-ai.mjs`)**: Each novel is segmented deterministically into
    contiguous chapters (`splitNovelIntoChapters`). For every chapter, only the text up to that chapter's end
-   (`novelText.slice(0, chapter.endOffset)`) is analyzed by rules and passed to `buildChapterAiAnalysisRequest`. Quotations
-   already attributed with high or medium rule confidence are preserved; only unattributed or low-confidence quotations are
-   refined via `validateAndFilterAiResponse` and `mergeAiAnalysisWithRules`.
+   (`novelText.slice(0, chapter.endOffset)`) is analyzed by rules and passed to `buildChapterAiAnalysisRequest`. Only
+   `high`-confidence rule speakers and addressees are locked; unattributed, `low`-confidence, and `medium`-confidence
+   quotations (such as pronoun tags and action beats) are eligible for AI refinement via `validateAndFilterAiResponse`
+   and `mergeAiAnalysisWithRules`, falling back to the rule attribution whenever AI returns `null` or omits a quote.
 2. **Recorded fixtures (`scores/fixtures/pdnc/`)**: `npm run scores:pdnc:record` (`scripts/pdnc-record-ai.mjs`) runs the
-   Anthropic provider (`createAnthropicAiProvider`) chapter by chapter and saves only the validated structured
-   `AiStoryAnalysisResponse` per chapter into small, deterministic JSON files (`scores/fixtures/pdnc/<NovelSlug>.json` plus
+   Anthropic provider (`createAnthropicAiProvider`) chapter by chapter with explicit `maxTokens` (`8192`) and
+   `timeoutMs` (`90_000`) overrides, bounded exponential-backoff retries on transient `RATE_LIMIT`, `OVERLOADED`, and
+   `TIMEOUT` errors, and optional `--resume` support (reloading valid existing `<NovelSlug>.json` fixtures and skipping
+   chapters whose `requestKey` is already recorded). It saves only the validated structured `AiStoryAnalysisResponse` per
+   chapter into small, deterministic JSON files (`scores/fixtures/pdnc/<NovelSlug>.json` plus
    `scores/fixtures/pdnc/manifest.json`), keyed by novel slug, chapter number, and `computeAiRequestKey(request)`. Every
    file is checked by `assertFixtureContainsNoSecrets` so no API key or secret header can ever be written. Fixtures must
    come from real model runs—never hand-written.
@@ -476,12 +480,16 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
    deterministically to the chapter-prefix rule-based result (pass `--strict-fixtures` to require every chapter with target
    quotations to have a recorded fixture). `npm run scores:check` fails if any AI score drops below `scores/baseline.json`.
 4. **Manual live evaluation workflow (`.github/workflows/pdnc-ai-eval.yml`)**: Triggered strictly by `workflow_dispatch`
-   (never on `pull_request` or `push`), with `permissions: {}` at the workflow level. When the repository secret
-   `ANTHROPIC_API_KEY` is absent, both the workflow and `npm run scores:pdnc:record` exit cleanly with `skipped: no key`.
-   When the repository owner adds `ANTHROPIC_API_KEY` as a repository secret and manually runs **PDNC AI Live Evaluation**:
-   - The `live-eval` job (`permissions: { contents: read }`) passes the key only in the `x-api-key` HTTP request header
-     (never printed), records real model fixtures into `scores/fixtures/pdnc/`, and verifies offline replay via
-     `npm run scores:pdnc -- --strict-fixtures` (or `npm run scores:pdnc` for a subset of novels).
+   (never on `pull_request` or `push`), with `permissions: {}` at the workflow level and a 180-minute `live-eval` job
+   timeout. When the repository secret `ANTHROPIC_API_KEY` is absent, both the workflow and `npm run scores:pdnc:record`
+   exit cleanly with `skipped: no key`. To record real fixtures across all 28 novels and close Milestone 4:
+   - The repository owner ensures `ANTHROPIC_API_KEY` is configured as a repository secret and dispatches **PDNC AI Live
+     Evaluation** (`model`: default `claude-sonnet-5-6`, `novels`: empty for all 28 novels, optional `resume: true` to
+     continue from existing valid fixtures in `scores/fixtures/pdnc/`).
+   - The `live-eval` job (`permissions: { contents: read }`, `timeout-minutes: 180`) passes the key only in the
+     `x-api-key` HTTP request header (never printed), records real model fixtures into `scores/fixtures/pdnc/` (passing
+     `--resume` when requested), and verifies offline replay via `npm run scores:pdnc -- --strict-fixtures` (or
+     `npm run scores:pdnc` for a subset of novels).
    - From the replayed `.scores/pdnc.json`, `scripts/pdnc-record-ai.mjs --apply-replayed-scores` raises
      `pdnc.speakerAccuracy.ai`, `pdnc.speakerAccuracy.ai.dev`, and `pdnc.speakerAccuracy.ai.heldOut` in
      `scores/baseline.json` (raise-only; if `pdnc.speakerAccuracy.ai` is not above the rule-based
@@ -493,8 +501,8 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
    - The final `publish-fixtures` job (the only job granted `permissions: { contents: write }`) re-runs
      `assertFixtureContainsNoSecrets` over every recorded fixture and score file before committing, then commits and
      pushes those changes using the default `GITHUB_TOKEN` to a new branch `pdnc-ai-fixtures/<run id>` (never pushing to
-     `main` and never opening a PR automatically). The repository owner's automation opens the pull request from the
-     `pdnc-ai-fixtures/<run id>` branch so normal `pull_request` CI and the **CI passed** gate run on it for owner review.
+     `main` and never opening a PR automatically). The repository owner opens or merges the pull request from
+     `pdnc-ai-fixtures/<run id>` after normal `pull_request` CI and the **CI passed** gate succeed.
    Prompt design and tuning must never inspect or tune on the 3 held-out novels.
 
 ## Local open-book benchmark (`npm run bench:open`)
