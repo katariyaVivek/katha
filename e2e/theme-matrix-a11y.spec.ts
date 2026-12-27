@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { runThemeMatrixAxeSweep } from './a11y';
 import { expect, test } from './fixtures';
+import { openReadingSettings, selectReadingLayout } from './toolbar-helpers';
 
 const CONTAINER_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -492,7 +493,7 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'First sentence on the pier.');
 
-    await page.getByLabel('Layout').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
 
     await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix paginated reflowable reader', {
@@ -539,7 +540,7 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'First fixed-layout plate sentence.');
 
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await expect(page.locator('#typography-disabled-hint')).toBeVisible();
 
     await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix fixed-layout Reading settings panel', {
@@ -654,7 +655,7 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'First sentence on the pier.');
 
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
 
     await page.locator('#read-aloud-toggle').click();

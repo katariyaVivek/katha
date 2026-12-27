@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { openMoreMenu, selectReadingLayout } from './toolbar-helpers';
 
 function createReflowableMultiPageEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -250,26 +251,35 @@ test.describe('reading mode select and adaptive page navigation', () => {
     );
     const initialFrameUrl = initialFrame.url();
 
-    // Verify native labelled Layout select in accessibility tree
-    const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
-    const toolbarSnapshot = await toolbar.ariaSnapshot();
-    expect(toolbarSnapshot).toContain('combobox "Layout"');
-    expect(toolbarSnapshot).toContain('option "Scrolled"');
-    expect(toolbarSnapshot).toContain('option "Paginated"');
-    expect(toolbarSnapshot).toContain('button "Previous section"');
-    expect(toolbarSnapshot).toContain('button "Next section"');
+    // Verify More menu Layout radio group and footer navigation in accessibility tree
+    const footer = page.getByRole('navigation', { name: 'Reading navigation' });
+    const footerSnapshot = await footer.ariaSnapshot();
+    expect(footerSnapshot).toContain('button "Previous section"');
+    expect(footerSnapshot).toContain('button "Next section"');
 
-    const layoutSelect = page.getByLabel('Layout');
-    await expect(layoutSelect).toHaveValue('scrolled');
+    const moreButton = page.locator('#more-menu-button');
+    await moreButton.focus();
+    await expect(moreButton).toBeFocused();
+    await page.keyboard.press('ArrowDown');
+
+    const moreMenu = page.locator('#reader-more-menu');
+    await expect(moreMenu).toBeVisible();
+    const menuSnapshot = await moreMenu.ariaSnapshot();
+    expect(menuSnapshot).toContain('menuitemradio "Scrolled" [checked]');
+    expect(menuSnapshot).toContain('menuitemradio "Paginated"');
+
+    await expect(page.locator('#layout-scrolled')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('#layout-paginated')).toHaveAttribute('aria-checked', 'false');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'scrolled');
     await expect(page.locator('foliate-paginator')).not.toHaveAttribute('animated', /.*/);
 
-    // Operate the select via keyboard (focus + ArrowDown -> Paginated)
-    await layoutSelect.focus();
-    await expect(layoutSelect).toBeFocused();
+    // Operate the menu via keyboard (ArrowDown to Paginated + Enter)
     await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(page.locator('#layout-paginated')).toBeFocused();
+    await page.keyboard.press('Enter');
 
-    await expect(layoutSelect).toHaveValue('paginated');
+    await expect(moreMenu).toBeHidden();
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
     await expect(page.getByRole('status')).toHaveText('Switched to paginated mode.');
 
@@ -310,13 +320,16 @@ test.describe('reading mode select and adaptive page navigation', () => {
     // Reload browser -> should auto-reopen the active book in Paginated mode at Section 2 of 2
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
-    await expect(page.getByLabel('Layout')).toHaveValue('paginated');
+    await openMoreMenu(page);
+    await expect(page.locator('#layout-paginated')).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('#layout-scrolled')).toHaveAttribute('aria-checked', 'false');
+    await page.keyboard.press('Escape');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
     await expect(page.getByRole('button', { name: 'Next page' })).toBeVisible();
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
   });
 
-  test('keeps fixed-layout EPUB playable, disables Layout select with status note, and turns spreads', async ({
+  test('keeps fixed-layout EPUB playable, disables Layout controls with status note, and turns spreads', async ({
     page,
   }) => {
     await page.goto('/');
@@ -329,8 +342,11 @@ test.describe('reading mode select and adaptive page navigation', () => {
 
     await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
     await expect(page.locator('foliate-fxl')).toBeVisible();
-    await expect(page.getByLabel('Layout')).toBeDisabled();
-    await expect(page.getByLabel('Layout')).toHaveValue('paginated');
+    await openMoreMenu(page);
+    await expect(page.locator('#layout-scrolled')).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('#layout-paginated')).toHaveAttribute('aria-disabled', 'true');
+    await expect(page.locator('#layout-paginated')).toHaveAttribute('aria-checked', 'true');
+    await page.keyboard.press('Escape');
     await expect(page.getByRole('status')).toContainText('Fixed-layout book: layout switching is unavailable.');
     await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
 
@@ -435,7 +451,7 @@ test.describe('reading mode select and adaptive page navigation', () => {
     await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
 
     // Switch to paginated mode
-    await page.getByLabel('Layout').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
 
     // Focus an in-chapter link inside the chapter 1 iframe and press ArrowRight
@@ -516,20 +532,24 @@ test.describe('reading mode select and adaptive page navigation', () => {
       await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
 
       // Switch to paginated mode
-      await page.getByLabel('Layout').selectOption('paginated');
+      await selectReadingLayout(page, 'paginated');
       await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
       await expect(page.locator('foliate-paginator')).not.toHaveAttribute('animated', /.*/);
 
-      // Verify instant page turns under prefers-reduced-motion: reduce (at 640x360 chapter 1 may span multiple pages)
+      // Verify instant page turns under prefers-reduced-motion: reduce (at 640x360 chapters may span multiple pages)
       const nextPageBtn = page.getByRole('button', { name: 'Next page' });
-      for (let i = 0; i < 4; i += 1) {
-        if ((await page.locator('#section-indicator').textContent()) === 'Section 2 of 2') {
+      for (let i = 0; i < 6; i += 1) {
+        if (
+          (await page.locator('#section-indicator').textContent()) === 'Section 2 of 2' &&
+          (await nextPageBtn.isDisabled())
+        ) {
           break;
         }
         await nextPageBtn.click();
         await page.waitForTimeout(150);
       }
       await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+      await expect(nextPageBtn).toBeDisabled();
       await waitForChapterFrameWithText(page, 'Lanterns flickered along the stone steps above the quay.');
 
       // Reset sequential focus starting point to the top of the document, then check full accessibility
@@ -618,7 +638,7 @@ test.describe('reading mode select and adaptive page navigation', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Long Harbor Chronicle' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'Paragraph 1:');
 
-    await page.getByLabel('Layout').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
     await expect(page.getByRole('status')).toHaveText('Switched to paginated mode.');
 
@@ -684,48 +704,46 @@ test.describe('reading mode select and adaptive page navigation', () => {
       await expect(page.locator('foliate-fxl')).toBeVisible();
       await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
 
-      const layoutSelect = page.getByLabel('Layout');
+      await openMoreMenu(page);
+      const layoutScrolled = page.locator('#layout-scrolled');
+      const layoutPaginated = page.locator('#layout-paginated');
       const layoutHint = page.locator('#reading-mode-hint');
 
-      await expect(layoutSelect).toBeDisabled();
-      await expect(layoutSelect).toHaveAttribute('title', 'Fixed-layout book: layout switching is unavailable.');
-      await expect(layoutSelect).toHaveAttribute('aria-describedby', 'reading-mode-hint');
+      await expect(layoutScrolled).toHaveAttribute('aria-disabled', 'true');
+      await expect(layoutPaginated).toHaveAttribute('aria-disabled', 'true');
+      await expect(layoutScrolled).toHaveAttribute('title', 'Fixed-layout book: layout switching is unavailable.');
+      await expect(layoutScrolled).toHaveAttribute('aria-describedby', 'reading-mode-hint');
       await expect(layoutHint).toBeVisible();
       await expect(layoutHint).toHaveText('Fixed layout');
 
       for (const colorScheme of ['light', 'dark'] as const) {
         await page.emulateMedia({ colorScheme, forcedColors: 'active' });
 
-        const [selectStyles, enabledButtonStyles] = await Promise.all([
-          layoutSelect.evaluate((el) => {
+        const [disabledStyles, enabledItemStyles] = await Promise.all([
+          layoutScrolled.evaluate((el) => {
             const style = getComputedStyle(el);
             return {
               color: style.color,
-              borderTopColor: style.borderTopColor,
-              borderTopStyle: style.borderTopStyle,
-              borderTopWidth: style.borderTopWidth,
               opacity: style.opacity,
               cursor: style.cursor,
             };
           }),
-          page.locator('#back-to-library').evaluate((el) => {
+          page.locator('#typography-toggle').evaluate((el) => {
             const style = getComputedStyle(el);
             return {
               color: style.color,
-              borderTopColor: style.borderTopColor,
             };
           }),
         ]);
 
-        expect(selectStyles.opacity).toBe('1');
-        expect(selectStyles.cursor).toBe('not-allowed');
-        expect(selectStyles.borderTopStyle).toBe('solid');
-        expect(selectStyles.borderTopWidth).toBe('2px');
-        expect(selectStyles.color).not.toBe(enabledButtonStyles.color);
-        expect(selectStyles.borderTopColor).not.toBe(enabledButtonStyles.borderTopColor);
+        expect(disabledStyles.opacity).toBe('1');
+        expect(disabledStyles.cursor).toBe('not-allowed');
+        expect(disabledStyles.color).not.toBe(enabledItemStyles.color);
       }
 
-      // Verify zero horizontal overflow with the visible hint at narrow viewports
+      await page.keyboard.press('Escape');
+
+      // Verify zero horizontal overflow at narrow viewports
       for (const viewport of [
         { width: 375, height: 667 },
         { width: 640, height: 360 },
@@ -738,7 +756,7 @@ test.describe('reading mode select and adaptive page navigation', () => {
         expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
       }
 
-      // Return to library and open a reflowable book -> Layout select re-enables and clears hint/attributes
+      // Return to library and open a reflowable book -> Layout items re-enable and clear hint/attributes
       await page.setViewportSize({ width: 1280, height: 720 });
       await page.getByRole('button', { name: 'Back to library' }).click();
       await expect(page.locator('#library-view')).toBeVisible();
@@ -752,10 +770,12 @@ test.describe('reading mode select and adaptive page navigation', () => {
       await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
       await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
 
-      await expect(layoutSelect).toBeEnabled();
+      await openMoreMenu(page);
+      expect(await layoutScrolled.getAttribute('aria-disabled')).toBeNull();
+      expect(await layoutPaginated.getAttribute('aria-disabled')).toBeNull();
       await expect(layoutHint).toBeHidden();
-      expect(await layoutSelect.getAttribute('title')).toBeNull();
-      expect(await layoutSelect.getAttribute('aria-describedby')).toBeNull();
+      expect(await layoutScrolled.getAttribute('title')).toBeNull();
+      expect(await layoutScrolled.getAttribute('aria-describedby')).toBeNull();
 
       guard.assertNoBlockedRequests();
     } finally {

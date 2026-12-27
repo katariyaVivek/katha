@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { openMoreMenu, openReadingSettings } from './toolbar-helpers';
 
 function createReflowableTypographyEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -180,25 +181,25 @@ test.describe('typography settings disclosure panel', () => {
     );
     const initialFrameUrl = initialFrame.url();
 
-    const settingsToggle = page.getByRole('button', { name: 'Reading settings' });
+    const moreButton = page.locator('#more-menu-button');
+    const settingsToggle = page.locator('#typography-toggle');
     const tocToggle = page.getByRole('button', { name: 'Table of contents' });
     const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
     const tocPanel = page.getByRole('navigation', { name: 'Table of contents' });
 
-    await expect(settingsToggle).toBeVisible();
-    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(settingsToggle).toHaveAttribute('aria-controls', 'typography-panel');
+    await expect(moreButton).toBeVisible();
     await expect(settingsPanel).toBeHidden();
 
-    // Open TOC first, then open Reading settings -> TOC closes automatically
+    // Open TOC first, then open Reading settings via keyboard through More menu -> TOC closes automatically
     await tocToggle.click();
     await expect(tocPanel).toBeVisible();
     await expect(tocToggle).toHaveAttribute('aria-expanded', 'true');
 
-    await settingsToggle.focus();
+    await moreButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(settingsToggle).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(settingsPanel).toBeVisible();
-    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(tocPanel).toBeHidden();
     await expect(tocToggle).toHaveAttribute('aria-expanded', 'false');
 
@@ -274,28 +275,29 @@ test.describe('typography settings disclosure panel', () => {
     await expect(page.locator('foliate-paginator')).toHaveAttribute('margin', '72px');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('max-inline-size', '560px');
 
-    // Press Escape while focused inside panel -> panel closes and focus returns to Reading settings button
+    // Press Escape while focused inside panel -> panel closes and focus returns to More menu button
     await marginsSelect.focus();
     await page.keyboard.press('Escape');
     await expect(settingsPanel).toBeHidden();
-    await expect(settingsToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(settingsToggle).toBeFocused();
+    await expect(moreButton).toBeFocused();
 
-    // Open again via Space, focus inside chapter iframe, press Escape -> closes and restores focus
+    // Open again via Space on More button + Space on Reading settings, focus inside chapter iframe, press Escape -> closes and restores focus
+    await page.keyboard.press('Space');
+    await expect(settingsToggle).toBeFocused();
     await page.keyboard.press('Space');
     await expect(settingsPanel).toBeVisible();
     await initialFrame.locator('#ch1-link').focus();
     await expect(initialFrame.locator('#ch1-link')).toBeFocused();
     await page.keyboard.press('Escape');
     await expect(settingsPanel).toBeHidden();
-    await expect(settingsToggle).toBeFocused();
+    await expect(moreButton).toBeFocused();
 
     // Reload browser -> all typography settings persist under katha:reading-preferences
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk');
 
-    await settingsToggle.click();
+    await openReadingSettings(page);
     await expect(settingsPanel).toBeVisible();
     await expect(settingsPanel.getByLabel('Font', { exact: true })).toHaveValue('sans-serif');
     await expect(page.locator('#typography-font-size-value')).toHaveText('120%');
@@ -337,8 +339,9 @@ test.describe('typography settings disclosure panel', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk');
 
-    await expect(page.getByLabel('Layout')).toHaveValue('paginated');
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openMoreMenu(page);
+    await expect(page.locator('#layout-paginated')).toHaveAttribute('aria-checked', 'true');
+    await page.locator('#typography-toggle').click();
     const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
     await expect(settingsPanel).toBeVisible();
     await expect(settingsPanel.getByLabel('Font', { exact: true })).toHaveValue('publisher');
@@ -360,8 +363,9 @@ test.describe('typography settings disclosure panel', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
 
-    const settingsToggle = page.getByRole('button', { name: 'Reading settings' });
+    const settingsToggle = page.locator('#typography-toggle');
     const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+    await openMoreMenu(page);
     await expect(settingsToggle).toBeEnabled();
     expect(await settingsToggle.getAttribute('aria-describedby')).toBeNull();
     await expect(page.getByRole('status')).toContainText('Typography settings are unavailable.');
@@ -408,6 +412,7 @@ test.describe('typography settings disclosure panel', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk');
 
+    await openMoreMenu(page);
     await expect(settingsToggle).toBeEnabled();
     await settingsToggle.click();
     await expect(settingsPanel).toBeVisible();
@@ -472,7 +477,7 @@ test.describe('typography settings disclosure panel', () => {
         await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
         await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
 
-        await page.getByRole('button', { name: 'Reading settings' }).click();
+        await openReadingSettings(page);
         await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeVisible();
         await expect(page.locator('#typography-disabled-hint')).toBeVisible();
 
@@ -514,7 +519,7 @@ test.describe('typography settings disclosure panel', () => {
         await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
         await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk');
 
-        await page.getByRole('button', { name: 'Reading settings' }).click();
+        await openReadingSettings(page);
         await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeVisible();
 
         await page.mouse.click(0, 0);

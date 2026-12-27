@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, type A11yMode, checkAccessibility } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { closeReadingSettings, openReadingSettings, selectReadingLayout } from './toolbar-helpers';
 
 function getMode(name: string): A11yMode {
   const mode = A11Y_MODES.find((entry) => entry.name === name);
@@ -410,7 +411,8 @@ test.describe('Interactive reader and library states WCAG 2.2 AA accessibility',
 
         await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
         await expect(page.locator('foliate-fxl')).toBeVisible();
-        await expect(page.getByLabel('Layout')).toBeDisabled();
+        await expect(page.locator('#layout-scrolled')).toHaveAttribute('aria-disabled', 'true');
+        await expect(page.locator('#layout-paginated')).toHaveAttribute('aria-disabled', 'true');
         await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
 
         await page.mouse.click(0, 0);
@@ -419,9 +421,8 @@ test.describe('Interactive reader and library states WCAG 2.2 AA accessibility',
           name: `${mode.name} (fixed-layout reader)`,
         });
 
-        const settingsToggle = page.getByRole('button', { name: 'Reading settings' });
         const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
-        await settingsToggle.click();
+        await openReadingSettings(page);
         await expect(settingsPanel).toBeVisible();
         await expect(page.locator('#typography-disabled-hint')).toBeVisible();
         await expect(settingsPanel.getByLabel('Font', { exact: true })).toBeDisabled();
@@ -466,7 +467,7 @@ test.describe('Interactive reader and library states WCAG 2.2 AA accessibility',
         await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
         await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
 
-        await page.getByLabel('Layout').selectOption('paginated');
+        await selectReadingLayout(page, 'paginated');
         await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
 
         await page.mouse.click(0, 0);
@@ -508,7 +509,7 @@ test.describe('Interactive reader and library states WCAG 2.2 AA accessibility',
         await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
         await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
 
-        await page.getByRole('button', { name: 'Reading settings' }).click();
+        await openReadingSettings(page);
         const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
         await expect(settingsPanel).toBeVisible();
 
@@ -600,8 +601,7 @@ test.describe('Interactive reader and library states WCAG 2.2 AA accessibility',
         await expect(page.locator('#fxl-zoom-group')).toBeVisible();
 
         // Select target theme via Reading settings, then close panel before scanning banner + zoom controls
-        const settingsToggle = page.getByRole('button', { name: 'Reading settings' });
-        await settingsToggle.click();
+        await openReadingSettings(page);
         const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
         await expect(settingsPanel).toBeVisible();
         const themeSelect = settingsPanel.getByLabel('Theme', { exact: true });

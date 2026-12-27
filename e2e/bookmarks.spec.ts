@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility } from './a11y';
 import { expect, test } from './fixtures';
+import { openNotesTab, openReadingSettings, selectReadingLayout } from './toolbar-helpers';
 
 function createBookmarkableEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -125,13 +126,13 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     await openEpubBuffer(page, createBookmarkableEpub(), 'moby-bookmarks.epub');
 
     const bookmarkToggle = page.locator('#bookmark-toggle');
-    const bookmarksToggle = page.locator('#bookmarks-toggle');
-    const bookmarksPanel = page.locator('#bookmarks-panel');
+    const notesToggle = page.locator('#notes-toggle');
+    const notesPanel = page.locator('#notes-panel');
     const statusRegion = page.locator('#status-region');
 
     await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'false');
-    await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(bookmarksPanel).toBeHidden();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notesPanel).toBeHidden();
 
     // Add bookmark in Chapter 1 via toolbar button
     await bookmarkToggle.click();
@@ -160,10 +161,11 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     await expect(statusRegion).toContainText('Bookmarked Chapter 2: The Spouter-Inn');
     await expect.poll(() => countStoredBookmarksInIdb(page)).toBe(2);
 
-    // Open #bookmarks-panel via Alt+Shift+B
+    // Open #notes-panel (Bookmarks tab) via Alt+Shift+B
     await page.keyboard.press('Alt+Shift+b');
-    await expect(bookmarksPanel).toBeVisible();
-    await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(notesPanel).toBeVisible();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('#notes-tab-bookmarks')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#bookmarks-count')).toHaveText('2 bookmarks');
 
     const items = page.locator('#bookmarks-list .bookmark-item');
@@ -186,17 +188,17 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     await expect(items.nth(0).locator('.bookmark-jump-button')).toBeFocused();
     await expect(statusRegion).toContainText('Removed bookmark in Chapter 1: Loomings');
 
-    // Remove last bookmark; focus moves to #bookmarks-heading and empty state appears
+    // Remove last bookmark; focus moves to #notes-heading and empty state appears
     await items.nth(0).locator('.bookmark-remove-button').click();
     await expect(items).toHaveCount(0);
     await expect(page.locator('#bookmarks-empty')).toBeVisible();
-    await expect(page.locator('#bookmarks-heading')).toBeFocused();
+    await expect(page.locator('#notes-heading')).toBeFocused();
 
-    // Escape closes #bookmarks-panel and returns focus to #bookmarks-toggle
+    // Escape closes #notes-panel and returns focus to #notes-toggle
     await page.keyboard.press('Escape');
-    await expect(bookmarksPanel).toBeHidden();
-    await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(bookmarksToggle).toBeFocused();
+    await expect(notesPanel).toBeHidden();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notesToggle).toBeFocused();
 
     expect(pageErrors).toEqual([]);
   });
@@ -218,15 +220,15 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     await expect(page.locator('#bookmark-toggle')).toHaveAttribute('aria-pressed', 'true');
 
     // Change font family, font size, theme, and layout
-    await page.locator('#typography-toggle').click();
+    await openReadingSettings(page);
     await page.locator('#typography-font').selectOption('sans-serif');
     await page.locator('#typography-font-size-increase').click();
     await page.locator('#typography-theme').selectOption('sepia');
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
 
-    // Open Bookmarks panel and jump back to Chapter 1 in paginated mode
-    await page.locator('#bookmarks-toggle').click();
-    await expect(page.locator('#bookmarks-panel')).toBeVisible();
+    // Open Notes panel (Bookmarks tab) and jump back to Chapter 1 in paginated mode
+    await openNotesTab(page, 'bookmarks');
+    await expect(page.locator('#notes-panel')).toBeVisible();
     const items = page.locator('#bookmarks-list .bookmark-item');
     await expect(items).toHaveCount(2);
     await items.nth(0).locator('.bookmark-jump-button').click();
@@ -235,7 +237,7 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     // Reload the browser and verify bookmarks persist
     await page.reload();
     await expect(page.locator('#reader-view')).toBeVisible();
-    await page.locator('#bookmarks-toggle').click();
+    await openNotesTab(page, 'bookmarks');
     await expect(page.locator('#bookmarks-list .bookmark-item')).toHaveCount(2);
 
     // Return to library, remove the book, verify IndexedDB bookmarks cascade-deleted
@@ -251,7 +253,7 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     // Re-open restored book and confirm bookmarks list is intact
     await page.locator('.book-item button', { hasText: 'Read' }).first().click();
     await expect(page.locator('#reader-view')).toBeVisible();
-    await page.locator('#bookmarks-toggle').click();
+    await openNotesTab(page, 'bookmarks');
     await expect(page.locator('#bookmarks-list .bookmark-item')).toHaveCount(2);
 
     expect(pageErrors).toEqual([]);
@@ -265,15 +267,15 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     await page.locator('#next-section').click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
 
-    await page.locator('#bookmarks-toggle').click();
-    await expect(page.locator('#bookmarks-panel')).toBeVisible();
+    await openNotesTab(page, 'bookmarks');
+    await expect(page.locator('#notes-panel')).toBeVisible();
 
     await page.locator('#bookmarks-list .bookmark-jump-button').first().click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
-    await expect(page.locator('#bookmarks-panel')).toBeHidden();
+    await expect(page.locator('#notes-panel')).toBeHidden();
   });
 
-  test('disambiguates same-chapter bookmark remove labels and restores focus to #bookmarks-toggle on Alt+Shift+B close', async ({
+  test('disambiguates same-chapter bookmark remove labels and restores focus to #notes-toggle on Alt+Shift+B close', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -283,11 +285,11 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     await openEpubBuffer(page, createBookmarkableEpub(), 'moby-bookmarks-same-chapter.epub');
 
     // Switch to paginated mode so we can create two bookmarks at different places in Chapter 1
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
 
     const bookmarkToggle = page.locator('#bookmark-toggle');
-    const bookmarksToggle = page.locator('#bookmarks-toggle');
-    const bookmarksPanel = page.locator('#bookmarks-panel');
+    const notesToggle = page.locator('#notes-toggle');
+    const notesPanel = page.locator('#notes-panel');
 
     await bookmarkToggle.click();
     await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
@@ -301,10 +303,10 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => countStoredBookmarksInIdb(page)).toBe(2);
 
-    // Open #bookmarks-panel via Alt+Shift+B
+    // Open #notes-panel (Bookmarks tab) via Alt+Shift+B
     await page.keyboard.press('Alt+Shift+b');
-    await expect(bookmarksPanel).toBeVisible();
-    await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(notesPanel).toBeVisible();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'true');
 
     const removeButtons = page.locator('#bookmarks-list .bookmark-remove-button');
     await expect(removeButtons).toHaveCount(2);
@@ -317,15 +319,15 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
     expect(secondLabel).toContain('Remove bookmark in Chapter 1: Loomings');
     expect(firstLabel).not.toBe(secondLabel);
 
-    // Focus a bookmark jump button inside the panel and close via Alt+Shift+B -> focus restores to #bookmarks-toggle
+    // Focus a bookmark jump button inside the panel and close via Alt+Shift+B -> focus restores to #notes-toggle
     const firstJumpButton = page.locator('#bookmarks-list .bookmark-jump-button').first();
     await firstJumpButton.focus();
     await expect(firstJumpButton).toBeFocused();
 
     await page.keyboard.press('Alt+Shift+b');
-    await expect(bookmarksPanel).toBeHidden();
-    await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(bookmarksToggle).toBeFocused();
+    await expect(notesPanel).toBeHidden();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notesToggle).toBeFocused();
 
     expect(pageErrors).toEqual([]);
   });
@@ -344,7 +346,7 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
       await page.locator('#next-section').click();
       await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
       await page.locator('#bookmark-toggle').click();
-      await page.locator('#bookmarks-toggle').click();
+      await openNotesTab(page, 'bookmarks');
       await expect(page.locator('#bookmarks-list .bookmark-item')).toHaveCount(2);
 
       await page.mouse.click(0, 0);
@@ -357,14 +359,14 @@ test.describe('Docked bookmarks panel and IndexedDB v3 persistence', () => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await openEpubBuffer(page, createBookmarkableEpub(), `moby-bookmarks-${theme}.epub`);
 
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
 
       await page.locator('#bookmark-toggle').click();
       await page.locator('#next-section').click();
       await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
       await page.locator('#bookmark-toggle').click();
-      await page.locator('#bookmarks-toggle').click();
+      await openNotesTab(page, 'bookmarks');
       await expect(page.locator('#bookmarks-list .bookmark-item')).toHaveCount(2);
 
       await page.mouse.click(0, 0);

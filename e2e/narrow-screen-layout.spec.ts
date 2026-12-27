@@ -2,6 +2,14 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { checkAccessibility, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import {
+  closeReadingSettings,
+  openReadingSettings,
+  selectReadingLayout,
+  toggleNotesPanel,
+  toggleSearch,
+  toggleWhosWho,
+} from './toolbar-helpers';
 
 interface SimpleChapter {
   readonly id: string;
@@ -203,7 +211,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
     }
   });
 
-  test('all 6 side panels open as modal bottom sheets with inert background, expand/close, swipe-down, and focus return', async ({
+  test('all side panels open as modal bottom sheets with inert background, expand/close, swipe-down, and focus return', async ({
     browser,
   }, testInfo) => {
     const baseURL = testInfo.project.use.baseURL;
@@ -224,16 +232,45 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       const closeBtn = page.locator('#bottom-sheet-close');
 
       const panels = [
-        { toggle: '#toc-toggle', label: 'Table of contents', panel: '#toc-panel' },
-        { toggle: '#typography-toggle', label: 'Reading settings', panel: '#typography-panel' },
-        { toggle: '#search-toggle', label: 'Search in book', panel: '#search-panel' },
-        { toggle: '#bookmarks-toggle', label: 'Bookmarks', panel: '#bookmarks-panel' },
-        { toggle: '#highlights-toggle', label: 'Highlights', panel: '#highlights-panel' },
-        { toggle: '#whos-who-toggle', label: "Who's who", panel: '#whos-who-panel' },
+        {
+          id: 'toc',
+          open: async () => page.locator('#toc-toggle').click(),
+          returnFocusSelector: '#toc-toggle',
+          label: 'Table of contents',
+          panel: '#toc-panel',
+        },
+        {
+          id: 'settings',
+          open: async () => openReadingSettings(page),
+          returnFocusSelector: '#more-menu-button',
+          label: 'Reading settings',
+          panel: '#typography-panel',
+        },
+        {
+          id: 'search',
+          open: async () => toggleSearch(page),
+          returnFocusSelector: '#more-menu-button',
+          label: 'Search in book',
+          panel: '#search-panel',
+        },
+        {
+          id: 'notes',
+          open: async () => toggleNotesPanel(page),
+          returnFocusSelector: '#more-menu-button',
+          label: 'Notes',
+          panel: '#notes-panel',
+        },
+        {
+          id: 'whosWho',
+          open: async () => toggleWhosWho(page),
+          returnFocusSelector: '#more-menu-button',
+          label: "Who's who",
+          panel: '#whos-who-panel',
+        },
       ];
 
-      for (const { toggle, label, panel } of panels) {
-        await page.locator(toggle).click();
+      for (const { id, open, returnFocusSelector, label, panel } of panels) {
+        await open();
         await expect(sheet).toBeVisible();
         await expect(sheet).toHaveAttribute('role', 'dialog');
         await expect(sheet).toHaveAttribute('aria-modal', 'true');
@@ -241,7 +278,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
         await expect(handle).toBeVisible();
         await expect(page.locator(panel)).toBeVisible();
 
-        if (toggle === '#typography-toggle') {
+        if (id === 'settings') {
           const sheetStyles = await page.evaluate(() => {
             const sheetEl = document.getElementById('reader-bottom-sheet')!;
             const computed = getComputedStyle(sheetEl);
@@ -296,18 +333,18 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
         await page.keyboard.press('Escape');
         await expect(sheet).toBeHidden();
         await expect(page.locator('.reader-toolbar')).not.toHaveAttribute('inert', '');
-        await expect(page.locator(toggle)).toBeFocused();
+        await expect(page.locator(returnFocusSelector)).toBeFocused();
       }
 
       // Close via Close button
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await expect(sheet).toBeVisible();
       await closeBtn.click();
       await expect(sheet).toBeHidden();
-      await expect(page.locator('#typography-toggle')).toBeFocused();
+      await expect(page.locator('#more-menu-button')).toBeFocused();
 
       // Close via swipe down on drag handle
-      await page.locator('#bookmarks-toggle').click();
+      await toggleNotesPanel(page);
       await expect(sheet).toBeVisible();
       await page.evaluate(() => {
         const chrome = document.querySelector('.bottom-sheet-chrome')!;
@@ -322,7 +359,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
         );
       });
       await expect(sheet).toBeHidden();
-      await expect(page.locator('#bookmarks-toggle')).toBeFocused();
+      await expect(page.locator('#more-menu-button')).toBeFocused();
 
       guard.assertNoBlockedRequests();
     } finally {
@@ -360,7 +397,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       expect(initialStyles.centeredAlign).toBe('center');
 
       // Opt in to keep justified text
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       const checkbox = page.locator('#typography-keep-justified');
       await expect(checkbox).toBeVisible();
       await expect(checkbox).not.toBeChecked();
@@ -377,7 +414,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       // Persists after reload
       await page.reload();
       await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await expect(page.locator('#typography-keep-justified')).toBeChecked();
       await page.locator('#bottom-sheet-close').click();
 
@@ -403,9 +440,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       const frame = await uploadAndOpenBook(page, buildNarrowTestEpub());
 
       // Switch to paginated mode
-      const modeSelect = page.locator('#reading-mode');
-      await modeSelect.selectOption('paginated');
-      await expect(modeSelect).toHaveValue('paginated');
+      await selectReadingLayout(page, 'paginated');
       await page.waitForTimeout(300);
 
       // Equivalent Hide controls button is visible in paginated mode
@@ -580,7 +615,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
 
         for (const cfg of themes) {
           await page.emulateMedia({ colorScheme: cfg.colorScheme, forcedColors: cfg.forcedColors });
-          await page.locator('#typography-toggle').click();
+          await openReadingSettings(page);
           await expect(page.locator('#typography-panel')).toBeVisible();
           const themeSelect = page.locator('#typography-theme');
           await themeSelect.selectOption(cfg.theme);
@@ -594,7 +629,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
           if (vp.width < 700) {
             await page.locator('#bottom-sheet-close').click();
           } else {
-            await page.locator('#typography-toggle').click();
+            await closeReadingSettings(page);
           }
           await expect(page.locator('#typography-panel')).toBeHidden();
 

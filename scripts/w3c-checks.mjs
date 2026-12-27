@@ -126,6 +126,47 @@ async function screenshotDiffsWhenStyleOverridden(
   }
 }
 
+async function openMoreMenu(page) {
+  const menu = page.locator('#reader-more-menu');
+  if (!(await menu.isVisible())) {
+    await page.locator('#more-menu-button').click();
+    await menu.waitFor({ state: 'visible', timeout: 5000 });
+  }
+}
+
+async function selectReadingLayout(page, mode) {
+  await openMoreMenu(page);
+  await page.locator(mode === 'paginated' ? '#layout-paginated' : '#layout-scrolled').click();
+}
+
+async function openNotesBookmarks(page) {
+  const panel = page.locator('#notes-panel');
+  if (!(await panel.isVisible())) {
+    const barBtn = page.locator('#notes-toggle');
+    if (await barBtn.isVisible()) {
+      await barBtn.click();
+    } else {
+      await openMoreMenu(page);
+      await page.locator('#menu-notes-toggle').click();
+    }
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+  }
+  const tab = page.locator('#notes-tab-bookmarks');
+  if ((await tab.getAttribute('aria-selected')) !== 'true') {
+    await tab.click();
+  }
+}
+
+async function toggleReadAloud(page) {
+  const barBtn = page.locator('#read-aloud-toggle');
+  if (await barBtn.isVisible()) {
+    await barBtn.click();
+  } else {
+    await openMoreMenu(page);
+    await page.locator('#menu-read-aloud-toggle').click();
+  }
+}
+
 async function checkOpensWithExpectedText(ctx, expectedText, forbiddenText = null) {
   const settled = await waitForReaderSettled(ctx.page);
   if (!settled) {
@@ -482,7 +523,7 @@ async function checkReflowableSpineProgression(ctx, expectedDir) {
     return { pass: false, detail: settled?.errorText || 'No chapter frame rendered' };
   }
 
-  await ctx.page.locator('#reading-mode').selectOption('paginated');
+  await selectReadingLayout(ctx.page, 'paginated');
   const paginatorDir = await pollUntil(async () => {
     const dir = await ctx.page.evaluate(() => {
       const paginator = document.querySelector('foliate-paginator');
@@ -3685,11 +3726,9 @@ export const W3C_CHECKS = [
         }
       }
 
-      if (!(await ctx.page.locator('#bookmarks-panel').isVisible())) {
-        await ctx.page.locator('#bookmarks-toggle').click();
-      }
+      await openNotesBookmarks(ctx.page);
       const panelReady = await pollUntil(async () => {
-        if (!(await ctx.page.locator('#bookmarks-panel').isVisible())) return null;
+        if (!(await ctx.page.locator('#notes-panel').isVisible())) return null;
         const countText = (await ctx.page.locator('#bookmarks-count').textContent())?.trim() ?? '';
         return countText === '3 bookmarks' ? countText : null;
       }, 4000);
@@ -3697,7 +3736,7 @@ export const W3C_CHECKS = [
         const countText = (await ctx.page.locator('#bookmarks-count').textContent())?.trim() ?? '';
         return {
           pass: false,
-          detail: `Expected 3 independent bookmarks in #bookmarks-panel, got "${countText}"`,
+          detail: `Expected 3 independent bookmarks in #notes-panel, got "${countText}"`,
         };
       }
 
@@ -3712,9 +3751,7 @@ export const W3C_CHECKS = [
 
       for (let i = 0; i < 3; i += 1) {
         const expectedSection = i + 2;
-        if (!(await ctx.page.locator('#bookmarks-panel').isVisible())) {
-          await ctx.page.locator('#bookmarks-toggle').click();
-        }
+        await openNotesBookmarks(ctx.page);
         await jumpButtons.nth(i).click();
         const landed = await pollUntil(async () => {
           const indicator = (await ctx.page.locator('#section-indicator').textContent())?.trim() ?? '';
@@ -5558,12 +5595,19 @@ async function checkPkgFlowPaginated(ctx) {
   const hostState = await ctx.page.evaluate(() => {
     const paginator = document.querySelector('foliate-paginator');
     const roll = document.querySelector('foliate-roll');
-    const select = document.querySelector('#reading-mode');
+    const paginatedItem = document.querySelector('#layout-paginated');
+    const scrolledItem = document.querySelector('#layout-scrolled');
+    const layoutSelectValue =
+      paginatedItem?.getAttribute('aria-checked') === 'true'
+        ? 'paginated'
+        : scrolledItem?.getAttribute('aria-checked') === 'true'
+          ? 'scrolled'
+          : null;
     return {
       hasPaginator: Boolean(paginator),
       flow: paginator?.getAttribute('flow') ?? null,
       hasRoll: Boolean(roll),
-      layoutSelectValue: select && 'value' in select ? select.value : null,
+      layoutSelectValue,
     };
   });
 
@@ -5612,12 +5656,19 @@ async function checkPkgFlowScrolledDoc(ctx) {
   const hostState = await ctx.page.evaluate(() => {
     const paginator = document.querySelector('foliate-paginator');
     const roll = document.querySelector('foliate-roll');
-    const select = document.querySelector('#reading-mode');
+    const paginatedItem = document.querySelector('#layout-paginated');
+    const scrolledItem = document.querySelector('#layout-scrolled');
+    const layoutSelectValue =
+      paginatedItem?.getAttribute('aria-checked') === 'true'
+        ? 'paginated'
+        : scrolledItem?.getAttribute('aria-checked') === 'true'
+          ? 'scrolled'
+          : null;
     return {
       hasPaginator: Boolean(paginator),
       flow: paginator?.getAttribute('flow') ?? null,
       hasRoll: Boolean(roll),
-      layoutSelectValue: select && 'value' in select ? select.value : null,
+      layoutSelectValue,
     };
   });
 
@@ -5670,12 +5721,19 @@ async function checkPkgFlowScrolledContinuous(ctx) {
   const hostState = await ctx.page.evaluate(() => {
     const roll = document.querySelector('foliate-roll');
     const paginator = document.querySelector('foliate-paginator');
-    const select = document.querySelector('#reading-mode');
+    const paginatedItem = document.querySelector('#layout-paginated');
+    const scrolledItem = document.querySelector('#layout-scrolled');
+    const layoutSelectValue =
+      paginatedItem?.getAttribute('aria-checked') === 'true'
+        ? 'paginated'
+        : scrolledItem?.getAttribute('aria-checked') === 'true'
+          ? 'scrolled'
+          : null;
     return {
       hasRoll: Boolean(roll),
       mode: roll?.getAttribute('mode') ?? null,
       hasPaginator: Boolean(paginator),
-      layoutSelectValue: select && 'value' in select ? select.value : null,
+      layoutSelectValue,
     };
   });
 
@@ -5892,12 +5950,16 @@ async function checkRollLayout(ctx, { mode }) {
 
   const hostState = await ctx.page.evaluate(() => {
     const roll = document.querySelector('foliate-roll');
-    const select = document.querySelector('#reading-mode');
+    const scrolledItem = document.querySelector('#layout-scrolled');
+    const paginatedItem = document.querySelector('#layout-paginated');
     const zoomGroup = document.querySelector('#fxl-zoom-group');
     return {
       hasRoll: Boolean(roll),
       rollMode: roll?.getAttribute('mode') ?? null,
-      layoutDisabled: Boolean(select && 'disabled' in select && select.disabled),
+      layoutDisabled: Boolean(
+        scrolledItem?.getAttribute('aria-disabled') === 'true' &&
+        paginatedItem?.getAttribute('aria-disabled') === 'true',
+      ),
       zoomHidden: !zoomGroup || zoomGroup.hasAttribute('hidden'),
     };
   });
@@ -6083,8 +6145,14 @@ async function checkSpineOverridePrePagToReflow(ctx, { expectImageOnPage1 = fals
   }
 
   const layoutEnabled = await ctx.page.evaluate(() => {
-    const select = document.querySelector('#reading-mode');
-    return Boolean(select && 'disabled' in select && !select.disabled);
+    const scrolledItem = document.querySelector('#layout-scrolled');
+    const paginatedItem = document.querySelector('#layout-paginated');
+    return Boolean(
+      scrolledItem &&
+      paginatedItem &&
+      scrolledItem.getAttribute('aria-disabled') !== 'true' &&
+      paginatedItem.getAttribute('aria-disabled') !== 'true',
+    );
   });
   if (!layoutEnabled) {
     return { pass: false, detail: 'Expected layout selector to remain enabled for mixed-layout book' };
@@ -7268,7 +7336,7 @@ async function checkMolMultiDocument(ctx, { expectFxl = false, separateSmil = fa
   }
 
   await installMutedMolAudioTracker(ctx.page);
-  await ctx.page.locator('#read-aloud-toggle').click();
+  await toggleReadAloud(ctx.page);
 
   const first = await waitForMolActiveStateMatching(ctx.page, (info) => Boolean(info.id), 8000);
   if (!first) {
@@ -7309,7 +7377,7 @@ async function checkMolMultiDocument(ctx, { expectFxl = false, separateSmil = fa
       return { pass: false, detail: 'Stopping playback on mobydick_2.xhtml did not return to idle' };
     }
 
-    await ctx.page.locator('#read-aloud-toggle').click();
+    await toggleReadAloud(ctx.page);
     const directDoc2 = await waitForMolActiveState(ctx.page, 'c01p0002', 8000);
     if (!directDoc2) {
       return {

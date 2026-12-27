@@ -293,6 +293,46 @@ async function readActiveFocusSnapshot(page: Page): Promise<ActiveFocusSnapshot 
         }
         continue;
       }
+      if (typeof (currentEl as unknown as { getContents?: unknown }).getContents === 'function') {
+        try {
+          const contents = (
+            currentEl as unknown as { getContents: () => Array<{ index?: number; doc?: Document }> }
+          ).getContents();
+          let descended = false;
+          for (let ci = 0; ci < contents.length; ci += 1) {
+            const entry = contents[ci];
+            const frameDoc = entry?.doc;
+            if (!frameDoc || !frameDoc.hasFocus()) {
+              continue;
+            }
+            const frameActive = frameDoc.activeElement;
+            const entryKey = entry.index ?? ci;
+            if (frameActive && frameActive !== frameDoc.body && frameActive !== frameDoc.documentElement) {
+              const frameEl = frameDoc.defaultView?.frameElement;
+              if (frameEl) {
+                const iframeRect = frameEl.getBoundingClientRect();
+                offsetLeft += iframeRect.left;
+                offsetTop += iframeRect.top;
+              }
+              const frameIdx = Array.from(frameDoc.querySelectorAll('*')).indexOf(frameActive);
+              keyParts.push(`c:${entryKey}:${frameIdx}`);
+              currentEl = frameActive;
+              if (!visuallyClipped && checkClippedAncestors(currentEl)) {
+                visuallyClipped = true;
+              }
+              descended = true;
+              break;
+            }
+            keyParts.push(`c:${entryKey}:body`);
+            break;
+          }
+          if (descended) {
+            continue;
+          }
+        } catch {
+          // Ignore inaccessible renderer contents.
+        }
+      }
       if (currentEl.tagName === 'IFRAME') {
         const iframe = currentEl as HTMLIFrameElement;
         try {

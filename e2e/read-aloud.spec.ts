@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { assertKeyboardTabTraversal, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { closeReadingSettings, openReadingSettings, selectReadingLayout, toggleReadAloud } from './toolbar-helpers';
 
 interface StubVoiceDescriptor {
   readonly voiceURI: string;
@@ -381,7 +382,7 @@ async function openReadAloudBook(page: Page): Promise<void> {
     buffer: createReadAloudEpub(),
   });
   await expect(page.getByRole('heading', { level: 1, name: 'The Harbor Signals' })).toBeVisible();
-  await expect(page.locator('#read-aloud-toggle')).toBeVisible();
+  await expect(page.locator('#more-menu-button')).toBeVisible();
 }
 
 test.describe('On-device read-aloud controller', () => {
@@ -508,7 +509,7 @@ test.describe('On-device read-aloud controller', () => {
     // 4. Stop on layout switch
     await readAloudBtn.click();
     await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect(readAloudBtn).toHaveText('Read aloud');
     await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
     await expect(statusRegion).toHaveAttribute('aria-live', 'polite');
@@ -576,9 +577,9 @@ test.describe('On-device read-aloud controller', () => {
         // Run axe across light, sepia, dark, and high-contrast while read-aloud is active
         const themes = ['light', 'sepia', 'dark', 'high-contrast'] as const;
         for (const theme of themes) {
-          await page.locator('#typography-toggle').click();
+          await openReadingSettings(page);
           await page.locator('#typography-theme').selectOption(theme);
-          await page.locator('#typography-toggle').click();
+          await closeReadingSettings(page);
           await runAxeScan(page, testInfo, `read-aloud playing (${theme})`);
         }
 
@@ -623,13 +624,15 @@ test.describe('On-device read-aloud controller', () => {
         await installDeterministicSpeechStub(page);
         await openReadAloudBook(page);
 
-        await page.locator('#read-aloud-toggle').click();
+        await toggleReadAloud(page);
         await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'true');
 
         // Verify no horizontal overflow and >= 44px target height
         const metrics = await page.evaluate(() => {
-          const btn = document.getElementById('read-aloud-toggle');
-          const rect = btn?.getBoundingClientRect();
+          const readAloudBtn = document.getElementById('read-aloud-toggle');
+          const visibleTrigger =
+            readAloudBtn && !readAloudBtn.hidden ? readAloudBtn : document.getElementById('more-menu-button');
+          const rect = visibleTrigger?.getBoundingClientRect();
           return {
             scrollWidth: document.documentElement.scrollWidth,
             innerWidth: window.innerWidth,
@@ -909,12 +912,12 @@ test.describe('Read-aloud sentence highlight and follow', () => {
       await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
 
       // Switch to paginated mode
-      await page.locator('#reading-mode').selectOption('paginated');
+      await selectReadingLayout(page, 'paginated');
       await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
 
       const readAloudBtn = page.locator('#read-aloud-toggle');
       const statusRegion = page.locator('#status-region');
-      await readAloudBtn.click();
+      await toggleReadAloud(page);
       await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
       await expect(statusRegion).toHaveAttribute('aria-live', 'off');
 
@@ -928,9 +931,9 @@ test.describe('Read-aloud sentence highlight and follow', () => {
 
       // Run axe on paginated reading screen while speaking across light, dark, and high-contrast
       for (const theme of ['light', 'dark', 'high-contrast'] as const) {
-        await page.locator('#typography-toggle').click();
+        await openReadingSettings(page);
         await page.locator('#typography-theme').selectOption(theme);
-        await page.locator('#typography-toggle').click();
+        await closeReadingSettings(page);
         const styled = await inspectActiveHighlight(page);
         expect(styled.count).toBeGreaterThan(0);
         expect(styled.outlineStyle).not.toBe('none');
@@ -970,11 +973,11 @@ test.describe('Read-aloud sentence highlight and follow', () => {
       expect(await statusRegion.textContent()).toBe(statusTextBefore);
 
       // Pause removes highlight; resume restores highlight
-      await readAloudBtn.click();
+      await toggleReadAloud(page);
       await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
       await expect.poll(async () => (await inspectActiveHighlight(page)).count).toBe(0);
 
-      await readAloudBtn.click();
+      await toggleReadAloud(page);
       await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
       await expect.poll(async () => (await inspectActiveHighlight(page)).count).toBeGreaterThan(0);
 
@@ -1015,7 +1018,7 @@ test.describe('Read-aloud sentence highlight and follow', () => {
         await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
         await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'scrolled');
 
-        await page.locator('#read-aloud-toggle').click();
+        await toggleReadAloud(page);
         await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'true');
         await page.locator('#toc-toggle').focus();
 
@@ -1063,7 +1066,7 @@ test.describe('Read-aloud sentence highlight and follow', () => {
         });
         await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
 
-        await page.locator('#read-aloud-toggle').click();
+        await toggleReadAloud(page);
         for (let step = 0; step < 14; step += 1) {
           expect(await finishCurrentUtterance(page)).toBe(true);
         }
@@ -1101,7 +1104,7 @@ test.describe('Read-aloud sentence highlight and follow', () => {
       await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
       await expect(page.locator('foliate-roll')).toHaveAttribute('mode', 'continuous');
 
-      await page.locator('#read-aloud-toggle').click();
+      await toggleReadAloud(page);
       await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'true');
       await expect.poll(async () => (await inspectActiveHighlight(page)).count).toBeGreaterThan(0);
 
@@ -1119,7 +1122,7 @@ test.describe('Read-aloud sentence highlight and follow', () => {
       expect(highlight.inViewport).toBe(true);
 
       // Pause removes highlight
-      await page.locator('#read-aloud-toggle').click();
+      await toggleReadAloud(page);
       await expect.poll(async () => (await inspectActiveHighlight(page)).count).toBe(0);
 
       guard.assertNoBlockedRequests();
@@ -1157,9 +1160,9 @@ test.describe('Read-aloud sentence highlight and follow', () => {
         await expect(page.locator('foliate-fxl')).toBeVisible();
 
         if (mode.theme) {
-          await page.locator('#typography-toggle').click();
+          await openReadingSettings(page);
           await page.locator('#typography-theme').selectOption(mode.theme);
-          await page.locator('#typography-toggle').click();
+          await closeReadingSettings(page);
         }
 
         const readAloudBtn = page.locator('#read-aloud-toggle');
@@ -1420,9 +1423,9 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
 
     // Passes axe with both sentence and word highlight active across themes
     for (const theme of ['light', 'dark', 'high-contrast'] as const) {
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
-      await page.locator('#typography-toggle').click();
+      await closeReadingSettings(page);
       await runAxeScan(page, testInfo, `read-aloud word highlight (${theme})`);
     }
 
@@ -1499,9 +1502,9 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     const readAloudBtn = page.locator('#read-aloud-toggle');
 
     for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
-      await page.locator('#typography-toggle').click();
+      await closeReadingSettings(page);
 
       // Idle state
       await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
@@ -1637,7 +1640,7 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
 
     // Switch to paginated mode so Next turns pages within Chapter 1
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
 
     const readAloudBtn = page.locator('#read-aloud-toggle');
@@ -1869,9 +1872,9 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     await expect.poll(async () => await inspectSmilInlineMetrics()).not.toBeNull();
 
     // 1. High Contrast theme: container and all nested inline elements/links achieve >= 4.5:1 contrast
-    await page.locator('#typography-toggle').click();
+    await openReadingSettings(page);
     await page.locator('#typography-theme').selectOption('high-contrast');
-    await page.locator('#typography-toggle').click();
+    await closeReadingSettings(page);
 
     await expect
       .poll(async () => (await inspectSmilInlineMetrics())?.em.contrast ?? 0)
@@ -2037,8 +2040,9 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
 
     // 2. Export notes during Read aloud on a narrow viewport shows visible feedback and wraps without horizontal overflow
     await page.setViewportSize({ width: 360, height: 640 });
-    await page.locator('#bookmarks-toggle').click();
-    const exportBtn = page.locator('#bookmarks-export-button');
+    await page.locator('#more-menu-button').click();
+    await page.locator('#menu-notes-toggle').click();
+    const exportBtn = page.locator('#notes-export-button');
     await expect(exportBtn).toBeEnabled();
     const [download] = await Promise.all([page.waitForEvent('download'), exportBtn.click()]);
     expect(download.suggestedFilename()).toBe(
