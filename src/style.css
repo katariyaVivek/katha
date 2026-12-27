@@ -1968,6 +1968,76 @@ main#app:focus-visible {
   display: none;
 }
 
+.whos-who-sort-bar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem 0.6rem;
+  background: var(--surface);
+}
+
+.whos-who-sort-bar[hidden] {
+  display: none;
+}
+
+.whos-who-sort-label {
+  font-size: 0.825rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.whos-who-sort-select {
+  min-height: 2.25rem;
+  padding: 0.25rem 0.5rem;
+  font: inherit;
+  font-size: 0.825rem;
+  font-weight: 600;
+  color: var(--button-fg);
+  background: var(--button-bg);
+  border: 1.5px solid var(--border);
+  border-radius: 0.375rem;
+  cursor: pointer;
+}
+
+.whos-who-sort-select:hover {
+  background: var(--surface-strong);
+  border-color: var(--fg);
+}
+
+.whos-who-map-controls {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.6rem;
+  background: var(--surface);
+}
+
+.whos-who-map-controls[hidden] {
+  display: none;
+}
+
+.whos-who-map-summary {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--muted);
+}
+
+.whos-who-map-show-all-btn[aria-pressed='true'] {
+  color: var(--button-primary-fg);
+  background: var(--button-primary-bg);
+  border-color: var(--button-primary-bg);
+}
+
+.whos-who-map-show-all-btn[aria-pressed='true']:hover {
+  background: var(--button-primary-bg);
+  border-color: var(--fg);
+}
+
 .whos-who-list {
   list-style: none;
   display: flex;
@@ -3652,10 +3722,17 @@ foliate-fxl.katha-foliate-view {
   }
   .button,
   .primary-button,
-  .select-control {
+  .select-control,
+  .whos-who-sort-select {
     color: ButtonText;
     background: ButtonFace;
     border: 2px solid ButtonText;
+  }
+  .whos-who-map-show-all-btn[aria-pressed='true'] {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: Highlight;
+    border: 2px solid Highlight;
   }
   .button:disabled,
   .button[aria-disabled='true'],

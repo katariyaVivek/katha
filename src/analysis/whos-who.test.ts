@@ -3,9 +3,12 @@ import { createStoryAnalysisRunner } from './analysis-runner';
 import { analyzeStory } from './index';
 import {
   buildWhosWhoCharacters,
+  computeCharacterImportance,
   findCharacterBySelectedName,
   mapPrefixOffsetToLocation,
   normalizeNameQuery,
+  sortWhosWhoCharacters,
+  type WhosWhoCharacter,
 } from './whos-who';
 
 describe("Who's who analysis helpers", () => {
@@ -189,5 +192,53 @@ describe("Who's who analysis helpers", () => {
         expect(rel.passage.sectionTitle.length).toBeLessThanOrEqual(256);
       }
     }
+  });
+
+  it('ranks characters by importance so far (speaking lines, mentions, relations) and supports sorting by first appearance', () => {
+    const minorEarly: WhosWhoCharacter = {
+      id: 'char-minor',
+      mainName: 'Orson Fenwick',
+      aliases: [],
+      firstAppearanceOffset: 10,
+      lastAppearanceOffset: 30,
+      mentionCount: 1,
+      speakingLineCount: 0,
+      totalRelationCount: 0,
+      firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'CHAPTER I.' },
+      lastAppearance: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'CHAPTER I.' },
+    };
+    const leadLater: WhosWhoCharacter = {
+      id: 'char-lead',
+      mainName: 'Maren Halstead',
+      aliases: ['Maren'],
+      firstAppearanceOffset: 180,
+      lastAppearanceOffset: 900,
+      mentionCount: 12,
+      speakingLineCount: 5,
+      totalRelationCount: 3,
+      firstAppearance: { sectionIndex: 0, characterOffset: 180, sectionTitle: 'CHAPTER I.' },
+      lastAppearance: { sectionIndex: 0, characterOffset: 900, sectionTitle: 'CHAPTER II.' },
+    };
+    const activeMid: WhosWhoCharacter = {
+      id: 'char-mid',
+      mainName: 'Corbin Vane',
+      aliases: [],
+      firstAppearanceOffset: 90,
+      lastAppearanceOffset: 600,
+      mentionCount: 6,
+      speakingLineCount: 2,
+      totalRelationCount: 1,
+      firstAppearance: { sectionIndex: 0, characterOffset: 90, sectionTitle: 'CHAPTER I.' },
+      lastAppearance: { sectionIndex: 0, characterOffset: 600, sectionTitle: 'CHAPTER II.' },
+    };
+
+    expect(computeCharacterImportance(leadLater)).toBeGreaterThan(computeCharacterImportance(activeMid));
+    expect(computeCharacterImportance(activeMid)).toBeGreaterThan(computeCharacterImportance(minorEarly));
+
+    const byImportance = sortWhosWhoCharacters([minorEarly, leadLater, activeMid], 'importance');
+    expect(byImportance.map((c) => c.id)).toEqual(['char-lead', 'char-mid', 'char-minor']);
+
+    const byFirstAppearance = sortWhosWhoCharacters([leadLater, activeMid, minorEarly], 'first-appearance');
+    expect(byFirstAppearance.map((c) => c.id)).toEqual(['char-minor', 'char-mid', 'char-lead']);
   });
 });

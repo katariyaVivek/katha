@@ -18,6 +18,12 @@ export interface AnalyzeStoryInput {
   readonly text: string;
   /** Optional pre-segmented quotation spans to attribute within `text`. */
   readonly quotations?: readonly AnalysisQuotationInput[] | undefined;
+  /** Optional book authors from EPUB metadata to distinguish author vs non-author prefaces. */
+  readonly authors?: readonly string[] | undefined;
+  /** Optional book title from EPUB metadata to assist title-page detection. */
+  readonly bookTitle?: string | undefined;
+  /** Optional explicit non-story character ranges marked by EPUB semantics (e.g. `epub:type`). */
+  readonly excludedRanges?: readonly TextSpan[] | undefined;
 }
 
 export type AttributionConfidence = 'high' | 'medium' | 'low';

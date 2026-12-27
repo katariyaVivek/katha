@@ -2,6 +2,7 @@
 // Executed directly by Node 22 via native type-stripping (zero build step,
 // zero network calls, zero AI models, zero corpus data).
 import { analyzeCharactersPass } from './characters.ts';
+import { maskNonStoryMatter } from './matter.ts';
 import { attributeQuotationsWithPairs, extractQuotations } from './quotations.ts';
 import { extractCharacterRelations } from './relations.ts';
 import type {
@@ -10,6 +11,23 @@ import type {
 } from './types.ts';
 
 export { discoverCharacters } from './characters.ts';
+export {
+  detectNonStoryMatter,
+  maskNonStoryMatter,
+  STORY_CHAPTER_HEADING_RE,
+  type DetectMatterOptions,
+  type ExcludedMatterSpan,
+  type MaskNonStoryMatterResult,
+  type MatterCategory,
+} from './matter.ts';
+export {
+  findChapterHeadings,
+  MAX_CHAPTER_TITLE_LENGTH,
+  splitPrefixIntoChapters,
+  type ChapterHeadingMatch,
+  type ChapterSectionInfo,
+  type ChapterSpan,
+} from './chapters.ts';
 export { extractQuotations } from './quotations.ts';
 export { extractCharacterRelations } from './relations.ts';
 export {
@@ -60,14 +78,19 @@ export type {
  * to discovered characters.
  */
 export function analyzeStory(input: AnalyzeStoryInput): StoryAnalysisResult {
-  const characterPass = analyzeCharactersPass(input.text);
-  const inputQuotations = input.quotations ?? extractQuotations(input.text);
+  const { maskedText } = maskNonStoryMatter(input.text, {
+    ...(input.authors !== undefined ? { authors: input.authors } : {}),
+    ...(input.bookTitle !== undefined ? { bookTitle: input.bookTitle } : {}),
+    ...(input.excludedRanges !== undefined ? { excludedRanges: input.excludedRanges } : {}),
+  });
+  const characterPass = analyzeCharactersPass(maskedText);
+  const inputQuotations = input.quotations ?? extractQuotations(maskedText);
   const { attributions: quotations, dialoguePairs } = attributeQuotationsWithPairs(
-    input.text,
+    maskedText,
     inputQuotations,
     characterPass,
   );
-  const relations = extractCharacterRelations(input.text, characterPass, dialoguePairs);
+  const relations = extractCharacterRelations(maskedText, characterPass, dialoguePairs);
 
   if (relations.length === 0) {
     return {
