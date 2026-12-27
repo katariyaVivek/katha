@@ -3542,7 +3542,8 @@ foliate-fxl.katha-foliate-view {
   }
 
   #reader-view.has-footnote-open .reader-viewport,
-  #reader-view.has-external-link-open .reader-viewport {
+  #reader-view.has-external-link-open .reader-viewport,
+  #reader-view.has-illustration-open .reader-viewport {
     min-height: 3.5rem;
   }
 
