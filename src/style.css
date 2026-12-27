@@ -600,6 +600,10 @@ main#app:focus-visible {
   border-top: var(--divider-width) solid var(--divider);
 }
 
+.book-list[hidden] {
+  display: none;
+}
+
 .book-item {
   display: flex;
   flex-wrap: wrap;
