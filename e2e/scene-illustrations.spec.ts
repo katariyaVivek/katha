@@ -3,6 +3,7 @@ import sampleFixtureData from '../test/fixtures/ai/sample-scene-illustrations.js
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility, runThemeMatrixAxeSweep } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { clickIllustrateScene, closeReadingSettings, openMoreMenu, openReadingSettings } from './toolbar-helpers';
 
 const CHAPTER_2_SPOILER = 'SPOILER_SECRET_VOLCANO_ERUPTION';
 const RECORDED_PNG_BASE64 = sampleFixtureData.defaultFixture.imageBase64;
@@ -131,8 +132,7 @@ async function enableIllustrationsInSettings(
   page: Page,
   apiKey = 'img-demo-placeholder-4321',
 ): Promise<void> {
-  await page.getByRole('button', { name: 'Reading settings' }).click();
-  await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeVisible();
+  await openReadingSettings(page);
   await page.getByRole('tab', { name: 'AI' }).click();
   const illustrationsHeading = page.locator('#ai-illustrations-heading');
   await expect(illustrationsHeading).toBeVisible();
@@ -148,8 +148,7 @@ async function enableIllustrationsInSettings(
   await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeChecked();
 
   // Close Reading settings so the reader toolbar and viewport are unobstructed
-  await page.getByRole('button', { name: 'Reading settings' }).click();
-  await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeHidden();
+  await closeReadingSettings(page);
 }
 
 async function countStoredIllustrations(page: Page): Promise<number> {
@@ -189,9 +188,9 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await openSampleBook(page);
 
     // Reader action is disabled when illustrations are off
-    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
+    await expect(page.locator('#illustrate-scene-button')).toHaveAttribute('aria-disabled', 'true');
 
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     const illustrationsHeadingRole = page.getByRole('heading', { level: 3, name: 'Illustrations' });
     await expect(illustrationsHeadingRole).toBeVisible();
@@ -287,21 +286,21 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     // Enable illustrations and verify persistence across reload
     await page.locator('#ai-illustrations-enabled-toggle').check();
-    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeEnabled();
+    await expect(page.locator('#illustrate-scene-button')).not.toHaveAttribute('aria-disabled', 'true');
 
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
-    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeEnabled();
+    await expect(page.locator('#illustrate-scene-button')).not.toHaveAttribute('aria-disabled', 'true');
 
     // One-step removal clears key and disables action
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await page.locator('#ai-illustrations-heading').click();
     await page.getByRole('button', { name: 'Remove illustration key' }).click();
     await expect(page.locator('#ai-illustrations-saved-key-box')).toBeHidden();
     await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
+    await expect(page.locator('#illustrate-scene-button')).toHaveAttribute('aria-disabled', 'true');
 
     expect(cspViolations).toEqual([]);
     offlineGuard.assertNoBlockedRequests();
@@ -315,11 +314,10 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await openSampleBook(page);
     await enableIllustrationsInSettings(page);
 
-    const illustrateButton = page.getByRole('button', { name: 'Illustrate this scene' });
-    await expect(illustrateButton).toBeEnabled();
+    await expect(page.locator('#illustrate-scene-button')).not.toHaveAttribute('aria-disabled', 'true');
 
     // Generate scene illustration in Chapter 1
-    await illustrateButton.click();
+    await clickIllustrateScene(page);
     const dialog = page.locator('#illustration-dialog');
     await expect(dialog).toBeVisible();
 
@@ -352,7 +350,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     expect(await countStoredIllustrations(page)).toBe(0);
 
     // Generate again, edit alt text, and Save
-    await illustrateButton.click();
+    await clickIllustrateScene(page);
     await expect(dialog).toBeVisible();
     const editedAlt = 'Lantern light over the foggy stone pier with Captain Rowan and Clara Vance.';
     await altInput.fill(editedAlt);
@@ -404,7 +402,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await openSampleBook(page);
 
     // 1. Open Settings › AI › Illustrations (expanded) and verify axe-core across all five themes
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await page.locator('#ai-illustrations-heading').click();
     await expect(page.locator('#ai-illustrations-disclosure')).toBeVisible();
@@ -413,13 +411,12 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
         await expect(p.locator('#ai-illustrations-disclosure')).toBeVisible();
       },
     });
-    await page.getByRole('button', { name: 'Reading settings' }).click();
-    await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeHidden();
+    await closeReadingSettings(page);
 
     await enableIllustrationsInSettings(page);
 
     // 2. Open Scene Illustration dialog and run full theme matrix + all A11Y_MODES
-    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await clickIllustrateScene(page);
     await expect(page.locator('#illustration-dialog')).toBeVisible();
 
     await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Scene Illustration dialog', {
@@ -447,7 +444,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await openSampleBook(page);
     await enableIllustrationsInSettings(page);
 
-    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await clickIllustrateScene(page);
     await expect(page.locator('#illustration-dialog')).toBeVisible();
     await page.locator('#illustration-dialog').getByRole('button', { name: 'Save' }).click();
     await expect(page.locator('#illustration-dialog')).toBeHidden();
@@ -633,7 +630,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     });
 
     // 1. Open Settings › AI › Illustrations, save OpenAI key, and test Test key success & errors
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await page.locator('#ai-illustrations-heading').click();
 
@@ -678,23 +675,23 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     // Enable illustrations and close Settings
     await page.locator('#ai-illustrations-enabled-toggle').check();
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await closeReadingSettings(page);
 
     // 2. Test generate error states (content refused) and then OpenAI generate success
     openAiGenMode = 'refused';
-    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await clickIllustrateScene(page);
     await expect(page.locator('#error-region')).toBeVisible();
     await expect(page.locator('#error-region')).toContainText(/content policy|refused/i);
 
     openAiGenMode = 'ok';
-    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await clickIllustrateScene(page);
     await expect(page.locator('#illustration-dialog')).toBeVisible();
     await expect(page.locator('#illustration-ai-badge')).toHaveText('AI-made');
     await expect(page.locator('#illustration-dialog-meta')).toContainText('OpenAI (gpt-image-1)');
     await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
 
     // 3. Switch to unconfigured Google Imagen: OpenAI key stays isolated, controls disable immediately
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     const illusHeading = page.locator('#ai-illustrations-heading');
     if ((await illusHeading.getAttribute('aria-expanded')) !== 'true') {
@@ -707,7 +704,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeDisabled();
     await expect(page.locator('#ai-illustrations-enabled-toggle')).not.toBeChecked();
     await expect(page.locator('#ai-illustrations-test-key')).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
+    await expect(page.locator('#illustrate-scene-button')).toHaveAttribute('aria-disabled', 'true');
     expect(capturedRequests.length).toBe(requestCountBeforeGoogleSwitch);
 
     const googleKey = 'google-e2e-key-5678';
@@ -718,16 +715,16 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await page.locator('#ai-illustrations-enabled-toggle').check();
     await page.locator('#ai-illustrations-test-key').click();
     await expect(page.locator('#ai-illustrations-test-status')).toContainText('Connection succeeded with Google Imagen');
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await closeReadingSettings(page);
 
-    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await clickIllustrateScene(page);
     await expect(page.locator('#illustration-dialog')).toBeVisible();
     await expect(page.locator('#illustration-ai-badge')).toHaveText('AI-made');
     await expect(page.locator('#illustration-dialog-meta')).toContainText('Google Imagen (imagen-3.0-generate-002)');
     await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
 
     // 4. Switch to unconfigured Stability AI: blocks Test key & Illustrate until Stability key saved
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     if ((await illusHeading.getAttribute('aria-expanded')) !== 'true') {
       await illusHeading.click();
@@ -737,7 +734,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#ai-illustrations-saved-key-box')).toBeHidden();
     await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeDisabled();
     await expect(page.locator('#ai-illustrations-test-key')).toBeDisabled();
-    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
+    await expect(page.locator('#illustrate-scene-button')).toHaveAttribute('aria-disabled', 'true');
     expect(capturedRequests.length).toBe(requestCountBeforeStabilitySwitch);
 
     const stabilityKey = 'stability-e2e-key-9012';
@@ -747,9 +744,9 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await page.locator('#ai-illustrations-enabled-toggle').check();
     await page.locator('#ai-illustrations-test-key').click();
     await expect(page.locator('#ai-illustrations-test-status')).toContainText('Connection succeeded with Stability AI');
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await closeReadingSettings(page);
 
-    await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+    await clickIllustrateScene(page);
     await expect(page.locator('#illustration-dialog')).toBeVisible();
     await expect(page.locator('#illustration-ai-badge')).toHaveText('AI-made');
     await expect(page.locator('#illustration-dialog-meta')).toContainText('Stability AI (stable-image-core)');
@@ -757,7 +754,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
 
     // 5. Switch back to previously configured OpenAI: restores masked key with zero network calls
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     if ((await illusHeading.getAttribute('aria-expanded')) !== 'true') {
       await illusHeading.click();
@@ -844,7 +841,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       const page = await context.newPage();
       await openSampleBook(page);
 
-      await page.getByRole('button', { name: 'Reading settings' }).click();
+      await openReadingSettings(page);
       await page.getByRole('tab', { name: 'AI' }).click();
       await page.locator('#ai-illustrations-heading').click();
       await page.locator('#ai-illustrations-api-key-input').fill('unrouted-image-guard-5555');
@@ -865,7 +862,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
   }) => {
     await openSampleBook(page);
 
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await page.locator('#ai-illustrations-heading').click();
     await page.locator('#ai-illustrations-api-key-input').fill('img-focus-check-placeholder-4321');
@@ -961,13 +958,15 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await openSampleBook(page);
     await enableIllustrationsInSettings(page);
 
+    const moreMenuButton = page.locator('#more-menu-button');
     const illustrateButton = page.locator('#illustrate-scene-button');
     const dialog = page.locator('#illustration-dialog');
     const altInput = page.locator('#illustration-alt-input');
     const saveButton = page.locator('#illustration-save-button');
     const deleteButton = page.locator('#illustration-delete-button');
 
-    // 1. Saving a brand-new draft returns keyboard focus to #illustrate-scene-button
+    // 1. Saving a brand-new draft returns keyboard focus to #more-menu-button (trigger for Illustrate this scene)
+    await openMoreMenu(page);
     await illustrateButton.focus();
     await page.keyboard.press('Enter');
     await expect(dialog).toBeVisible();
@@ -975,16 +974,18 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await saveButton.focus();
     await page.keyboard.press('Enter');
     await expect(dialog).toBeHidden();
-    await expect(illustrateButton).toBeFocused();
+    await expect(moreMenuButton).toBeFocused();
 
     // Save a second illustration so we can test focus moving to a remaining item on delete
+    await openMoreMenu(page);
+    await illustrateButton.focus();
     await page.keyboard.press('Enter');
     await expect(dialog).toBeVisible();
     await altInput.fill('Second saved harbor skiff illustration.');
     await saveButton.focus();
     await page.keyboard.press('Enter');
     await expect(dialog).toBeHidden();
-    await expect(illustrateButton).toBeFocused();
+    await expect(moreMenuButton).toBeFocused();
     expect(await countStoredIllustrations(page)).toBe(2);
 
     // Open Who's who › Map tab
@@ -1058,6 +1059,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     );
 
     // 5. Inline Remove button via keyboard also restores focus inside Who's who when empty (never BODY)
+    await openMoreMenu(page);
     await illustrateButton.focus();
     await page.keyboard.press('Enter');
     await expect(dialog).toBeVisible();
@@ -1141,8 +1143,8 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
 
     // Legacy key is active only for OpenAI
-    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeEnabled();
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await expect(page.locator('#illustrate-scene-button')).not.toHaveAttribute('aria-disabled', 'true');
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await page.locator('#ai-illustrations-heading').click();
     await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••1234');
@@ -1158,7 +1160,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeDisabled();
     await expect(page.locator('#ai-illustrations-test-key')).toBeDisabled();
     await expect(page.locator('#ai-illustrations-test-status')).toBeHidden();
-    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
+    await expect(page.locator('#illustrate-scene-button')).toHaveAttribute('aria-disabled', 'true');
 
     // Even if the deferred OpenAI response completes later, Google stays clean and unconfigured
     releaseOpenAiTest();

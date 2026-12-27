@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility } from './a11y';
 import { expect, test } from './fixtures';
+import { openReadingSettings, selectReadingLayout, toggleWhosWho } from './toolbar-helpers';
 
 /**
  * Builds an offline public-domain EPUB fixture based on Robert Louis Stevenson's
@@ -314,7 +315,6 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
     ]);
 
-    const whosWhoToggle = page.locator('#whos-who-toggle');
     const whosWhoList = page.locator('#whos-who-list');
 
     await page.setViewportSize({ width: 900, height: 720 });
@@ -322,11 +322,11 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
 
     // Switch to paginated mode so intra-chapter page breaks isolate Page 1 from Page 2
-    await page.getByLabel('Layout').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect(page.locator('#status-region')).toContainText('Switched to paginated mode.');
 
     // Open Who's who panel on Chapter 1, Page 1
-    await whosWhoToggle.click();
+    await toggleWhosWho(page);
     await expect(whosWhoList).toBeVisible();
     await expect(whosWhoList).toContainText('Jim Hawkins');
     await expect(whosWhoList).toContainText('Billy Bones');
@@ -339,7 +339,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await page.getByRole('tab', { name: 'Headings' }).click();
     await page.getByRole('button', { name: /Heading level 2: The Spyglass Rumor/i }).click();
     await expect(page.locator('#status-region')).toContainText('Moved to heading level 2: "The Spyglass Rumor"');
-    await whosWhoToggle.click();
+    await toggleWhosWho(page);
     await expect(whosWhoList).toContainText('Smollett');
     await expect(whosWhoList).not.toContainText('Silver');
 
@@ -349,7 +349,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(page.locator('#status-region')).toContainText(
       'Moved to heading level 1: "Chapter 1: At the Benbow Inn"',
     );
-    await whosWhoToggle.click();
+    await toggleWhosWho(page);
     await expect(whosWhoList).toContainText('Jim Hawkins');
     await expect(whosWhoList).not.toContainText('Smollett');
     await expect(whosWhoList).not.toContainText('Silver');
@@ -382,7 +382,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await pageInput.fill('3');
     await page.keyboard.press('Enter');
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
-    await whosWhoToggle.click();
+    await toggleWhosWho(page);
     await expect(whosWhoList).toContainText('Silver');
     await expect(whosWhoList).toContainText('Trelawney');
 
@@ -391,7 +391,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await pageInput.fill('1');
     await page.keyboard.press('Enter');
     await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
-    await whosWhoToggle.click();
+    await toggleWhosWho(page);
     await expect(whosWhoList).toContainText('Jim Hawkins');
     await expect(whosWhoList).not.toContainText('Smollett');
     await expect(whosWhoList).not.toContainText('Silver');
@@ -402,7 +402,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await page.getByRole('tab', { name: 'Pages' }).click();
     await page.getByRole('button', { name: 'Page 3' }).click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
-    await whosWhoToggle.click();
+    await toggleWhosWho(page);
     await expect(whosWhoList).toContainText('Silver');
     await expect(whosWhoList).toContainText('Trelawney');
 
@@ -410,7 +410,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await page.getByRole('tab', { name: 'Pages' }).click();
     await page.getByRole('button', { name: 'Page 1' }).click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
-    await whosWhoToggle.click();
+    await toggleWhosWho(page);
     await expect(whosWhoList).toContainText('Jim Hawkins');
     await expect(whosWhoList).not.toContainText('Smollett');
     await expect(whosWhoList).not.toContainText('Silver');
@@ -664,7 +664,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       await openEpubBuffer(page, createTreasureIslandEpub(), `treasure-island-a11y-${mode.name}.epub`);
       await page.locator('#next-section').click();
       await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
-      await page.locator('#whos-who-toggle').click();
+      await toggleWhosWho(page);
       await expect(page.locator('#whos-who-panel')).toBeVisible();
       await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
 
@@ -678,7 +678,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       await page.setViewportSize({ width: 1280, height: 720 });
       await openEpubBuffer(page, createTreasureIslandEpub(), `treasure-island-theme-${theme}.epub`);
 
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
 
       await page.locator('#whos-who-toggle').click();
@@ -799,6 +799,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   test('renders Family tree (only when families exist) and Timeline of events read so far without spoilers, supports keyboard navigation, and passes axe scans in all themes and forced colors', async ({
     page,
   }, testInfo) => {
+    test.slow();
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -940,7 +941,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
     // Scan Family tree and Timeline in all four themes with axe-core
     for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
       await page.locator('#whos-who-toggle').click();
       await expect(page.locator('#whos-who-panel')).toBeVisible();
@@ -1111,7 +1112,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       await page.locator('#next-section').click();
       await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
 
-      await page.locator('#whos-who-toggle').click();
+      await toggleWhosWho(page);
       await expect(page.locator('#whos-who-panel')).toBeVisible();
       await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
 
@@ -1396,7 +1397,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     ] as const;
 
     for (const { theme, fg, bg } of themeExpectations) {
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
       await page.locator('#whos-who-toggle').click();
       await expect(page.locator('#whos-who-panel')).toBeVisible();

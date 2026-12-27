@@ -68,7 +68,15 @@ const DEFAULT_SELECTION_HINT =
  * `textContent` and `document.createTextNode()`—never `innerHTML`—to prevent
  * HTML injection from book content or user notes.
  */
-export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): HighlightsPanel {
+export interface HighlightsPanelOptions {
+  readonly embedded?: boolean;
+}
+
+export function createHighlightsPanel(
+  callbacks: HighlightsPanelCallbacks,
+  options: HighlightsPanelOptions = {},
+): HighlightsPanel {
+  const embedded = options.embedded === true;
   let activeHighlightId: string | null = null;
   let editingHighlightId: string | null = null;
   let currentHighlights: StoredHighlight[] = [];
@@ -80,11 +88,13 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
     readonly editButton: HTMLButtonElement;
   }> = [];
 
-  const root = document.createElement('aside');
-  root.id = 'highlights-panel';
-  root.className = 'highlights-panel';
-  root.setAttribute('aria-label', 'Highlights');
-  root.hidden = true;
+  const root = document.createElement(embedded ? 'div' : 'aside');
+  root.id = embedded ? 'highlights-tab-content' : 'highlights-panel';
+  root.className = embedded ? 'highlights-tab-content' : 'highlights-panel';
+  if (!embedded) {
+    root.setAttribute('aria-label', 'Highlights');
+    root.hidden = true;
+  }
 
   const header = document.createElement('div');
   header.className = 'highlights-header';
@@ -213,7 +223,11 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
   list.hidden = true;
 
   body.append(composer, emptyState, list);
-  root.append(header, body);
+  if (embedded) {
+    root.append(count, body);
+  } else {
+    root.append(header, body);
+  }
 
   body.addEventListener('focusin', (event) => {
     const target = event.target;
@@ -486,11 +500,22 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
     }
   };
 
+  const focusPanelHeading = (): void => {
+    if (embedded && typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+      const notesHeading = document.getElementById('notes-heading');
+      if (notesHeading && typeof (notesHeading as HTMLElement).focus === 'function') {
+        (notesHeading as HTMLElement).focus();
+        return;
+      }
+    }
+    heading.focus();
+  };
+
   const setCanExport = (canExport: boolean): void => {
     if (!canExport) {
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       if (activeEl === exportButton && !root.hidden) {
-        heading.focus();
+        focusPanelHeading();
       }
     }
     exportButton.disabled = !canExport;
@@ -553,7 +578,7 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
       return true;
     },
     focusHeading(): void {
-      heading.focus();
+      focusPanelHeading();
     },
     focusNoteInput(): void {
       noteInput.focus();
@@ -563,7 +588,7 @@ export function createHighlightsPanel(callbacks: HighlightsPanelCallbacks): High
     },
     focusHighlightAt(index: number): void {
       if (renderedRows.length === 0) {
-        heading.focus();
+        focusPanelHeading();
         return;
       }
       const targetIndex = Math.min(Math.max(0, index), renderedRows.length - 1);

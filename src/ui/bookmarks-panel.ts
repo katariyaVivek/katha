@@ -52,7 +52,15 @@ export function formatBookmarkCount(count: number): string {
  * and `document.createTextNode()`—never `innerHTML`—to prevent HTML injection
  * from book content.
  */
-export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): BookmarksPanel {
+export interface BookmarksPanelOptions {
+  readonly embedded?: boolean;
+}
+
+export function createBookmarksPanel(
+  callbacks: BookmarksPanelCallbacks,
+  options: BookmarksPanelOptions = {},
+): BookmarksPanel {
+  const embedded = options.embedded === true;
   let activeBookmarkId: string | null = null;
   let renderedRows: Array<{
     readonly id: string;
@@ -60,11 +68,13 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
     readonly jumpButton: HTMLButtonElement;
   }> = [];
 
-  const root = document.createElement('aside');
-  root.id = 'bookmarks-panel';
-  root.className = 'bookmarks-panel';
-  root.setAttribute('aria-label', 'Bookmarks');
-  root.hidden = true;
+  const root = document.createElement(embedded ? 'div' : 'aside');
+  root.id = embedded ? 'bookmarks-tab-content' : 'bookmarks-panel';
+  root.className = embedded ? 'bookmarks-tab-content' : 'bookmarks-panel';
+  if (!embedded) {
+    root.setAttribute('aria-label', 'Bookmarks');
+    root.hidden = true;
+  }
 
   const header = document.createElement('div');
   header.className = 'bookmarks-header';
@@ -110,7 +120,11 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
   list.className = 'bookmarks-list';
   list.hidden = true;
 
-  root.append(header, emptyState, list);
+  if (embedded) {
+    root.append(count, emptyState, list);
+  } else {
+    root.append(header, emptyState, list);
+  }
 
   const syncActiveRows = (): void => {
     for (const row of renderedRows) {
@@ -124,11 +138,22 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
     }
   };
 
+  const focusPanelHeading = (): void => {
+    if (embedded && typeof document !== 'undefined' && typeof document.getElementById === 'function') {
+      const notesHeading = document.getElementById('notes-heading');
+      if (notesHeading && typeof (notesHeading as HTMLElement).focus === 'function') {
+        (notesHeading as HTMLElement).focus();
+        return;
+      }
+    }
+    heading.focus();
+  };
+
   const setCanExport = (canExport: boolean): void => {
     if (!canExport) {
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       if (activeEl === exportButton && !root.hidden) {
-        heading.focus();
+        focusPanelHeading();
       }
     }
     exportButton.disabled = !canExport;
@@ -227,11 +252,11 @@ export function createBookmarksPanel(callbacks: BookmarksPanelCallbacks): Bookma
       syncActiveRows();
     },
     focusHeading(): void {
-      heading.focus();
+      focusPanelHeading();
     },
     focusBookmarkAt(index: number): void {
       if (renderedRows.length === 0) {
-        heading.focus();
+        focusPanelHeading();
         return;
       }
       const targetIndex = Math.min(Math.max(0, index), renderedRows.length - 1);

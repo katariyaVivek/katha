@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { selectReadingLayout } from './toolbar-helpers';
 
 const JOURNAL_KEY = 'katha:reading-position-journal';
 
@@ -214,7 +215,7 @@ async function advanceMidChapterAndCaptureSentence(
   pagesToTurn = 3,
 ): Promise<{ bookId: string; cfi: string; characterOffset: number; sentence: string }> {
   // Switch to paginated mode so page turns advance deterministically sentence-by-sentence
-  await page.getByLabel('Layout').selectOption('paginated');
+  await selectReadingLayout(page, 'paginated');
   await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
 
   // Ensure initial chapter content is rendered before turning pages

@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility, runThemeMatrixAxeSweep } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { openReadingSettings } from './toolbar-helpers';
 
 function createSampleBookEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -95,8 +96,7 @@ async function openSampleBookAndAiTab(page: Page): Promise<void> {
   await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
   await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
 
-  await page.getByRole('button', { name: 'Reading settings' }).click();
-  await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeVisible();
+  await openReadingSettings(page);
 
   await page.getByRole('tab', { name: 'AI' }).click();
   await expect(page.locator('#settings-tabpanel-ai')).toBeVisible();
@@ -130,7 +130,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
 
     // Open Reading settings and switch to AI tab via keyboard ArrowRight
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     const displayTab = page.getByRole('tab', { name: 'Display' });
     const aiTab = page.getByRole('tab', { name: 'AI' });
     await expect(displayTab).toHaveAttribute('aria-selected', 'true');
@@ -238,7 +238,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
 
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await expect(page.locator('#ai-settings-status')).toContainText('On — Anthropic (••••••••7890)');
     await expect(page.locator('#ai-enabled-toggle')).toBeChecked();
@@ -257,7 +257,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await expect(page.locator('#ai-settings-status')).toContainText('Off — no API key saved');
     await expect(page.locator('#ai-remove-key')).toBeHidden();
@@ -367,7 +367,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await expect(page.locator('#ai-model-select')).toHaveValue('claude-haiku-4-5');
 

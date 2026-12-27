@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility, runAxeScan } from './a11y';
 import { expect, test } from './fixtures';
+import { openReadingSettings, selectReadingLayout, toggleSearch } from './toolbar-helpers';
 
 function createSearchableEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -259,7 +260,7 @@ test.describe('In-book docked search side panel', () => {
     });
 
     // Switch to paginated mode so we can also verify arrow-key guard
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
 
     const searchToggle = page.locator('#search-toggle');
     const searchPanel = page.locator('#search-panel');
@@ -337,7 +338,7 @@ test.describe('In-book docked search side panel', () => {
     await expect(searchPanel).toBeVisible();
     await expect(page.locator('#toc-panel')).toBeHidden();
 
-    await page.locator('#typography-toggle').click();
+    await openReadingSettings(page);
     await expect(page.locator('#typography-panel')).toBeVisible();
     await expect(searchPanel).toBeHidden();
 
@@ -388,7 +389,7 @@ test.describe('In-book docked search side panel', () => {
       });
 
       await openEpubBuffer(page, createSearchableEpub(), 'moby-a11y.epub');
-      await page.locator('#search-toggle').click();
+      await toggleSearch(page);
       await page.locator('#search-input').fill('whale');
       await page.locator('#search-submit').click();
       await expect(page.locator('#search-results .search-result-button')).toHaveCount(3);
@@ -403,7 +404,7 @@ test.describe('In-book docked search side panel', () => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await openEpubBuffer(page, createSearchableEpub(), `moby-${theme}.epub`);
 
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
 
       await page.locator('#search-toggle').click();
@@ -436,7 +437,7 @@ test.describe('In-book docked search side panel', () => {
     await openEpubBuffer(page, createSearchableEpub(), 'moby-theme-highlights.epub');
 
     for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
 
       await page.locator('#search-toggle').click();
@@ -487,7 +488,7 @@ test.describe('In-book docked search side panel', () => {
     });
 
     // Live redraw on layout switch (scrolled -> paginated) preserves themed highlight
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect.poll(() => inspectSearchHighlightOverlay(page)).toMatchObject({
       groupCount: 1,
       fill: expectedPalettes['high-contrast'].fill,

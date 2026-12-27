@@ -2,6 +2,7 @@ import type { Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility } from './a11y';
 import { expect, test } from './fixtures';
+import { openNotesTab, openReadingSettings, selectReadingLayout } from './toolbar-helpers';
 
 function createHighlightableEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -196,13 +197,13 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await page.setViewportSize({ width: 1280, height: 720 });
     await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights.epub');
 
-    const highlightsToggle = page.locator('#highlights-toggle');
-    const highlightsPanel = page.locator('#highlights-panel');
+    const notesToggle = page.locator('#notes-toggle');
+    const notesPanel = page.locator('#notes-panel');
     const selectionBar = page.locator('#highlight-selection-bar');
     const statusRegion = page.locator('#status-region');
 
-    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(highlightsPanel).toBeHidden();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notesPanel).toBeHidden();
     await expect(selectionBar).toBeHidden();
 
     // 1. Pointer text selection in Chapter 1 -> quick highlight (no note)
@@ -226,10 +227,11 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await page.locator('#next-section').click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
 
-    // Open #highlights-panel via Alt+Shift+H (which also selects the current sentence if none selected)
+    // Open #notes-panel (Highlights tab) via Alt+Shift+H (which also selects the current sentence if none selected)
     await page.keyboard.press('Alt+Shift+h');
-    await expect(highlightsPanel).toBeVisible();
-    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(notesPanel).toBeVisible();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('#notes-tab-highlights')).toHaveAttribute('aria-selected', 'true');
 
     // Expand selection to include the next sentence via keyboard composer button
     await page.locator('#highlight-select-expand').click();
@@ -272,7 +274,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await expect(editTextarea).toBeFocused();
     await editTextarea.fill('Temporary draft');
     await page.keyboard.press('Escape');
-    await expect(highlightsPanel).toBeVisible();
+    await expect(notesPanel).toBeVisible();
     await expect(editTextarea).toBeHidden();
     await expect(items.nth(0).locator('.highlight-edit-button')).toBeFocused();
 
@@ -295,17 +297,17 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await expect(items.nth(0).locator('.highlight-jump-button')).toBeFocused();
     await expect(statusRegion).toContainText('Removed highlight in Chapter 1: Loomings.');
 
-    // Remove last highlight; focus moves to #highlights-heading
+    // Remove last highlight; focus moves to #notes-heading
     await items.nth(0).locator('.highlight-remove-button').click();
     await expect(items).toHaveCount(0);
     await expect(page.locator('#highlights-empty')).toBeVisible();
-    await expect(page.locator('#highlights-heading')).toBeFocused();
+    await expect(page.locator('#notes-heading')).toBeFocused();
 
-    // Escape closes #highlights-panel and returns focus to #highlights-toggle
+    // Escape closes #notes-panel and returns focus to #notes-toggle
     await page.keyboard.press('Escape');
-    await expect(highlightsPanel).toBeHidden();
-    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(highlightsToggle).toBeFocused();
+    await expect(notesPanel).toBeHidden();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notesToggle).toBeFocused();
 
     expect(pageErrors).toEqual([]);
   });
@@ -322,7 +324,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     // Add a highlight with note in Chapter 1 via pointer selection + note composer
     await selectTextInContentFrame(page, '#opening', 0, 16);
     await page.locator('#highlight-selection-note').click();
-    await expect(page.locator('#highlights-panel')).toBeVisible();
+    await expect(page.locator('#notes-panel')).toBeVisible();
     await page.locator('#highlight-note-input').fill('Persists across layout changes');
     await page.locator('#highlight-save-button').click();
     await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
@@ -334,14 +336,14 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(2);
 
     // Change font family, font size, theme, and layout
-    await page.locator('#typography-toggle').click();
+    await openReadingSettings(page);
     await page.locator('#typography-font').selectOption('sans-serif');
     await page.locator('#typography-font-size-increase').click();
     await page.locator('#typography-theme').selectOption('dark');
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
 
     // Jump back to Chapter 1 highlight in paginated mode and confirm overlay re-renders
-    await page.locator('#highlights-toggle').click();
+    await openNotesTab(page, 'highlights');
     const items = page.locator('#highlights-list .highlight-item');
     await expect(items).toHaveCount(2);
     await items.nth(0).locator('.highlight-jump-button').click();
@@ -356,7 +358,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     // Full reload: verify highlights & notes persist and re-render from IndexedDB
     await page.reload();
     await expect(page.locator('#reader-view')).toBeVisible();
-    await page.locator('#highlights-toggle').click();
+    await openNotesTab(page, 'highlights');
     await expect(page.locator('#highlights-list .highlight-item')).toHaveCount(2);
     await expect(page.locator('#highlights-list .highlight-item').nth(0)).toContainText('Persists across layout changes');
     await expect
@@ -379,7 +381,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     // Re-open restored book and confirm highlights list is intact
     await page.locator('.book-item button', { hasText: 'Read' }).first().click();
     await expect(page.locator('#reader-view')).toBeVisible();
-    await page.locator('#highlights-toggle').click();
+    await openNotesTab(page, 'highlights');
     await expect(page.locator('#highlights-list .highlight-item')).toHaveCount(2);
 
     expect(pageErrors).toEqual([]);
@@ -395,12 +397,12 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await page.locator('#next-section').click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
 
-    await page.locator('#highlights-toggle').click();
-    await expect(page.locator('#highlights-panel')).toBeVisible();
+    await openNotesTab(page, 'highlights');
+    await expect(page.locator('#notes-panel')).toBeVisible();
 
     await page.locator('#highlights-list .highlight-jump-button').first().click();
     await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
-    await expect(page.locator('#highlights-panel')).toBeHidden();
+    await expect(page.locator('#notes-panel')).toBeHidden();
   });
 
   for (const mode of A11Y_MODES) {
@@ -416,7 +418,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
       await page.keyboard.press('Alt+h');
       await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
 
-      await page.locator('#highlights-toggle').click();
+      await openNotesTab(page, 'highlights');
       await expect(page.locator('#highlights-list .highlight-item')).toHaveCount(1);
 
       await page.mouse.click(0, 0);
@@ -431,13 +433,13 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
       await page.setViewportSize({ width: 1280, height: 720 });
       await openEpubBuffer(page, createHighlightableEpub(), `moby-highlights-${theme}.epub`);
 
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
 
       await page.keyboard.press('Alt+h');
       await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
 
-      await page.locator('#highlights-toggle').click();
+      await openNotesTab(page, 'highlights');
       const item = page.locator('#highlights-list .highlight-item').first();
       await expect(item).toBeVisible();
       await item.locator('.highlight-edit-button').click();
@@ -543,7 +545,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
       await openEpubBuffer(page, createHighlightableEpub(), `moby-highlights-forced-${colorScheme}.epub`);
 
       // Select high-contrast theme explicitly to verify forced-colors overrides hex strokes
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption('high-contrast');
 
       // Save a highlight and also create an active sentence selection preview
@@ -551,7 +553,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
       await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
 
       await page.keyboard.press('Alt+Shift+h');
-      await expect(page.locator('#highlights-panel')).toBeVisible();
+      await expect(page.locator('#notes-panel')).toBeVisible();
       await page.locator('#highlight-select-next').click();
 
       await expect
@@ -628,7 +630,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'none' });
     await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-high-contrast-links.epub');
 
-    await page.locator('#typography-toggle').click();
+    await openReadingSettings(page);
     await page.locator('#typography-theme').selectOption('high-contrast');
 
     await page.keyboard.press('Alt+h');
@@ -685,7 +687,7 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-focus-panel.epub');
 
     await page.keyboard.press('Alt+Shift+h');
-    await expect(page.locator('#highlights-panel')).toBeVisible();
+    await expect(page.locator('#notes-panel')).toBeVisible();
 
     // 1. Select a sentence, focus Clear selection, and activate with Enter -> focus moves to #highlight-select-current
     await page.locator('#highlight-select-current').click();
@@ -729,8 +731,8 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
 
     const selectionBar = page.locator('#highlight-selection-bar');
     const viewport = page.locator('#reader-viewport');
-    const highlightsPanel = page.locator('#highlights-panel');
-    const highlightsToggle = page.locator('#highlights-toggle');
+    const notesPanel = page.locator('#notes-panel');
+    const notesToggle = page.locator('#notes-toggle');
 
     // 1. Selection bar Dismiss -> hides bar and restores focus to #reader-viewport
     await selectTextInContentFrame(page, '#opening', 0, 16);
@@ -751,24 +753,24 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await expect(viewport).toBeFocused();
     await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
 
-    // 3. Selection bar Add note -> opens highlights panel (hiding redundant selection bar) and focuses #highlight-note-input
+    // 3. Selection bar Add note -> opens Notes panel (Highlights tab, hiding redundant selection bar) and focuses #highlight-note-input
     await selectTextInContentFrame(page, '#opening', 0, 16);
     await expect(selectionBar).toBeVisible();
     const addNoteBtn = page.locator('#highlight-selection-note');
     await addNoteBtn.focus();
     await page.keyboard.press('Enter');
-    await expect(highlightsPanel).toBeVisible();
+    await expect(notesPanel).toBeVisible();
     await expect(selectionBar).toBeHidden();
     await expect(page.locator('#highlight-clear-selection')).toBeVisible();
     await expect(page.locator('#highlight-note-input')).toBeFocused();
 
-    // Close panel via Alt+Shift+H -> focus returns to #highlights-toggle and selection bar is restored
-    await page.locator('#highlights-heading').focus();
+    // Close panel via Alt+Shift+H -> focus returns to #notes-toggle and selection bar is restored
+    await page.locator('#notes-heading').focus();
     await page.keyboard.press('Alt+Shift+h');
-    await expect(highlightsPanel).toBeHidden();
+    await expect(notesPanel).toBeHidden();
     await expect(selectionBar).toBeVisible();
-    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(highlightsToggle).toBeFocused();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notesToggle).toBeFocused();
 
     expect(pageErrors).toEqual([]);
   });
@@ -782,8 +784,8 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await page.setViewportSize({ width: 1280, height: 720 });
     await openEpubBuffer(page, createHighlightableEpub(), 'moby-highlights-escape-order.epub');
 
-    const highlightsPanel = page.locator('#highlights-panel');
-    const highlightsToggle = page.locator('#highlights-toggle');
+    const notesPanel = page.locator('#notes-panel');
+    const notesToggle = page.locator('#notes-toggle');
     const selectionBar = page.locator('#highlight-selection-bar');
     const clearSelectionBtn = page.locator('#highlight-clear-selection');
 
@@ -791,9 +793,9 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await page.keyboard.press('Alt+h');
     await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
 
-    // Open highlights panel, create an active selection (kept in panel while selection bar stays hidden), and open inline note editor
+    // Open Notes panel (Highlights tab), create an active selection (kept in panel while selection bar stays hidden), and open inline note editor
     await page.keyboard.press('Alt+Shift+h');
-    await expect(highlightsPanel).toBeVisible();
+    await expect(notesPanel).toBeVisible();
     await page.locator('#highlight-select-current').click();
     await expect(selectionBar).toBeHidden();
     await expect(clearSelectionBtn).toBeVisible();
@@ -808,20 +810,20 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await expect(firstRow.locator('.highlight-edit-textarea')).toBeHidden();
     await expect(firstRow.locator('.highlight-edit-button')).toBeFocused();
     await expect(clearSelectionBtn).toBeVisible();
-    await expect(highlightsPanel).toBeVisible();
+    await expect(notesPanel).toBeVisible();
 
-    // 2nd Escape: clears active selection while keeping #highlights-panel open
+    // 2nd Escape: clears active selection while keeping #notes-panel open
     await page.keyboard.press('Escape');
     await expect(clearSelectionBtn).toBeHidden();
     await expect(selectionBar).toBeHidden();
-    await expect(highlightsPanel).toBeVisible();
+    await expect(notesPanel).toBeVisible();
     await expect(firstRow.locator('.highlight-edit-button')).toBeFocused();
 
-    // 3rd Escape: closes #highlights-panel and restores focus to #highlights-toggle
+    // 3rd Escape: closes #notes-panel and restores focus to #notes-toggle
     await page.keyboard.press('Escape');
-    await expect(highlightsPanel).toBeHidden();
-    await expect(highlightsToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(highlightsToggle).toBeFocused();
+    await expect(notesPanel).toBeHidden();
+    await expect(notesToggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(notesToggle).toBeFocused();
 
     expect(pageErrors).toEqual([]);
   });
@@ -842,9 +844,9 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await page.locator('#highlight-selection-save').click();
     await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(2);
 
-    // Open #highlights-panel
-    await page.locator('#highlights-toggle').click();
-    await expect(page.locator('#highlights-panel')).toBeVisible();
+    // Open #notes-panel (Highlights tab)
+    await openNotesTab(page, 'highlights');
+    await expect(page.locator('#notes-panel')).toBeVisible();
 
     const items = page.locator('#highlights-list .highlight-item');
     await expect(items).toHaveCount(2);
@@ -926,10 +928,10 @@ test.describe('CFI-anchored highlights, notes, and IndexedDB v4 persistence', ()
     await expect.poll(() => countStoredHighlightsInIdb(page)).toBe(1);
 
     for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
-      await page.locator('#highlights-toggle').click();
-      await expect(page.locator('#highlights-panel')).toBeVisible();
+      await openNotesTab(page, 'highlights');
+      await expect(page.locator('#notes-panel')).toBeVisible();
 
       // Active sentence preview and saved quote both render 3px solid --accent border
       await page.locator('#highlight-select-next').click();
