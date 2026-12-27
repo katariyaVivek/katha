@@ -258,6 +258,12 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
       void ensureLoaded();
       return true;
     },
+    focusIllustration(illustrationId) {
+      if (real) {
+        return real.focusIllustration?.(illustrationId) ?? false;
+      }
+      return false;
+    },
     clear() {
       bufferedLoading = false;
       bufferedCharacters = null;
@@ -554,6 +560,7 @@ export interface ReaderView {
   setIllustrationSettings?(state: IllustrationSettingsViewState): void;
   setIllustrateSceneEnabled?(enabled: boolean): void;
   setSavedIllustrations?(illustrations: readonly StoredSceneIllustration[]): void;
+  focusSavedIllustration?(illustrationId?: string): boolean;
   setZoomValue(zoom: FixedLayoutZoom): void;
   setReadAloudState(state: ReadAloudState): void;
   setReadAloudRate?(rate: number): void;
@@ -2068,6 +2075,12 @@ export function createReaderView(
     },
     setSavedIllustrations(illustrations: readonly StoredSceneIllustration[]): void {
       whosWhoPanel.setIllustrations?.(illustrations);
+    },
+    focusSavedIllustration(illustrationId?: string): boolean {
+      if (!whosWhoOpen) {
+        return false;
+      }
+      return whosWhoPanel.focusIllustration?.(illustrationId) ?? false;
     },
     setZoomValue(zoom: FixedLayoutZoom): void {
       toolbar.setZoomValue(zoom);
