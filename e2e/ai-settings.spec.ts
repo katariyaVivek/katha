@@ -579,12 +579,23 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
 
     let requestCount = 0;
     let releaseResponse: (() => void) | null = null;
+    let notifyRequestReceived: (() => void) | null = null;
+    let requestReceived = new Promise<void>((resolve) => {
+      notifyRequestReceived = resolve;
+    });
+    const resetRequestBarrier = (): void => {
+      requestReceived = new Promise<void>((resolve) => {
+        notifyRequestReceived = resolve;
+      });
+    };
     let responseMode: 'ok' | '401' = 'ok';
 
     await page.route('https://api.anthropic.com/v1/messages', async (route) => {
       requestCount += 1;
       await new Promise<void>((resolve) => {
         releaseResponse = resolve;
+        notifyRequestReceived?.();
+        notifyRequestReceived = null;
       });
       if (responseMode === '401') {
         await route.fulfill({
@@ -621,6 +632,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await expect(testKeyButton).toHaveAttribute('aria-disabled', 'true');
     await expect(testKeyButton).toHaveJSProperty('disabled', false);
     expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-test-key');
+    await requestReceived;
 
     await page.keyboard.press('Enter');
     await page.keyboard.press('Space');
@@ -635,11 +647,13 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-test-key');
 
     // Error flow: focus also stays on #ai-test-key during and after a failed check
+    resetRequestBarrier();
     responseMode = '401';
     await page.keyboard.press('Enter');
     await expect(testKeyButton).toHaveAttribute('aria-busy', 'true');
     await expect(testKeyButton).toHaveAttribute('aria-disabled', 'true');
     expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-test-key');
+    await requestReceived;
 
     releaseResponse!();
     releaseResponse = null;

@@ -796,12 +796,23 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     let requestCount = 0;
     let releaseResponse: (() => void) | null = null;
+    let notifyRequestReceived: (() => void) | null = null;
+    let requestReceived = new Promise<void>((resolve) => {
+      notifyRequestReceived = resolve;
+    });
+    const resetRequestBarrier = (): void => {
+      requestReceived = new Promise<void>((resolve) => {
+        notifyRequestReceived = resolve;
+      });
+    };
     let responseMode: 'ok' | '401' = 'ok';
 
     await page.route('https://api.openai.com/v1/models', async (route) => {
       requestCount += 1;
       await new Promise<void>((resolve) => {
         releaseResponse = resolve;
+        notifyRequestReceived?.();
+        notifyRequestReceived = null;
       });
       if (responseMode === '401') {
         await route.fulfill({
@@ -829,6 +840,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(testKeyButton).toHaveAttribute('aria-disabled', 'true');
     await expect(testKeyButton).toHaveJSProperty('disabled', false);
     expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-test-key');
+    await requestReceived;
 
     await page.keyboard.press('Enter');
     await page.keyboard.press('Space');
@@ -843,11 +855,13 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-test-key');
 
     // Error flow: focus also stays on #ai-illustrations-test-key during and after a failed check
+    resetRequestBarrier();
     responseMode = '401';
     await page.keyboard.press('Enter');
     await expect(testKeyButton).toHaveAttribute('aria-busy', 'true');
     await expect(testKeyButton).toHaveAttribute('aria-disabled', 'true');
     expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-test-key');
+    await requestReceived;
 
     releaseResponse!();
     releaseResponse = null;
