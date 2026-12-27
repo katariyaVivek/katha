@@ -416,4 +416,77 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
 
     expect(offlineGuard.blockedUrls).toEqual([]);
   });
+
+  test('renders visible borders on .ai-badge and opaque backgrounds on .whos-who-edit-input across themes and forced-colors modes', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await installRecordedFixtureHook(page, 'success');
+    await openBookAndEnableAi(page);
+
+    await page.getByRole('button', { name: "Who's who" }).click();
+    await expect(page.locator('#whos-who-list .ai-badge').first()).toBeVisible();
+
+    const readBadgeAndInputStyles = () =>
+      page.evaluate(() => {
+        const badge = document.querySelector<HTMLElement>('#whos-who-list .ai-badge');
+        const input = document.querySelector<HTMLElement>('#whos-who-list .whos-who-edit-input');
+        const badgeStyle = badge ? getComputedStyle(badge) : null;
+        const inputStyle = input ? getComputedStyle(input) : null;
+        return {
+          badgeBorderStyle: badgeStyle?.borderTopStyle ?? null,
+          badgeBorderWidth: badgeStyle ? parseFloat(badgeStyle.borderTopWidth) : 0,
+          inputBg: inputStyle?.backgroundColor ?? null,
+          inputBorderStyle: inputStyle?.borderTopStyle ?? null,
+          inputBorderWidth: inputStyle ? parseFloat(inputStyle.borderTopWidth) : 0,
+        };
+      });
+
+    const openEditForm = async () => {
+      const editInput = page.locator('#whos-who-list .whos-who-edit-input').first();
+      if (!(await editInput.isVisible())) {
+        await page.getByRole('button', { name: 'Edit description for Clara Vance' }).click();
+      }
+      await expect(editInput).toBeVisible();
+    };
+
+    const themeExpectations = [
+      { theme: 'light', bg: 'rgb(251, 247, 240)' },
+      { theme: 'sepia', bg: 'rgb(244, 236, 216)' },
+      { theme: 'dark', bg: 'rgb(23, 20, 15)' },
+      { theme: 'high-contrast', bg: 'rgb(0, 0, 0)' },
+    ] as const;
+
+    for (const { theme, bg } of themeExpectations) {
+      await page.locator('#typography-toggle').click();
+      await page.locator('#settings-tab-display').click();
+      await page.locator('#typography-theme').selectOption(theme);
+      await page.getByRole('button', { name: "Who's who" }).click();
+      await expect(page.locator('#whos-who-list .ai-badge').first()).toBeVisible();
+      await openEditForm();
+
+      const styles = await readBadgeAndInputStyles();
+      expect(styles.badgeBorderStyle).not.toBe('none');
+      expect(styles.badgeBorderWidth).toBeGreaterThan(0);
+      expect(styles.inputBg).toBe(bg);
+      expect(styles.inputBorderStyle).not.toBe('none');
+      expect(styles.inputBorderWidth).toBeGreaterThan(0);
+    }
+
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      await openEditForm();
+
+      const styles = await readBadgeAndInputStyles();
+      expect(styles.badgeBorderStyle).not.toBe('none');
+      expect(styles.badgeBorderWidth).toBeGreaterThan(0);
+      expect(styles.inputBg).not.toBe('rgba(0, 0, 0, 0)');
+      expect(styles.inputBg).not.toBe('transparent');
+      expect(styles.inputBorderStyle).not.toBe('none');
+      expect(styles.inputBorderWidth).toBeGreaterThan(0);
+    }
+
+    await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' });
+    expect(offlineGuard.blockedUrls).toEqual([]);
+  });
 });
