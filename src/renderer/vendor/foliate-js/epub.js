@@ -623,6 +623,11 @@ const parseClock = str => {
     return n * f
 }
 
+export const SMIL_LIMITS = {
+    maxNodes: 10_000,
+    maxDepth: 32,
+}
+
 class MediaOverlay extends EventTarget {
     #entries
     #lastMediaOverlayItem
@@ -647,26 +652,48 @@ class MediaOverlay extends EventTarget {
     async #loadSMIL(item) {
         if (this.#lastMediaOverlayItem === item) return
         const doc = await this.loadXML(item.href)
-        const resolve = href => href ? resolveURL(href, item.href) : null
-        const { $, $$$ } = childGetter(doc, NS.SMIL)
         this.#audioIndex = -1
         this.#itemIndex = -1
-        this.#entries = $$$(doc, 'par').reduce((arr, $par) => {
-            const text = resolve($($par, 'text')?.getAttribute('src'))
-            if (!text) return arr
-            const $audio = $($par, 'audio')
-            const src = $audio ? resolve($audio.getAttribute('src')) : null
-            if (!src) {
-                arr.push({ src: null, items: [{ text, audio: null }] })
-                return arr
+        if (!doc) {
+            this.#entries = []
+            this.#lastMediaOverlayItem = item
+            return
+        }
+        const resolve = href => href ? resolveURL(href, item.href) : null
+        const { $ } = childGetter(doc, NS.SMIL)
+        const useNS = doc.lookupNamespaceURI(null) === NS.SMIL || doc.lookupPrefix(NS.SMIL)
+        const isPar = useNS
+            ? el => el.namespaceURI === NS.SMIL && el.localName === 'par'
+            : el => el.localName === 'par'
+        const entries = []
+        let parCount = 0
+        const visit = (el, depth) => {
+            if (!el || depth > SMIL_LIMITS.maxDepth || parCount >= SMIL_LIMITS.maxNodes) return
+            if (isPar(el)) {
+                parCount += 1
+                const text = resolve($(el, 'text')?.getAttribute('src'))
+                if (!text) return
+                const $audio = $(el, 'audio')
+                const src = $audio ? resolve($audio.getAttribute('src')) : null
+                if (!src) {
+                    entries.push({ src: null, items: [{ text, audio: null }] })
+                    return
+                }
+                const begin = parseClock($audio.getAttribute('clipBegin')) ?? 0
+                const end = parseClock($audio.getAttribute('clipEnd'))
+                const last = entries.at(-1)
+                if (last?.src === src) last.items.push({ text, begin, end })
+                else entries.push({ src, items: [{ text, begin, end }] })
+                return
             }
-            const begin = parseClock($audio.getAttribute('clipBegin')) ?? 0
-            const end = parseClock($audio.getAttribute('clipEnd'))
-            const last = arr.at(-1)
-            if (last?.src === src) last.items.push({ text, begin, end })
-            else arr.push({ src, items: [{ text, begin, end }] })
-            return arr
-        }, [])
+            if (depth >= SMIL_LIMITS.maxDepth || !el.children) return
+            for (const child of el.children) {
+                if (parCount >= SMIL_LIMITS.maxNodes) break
+                visit(child, depth + 1)
+            }
+        }
+        visit(doc.documentElement ?? doc, 0)
+        this.#entries = entries
         this.#lastMediaOverlayItem = item
     }
     get #activeAudio() {
