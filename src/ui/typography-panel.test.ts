@@ -776,4 +776,98 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(toggle.checked).toBe(true);
     expect(testButton.disabled).toBe(false);
   });
+
+  it('links both AI key inputs to their error alerts via aria-describedby, clears errors on non-empty input or tab/panel close, and wraps #ai-illustrations-heading in an h3', () => {
+    const dom = installStubDocument();
+    const panel = createPanel();
+
+    const aiKeyInput = dom.elementsById.get('ai-api-key-input')!;
+    const aiKeyForm = dom.elementsById.get('ai-key-form')!;
+    const aiKeyError = dom.elementsById.get('ai-key-error')!;
+
+    const illustrationsSection = dom.elementsById.get('ai-illustrations-section')!;
+    const illustrationsHeading = dom.elementsById.get('ai-illustrations-heading')!;
+    const illustrationsKeyInput = dom.elementsById.get('ai-illustrations-api-key-input')!;
+    const illustrationsKeyForm = dom.elementsById.get('ai-illustrations-key-form')!;
+    const illustrationsKeyError = dom.elementsById.get('ai-illustrations-key-error')!;
+
+    // Both inputs include their error alert IDs in aria-describedby alongside disclosure IDs
+    expect(aiKeyInput.getAttribute('aria-describedby')).toBe('ai-disclosure-summary ai-key-error');
+    expect(illustrationsKeyInput.getAttribute('aria-describedby')).toBe(
+      'ai-illustrations-disclosure ai-illustrations-key-error',
+    );
+
+    // #ai-illustrations-heading button is wrapped in an <h3 class="ai-subsection-title"> inside #ai-illustrations-section
+    const headingWrapper = illustrationsSection.children[0];
+    expect(headingWrapper?.tagName).toBe('H3');
+    expect(headingWrapper?.className).toBe('ai-subsection-title');
+    expect(headingWrapper?.children).toContain(illustrationsHeading);
+    expect(illustrationsHeading.tagName).toBe('BUTTON');
+
+    // Anthropic key: empty submit sets error; whitespace-only input keeps it; non-empty input clears it
+    panel.setActiveTab('ai');
+    aiKeyInput.value = '';
+    aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(aiKeyError.hidden).toBe(false);
+    expect(aiKeyError.textContent).not.toBe('');
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBe('true');
+
+    aiKeyInput.value = '   ';
+    aiKeyInput.dispatch('input');
+    expect(aiKeyError.hidden).toBe(false);
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBe('true');
+
+    aiKeyInput.value = 'example-typed-key';
+    aiKeyInput.dispatch('input');
+    expect(aiKeyError.hidden).toBe(true);
+    expect(aiKeyError.textContent).toBe('');
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Illustrations key: empty submit sets error; whitespace-only input keeps it; non-empty input clears it
+    illustrationsKeyInput.value = '';
+    illustrationsKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(illustrationsKeyError.hidden).toBe(false);
+    expect(illustrationsKeyError.textContent).not.toBe('');
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBe('true');
+
+    illustrationsKeyInput.value = '   ';
+    illustrationsKeyInput.dispatch('input');
+    expect(illustrationsKeyError.hidden).toBe(false);
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBe('true');
+
+    illustrationsKeyInput.value = 'example-image-key';
+    illustrationsKeyInput.dispatch('input');
+    expect(illustrationsKeyError.hidden).toBe(true);
+    expect(illustrationsKeyError.textContent).toBe('');
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Switching back to Display tab clears stale visible error alerts and aria-invalid
+    aiKeyInput.value = '';
+    aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    illustrationsKeyInput.value = '';
+    illustrationsKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(aiKeyError.hidden).toBe(false);
+    expect(illustrationsKeyError.hidden).toBe(false);
+
+    panel.setActiveTab('display');
+    expect(aiKeyError.hidden).toBe(true);
+    expect(aiKeyError.textContent).toBe('');
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBeNull();
+    expect(illustrationsKeyError.hidden).toBe(true);
+    expect(illustrationsKeyError.textContent).toBe('');
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Hiding the panel also clears stale visible error alerts and aria-invalid
+    panel.setActiveTab('ai');
+    aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    illustrationsKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(aiKeyError.hidden).toBe(false);
+    expect(illustrationsKeyError.hidden).toBe(false);
+
+    panel.setHidden(true);
+    expect(aiKeyError.hidden).toBe(true);
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBeNull();
+    expect(illustrationsKeyError.hidden).toBe(true);
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBeNull();
+  });
 });

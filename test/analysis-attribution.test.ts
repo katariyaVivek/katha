@@ -256,4 +256,70 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('never mutates completed quotation spans or speakers across arbitrary character cutoffs with split quotes, unclosed multi-paragraph quotes, and post-quote tags', () => {
+    const story = [
+      'Clara Vance and Julian Novak stood beside the harbor lantern.\n',
+      'Clara Vance folded the chart while Julian Novak checked the ropes.\n\n',
+      '"If the fog lifts," said Clara Vance, "we can cross the bridge."\n\n',
+      '"Wait!" said Julian Novak. "We should check the tide first."\n\n',
+      '"The channel is narrow tonight.\n\n',
+      '"Stay close to the buoy," warned Clara Vance.\n\n',
+      '"Understood, Clara," replied Julian Novak.\n\n',
+      'Later, Captain Orlov arrived on the pier and Captain Orlov hailed them.\n',
+    ].join('');
+
+    const fullQuotes = extractQuotations(story);
+    const fullResult = analyzeStory({ text: story });
+    expect(fullQuotes.length).toBeGreaterThanOrEqual(5);
+    expect(fullResult.quotations).toHaveLength(fullQuotes.length);
+
+    // Build paragraph end offsets (double-newline boundaries)
+    const paraEnds: number[] = [];
+    const paraBreakRe = /\r?\n[ \t]*\r?\n+/g;
+    let match: RegExpExecArray | null = paraBreakRe.exec(story);
+    while (match !== null) {
+      paraEnds.push(match.index + match[0].length);
+      match = paraBreakRe.exec(story);
+    }
+    paraEnds.push(story.length);
+
+    const enclosingParaEnd = (offset: number): number => {
+      for (const end of paraEnds) {
+        if (offset < end) return end;
+      }
+      return story.length;
+    };
+
+    // Check every single character offset from 1 to story.length
+    for (let cut = 1; cut <= story.length; cut += 1) {
+      const prefix = story.slice(0, cut);
+      const prefixQuotes = extractQuotations(prefix);
+      const prefixResult = analyzeStory({ text: prefix });
+
+      expect(prefixResult.quotations).toHaveLength(prefixQuotes.length);
+
+      for (let qIdx = 0; qIdx < prefixQuotes.length; qIdx += 1) {
+        const prefixQuote = prefixQuotes[qIdx]!;
+        const lastEnd = prefixQuote.spans[prefixQuote.spans.length - 1]!.end;
+        const paraEnd = enclosingParaEnd(lastEnd);
+
+        // Once the quotation's enclosing paragraph has ended inside the prefix,
+        // neither its spans nor its speaker attribution may ever mutate when later text is appended.
+        if (paraEnd <= cut) {
+          expect(fullQuotes[qIdx], `quote span mutated at cutoff ${cut}`).toEqual(prefixQuote);
+          expect(fullResult.quotations[qIdx], `quote attribution mutated at cutoff ${cut}`).toEqual(
+            prefixResult.quotations[qIdx],
+          );
+        }
+      }
+    }
+
+    // Specifically verify split-quote sentence termination:
+    // `"Wait!" said Julian Novak.` must NOT merge with `"We should check the tide first."`
+    const waitQuote = fullQuotes.find((q) => q.text.includes('Wait!'));
+    expect(waitQuote).toBeDefined();
+    expect(waitQuote!.text).toBe('Wait!');
+    expect(waitQuote!.spans).toHaveLength(1);
+  });
 });

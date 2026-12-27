@@ -1034,6 +1034,10 @@ main#app:focus-visible {
   background: var(--surface);
 }
 
+.ai-subsection-title {
+  margin: 0;
+}
+
 .ai-subsection-heading {
   width: 100%;
   justify-content: space-between;

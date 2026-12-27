@@ -73,6 +73,7 @@ describe("Who's who analysis helpers", () => {
 
   it('maps curated character relations with resolved passage locations in buildWhosWhoCharacters', () => {
     const ch1 = [
+      'Jim Hawkins and Dr. Livesey arrived early at the Benbow Inn.',
       'Jim Hawkins watched his friend Dr. Livesey enter the Benbow Inn.',
       '"Bring rum, Jim," said Billy Bones.',
       '"Right away, Billy Bones," replied Jim Hawkins while Dr. Livesey watched.',

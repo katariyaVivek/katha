@@ -243,6 +243,32 @@ function gapContainsSpeechVerb(gap: string): boolean {
   return false;
 }
 
+function gapHasSentenceTerminator(gap: string): boolean {
+  let wordStart = -1;
+  for (let i = 0; i < gap.length; i += 1) {
+    const ch = gap[i]!;
+    if (isWordChar(ch)) {
+      if (wordStart < 0) wordStart = i;
+      continue;
+    }
+    if (ch === '.' || ch === '!' || ch === '?') {
+      if (ch === '.' && wordStart >= 0) {
+        const prevWord = gap.slice(wordStart, i).toLowerCase();
+        if (
+          NON_TERMINAL_ABBREVIATIONS.has(prevWord) ||
+          (i - wordStart === 1 && /^[A-Z]$/.test(gap[wordStart]!))
+        ) {
+          wordStart = -1;
+          continue;
+        }
+      }
+      return true;
+    }
+    wordStart = -1;
+  }
+  return false;
+}
+
 /**
  * Extracts quotations from plain text in a single deterministic left-to-right pass.
  * Supports straight double quotes (`"..."`) and curly double quotes (`“...”`),
@@ -288,6 +314,11 @@ export function extractQuotations(text: string): AnalysisQuotationInput[] {
           k += 1;
         }
         if (newlines >= 2) {
+          if (k >= len) {
+            // Trailing paragraph break with no following text yet: cannot know whether the
+            // next paragraph continues this open quote, so do not prematurely emit and later mutate it.
+            break;
+          }
           const nextCh = text[k];
           if (nextCh === '"' || nextCh === '\u201C') {
             j = k + 1;
@@ -334,7 +365,7 @@ export function extractQuotations(text: string): AnalysisQuotationInput[] {
         prevContent.endsWith(';') ||
         prevContent.endsWith('?') ||
         prevContent.endsWith('!');
-      const gapHasSentenceStop = /[.!?]\s+[A-Z]/.test(gap);
+      const gapHasSentenceStop = gapHasSentenceTerminator(gap);
 
       if (
         !hasParagraphBreak &&
@@ -1425,6 +1456,8 @@ export function attributeQuotationsWithPairs(
     let isReplyTag = false;
     let postItemsCache: ClauseItem[] | null = null;
     let preItemsCache: ClauseItem[] | null = null;
+    let speakerEvidenceOffset = Math.min(text.length - 1, lastEnd);
+    let addresseeEvidenceOffset = Math.min(text.length - 1, lastEnd);
 
     // 1. Inter-span (mid-quote) explicit speech-verb tag
     if (spans.length > 1) {
@@ -1464,17 +1497,33 @@ export function attributeQuotationsWithPairs(
         if (tag.speakerClusterIndex !== null) {
           attributedCluster = tag.speakerClusterIndex;
           attributionConfidence = 'high';
+          const spItem = postItemsCache.find(
+            (it) => it.kind === 'mention' && it.clusterIndex === tag.speakerClusterIndex,
+          );
+          speakerEvidenceOffset = Math.max(speakerEvidenceOffset, spItem?.start ?? postStart);
         } else if (tag.speakerPronoun !== null) {
           explicitPronoun = tag.speakerPronoun;
+          const prItem = postItemsCache.find(
+            (it) => it.kind === 'pronoun' && it.pronoun === tag.speakerPronoun,
+          );
+          speakerEvidenceOffset = Math.max(speakerEvidenceOffset, prItem?.start ?? postStart);
         }
         if (tag.addresseeClusterIndex !== null && detectedAddressee === null) {
           detectedAddressee = tag.addresseeClusterIndex;
+          const adItem = postItemsCache.find(
+            (it) => it.kind === 'mention' && it.clusterIndex === tag.addresseeClusterIndex,
+          );
+          addresseeEvidenceOffset = Math.max(addresseeEvidenceOffset, adItem?.start ?? postStart);
         } else if (
           tag.addresseePronoun !== null &&
           detectedAddressee === null &&
           detectedAddresseePronoun === null
         ) {
           detectedAddresseePronoun = tag.addresseePronoun;
+          const adPrItem = postItemsCache.find(
+            (it) => it.kind === 'objPronoun' && it.pronoun === tag.addresseePronoun,
+          );
+          addresseeEvidenceOffset = Math.max(addresseeEvidenceOffset, adPrItem?.start ?? postStart);
         }
         if (tag.isReplyVerb) {
           isReplyTag = true;
@@ -1582,17 +1631,33 @@ export function attributeQuotationsWithPairs(
           if (beat.speakerClusterIndex !== null) {
             attributedCluster = beat.speakerClusterIndex;
             attributionConfidence = 'medium';
+            const spItem = postItemsCache.find(
+              (it) => it.kind === 'mention' && it.clusterIndex === beat.speakerClusterIndex,
+            );
+            speakerEvidenceOffset = Math.max(speakerEvidenceOffset, spItem?.start ?? postStart);
           } else if (beat.speakerPronoun !== null) {
             beatPronoun = beat.speakerPronoun;
+            const prItem = postItemsCache.find(
+              (it) => it.kind === 'pronoun' && it.pronoun === beat.speakerPronoun,
+            );
+            speakerEvidenceOffset = Math.max(speakerEvidenceOffset, prItem?.start ?? postStart);
           }
           if (beat.addresseeClusterIndex !== null && detectedAddressee === null) {
             detectedAddressee = beat.addresseeClusterIndex;
+            const adItem = postItemsCache.find(
+              (it) => it.kind === 'mention' && it.clusterIndex === beat.addresseeClusterIndex,
+            );
+            addresseeEvidenceOffset = Math.max(addresseeEvidenceOffset, adItem?.start ?? postStart);
           } else if (
             beat.addresseePronoun !== null &&
             detectedAddressee === null &&
             detectedAddresseePronoun === null
           ) {
             detectedAddresseePronoun = beat.addresseePronoun;
+            const adPrItem = postItemsCache.find(
+              (it) => it.kind === 'objPronoun' && it.pronoun === beat.addresseePronoun,
+            );
+            addresseeEvidenceOffset = Math.max(addresseeEvidenceOffset, adPrItem?.start ?? postStart);
           }
         }
       }
@@ -1872,10 +1937,21 @@ export function attributeQuotationsWithPairs(
 
       for (const addresseeClusterIndex of turnAddressees) {
         if (!speculativeAddressee) {
+          const speakerPromotedAt = clusters[resolvedState.clusterIndex]?.promotedAtOffset ?? firstStart;
+          const addresseePromotedAt = clusters[addresseeClusterIndex]?.promotedAtOffset ?? firstStart;
+          const rawEvidenceOffset = Math.max(
+            firstStart,
+            speakerEvidenceOffset,
+            addresseeEvidenceOffset,
+            speakerPromotedAt,
+            addresseePromotedAt,
+          );
+          const evidenceOffset =
+            text.length > 0 ? Math.min(text.length - 1, rawEvidenceOffset) : 0;
           dialoguePairs.push({
             speakerClusterIndex: resolvedState.clusterIndex,
             addresseeClusterIndex,
-            evidenceOffset: firstStart,
+            evidenceOffset,
           });
         }
         sceneParticipants.set(addresseeClusterIndex, windowEnd);
