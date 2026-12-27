@@ -218,5 +218,21 @@
   "pdnc.mapEdgeAgreement.ai.heldOut": {
     "value": 0.239521,
     "better": "higher"
+  },
+  "lighthouse.performance.min95": {
+    "value": 1,
+    "better": "higher"
+  },
+  "lighthouse.accessibility.min95": {
+    "value": 1,
+    "better": "higher"
+  },
+  "lighthouse.bestPractices.min95": {
+    "value": 1,
+    "better": "higher"
+  },
+  "lighthouse.pwa.min95": {
+    "value": 1,
+    "better": "higher"
   }
 }
