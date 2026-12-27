@@ -2035,6 +2035,9 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     expect(invalidPageBox!.height).toBeGreaterThan(20);
     await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
 
+    // Close the TOC panel before switching to the narrow viewport (where open panels become modal bottom sheets)
+    await page.keyboard.press('Escape');
+
     // 2. Export notes during Read aloud on a narrow viewport shows visible feedback and wraps without horizontal overflow
     await page.setViewportSize({ width: 360, height: 640 });
     await page.locator('#more-menu-button').click();

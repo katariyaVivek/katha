@@ -612,7 +612,8 @@ test.describe('Interactive reader and library states WCAG 2.2 AA accessibility',
           await themeSelect.selectOption(theme);
         }
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-        await closeReadingSettings(page);
+        await page.locator('#bottom-sheet-close').click();
+        await expect(settingsPanel).toBeHidden();
 
         // Scan orientation banner + fixed-layout zoom controls in portrait viewport
         await page.mouse.click(0, 0);
