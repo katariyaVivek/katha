@@ -49,7 +49,7 @@ export interface LibraryStorageLimits {
   readonly maxTotalIllustrationBytes: number;
 }
 
-export const ANALYSIS_CACHE_VERSION = 3;
+export const ANALYSIS_CACHE_VERSION = 4;
 export const MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK = 24;
 
 /** Maximum allowed length (in UTF-16 code units) for persisted record and book identifiers. */
@@ -61,6 +61,7 @@ export const ANALYSIS_CACHE_LIMITS = {
   maxAliasesPerCharacter: 16,
   maxMainNameLength: 128,
   maxAliasLength: 128,
+  maxDescriptionLength: 512,
   maxSectionTitleLength: 256,
   maxEntryBytes: 64 * 1024, // 64 KiB
   maxEntriesPerBook: MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK,
@@ -836,6 +837,17 @@ function normalizeAnalysisCharacter(character: WhosWhoCharacter, index: number):
     }
   }
 
+  const rawDescription =
+    typeof character.descriptionSoFar === 'string'
+      ? clampMetadataString(character.descriptionSoFar, ANALYSIS_CACHE_LIMITS.maxDescriptionLength)
+      : '';
+  const descriptionSource =
+    character.descriptionSource === 'rules' ||
+    character.descriptionSource === 'ai' ||
+    character.descriptionSource === 'user'
+      ? character.descriptionSource
+      : undefined;
+
   return {
     id,
     mainName,
@@ -843,8 +855,18 @@ function normalizeAnalysisCharacter(character: WhosWhoCharacter, index: number):
     firstAppearanceOffset: normalizeNonNegativeInt(character.firstAppearanceOffset),
     lastAppearanceOffset: normalizeNonNegativeInt(character.lastAppearanceOffset),
     mentionCount: normalizeNonNegativeInt(character.mentionCount),
+    ...(typeof character.speakingLineCount === 'number'
+      ? { speakingLineCount: normalizeNonNegativeInt(character.speakingLineCount) }
+      : {}),
+    ...(typeof character.totalRelationCount === 'number'
+      ? { totalRelationCount: normalizeNonNegativeInt(character.totalRelationCount) }
+      : {}),
     firstAppearance: normalizeAnalysisLocation(character.firstAppearance),
     lastAppearance: normalizeAnalysisLocation(character.lastAppearance),
+    ...(rawDescription.length > 0 ? { descriptionSoFar: rawDescription } : {}),
+    ...(rawDescription.length > 0 && descriptionSource !== undefined
+      ? { descriptionSource }
+      : {}),
   };
 }
 
