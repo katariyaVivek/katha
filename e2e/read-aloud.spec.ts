@@ -1624,6 +1624,79 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
       .toContain('Paragraph 6 describes');
   });
 
+  test('starts read-aloud from the new page after stopping and turning pages within the same chapter', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'long-tide-same-chapter-turn.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createMultiPageReflowEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+
+    // Switch to paginated mode so Next turns pages within Chapter 1
+    await page.locator('#reading-mode').selectOption('paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain('Paragraph 1 describes');
+
+    // Advance a couple of sentences on the first page
+    for (let step = 0; step < 2; step += 1) {
+      expect(await finishCurrentUtterance(page)).toBe(true);
+      await expect
+        .poll(async () => (await inspectActiveHighlight(page)).text)
+        .toContain(`Paragraph ${step + 2} describes`);
+    }
+
+    // Stop read-aloud
+    await page.locator('#read-aloud-stop').click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Turn to another page within the same chapter (Section 1 of 2)
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    const getSavedOffset = async (): Promise<number> =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem('katha:reading-position-journal');
+        if (!raw) return -1;
+        const journal = JSON.parse(raw) as {
+          activeBookId: string | null;
+          positions: Record<string, { sectionIndex: number; characterOffset: number }>;
+        };
+        if (!journal.activeBookId) return -1;
+        return journal.positions[journal.activeBookId]?.characterOffset ?? -1;
+      });
+
+    const offsetBeforeTurn = await getSavedOffset();
+    await page.locator('#next-section').click();
+    await expect.poll(getSavedOffset).toBeGreaterThan(offsetBeforeTurn);
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    // Restart read-aloud and verify it begins from a sentence on the new page rather than Paragraph 3
+    const spokenCountBeforeRestart = (await getSpeechStubSnapshot(page)).spoken.length;
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).spoken.length)
+      .toBeGreaterThan(spokenCountBeforeRestart);
+
+    const restartedText = (await getSpeechStubSnapshot(page)).spoken[spokenCountBeforeRestart]?.text ?? '';
+    const restartedMatch = /Paragraph (\d+) describes/.exec(restartedText);
+    expect(restartedMatch).not.toBeNull();
+    const restartedParagraph = Number(restartedMatch![1]);
+    expect(restartedParagraph).toBeGreaterThan(3);
+
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain(`Paragraph ${restartedParagraph} describes`);
+  });
+
   test('preserves >= 4.5:1 contrast on nested inline elements and links in active EPUB 3 SMIL highlights across high-contrast and forced-colors, and honors Highlight Off under forced colors', async ({
     page,
   }) => {
