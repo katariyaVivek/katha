@@ -1059,13 +1059,14 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     page,
     offlineGuard,
   }) => {
-    let releaseOpenAiTest: (() => void) | null = null;
+    let releaseOpenAiTest!: () => void;
+    const openAiTestReleased = new Promise<void>((resolve) => {
+      releaseOpenAiTest = resolve;
+    });
     const openAiTestStarted = new Promise<void>((resolve) => {
       void page.route('https://api.openai.com/v1/models', async (route) => {
         resolve();
-        await new Promise<void>((done) => {
-          releaseOpenAiTest = done;
-        });
+        await openAiTestReleased;
         await route.fulfill({
           status: 200,
           contentType: 'application/json',
@@ -1130,7 +1131,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
 
     // Even if the deferred OpenAI response completes later, Google stays clean and unconfigured
-    releaseOpenAiTest?.();
+    releaseOpenAiTest();
     await page.waitForTimeout(100);
     await expect(page.locator('#ai-illustrations-test-status')).toBeHidden();
     await expect(page.locator('#ai-illustrations-test-error')).toBeHidden();
