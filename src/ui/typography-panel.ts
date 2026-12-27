@@ -485,7 +485,7 @@ export function createTypographyPanel(
   aiKeyInput.setAttribute('spellcheck', 'false');
   aiKeyInput.setAttribute('autocapitalize', 'off');
   aiKeyInput.setAttribute('placeholder', 'sk-ant-...');
-  aiKeyInput.setAttribute('aria-describedby', 'ai-disclosure-summary');
+  aiKeyInput.setAttribute('aria-describedby', 'ai-disclosure-summary ai-key-error');
 
   const aiKeyError = document.createElement('p');
   aiKeyError.id = 'ai-key-error';
@@ -520,6 +520,9 @@ export function createTypographyPanel(
   illustrationsSection.className = 'ai-illustrations-section';
   illustrationsSection.setAttribute('aria-labelledby', 'ai-illustrations-heading');
 
+  const illustrationsHeadingWrapper = document.createElement('h3');
+  illustrationsHeadingWrapper.className = 'ai-subsection-title';
+
   let illustrationsExpanded = false;
   const illustrationsHeading = document.createElement('button');
   illustrationsHeading.id = 'ai-illustrations-heading';
@@ -528,6 +531,7 @@ export function createTypographyPanel(
   illustrationsHeading.textContent = 'Illustrations';
   illustrationsHeading.setAttribute('aria-expanded', 'false');
   illustrationsHeading.setAttribute('aria-controls', 'ai-illustrations-content');
+  illustrationsHeadingWrapper.append(illustrationsHeading);
 
   const illustrationsContent = document.createElement('div');
   illustrationsContent.id = 'ai-illustrations-content';
@@ -750,7 +754,7 @@ export function createTypographyPanel(
   illustrationsKeyInput.setAttribute('spellcheck', 'false');
   illustrationsKeyInput.setAttribute('autocapitalize', 'off');
   illustrationsKeyInput.setAttribute('placeholder', getImageProviderOption(DEFAULT_IMAGE_PROVIDER).keyPlaceholder);
-  illustrationsKeyInput.setAttribute('aria-describedby', 'ai-illustrations-disclosure');
+  illustrationsKeyInput.setAttribute('aria-describedby', 'ai-illustrations-disclosure ai-illustrations-key-error');
 
   const illustrationsKeyError = document.createElement('p');
   illustrationsKeyError.id = 'ai-illustrations-key-error';
@@ -792,12 +796,24 @@ export function createTypographyPanel(
     illustrationsKeyForm,
   );
 
-  illustrationsSection.append(illustrationsHeading, illustrationsContent);
+  illustrationsSection.append(illustrationsHeadingWrapper, illustrationsContent);
 
   aiSettings.append(illustrationsSection);
   aiPanel.append(aiStatus, aiRequestCount, aiSettings);
 
   root.append(header, displayPanel, aiPanel);
+
+  const clearAiKeyError = (): void => {
+    aiKeyError.textContent = '';
+    aiKeyError.hidden = true;
+    aiKeyInput.removeAttribute('aria-invalid');
+  };
+
+  const clearIllustrationsKeyError = (): void => {
+    illustrationsKeyError.textContent = '';
+    illustrationsKeyError.hidden = true;
+    illustrationsKeyInput.removeAttribute('aria-invalid');
+  };
 
   const syncTabs = (focusTab = false): void => {
     const isDisplay = activeTab === 'display';
@@ -812,8 +828,10 @@ export function createTypographyPanel(
     if (isDisplay) {
       aiKeyInput.value = '';
       aiKeyInput.type = 'text';
+      clearAiKeyError();
       illustrationsKeyInput.value = '';
       illustrationsKeyInput.type = 'text';
+      clearIllustrationsKeyError();
     } else {
       aiKeyInput.type = 'password';
       illustrationsKeyInput.type = 'password';
@@ -1017,6 +1035,15 @@ export function createTypographyPanel(
     callbacks.onToggleIllustrationsEnabled?.(illustrationsEnableCheckbox.checked);
   });
 
+  illustrationsKeyInput.addEventListener('input', () => {
+    if (
+      illustrationsKeyInput.value.trim().length > 0 &&
+      (!illustrationsKeyError.hidden || illustrationsKeyInput.getAttribute('aria-invalid') !== null)
+    ) {
+      clearIllustrationsKeyError();
+    }
+  });
+
   illustrationsKeyForm.addEventListener('submit', (event) => {
     event.preventDefault();
     const trimmed = illustrationsKeyInput.value.trim();
@@ -1027,17 +1054,13 @@ export function createTypographyPanel(
       illustrationsKeyInput.focus();
       return;
     }
-    illustrationsKeyError.textContent = '';
-    illustrationsKeyError.hidden = true;
-    illustrationsKeyInput.removeAttribute('aria-invalid');
+    clearIllustrationsKeyError();
     illustrationsKeyInput.value = '';
     callbacks.onSaveIllustrationKey?.(trimmed);
   });
 
   illustrationsRemoveButton.addEventListener('click', () => {
-    illustrationsKeyError.textContent = '';
-    illustrationsKeyError.hidden = true;
-    illustrationsKeyInput.removeAttribute('aria-invalid');
+    clearIllustrationsKeyError();
     illustrationsKeyInput.value = '';
     callbacks.onRemoveIllustrationKey?.();
     illustrationsKeyInput.focus();
@@ -1058,6 +1081,15 @@ export function createTypographyPanel(
     callbacks.onToggleAiEnabled?.(aiEnableCheckbox.checked);
   });
 
+  aiKeyInput.addEventListener('input', () => {
+    if (
+      aiKeyInput.value.trim().length > 0 &&
+      (!aiKeyError.hidden || aiKeyInput.getAttribute('aria-invalid') !== null)
+    ) {
+      clearAiKeyError();
+    }
+  });
+
   aiKeyForm.addEventListener('submit', (event) => {
     event.preventDefault();
     const trimmed = aiKeyInput.value.trim();
@@ -1068,17 +1100,13 @@ export function createTypographyPanel(
       aiKeyInput.focus();
       return;
     }
-    aiKeyError.textContent = '';
-    aiKeyError.hidden = true;
-    aiKeyInput.removeAttribute('aria-invalid');
+    clearAiKeyError();
     aiKeyInput.value = '';
     callbacks.onSaveAiKey?.(trimmed);
   });
 
   aiRemoveButton.addEventListener('click', () => {
-    aiKeyError.textContent = '';
-    aiKeyError.hidden = true;
-    aiKeyInput.removeAttribute('aria-invalid');
+    clearAiKeyError();
     aiKeyInput.value = '';
     callbacks.onRemoveAiKey?.();
     aiKeyInput.focus();
@@ -1168,8 +1196,10 @@ export function createTypographyPanel(
       if (hidden) {
         aiKeyInput.value = '';
         aiKeyInput.type = 'text';
+        clearAiKeyError();
         illustrationsKeyInput.value = '';
         illustrationsKeyInput.type = 'text';
+        clearIllustrationsKeyError();
       } else {
         aiKeyInput.type = activeTab === 'ai' ? 'password' : 'text';
         illustrationsKeyInput.type = activeTab === 'ai' ? 'password' : 'text';
