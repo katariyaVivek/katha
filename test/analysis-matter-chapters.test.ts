@@ -216,6 +216,39 @@ describe('Front and back matter detection (offline, rule-based)', () => {
     expect(maskedText).not.toContain('Cedric Halcyon');
     expect(maskedText.indexOf('Maren Halstead')).toBe(text.indexOf('Maren Halstead'));
   });
+
+  it('does not mask mid-story chapters when a wrapped prose line contains words like "contents." or "illustrations."', () => {
+    const text = [
+      'CHAPTER I.',
+      '',
+      'Maren Halstead opened the sealed dispatch and examined its',
+      'contents.',
+      'Corbin Vane stood beside the harbour wall and waited for her reply.',
+      'Tamsin Rowan brought the lantern down the stone steps.',
+    ].join('\n');
+
+    const { maskedText, excludedSpans } = maskNonStoryMatter(text);
+    expect(excludedSpans).toHaveLength(0);
+    expect(maskedText).toBe(text);
+  });
+
+  it('does not misclassify a long wrapped pre-chapter prose essay as a title page', () => {
+    const text = [
+      'Notes on the coastal tides by Clara Aldridge.',
+      'The lantern keeper watches the harbour mouth each autumn.',
+      'Every tide leaves fresh salt along the weathered timber.',
+      'Old charts remain useful even when the shoals shift.',
+      'Sailors still trust the bell tower in heavy fog.',
+      'Maren Halstead remembered these lessons throughout the voyage.',
+      '',
+      'CHAPTER I.',
+      '',
+      'Corbin Vane arrived at dawn.',
+    ].join('\n');
+
+    const { excludedSpans } = maskNonStoryMatter(text);
+    expect(excludedSpans.some((s) => s.category === 'title-page')).toBe(false);
+  });
 });
 
 describe('In-file chapter heading splitting', () => {

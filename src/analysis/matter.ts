@@ -197,6 +197,11 @@ function classifyHeadingLine(trimmed: string): SegmentHeadingKind {
   if (trimmed.length > 120) {
     return 'none';
   }
+  // Real section headings never begin with a lowercase letter (prevents wrapped
+  // prose lines like "contents." or "illustrations." from splitting a chapter).
+  if (/^[a-z]/.test(trimmed)) {
+    return 'none';
+  }
   if (END_OF_STORY_MARKER_RE.test(trimmed)) {
     return 'end-of-story';
   }
@@ -236,6 +241,8 @@ function isLikelyTitlePageOrImprintBlock(
 
   // Never classify narrative prose or dialogue as a title page or imprint
   let narrativeProseLines = 0;
+  let proseSentenceEnds = 0;
+  let totalChars = 0;
   let hasDialogue = false;
   let hasByAuthor = false;
   let hasCredit = false;
@@ -247,6 +254,7 @@ function isLikelyTitlePageOrImprintBlock(
 
   for (const line of nonEmpty) {
     const t = line.trimmed;
+    totalChars += t.length;
     if (DIALOGUE_QUOTE_RE.test(t)) {
       hasDialogue = true;
     }
@@ -254,17 +262,24 @@ function isLikelyTitlePageOrImprintBlock(
     if (t.length > 120 && /[.!?]\s+[A-Z]/.test(t)) {
       narrativeProseLines += 1;
     }
-    if (BY_AUTHOR_LINE_RE.test(t)) {
+    const isByAuthor = BY_AUTHOR_LINE_RE.test(t);
+    const isCredit = TITLE_PAGE_CREDIT_RE.test(t);
+    const isImprint = IMPRINT_LINE_RE.test(t);
+    const isCityOrYear = CITY_OR_YEAR_LINE_RE.test(t);
+    if (isByAuthor) {
       hasByAuthor = true;
     }
-    if (TITLE_PAGE_CREDIT_RE.test(t)) {
+    if (isCredit) {
       hasCredit = true;
     }
-    if (IMPRINT_LINE_RE.test(t)) {
+    if (isImprint) {
       hasImprint = true;
     }
-    if (CITY_OR_YEAR_LINE_RE.test(t)) {
+    if (isCityOrYear) {
       hasCityOrYear = true;
+    }
+    if (!isByAuthor && !isCredit && !isImprint && !isCityOrYear && /[a-z][.!?](?:\s|$)/.test(t)) {
+      proseSentenceEnds += 1;
     }
     if (normBookTitle.length >= 3 && t.toLowerCase().includes(normBookTitle)) {
       matchesTitleOrAuthor = true;
@@ -274,7 +289,7 @@ function isLikelyTitlePageOrImprintBlock(
     }
   }
 
-  if (hasDialogue || narrativeProseLines >= 2) {
+  if (hasDialogue || narrativeProseLines >= 2 || totalChars > 1200 || (!hasImprint && proseSentenceEnds >= 4)) {
     return null;
   }
   // Reject if a single long narrative paragraph (> 180 chars) without strong imprint/title cues
@@ -562,12 +577,16 @@ export function detectNonStoryMatter(
     }
 
     if (seg.headingKind === 'contents') {
-      spans.push({ start: segStartOffset, end: segEndOffset, category: 'contents' });
+      if (!seenStoryChapter || seenEndOfStory) {
+        spans.push({ start: segStartOffset, end: segEndOffset, category: 'contents' });
+      }
       continue;
     }
 
     if (seg.headingKind === 'illustrations') {
-      spans.push({ start: segStartOffset, end: segEndOffset, category: 'illustrations' });
+      if (!seenStoryChapter || seenEndOfStory) {
+        spans.push({ start: segStartOffset, end: segEndOffset, category: 'illustrations' });
+      }
       continue;
     }
 
@@ -587,10 +606,12 @@ export function detectNonStoryMatter(
     }
 
     if (seg.headingKind === 'preface') {
-      const headingLine = segLines[0]!;
-      const bodyLines = segLines.slice(1);
-      if (isNonAuthorPrefaceBlock(headingLine, bodyLines, inferredAuthors)) {
-        spans.push({ start: segStartOffset, end: segEndOffset, category: 'non-author-preface' });
+      if (!seenStoryChapter || seenEndOfStory) {
+        const headingLine = segLines[0]!;
+        const bodyLines = segLines.slice(1);
+        if (isNonAuthorPrefaceBlock(headingLine, bodyLines, inferredAuthors)) {
+          spans.push({ start: segStartOffset, end: segEndOffset, category: 'non-author-preface' });
+        }
       }
       continue;
     }

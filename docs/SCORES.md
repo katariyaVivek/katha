@@ -80,8 +80,8 @@ Speaker accuracy is the share of dialogue quotations attributed to the right gro
 
 | Split | Novels | Speaker Accuracy | Speaker Accuracy (AI) | Character Recall | Character Precision | Character F1 | Map Edge Agreement | Map Edge Agreement (AI) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 60.8% (`0.607632`) | 60.8% (`0.607632`) | 66.5% (`0.665309`) | 28.3% (`0.283037`) | 39.7% (`0.397127`) | 32.3% (`0.322682`) | 32.3% (`0.322682`) |
-| Dev | 25 | 59.8% (`0.598237`) | 59.8% (`0.598237`) | 67.3% (`0.672962`) | 27.2% (`0.271691`) | 38.7% (`0.3871`) | 33.1% (`0.330654`) | 33.1% (`0.330654`) |
+| **Overall** | 28 | 60.8% (`0.607686`) | 60.8% (`0.607686`) | 66.5% (`0.665309`) | 28.3% (`0.282895`) | 39.7% (`0.396988`) | 32.3% (`0.323077`) | 32.3% (`0.323077`) |
+| Dev | 25 | 59.8% (`0.598295`) | 59.8% (`0.598295`) | 67.3% (`0.672962`) | 27.2% (`0.271523`) | 38.7% (`0.38693`) | 33.1% (`0.331098`) | 33.1% (`0.331098`) |
 | Held-out | 3 | 71.1% (`0.71056`) | 71.1% (`0.71056`) | 63.1% (`0.630631`) | 37.9% (`0.378882`) | 47.3% (`0.473366`) | 24.0% (`0.239521`) | 24.0% (`0.239521`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
@@ -94,7 +94,7 @@ Speaker accuracy is the share of dialogue quotations attributed to the right gro
 | Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 84.8% | `0.84792` |
 | Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 84.0% | `0.840301` |
 | Daisy Miller (`DaisyMiller`) | dev | 79.8% | `0.798182` |
-| `Emma` | dev | 61.5% | `0.614564` |
+| `Emma` | dev | 61.6% | `0.615819` |
 | Hard Times (`HardTimes`) | dev | 67.3% | `0.672649` |
 | Howards End (`HowardsEnd`) | dev | 62.4% | `0.624328` |
 | Mansfield Park (`MansfieldPark`) | dev | 59.4% | `0.593777` |

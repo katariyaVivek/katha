@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.607632,
+    "value": 0.607686,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.598237,
+    "value": 0.598295,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -36,11 +36,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ai": {
-    "value": 0.607632,
+    "value": 0.607686,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ai.dev": {
-    "value": 0.598237,
+    "value": 0.598295,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ai.heldOut": {
@@ -60,11 +60,11 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.283037,
+    "value": 0.282895,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.271691,
+    "value": 0.271523,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
@@ -72,11 +72,11 @@
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.397127,
+    "value": 0.396988,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.3871,
+    "value": 0.38693,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
@@ -84,11 +84,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.322682,
+    "value": 0.323077,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.330654,
+    "value": 0.331098,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -120,7 +120,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Emma": {
-    "value": 0.614564,
+    "value": 0.615819,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
@@ -208,11 +208,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai": {
-    "value": 0.322682,
+    "value": 0.323077,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai.dev": {
-    "value": 0.330654,
+    "value": 0.331098,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai.heldOut": {
