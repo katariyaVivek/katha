@@ -2127,7 +2127,12 @@ main#app:focus-visible {
 }
 
 .whos-who-map-panel {
-  overflow: hidden;
+  margin: -0.25rem;
+  padding: 0.25rem;
+  background: var(--surface);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
 }
 
 .whos-who-map-legend {
@@ -2141,6 +2146,7 @@ main#app:focus-visible {
   font-size: 0.78rem;
   line-height: 1.3;
   color: var(--muted);
+  background: var(--surface);
 }
 
 .whos-who-map-legend-item {
@@ -2288,19 +2294,24 @@ main#app:focus-visible {
   font-weight: 700;
   line-height: 1.3;
   color: var(--fg);
+  background: var(--surface);
+}
+
+.whos-who-map-panel > .whos-who-empty,
+.whos-who-family-panel > .whos-who-empty {
+  background: var(--surface);
 }
 
 .whos-who-map-list {
   list-style: none;
   display: flex;
   flex-direction: column;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
   min-height: 0;
   gap: 0.45rem;
-  margin: -0.25rem;
-  padding: 0.25rem;
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  margin: 0;
+  padding: 0;
+  overflow-y: visible;
 }
 
 .whos-who-map-list-item {
@@ -2338,10 +2349,12 @@ main#app:focus-visible {
 .whos-who-illustrations-section {
   display: flex;
   flex-direction: column;
+  flex: 0 0 auto;
   gap: 0.45rem;
   margin-top: 0.75rem;
   padding-top: 0.65rem;
   border-top: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .whos-who-illustrations-heading {
@@ -2428,7 +2441,15 @@ main#app:focus-visible {
   font-size: 0.8rem;
 }
 
-.whos-who-family-panel,
+.whos-who-family-panel {
+  margin: -0.25rem;
+  padding: 0.25rem;
+  background: var(--surface);
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+}
+
 .whos-who-timeline-panel {
   overflow: hidden;
 }
@@ -2945,6 +2966,15 @@ foliate-fxl.katha-foliate-view {
   .highlights-panel,
   .whos-who-panel {
     gap: 0.4rem;
+  }
+
+  .whos-who-map-panel,
+  .whos-who-family-panel {
+    min-height: 0;
+  }
+
+  .whos-who-map-canvas {
+    overflow-x: auto;
   }
 
   .bookmarks-heading,

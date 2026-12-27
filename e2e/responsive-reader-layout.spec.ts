@@ -509,4 +509,214 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
     expect(result.text).toBe('Loaded after resize.');
     expect(pageErrors).toEqual([]);
   });
+
+  test("640x360 (200% zoom) and 360x640 (mobile) scroll Who's who Map and Family tabpanels without horizontal page overflow", async ({
+    browser,
+  }, testInfo) => {
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-1212-4343-8565-787878787878</dc:identifier>
+    <dc:title>Benbow Household</dc:title>
+    <dc:creator>Robert Louis Stevenson</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: At the Benbow Inn</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: At the Bristol Docks</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: At the Benbow Inn</title></head>
+  <body>
+    <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, lock the parlor shutters at the Benbow Inn.</p>
+    <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the hearth.</p>
+    <p>Mr. Arthur Hawkins warned Jim Hawkins and Mrs. Sarah Hawkins that rough weather was coming.</p>
+    <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>
+    <p>"Right away, Billy Bones," replied Jim Hawkins.</p>
+    <p>Dr. Livesey rode in from the village and warned Billy Bones to keep his temper.</p>
+  </body>
+</html>`;
+
+    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2: At the Bristol Docks</title></head>
+  <body>
+    <h1>Chapter 2: At the Bristol Docks</h1>
+    <p>Morning light settled over the Bristol harbor as the crew prepared to sail.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    const cases = [
+      { width: 640, height: 360, minViewportHeight: 130 },
+      { width: 360, height: 640, minViewportHeight: 140 },
+    ] as const;
+
+    const baseURL = testInfo.project.use.baseURL;
+
+    for (const vp of cases) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: vp.width, height: vp.height },
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+
+        await page.locator('#epub-file-input').setInputFiles({
+          name: `benbow-household-${vp.width}x${vp.height}.epub`,
+          mimeType: 'application/epub+zip',
+          buffer: epubBuffer,
+        });
+        await expect(page.getByRole('heading', { level: 1, name: 'Benbow Household' })).toBeVisible();
+        await waitForChapterFrameWithText(page, 'Jim Hawkins helped his mother');
+        await page.locator('#next-section').click();
+        await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+
+        await page.locator('#whos-who-toggle').click();
+        await expect(page.locator('#whos-who-panel')).toBeVisible();
+        await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
+
+        const assertScrollsIntoPanelView = async (panelSelector: string, targetSelector: string) => {
+          return page.evaluate(
+            ({ panelSel, targetSel }) => {
+              const panel = document.querySelector<HTMLElement>(panelSel);
+              const target = document.querySelector<HTMLElement>(targetSel);
+              if (!panel || !target) {
+                throw new Error(`Missing ${panelSel} or ${targetSel}`);
+              }
+              target.scrollIntoView({ block: 'nearest' });
+              const panelRect = panel.getBoundingClientRect();
+              const targetRect = target.getBoundingClientRect();
+              return {
+                scrollTop: panel.scrollTop,
+                scrollHeight: panel.scrollHeight,
+                clientHeight: panel.clientHeight,
+                panelTop: panelRect.top,
+                panelBottom: panelRect.bottom,
+                targetTop: targetRect.top,
+                targetBottom: targetRect.bottom,
+                targetHeight: targetRect.height,
+              };
+            },
+            { panelSel: panelSelector, targetSel: targetSelector },
+          );
+        };
+
+        // Map tabpanel
+        await page.locator('#whos-who-tab-map').click();
+        await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+        await expect(page.locator('#whos-who-map-list li')).not.toHaveCount(0);
+
+        const mapStyle = await page.locator('#whos-who-tabpanel-map').evaluate((el) => {
+          const style = getComputedStyle(el);
+          return {
+            overflowY: style.overflowY,
+            overflowX: style.overflowX,
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+          };
+        });
+        expect(mapStyle.overflowY).toBe('auto');
+        expect(mapStyle.overflowX).toBe('hidden');
+        expect(mapStyle.scrollHeight).toBeGreaterThan(mapStyle.clientHeight);
+
+        const mapMetrics = await measureReaderLayout(page);
+        expect(mapMetrics.scrollWidth).toBeLessThanOrEqual(vp.width);
+        expect(mapMetrics.viewportBottom).toBeLessThanOrEqual(vp.height);
+        expect(mapMetrics.viewportHeight).toBeGreaterThanOrEqual(vp.minViewportHeight);
+
+        for (const selector of [
+          '#whos-who-map-list-heading',
+          '#whos-who-map-list li.whos-who-map-list-item',
+          '#whos-who-illustrations-heading',
+        ]) {
+          const pos = await assertScrollsIntoPanelView('#whos-who-tabpanel-map', selector);
+          expect(pos.scrollTop).toBeGreaterThan(0);
+          expect(pos.targetHeight).toBeGreaterThan(0);
+          expect(pos.targetTop).toBeLessThan(pos.panelBottom);
+          expect(pos.targetBottom).toBeGreaterThan(pos.panelTop);
+        }
+
+        // Family tabpanel
+        await page.locator('#whos-who-tab-family').click();
+        await expect(page.locator('#whos-who-family-svg')).toBeVisible();
+        await expect(page.locator('#whos-who-family-list li')).not.toHaveCount(0);
+
+        const familyStyle = await page.locator('#whos-who-tabpanel-family').evaluate((el) => {
+          const style = getComputedStyle(el);
+          return {
+            overflowY: style.overflowY,
+            overflowX: style.overflowX,
+            scrollHeight: el.scrollHeight,
+            clientHeight: el.clientHeight,
+          };
+        });
+        expect(familyStyle.overflowY).toBe('auto');
+        expect(familyStyle.overflowX).toBe('hidden');
+        expect(familyStyle.scrollHeight).toBeGreaterThan(familyStyle.clientHeight);
+
+        const familyMetrics = await measureReaderLayout(page);
+        expect(familyMetrics.scrollWidth).toBeLessThanOrEqual(vp.width);
+        expect(familyMetrics.viewportBottom).toBeLessThanOrEqual(vp.height);
+        expect(familyMetrics.viewportHeight).toBeGreaterThanOrEqual(vp.minViewportHeight);
+
+        for (const selector of [
+          '#whos-who-family-list-heading',
+          '#whos-who-family-list li.whos-who-map-list-item',
+        ]) {
+          const pos = await assertScrollsIntoPanelView('#whos-who-tabpanel-family', selector);
+          expect(pos.scrollTop).toBeGreaterThan(0);
+          expect(pos.targetHeight).toBeGreaterThan(0);
+          expect(pos.targetTop).toBeLessThan(pos.panelBottom);
+          expect(pos.targetBottom).toBeGreaterThan(pos.panelTop);
+        }
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
 });
