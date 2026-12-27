@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { checkAccessibility, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { openMoreMenu, openReadingSettings } from './toolbar-helpers';
 
 function createReflowableThemeEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -218,11 +219,13 @@ test.describe('reading themes', () => {
     // Fresh load has no explicit data-theme attribute
     await expect(page.locator('html')).not.toHaveAttribute('data-theme');
 
-    const settingsToggle = page.getByRole('button', { name: 'Reading settings' });
+    const moreButton = page.locator('#more-menu-button');
     const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
 
-    // Open Reading settings via keyboard
-    await settingsToggle.focus();
+    // Open Reading settings via keyboard through More menu
+    await moreButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#typography-toggle')).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(settingsPanel).toBeVisible();
 
@@ -306,7 +309,7 @@ test.describe('reading themes', () => {
         fg: 'rgb(44, 33, 21)',
       });
 
-    await settingsToggle.click();
+    await openReadingSettings(page);
     await expect(settingsPanel.getByLabel('Theme', { exact: true })).toHaveValue('sepia');
 
     // Reset defaults clears data-theme and removes theme from persisted preferences
@@ -363,7 +366,7 @@ test.describe('reading themes', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'Warm lantern light spilled across the cobblestones');
 
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     const themeSelect = page.getByLabel('Theme', { exact: true });
     // Reflects OS dark default so switching to Light triggers a real change
     await expect(themeSelect).toHaveValue('dark');
@@ -396,8 +399,9 @@ test.describe('reading themes', () => {
       textColor: getComputedStyle(document.getElementById('plate-text')!).color,
     }));
 
-    const settingsToggle = page.getByRole('button', { name: 'Reading settings' });
+    const settingsToggle = page.locator('#typography-toggle');
     const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+    await openMoreMenu(page);
     await expect(settingsToggle).toBeEnabled();
     await settingsToggle.click();
     await expect(settingsPanel).toBeVisible();
@@ -451,7 +455,7 @@ test.describe('reading themes', () => {
         await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
         await waitForChapterFrameWithText(page, 'Warm lantern light spilled across the cobblestones');
 
-        await page.getByRole('button', { name: 'Reading settings' }).click();
+        await openReadingSettings(page);
         const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
         await expect(settingsPanel).toBeVisible();
 
@@ -520,7 +524,7 @@ test.describe('reading themes', () => {
         'Warm lantern light spilled across the cobblestones',
       );
 
-      await page.getByRole('button', { name: 'Reading settings' }).click();
+      await openReadingSettings(page);
       await page.getByLabel('Theme', { exact: true }).selectOption('sepia');
       await expect(page.locator('html')).toHaveAttribute('data-theme', 'sepia');
 
@@ -628,7 +632,7 @@ test.describe('reading themes', () => {
       'Callout note with light publisher background.',
     );
 
-    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await openReadingSettings(page);
     const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
     await expect(settingsPanel).toBeVisible();
     const themeSelect = settingsPanel.getByLabel('Theme', { exact: true });
@@ -780,7 +784,7 @@ test.describe('reading themes', () => {
         )
         .toEqual({ bg: 'rgb(255, 255, 255)', fg: 'rgb(0, 0, 0)' });
 
-      await page.getByRole('button', { name: 'Reading settings' }).click();
+      await openReadingSettings(page);
       const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
       await expect(settingsPanel).toBeVisible();
 
@@ -882,31 +886,36 @@ test.describe('reading themes', () => {
       await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
       await waitForChapterFrameWithText(page, 'Warm lantern light spilled across the cobblestones');
 
-      const typographyBtn = page.locator('#typography-toggle');
       const tocBtn = page.locator('#toc-toggle');
       const bookmarkBtn = page.locator('#bookmark-toggle');
+      const searchBtn = page.locator('#search-toggle');
 
-      await typographyBtn.click();
-      await expect(typographyBtn).toHaveAttribute('aria-expanded', 'true');
       await bookmarkBtn.click();
       await expect(bookmarkBtn).toHaveAttribute('aria-pressed', 'true');
-      await expect(tocBtn).toHaveAttribute('aria-expanded', 'false');
 
-      const themeSelect = page.locator('#typography-theme');
       for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
-        await themeSelect.selectOption(theme);
+        await openReadingSettings(page);
+        await page.locator('#typography-theme').selectOption(theme);
         await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+
+        await tocBtn.click();
+        await expect(tocBtn).toHaveAttribute('aria-expanded', 'true');
+        await expect(searchBtn).toHaveAttribute('aria-expanded', 'false');
 
         const styles = await page.evaluate(() => {
           const read = (selector: string) => {
             const el = document.querySelector(selector)!;
             const cs = getComputedStyle(el);
-            return { bg: cs.backgroundColor, fg: cs.color };
+            let bg = cs.backgroundColor;
+            if (bg === 'rgba(0, 0, 0, 0)' || bg === 'transparent') {
+              bg = getComputedStyle(document.documentElement).backgroundColor;
+            }
+            return { bg, fg: cs.color };
           };
           return {
-            expanded: read('#typography-toggle'),
+            expanded: read('#toc-toggle'),
             pressed: read('#bookmark-toggle'),
-            inactive: read('#toc-toggle'),
+            inactive: read('#search-toggle'),
           };
         });
 
@@ -917,8 +926,8 @@ test.describe('reading themes', () => {
         expect(contrastRatio(parseRgb(styles.pressed.bg), parseRgb(styles.inactive.bg))).toBeGreaterThanOrEqual(4.5);
 
         // Hovering an expanded button preserves its inverted active background
-        await typographyBtn.hover();
-        const hoveredBg = await typographyBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
+        await tocBtn.hover();
+        const hoveredBg = await tocBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
         expect(hoveredBg).toBe(styles.expanded.bg);
         await page.mouse.move(0, 0);
       }
@@ -945,9 +954,9 @@ test.describe('reading themes', () => {
         return {
           highlightBg,
           highlightFg,
-          expanded: read('#typography-toggle'),
+          expanded: read('#toc-toggle'),
           pressed: read('#bookmark-toggle'),
-          inactive: read('#toc-toggle'),
+          inactive: read('#search-toggle'),
         };
       });
 

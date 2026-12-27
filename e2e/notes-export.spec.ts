@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility } from './a11y';
 import { expect, test } from './fixtures';
+import { openNotesTab, openReadingSettings } from './toolbar-helpers';
 
 function createExportTestEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -95,34 +96,33 @@ test.describe('Offline Markdown export for bookmarks and highlights', () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await openEpubBuffer(page, createExportTestEpub(), 'moby-export-empty.epub');
 
-    // Bookmarks panel: button is visible and disabled before any annotations exist
-    await page.locator('#bookmarks-toggle').click();
-    const bookmarksExport = page.locator('#bookmarks-export-button');
-    await expect(bookmarksExport).toBeVisible();
-    await expect(bookmarksExport).toHaveText('Export notes');
-    await expect(bookmarksExport).toBeDisabled();
+    // Notes panel (Bookmarks tab): button is visible and disabled before any annotations exist
+    await openNotesTab(page, 'bookmarks');
+    const notesExport = page.locator('#notes-export-button');
+    await expect(notesExport).toBeVisible();
+    await expect(notesExport).toHaveText('Export notes');
+    await expect(notesExport).toBeDisabled();
 
-    // Highlights panel: button is also visible and disabled
-    await page.locator('#highlights-toggle').click();
-    const highlightsExport = page.locator('#highlights-export-button');
-    await expect(highlightsExport).toBeVisible();
-    await expect(highlightsExport).toHaveText('Export notes');
-    await expect(highlightsExport).toBeDisabled();
+    // Highlights tab: button remains visible and disabled
+    await openNotesTab(page, 'highlights');
+    await expect(notesExport).toBeVisible();
+    await expect(notesExport).toHaveText('Export notes');
+    await expect(notesExport).toBeDisabled();
 
-    // Save a bookmark: both panels' export buttons become enabled
+    // Save a bookmark: Export notes button becomes enabled across tabs
     await page.locator('#bookmark-toggle').click();
-    await expect(highlightsExport).toBeEnabled();
+    await expect(notesExport).toBeEnabled();
 
-    await page.locator('#bookmarks-toggle').click();
-    await expect(bookmarksExport).toBeEnabled();
+    await openNotesTab(page, 'bookmarks');
+    await expect(notesExport).toBeEnabled();
 
     // Focus Export notes button, then remove the last annotation via Alt+B shortcut
-    await bookmarksExport.focus();
-    await expect(bookmarksExport).toBeFocused();
+    await notesExport.focus();
+    await expect(notesExport).toBeFocused();
     await page.keyboard.press('Alt+b');
 
-    await expect(bookmarksExport).toBeDisabled();
-    await expect(page.locator('#bookmarks-heading')).toBeFocused();
+    await expect(notesExport).toBeDisabled();
+    await expect(page.locator('#notes-heading')).toBeFocused();
   });
 
   test('downloads UTF-8 Markdown offline via pointer and keyboard with title, author, bookmarks, highlights, notes, and polite status announcement', async ({
@@ -135,8 +135,8 @@ test.describe('Offline Markdown export for bookmarks and highlights', () => {
     await page.locator('#bookmark-toggle').click();
     await expect(page.locator('#status-region')).toContainText('Bookmarked');
 
-    // Open Highlights panel, select the opening sentence ("Call me Ishmael."), and save with a multiline note
-    await page.locator('#highlights-toggle').click();
+    // Open Notes panel (Highlights tab), select the opening sentence ("Call me Ishmael."), and save with a multiline note
+    await openNotesTab(page, 'highlights');
     await page.locator('#highlight-select-current').click();
     await page.locator('#highlight-select-next').click();
     await expect(page.locator('#highlight-selection-preview')).toContainText('Call me Ishmael.');
@@ -145,12 +145,12 @@ test.describe('Offline Markdown export for bookmarks and highlights', () => {
     await page.locator('#highlight-save-button').click();
     await expect(page.locator('#highlights-list .highlight-item')).toHaveCount(1);
 
-    // Activate Export notes from Highlights panel by pointer
-    const highlightsExport = page.locator('#highlights-export-button');
-    await expect(highlightsExport).toBeEnabled();
+    // Activate Export notes from Highlights tab by pointer
+    const notesExport = page.locator('#notes-export-button');
+    await expect(notesExport).toBeEnabled();
     const [pointerDownload] = await Promise.all([
       page.waitForEvent('download'),
-      highlightsExport.click(),
+      notesExport.click(),
     ]);
 
     expect(pointerDownload.suggestedFilename()).toBe('moby-dick-or-the-whale-notes.md');
@@ -172,12 +172,11 @@ test.describe('Offline Markdown export for bookmarks and highlights', () => {
       'Exported 1 bookmark and 1 highlight to moby-dick-or-the-whale-notes.md.',
     );
 
-    // Activate Export notes from Bookmarks panel by keyboard (Enter)
-    await page.locator('#bookmarks-toggle').click();
-    const bookmarksExport = page.locator('#bookmarks-export-button');
-    await expect(bookmarksExport).toBeEnabled();
-    await bookmarksExport.focus();
-    await expect(bookmarksExport).toBeFocused();
+    // Activate Export notes from Bookmarks tab by keyboard (Enter)
+    await openNotesTab(page, 'bookmarks');
+    await expect(notesExport).toBeEnabled();
+    await notesExport.focus();
+    await expect(notesExport).toBeFocused();
 
     const [keyboardDownload] = await Promise.all([
       page.waitForEvent('download'),
@@ -207,8 +206,8 @@ test.describe('Offline Markdown export for bookmarks and highlights', () => {
 
       await openEpubBuffer(page, createExportTestEpub(), 'moby-export-a11y.epub');
       await page.locator('#bookmark-toggle').click();
-      await page.locator('#highlights-toggle').click();
-      await expect(page.locator('#highlights-export-button')).toBeEnabled();
+      await openNotesTab(page, 'highlights');
+      await expect(page.locator('#notes-export-button')).toBeEnabled();
 
       await page.mouse.click(0, 0);
       await checkAccessibility(page, testInfo, mode);
@@ -220,12 +219,12 @@ test.describe('Offline Markdown export for bookmarks and highlights', () => {
       await page.setViewportSize({ width: 1280, height: 720 });
       await openEpubBuffer(page, createExportTestEpub(), `moby-export-${theme}.epub`);
 
-      await page.locator('#typography-toggle').click();
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption(theme);
 
       await page.locator('#bookmark-toggle').click();
-      await page.locator('#highlights-toggle').click();
-      await expect(page.locator('#highlights-export-button')).toBeEnabled();
+      await openNotesTab(page, 'highlights');
+      await expect(page.locator('#notes-export-button')).toBeEnabled();
 
       await page.mouse.click(0, 0);
       await checkAccessibility(page, testInfo, {

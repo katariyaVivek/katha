@@ -394,52 +394,48 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await expect(page.getByRole('heading', { level: 1, name: 'Harbor Keyboard Almanac' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'First beacon sentence on the stone pier.');
 
-    // 2. Reader toolbar accessibility tree + getByRole() for every control
+    // 2. Reader toolbar and footer accessibility tree + getByRole() for every control
     const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
     await expect(toolbar).toBeVisible();
     const toolbarSnapshot = await toolbar.ariaSnapshot();
     expect(toolbarSnapshot).toContain('button "Back to library"');
     expect(toolbarSnapshot).toContain('button "Table of contents"');
-    expect(toolbarSnapshot).toContain('button "Reading settings"');
     expect(toolbarSnapshot).toContain('button "Search"');
-    expect(toolbarSnapshot).toContain('button "Bookmark"');
-    expect(toolbarSnapshot).toContain('button "Bookmarks"');
-    expect(toolbarSnapshot).toContain('button "Highlights"');
-    expect(toolbarSnapshot).toContain('button "Who\'s who"');
     expect(toolbarSnapshot).toContain('button "Read aloud"');
-    expect(toolbarSnapshot).toContain('combobox "Layout"');
-    expect(toolbarSnapshot).toContain('option "Scrolled"');
-    expect(toolbarSnapshot).toContain('option "Paginated"');
-    expect(toolbarSnapshot).toContain('button "Previous section"');
-    expect(toolbarSnapshot).toContain('button "Next section"');
+    expect(toolbarSnapshot).toContain('button "Who\'s who"');
+    expect(toolbarSnapshot).toContain('button "Bookmark"');
+    expect(toolbarSnapshot).toContain('button "Notes"');
+    expect(toolbarSnapshot).toContain('button "More"');
+
+    const footerNav = page.getByRole('navigation', { name: 'Reading navigation' });
+    await expect(footerNav).toBeVisible();
+    const footerSnapshot = await footerNav.ariaSnapshot();
+    expect(footerSnapshot).toContain('button "Previous section"');
+    expect(footerSnapshot).toContain('button "Next section"');
 
     const backToLibrary = toolbar.getByRole('button', { name: 'Back to library' });
     const tocToggle = toolbar.getByRole('button', { name: 'Table of contents' });
-    const typographyToggle = toolbar.getByRole('button', { name: 'Reading settings' });
     const searchToggle = toolbar.getByRole('button', { name: 'Search' });
-    const bookmarkToggle = toolbar.getByRole('button', { name: 'Bookmark', exact: true });
-    const bookmarksToggle = toolbar.getByRole('button', { name: 'Bookmarks', exact: true });
-    const highlightsToggle = toolbar.getByRole('button', { name: 'Highlights' });
-    const whosWhoToggle = toolbar.getByRole('button', { name: "Who's who" });
     const readAloudToggle = toolbar.getByRole('button', { name: 'Read aloud' });
-    const layoutSelect = toolbar.getByRole('combobox', { name: 'Layout' });
-    const prevSection = toolbar.getByRole('button', { name: 'Previous section' });
-    const nextSection = toolbar.getByRole('button', { name: 'Next section' });
+    const whosWhoToggle = toolbar.getByRole('button', { name: "Who's who" });
+    const bookmarkToggle = toolbar.getByRole('button', { name: 'Bookmark', exact: true });
+    const notesToggle = toolbar.getByRole('button', { name: 'Notes', exact: true });
+    const moreMenuButton = toolbar.getByRole('button', { name: 'More' });
+    const prevSection = footerNav.getByRole('button', { name: 'Previous section' });
+    const nextSection = footerNav.getByRole('button', { name: 'Next section' });
 
     await expect(backToLibrary).toBeVisible();
     await expect(tocToggle).toBeVisible();
-    await expect(typographyToggle).toBeVisible();
     await expect(searchToggle).toBeVisible();
-    await expect(bookmarkToggle).toBeVisible();
-    await expect(bookmarksToggle).toBeVisible();
-    await expect(highlightsToggle).toBeVisible();
-    await expect(whosWhoToggle).toBeVisible();
     await expect(readAloudToggle).toBeVisible();
-    await expect(layoutSelect).toBeVisible();
+    await expect(whosWhoToggle).toBeVisible();
+    await expect(bookmarkToggle).toBeVisible();
+    await expect(notesToggle).toBeVisible();
+    await expect(moreMenuButton).toBeVisible();
     await expect(prevSection).toBeDisabled();
     await expect(nextSection).toBeEnabled();
 
-    // Keyboard-only section navigation and layout switch
+    // Keyboard-only section navigation and layout switch via More menu
     await nextSection.focus();
     await page.keyboard.press('Enter');
     await waitForChapterFrameWithText(page, 'Fourth tide sentence near the breakwater.');
@@ -449,12 +445,31 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await page.keyboard.press('Space');
     await waitForChapterFrameWithText(page, 'First beacon sentence on the stone pier.');
 
-    await layoutSelect.focus();
+    await moreMenuButton.focus();
+    await page.keyboard.press('Enter');
+    const moreMenu = page.getByRole('menu', { name: 'More' });
+    await expect(moreMenu).toBeVisible();
+    const moreSnapshot = await moreMenu.ariaSnapshot();
+    expect(moreSnapshot).toContain('menuitem "Reading settings"');
+    expect(moreSnapshot).toContain('menuitemradio "Scrolled"');
+    expect(moreSnapshot).toContain('menuitemradio "Paginated"');
+    expect(moreSnapshot).toContain('menuitem "Illustrate this scene"');
+
+    // Navigate to Paginated menuitemradio with ArrowDown and activate with Enter
     await page.keyboard.press('ArrowDown');
-    await expect(layoutSelect).toHaveValue('paginated');
-    await expect(toolbar.getByRole('button', { name: 'Next page' })).toBeVisible();
-    await page.keyboard.press('ArrowUp');
-    await expect(layoutSelect).toHaveValue('scrolled');
+    await page.keyboard.press('ArrowDown');
+    await expect(moreMenu.getByRole('menuitemradio', { name: 'Paginated' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(moreMenu).toBeHidden();
+    await expect(footerNav.getByRole('button', { name: 'Next page' })).toBeVisible();
+
+    // Switch back to Scrolled via More menu keyboard navigation
+    await moreMenuButton.focus();
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('ArrowDown');
+    await expect(moreMenu.getByRole('menuitemradio', { name: 'Scrolled' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(footerNav.getByRole('button', { name: 'Next section' })).toBeVisible();
 
     await assertKeyboardTabTraversal(page, 'reader toolbar');
 
@@ -548,14 +563,15 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await expect(tocPanel).toBeHidden();
     await expect(tocToggle).toBeFocused();
 
-    // --- Typography panel ---
-    const typographyToggle = toolbar.getByRole('button', { name: 'Reading settings' });
-    await typographyToggle.focus();
+    // --- Typography panel (via More menu) ---
+    const moreMenuButton = toolbar.getByRole('button', { name: 'More' });
+    await moreMenuButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('menuitem', { name: 'Reading settings' })).toBeFocused();
     await page.keyboard.press('Space');
 
     const typographyPanel = page.getByRole('complementary', { name: 'Reading settings' });
     await expect(typographyPanel).toBeVisible();
-    await expect(typographyToggle).toHaveAttribute('aria-expanded', 'true');
 
     const typoSnapshot = await typographyPanel.ariaSnapshot();
     expect(typoSnapshot).toContain('combobox "Theme"');
@@ -604,7 +620,7 @@ test.describe('Keyboard and accessibility tree coverage', () => {
 
     await page.keyboard.press('Escape');
     await expect(typographyPanel).toBeHidden();
-    await expect(typographyToggle).toBeFocused();
+    await expect(moreMenuButton).toBeFocused();
 
     // --- Search panel ---
     const searchToggle = toolbar.getByRole('button', { name: 'Search' });
@@ -662,23 +678,25 @@ test.describe('Keyboard and accessibility tree coverage', () => {
       await expect(searchToggle).toBeFocused();
     });
 
-    // --- Bookmarks panel ---
+    // --- Notes panel (Bookmarks tab) ---
     const bookmarkToggle = toolbar.getByRole('button', { name: 'Bookmark', exact: true });
     await bookmarkToggle.focus();
     await page.keyboard.press('Space');
     await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
 
-    const bookmarksToggle = toolbar.getByRole('button', { name: 'Bookmarks', exact: true });
-    const bookmarksPanel = page.getByRole('complementary', { name: 'Bookmarks' });
-    await bookmarksToggle.focus();
+    const notesToggle = toolbar.getByRole('button', { name: 'Notes', exact: true });
+    const bookmarksPanel = page.getByRole('complementary', { name: 'Notes' });
+    await notesToggle.focus();
     await waitForPaginatorRelocateAfter(page, async () => {
       await page.keyboard.press('Enter');
       await expect(bookmarksPanel).toBeVisible();
-      await expect(bookmarksToggle).toHaveAttribute('aria-expanded', 'true');
+      await expect(notesToggle).toHaveAttribute('aria-expanded', 'true');
     });
 
     const bookmarksSnapshot = await bookmarksPanel.ariaSnapshot();
-    expect(bookmarksSnapshot).toContain('heading "Bookmarks"');
+    expect(bookmarksSnapshot).toContain('heading "Notes"');
+    expect(bookmarksSnapshot).toContain('tab "Bookmarks"');
+    expect(bookmarksSnapshot).toContain('tab "Highlights"');
     expect(bookmarksSnapshot).toContain('button "Chapter 1: Morning Beacon');
     expect(bookmarksSnapshot).toContain('button "Remove bookmark in Chapter 1: Morning Beacon: “');
 
@@ -702,7 +720,7 @@ test.describe('Keyboard and accessibility tree coverage', () => {
 
     await page.keyboard.press('Escape');
     await expect(bookmarksPanel).toBeHidden();
-    await expect(bookmarksToggle).toBeFocused();
+    await expect(notesToggle).toBeFocused();
   });
 
   test('Highlights panel and selection bar expose accessibility trees and operate via keyboard only', async ({
@@ -718,9 +736,9 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     );
 
     const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
-    const highlightsToggle = toolbar.getByRole('button', { name: 'Highlights' });
+    const highlightsToggle = toolbar.getByRole('button', { name: 'Notes' });
     const selectionBar = page.getByRole('region', { name: 'Highlight selection' });
-    const highlightsPanel = page.getByRole('complementary', { name: 'Highlights' });
+    const highlightsPanel = page.getByRole('complementary', { name: 'Notes' });
 
     // 1. Selection bar accessibility tree + getByRole() + keyboard-only Dismiss, Highlight, and Add note
     await selectTextInFrame(frame, '#opening', 0, 40);
@@ -1065,8 +1083,7 @@ test.describe('Keyboard and accessibility tree coverage', () => {
       'First fixed-layout plate.',
     );
 
-    const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
-    const zoomGroup = toolbar.getByRole('group', { name: 'Page zoom' });
+    const zoomGroup = page.getByRole('group', { name: 'Page zoom' });
     await expect(zoomGroup).toBeVisible();
 
     const zoomSnapshot = await zoomGroup.ariaSnapshot();

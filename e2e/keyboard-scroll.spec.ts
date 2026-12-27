@@ -336,8 +336,8 @@ test.describe('Keyboard scrolling and focusable reader viewport', () => {
         await expect(page.getByRole('heading', { level: 1, name: 'The Long Linkless Harbor' })).toBeVisible();
         await waitForChapterFrameWithText(page, 'Paragraph 30:');
 
-        // Focus the last toolbar button (Next section), then Tab into #reader-viewport
-        await page.getByRole('button', { name: 'Next section' }).focus();
+        // Focus the last top-toolbar button (More), then Tab into #reader-viewport
+        await page.getByRole('button', { name: 'More' }).focus();
         await page.keyboard.press('Tab');
         await expect(page.locator('#reader-viewport')).toBeFocused();
 

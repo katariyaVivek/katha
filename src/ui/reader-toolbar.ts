@@ -7,6 +7,7 @@ import {
   type ReadingLayout,
 } from '../renderer/contract';
 import type { ReadAloudState } from '../speech/read-aloud';
+import { createToolbarIcon, type ToolbarIconName } from './icons';
 
 export interface ReaderToolbarCallbacks {
   readonly onBackToLibrary: () => void;
@@ -15,6 +16,7 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleSettings?: () => void;
   readonly onToggleSearch?: () => void;
   readonly onToggleBookmark?: () => void;
+  readonly onToggleNotes?: () => void;
   readonly onToggleBookmarks?: () => void;
   readonly onToggleHighlights?: () => void;
   readonly onToggleWhosWho?: () => void;
@@ -40,6 +42,12 @@ export interface ToolbarNavigationState {
 
 export interface ReaderToolbar {
   readonly root: HTMLElement;
+  readonly footer: HTMLElement;
+  readonly moreMenuButton: HTMLButtonElement;
+  readonly moreMenu: HTMLElement;
+  attachTitleElement?(el: HTMLElement): void;
+  isMoreMenuOpen(): boolean;
+  closeMoreMenu(options?: { readonly restoreFocus?: boolean }): void;
   setLayoutValue(layout: ReadingLayout): void;
   setLayoutDisabled(disabled: boolean): void;
   setZoomVisible(visible: boolean): void;
@@ -53,6 +61,8 @@ export interface ReaderToolbar {
   focusSearchToggle(): void;
   setBookmarked(bookmarked: boolean): void;
   focusBookmarkToggle(): void;
+  setNotesExpanded(expanded: boolean): void;
+  focusNotesToggle(): void;
   setBookmarksExpanded(expanded: boolean): void;
   focusBookmarksToggle(): void;
   setHighlightsExpanded(expanded: boolean): void;
@@ -69,137 +79,333 @@ export interface ReaderToolbar {
   updateNavigationState(state: ToolbarNavigationState): void;
 }
 
+const NARROW_TOOLBAR_MEDIA_QUERY = '(max-width: 60rem)';
+
+function createIconLabelButton(options: {
+  readonly id: string;
+  readonly icon: ToolbarIconName;
+  readonly label: string;
+  readonly className?: string;
+  readonly iconAfter?: boolean;
+}): { readonly button: HTMLButtonElement; readonly labelEl: HTMLSpanElement } {
+  const button = document.createElement('button');
+  button.id = options.id;
+  button.type = 'button';
+  button.className = options.className ?? 'button reader-toolbar-button';
+
+  const iconEl = createToolbarIcon(options.icon);
+  const labelEl = document.createElement('span');
+  labelEl.className = 'toolbar-label';
+  labelEl.textContent = options.label;
+
+  if (options.iconAfter) {
+    button.append(labelEl, iconEl);
+  } else {
+    button.append(iconEl, labelEl);
+  }
+
+  return { button, labelEl };
+}
+
+function createMenuItemButton(options: {
+  readonly id: string;
+  readonly role: 'menuitem' | 'menuitemradio' | 'menuitemcheckbox';
+  readonly label: string;
+  readonly icon?: ToolbarIconName;
+}): { readonly button: HTMLButtonElement; readonly labelEl: HTMLSpanElement } {
+  const button = document.createElement('button');
+  button.id = options.id;
+  button.type = 'button';
+  button.className = 'reader-menu-item';
+  button.setAttribute('role', options.role);
+  button.tabIndex = -1;
+
+  if (options.icon) {
+    const iconEl = createToolbarIcon(options.icon, 'reader-menu-icon');
+    button.append(iconEl);
+  }
+
+  const labelEl = document.createElement('span');
+  labelEl.className = 'reader-menu-item-label';
+  labelEl.textContent = options.label;
+  button.append(labelEl);
+
+  return { button, labelEl };
+}
+
+function isElementEffectivelyHidden(el: HTMLElement): boolean {
+  if (el.hidden) {
+    return true;
+  }
+  if (typeof el.closest === 'function') {
+    const hiddenAncestor = el.closest('[hidden]');
+    if (hiddenAncestor && hiddenAncestor !== el && hiddenAncestor.id !== 'reader-more-menu') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
- * Renders the reader controls toolbar (`<nav class="reader-toolbar">`).
+ * Renders the compact reader controls toolbar (`<nav class="reader-toolbar">`)
+ * and slim navigation footer (`<nav class="reader-footer">`).
  */
 export function createReaderToolbar(
   initialLayout: ReadingLayout,
   callbacks: ReaderToolbarCallbacks,
 ): ReaderToolbar {
+  let currentLayout: ReadingLayout = initialLayout;
+  let layoutDisabled = false;
+  let illustrateEnabled = false;
+  let readAloudActive = false;
+  let moreMenuOpen = false;
+  let narrowMode = false;
+
   const root = document.createElement('nav');
   root.className = 'reader-toolbar';
   root.setAttribute('aria-label', 'Reader controls');
 
-  const backToLibraryButton = document.createElement('button');
-  backToLibraryButton.id = 'back-to-library';
-  backToLibraryButton.type = 'button';
-  backToLibraryButton.className = 'button';
-  backToLibraryButton.textContent = 'Back to library';
+  // Left group: Back to library + optional Go back + Book title slot
+  const leftGroup = document.createElement('div');
+  leftGroup.className = 'reader-toolbar-left';
 
-  const historyBackButton = document.createElement('button');
-  historyBackButton.id = 'history-back';
-  historyBackButton.type = 'button';
-  historyBackButton.className = 'button';
+  const { button: backToLibraryButton } = createIconLabelButton({
+    id: 'back-to-library',
+    icon: 'arrow-left',
+    label: 'Back to library',
+    className: 'button reader-toolbar-button reader-back-button',
+  });
+
+  const { button: historyBackButton } = createIconLabelButton({
+    id: 'history-back',
+    icon: 'history-back',
+    label: 'Go back',
+    className: 'button reader-toolbar-button reader-history-back-button',
+  });
   historyBackButton.setAttribute('aria-label', 'Go back to previous reading location');
-  historyBackButton.textContent = 'Go back';
 
-  const tocToggleButton = document.createElement('button');
-  tocToggleButton.id = 'toc-toggle';
-  tocToggleButton.type = 'button';
-  tocToggleButton.className = 'button';
+  const titleSlot = document.createElement('div');
+  titleSlot.className = 'reader-toolbar-title-slot';
+
+  leftGroup.append(backToLibraryButton, titleSlot);
+
+  // Primary actions group
+  const actionsGroup = document.createElement('div');
+  actionsGroup.className = 'reader-toolbar-actions';
+
+  const { button: tocToggleButton } = createIconLabelButton({
+    id: 'toc-toggle',
+    icon: 'toc',
+    label: 'Table of contents',
+  });
   tocToggleButton.setAttribute('aria-expanded', 'false');
   tocToggleButton.setAttribute('aria-controls', 'toc-panel');
-  tocToggleButton.textContent = 'Table of contents';
 
-  const settingsToggleButton = document.createElement('button');
-  settingsToggleButton.id = 'typography-toggle';
-  settingsToggleButton.type = 'button';
-  settingsToggleButton.className = 'button';
-  settingsToggleButton.setAttribute('aria-expanded', 'false');
-  settingsToggleButton.setAttribute('aria-controls', 'typography-panel');
-  settingsToggleButton.textContent = 'Reading settings';
-
-  const searchToggleButton = document.createElement('button');
-  searchToggleButton.id = 'search-toggle';
-  searchToggleButton.type = 'button';
-  searchToggleButton.className = 'button';
+  const { button: searchToggleButton } = createIconLabelButton({
+    id: 'search-toggle',
+    icon: 'search',
+    label: 'Search',
+  });
   searchToggleButton.setAttribute('aria-expanded', 'false');
   searchToggleButton.setAttribute('aria-controls', 'search-panel');
-  searchToggleButton.textContent = 'Search';
 
-  const bookmarkToggleButton = document.createElement('button');
-  bookmarkToggleButton.id = 'bookmark-toggle';
-  bookmarkToggleButton.type = 'button';
-  bookmarkToggleButton.className = 'button bookmark-toggle-button';
-  bookmarkToggleButton.setAttribute('aria-pressed', 'false');
-  bookmarkToggleButton.textContent = 'Bookmark';
-
-  const bookmarksToggleButton = document.createElement('button');
-  bookmarksToggleButton.id = 'bookmarks-toggle';
-  bookmarksToggleButton.type = 'button';
-  bookmarksToggleButton.className = 'button';
-  bookmarksToggleButton.setAttribute('aria-expanded', 'false');
-  bookmarksToggleButton.setAttribute('aria-controls', 'bookmarks-panel');
-  bookmarksToggleButton.textContent = 'Bookmarks';
-
-  const highlightsToggleButton = document.createElement('button');
-  highlightsToggleButton.id = 'highlights-toggle';
-  highlightsToggleButton.type = 'button';
-  highlightsToggleButton.className = 'button';
-  highlightsToggleButton.setAttribute('aria-expanded', 'false');
-  highlightsToggleButton.setAttribute('aria-controls', 'highlights-panel');
-  highlightsToggleButton.textContent = 'Highlights';
-
-  const whosWhoToggleButton = document.createElement('button');
-  whosWhoToggleButton.id = 'whos-who-toggle';
-  whosWhoToggleButton.type = 'button';
-  whosWhoToggleButton.className = 'button';
-  whosWhoToggleButton.setAttribute('aria-expanded', 'false');
-  whosWhoToggleButton.setAttribute('aria-controls', 'whos-who-panel');
-  whosWhoToggleButton.textContent = "Who's who";
-
-  const illustrateSceneButton = document.createElement('button');
-  illustrateSceneButton.id = 'illustrate-scene-button';
-  illustrateSceneButton.type = 'button';
-  illustrateSceneButton.className = 'button';
-  illustrateSceneButton.textContent = 'Illustrate this scene';
-  illustrateSceneButton.disabled = true;
-
-  const readAloudButton = document.createElement('button');
-  readAloudButton.id = 'read-aloud-toggle';
-  readAloudButton.type = 'button';
-  readAloudButton.className = 'button';
+  const { button: readAloudButton, labelEl: readAloudLabel } = createIconLabelButton({
+    id: 'read-aloud-toggle',
+    icon: 'read-aloud',
+    label: 'Read aloud',
+  });
   readAloudButton.setAttribute('aria-pressed', 'false');
-  readAloudButton.textContent = 'Read aloud';
 
-  const readAloudControlsToggle = document.createElement('button');
-  readAloudControlsToggle.id = 'read-aloud-settings-toggle';
-  readAloudControlsToggle.type = 'button';
-  readAloudControlsToggle.className = 'button';
+  const { button: readAloudControlsToggle } = createIconLabelButton({
+    id: 'read-aloud-settings-toggle',
+    icon: 'audio-controls',
+    label: 'Audio',
+  });
   readAloudControlsToggle.setAttribute('aria-expanded', 'false');
   readAloudControlsToggle.setAttribute('aria-controls', 'read-aloud-controls');
   readAloudControlsToggle.setAttribute('aria-label', 'Audio controls');
-  readAloudControlsToggle.textContent = 'Audio';
 
-  const modeGroup = document.createElement('div');
-  modeGroup.className = 'reader-mode-group';
+  const { button: whosWhoToggleButton } = createIconLabelButton({
+    id: 'whos-who-toggle',
+    icon: 'whos-who',
+    label: "Who's who",
+  });
+  whosWhoToggleButton.setAttribute('aria-expanded', 'false');
+  whosWhoToggleButton.setAttribute('aria-controls', 'whos-who-panel');
 
-  const modeLabel = document.createElement('label');
-  modeLabel.htmlFor = 'reading-mode';
-  modeLabel.className = 'reader-mode-label';
-  modeLabel.textContent = 'Layout';
+  const { button: bookmarkToggleButton } = createIconLabelButton({
+    id: 'bookmark-toggle',
+    icon: 'bookmark',
+    label: 'Bookmark',
+    className: 'button reader-toolbar-button bookmark-toggle-button',
+  });
+  bookmarkToggleButton.setAttribute('aria-pressed', 'false');
 
-  const readingModeSelect = document.createElement('select');
-  readingModeSelect.id = 'reading-mode';
-  readingModeSelect.className = 'select-control';
+  const { button: notesToggleButton } = createIconLabelButton({
+    id: 'notes-toggle',
+    icon: 'notes',
+    label: 'Notes',
+  });
+  notesToggleButton.setAttribute('aria-expanded', 'false');
+  notesToggleButton.setAttribute('aria-controls', 'notes-panel');
 
-  const scrolledOption = document.createElement('option');
-  scrolledOption.value = 'scrolled';
-  scrolledOption.textContent = 'Scrolled';
+  // More menu (WAI-ARIA Menu Button pattern)
+  const moreContainer = document.createElement('div');
+  moreContainer.className = 'reader-more-container';
 
-  const paginatedOption = document.createElement('option');
-  paginatedOption.value = 'paginated';
-  paginatedOption.textContent = 'Paginated';
+  const { button: moreMenuButton } = createIconLabelButton({
+    id: 'more-menu-button',
+    icon: 'more',
+    label: 'More',
+    className: 'button reader-toolbar-button reader-more-button',
+  });
+  moreMenuButton.setAttribute('aria-haspopup', 'menu');
+  moreMenuButton.setAttribute('aria-expanded', 'false');
+  moreMenuButton.setAttribute('aria-controls', 'reader-more-menu');
+
+  const moreMenu = document.createElement('div');
+  moreMenu.id = 'reader-more-menu';
+  moreMenu.className = 'reader-more-menu';
+  moreMenu.setAttribute('role', 'menu');
+  moreMenu.setAttribute('aria-labelledby', moreMenuButton.id);
+  moreMenu.hidden = true;
+
+  // Narrow-viewport overflow items inside More menu (hidden on desktop)
+  const { button: menuSearchItem } = createMenuItemButton({
+    id: 'menu-search-toggle',
+    role: 'menuitem',
+    label: 'Search',
+    icon: 'search',
+  });
+  menuSearchItem.hidden = true;
+
+  const { button: menuReadAloudItem, labelEl: menuReadAloudLabel } = createMenuItemButton({
+    id: 'menu-read-aloud-toggle',
+    role: 'menuitem',
+    label: 'Read aloud',
+    icon: 'read-aloud',
+  });
+  menuReadAloudItem.hidden = true;
+
+  const { button: menuAudioControlsItem } = createMenuItemButton({
+    id: 'menu-read-aloud-settings-toggle',
+    role: 'menuitem',
+    label: 'Audio controls',
+    icon: 'audio-controls',
+  });
+  menuAudioControlsItem.hidden = true;
+
+  const { button: menuWhosWhoItem } = createMenuItemButton({
+    id: 'menu-whos-who-toggle',
+    role: 'menuitem',
+    label: "Who's who",
+    icon: 'whos-who',
+  });
+  menuWhosWhoItem.hidden = true;
+
+  const { button: menuNotesItem } = createMenuItemButton({
+    id: 'menu-notes-toggle',
+    role: 'menuitem',
+    label: 'Notes',
+    icon: 'notes',
+  });
+  menuNotesItem.hidden = true;
+
+  const overflowSeparator = document.createElement('div');
+  overflowSeparator.className = 'reader-menu-separator';
+  overflowSeparator.setAttribute('role', 'separator');
+  overflowSeparator.hidden = true;
+
+  // Always-in-More items: Reading settings, Layout (menuitemradio group), Illustrate this scene
+  const { button: settingsToggleButton } = createMenuItemButton({
+    id: 'typography-toggle',
+    role: 'menuitem',
+    label: 'Reading settings',
+    icon: 'settings',
+  });
+
+  const layoutSeparator = document.createElement('div');
+  layoutSeparator.className = 'reader-menu-separator';
+  layoutSeparator.setAttribute('role', 'separator');
+
+  const layoutGroup = document.createElement('div');
+  layoutGroup.className = 'reader-menu-group';
+  layoutGroup.setAttribute('role', 'group');
+  layoutGroup.setAttribute('aria-label', 'Layout');
+
+  const layoutGroupLabel = document.createElement('span');
+  layoutGroupLabel.className = 'reader-menu-group-label';
+  layoutGroupLabel.setAttribute('aria-hidden', 'true');
+  layoutGroupLabel.textContent = 'Layout';
+
+  const { button: layoutScrolledItem } = createMenuItemButton({
+    id: 'layout-scrolled',
+    role: 'menuitemradio',
+    label: 'Scrolled',
+    icon: 'check',
+  });
+  layoutScrolledItem.setAttribute('aria-checked', initialLayout === 'scrolled' ? 'true' : 'false');
+
+  const { button: layoutPaginatedItem } = createMenuItemButton({
+    id: 'layout-paginated',
+    role: 'menuitemradio',
+    label: 'Paginated',
+    icon: 'check',
+  });
+  layoutPaginatedItem.setAttribute('aria-checked', initialLayout === 'paginated' ? 'true' : 'false');
 
   const modeHint = document.createElement('span');
   modeHint.id = 'reading-mode-hint';
-  modeHint.className = 'reader-mode-hint';
+  modeHint.className = 'reader-menu-hint';
+  modeHint.setAttribute('aria-hidden', 'true');
   modeHint.textContent = 'Fixed layout';
   modeHint.hidden = true;
 
-  readingModeSelect.append(scrolledOption, paginatedOption);
-  readingModeSelect.value = initialLayout;
-  modeGroup.append(modeLabel, readingModeSelect, modeHint);
+  layoutGroup.append(layoutGroupLabel, layoutScrolledItem, layoutPaginatedItem, modeHint);
+
+  const illustrateSeparator = document.createElement('div');
+  illustrateSeparator.className = 'reader-menu-separator';
+  illustrateSeparator.setAttribute('role', 'separator');
+
+  const { button: illustrateSceneButton } = createMenuItemButton({
+    id: 'illustrate-scene-button',
+    role: 'menuitem',
+    label: 'Illustrate this scene',
+    icon: 'illustrate',
+  });
+  illustrateSceneButton.setAttribute('aria-disabled', 'true');
+
+  moreMenu.append(
+    menuSearchItem,
+    menuReadAloudItem,
+    menuAudioControlsItem,
+    menuWhosWhoItem,
+    menuNotesItem,
+    overflowSeparator,
+    settingsToggleButton,
+    layoutSeparator,
+    layoutGroup,
+    illustrateSeparator,
+    illustrateSceneButton,
+  );
+  moreContainer.append(moreMenuButton, moreMenu);
+
+  actionsGroup.append(
+    tocToggleButton,
+    searchToggleButton,
+    readAloudButton,
+    whosWhoToggleButton,
+    bookmarkToggleButton,
+    notesToggleButton,
+    moreContainer,
+  );
+
+  root.append(leftGroup, actionsGroup);
+
+  // Slim footer bar for section/page navigation and optional fixed-layout zoom
+  const footer = document.createElement('nav');
+  footer.className = 'reader-footer';
+  footer.setAttribute('aria-label', 'Reading navigation');
 
   let zoomVisible = false;
   let currentZoom: FixedLayoutZoom = DEFAULT_FIXED_LAYOUT_ZOOM;
@@ -244,6 +450,146 @@ export function createReaderToolbar(
 
   zoomGroup.append(zoomOutButton, zoomResetButton, zoomFitWidthButton, zoomInButton, zoomValue);
 
+  const navGroup = document.createElement('div');
+  navGroup.className = 'reader-nav-group';
+
+  const { button: prevSectionButton, labelEl: prevSectionLabel } = createIconLabelButton({
+    id: 'prev-section',
+    icon: 'arrow-left',
+    label: 'Previous section',
+    className: 'button reader-footer-button',
+  });
+
+  const sectionIndicator = document.createElement('span');
+  sectionIndicator.id = 'section-indicator';
+  sectionIndicator.className = 'section-indicator';
+  sectionIndicator.textContent = 'Section 1 of 1';
+
+  const { button: nextSectionButton, labelEl: nextSectionLabel } = createIconLabelButton({
+    id: 'next-section',
+    icon: 'arrow-right',
+    label: 'Next section',
+    className: 'button reader-footer-button',
+    iconAfter: true,
+  });
+
+  navGroup.append(prevSectionButton, sectionIndicator, nextSectionButton);
+  footer.append(navGroup);
+
+  const allMenuItems: readonly HTMLButtonElement[] = [
+    menuSearchItem,
+    menuReadAloudItem,
+    menuAudioControlsItem,
+    menuWhosWhoItem,
+    menuNotesItem,
+    settingsToggleButton,
+    layoutScrolledItem,
+    layoutPaginatedItem,
+    illustrateSceneButton,
+  ];
+
+  const getVisibleMenuItems = (): HTMLButtonElement[] =>
+    allMenuItems.filter((item) => !isElementEffectivelyHidden(item));
+
+  const syncNarrowCollapse = (): void => {
+    searchToggleButton.hidden = narrowMode;
+    readAloudButton.hidden = narrowMode;
+    whosWhoToggleButton.hidden = narrowMode;
+    notesToggleButton.hidden = narrowMode;
+
+    if (readAloudActive) {
+      if (narrowMode) {
+        if (readAloudControlsToggle.parentNode === actionsGroup && typeof readAloudControlsToggle.remove === 'function') {
+          readAloudControlsToggle.remove();
+        }
+      } else if (readAloudControlsToggle.parentNode !== actionsGroup) {
+        if (typeof actionsGroup.insertBefore === 'function' && whosWhoToggleButton.parentNode === actionsGroup) {
+          actionsGroup.insertBefore(readAloudControlsToggle, whosWhoToggleButton);
+        } else {
+          actionsGroup.append(readAloudControlsToggle);
+        }
+      }
+    }
+
+    menuSearchItem.hidden = !narrowMode;
+    menuReadAloudItem.hidden = !narrowMode;
+    menuAudioControlsItem.hidden = !(narrowMode && readAloudActive);
+    menuWhosWhoItem.hidden = !narrowMode;
+    menuNotesItem.hidden = !narrowMode;
+    overflowSeparator.hidden = !narrowMode;
+  };
+
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const mql = window.matchMedia(NARROW_TOOLBAR_MEDIA_QUERY);
+    narrowMode = mql.matches;
+    const handleMediaChange = (event: MediaQueryListEvent): void => {
+      narrowMode = event.matches;
+      syncNarrowCollapse();
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleMediaChange);
+    }
+  }
+  syncNarrowCollapse();
+
+  const focusMenuItem = (target: HTMLButtonElement | undefined): void => {
+    if (!target) {
+      return;
+    }
+    for (const item of allMenuItems) {
+      item.tabIndex = item === target ? 0 : -1;
+    }
+    target.focus();
+  };
+
+  const openMoreMenu = (focusTarget: 'first' | 'last' | 'none' = 'first'): void => {
+    moreMenuOpen = true;
+    moreMenu.hidden = false;
+    moreMenuButton.setAttribute('aria-expanded', 'true');
+    const items = getVisibleMenuItems();
+    if (items.length === 0) {
+      return;
+    }
+    const target = focusTarget === 'last' ? items[items.length - 1] : items[0];
+    if (focusTarget === 'none') {
+      for (const item of allMenuItems) {
+        item.tabIndex = item === target ? 0 : -1;
+      }
+      return;
+    }
+    focusMenuItem(target);
+  };
+
+  const closeMoreMenu = (options?: { readonly restoreFocus?: boolean }): void => {
+    if (!moreMenuOpen) {
+      return;
+    }
+    moreMenuOpen = false;
+    moreMenu.hidden = true;
+    moreMenuButton.setAttribute('aria-expanded', 'false');
+    for (const item of allMenuItems) {
+      item.tabIndex = -1;
+    }
+    if (options?.restoreFocus) {
+      moreMenuButton.focus();
+    }
+  };
+
+  const syncLayoutRadioStates = (): void => {
+    layoutScrolledItem.setAttribute('aria-checked', currentLayout === 'scrolled' ? 'true' : 'false');
+    layoutPaginatedItem.setAttribute('aria-checked', currentLayout === 'paginated' ? 'true' : 'false');
+  };
+
+  const selectLayout = (nextLayout: ReadingLayout): void => {
+    if (layoutDisabled) {
+      return;
+    }
+    currentLayout = nextLayout;
+    syncLayoutRadioStates();
+    closeMoreMenu({ restoreFocus: true });
+    callbacks.onLayoutChange(nextLayout);
+  };
+
   const stepZoom = (delta: number): number => {
     const base = typeof currentZoom === 'number' ? currentZoom : 1;
     const stepped = Math.round((base + delta) * 100) / 100;
@@ -253,14 +599,14 @@ export function createReaderToolbar(
   const syncZoomControls = (): void => {
     zoomGroup.hidden = !zoomVisible;
     if (zoomVisible) {
-      if (zoomGroup.parentNode !== root) {
-        if (typeof root.insertBefore === 'function' && navGroup.parentNode === root) {
-          root.insertBefore(zoomGroup, navGroup);
+      if (zoomGroup.parentNode !== footer) {
+        if (typeof footer.insertBefore === 'function' && navGroup.parentNode === footer) {
+          footer.insertBefore(zoomGroup, navGroup);
         } else {
-          root.append(zoomGroup);
+          footer.append(zoomGroup);
         }
       }
-    } else if (zoomGroup.parentNode === root && typeof zoomGroup.remove === 'function') {
+    } else if (zoomGroup.parentNode === footer && typeof zoomGroup.remove === 'function') {
       zoomGroup.remove();
     }
     zoomResetButton.disabled = !zoomVisible;
@@ -295,81 +641,202 @@ export function createReaderToolbar(
       zoomInButton.disabled = nextInDisabled;
     }
   };
-  const navGroup = document.createElement('div');
-  navGroup.className = 'reader-nav-group';
-
-  const prevSectionButton = document.createElement('button');
-  prevSectionButton.id = 'prev-section';
-  prevSectionButton.type = 'button';
-  prevSectionButton.className = 'button';
-  prevSectionButton.textContent = 'Previous section';
-
-  const sectionIndicator = document.createElement('span');
-  sectionIndicator.id = 'section-indicator';
-  sectionIndicator.className = 'section-indicator';
-  sectionIndicator.textContent = 'Section 1 of 1';
-
-  const nextSectionButton = document.createElement('button');
-  nextSectionButton.id = 'next-section';
-  nextSectionButton.type = 'button';
-  nextSectionButton.className = 'button';
-  nextSectionButton.textContent = 'Next section';
-
-  navGroup.append(prevSectionButton, sectionIndicator, nextSectionButton);
-  root.append(
-    backToLibraryButton,
-    tocToggleButton,
-    settingsToggleButton,
-    searchToggleButton,
-    bookmarkToggleButton,
-    bookmarksToggleButton,
-    highlightsToggleButton,
-    whosWhoToggleButton,
-    illustrateSceneButton,
-    readAloudButton,
-    modeGroup,
-    navGroup,
-  );
   syncZoomControls();
 
+  // Primary bar button listeners
   backToLibraryButton.addEventListener('click', callbacks.onBackToLibrary);
   historyBackButton.addEventListener('click', () => {
     callbacks.onHistoryBack?.();
   });
-  tocToggleButton.addEventListener('click', callbacks.onToggleToc);
-  settingsToggleButton.addEventListener('click', () => {
-    callbacks.onToggleSettings?.();
+  tocToggleButton.addEventListener('click', () => {
+    closeMoreMenu();
+    callbacks.onToggleToc();
   });
   searchToggleButton.addEventListener('click', () => {
+    closeMoreMenu();
     callbacks.onToggleSearch?.();
   });
-  bookmarkToggleButton.addEventListener('click', () => {
-    callbacks.onToggleBookmark?.();
-  });
-  bookmarksToggleButton.addEventListener('click', () => {
-    callbacks.onToggleBookmarks?.();
-  });
-  highlightsToggleButton.addEventListener('click', () => {
-    callbacks.onToggleHighlights?.();
-  });
-  whosWhoToggleButton.addEventListener('click', () => {
-    callbacks.onToggleWhosWho?.();
-  });
-  illustrateSceneButton.addEventListener('click', () => {
-    if (!illustrateSceneButton.disabled) {
-      callbacks.onIllustrateScene?.();
-    }
-  });
   readAloudButton.addEventListener('click', () => {
+    closeMoreMenu();
     callbacks.onToggleReadAloud?.();
   });
   readAloudControlsToggle.addEventListener('click', () => {
+    closeMoreMenu();
     callbacks.onToggleReadAloudControls?.();
   });
-  readingModeSelect.addEventListener('change', () => {
-    const nextLayout: ReadingLayout = readingModeSelect.value === 'paginated' ? 'paginated' : 'scrolled';
-    callbacks.onLayoutChange(nextLayout);
+  whosWhoToggleButton.addEventListener('click', () => {
+    closeMoreMenu();
+    callbacks.onToggleWhosWho?.();
   });
+  bookmarkToggleButton.addEventListener('click', () => {
+    closeMoreMenu();
+    callbacks.onToggleBookmark?.();
+  });
+  const handleToggleNotes = (): void => {
+    if (callbacks.onToggleNotes) {
+      callbacks.onToggleNotes();
+    } else {
+      callbacks.onToggleBookmarks?.();
+    }
+  };
+  notesToggleButton.addEventListener('click', () => {
+    closeMoreMenu();
+    handleToggleNotes();
+  });
+
+  // More menu trigger button events (WAI-ARIA Menu Button pattern)
+  moreMenuButton.addEventListener('click', () => {
+    if (moreMenuOpen) {
+      closeMoreMenu();
+    } else {
+      openMoreMenu('first');
+    }
+  });
+  moreMenuButton.addEventListener('keydown', (event) => {
+    if (event.key === 'ArrowDown' || event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      openMoreMenu('first');
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      openMoreMenu('last');
+    }
+  });
+
+  // Menu item activation handlers
+  menuSearchItem.addEventListener('click', () => {
+    closeMoreMenu();
+    callbacks.onToggleSearch?.();
+  });
+  menuReadAloudItem.addEventListener('click', () => {
+    closeMoreMenu({ restoreFocus: true });
+    callbacks.onToggleReadAloud?.();
+  });
+  menuAudioControlsItem.addEventListener('click', () => {
+    closeMoreMenu({ restoreFocus: true });
+    callbacks.onToggleReadAloudControls?.();
+  });
+  menuWhosWhoItem.addEventListener('click', () => {
+    closeMoreMenu();
+    callbacks.onToggleWhosWho?.();
+  });
+  menuNotesItem.addEventListener('click', () => {
+    closeMoreMenu();
+    handleToggleNotes();
+  });
+  settingsToggleButton.addEventListener('click', () => {
+    if (settingsToggleButton.getAttribute('aria-disabled') === 'true') {
+      return;
+    }
+    closeMoreMenu();
+    callbacks.onToggleSettings?.();
+  });
+  layoutScrolledItem.addEventListener('click', () => {
+    selectLayout('scrolled');
+  });
+  layoutPaginatedItem.addEventListener('click', () => {
+    selectLayout('paginated');
+  });
+  illustrateSceneButton.addEventListener('click', () => {
+    if (!illustrateEnabled) {
+      return;
+    }
+    closeMoreMenu({ restoreFocus: true });
+    callbacks.onIllustrateScene?.();
+  });
+
+  // Menu keyboard navigation (WAI-ARIA Menu Button pattern)
+  moreMenu.addEventListener('keydown', (event) => {
+    if (!moreMenuOpen) {
+      return;
+    }
+    const items = getVisibleMenuItems();
+    if (items.length === 0) {
+      return;
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const currentIndex = items.findIndex((item) => item === activeEl);
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % items.length : 0;
+      focusMenuItem(items[nextIndex]);
+      return;
+    }
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      const prevIndex = currentIndex >= 0 ? (currentIndex - 1 + items.length) % items.length : items.length - 1;
+      focusMenuItem(items[prevIndex]);
+      return;
+    }
+    if (event.key === 'Home') {
+      event.preventDefault();
+      focusMenuItem(items[0]);
+      return;
+    }
+    if (event.key === 'End') {
+      event.preventDefault();
+      focusMenuItem(items[items.length - 1]);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeMoreMenu({ restoreFocus: true });
+      return;
+    }
+    if (event.key === 'Tab') {
+      closeMoreMenu();
+      return;
+    }
+    if (event.key === 'Enter' || event.key === ' ') {
+      const focusedItem = currentIndex >= 0 ? items[currentIndex] : null;
+      if (focusedItem) {
+        event.preventDefault();
+        if (focusedItem.getAttribute('aria-disabled') !== 'true') {
+          focusedItem.click();
+        }
+      }
+      return;
+    }
+    if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const char = event.key.toLowerCase();
+      const startIndex = currentIndex >= 0 ? currentIndex + 1 : 0;
+      for (let offset = 0; offset < items.length; offset += 1) {
+        const candidate = items[(startIndex + offset) % items.length];
+        const text = (candidate?.textContent ?? '').trim().toLowerCase();
+        if (text.startsWith(char)) {
+          event.preventDefault();
+          focusMenuItem(candidate);
+          return;
+        }
+      }
+    }
+  });
+
+  // Close More menu on outside click or focus leaving container
+  if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('pointerdown', (event) => {
+      if (!moreMenuOpen) {
+        return;
+      }
+      const target = event.target;
+      if (typeof Node !== 'undefined' && target instanceof Node && moreContainer.contains(target)) {
+        return;
+      }
+      closeMoreMenu();
+    });
+  }
+  moreContainer.addEventListener('focusout', (event) => {
+    if (!moreMenuOpen) {
+      return;
+    }
+    const related = (event as FocusEvent).relatedTarget;
+    if (related && typeof Node !== 'undefined' && related instanceof Node && !moreContainer.contains(related)) {
+      closeMoreMenu();
+    }
+  });
+
+  // Zoom and navigation footer listeners
   zoomOutButton.addEventListener('click', () => {
     const nextZoom = stepZoom(-FIXED_LAYOUT_ZOOM_STEP);
     if (nextZoom !== currentZoom) {
@@ -391,45 +858,42 @@ export function createReaderToolbar(
   prevSectionButton.addEventListener('click', callbacks.onNavigatePrevious);
   nextSectionButton.addEventListener('click', callbacks.onNavigateNext);
 
-  root.addEventListener('focusin', (event) => {
-    const target = event.target;
-    if (
-      !target ||
-      typeof target !== 'object' ||
-      typeof (target as HTMLElement).getBoundingClientRect !== 'function' ||
-      typeof root.getBoundingClientRect !== 'function'
-    ) {
-      return;
+  const focusOrMore = (button: HTMLButtonElement): void => {
+    if (!button.hidden && button.parentNode !== null) {
+      button.focus();
+    } else {
+      moreMenuButton.focus();
     }
-    if (root.scrollWidth <= root.clientWidth) {
-      return;
-    }
-    const toolbarRect = root.getBoundingClientRect();
-    const targetRect = (target as HTMLElement).getBoundingClientRect();
-    const pad = 8;
-    if (targetRect.right + pad > toolbarRect.right) {
-      root.scrollLeft += targetRect.right + pad - toolbarRect.right;
-    } else if (targetRect.left - pad < toolbarRect.left) {
-      root.scrollLeft -= toolbarRect.left - (targetRect.left - pad);
-    }
-  });
+  };
 
   return {
     root,
+    footer,
+    moreMenuButton,
+    moreMenu,
+    attachTitleElement(el: HTMLElement): void {
+      titleSlot.append(el);
+    },
+    isMoreMenuOpen: () => moreMenuOpen,
+    closeMoreMenu,
     setLayoutValue(layout: ReadingLayout): void {
-      readingModeSelect.value = layout;
+      currentLayout = layout;
+      syncLayoutRadioStates();
     },
     setLayoutDisabled(disabled: boolean): void {
-      readingModeSelect.disabled = disabled;
-      if (disabled) {
-        readingModeSelect.title = 'Fixed-layout book: layout switching is unavailable.';
-        readingModeSelect.setAttribute('aria-describedby', modeHint.id);
-        modeHint.hidden = false;
-      } else {
-        readingModeSelect.removeAttribute('title');
-        readingModeSelect.removeAttribute('aria-describedby');
-        modeHint.hidden = true;
+      layoutDisabled = disabled;
+      for (const item of [layoutScrolledItem, layoutPaginatedItem]) {
+        if (disabled) {
+          item.setAttribute('aria-disabled', 'true');
+          item.title = 'Fixed-layout book: layout switching is unavailable.';
+          item.setAttribute('aria-describedby', modeHint.id);
+        } else {
+          item.removeAttribute('aria-disabled');
+          item.removeAttribute('title');
+          item.removeAttribute('aria-describedby');
+        }
       }
+      modeHint.hidden = !disabled;
     },
     setZoomVisible(visible: boolean): void {
       zoomVisible = visible;
@@ -445,24 +909,26 @@ export function createReaderToolbar(
     focusTocToggle(): void {
       tocToggleButton.focus();
     },
-    setSettingsExpanded(expanded: boolean): void {
-      settingsToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    setSettingsExpanded(_expanded: boolean): void {
+      // Reading settings lives inside the More menu; no aria-expanded on menuitem.
     },
     setSettingsDisabled(disabled: boolean): void {
-      settingsToggleButton.disabled = disabled;
-      if (!disabled) {
+      if (disabled) {
+        settingsToggleButton.setAttribute('aria-disabled', 'true');
+      } else {
+        settingsToggleButton.removeAttribute('aria-disabled');
         settingsToggleButton.removeAttribute('title');
         settingsToggleButton.removeAttribute('aria-describedby');
       }
     },
     focusSettingsToggle(): void {
-      settingsToggleButton.focus();
+      moreMenuButton.focus();
     },
     setSearchExpanded(expanded: boolean): void {
       searchToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     },
     focusSearchToggle(): void {
-      searchToggleButton.focus();
+      focusOrMore(searchToggleButton);
     },
     setBookmarked(bookmarked: boolean): void {
       bookmarkToggleButton.setAttribute('aria-pressed', bookmarked ? 'true' : 'false');
@@ -470,83 +936,90 @@ export function createReaderToolbar(
     focusBookmarkToggle(): void {
       bookmarkToggleButton.focus();
     },
+    setNotesExpanded(expanded: boolean): void {
+      notesToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    },
+    focusNotesToggle(): void {
+      focusOrMore(notesToggleButton);
+    },
     setBookmarksExpanded(expanded: boolean): void {
-      bookmarksToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      notesToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     },
     focusBookmarksToggle(): void {
-      bookmarksToggleButton.focus();
+      focusOrMore(notesToggleButton);
     },
     setHighlightsExpanded(expanded: boolean): void {
-      highlightsToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+      notesToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     },
     focusHighlightsToggle(): void {
-      highlightsToggleButton.focus();
+      focusOrMore(notesToggleButton);
     },
     setWhosWhoExpanded(expanded: boolean): void {
       whosWhoToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     },
     focusWhosWhoToggle(): void {
-      whosWhoToggleButton.focus();
+      focusOrMore(whosWhoToggleButton);
     },
     setIllustrateSceneEnabled(enabled: boolean): void {
-      illustrateSceneButton.disabled = !enabled;
+      illustrateEnabled = enabled;
+      if (enabled) {
+        illustrateSceneButton.removeAttribute('aria-disabled');
+      } else {
+        illustrateSceneButton.setAttribute('aria-disabled', 'true');
+      }
     },
     focusIllustrateSceneButton(): void {
-      if (!illustrateSceneButton.disabled) {
-        illustrateSceneButton.focus();
-      } else {
-        settingsToggleButton.focus();
-      }
+      moreMenuButton.focus();
     },
     setReadAloudState(state: ReadAloudState): void {
       if (state === 'playing' || state === 'paused') {
+        readAloudActive = true;
         readAloudButton.setAttribute('aria-pressed', state === 'playing' ? 'true' : 'mixed');
-        readAloudButton.textContent = state === 'playing' ? 'Pause read aloud' : 'Resume read aloud';
-        if (readAloudControlsToggle.parentNode !== root) {
-          if (typeof root.insertBefore === 'function' && modeGroup.parentNode === root) {
-            root.insertBefore(readAloudControlsToggle, modeGroup);
-          } else {
-            root.append(readAloudControlsToggle);
-          }
-        }
+        const nextText = state === 'playing' ? 'Pause read aloud' : 'Resume read aloud';
+        readAloudLabel.textContent = nextText;
+        menuReadAloudLabel.textContent = nextText;
+        syncNarrowCollapse();
       } else {
+        readAloudActive = false;
         readAloudButton.setAttribute('aria-pressed', 'false');
-        readAloudButton.textContent = 'Read aloud';
+        readAloudLabel.textContent = 'Read aloud';
+        menuReadAloudLabel.textContent = 'Read aloud';
         if (typeof document !== 'undefined' && document.activeElement === readAloudControlsToggle) {
-          readAloudButton.focus();
+          focusOrMore(readAloudButton);
         }
-        if (readAloudControlsToggle.parentNode === root && typeof readAloudControlsToggle.remove === 'function') {
+        if (readAloudControlsToggle.parentNode === actionsGroup && typeof readAloudControlsToggle.remove === 'function') {
           readAloudControlsToggle.remove();
         }
+        syncNarrowCollapse();
       }
     },
     focusReadAloudToggle(): void {
-      readAloudButton.focus();
+      focusOrMore(readAloudButton);
     },
     setReadAloudControlsExpanded(expanded: boolean): void {
       readAloudControlsToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     },
     focusReadAloudControlsToggle(): void {
-      if (readAloudControlsToggle.parentNode === root) {
+      if (!narrowMode && readAloudControlsToggle.parentNode === actionsGroup) {
         readAloudControlsToggle.focus();
       } else {
-        readAloudButton.focus();
+        focusOrMore(readAloudButton);
       }
     },
     setHistoryBackVisible(visible: boolean): void {
       if (visible) {
-        if (historyBackButton.parentNode !== root) {
-          if (typeof root.insertBefore === 'function' && tocToggleButton.parentNode === root) {
-            root.insertBefore(historyBackButton, tocToggleButton);
+        if (historyBackButton.parentNode !== leftGroup) {
+          if (typeof leftGroup.insertBefore === 'function' && titleSlot.parentNode === leftGroup) {
+            leftGroup.insertBefore(historyBackButton, titleSlot);
           } else {
-            root.append(historyBackButton);
+            leftGroup.append(historyBackButton);
           }
         }
       } else {
         if (typeof document !== 'undefined' && document.activeElement === historyBackButton) {
           backToLibraryButton.focus();
         }
-        if (historyBackButton.parentNode === root && typeof historyBackButton.remove === 'function') {
+        if (historyBackButton.parentNode === leftGroup && typeof historyBackButton.remove === 'function') {
           historyBackButton.remove();
         }
       }
@@ -557,14 +1030,14 @@ export function createReaderToolbar(
       const nextNextDisabled = state.paginated ? (state.atEnd ?? false) : state.atLastSection;
 
       if (state.paginated) {
-        prevSectionButton.textContent = 'Previous page';
-        nextSectionButton.textContent = 'Next page';
+        prevSectionLabel.textContent = 'Previous page';
+        nextSectionLabel.textContent = 'Next page';
       } else {
-        prevSectionButton.textContent = 'Previous section';
-        nextSectionButton.textContent = 'Next section';
+        prevSectionLabel.textContent = 'Previous section';
+        nextSectionLabel.textContent = 'Next section';
       }
 
-      const activeElement = document.activeElement;
+      const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
       if (activeElement === prevSectionButton && nextPrevDisabled) {
         nextSectionButton.disabled = nextNextDisabled;
         if (!nextNextDisabled) {
