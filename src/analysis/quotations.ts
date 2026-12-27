@@ -1415,6 +1415,7 @@ export interface QuotationAttributionPassResult {
   readonly attributions: QuotationAttribution[];
   readonly dialoguePairs: readonly DialoguePairEvidence[];
   readonly firstSpokeOffsets?: ReadonlyMap<number, number>;
+  readonly firstHighSpokeOffsets?: ReadonlyMap<number, number>;
 }
 
 /**
@@ -1470,7 +1471,13 @@ export function attributeQuotationsWithPairs(
   const activeSpeakersAndAddressees = new Set<number>();
   let sceneMentionCursor = 0;
   const firstSpokeOffsets = new Map<number, number>();
+  const firstHighSpokeOffsets = new Map<number, number>();
   const recentSceneSpeakers: Array<{
+    readonly clusterIndex: number;
+    readonly endOffset: number;
+    readonly evidenceOffset: number;
+  }> = [];
+  const recentHighSpeakers: Array<{
     readonly clusterIndex: number;
     readonly endOffset: number;
     readonly evidenceOffset: number;
@@ -1622,6 +1629,7 @@ export function attributeQuotationsWithPairs(
       activeDialoguePair = null;
       sceneParticipants.clear();
       recentSceneSpeakers.length = 0;
+      recentHighSpeakers.length = 0;
       // Seed scene participants from immediate pre-quote narrative context (up to 600 chars before quote)
       sceneMentionCursor = lowerBoundMentions(mentions, Math.max(0, firstStart - 600));
     }
@@ -2272,7 +2280,7 @@ export function attributeQuotationsWithPairs(
         }
       }
 
-      // Record causal first-spoke offset for this speaker cluster
+      // Record causal first-spoke and first-high-confidence-spoke offsets for this speaker cluster
       const speakerPromotedAtNow = clusters[resolvedState.clusterIndex]?.promotedAtOffset ?? firstStart;
       const causalSpeakerOffset =
         text.length > 0
@@ -2281,43 +2289,93 @@ export function attributeQuotationsWithPairs(
       if (!firstSpokeOffsets.has(resolvedState.clusterIndex)) {
         firstSpokeOffsets.set(resolvedState.clusterIndex, causalSpeakerOffset);
       }
+      const isVerifiedExplicitSpeaker =
+        attributionConfidence === 'high' ||
+        (explicitPronoun === 'i' && attributionConfidence === 'medium');
+      if (isVerifiedExplicitSpeaker && !firstHighSpokeOffsets.has(resolvedState.clusterIndex)) {
+        firstHighSpokeOffsets.set(resolvedState.clusterIndex, causalSpeakerOffset);
+      }
 
       for (const addresseeClusterIndex of turnAddressees) {
-        if (!speculativeAddressee) {
-          const speakerPromotedAt = clusters[resolvedState.clusterIndex]?.promotedAtOffset ?? firstStart;
-          const addresseePromotedAt = clusters[addresseeClusterIndex]?.promotedAtOffset ?? firstStart;
-          const rawEvidenceOffset = Math.max(
-            firstStart,
-            speakerEvidenceOffset,
-            addresseeEvidenceOffset,
-            speakerPromotedAt,
-            addresseePromotedAt,
-          );
-          const evidenceOffset =
-            text.length > 0 ? Math.min(text.length - 1, rawEvidenceOffset) : 0;
-          const isDirectExplicit =
-            addresseeClusterIndex === extraAddressee && extraAddresseeIsDirectExplicit;
-          dialoguePairs.push({
-            speakerClusterIndex: resolvedState.clusterIndex,
-            addresseeClusterIndex,
-            evidenceOffset,
-            ...(isDirectExplicit ? { isDirectExplicit: true } : {}),
-          });
-        }
+        const speakerPromotedAt = clusters[resolvedState.clusterIndex]?.promotedAtOffset ?? firstStart;
+        const addresseePromotedAt = clusters[addresseeClusterIndex]?.promotedAtOffset ?? firstStart;
+        const rawEvidenceOffset = Math.max(
+          firstStart,
+          speakerEvidenceOffset,
+          addresseeEvidenceOffset,
+          speakerPromotedAt,
+          addresseePromotedAt,
+        );
+        const evidenceOffset =
+          text.length > 0 ? Math.min(text.length - 1, rawEvidenceOffset) : 0;
+        const isDirectExplicit =
+          !speculativeAddressee &&
+          addresseeClusterIndex === extraAddressee &&
+          extraAddresseeIsDirectExplicit;
+        dialoguePairs.push({
+          speakerClusterIndex: resolvedState.clusterIndex,
+          addresseeClusterIndex,
+          evidenceOffset,
+          ...(isDirectExplicit ? { isDirectExplicit: true } : {}),
+        });
         sceneParticipants.set(addresseeClusterIndex, windowEnd);
         if (addresseeConfidence === 'high' || addresseeConfidence === 'medium') {
           activeSpeakersAndAddressees.add(addresseeClusterIndex);
         }
       }
 
-      // Multi-participant scene co-speaking: when two confident speakers take turns in the
-      // same scene (without a scene break, within 16 turns and 6000 chars) at least twice,
-      // record a corroborated dialogue pair so 3+ participant conversations are captured.
+      // Multi-participant scene co-speaking: capture 3+ participant conversations within a scene
+      // (reset on scene breaks). Two explicit speakers (`high` or confirmed first-person `"I said"`)
+      // within 6000 chars and 20 explicit turns establish a scene dialogue pair directly; pairs
+      // involving `medium`-confidence turns require corroboration (>= 2 co-speaking instances
+      // within 10000 chars and 24 turns).
+      const emittedCoSpeakThisTurn = new Set<number>();
+      if (isVerifiedExplicitSpeaker) {
+        const seenHighPartners = new Set<number>();
+        for (let rIdx = recentHighSpeakers.length - 1; rIdx >= 0; rIdx -= 1) {
+          const prev = recentHighSpeakers[rIdx]!;
+          if (firstStart - prev.endOffset > 6000) break;
+          if (
+            prev.clusterIndex === resolvedState.clusterIndex ||
+            seenHighPartners.has(prev.clusterIndex)
+          ) {
+            continue;
+          }
+          seenHighPartners.add(prev.clusterIndex);
+          if (
+            !turnAddressees.has(prev.clusterIndex) &&
+            getCausalClusterState(clusters, prev.clusterIndex, windowEnd) !== null
+          ) {
+            const partnerPromotedAt = clusters[prev.clusterIndex]?.promotedAtOffset ?? firstStart;
+            const rawCoOffset = Math.max(
+              causalSpeakerOffset,
+              prev.evidenceOffset,
+              partnerPromotedAt,
+            );
+            const coEvidenceOffset =
+              text.length > 0 ? Math.min(text.length - 1, rawCoOffset) : 0;
+            dialoguePairs.push({
+              speakerClusterIndex: resolvedState.clusterIndex,
+              addresseeClusterIndex: prev.clusterIndex,
+              evidenceOffset: coEvidenceOffset,
+            });
+            emittedCoSpeakThisTurn.add(prev.clusterIndex);
+          }
+        }
+        recentHighSpeakers.push({
+          clusterIndex: resolvedState.clusterIndex,
+          endOffset: lastEnd,
+          evidenceOffset: causalSpeakerOffset,
+        });
+        if (recentHighSpeakers.length > 20) {
+          recentHighSpeakers.shift();
+        }
+      }
       if (attributionConfidence === 'high' || attributionConfidence === 'medium') {
         const seenPartnersThisTurn = new Set<number>();
         for (let rIdx = recentSceneSpeakers.length - 1; rIdx >= 0; rIdx -= 1) {
           const prev = recentSceneSpeakers[rIdx]!;
-          if (firstStart - prev.endOffset > 6000) break;
+          if (firstStart - prev.endOffset > 10000) break;
           if (
             prev.clusterIndex === resolvedState.clusterIndex ||
             seenPartnersThisTurn.has(prev.clusterIndex)
@@ -2333,6 +2391,7 @@ export function attributeQuotationsWithPairs(
           if (
             nextCount >= 2 &&
             !turnAddressees.has(prev.clusterIndex) &&
+            !emittedCoSpeakThisTurn.has(prev.clusterIndex) &&
             getCausalClusterState(clusters, prev.clusterIndex, windowEnd) !== null
           ) {
             const partnerPromotedAt = clusters[prev.clusterIndex]?.promotedAtOffset ?? firstStart;
@@ -2355,7 +2414,7 @@ export function attributeQuotationsWithPairs(
           endOffset: lastEnd,
           evidenceOffset: causalSpeakerOffset,
         });
-        if (recentSceneSpeakers.length > 16) {
+        if (recentSceneSpeakers.length > 24) {
           recentSceneSpeakers.shift();
         }
       }
@@ -2439,5 +2498,5 @@ export function attributeQuotationsWithPairs(
     lastParagraphIdx = endParaIdx;
   }
 
-  return { attributions: results, dialoguePairs, firstSpokeOffsets };
+  return { attributions: results, dialoguePairs, firstSpokeOffsets, firstHighSpokeOffsets };
 }
