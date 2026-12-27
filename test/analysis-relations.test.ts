@@ -206,6 +206,61 @@ describe('src/analysis/relations.ts character relation extraction', () => {
     }
   });
 
+  it('captures corroborated multi-participant same-scene co-speakers and resets across scene breaks', () => {
+    const text = [
+      'Clara Vance, Julian Novak, and Captain Orlov gathered in the chartroom.',
+      'Clara Vance spread the map while Julian Novak and Captain Orlov studied the coast.',
+      '',
+      '"The shoals shifted this winter," said Clara Vance.',
+      '"We should skirt the outer reef," said Julian Novak.',
+      '"Our draught is too deep for that channel," said Captain Orlov.',
+      '"Then we wait for high water," said Clara Vance.',
+      '"Agreed, the tide rises at dusk," said Julian Novak.',
+      '"I will ready the lantern crew," said Captain Orlov.',
+      '',
+      'CHAPTER TWO.',
+      '',
+      'Dr. Elena Reyes inspected the barometer alone on the upper deck.',
+      'Dr. Elena Reyes tapped the glass twice.',
+      '"The pressure is falling," said Dr. Elena Reyes.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const julian = findCharByName(result.characters, 'julian novak');
+    const orlov = findCharByName(result.characters, 'captain orlov');
+    const elena = findCharByName(result.characters, 'dr. elena reyes');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+    expect(elena).toBeDefined();
+
+    // Clara and Captain Orlov never spoke on adjacent turns, yet co-spoke twice in the same scene
+    expect(findRelation(result.relations, clara!.id, orlov!.id, 'talks-to')).toBeDefined();
+    expect(findRelation(result.relations, orlov!.id, clara!.id, 'talks-to')).toBeDefined();
+
+    // Scene break isolates Dr. Elena Reyes from the Chapter One chartroom speakers
+    expect(findRelation(result.relations, clara!.id, elena!.id, 'talks-to')).toBeUndefined();
+    expect(findRelation(result.relations, orlov!.id, elena!.id, 'talks-to')).toBeUndefined();
+  });
+
+  it('does not turn motion prepositions to non-speaking places into talks-to edges', () => {
+    const text = [
+      'Clara Vance traveled to Ravenmoor before winter.',
+      'Ravenmoor stood quiet under the fog while Clara Vance walked to Ravenmoor.',
+      '"The roads are clear," said Clara Vance as she walked to Ravenmoor.',
+      '"We can stay until spring," said Clara Vance after she arrived at Ravenmoor.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const ravenmoor = findCharByName(result.characters, 'ravenmoor');
+    expect(clara).toBeDefined();
+    if (ravenmoor) {
+      expect(findRelation(result.relations, clara!.id, ravenmoor.id, 'talks-to')).toBeUndefined();
+    }
+  });
+
   it('is strictly deterministic across repeated invocations', () => {
     const text = [
       "Mr. Vance's daughter Clara Vance met Julian Novak at the harbor.",

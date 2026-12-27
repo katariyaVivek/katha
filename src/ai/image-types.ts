@@ -9,7 +9,52 @@ export type ImageProviderId = SelectableImageProviderId | 'fixture';
 
 export type SceneIllustrationSize = '512x512' | '768x1024' | '1024x768' | '1024x1024';
 
-export type SceneIllustrationMimeType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/svg+xml';
+export const ALLOWED_ILLUSTRATION_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'] as const;
+
+export type SceneIllustrationMimeType = (typeof ALLOWED_ILLUSTRATION_MIME_TYPES)[number];
+
+/** Maximum allowed decoded byte size for a single scene illustration (10 MiB). */
+export const MAX_SCENE_ILLUSTRATION_BYTES = 10 * 1024 * 1024;
+
+export function isSceneIllustrationMimeType(value: unknown): value is SceneIllustrationMimeType {
+  return value === 'image/png' || value === 'image/jpeg' || value === 'image/webp';
+}
+
+export function matchesIllustrationMagicBytes(
+  bytes: Uint8Array,
+  mimeType: SceneIllustrationMimeType,
+): boolean {
+  if (mimeType === 'image/png') {
+    return (
+      bytes.byteLength >= 8 &&
+      bytes[0] === 0x89 &&
+      bytes[1] === 0x50 &&
+      bytes[2] === 0x4e &&
+      bytes[3] === 0x47 &&
+      bytes[4] === 0x0d &&
+      bytes[5] === 0x0a &&
+      bytes[6] === 0x1a &&
+      bytes[7] === 0x0a
+    );
+  }
+  if (mimeType === 'image/jpeg') {
+    return bytes.byteLength >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  }
+  if (mimeType === 'image/webp') {
+    return (
+      bytes.byteLength >= 12 &&
+      bytes[0] === 0x52 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x46 &&
+      bytes[8] === 0x57 &&
+      bytes[9] === 0x45 &&
+      bytes[10] === 0x42 &&
+      bytes[11] === 0x50
+    );
+  }
+  return false;
+}
 
 export interface ImageModelOption {
   readonly id: string;

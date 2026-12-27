@@ -21,6 +21,7 @@ import {
   STABILITY_GENERATE_ULTRA_URL,
   testImageProviderApiKey,
 } from './image-providers';
+import { MAX_SCENE_ILLUSTRATION_BYTES } from './image-types';
 import { buildSceneDescriptionUpToPosition } from './scene-description';
 
 const RECORDED_PNG_BASE64 = sampleFixtureData.defaultFixture.imageBase64;
@@ -718,6 +719,122 @@ describe('browser image providers (OpenAI, Google Imagen, Stability AI)', () => 
       for (const origin of ['api.anthropic.com', 'api.openai.com', 'generativelanguage.googleapis.com', 'api.stability.ai']) {
         expect(STRICT_EPUB_CSP).not.toContain(origin);
       }
+    });
+  });
+
+  describe('raster-only enforcement, pre-decode size cap, and magic-byte checks', () => {
+    const SVG_BASE64 = Buffer.from(
+      '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+      'utf8',
+    ).toString('base64');
+    const VALID_JPEG_BASE64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
+    const VALID_WEBP_BASE64 = Buffer.from([
+      0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38, 0x20,
+    ]).toString('base64');
+
+    it('rejects oversized base64 payloads before calling atob', async () => {
+      const maxBase64Length = Math.ceil(MAX_SCENE_ILLUSTRATION_BYTES / 3) * 4;
+      const oversizedBase64 = 'A'.repeat(maxBase64Length + 4);
+      const atobSpy = vi.spyOn(globalThis, 'atob');
+
+      try {
+        const provider = createOpenAiImageProvider({
+          enabled: true,
+          apiKey: 'openai-demo-key-4321',
+          fetch: async () => createMockResponse(200, { data: [{ b64_json: oversizedBase64 }] }),
+        });
+
+        await expect(
+          provider.generateSceneIllustration({
+            sceneDescription: 'Harbor scene at dusk.',
+            size: '1024x1024',
+          }),
+        ).rejects.toMatchObject({ code: 'INVALID_RESPONSE', provider: 'openai' });
+
+        expect(atobSpy).not.toHaveBeenCalled();
+      } finally {
+        atobSpy.mockRestore();
+      }
+    });
+
+    it('rejects image/svg+xml and spoofed magic bytes across OpenAI, Google Imagen, and Stability AI', async () => {
+      // OpenAI returns SVG bytes masquerading as PNG
+      const openAi = createOpenAiImageProvider({
+        enabled: true,
+        apiKey: 'openai-demo-key-4321',
+        fetch: async () => createMockResponse(200, { data: [{ b64_json: SVG_BASE64 }] }),
+      });
+      await expect(
+        openAi.generateSceneIllustration({ sceneDescription: 'Harbor scene at dusk.', size: '1024x1024' }),
+      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE', provider: 'openai' });
+
+      // Stability AI returns SVG bytes masquerading as PNG
+      const stability = createStabilityImageProvider({
+        enabled: true,
+        apiKey: 'stability-demo-key-4321',
+        fetch: async () => createMockResponse(200, { image: SVG_BASE64, finish_reason: 'SUCCESS' }),
+      });
+      await expect(
+        stability.generateSceneIllustration({ sceneDescription: 'Harbor scene at dusk.', size: '1024x1024' }),
+      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE', provider: 'stability' });
+
+      // Google Imagen returns image/svg+xml (even with SVG bytes or valid PNG bytes)
+      for (const payload of [SVG_BASE64, RECORDED_PNG_BASE64]) {
+        const googleSvg = createGoogleImagenProvider({
+          enabled: true,
+          apiKey: 'google-demo-key-4321',
+          fetch: async () =>
+            createMockResponse(200, {
+              predictions: [{ bytesBase64Encoded: payload, mimeType: 'image/svg+xml' }],
+            }),
+        });
+        await expect(
+          googleSvg.generateSceneIllustration({ sceneDescription: 'Harbor scene at dusk.', size: '1024x1024' }),
+        ).rejects.toMatchObject({ code: 'INVALID_RESPONSE', provider: 'google' });
+      }
+
+      // Google Imagen returns PNG bytes declared as image/jpeg
+      const googleSpoofed = createGoogleImagenProvider({
+        enabled: true,
+        apiKey: 'google-demo-key-4321',
+        fetch: async () =>
+          createMockResponse(200, {
+            predictions: [{ bytesBase64Encoded: RECORDED_PNG_BASE64, mimeType: 'image/jpeg' }],
+          }),
+      });
+      await expect(
+        googleSpoofed.generateSceneIllustration({ sceneDescription: 'Harbor scene at dusk.', size: '1024x1024' }),
+      ).rejects.toMatchObject({ code: 'INVALID_RESPONSE', provider: 'google' });
+    });
+
+    it('accepts valid JPEG and WebP payloads from Google Imagen when magic bytes match', async () => {
+      const googleJpeg = createGoogleImagenProvider({
+        enabled: true,
+        apiKey: 'google-demo-key-4321',
+        fetch: async () =>
+          createMockResponse(200, {
+            predictions: [{ bytesBase64Encoded: VALID_JPEG_BASE64, mimeType: 'image/jpeg' }],
+          }),
+      });
+      const jpegRes = await googleJpeg.generateSceneIllustration({
+        sceneDescription: 'Harbor scene at dusk.',
+        size: '1024x1024',
+      });
+      expect(jpegRes.mimeType).toBe('image/jpeg');
+
+      const googleWebp = createGoogleImagenProvider({
+        enabled: true,
+        apiKey: 'google-demo-key-4321',
+        fetch: async () =>
+          createMockResponse(200, {
+            predictions: [{ bytesBase64Encoded: VALID_WEBP_BASE64, mimeType: 'image/webp' }],
+          }),
+      });
+      const webpRes = await googleWebp.generateSceneIllustration({
+        sceneDescription: 'Harbor scene at dusk.',
+        size: '1024x1024',
+      });
+      expect(webpRes.mimeType).toBe('image/webp');
     });
   });
 });

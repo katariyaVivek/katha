@@ -92,12 +92,17 @@ export function analyzeStory(input: AnalyzeStoryInput): StoryAnalysisResult {
   });
   const characterPass = analyzeCharactersPass(maskedText);
   const inputQuotations = input.quotations ?? extractQuotations(maskedText);
-  const { attributions: quotations, dialoguePairs } = attributeQuotationsWithPairs(
+  const { attributions: quotations, dialoguePairs, firstSpokeOffsets } = attributeQuotationsWithPairs(
     maskedText,
     inputQuotations,
     characterPass,
   );
-  const relations = extractCharacterRelations(maskedText, characterPass, dialoguePairs);
+  const relations = extractCharacterRelations(
+    maskedText,
+    characterPass,
+    dialoguePairs,
+    firstSpokeOffsets,
+  );
 
   const speakingCountById = new Map<string, number>();
   for (const quote of quotations) {

@@ -84,15 +84,15 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.323077,
+    "value": 0.358614,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.331098,
+    "value": 0.366498,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
-    "value": 0.239521,
+    "value": 0.275735,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
@@ -208,15 +208,15 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai": {
-    "value": 0.323077,
+    "value": 0.358614,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai.dev": {
-    "value": 0.331098,
+    "value": 0.366498,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai.heldOut": {
-    "value": 0.239521,
+    "value": 0.275735,
     "better": "higher"
   },
   "lighthouse.performance.min95": {

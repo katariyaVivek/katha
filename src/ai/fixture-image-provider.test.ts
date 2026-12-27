@@ -1,16 +1,21 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ALLOWED_ILLUSTRATION_MIME_TYPES,
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_PROVIDER,
   IMAGE_PROVIDER_OPTIONS,
+  MAX_SCENE_ILLUSTRATION_BYTES,
   computeImageRequestKey,
   createDefaultFixtureImageProvider,
   createFixtureImageProvider,
   getImageModelsForProvider,
   getImageProviderDisplayName,
+  isSceneIllustrationMimeType,
+  matchesIllustrationMagicBytes,
   normalizeImageModelForProvider,
   normalizeImageProvider,
   validateSceneIllustrationResponse,
+  type SceneIllustrationMimeType,
   type SceneIllustrationRequest,
 } from './index';
 
@@ -125,5 +130,86 @@ describe('createFixtureImageProvider and createDefaultFixtureImageProvider', () 
     expect(response.mimeType).toBe('image/png');
     expect(response.imageBytes.byteLength).toBeGreaterThan(100);
     expect(Array.from(response.imageBytes.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+  });
+
+  it('restricts MIME types to PNG, JPEG, and WebP and validates magic bytes and size caps', async () => {
+    expect(ALLOWED_ILLUSTRATION_MIME_TYPES).toEqual(['image/png', 'image/jpeg', 'image/webp']);
+    expect(isSceneIllustrationMimeType('image/png')).toBe(true);
+    expect(isSceneIllustrationMimeType('image/jpeg')).toBe(true);
+    expect(isSceneIllustrationMimeType('image/webp')).toBe(true);
+    expect(isSceneIllustrationMimeType('image/svg+xml')).toBe(false);
+    expect(isSceneIllustrationMimeType('text/html')).toBe(false);
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+
+    expect(matchesIllustrationMagicBytes(pngBytes, 'image/png')).toBe(true);
+    expect(matchesIllustrationMagicBytes(jpegBytes, 'image/jpeg')).toBe(true);
+    expect(matchesIllustrationMagicBytes(webpBytes, 'image/webp')).toBe(true);
+    expect(matchesIllustrationMagicBytes(svgBytes, 'image/png')).toBe(false);
+    expect(matchesIllustrationMagicBytes(pngBytes, 'image/jpeg')).toBe(false);
+    expect(matchesIllustrationMagicBytes(pngBytes.slice(0, 4), 'image/png')).toBe(false);
+    expect(matchesIllustrationMagicBytes(webpBytes.slice(0, 10), 'image/webp')).toBe(false);
+
+    // Rejects image/svg+xml
+    expect(() =>
+      validateSceneIllustrationResponse({
+        provider: 'fixture',
+        model: 'v1',
+        source: 'ai',
+        mimeType: 'image/svg+xml',
+        imageBytes: svgBytes,
+        promptUsed: 'Harbor scene',
+      }),
+    ).toThrow(/unsupported mimeType/i);
+
+    // Rejects spoofed MIME type (SVG bytes declared as image/png)
+    expect(() =>
+      validateSceneIllustrationResponse({
+        provider: 'fixture',
+        model: 'v1',
+        source: 'ai',
+        mimeType: 'image/png',
+        imageBytes: svgBytes,
+        promptUsed: 'Harbor scene',
+      }),
+    ).toThrow(/do not match/i);
+
+    // Rejects oversized imageBytes (> 10 MiB)
+    const oversized = new Uint8Array(MAX_SCENE_ILLUSTRATION_BYTES + 1);
+    oversized.set(pngBytes, 0);
+    expect(() =>
+      validateSceneIllustrationResponse({
+        provider: 'fixture',
+        model: 'v1',
+        source: 'ai',
+        mimeType: 'image/png',
+        imageBytes: oversized,
+        promptUsed: 'Harbor scene',
+      }),
+    ).toThrow(/exceeds/i);
+
+    // Rejects SVG fixture payload via createFixtureImageProvider
+    const request: SceneIllustrationRequest = {
+      sceneDescription: 'Fog over the pier.',
+      size: '1024x1024',
+    };
+    const svgBase64 = Buffer.from(svgBytes).toString('base64');
+    const badProvider = createFixtureImageProvider([
+      {
+        id: 'svg-fixture',
+        requestKey: computeImageRequestKey(request),
+        response: {
+          provider: 'fixture',
+          model: 'v1',
+          source: 'ai',
+          mimeType: 'image/svg+xml' as unknown as SceneIllustrationMimeType,
+          imageBase64: svgBase64,
+        },
+      },
+    ]);
+    await expect(badProvider.generateSceneIllustration(request)).rejects.toThrow(/unsupported mimeType/i);
   });
 });
