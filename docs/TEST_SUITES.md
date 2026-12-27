@@ -538,6 +538,32 @@ bundled Harbor Light fixture):
 | Harbor Light (`npm run lighthouse`) — Open book timespan Performance | 83 (TBT 370 ms, reflow 37 ms, CLS 0.065) | 98 (TBT 110 ms, reflow 0 ms, CLS 0) |
 | Harbor Light (`npm run lighthouse`) — Reading screen A11y / BP / PWA | 100 / 100 / 100 | 100 / 100 / 100 |
 
+## Lighthouse 95+ CI gate (`npm run lighthouse`)
+
+The CI `scores` job (`.github/workflows/ci.yml`) gates Milestone 6's Lighthouse 95+ requirement on the GitHub Pages
+bundle (`vite build --mode pages`, served locally under `/katha/`):
+
+- **CI execution order**: runs `npm run build:pages` and `npm run lighthouse -- --skip-build --assert-min=95 --runs=3`
+  after `npm run scores:w3c -- --skip-build`, `npm run scores:daisy -- --skip-build`, and `npm run scores:pdnc` (so
+  those suites share the default `./` `dist/` build) and before `npm run scores`.
+- **CLI flags** (`scripts/lighthouse-run.mjs`):
+  - `--skip-build`: reuse the existing `dist/` Pages build.
+  - `--assert-min[=<N>]`: fail with a non-zero exit code if any required step category drops below `<N>` (defaults to
+    `95` when omitted). Local `npm run lighthouse` without `--assert-min` keeps diagnostic exit-0 behavior while still
+    writing `reports/lighthouse-report.{json,md}` and `.scores/lighthouse.json`.
+  - `--runs=<N>`: repeat the 3-step flow + live-Chromium PWA audit `N` times (default `1`), taking the best
+    Performance score across runs to absorb virtualized CI runner CPU jitter while taking the minimum score for
+    deterministic categories (Accessibility, Best Practices, PWA).
+- **Deterministic baseline metrics** (`.scores/lighthouse.json` → `scores/latest.json`, checked against
+  `scores/baseline.json`):
+  - `lighthouse.performance.min95` (`1` when both Library navigation and Open-book timespan Performance are `>= 95`, else `0`)
+  - `lighthouse.accessibility.min95` (`1` when both Library navigation and Reading screen snapshot Accessibility are `>= 95`, else `0`)
+  - `lighthouse.bestPractices.min95` (`1` when Library, Open-book, and Reading screen Best Practices are all `>= 95`, else `0`)
+  - `lighthouse.pwa.min95` (`1` when the live-Chromium PWA audit score is `>= 95`, else `0`)
+  - Missing or `null` category scores always evaluate as `0` (failure). Recording binary threshold-pass metrics rather
+    than raw Performance integers avoids false CI drift failures under `scripts/check-scores.mjs`'s strict
+    `EPSILON = 1e-9` comparison.
+
 ## Rules
 
 - A check must test what the suite's test describes, not a shortcut that passes it. A test the harness cannot check

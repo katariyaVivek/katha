@@ -73,6 +73,8 @@ jobs:
       - run: npm run scores:w3c -- --skip-build
       - run: npm run scores:daisy -- --skip-build
       - run: npm run scores:pdnc
+      - run: npm run build:pages
+      - run: npm run lighthouse -- --skip-build --assert-min=95 --runs=3
       - name: Fetch PR base branch
         if: github.event_name == 'pull_request'
         env:
