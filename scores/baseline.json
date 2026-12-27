@@ -234,5 +234,9 @@
   "lighthouse.pwa.min95": {
     "value": 1,
     "better": "higher"
+  },
+  "benchOpen.underOneSecond": {
+    "value": 1,
+    "better": "higher"
   }
 }
