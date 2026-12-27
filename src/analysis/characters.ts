@@ -733,13 +733,17 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
     return true;
   }
 
-  // For untitled single-word clusters with an unknown given name (the main source of place-name
-  // noise like "in Alderton", "at Oakridge"), require either causal human-action/speech/vocative
-  // evidence or predominantly non-spatial occurrences.
+  // For untitled single-word clusters with an unknown given name (the main source of bare-word
+  // place/institution noise), require causal speech, person-signal-verb, or vocative evidence,
+  // or repeated predominantly non-spatial mentions.
   if (cluster.speechVerbCount >= 1 || cluster.personSignalVerbCount >= 1 || cluster.vocativeCount >= 1) {
     return true;
   }
-  return cluster.nonSpatialCount >= MIN_MENTIONS_FOR_PROMOTION && cluster.spatialPrepCount < cluster.nonSpatialCount;
+  const spatialRatioOk =
+    cluster.spatialPrepCount >= 2
+      ? cluster.spatialPrepCount * 2 < cluster.nonSpatialCount
+      : cluster.spatialPrepCount < cluster.nonSpatialCount;
+  return cluster.nonSpatialCount >= MIN_MENTIONS_FOR_PROMOTION && spatialRatioOk;
 }
 
 function addMentionToCluster(cluster: CharacterCluster, mention: ParsedMention): void {
@@ -1186,8 +1190,10 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       if (tok.lower === 'the' && i + 1 < tokens.length) {
         const next = tokens[i + 1]!;
         if (next.isWord && !next.newlineBreakBefore) {
-          // "the Captain", "the Duchess", "the Night Watchman"
-          if (isValidNameToken(next) && !STOPWORDS.has(next.lower)) {
+          // "the Captain", "the Duchess", "the General", "the Night Watchman"
+          const nextIsHonorificRole =
+            HONORIFIC_GROUPS.has(next.lower) && GENERIC_ROLE_NOUNS.has(next.lower);
+          if (isValidNameToken(next) && (nextIsHonorificRole || !STOPWORDS.has(next.lower))) {
             let endIdx = i + 2;
             const roleWords: string[] = [next.base];
             while (endIdx < tokens.length && roleWords.length < 2) {
@@ -1196,7 +1202,9 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                 cur.isWord &&
                 !cur.newlineBreakBefore &&
                 isValidNameToken(cur) &&
-                (!STOPWORDS.has(cur.lower) || GENERIC_ROLE_NOUNS.has(cur.lower))
+                (!STOPWORDS.has(cur.lower) ||
+                  GENERIC_ROLE_NOUNS.has(cur.lower) ||
+                  HONORIFIC_GROUPS.has(cur.lower))
               ) {
                 roleWords.push(cur.base);
                 endIdx += 1;
@@ -1327,7 +1335,9 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
     if (tok.lower === 'the' && tok.isCapitalized && i + 1 < tokens.length) {
       const next = tokens[i + 1]!;
       if (next.isWord && !next.newlineBreakBefore) {
-        if (isValidNameToken(next) && !STOPWORDS.has(next.lower)) {
+        const nextIsHonorificRole =
+          HONORIFIC_GROUPS.has(next.lower) && GENERIC_ROLE_NOUNS.has(next.lower);
+        if (isValidNameToken(next) && (nextIsHonorificRole || !STOPWORDS.has(next.lower))) {
           let endIdx = i + 2;
           const roleWords: string[] = [next.base];
           while (endIdx < tokens.length && roleWords.length < 2) {
@@ -1336,7 +1346,9 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               cur.isWord &&
               !cur.newlineBreakBefore &&
               isValidNameToken(cur) &&
-              (!STOPWORDS.has(cur.lower) || GENERIC_ROLE_NOUNS.has(cur.lower))
+              (!STOPWORDS.has(cur.lower) ||
+                GENERIC_ROLE_NOUNS.has(cur.lower) ||
+                HONORIFIC_GROUPS.has(cur.lower))
             ) {
               roleWords.push(cur.base);
               endIdx += 1;

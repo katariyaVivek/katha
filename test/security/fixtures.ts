@@ -1693,6 +1693,95 @@ export function createOversizedShadowedSpineTocNcxEpub(
   ]);
 }
 
+function buildOversizedSmilXml(targetBytes: number): string {
+  const prefix = `<?xml version="1.0" encoding="UTF-8"?>
+<smil xmlns="http://www.w3.org/ns/SMIL" version="3.0">
+  <body>
+    <!-- `;
+  const suffix = ` -->
+    <par id="p1">
+      <text src="chapter1.xhtml#p1"/>
+      <audio src="audio.mp3" clipBegin="0s" clipEnd="1s"/>
+    </par>
+  </body>
+</smil>
+`;
+  const padLength = Math.max(0, targetBytes - Buffer.byteLength(prefix, 'utf8') - Buffer.byteLength(suffix, 'utf8'));
+  return prefix + 's'.repeat(padLength) + suffix;
+}
+
+/**
+ * SEC-03 fixture: EPUB archive whose `application/smil+xml` manifest entry exceeds
+ * ARCHIVE_LIMITS.maxControlXmlBytes (2 MiB).
+ */
+export function createOversizedSmilMediaTypeEpub(
+  targetSmilBytes = ARCHIVE_LIMITS.maxControlXmlBytes + 64 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p id="p1">Oversized application/smil+xml fixture.</p>');
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Oversized SMIL Media Type Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="mo1" href="chapter1.smil" media-type="application/smil+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.smil', data: buildOversizedSmilXml(targetSmilBytes), method: ZIP_METHOD_STORE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: EPUB archive whose `media-overlay`-referenced manifest entry exceeds
+ * ARCHIVE_LIMITS.maxControlXmlBytes (2 MiB) despite carrying a spoofed non-SMIL media-type.
+ */
+export function createOversizedMediaOverlayRefEpub(
+  targetSmilBytes = ARCHIVE_LIMITS.maxControlXmlBytes + 64 * 1024,
+): Buffer {
+  const chapter = wrapChapterXhtml('', '<p id="p1">Oversized media-overlay reference fixture.</p>');
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Oversized Media Overlay Ref Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="mo1" href="overlay.dat" media-type="application/octet-stream"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml" media-overlay="mo1"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/overlay.dat', data: buildOversizedSmilXml(targetSmilBytes), method: ZIP_METHOD_STORE },
+  ]);
+}
+
 /**
  * SEC-03 fixture: EPUB archive whose OPF spine declares more than ARCHIVE_LIMITS.maxSpineItems
  * `<itemref>` elements in a compact OPF under ARCHIVE_LIMITS.maxControlXmlBytes and under 100:1 ratio.
@@ -2463,6 +2552,20 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Oversized NCX document shadowed by decoy <dc:spine toc="decoy"/> bypassing control XML byte limit',
     expectArchiveValid: false,
     build: () => createOversizedShadowedSpineTocNcxEpub(),
+  },
+  {
+    id: 'oversized-smil-media-type',
+    invariantId: 'SEC-03',
+    threatCategory: 'Oversized application/smil+xml media overlay exceeding control XML byte limit',
+    expectArchiveValid: false,
+    build: () => createOversizedSmilMediaTypeEpub(),
+  },
+  {
+    id: 'oversized-media-overlay-ref',
+    invariantId: 'SEC-03',
+    threatCategory: 'Oversized media-overlay-referenced entry with spoofed media-type exceeding control XML byte limit',
+    expectArchiveValid: false,
+    build: () => createOversizedMediaOverlayRefEpub(),
   },
   {
     id: 'excessive-spine-items',
