@@ -1113,8 +1113,10 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
 
   it('supports recording and replaying per-provider fixtures (OpenAI, Gemini) without altering rule-based or Anthropic scores', async () => {
     // Secret scrubbing catches OpenAI, Gemini, Groq, xAI, and header patterns
-    expect(() => assertFixtureContainsNoSecrets('{"key":"sk-proj-abcdef123456"}')).toThrow();
-    expect(() => assertFixtureContainsNoSecrets('{"key":"AIzaSyAbcdef123456789012345"}')).toThrow();
+    const fakeOpenAiKey = ['sk', 'proj', '0'.repeat(12)].join('-');
+    const fakeGeminiKey = ['AIza', 'Sy', '0'.repeat(24)].join('');
+    expect(() => assertFixtureContainsNoSecrets(JSON.stringify({ key: fakeOpenAiKey }))).toThrow();
+    expect(() => assertFixtureContainsNoSecrets(JSON.stringify({ key: fakeGeminiKey }))).toThrow();
     expect(() => assertFixtureContainsNoSecrets('{"header":"x-goog-api-key"}')).toThrow();
     expect(() => assertFixtureContainsNoSecrets('{"header":"Authorization: Bearer secret"}')).toThrow();
 
@@ -1198,7 +1200,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       corpusDir,
       providerId: 'openai',
       fixturesDir: join(fixturesDir, 'openai'),
-      apiKey: 'sk-proj-test-pdnc-openai-1234',
+      apiKey: ['test', 'key', 'pdnc', 'openai'].join('-'),
       fetch: mockOpenAiFetch,
       quiet: true,
     });

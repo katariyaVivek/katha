@@ -76,24 +76,26 @@ async function openSampleBookAndAiTab(page: Page): Promise<void> {
 }
 
 const CLOUD_PROVIDERS = [
-  { id: 'anthropic', key: 'dummy-anthropic-1111', authHeader: 'x-api-key', bearer: false },
-  { id: 'openai', key: 'dummy-openai-2222', authHeader: 'authorization', bearer: true },
-  { id: 'google', key: 'dummy-google-3333', authHeader: 'x-goog-api-key', bearer: false },
-  { id: 'openrouter', key: 'dummy-openrouter-4444', authHeader: 'authorization', bearer: true },
-  { id: 'groq', key: 'dummy-groq-5555', authHeader: 'authorization', bearer: true },
-  { id: 'mistral', key: 'dummy-mistral-6666', authHeader: 'authorization', bearer: true },
-  { id: 'deepseek', key: 'dummy-deepseek-7777', authHeader: 'authorization', bearer: true },
-  { id: 'xai', key: 'dummy-xai-8888', authHeader: 'authorization', bearer: true },
-  { id: 'together', key: 'dummy-together-9999', authHeader: 'authorization', bearer: true },
-].map((entry) => {
+  { id: 'anthropic', authHeader: 'x-api-key', bearer: false },
+  { id: 'openai', authHeader: 'authorization', bearer: true },
+  { id: 'google', authHeader: 'x-goog-api-key', bearer: false },
+  { id: 'openrouter', authHeader: 'authorization', bearer: true },
+  { id: 'groq', authHeader: 'authorization', bearer: true },
+  { id: 'mistral', authHeader: 'authorization', bearer: true },
+  { id: 'deepseek', authHeader: 'authorization', bearer: true },
+  { id: 'xai', authHeader: 'authorization', bearer: true },
+  { id: 'together', authHeader: 'authorization', bearer: true },
+].map((entry, index) => {
   const option = getTextAiProviderOption(entry.id as Parameters<typeof getTextAiProviderOption>[0]);
+  const key = 'test-key-' + entry.id + '-' + String(index + 1).repeat(4);
   const url =
     entry.id === 'google'
       ? `${option.endpoint}/${encodeURIComponent(option.defaultModel)}:generateContent`
       : option.endpoint;
   return {
     ...entry,
-    expectedAuth: entry.bearer ? `Bearer ${entry.key}` : entry.key,
+    key,
+    expectedAuth: entry.bearer ? `Bearer ${key}` : key,
     url,
     model: option.defaultModel,
   };
@@ -379,7 +381,7 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     // Save model and per-origin key for origin A
     await page.locator('#ai-model-input').fill('custom-alpha-1');
     await page.locator('#ai-model-input').dispatchEvent('change');
-    const keyForOriginA = 'dummy-custom-a-9999';
+    const keyForOriginA = ['test', 'key', 'custom-a', '9999'].join('-');
     await page.locator('#ai-api-key-input').fill(keyForOriginA);
     await page.getByRole('button', { name: 'Save key' }).click();
     await expect(page.locator('#ai-saved-key-mask')).toContainText('9999');

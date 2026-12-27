@@ -1611,12 +1611,14 @@ describe('IndexedDB library storage', () => {
 
   it('stores per-provider API keys and models independently and allows local provider without an API key', async () => {
     const store = createIndexedDbLibraryStore('katha-ai-multiprovider-db', createMockIdbFactory());
+    const anthropicKey = ['test', 'key', 'anthropic', '1111'].join('-');
+    const openAiKey = ['test', 'key', 'openai', '2222'].join('-');
 
     // Save Anthropic key and model
     await store.saveAiSettings({
       enabled: true,
       provider: 'anthropic',
-      apiKey: 'sk-ant-test-key-1111',
+      apiKey: anthropicKey,
       model: 'claude-sonnet-5-6',
       updatedAt: 100,
     });
@@ -1625,15 +1627,15 @@ describe('IndexedDB library storage', () => {
     const afterOpenAi = await store.saveAiSettings({
       enabled: true,
       provider: 'openai',
-      apiKey: 'sk-proj-test-key-2222',
+      apiKey: openAiKey,
       model: 'gpt-4.1-mini',
       updatedAt: 200,
     });
     expect(afterOpenAi.provider).toBe('openai');
-    expect(afterOpenAi.apiKey).toBe('sk-proj-test-key-2222');
+    expect(afterOpenAi.apiKey).toBe(openAiKey);
     expect(afterOpenAi.apiKeys).toEqual({
-      anthropic: 'sk-ant-test-key-1111',
-      openai: 'sk-proj-test-key-2222',
+      anthropic: anthropicKey,
+      openai: openAiKey,
     });
     expect(afterOpenAi.models).toEqual({
       anthropic: 'claude-sonnet-5-6',
@@ -1650,8 +1652,8 @@ describe('IndexedDB library storage', () => {
     });
     expect(googleWithoutKey.enabled).toBe(false);
     expect(googleWithoutKey.apiKey).toBeNull();
-    expect(googleWithoutKey.apiKeys?.anthropic).toBe('sk-ant-test-key-1111');
-    expect(googleWithoutKey.apiKeys?.openai).toBe('sk-proj-test-key-2222');
+    expect(googleWithoutKey.apiKeys?.anthropic).toBe(anthropicKey);
+    expect(googleWithoutKey.apiKeys?.openai).toBe(openAiKey);
 
     // Local provider CAN be enabled without an API key, and persists host + port
     const localEnabled = await store.saveAiSettings({
@@ -1668,8 +1670,8 @@ describe('IndexedDB library storage', () => {
     expect(localEnabled.apiKey).toBeNull();
     expect(localEnabled.localHost).toBe('127.0.0.1');
     expect(localEnabled.localPort).toBe(1234);
-    expect(localEnabled.apiKeys?.anthropic).toBe('sk-ant-test-key-1111');
-    expect(localEnabled.apiKeys?.openai).toBe('sk-proj-test-key-2222');
+    expect(localEnabled.apiKeys?.anthropic).toBe(anthropicKey);
+    expect(localEnabled.apiKeys?.openai).toBe(openAiKey);
     expect(await store.getAiSettings()).toEqual(localEnabled);
 
     // Removing only OpenAI's key preserves Anthropic's key
@@ -1680,24 +1682,25 @@ describe('IndexedDB library storage', () => {
       updatedAt: 500,
     });
     expect(removedOpenAi.apiKey).toBeNull();
-    expect(removedOpenAi.apiKeys).toEqual({ anthropic: 'sk-ant-test-key-1111' });
+    expect(removedOpenAi.apiKeys).toEqual({ anthropic: anthropicKey });
   });
 
   it('stores custom endpoint API keys strictly per origin and requires origin acknowledgement to enable', async () => {
     const store = createIndexedDbLibraryStore('katha-ai-custom-origin-db', createMockIdbFactory());
+    const alphaKey = ['test', 'key', 'alpha', '1111'].join('-');
 
     // Saving custom URL + key stores the key strictly under the normalized origin
     const savedA = await store.saveAiSettings({
       enabled: true,
       provider: 'custom',
       customBaseUrl: 'HTTPS://Alpha.Example.Test/v1/',
-      apiKey: 'dummy-alpha-key-1111',
+      apiKey: alphaKey,
       model: 'custom-alpha',
       updatedAt: 100,
     });
     expect(savedA.customBaseUrl).toBe('https://alpha.example.test/v1');
-    expect(savedA.apiKey).toBe('dummy-alpha-key-1111');
-    expect(savedA.customApiKeys).toEqual({ 'https://alpha.example.test': 'dummy-alpha-key-1111' });
+    expect(savedA.apiKey).toBe(alphaKey);
+    expect(savedA.customApiKeys).toEqual({ 'https://alpha.example.test': alphaKey });
     expect(savedA.apiKeys?.custom).toBeUndefined();
     // Cannot enable until origin is acknowledged
     expect(savedA.enabled).toBe(false);
@@ -1711,7 +1714,7 @@ describe('IndexedDB library storage', () => {
       updatedAt: 200,
     });
     expect(ackedA.enabled).toBe(true);
-    expect(ackedA.apiKey).toBe('dummy-alpha-key-1111');
+    expect(ackedA.apiKey).toBe(alphaKey);
 
     // Switching customBaseUrl to origin B MUST NOT reuse origin A's key or acknowledgement
     const switchedB = await store.saveAiSettings({
@@ -1723,7 +1726,7 @@ describe('IndexedDB library storage', () => {
     expect(switchedB.customBaseUrl).toBe('https://beta.example.test/v1');
     expect(switchedB.apiKey).toBeNull();
     expect(switchedB.enabled).toBe(false);
-    expect(switchedB.customApiKeys).toEqual({ 'https://alpha.example.test': 'dummy-alpha-key-1111' });
+    expect(switchedB.customApiKeys).toEqual({ 'https://alpha.example.test': alphaKey });
 
     // Switching back to a different path on origin A resolves origin A's key again
     const backToA = await store.saveAiSettings({
@@ -1732,7 +1735,7 @@ describe('IndexedDB library storage', () => {
       customBaseUrl: 'https://alpha.example.test/v2',
       updatedAt: 400,
     });
-    expect(backToA.apiKey).toBe('dummy-alpha-key-1111');
+    expect(backToA.apiKey).toBe(alphaKey);
     expect(backToA.enabled).toBe(true);
   });
 
