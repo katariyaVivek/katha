@@ -102,6 +102,9 @@ export function createIllustrationDialog(callbacks: IllustrationDialogCallbacks)
   const body = document.createElement('div');
   body.id = 'illustration-dialog-body';
   body.className = 'illustration-dialog-body';
+  body.setAttribute('role', 'region');
+  body.setAttribute('aria-labelledby', 'illustration-dialog-heading');
+  body.tabIndex = 0;
 
   const figure = document.createElement('figure');
   figure.className = 'illustration-dialog-figure';

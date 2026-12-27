@@ -26,7 +26,7 @@ import type {
   AiStoryAnalysisResponse,
 } from '../ai/types';
 import { appTitle } from '../app';
-import { createStoryAnalysisRunner } from '../analysis/analysis-runner';
+import { createStoryAnalysisRunner, type StoryAnalysisOptions } from '../analysis/analysis-runner';
 import type { AnalysisQuotationInput, StoryAnalysisResult } from '../analysis/types';
 import type {
   CharacterAppearanceLocation,
@@ -273,6 +273,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let lastWhosWhoAiResponse: AiStoryAnalysisResponse | null = null;
   let lastWhosWhoPrefixText = '';
   let lastWhosWhoPrefixSections: readonly string[] = [];
+  let lastWhosWhoMatterOptions: StoryAnalysisOptions | undefined;
   let lastWhosWhoQuotations: readonly AnalysisQuotationInput[] = [];
   let pendingUndo: {
     readonly record: StoredBookRecord;
@@ -1459,9 +1460,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
           return currentWhosWhoCharacters;
         }
 
+        const matterOptions = {
+          ...(session.metadata.authors.length > 0 ? { authors: session.metadata.authors } : {}),
+          ...(session.metadata.title ? { bookTitle: session.metadata.title } : {}),
+          ...(prefix.excludedRanges && prefix.excludedRanges.length > 0
+            ? { excludedRanges: prefix.excludedRanges }
+            : {}),
+        };
+
         if (!characters || !ruleResult) {
           if (!ruleResult) {
-            ruleResult = await analysisRunner.analyze(prefix.text);
+            ruleResult = await analysisRunner.analyze(prefix.text, matterOptions);
             if (activeSession !== session || token !== whosWhoRequestToken) {
               return currentWhosWhoCharacters;
             }
@@ -1475,7 +1484,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
           }
 
           if (!characters) {
-            const ruleCharacters = whosWhoMod.buildWhosWhoCharacters(ruleResult, prefix.sections, session.sections);
+            const ruleCharacters = whosWhoMod.buildWhosWhoCharacters(
+              ruleResult,
+              prefix.sections,
+              session.sections,
+              matterOptions,
+            );
             if (bookId && typeof store.saveStoryAnalysis === 'function') {
               void store
                 .saveStoryAnalysis({
@@ -1612,7 +1626,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
                     quotations: allPrefixQuotations,
                     corrections,
                   });
-                  characters = whosWhoMod.buildWhosWhoCharacters(mergedResult, prefix.sections, session.sections);
+                  characters = whosWhoMod.buildWhosWhoCharacters(
+                    mergedResult,
+                    prefix.sections,
+                    session.sections,
+                    matterOptions,
+                  );
                 }
               }
             }
@@ -1630,13 +1649,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
         lastWhosWhoAiResponse = validatedAiResponse;
         lastWhosWhoPrefixText = prefix.text;
         lastWhosWhoPrefixSections = prefix.sections;
+        lastWhosWhoMatterOptions = matterOptions;
         lastWhosWhoQuotations = allPrefixQuotations;
         currentWhosWhoCharacters = [...characters];
         lastWhosWhoPositionKey = positionKey;
         readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
         const effectiveAnalysisResult = mergedResult ?? ruleResult;
         const familyTree = effectiveAnalysisResult
-          ? whosWhoMod.buildWhosWhoFamilyTree(effectiveAnalysisResult, prefix.sections, session.sections)
+          ? whosWhoMod.buildWhosWhoFamilyTree(
+              effectiveAnalysisResult,
+              prefix.sections,
+              session.sections,
+              matterOptions,
+            )
           : whosWhoMod.buildWhosWhoFamilyTreeFromCharacters(currentWhosWhoCharacters);
         readerView.whosWhoPanel?.setFamilyTree?.(familyTree);
         if (effectiveAnalysisResult) {
@@ -1644,6 +1669,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
             prefixSections: prefix.sections,
             sectionInfos: session.sections,
             analysisResult: effectiveAnalysisResult,
+            ...matterOptions,
           });
           readerView.whosWhoPanel?.setTimeline?.(timeline);
         }
@@ -1695,6 +1721,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         merged,
         lastWhosWhoPrefixSections,
         activeSession.sections,
+        lastWhosWhoMatterOptions,
       );
       readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
     }
@@ -2171,6 +2198,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     lastWhosWhoAiResponse = null;
     lastWhosWhoPrefixText = '';
     lastWhosWhoPrefixSections = [];
+    lastWhosWhoMatterOptions = undefined;
     lastWhosWhoQuotations = [];
     analysisResultCache.clear();
     readerView.whosWhoPanel?.clear();

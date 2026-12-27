@@ -1,8 +1,14 @@
 import type { AnalysisWorkerRequest, AnalysisWorkerResponse } from './analysis-worker';
-import type { StoryAnalysisResult } from './types';
+import type { StoryAnalysisResult, TextSpan } from './types';
+
+export interface StoryAnalysisOptions {
+  readonly authors?: readonly string[] | undefined;
+  readonly bookTitle?: string | undefined;
+  readonly excludedRanges?: readonly TextSpan[] | undefined;
+}
 
 export interface StoryAnalysisRunner {
-  analyze(text: string): Promise<StoryAnalysisResult>;
+  analyze(text: string, options?: StoryAnalysisOptions): Promise<StoryAnalysisResult>;
   destroy(): void;
 }
 
@@ -47,11 +53,12 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
       readonly resolve: (result: StoryAnalysisResult) => void;
       readonly reject: (err: unknown) => void;
       readonly text: string;
+      readonly options?: StoryAnalysisOptions | undefined;
     }
   >();
   const pendingIdleCancels = new Set<() => void>();
 
-  const runInIdle = (text: string): Promise<StoryAnalysisResult> =>
+  const runInIdle = (text: string, options?: StoryAnalysisOptions): Promise<StoryAnalysisResult> =>
     new Promise<StoryAnalysisResult>((resolve, reject) => {
       if (destroyed) {
         reject(new Error('StoryAnalysisRunner has been destroyed.'));
@@ -73,7 +80,14 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
               return;
             }
             try {
-              resolve(analyzeStory({ text }));
+              resolve(
+                analyzeStory({
+                  text,
+                  ...(options?.authors !== undefined ? { authors: options.authors } : {}),
+                  ...(options?.bookTitle !== undefined ? { bookTitle: options.bookTitle } : {}),
+                  ...(options?.excludedRanges !== undefined ? { excludedRanges: options.excludedRanges } : {}),
+                }),
+              );
             } catch (err) {
               reject(err);
             }
@@ -97,7 +111,7 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
     const stranded = Array.from(pendingWorkerRequests.values());
     pendingWorkerRequests.clear();
     for (const req of stranded) {
-      void runInIdle(req.text).then(req.resolve, req.reject);
+      void runInIdle(req.text, req.options).then(req.resolve, req.reject);
     }
   };
 
@@ -144,25 +158,31 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
   };
 
   return {
-    analyze(text: string): Promise<StoryAnalysisResult> {
+    analyze(text: string, options?: StoryAnalysisOptions): Promise<StoryAnalysisResult> {
       if (destroyed) {
         return Promise.reject(new Error('StoryAnalysisRunner has been destroyed.'));
       }
       const activeWorker = ensureWorker();
       if (!activeWorker) {
-        return runInIdle(text);
+        return runInIdle(text, options);
       }
 
       const requestId = ++nextRequestId;
       return new Promise<StoryAnalysisResult>((resolve, reject) => {
-        pendingWorkerRequests.set(requestId, { resolve, reject, text });
-        const message: AnalysisWorkerRequest = { requestId, text };
+        pendingWorkerRequests.set(requestId, { resolve, reject, text, options });
+        const message: AnalysisWorkerRequest = {
+          requestId,
+          text,
+          ...(options?.authors !== undefined ? { authors: options.authors } : {}),
+          ...(options?.bookTitle !== undefined ? { bookTitle: options.bookTitle } : {}),
+          ...(options?.excludedRanges !== undefined ? { excludedRanges: options.excludedRanges } : {}),
+        };
         try {
           activeWorker.postMessage(message);
         } catch {
           pendingWorkerRequests.delete(requestId);
           disableWorkerAndFallback();
-          void runInIdle(text).then(resolve, reject);
+          void runInIdle(text, options).then(resolve, reject);
         }
       });
     },

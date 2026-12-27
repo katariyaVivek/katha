@@ -1546,4 +1546,349 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  /**
+   * Builds a small, completely invented Gutenberg-shaped EPUB in memory:
+   * - Section 1: Project Gutenberg header, title page, imprint, Transcriber's Note,
+   *   Preface signed by a non-author critic, and List of Illustrations.
+   * - Section 2: Multiple chapters (CHAPTER I., CHAPTER II., CHAPTER III.) packed
+   *   into a single spine file with 18 characters of varying importance so we can
+   *   verify in-file chapter titles, importance vs first-appearance list ordering,
+   *   and the Relationship Map top-15 default + "Show all" control.
+   * - Section 3: Project Gutenberg END marker and licence.
+   */
+  function createGutenbergShapedEpub(): Buffer {
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:11112222-3333-4444-8555-666677778888</dc:identifier>
+    <dc:title>The Lantern of Saltmere</dc:title>
+    <dc:creator>Clara Aldridge</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="front" href="front.xhtml" media-type="application/xhtml+xml"/>
+    <item id="part1" href="part1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="back" href="back.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="front"/>
+    <itemref idref="part1"/>
+    <itemref idref="back"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="front.xhtml">Front Matter</a></li>
+        <li><a href="part1.xhtml">Part One (Chapters I-III)</a></li>
+        <li><a href="back.xhtml">Back Matter</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const frontXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Front Matter</title></head>
+  <body>
+    <p>The Project Gutenberg eBook of The Lantern of Saltmere</p>
+    <p>This ebook is for the use of anyone anywhere in the United States and most other parts of the world.</p>
+    <p>Title: The Lantern of Saltmere</p>
+    <p>Author: Clara Aldridge</p>
+    <p>Produced by Milo Fenwick and the Online Distributed Proofreading Team</p>
+    <p>*** START OF THE PROJECT GUTENBERG EBOOK THE LANTERN OF SALTMERE ***</p>
+    <h1>THE LANTERN OF SALTMERE</h1>
+    <p>BY CLARA ALDRIDGE</p>
+    <p>WITH ILLUSTRATIONS BY THEODORE VANCE</p>
+    <p>LONDON: ALDER &amp; PINE PRESS, 1894</p>
+    <h2>TRANSCRIBER'S NOTE</h2>
+    <p>Typographical errors were corrected by Milo Fenwick and Arthur Pendelton.</p>
+    <h2>PREFACE.</h2>
+    <p>In this coastal chronicle, Clara Aldridge crafts an atmospheric harbour mystery admired by critic Sir Oswald Merriweather.</p>
+    <p>Herbert Bellamy.</p>
+    <p>July 1894.</p>
+    <h2>LIST OF ILLUSTRATIONS</h2>
+    <p>Frontispiece by Theodore Vance ... facing p. 1</p>
+  </body>
+</html>`;
+
+    const part1Xhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Part One (Chapters I-III)</title></head>
+  <body>
+    <h2>CHAPTER I.</h2>
+    <p>Orson Fenwick swept the quay before dawn and then Orson Fenwick departed for the hills.</p>
+    <p>Maren Halstead and Corbin Vane met beside the brass beacon with Bramwell Halstead and Tamsin Rowan.</p>
+    <p>"Keep the lantern steady, Corbin Vane," said Maren Halstead. "The tide turns fast tonight," replied Corbin Vane.</p>
+    <p>"We shall signal the cutter," said Maren Halstead to Bramwell Halstead. "I brought extra oil," answered Bramwell Halstead.</p>
+    <p>"Watch the northern shoal," said Tamsin Rowan to Maren Halstead. "I see the masthead light," replied Maren Halstead.</p>
+    <p>Doria Lockridge walked past Vespera Dunstan and Theron Kettlewell near the customs house. Doria Lockridge nodded to Vespera Dunstan while Theron Kettlewell locked the shutter.</p>
+    <h2>CHAPTER II.</h2>
+    <p>Sabine Redfern greeted Caleb Tarrant and Nadia Ashworth on the salt marsh. Sabine Redfern handed Caleb Tarrant a sealed chart while Nadia Ashworth checked the compass.</p>
+    <p>Gareth Whitmore stood beside Linnea Lindholm and Darius Greaves at the boathouse. Gareth Whitmore called to Linnea Lindholm and Darius Greaves as the skiff landed.</p>
+    <p>"Have you seen the pilot boat?" asked Maren Halstead. "Corbin Vane signalled from the headland," replied Sabine Redfern.</p>
+    <p>"Bring the logbook indoors, Maren Halstead," said Corbin Vane. "At once, Corbin Vane," answered Maren Halstead.</p>
+    <h2>CHAPTER III.</h2>
+    <p>Opal Merrick welcomed Kieran Calloway, Rowena Falkirk, Stellan Mercer, and Alaric Mercer inside the bell tower.</p>
+    <p>Opal Merrick poured tea for Kieran Calloway and Rowena Falkirk while Stellan Mercer spoke quietly with Alaric Mercer.</p>
+    <p>"The fog has cleared over Saltmere," said Maren Halstead to Opal Merrick. "Then Corbin Vane may bring the schooner home," replied Maren Halstead.</p>
+  </body>
+</html>`;
+
+    const backXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Back Matter</title></head>
+  <body>
+    <p>*** END OF THE PROJECT GUTENBERG EBOOK THE LANTERN OF SALTMERE ***</p>
+    <h2>THE FULL PROJECT GUTENBERG LICENSE</h2>
+    <p>Project Gutenberg Literary Archive Foundation. Section 1. General Terms of Use.</p>
+    <p>Professor Gregory Newby and Michael Hart established the archive for public-domain works. Gregory Newby and Michael Hart maintained the foundation.</p>
+  </body>
+</html>`;
+
+    return buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/front.xhtml', data: frontXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/part1.xhtml', data: part1Xhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/back.xhtml', data: backXhtml, method: ZIP_METHOD_DEFLATE },
+    ]);
+  }
+
+  test('excludes front/back matter while keeping it readable, splits in-file chapters, ranks by importance, and caps Map SVG to top 15 with Show all', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createGutenbergShapedEpub(), 'lantern-of-saltmere.epub');
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 3');
+
+    // Front matter remains readable in the reader iframe
+    const frontFrame = getContentFrame(page);
+    await expect(frontFrame.locator('body')).toContainText('Herbert Bellamy');
+    await expect(frontFrame.locator('body')).toContainText('THE LANTERN OF SALTMERE');
+
+    // Open Who's who on Front Matter: no front-matter names leak into Who's who
+    await page.locator('#whos-who-toggle').click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await expect(page.locator('#whos-who-count')).toHaveText('0 characters so far');
+    await expect(page.locator('#whos-who-empty')).toBeVisible();
+
+    // Advance to Section 2 (Part One, page 1): only CHAPTER I. is read so far (strict no-spoiler)
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 3');
+    await expect(page.locator('#whos-who-list')).toContainText('Maren Halstead');
+    await expect(page.locator('#whos-who-list')).toContainText('CHAPTER I.');
+    await expect(page.locator('#whos-who-list')).not.toContainText('Part One (Chapters I-III)');
+    await expect(page.locator('#whos-who-list')).not.toContainText('Opal Merrick');
+
+    // Advance to Section 3 (Back Matter): all 3 chapters of Part One are now read so far,
+    // while Back Matter (PG licence) remains readable in the reader and excluded from Who's who
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 3 of 3');
+    const backFrame = getContentFrame(page);
+    await expect(backFrame.locator('body')).toContainText('THE FULL PROJECT GUTENBERG LICENSE');
+    await expect(backFrame.locator('body')).toContainText('Gregory Newby');
+
+    const listItems = page.locator('#whos-who-list > li');
+    await expect
+      .poll(async () => listItems.count())
+      .toBeGreaterThanOrEqual(16);
+
+    const listText = await page.locator('#whos-who-list').innerText();
+    // Front- and back-matter names must NOT appear
+    expect(listText).not.toContain('Herbert Bellamy');
+    expect(listText).not.toContain('Milo Fenwick');
+    expect(listText).not.toContain('Clara Aldridge');
+    expect(listText).not.toContain('Theodore Vance');
+    expect(listText).not.toContain('Arthur Pendelton');
+    expect(listText).not.toContain('Gregory Newby');
+    expect(listText).not.toContain('Michael Hart');
+    // In-file chapter headings appear instead of spine file title
+    expect(listText).toContain('CHAPTER I.');
+    expect(listText).toContain('CHAPTER II.');
+    expect(listText).toContain('CHAPTER III.');
+    expect(listText).not.toContain('Part One (Chapters I-III)');
+
+    // Default sort is importance: Maren Halstead (most active) appears before Orson Fenwick (earliest minor)
+    await expect(page.locator('#whos-who-sort')).toHaveValue('importance');
+    const importanceHeadings = await page.locator('#whos-who-list > li h3').allInnerTexts();
+    const marenImpIdx = importanceHeadings.findIndex((h) => h.includes('Maren Halstead'));
+    const orsonImpIdx = importanceHeadings.findIndex((h) => h.includes('Orson Fenwick'));
+    expect(marenImpIdx).toBe(0);
+    expect(orsonImpIdx).toBeGreaterThan(marenImpIdx);
+
+    // Switching sort to first-appearance places Orson Fenwick first
+    await page.locator('#whos-who-sort').selectOption('first-appearance');
+    await expect(page.locator('#whos-who-sort')).toHaveValue('first-appearance');
+    const firstAppHeadings = await page.locator('#whos-who-list > li h3').allInnerTexts();
+    const marenFirstIdx = firstAppHeadings.findIndex((h) => h.includes('Maren Halstead'));
+    const orsonFirstIdx = firstAppHeadings.findIndex((h) => h.includes('Orson Fenwick'));
+    expect(orsonFirstIdx).toBeGreaterThanOrEqual(0);
+    expect(orsonFirstIdx).toBeLessThan(marenFirstIdx);
+
+    // Switch back to importance
+    await page.locator('#whos-who-sort').selectOption('importance');
+
+    // Timeline tab names the in-file chapters
+    await page.locator('#whos-who-tab-timeline').click();
+    const timelineText = await page.locator('#whos-who-timeline-list').innerText();
+    expect(timelineText).toContain('CHAPTER I.');
+    expect(timelineText).toContain('CHAPTER II.');
+    expect(timelineText).toContain('CHAPTER III.');
+    expect(timelineText).not.toContain('Part One (Chapters I-III)');
+
+    // Relationship Map defaults to top 15 SVG nodes while listing every character in #whos-who-map-list
+    await page.locator('#whos-who-tab-map').click();
+    await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+    const totalCharacters = await page.locator('#whos-who-map-list > li').count();
+    expect(totalCharacters).toBeGreaterThan(15);
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-node')).toHaveCount(15);
+
+    const showAllBtn = page.locator('#whos-who-map-show-all');
+    await expect(showAllBtn).toBeVisible();
+    await expect(showAllBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(showAllBtn).toContainText(`Show all (${totalCharacters})`);
+
+    // Clicking Show all expands SVG to all characters and keeps accessible list complete
+    await showAllBtn.click();
+    await expect(showAllBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(showAllBtn).toHaveText('Show top 15');
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-node')).toHaveCount(totalCharacters);
+    await expect(page.locator('#whos-who-map-list > li')).toHaveCount(totalCharacters);
+
+    // Clicking again collapses SVG back to top 15
+    await showAllBtn.click();
+    await expect(showAllBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-node')).toHaveCount(15);
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+    test(`passes axe-core checks on Gutenberg-shaped Who's who List and Map (default + Show all) in ${theme} theme`, async ({
+      page,
+    }, testInfo) => {
+      test.slow();
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await openEpubBuffer(page, createGutenbergShapedEpub(), `lantern-theme-${theme}.epub`);
+
+      await openReadingSettings(page);
+      await page.locator('#typography-theme').selectOption(theme);
+
+      await page.locator('#next-section').click();
+      await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 3');
+      await page.locator('#next-section').click();
+      await expect(page.locator('#section-indicator')).toHaveText('Section 3 of 3');
+
+      await page.locator('#whos-who-toggle').click();
+      await expect
+        .poll(async () => page.locator('#whos-who-list > li').count())
+        .toBeGreaterThan(15);
+
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: `whos-who gutenberg list ${theme}`,
+        viewport: { width: 1280, height: 720 },
+        colorScheme: theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      await page.locator('#whos-who-tab-map').click();
+      await expect(page.locator('#whos-who-map-svg g.whos-who-map-node')).toHaveCount(15);
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: `whos-who gutenberg map top15 ${theme}`,
+        viewport: { width: 1280, height: 720 },
+        colorScheme: theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      await page.locator('#whos-who-map-show-all').click();
+      await expect(page.locator('#whos-who-map-show-all')).toHaveAttribute('aria-pressed', 'true');
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: `whos-who gutenberg map show-all ${theme}`,
+        viewport: { width: 1280, height: 720 },
+        colorScheme: theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+    });
+  }
+
+  test(`passes axe-core checks on Gutenberg-shaped Who's who List and Map (default + Show all) in forced-colors`, async ({
+    page,
+  }, testInfo) => {
+    test.slow();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.emulateMedia({
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'no-preference',
+    });
+    await openEpubBuffer(page, createGutenbergShapedEpub(), 'lantern-forced-colors.epub');
+
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 3');
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 3 of 3');
+
+    await page.locator('#whos-who-toggle').click();
+    await expect
+      .poll(async () => page.locator('#whos-who-list > li').count())
+      .toBeGreaterThan(15);
+
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who gutenberg list forced-colors',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'no-preference',
+    });
+
+    await page.locator('#whos-who-tab-map').click();
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-node')).toHaveCount(15);
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who gutenberg map top15 forced-colors',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'no-preference',
+    });
+
+    await page.locator('#whos-who-map-show-all').click();
+    await expect(page.locator('#whos-who-map-show-all')).toHaveAttribute('aria-pressed', 'true');
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who gutenberg map show-all forced-colors',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'dark',
+      forcedColors: 'active',
+      reducedMotion: 'no-preference',
+    });
+  });
 });

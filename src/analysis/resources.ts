@@ -471,6 +471,7 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
   // Conjunctions, prepositions, adverbs, interjections
   'and', 'but', 'or', 'nor', 'for', 'yet', 'so', 'if', 'unless', 'until', 'while', 'whilst',
   'although', 'though', 'because', 'since', 'whether', 'whereas', 'wherever', 'whenever',
+  'lest', 'albeit', 'wherefore', 'notwithstanding',
   'as', 'at', 'by', 'in', 'of', 'on', 'to', 'up', 'down', 'out', 'off', 'from', 'into',
   'onto', 'over', 'under', 'above', 'below', 'between', 'among', 'amongst', 'through',
   'throughout', 'during', 'before', 'after', 'behind', 'beyond', 'within', 'without',
@@ -527,6 +528,7 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
 
   // Time, calendar, holidays, structural book words
   'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'mondays', 'tuesdays', 'wednesdays', 'thursdays', 'fridays', 'saturdays', 'sundays',
   'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september',
   'october', 'november', 'december',
   'spring', 'summer', 'autumn', 'winter',
@@ -578,7 +580,7 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
  * is treated as a place/organization rather than a person.
  */
 export const NON_PERSON_SUFFIXES: ReadonlySet<string> = new Set([
-  'street', 'road', 'lane', 'square', 'park', 'house', 'hall', 'court', 'avenue', 'bridge',
+  'street', 'road', 'lane', 'drive', 'square', 'park', 'house', 'hall', 'court', 'avenue', 'bridge',
   'hotel', 'church', 'abbey', 'castle', 'palace', 'college', 'school', 'university',
   'hospital', 'station', 'garden', 'gardens', 'hill', 'hills', 'river', 'lake', 'sea',
   'ocean', 'island', 'islands', 'bay', 'club', 'bank', 'theatre', 'theater', 'opera',

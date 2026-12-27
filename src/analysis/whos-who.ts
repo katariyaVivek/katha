@@ -1,10 +1,12 @@
 import type { SectionInfo } from '../renderer/contract';
+import { splitPrefixIntoChapters, type ChapterSpan } from './chapters';
 import {
   buildFamilyTree,
   type FamilyGroup,
   type FamilyLink,
   type FamilyTree,
 } from './family-tree';
+import type { DetectMatterOptions } from './matter';
 import type {
   CharacterRelation,
   CharacterRelationKind,
@@ -12,6 +14,8 @@ import type {
   StoryAnalysisResult,
   StoryItemSource,
 } from './types';
+
+export type WhosWhoSortOrder = 'importance' | 'first-appearance';
 
 export interface CharacterAppearanceLocation {
   readonly sectionIndex: number;
@@ -49,6 +53,8 @@ export interface WhosWhoCharacter {
   readonly firstAppearanceOffset: number;
   readonly lastAppearanceOffset: number;
   readonly mentionCount: number;
+  readonly speakingLineCount?: number;
+  readonly totalRelationCount?: number;
   readonly firstAppearance: CharacterAppearanceLocation;
   readonly lastAppearance: CharacterAppearanceLocation;
   readonly relations?: readonly WhosWhoCharacterRelation[];
@@ -129,11 +135,19 @@ function resolveSectionTitle(
   return `Section ${sectionIndex + 1}`;
 }
 
-/**
- * Maps a character offset in `prefix.text` (the `\n`-joined `prefix.sections`)
- * back to its exact `(sectionIndex, characterOffset, sectionTitle)` in the book.
- */
-export function mapPrefixOffsetToLocation(
+function computeSectionPrefixStarts(prefixSections: readonly string[]): number[] {
+  const starts: number[] = [];
+  let cursor = 0;
+  for (let i = 0; i < prefixSections.length; i += 1) {
+    starts.push(cursor);
+    cursor += (prefixSections[i]?.length ?? 0) + 1;
+  }
+  return starts;
+}
+
+function mapPrefixOffsetWithChapters(
+  chapterSpans: readonly ChapterSpan[],
+  sectionPrefixStarts: readonly number[],
   prefixSections: readonly string[],
   sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
   offset: number,
@@ -147,8 +161,34 @@ export function mapPrefixOffsetToLocation(
   }
 
   const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
-  let cursor = 0;
 
+  if (chapterSpans.length > 0) {
+    for (let i = 0; i < chapterSpans.length; i += 1) {
+      const span = chapterSpans[i]!;
+      const isLast = i === chapterSpans.length - 1;
+      const inSpan =
+        safeOffset >= span.prefixStartOffset &&
+        (safeOffset < span.prefixEndOffset ||
+          (safeOffset === span.prefixEndOffset &&
+            (isLast || chapterSpans[i + 1]!.sectionIndex !== span.sectionIndex)));
+      if (inSpan || isLast) {
+        const sectionText = prefixSections[span.sectionIndex] ?? '';
+        const sectionStart = sectionPrefixStarts[span.sectionIndex] ?? 0;
+        const relativeOffset = Math.max(0, Math.min(safeOffset - sectionStart, sectionText.length));
+        return {
+          sectionIndex: span.sectionIndex,
+          characterOffset: relativeOffset,
+          sectionTitle: span.title,
+        };
+      }
+      if (safeOffset < span.prefixStartOffset) {
+        // Offset fell in a skipped leading preamble before the first chapter span
+        break;
+      }
+    }
+  }
+
+  let cursor = 0;
   for (let i = 0; i < prefixSections.length; i += 1) {
     const sectionText = prefixSections[i] ?? '';
     const sectionStart = cursor;
@@ -175,14 +215,90 @@ export function mapPrefixOffsetToLocation(
   };
 }
 
+/**
+ * Maps a character offset in `prefix.text` (the `\n`-joined `prefix.sections`)
+ * back to its exact `(sectionIndex, characterOffset, sectionTitle)` in the book,
+ * resolving in-file chapter headings when a spine file contains multiple chapters.
+ */
+export function mapPrefixOffsetToLocation(
+  prefixSections: readonly string[],
+  sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  offset: number,
+  matterOptions?: DetectMatterOptions,
+): CharacterAppearanceLocation {
+  const chapterSpans = splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
+  const sectionPrefixStarts = computeSectionPrefixStarts(prefixSections);
+  return mapPrefixOffsetWithChapters(
+    chapterSpans,
+    sectionPrefixStarts,
+    prefixSections,
+    sectionInfos,
+    offset,
+  );
+}
+
+/**
+ * Computes a deterministic, strictly no-spoiler importance score for a character
+ * from speaking lines, mentions, and relations discovered up to the reader's position.
+ */
+export function computeCharacterImportance(
+  character: Pick<
+    WhosWhoCharacter,
+    'mentionCount' | 'speakingLineCount' | 'totalRelationCount' | 'relations'
+  >,
+): number {
+  const speakingLines = character.speakingLineCount ?? 0;
+  const mentions = character.mentionCount;
+  const relationCount = character.totalRelationCount ?? (character.relations?.length ?? 0);
+  return speakingLines * 3 + mentions + relationCount * 2;
+}
+
+/**
+ * Sorts Who's who characters deterministically either by importance so far
+ * (speaking lines, mentions, relations) or by first appearance order.
+ */
+export function sortWhosWhoCharacters<T extends WhosWhoCharacter>(
+  characters: readonly T[],
+  order: WhosWhoSortOrder = 'importance',
+): T[] {
+  const sorted = [...characters];
+  if (order === 'first-appearance') {
+    sorted.sort((a, b) => {
+      if (a.firstAppearanceOffset !== b.firstAppearanceOffset) {
+        return a.firstAppearanceOffset - b.firstAppearanceOffset;
+      }
+      return a.id.localeCompare(b.id);
+    });
+    return sorted;
+  }
+
+  sorted.sort((a, b) => {
+    const scoreDiff = computeCharacterImportance(b) - computeCharacterImportance(a);
+    if (scoreDiff !== 0) {
+      return scoreDiff;
+    }
+    const speakingDiff = (b.speakingLineCount ?? 0) - (a.speakingLineCount ?? 0);
+    if (speakingDiff !== 0) {
+      return speakingDiff;
+    }
+    if (b.mentionCount !== a.mentionCount) {
+      return b.mentionCount - a.mentionCount;
+    }
+    if (a.firstAppearanceOffset !== b.firstAppearanceOffset) {
+      return a.firstAppearanceOffset - b.firstAppearanceOffset;
+    }
+    return a.id.localeCompare(b.id);
+  });
+  return sorted;
+}
+
 const MAX_DISPLAY_RELATIONS_PER_CHARACTER = 5;
 
 function curateRelationsForCharacter(
   characterId: string,
   allRelations: readonly CharacterRelation[] | undefined,
   nameById: ReadonlyMap<string, string>,
-  prefixSections: readonly string[],
-  sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  resolveOffset: (offset: number) => CharacterAppearanceLocation,
 ): WhosWhoCharacterRelation[] {
   if (!allRelations || allRelations.length === 0) {
     return [];
@@ -229,24 +345,67 @@ function curateRelationsForCharacter(
     label: rel.label,
     count: rel.count,
     evidenceOffset: rel.evidenceOffset,
-    passage: mapPrefixOffsetToLocation(prefixSections, sectionInfos, rel.evidenceOffset),
+    passage: resolveOffset(rel.evidenceOffset),
     ...(rel.source !== undefined ? { source: rel.source } : {}),
   }));
 }
 
 /**
  * Converts a `StoryAnalysisResult` computed from a no-spoiler prefix into
- * UI-ready `WhosWhoCharacter` entries with resolved section appearance and
- * relation passage links.
+ * UI-ready `WhosWhoCharacter` entries with resolved chapter appearance,
+ * speaking/relation counts for importance ranking, and relation passage links.
  */
 export function buildWhosWhoCharacters(
   result: StoryAnalysisResult,
   prefixSections: readonly string[],
   sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  matterOptions?: DetectMatterOptions,
 ): WhosWhoCharacter[] {
+  const chapterSpans = splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
+  const sectionPrefixStarts = computeSectionPrefixStarts(prefixSections);
+  const resolveOffset = (offset: number): CharacterAppearanceLocation =>
+    mapPrefixOffsetWithChapters(
+      chapterSpans,
+      sectionPrefixStarts,
+      prefixSections,
+      sectionInfos,
+      offset,
+    );
+
   const nameById = new Map<string, string>();
   for (const character of result.characters) {
     nameById.set(character.id, character.mainName);
+  }
+
+  const speakingCountById = new Map<string, number>();
+  for (const quote of result.quotations) {
+    if (quote.characterId && nameById.has(quote.characterId)) {
+      speakingCountById.set(quote.characterId, (speakingCountById.get(quote.characterId) ?? 0) + 1);
+    }
+  }
+
+  const relationTargetsById = new Map<string, Set<string>>();
+  for (const rel of result.relations ?? []) {
+    if (
+      rel.sourceCharacterId === rel.targetCharacterId ||
+      !nameById.has(rel.sourceCharacterId) ||
+      !nameById.has(rel.targetCharacterId)
+    ) {
+      continue;
+    }
+    let setA = relationTargetsById.get(rel.sourceCharacterId);
+    if (!setA) {
+      setA = new Set<string>();
+      relationTargetsById.set(rel.sourceCharacterId, setA);
+    }
+    setA.add(rel.targetCharacterId);
+
+    let setB = relationTargetsById.get(rel.targetCharacterId);
+    if (!setB) {
+      setB = new Set<string>();
+      relationTargetsById.set(rel.targetCharacterId, setB);
+    }
+    setB.add(rel.sourceCharacterId);
   }
 
   return result.characters.map((character: DiscoveredCharacter) => ({
@@ -256,23 +415,11 @@ export function buildWhosWhoCharacters(
     firstAppearanceOffset: character.firstAppearanceOffset,
     lastAppearanceOffset: character.lastAppearanceOffset,
     mentionCount: character.mentionCount,
-    firstAppearance: mapPrefixOffsetToLocation(
-      prefixSections,
-      sectionInfos,
-      character.firstAppearanceOffset,
-    ),
-    lastAppearance: mapPrefixOffsetToLocation(
-      prefixSections,
-      sectionInfos,
-      character.lastAppearanceOffset,
-    ),
-    relations: curateRelationsForCharacter(
-      character.id,
-      result.relations,
-      nameById,
-      prefixSections,
-      sectionInfos,
-    ),
+    speakingLineCount: speakingCountById.get(character.id) ?? 0,
+    totalRelationCount: relationTargetsById.get(character.id)?.size ?? 0,
+    firstAppearance: resolveOffset(character.firstAppearanceOffset),
+    lastAppearance: resolveOffset(character.lastAppearanceOffset),
+    relations: curateRelationsForCharacter(character.id, result.relations, nameById, resolveOffset),
     ...(character.descriptionSoFar !== undefined ? { descriptionSoFar: character.descriptionSoFar } : {}),
     ...(character.descriptionSource !== undefined ? { descriptionSource: character.descriptionSource } : {}),
     ...(character.source !== undefined ? { source: character.source } : {}),
@@ -306,10 +453,19 @@ export function buildWhosWhoFamilyTree(
   result: StoryAnalysisResult,
   prefixSections: readonly string[],
   sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  matterOptions?: DetectMatterOptions,
 ): WhosWhoFamilyTree {
+  const chapterSpans = splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
+  const sectionPrefixStarts = computeSectionPrefixStarts(prefixSections);
   const tree = buildFamilyTree(result);
   return attachFamilyPassages(tree, (link) =>
-    mapPrefixOffsetToLocation(prefixSections, sectionInfos, link.evidenceOffset),
+    mapPrefixOffsetWithChapters(
+      chapterSpans,
+      sectionPrefixStarts,
+      prefixSections,
+      sectionInfos,
+      link.evidenceOffset,
+    ),
   );
 }
 
