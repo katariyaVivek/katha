@@ -9,6 +9,7 @@ export interface StoryAnalysisOptions {
 
 export interface StoryAnalysisRunner {
   analyze(text: string, options?: StoryAnalysisOptions): Promise<StoryAnalysisResult>;
+  warmup?(): void;
   destroy(): void;
 }
 
@@ -185,6 +186,10 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
           void runInIdle(text, options).then(resolve, reject);
         }
       });
+    },
+
+    warmup(): void {
+      ensureWorker();
     },
 
     destroy(): void {

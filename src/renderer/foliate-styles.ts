@@ -23,7 +23,12 @@ interface ReaderThemePalette {
   readonly wordHighlightBg: string;
   readonly wordHighlightColor: string;
   readonly wordHighlightOutline: string;
+  readonly characterNameUnderline: string;
+  readonly characterNameHoverColor: string;
+  readonly characterNameFocusOutline: string;
 }
+
+const CHARACTER_NAME_BUTTON_SELECTOR = 'button[data-katha-character-name="true"]';
 
 const READ_ALOUD_TTS_HIGHLIGHT_SELECTOR =
   'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"]';
@@ -126,6 +131,9 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     wordHighlightBg: '#f59e0b',
     wordHighlightColor: '#000000',
     wordHighlightOutline: '#78350f',
+    characterNameUnderline: 'rgba(140, 75, 0, 0.65)',
+    characterNameHoverColor: '#8c4b00',
+    characterNameFocusOutline: '#8c4b00',
   },
   sepia: {
     colorScheme: 'light',
@@ -140,6 +148,9 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     wordHighlightBg: '#f59e0b',
     wordHighlightColor: '#000000',
     wordHighlightOutline: '#451a03',
+    characterNameUnderline: 'rgba(120, 53, 15, 0.65)',
+    characterNameHoverColor: '#78350f',
+    characterNameFocusOutline: '#78350f',
   },
   dark: {
     colorScheme: 'dark',
@@ -154,6 +165,9 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     wordHighlightBg: '#fbbf24',
     wordHighlightColor: '#000000',
     wordHighlightOutline: '#ffffff',
+    characterNameUnderline: 'rgba(251, 191, 36, 0.72)',
+    characterNameHoverColor: '#fbbf24',
+    characterNameFocusOutline: '#fbbf24',
   },
   'high-contrast': {
     colorScheme: 'dark',
@@ -168,8 +182,67 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     wordHighlightBg: '#ffffff',
     wordHighlightColor: '#000000',
     wordHighlightOutline: '#000000',
+    characterNameUnderline: '#ffea00',
+    characterNameHoverColor: '#ffea00',
+    characterNameFocusOutline: '#ffea00',
   },
 };
+
+function buildCharacterNameButtonBaseRule(): string {
+  return `${CHARACTER_NAME_BUTTON_SELECTOR} {
+  all: unset;
+  display: inline;
+  color: inherit;
+  cursor: pointer;
+  user-select: text;
+  -webkit-user-select: text;
+  border-radius: 2px;
+  text-decoration-line: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  text-decoration-skip-ink: auto;
+  transition: color 150ms ease, text-decoration-color 150ms ease;
+}`;
+}
+
+function buildCharacterNameButtonThemeRules(
+  underlineColor: string,
+  hoverColor: string,
+  focusOutlineColor: string,
+  important = false,
+): string {
+  const imp = important ? ' !important' : '';
+  return `${CHARACTER_NAME_BUTTON_SELECTOR} {
+  color: inherit${imp};
+  background-color: transparent${imp};
+  text-decoration-color: ${underlineColor}${imp};
+}
+${CHARACTER_NAME_BUTTON_SELECTOR}:hover {
+  color: ${hoverColor}${imp};
+  text-decoration-color: ${hoverColor}${imp};
+}
+${CHARACTER_NAME_BUTTON_SELECTOR}:focus-visible {
+  color: inherit${imp};
+  text-decoration-color: ${focusOutlineColor}${imp};
+  outline: 2px solid ${focusOutlineColor}${imp};
+  outline-offset: 2px;
+}`;
+}
+
+const FORCED_COLORS_CHARACTER_NAME_RULE = `  ${CHARACTER_NAME_BUTTON_SELECTOR} {
+    color: CanvasText !important;
+    background-color: transparent !important;
+    text-decoration-color: LinkText !important;
+  }
+  ${CHARACTER_NAME_BUTTON_SELECTOR}:hover {
+    color: LinkText !important;
+    text-decoration-color: LinkText !important;
+  }
+  ${CHARACTER_NAME_BUTTON_SELECTOR}:focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }`;
 
 function buildReadAloudWordHighlightRule(
   bg: string,
@@ -578,8 +651,15 @@ a:visited,
 a:visited :is(${THEME_CONTENT_SELECTOR}) {
   color: ${palette.visited} !important;
 }
+${buildCharacterNameButtonThemeRules(
+  palette.characterNameUnderline,
+  palette.characterNameHoverColor,
+  palette.characterNameFocusOutline,
+  true,
+)}
 ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
-    : `${resolveHighlightRules(false, defaultLightHighlight, false)}
+    : `${buildCharacterNameButtonThemeRules('rgba(140, 75, 0, 0.65)', '#8c4b00', '#8c4b00', false)}
+${resolveHighlightRules(false, defaultLightHighlight, false)}
 @media (prefers-color-scheme: dark) {
   body {
     color: #fffef1;
@@ -590,6 +670,7 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
   a:visited {
     color: #d0b3ff;
   }
+${indentCssBlock(buildCharacterNameButtonThemeRules('rgba(251, 191, 36, 0.72)', '#fbbf24', '#fbbf24', false), '  ')}
   ${resolveHighlightRules(true, defaultDarkHighlight, true)}
 }
 @media (prefers-contrast: more) {
@@ -603,6 +684,7 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
   a:visited {
     color: #551a8b;
   }
+${indentCssBlock(buildCharacterNameButtonThemeRules('#000000', '#0000ee', '#000000', false), '  ')}
 ${prefersContrastLightHighlightRules}
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
@@ -616,6 +698,7 @@ ${prefersContrastLightHighlightRules}
   a:visited {
     color: #d0b3ff;
   }
+${indentCssBlock(buildCharacterNameButtonThemeRules('#ffea00', '#ffea00', '#ffea00', false), '  ')}
 ${prefersContrastDarkHighlightRules}
 }`;
 
@@ -643,6 +726,7 @@ ${prefersContrastDarkHighlightRules}
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+${FORCED_COLORS_CHARACTER_NAME_RULE}
 ${forcedColorsHighlightRules}
 }`
     : `@media (forced-colors: active) {
@@ -660,6 +744,7 @@ ${forcedColorsHighlightRules}
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+${FORCED_COLORS_CHARACTER_NAME_RULE}
 ${forcedColorsHighlightRules}
 }`;
 
@@ -688,6 +773,7 @@ img, svg, video {
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
+${buildCharacterNameButtonBaseRule()}
 ${themeRules}
 ${forcedColorsRules}
 @media (prefers-reduced-motion: reduce) {
@@ -718,6 +804,8 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
   outline: 2px solid currentColor;
   outline-offset: 2px;
 }
+${buildCharacterNameButtonBaseRule()}
+${buildCharacterNameButtonThemeRules('rgba(140, 75, 0, 0.65)', '#8c4b00', '#8c4b00', false)}
 ${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e', '', READ_ALOUD_TTS_HIGHLIGHT_SELECTOR)}
 ${buildDefaultMediaOverlayHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
 ${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
