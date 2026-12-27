@@ -110,10 +110,59 @@ interface CachedSectionContent {
   readonly text: string;
   readonly language?: string;
   readonly languageRuns?: readonly LanguageRun[];
+  readonly nonStoryRanges?: readonly { readonly start: number; readonly end: number }[];
   readonly doc?: Document;
 }
 
 const XML_NS = 'http://www.w3.org/XML/1998/namespace';
+const EPUB_NS = 'http://www.idpf.org/2007/ops';
+
+const EPUB_NON_STORY_TYPES = new Set([
+  'titlepage',
+  'halftitlepage',
+  'copyright-page',
+  'imprint',
+  'toc',
+  'loi',
+  'lot',
+  'colophon',
+  'index',
+  'bibliography',
+  'contributors',
+  'acknowledgments',
+  'backmatter',
+  'frontmatter',
+]);
+
+const EPUB_STORY_TYPES = new Set([
+  'bodymatter',
+  'chapter',
+  'part',
+  'prologue',
+  'epilogue',
+  'volume',
+]);
+
+function classifyEpubMatterElement(element: Element): 'non-story' | 'story' | null {
+  const nsValue =
+    typeof element.getAttributeNS === 'function' ? element.getAttributeNS(EPUB_NS, 'type') : null;
+  const raw = nsValue ?? element.getAttribute?.('epub:type') ?? '';
+  if (raw.trim().length === 0) {
+    return null;
+  }
+  const tokens = raw.trim().toLowerCase().split(/\s+/);
+  for (const token of tokens) {
+    if (EPUB_STORY_TYPES.has(token)) {
+      return 'story';
+    }
+  }
+  for (const token of tokens) {
+    if (EPUB_NON_STORY_TYPES.has(token)) {
+      return 'non-story';
+    }
+  }
+  return null;
+}
 
 const SPEECH_BLOCK_TAGS = new Set([
   'address',
@@ -581,20 +630,25 @@ function hasChildNodes(node: unknown): node is Node & { readonly childNodes: Arr
 function extractLanguageRunsFromDocument(
   doc: Document,
   defaultLanguage?: string,
-): { readonly text: string; readonly runs: readonly LanguageRun[] } | null {
+): {
+  readonly text: string;
+  readonly runs: readonly LanguageRun[];
+  readonly nonStoryRanges: readonly { readonly start: number; readonly end: number }[];
+} | null {
   const container = doc.body ?? doc.documentElement;
   if (!hasChildNodes(container)) {
     return null;
   }
   if (isNonContentElement(container)) {
-    return { text: '', runs: [] };
+    return { text: '', runs: [], nonStoryRanges: [] };
   }
 
   const rawRuns: Array<{ rawStart: number; rawEnd: number; language: string | undefined }> = [];
+  const rawNonStoryRanges: Array<{ rawStart: number; rawEnd: number }> = [];
   let rawOffset = 0;
   let fullRawText = '';
 
-  const walk = (node: Node, inheritedLang: string | undefined): void => {
+  const walk = (node: Node, inheritedLang: string | undefined, inNonStory: boolean): void => {
     if (node.nodeType === 3 /* TEXT_NODE */) {
       const value = node.nodeValue ?? '';
       if (value.length > 0) {
@@ -611,6 +665,14 @@ function extractLanguageRunsFromDocument(
         } else {
           rawRuns.push({ rawStart: start, rawEnd: rawOffset, language: inheritedLang });
         }
+        if (inNonStory) {
+          const prevNonStory = rawNonStoryRanges[rawNonStoryRanges.length - 1];
+          if (prevNonStory && prevNonStory.rawEnd === start) {
+            prevNonStory.rawEnd = rawOffset;
+          } else {
+            rawNonStoryRanges.push({ rawStart: start, rawEnd: rawOffset });
+          }
+        }
       }
       return;
     }
@@ -621,22 +683,27 @@ function extractLanguageRunsFromDocument(
       }
       const el = node as Element;
       const nextLang = readElementLanguage(el) ?? inheritedLang;
+      const matterClass = classifyEpubMatterElement(el);
+      const nextNonStory =
+        matterClass === 'non-story' ? true : matterClass === 'story' ? false : inNonStory;
       const children = el.childNodes ? Array.from(el.childNodes) : [];
       for (const child of children) {
-        walk(child, nextLang);
+        walk(child, nextLang, nextNonStory);
       }
     }
   };
 
   const containerLang = readElementLanguage(container) ?? defaultLanguage;
+  const containerMatter = classifyEpubMatterElement(container);
+  const initialNonStory = containerMatter === 'non-story';
   const children = Array.from(container.childNodes);
   for (const child of children) {
-    walk(child, containerLang);
+    walk(child, containerLang, initialNonStory);
   }
 
   const trimmed = fullRawText.trim();
   if (trimmed.length === 0) {
-    return { text: '', runs: [] };
+    return { text: '', runs: [], nonStoryRanges: [] };
   }
   const leadingTrim = fullRawText.length - fullRawText.trimStart().length;
   const runs: LanguageRun[] = [];
@@ -651,7 +718,15 @@ function extractLanguageRunsFromDocument(
       });
     }
   }
-  return { text: trimmed, runs };
+  const nonStoryRanges: Array<{ readonly start: number; readonly end: number }> = [];
+  for (const range of rawNonStoryRanges) {
+    const start = Math.max(0, range.rawStart - leadingTrim);
+    const end = Math.min(trimmed.length, range.rawEnd - leadingTrim);
+    if (end > start) {
+      nonStoryRanges.push({ start, end });
+    }
+  }
+  return { text: trimmed, runs, nonStoryRanges };
 }
 
 export function createPositionTracker(options: PositionTrackerOptions): PositionTracker {
@@ -685,6 +760,9 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
         text,
         ...(language !== undefined ? { language } : {}),
         ...(extracted !== null && extracted.runs.length > 0 ? { languageRuns: extracted.runs } : {}),
+        ...(extracted !== null && extracted.nonStoryRanges.length > 0
+          ? { nonStoryRanges: extracted.nonStoryRanges }
+          : {}),
         doc,
       };
       sectionContentCache.set(index, entry);
@@ -781,10 +859,38 @@ export function createPositionTracker(options: PositionTrackerOptions): Position
       );
     }
     const texts: string[] = [];
+    const sectionContents: CachedSectionContent[] = [];
     for (let i = 0; i <= target.sectionIndex; i++) {
-      texts.push(await getSectionPlainText(i));
+      const content = await getSectionContent(i);
+      sectionContents.push(content);
+      texts.push(content.text);
     }
-    return extractPrefixText(texts, target);
+    const prefix = extractPrefixText(texts, target);
+
+    const excludedRanges: Array<{ readonly start: number; readonly end: number }> = [];
+    let prefixOffset = 0;
+    for (let i = 0; i < prefix.sections.length; i += 1) {
+      const sliceLen = prefix.sections[i]!.length;
+      const ranges = sectionContents[i]?.nonStoryRanges;
+      if (ranges && ranges.length > 0) {
+        for (const range of ranges) {
+          const start = Math.min(range.start, sliceLen);
+          const end = Math.min(range.end, sliceLen);
+          if (end > start) {
+            excludedRanges.push({ start: prefixOffset + start, end: prefixOffset + end });
+          }
+        }
+      }
+      prefixOffset += sliceLen + 1;
+    }
+
+    if (excludedRanges.length === 0) {
+      return prefix;
+    }
+    return {
+      ...prefix,
+      excludedRanges,
+    };
   };
 
   const readSnippetAt = async (targetPosition?: BookPosition, maxChars = 160): Promise<string> => {

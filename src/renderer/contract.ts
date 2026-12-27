@@ -186,11 +186,18 @@ export interface BookMetadata {
   readonly language?: string;
 }
 
+/** Character range excluded from story analysis (e.g. explicit `epub:type` front/back matter). */
+export interface PrefixExcludedRange {
+  readonly start: number;
+  readonly end: number;
+}
+
 /** Plain text strictly up to the reader's position, used for no-spoiler analysis. */
 export interface PrefixText {
   readonly position: BookPosition;
   readonly sections: readonly string[];
   readonly text: string;
+  readonly excludedRanges?: readonly PrefixExcludedRange[];
 }
 
 /** Supported user-selectable read-aloud highlight color presets (`none` disables visual highlighting). */
