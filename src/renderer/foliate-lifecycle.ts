@@ -115,17 +115,49 @@ const INTERACTIVE_TAP_SELECTOR =
   'a, area, button, input, select, textarea, summary, details, label, audio, video, [role="button"], [role="link"], [contenteditable="true"]';
 const JUSTIFIED_CHECK_SELECTOR = 'body, p, div, li, blockquote, dd, dt';
 
-function markJustifiedElements(doc: Document): void {
+function isHorizontalWritingMode(writingMode: string | null | undefined): boolean {
+  if (typeof writingMode !== 'string') {
+    return true;
+  }
+  const normalized = writingMode.trim().toLowerCase();
+  return normalized.length === 0 || normalized === 'horizontal-tb';
+}
+
+export function markJustifiedElements(doc: Document): void {
   const view = doc.defaultView;
   if (!view || typeof view.getComputedStyle !== 'function' || typeof doc.querySelectorAll !== 'function') {
     return;
   }
   try {
+    const htmlWritingMode = doc.documentElement ? view.getComputedStyle(doc.documentElement).writingMode : '';
+    const bodyWritingMode = doc.body ? view.getComputedStyle(doc.body).writingMode : '';
+    const isBodyHorizontal =
+      isHorizontalWritingMode(htmlWritingMode) && isHorizontalWritingMode(bodyWritingMode);
+
+    if (doc.body) {
+      if (isBodyHorizontal) {
+        doc.body.setAttribute('data-katha-horizontal-tb', 'true');
+        doc.body.removeAttribute('data-katha-non-horizontal');
+      } else {
+        doc.body.removeAttribute('data-katha-horizontal-tb');
+        doc.body.setAttribute('data-katha-non-horizontal', 'true');
+      }
+    }
+
     const elements = doc.querySelectorAll(JUSTIFIED_CHECK_SELECTOR);
     for (let i = 0; i < elements.length; i += 1) {
       const el = elements[i];
       if (!el) continue;
-      const align = view.getComputedStyle(el).textAlign;
+      const style = view.getComputedStyle(el);
+      const isElementHorizontal =
+        isHorizontalWritingMode(style.writingMode) && (el !== doc.body || isBodyHorizontal);
+      if (!isElementHorizontal) {
+        el.setAttribute('data-katha-non-horizontal', 'true');
+        el.removeAttribute('data-katha-was-justified');
+        continue;
+      }
+      el.removeAttribute('data-katha-non-horizontal');
+      const align = style.textAlign;
       if (align === 'justify' || align === 'justify-all') {
         el.setAttribute('data-katha-was-justified', 'true');
       }

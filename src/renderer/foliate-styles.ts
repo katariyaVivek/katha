@@ -539,19 +539,21 @@ export function buildReaderContentStyles(
 
   const narrowTypographyRules = normalized.keepJustified
     ? `@media (max-width: 699.98px) {
-  body {
+  body[data-katha-horizontal-tb="true"] {
     padding: ${narrowBodyPadding};
   }
 }`
     : `@media (max-width: 699.98px) {
-  body {
+  body[data-katha-horizontal-tb="true"] {
     padding: ${narrowBodyPadding};
   }
-  body, p, li, blockquote, dd, dt {
+  body[data-katha-horizontal-tb="true"]:not(:has([data-katha-non-horizontal="true"])),
+  body[data-katha-horizontal-tb="true"] :is(p, li, blockquote, dd, dt):not([data-katha-non-horizontal="true"]) {
     -webkit-hyphens: auto;
     hyphens: auto;
   }
-  [data-katha-was-justified="true"] {
+  body[data-katha-horizontal-tb="true"] [data-katha-was-justified="true"]:not([data-katha-non-horizontal="true"]),
+  body[data-katha-horizontal-tb="true"][data-katha-was-justified="true"]:not(:has([data-katha-non-horizontal="true"])) {
     text-align: left !important;
     text-align: start !important;
     -webkit-hyphens: auto;
