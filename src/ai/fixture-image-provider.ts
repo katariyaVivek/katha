@@ -6,7 +6,12 @@ import type {
   SceneIllustrationRequest,
   SceneIllustrationResponse,
 } from './image-types';
-import { isImageProviderId } from './image-types';
+import {
+  MAX_SCENE_ILLUSTRATION_BYTES,
+  isImageProviderId,
+  isSceneIllustrationMimeType,
+  matchesIllustrationMagicBytes,
+} from './image-types';
 import type { AiProviderRequestOptions } from './types';
 
 export interface RecordedImageFixturePayload {
@@ -55,15 +60,6 @@ export function computeImageRequestKey(request: SceneIllustrationRequest): strin
   const hi = fnv1a32(canonical, 0x811c9dc5).toString(16).padStart(8, '0');
   const lo = fnv1a32(canonical, 0x9e3779b9).toString(16).padStart(8, '0');
   return `img-${hi}${lo}`;
-}
-
-function isMimeType(value: unknown): value is SceneIllustrationMimeType {
-  return (
-    value === 'image/png' ||
-    value === 'image/jpeg' ||
-    value === 'image/webp' ||
-    value === 'image/svg+xml'
-  );
 }
 
 /**
@@ -119,11 +115,21 @@ export function validateSceneIllustrationResponse(value: unknown): SceneIllustra
   if (record.source !== 'ai') {
     throw new Error('Invalid scene illustration response: source must be "ai".');
   }
-  if (!isMimeType(record.mimeType)) {
+  if (!isSceneIllustrationMimeType(record.mimeType)) {
     throw new Error('Invalid scene illustration response: unsupported mimeType.');
   }
   if (!(record.imageBytes instanceof Uint8Array) || record.imageBytes.byteLength === 0) {
     throw new Error('Invalid scene illustration response: imageBytes must be a non-empty Uint8Array.');
+  }
+  if (record.imageBytes.byteLength > MAX_SCENE_ILLUSTRATION_BYTES) {
+    throw new Error(
+      `Invalid scene illustration response: imageBytes exceeds the ${MAX_SCENE_ILLUSTRATION_BYTES} byte limit.`,
+    );
+  }
+  if (!matchesIllustrationMagicBytes(record.imageBytes, record.mimeType)) {
+    throw new Error(
+      `Invalid scene illustration response: imageBytes do not match expected ${record.mimeType} signature.`,
+    );
   }
   if (typeof record.promptUsed !== 'string' || record.promptUsed.trim().length === 0) {
     throw new Error('Invalid scene illustration response: promptUsed must be a non-empty string.');

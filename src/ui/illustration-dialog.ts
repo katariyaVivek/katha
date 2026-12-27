@@ -1,4 +1,10 @@
-import { getImageProviderDisplayName, type ImageProviderId, type SceneIllustrationMimeType } from '../ai/image-types';
+import {
+  getImageProviderDisplayName,
+  isSceneIllustrationMimeType,
+  matchesIllustrationMagicBytes,
+  type ImageProviderId,
+  type SceneIllustrationMimeType,
+} from '../ai/image-types';
 
 export interface SceneIllustrationDialogPayload {
   /** Present when viewing/editing an already-saved illustration from the timeline. */
@@ -38,6 +44,9 @@ export interface IllustrationDialog {
 
 function createBlobUrlFromBytes(bytes: Uint8Array, mimeType: string): string | null {
   if (typeof Blob === 'undefined' || typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+    return null;
+  }
+  if (!isSceneIllustrationMimeType(mimeType) || !matchesIllustrationMagicBytes(bytes, mimeType)) {
     return null;
   }
   const copy = new Uint8Array(bytes.byteLength);

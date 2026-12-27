@@ -1545,4 +1545,82 @@ describe("Who's who panel", () => {
     panel.setFamilyTree?.({ families: [] });
     expect(dom.getActiveElement()?.id).toBe('whos-who-heading');
   });
+
+  it('only creates blob URLs for saved illustrations with valid raster MIME types and magic bytes', () => {
+    installStubDom();
+    const createdUrls: string[] = [];
+    const createObjectUrlMock = vi.fn(() => {
+      const url = `blob:gallery-${createdUrls.length + 1}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeObjectUrlMock = vi.fn();
+    vi.stubGlobal('URL', {
+      createObjectURL: createObjectUrlMock,
+      revokeObjectURL: revokeObjectUrlMock,
+    });
+
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+    panel.setIllustrations?.([
+      {
+        id: 'ill-svg',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1',
+        altText: 'SVG payload',
+        passage: 'Harbor pier.',
+        promptUsed: 'Harbor pier.',
+        provider: 'fixture',
+        model: 'legacy',
+        mimeType: 'image/svg+xml' as unknown as 'image/png',
+        imageData: svgBytes.slice().buffer,
+        characterOffset: 10,
+        source: 'ai',
+        createdAt: 1000,
+      },
+      {
+        id: 'ill-spoofed',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1',
+        altText: 'Spoofed PNG payload',
+        passage: 'Harbor pier.',
+        promptUsed: 'Harbor pier.',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: svgBytes.slice().buffer,
+        characterOffset: 20,
+        source: 'ai',
+        createdAt: 2000,
+      },
+      {
+        id: 'ill-valid-png',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1',
+        altText: 'Valid PNG harbor pier.',
+        passage: 'Harbor pier.',
+        promptUsed: 'Harbor pier.',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: pngBytes.slice().buffer,
+        characterOffset: 30,
+        source: 'ai',
+        createdAt: 3000,
+      },
+    ]);
+
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(1);
+    const illustrationsList = panel.illustrationsList as unknown as StubElement;
+    const imgs = findElementsByTag(illustrationsList, 'IMG');
+    expect(imgs).toHaveLength(1);
+    const imgEl = imgs[0] as unknown as { src?: string; alt?: string };
+    expect(imgEl.src).toBe('blob:gallery-1');
+    expect(imgEl.alt).toBe('Valid PNG harbor pier.');
+  });
 });
