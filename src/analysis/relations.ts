@@ -9,6 +9,7 @@ import type {
   CharacterAnalysisPass,
   CharacterMentionRecord,
   ClusterCausalInfo,
+  ClusterSnapshot,
 } from './characters.ts';
 import type { DialoguePairEvidence } from './quotations.ts';
 import type { InferredGender } from './resources.ts';
@@ -180,14 +181,14 @@ type SentenceItem =
       readonly end: number;
     };
 
-function getCausalGenderAtOffset(
+function getCausalSnapshotAtOffset(
   clusters: readonly ClusterCausalInfo[],
   clusterIndex: number,
   offset: number,
-): InferredGender {
+): ClusterSnapshot | null {
   const cluster = clusters[clusterIndex];
   if (!cluster || cluster.snapshots.length === 0) {
-    return 'unknown';
+    return null;
   }
   let lo = 0;
   let hi = cluster.snapshots.length - 1;
@@ -201,7 +202,15 @@ function getCausalGenderAtOffset(
       hi = mid - 1;
     }
   }
-  return bestIdx >= 0 ? cluster.snapshots[bestIdx]!.gender : 'unknown';
+  return bestIdx >= 0 ? cluster.snapshots[bestIdx]! : null;
+}
+
+function getCausalGenderAtOffset(
+  clusters: readonly ClusterCausalInfo[],
+  clusterIndex: number,
+  offset: number,
+): InferredGender {
+  return getCausalSnapshotAtOffset(clusters, clusterIndex, offset)?.gender ?? 'unknown';
 }
 
 function resolveInverseRelation(
@@ -291,7 +300,7 @@ function tokenizeSentenceWindow(
     const curMention = mentions[mIdx];
     if (curMention && i >= curMention.start && i < curMention.end) {
       const cluster = clusters[curMention.clusterIndex];
-      if (cluster && cluster.id !== null) {
+      if (cluster && cluster.id !== null && cluster.promotedAtOffset <= curMention.end) {
         items.push({
           kind: 'mention',
           clusterIndex: curMention.clusterIndex,
@@ -420,7 +429,7 @@ function findPrecedingPronounOwner(
   beforeIndex: number,
   pronoun: 'his' | 'her',
   clusters: readonly ClusterCausalInfo[],
-  sentenceEnd: number,
+  causalOffset: number,
 ): Extract<SentenceItem, { kind: 'mention' }> | null {
   const desiredGender: InferredGender = pronoun === 'his' ? 'male' : 'female';
   let fallbackUnknown: Extract<SentenceItem, { kind: 'mention' }> | null = null;
@@ -429,7 +438,7 @@ function findPrecedingPronounOwner(
   for (let i = beforeIndex - 1; i >= 0; i -= 1) {
     const item = sentence[i]!;
     if (item.kind !== 'mention') continue;
-    const gender = getCausalGenderAtOffset(clusters, item.clusterIndex, sentenceEnd);
+    const gender = getCausalGenderAtOffset(clusters, item.clusterIndex, causalOffset);
     if (gender === desiredGender) {
       return item;
     }
@@ -468,7 +477,6 @@ function extractExplicitRelationsInParagraph(
       continue;
     }
 
-    const sentenceEnd = sentence[sentence.length - 1]?.end ?? paraEnd;
     const recordedInSentence = new Set<string>();
 
     const recordPair = (
@@ -486,10 +494,14 @@ function extractExplicitRelationsInParagraph(
       }
       recordedInSentence.add(dedupKey);
 
+      const subjectPromotedAt = clusters[subjectMention.clusterIndex]?.promotedAtOffset ?? 0;
+      const ownerPromotedAt = clusters[ownerMention.clusterIndex]?.promotedAtOffset ?? 0;
+      const causalOffset = Math.max(evidenceOffset, subjectPromotedAt, ownerPromotedAt);
+
       const ownerGender = getCausalGenderAtOffset(
         clusters,
         ownerMention.clusterIndex,
-        sentenceEnd,
+        causalOffset,
       );
       const inverse = resolveInverseRelation(entry, ownerGender);
 
@@ -499,7 +511,7 @@ function extractExplicitRelationsInParagraph(
         ownerMention.characterId,
         'explicit',
         `${entry.canonical} of`,
-        evidenceOffset,
+        causalOffset,
       );
       recordRelation(
         accumulators,
@@ -507,7 +519,7 @@ function extractExplicitRelationsInParagraph(
         subjectMention.characterId,
         'explicit',
         `${inverse} of`,
-        evidenceOffset,
+        causalOffset,
       );
     };
 
@@ -522,7 +534,7 @@ function extractExplicitRelationsInParagraph(
         // Pattern 1: `A's [adj] <rel>[,] B`
         const afterMention = findFollowingMention(sentence, relMatch.index);
         if (afterMention && afterMention.characterId !== item.characterId) {
-          recordPair(afterMention, item, relMatch.entry, Math.min(item.start, afterMention.start));
+          recordPair(afterMention, item, relMatch.entry, Math.max(item.start, afterMention.start));
           continue;
         }
 
@@ -534,7 +546,13 @@ function extractExplicitRelationsInParagraph(
             (prev1.kind === 'punct' && (prev1.raw === ',' || prev1.raw === '\u2014')) ||
             (prev1.kind === 'word' && COPULA_WORDS.has(prev1.lower));
           if (hasCommaOrCopula && prev2.kind === 'mention' && !prev2.isPossessive) {
-            recordPair(prev2, item, relMatch.entry, prev2.start);
+            const relTokenStart = sentence[relMatch.index]!.start;
+            recordPair(
+              prev2,
+              item,
+              relMatch.entry,
+              Math.max(prev2.start, item.start, relTokenStart),
+            );
           }
         }
         continue;
@@ -564,7 +582,12 @@ function extractExplicitRelationsInParagraph(
             (prev1.kind === 'punct' && (prev1.raw === ',' || prev1.raw === '\u2014')) ||
             (prev1.kind === 'word' && COPULA_WORDS.has(prev1.lower));
           if (hasCommaOrCopula && prev2.kind === 'mention' && !prev2.isPossessive) {
-            recordPair(prev2, ownerMention, relMatch.entry, prev2.start);
+            recordPair(
+              prev2,
+              ownerMention,
+              relMatch.entry,
+              Math.max(prev2.start, ownerMention.start),
+            );
           }
         }
         continue;
@@ -580,13 +603,18 @@ function extractExplicitRelationsInParagraph(
           i,
           item.lower,
           clusters,
-          sentenceEnd,
+          item.start,
         );
         if (!ownerMention) continue;
 
         const afterMention = findFollowingMention(sentence, relMatch.index);
         if (afterMention && afterMention.characterId !== ownerMention.characterId) {
-          recordPair(afterMention, ownerMention, relMatch.entry, ownerMention.start);
+          recordPair(
+            afterMention,
+            ownerMention,
+            relMatch.entry,
+            Math.max(ownerMention.start, afterMention.start),
+          );
         }
       }
     }
@@ -620,30 +648,38 @@ export function extractCharacterRelations(
 
   const accumulators = new Map<string, MutableRelationAccumulator>();
 
-  // Identify anonymous generic demographic role phrases (e.g. "the young man", "the girl").
-  const isAnonymousDemoCluster = (clusterIndex: number): boolean => {
+  // Identify anonymous generic demographic role phrases (e.g. "the young man", "the girl")
+  // using only the causal snapshot available at `offset`.
+  const isAnonymousDemoClusterAtOffset = (clusterIndex: number, offset: number): boolean => {
     const cluster = clusters[clusterIndex];
     if (!cluster || cluster.snapshots.length === 0) return false;
-    const firstName = cluster.snapshots[0]!.speakerName;
-    if (!ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(firstName)) return false;
-    // Only treat as anonymous demographic role if no named surface ever joined the cluster
-    const lastName = cluster.snapshots[cluster.snapshots.length - 1]!.speakerName;
-    return ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(lastName);
+    const firstSnap = cluster.snapshots[0]!;
+    if (firstSnap.offset > offset) return false;
+    if (!ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(firstSnap.speakerName)) return false;
+    // Only treat as anonymous demographic role if no named surface has joined the cluster by `offset`
+    const causalSnap = getCausalSnapshotAtOffset(clusters, clusterIndex, offset);
+    if (!causalSnap) return false;
+    return ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(causalSnap.speakerName);
   };
 
   // 1. Speaker-addressee dialogue pairs (`talks-to`)
   for (const pair of dialoguePairs) {
     const speakerCluster = clusters[pair.speakerClusterIndex];
     const addresseeCluster = clusters[pair.addresseeClusterIndex];
-    if (!speakerCluster?.id || !addresseeCluster?.id) {
+    if (
+      !speakerCluster?.id ||
+      !addresseeCluster?.id ||
+      speakerCluster.promotedAtOffset > pair.evidenceOffset ||
+      addresseeCluster.promotedAtOffset > pair.evidenceOffset
+    ) {
       continue;
     }
     if (speakerCluster.id === addresseeCluster.id) {
       continue;
     }
     if (
-      isAnonymousDemoCluster(pair.speakerClusterIndex) ||
-      isAnonymousDemoCluster(pair.addresseeClusterIndex)
+      isAnonymousDemoClusterAtOffset(pair.speakerClusterIndex, pair.evidenceOffset) ||
+      isAnonymousDemoClusterAtOffset(pair.addresseeClusterIndex, pair.evidenceOffset)
     ) {
       continue;
     }
@@ -671,7 +707,7 @@ export function extractCharacterRelations(
 
   for (const mention of mentions) {
     const cluster = clusters[mention.clusterIndex];
-    if (!cluster || cluster.id === null) {
+    if (!cluster || cluster.id === null || cluster.promotedAtOffset > mention.end) {
       continue;
     }
     const paraIdx = getParagraphIndex(paragraphStarts, mention.start);
@@ -689,22 +725,31 @@ export function extractCharacterRelations(
       paraIdx + 1 < paragraphStarts.length ? paragraphStarts[paraIdx + 1]! : text.length;
 
     // 2a. Paragraph co-mentions (`appears-with`)
-    const firstOffsetByChar = new Map<string, number>();
+    const firstOffsetByChar = new Map<string, { readonly offset: number; readonly promotedAt: number }>();
     for (const mention of paraMentions) {
-      const charId = clusters[mention.clusterIndex]?.id;
-      if (!charId) continue;
+      const cluster = clusters[mention.clusterIndex];
+      const charId = cluster?.id;
+      if (!cluster || !charId) continue;
       if (!firstOffsetByChar.has(charId)) {
-        firstOffsetByChar.set(charId, mention.start);
+        firstOffsetByChar.set(charId, {
+          offset: mention.start,
+          promotedAt: cluster.promotedAtOffset,
+        });
       }
     }
 
     if (firstOffsetByChar.size >= 2) {
       const present = Array.from(firstOffsetByChar.entries());
       for (let i = 0; i < present.length; i += 1) {
-        const [charA, offsetA] = present[i]!;
+        const [charA, infoA] = present[i]!;
         for (let j = i + 1; j < present.length; j += 1) {
-          const [charB, offsetB] = present[j]!;
-          const evidenceOffset = Math.min(offsetA, offsetB);
+          const [charB, infoB] = present[j]!;
+          const evidenceOffset = Math.max(
+            infoA.offset,
+            infoB.offset,
+            infoA.promotedAt,
+            infoB.promotedAt,
+          );
           recordRelation(accumulators, charA, charB, 'appears-with', 'appears with', evidenceOffset);
           recordRelation(accumulators, charB, charA, 'appears-with', 'appears with', evidenceOffset);
         }
