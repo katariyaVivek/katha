@@ -92,7 +92,7 @@ const RESPONSIVE_VIEWPORTS = [
 ] as const;
 
 test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
-  test('loads self-hosted Instrument Serif and Instrument Sans without CDN requests, applies Ivory tokens, and preserves book font choices', async ({
+  test('loads self-hosted Instrument Serif, Geist, and Geist Mono without CDN requests, applies Ivory tokens, and preserves book font choices', async ({
     page,
     offlineGuard,
   }) => {
@@ -108,7 +108,7 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
     await page.goto('/');
     await page.evaluate(() => document.fonts.ready);
 
-    // Preload links exist only for the two self-hosted first-screen WOFF2 subsets
+    // Preload links exist for the three self-hosted first-screen WOFF2 subsets
     const preloads = await page.evaluate(() =>
       Array.from(document.querySelectorAll<HTMLLinkElement>('head link[rel="preload"]')).map((el) => ({
         href: el.getAttribute('href'),
@@ -118,23 +118,25 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
     );
     expect(preloads).toEqual([
       { href: './fonts/instrument-serif-latin.woff2', as: 'font', type: 'font/woff2' },
-      { href: './fonts/instrument-sans-latin.woff2', as: 'font', type: 'font/woff2' },
+      { href: './fonts/geist-latin.woff2', as: 'font', type: 'font/woff2' },
+      { href: './fonts/geist-mono-latin.woff2', as: 'font', type: 'font/woff2' },
     ]);
 
-    // Both self-hosted font families are loaded and used in the interface
+    // Self-hosted font families are loaded and used in the interface
     const loadedFamilies = await page.evaluate(() =>
       Array.from(document.fonts)
         .filter((f) => f.status === 'loaded')
         .map((f) => f.family.replace(/^['"]|['"]$/g, '')),
     );
     expect(loadedFamilies).toContain('Instrument Serif');
-    expect(loadedFamilies).toContain('Instrument Sans');
+    expect(loadedFamilies).toContain('Geist');
 
     // Ivory default tokens & visual styling
     const uiStyles = await page.evaluate(() => {
       const rootStyle = getComputedStyle(document.documentElement);
       const h1Style = getComputedStyle(document.querySelector('h1')!);
       const primaryBtnStyle = getComputedStyle(document.getElementById('open-epub-button')!);
+      const dropzoneStyle = getComputedStyle(document.getElementById('epub-dropzone')!);
       return {
         bg: rootStyle.backgroundColor,
         fg: rootStyle.color,
@@ -143,28 +145,34 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
         h1Weight: h1Style.fontWeight,
         h1LetterSpacing: Number.parseFloat(h1Style.letterSpacing),
         h1TextWrap: h1Style.textWrap,
+        h1TextAlign: h1Style.textAlign,
         primaryBg: primaryBtnStyle.backgroundColor,
         primaryFg: primaryBtnStyle.color,
         primaryRadius: primaryBtnStyle.borderRadius,
         primaryShadow: primaryBtnStyle.boxShadow,
         primaryHeight: document.getElementById('open-epub-button')!.getBoundingClientRect().height,
+        dropzoneBg: dropzoneStyle.backgroundColor,
+        dropzoneRadius: dropzoneStyle.borderRadius,
       };
     });
 
     expect(uiStyles.bg).toBe('rgb(245, 244, 235)');
-    expect(uiStyles.fg).toBe('rgb(30, 30, 28)');
-    expect(uiStyles.bodyFont).toContain('Instrument Sans');
+    expect(uiStyles.fg).toBe('rgb(51, 51, 52)');
+    expect(uiStyles.bodyFont).toContain('Geist');
     expect(uiStyles.h1Font).toContain('Instrument Serif');
     expect(uiStyles.h1Weight).toBe('400');
     expect(uiStyles.h1LetterSpacing).toBeLessThan(0);
     expect(uiStyles.h1TextWrap).toBe('balance');
+    expect(uiStyles.h1TextAlign).toBe('center');
     expect(uiStyles.primaryBg).toBe('rgb(30, 30, 28)');
-    expect(uiStyles.primaryFg).toBe('rgb(245, 244, 235)');
+    expect(uiStyles.primaryFg).toBe('rgb(255, 254, 241)');
     expect(uiStyles.primaryRadius).toBe('6px');
     expect(uiStyles.primaryShadow).not.toBe('none');
     expect(uiStyles.primaryHeight).toBeGreaterThanOrEqual(44);
+    expect(uiStyles.dropzoneBg).toBe('rgb(255, 254, 241)');
+    expect(uiStyles.dropzoneRadius).toBe('16px');
 
-    // Open a book and confirm book content retains reader's Publisher font (not Instrument Sans/Serif)
+    // Open a book and confirm book content retains reader's Publisher font (not Geist/Instrument Serif)
     await page.locator('#epub-file-input').setInputFiles({
       name: 'paper-garden.epub',
       mimeType: 'application/epub+zip',
@@ -176,11 +184,11 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
     const bookFontFamily = await chapterFrame.evaluate(
       () => getComputedStyle(document.getElementById('book-prose')!).fontFamily,
     );
-    expect(bookFontFamily).not.toContain('Instrument Sans');
+    expect(bookFontFamily).not.toContain('Geist');
     expect(bookFontFamily).not.toContain('Instrument Serif');
     expect(bookFontFamily).toContain('Georgia');
 
-    // Verify secondary button tokens (transparent bg, 1px 50% off-black border, 6px radius, >= 44px height)
+    // Verify secondary button tokens (transparent bg, 1px 50% #333334 border, 6px radius, >= 44px height)
     const secondaryBtnStyle = await page.evaluate(() => {
       const btn = document.getElementById('back-to-library')!;
       const style = getComputedStyle(btn);
@@ -194,12 +202,25 @@ test.describe('Ivory and Ink design tokens and self-hosted fonts', () => {
     });
     expect(secondaryBtnStyle.bg).toBe('rgb(245, 244, 235)');
     expect(secondaryBtnStyle.borderWidth).toBe('1px');
-    expect(secondaryBtnStyle.borderColor).toBe('rgba(30, 30, 28, 0.5)');
+    expect(secondaryBtnStyle.borderColor).toBe('rgba(51, 51, 52, 0.5)');
     expect(secondaryBtnStyle.radius).toBe('6px');
     expect(secondaryBtnStyle.height).toBeGreaterThanOrEqual(44);
 
-    // Verify theme selector exposes Ivory and Ink labels
+    // Verify theme selector exposes Ivory and Ink labels and Geist Mono labels are loaded
     await page.getByRole('button', { name: 'Reading settings' }).click();
+    await page.evaluate(() => document.fonts.ready);
+    const monoFontLoaded = await page.evaluate(() => {
+      const label = document.querySelector<HTMLElement>('.typography-label')!;
+      return {
+        labelFont: getComputedStyle(label).fontFamily,
+        loaded: Array.from(document.fonts)
+          .filter((f) => f.status === 'loaded')
+          .map((f) => f.family.replace(/^['"]|['"]$/g, '')),
+      };
+    });
+    expect(monoFontLoaded.labelFont).toContain('Geist Mono');
+    expect(monoFontLoaded.loaded).toContain('Geist Mono');
+
     const themeOptions = await page
       .locator('#typography-theme option')
       .evaluateAll((opts) => opts.map((o) => ({ value: (o as HTMLOptionElement).value, label: o.textContent })));

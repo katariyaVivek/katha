@@ -116,7 +116,7 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
   light: {
     colorScheme: 'light',
     background: '#f5f4eb',
-    color: '#1e1e1c',
+    color: '#333334',
     link: '#0b4f8c',
     visited: '#5b2c6f',
     highlightBg: '#fef08a',
@@ -144,7 +144,7 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
   dark: {
     colorScheme: 'dark',
     background: '#1e1e1c',
-    color: '#f5f4eb',
+    color: '#fffef1',
     link: '#9cc2ff',
     visited: '#d0b3ff',
     highlightBg: '#4a3700',
@@ -582,7 +582,7 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
     : `${resolveHighlightRules(false, defaultLightHighlight, false)}
 @media (prefers-color-scheme: dark) {
   body {
-    color: #f5f4eb;
+    color: #fffef1;
   }
   a:any-link {
     color: #9cc2ff;
@@ -663,7 +663,7 @@ ${forcedColorsHighlightRules}
 ${forcedColorsHighlightRules}
 }`;
 
-  const defaultHtmlColorRule = palette ? '' : '\n:where(html) {\n  color: #1e1e1c;\n}';
+  const defaultHtmlColorRule = palette ? '' : '\n:where(html) {\n  color: #333334;\n}';
 
   return `
 :root {
@@ -712,7 +712,7 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
 :where(html) {
   color-scheme: light;
   background-color: #ffffff;
-  color: #1e1e1c;
+  color: #333334;
 }
 :focus-visible {
   outline: 2px solid currentColor;

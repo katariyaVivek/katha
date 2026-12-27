@@ -1036,7 +1036,7 @@ describe('FoliateBookRenderer layout switching and page navigation', () => {
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain(':where(html)');
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color-scheme: light;');
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('background-color: #ffffff;');
-    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color: #1e1e1c;');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('color: #333334;');
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain(':focus-visible');
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('outline: 2px solid currentColor;');
     expect(FIXED_LAYOUT_CONTENT_STYLES).toContain('@media (forced-colors: active)');

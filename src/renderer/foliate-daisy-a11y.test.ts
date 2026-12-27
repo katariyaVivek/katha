@@ -193,8 +193,8 @@ describe('DAISY accessibility renderer helpers', () => {
       const mediaQuerySection = defaultCss.slice(darkMediaIdx);
 
       // Default light mode places color on :where(html) instead of body so playbackActiveClass inherits
-      expect(defaultLightSection).toContain(':where(html) {\n  color: #1e1e1c;\n}');
-      expect(defaultLightSection).not.toMatch(/body\s*\{[^}]*color:\s*#1e1e1c/);
+      expect(defaultLightSection).toContain(':where(html) {\n  color: #333334;\n}');
+      expect(defaultLightSection).not.toMatch(/body\s*\{[^}]*color:\s*#333334/);
 
       // Default light mode uses zero-specificity :where(.-epub-media-overlay-active) without !important
       const whereMoMatch = defaultLightSection.match(/:where\(\.-epub-media-overlay-active\)\s*\{([^}]*)\}/);

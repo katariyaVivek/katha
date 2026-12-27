@@ -393,9 +393,9 @@ describe('search highlight overlay palette and rendering', () => {
       ReadingTheme,
       { bg: string; text: string; link: string; visited: string; minContrast: number }
     > = {
-      light: { bg: '#f5f4eb', text: '#1e1e1c', link: '#0b4f8c', visited: '#5b2c6f', minContrast: 4.5 },
+      light: { bg: '#f5f4eb', text: '#333334', link: '#0b4f8c', visited: '#5b2c6f', minContrast: 4.5 },
       sepia: { bg: '#f4ecd8', text: '#2c2115', link: '#0b4f8c', visited: '#5b2c6f', minContrast: 4.5 },
-      dark: { bg: '#1e1e1c', text: '#f5f4eb', link: '#9cc2ff', visited: '#d0b3ff', minContrast: 4.5 },
+      dark: { bg: '#1e1e1c', text: '#fffef1', link: '#9cc2ff', visited: '#d0b3ff', minContrast: 4.5 },
       'high-contrast': { bg: '#000000', text: '#ffffff', link: '#9cc2ff', visited: '#d0b3ff', minContrast: 7.0 },
     };
 
