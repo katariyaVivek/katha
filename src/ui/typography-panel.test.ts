@@ -707,4 +707,73 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(testButton.getAttribute('aria-disabled')).toBeNull();
     expect(testButton.getAttribute('aria-busy')).toBeNull();
   });
+
+  it('clears the old masked key and disables Test key and toggle immediately when switching to another provider', () => {
+    const dom = installStubDocument();
+    const onSelectIllustrationProvider = vi.fn();
+    const onTestIllustrationKey = vi.fn();
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onSelectIllustrationProvider,
+      onTestIllustrationKey,
+    });
+
+    const providerSelect = dom.elementsById.get('ai-illustrations-provider')!;
+    const toggle = dom.elementsById.get('ai-illustrations-enabled-toggle')!;
+    const testButton = dom.elementsById.get('ai-illustrations-test-key')!;
+    const testStatus = dom.elementsById.get('ai-illustrations-test-status')!;
+    const statusText = dom.elementsById.get('ai-illustrations-status')!;
+    const savedKeyBox = dom.elementsById.get('ai-illustrations-saved-key-box')!;
+    const savedMask = dom.elementsById.get('ai-illustrations-saved-key-mask')!;
+    const removeButton = dom.elementsById.get('ai-illustrations-remove-key')!;
+
+    // Start with OpenAI configured, enabled, and tested
+    panel.setIllustrationSettings?.({
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      testState: { status: 'success', message: 'Connection succeeded with OpenAI (gpt-image-1).' },
+    });
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(true);
+    expect(testButton.disabled).toBe(false);
+    expect(savedKeyBox.hidden).toBe(false);
+    expect(savedMask.textContent).toContain('••••••••1234');
+    expect(statusText.textContent).toContain('OpenAI');
+
+    // Switch provider to Google Imagen: immediately clears OpenAI masked key and disables controls
+    providerSelect.value = 'google';
+    providerSelect.dispatch('change');
+    expect(onSelectIllustrationProvider).toHaveBeenCalledWith('google');
+    expect(savedKeyBox.hidden).toBe(true);
+    expect(savedMask.textContent).toBe('');
+    expect(removeButton.hidden).toBe(true);
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(true);
+    expect(testButton.disabled).toBe(true);
+    expect(testStatus.hidden).toBe(true);
+    expect(statusText.textContent).toBe('Status: Off — no illustration key saved.');
+
+    // Clicking disabled Test key does not fire callback
+    testButton.dispatch('click');
+    expect(onTestIllustrationKey).not.toHaveBeenCalled();
+
+    // Switching back to OpenAI and receiving restored settings re-enables controls
+    panel.setIllustrationSettings?.({
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      testState: { status: 'idle', message: '' },
+    });
+    expect(savedKeyBox.hidden).toBe(false);
+    expect(savedMask.textContent).toContain('••••••••1234');
+    expect(toggle.disabled).toBe(false);
+    expect(toggle.checked).toBe(true);
+    expect(testButton.disabled).toBe(false);
+  });
 });

@@ -2169,6 +2169,9 @@ describe('IndexedDB library storage', () => {
       provider: 'openai',
       model: 'dall-e-3',
       apiKey: 'example-image-key-2222',
+      apiKeys: {
+        openai: 'example-image-key-2222',
+      },
       updatedAt: 200,
     });
     expect(await store.getIllustrationSettings()).toEqual(saved);
@@ -2193,6 +2196,166 @@ describe('IndexedDB library storage', () => {
     } catch (err) {
       expect(String(err)).not.toContain(secret);
     }
+  });
+
+  it('isolates illustration API keys per provider, restores configured providers, and removes keys per provider', async () => {
+    const store = createIndexedDbLibraryStore('katha-illustration-per-provider-db', createMockIdbFactory());
+
+    // 1. Save OpenAI key and enable
+    const openAiSaved = await store.saveIllustrationSettings({
+      enabled: true,
+      provider: 'openai',
+      model: 'gpt-image-1',
+      apiKey: 'openai-secret-1111',
+      updatedAt: 100,
+    });
+    expect(openAiSaved).toEqual({
+      key: 'illustrations',
+      enabled: true,
+      provider: 'openai',
+      model: 'gpt-image-1',
+      apiKey: 'openai-secret-1111',
+      apiKeys: { openai: 'openai-secret-1111' },
+      updatedAt: 100,
+    });
+
+    // 2. Switch to unconfigured Google Imagen: OpenAI key stays under openai, Google has null key and is disabled
+    const switchedToGoogle = await store.saveIllustrationSettings({
+      enabled: true,
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      apiKey: null,
+      apiKeys: openAiSaved.apiKeys,
+      updatedAt: 200,
+    });
+    expect(switchedToGoogle).toEqual({
+      key: 'illustrations',
+      enabled: false,
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      apiKey: null,
+      apiKeys: { openai: 'openai-secret-1111' },
+      updatedAt: 200,
+    });
+
+    // 3. Save Google key without overwriting OpenAI key
+    const googleSaved = await store.saveIllustrationSettings({
+      enabled: true,
+      provider: 'google',
+      model: 'imagen-3.0-fast-generate-001',
+      apiKey: 'google-secret-2222',
+      updatedAt: 300,
+    });
+    expect(googleSaved).toEqual({
+      key: 'illustrations',
+      enabled: true,
+      provider: 'google',
+      model: 'imagen-3.0-fast-generate-001',
+      apiKey: 'google-secret-2222',
+      apiKeys: {
+        openai: 'openai-secret-1111',
+        google: 'google-secret-2222',
+      },
+      updatedAt: 300,
+    });
+
+    // 4. Switch back to OpenAI: resolves OpenAI's key while preserving Google's key
+    const backToOpenAi = await store.saveIllustrationSettings({
+      enabled: true,
+      provider: 'openai',
+      model: 'gpt-image-1',
+      apiKeys: googleSaved.apiKeys,
+      updatedAt: 400,
+    });
+    expect(backToOpenAi.apiKey).toBe('openai-secret-1111');
+    expect(backToOpenAi.enabled).toBe(true);
+    expect(backToOpenAi.apiKeys).toEqual({
+      openai: 'openai-secret-1111',
+      google: 'google-secret-2222',
+    });
+
+    // 5. Remove only OpenAI's key: Google's key remains stored
+    const removedOpenAi = await store.saveIllustrationSettings({
+      enabled: false,
+      provider: 'openai',
+      model: 'gpt-image-1',
+      apiKey: null,
+      updatedAt: 500,
+    });
+    expect(removedOpenAi).toEqual({
+      key: 'illustrations',
+      enabled: false,
+      provider: 'openai',
+      model: 'gpt-image-1',
+      apiKey: null,
+      apiKeys: { google: 'google-secret-2222' },
+      updatedAt: 500,
+    });
+    expect(await store.getIllustrationSettings()).toEqual(removedOpenAi);
+  });
+
+  it('migrates legacy single-key illustration records strictly to their stored provider on read', async () => {
+    const idbFactory = createMockIdbFactory();
+    const dbName = 'katha-illustration-legacy-db';
+    const store = createIndexedDbLibraryStore(dbName, idbFactory);
+
+    // Initialize schema first
+    expect(await store.getIllustrationSettings()).toBeNull();
+
+    // Seed a legacy v7 record with a single `apiKey` and no `apiKeys` map
+    await new Promise<void>((resolve, reject) => {
+      const openReq = idbFactory.open(dbName, 7);
+      openReq.onerror = () => reject(openReq.error);
+      openReq.onsuccess = () => {
+        const db = openReq.result;
+        const tx = db.transaction('aiSettings', 'readwrite');
+        tx.objectStore('aiSettings').put({
+          key: 'illustrations',
+          enabled: true,
+          provider: 'openai',
+          model: 'dall-e-3',
+          apiKey: 'legacy-openai-key-9999',
+          updatedAt: 1234,
+        });
+        tx.oncomplete = () => {
+          db.close();
+          resolve();
+        };
+        tx.onerror = () => {
+          db.close();
+          reject(tx.error);
+        };
+      };
+    });
+
+    // Reading migrates the legacy key strictly to 'openai'
+    const migrated = await store.getIllustrationSettings();
+    expect(migrated).toEqual({
+      key: 'illustrations',
+      enabled: true,
+      provider: 'openai',
+      model: 'dall-e-3',
+      apiKey: 'legacy-openai-key-9999',
+      apiKeys: { openai: 'legacy-openai-key-9999' },
+      updatedAt: 1234,
+    });
+
+    // Switching to Google Imagen never inherits the legacy OpenAI key
+    const switchedToGoogle = await store.saveIllustrationSettings({
+      enabled: true,
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      updatedAt: 2000,
+    });
+    expect(switchedToGoogle).toEqual({
+      key: 'illustrations',
+      enabled: false,
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      apiKey: null,
+      apiKeys: { openai: 'legacy-openai-key-9999' },
+      updatedAt: 2000,
+    });
   });
 
   it('saves, lists, updates, deletes scene illustrations beside the book and removes them when the book is deleted', async () => {
