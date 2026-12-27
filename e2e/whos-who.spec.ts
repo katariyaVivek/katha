@@ -512,10 +512,10 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(whosWhoPanel).toBeHidden();
 
     const frame = getContentFrame(page);
-    const jimButtons = frame.locator('button[data-katha-character-name="true"]', {
+    const jimButtons = frame.locator('[data-katha-character-name="true"]', {
       hasText: 'Jim Hawkins',
     });
-    const bonesButtons = frame.locator('button[data-katha-character-name="true"]', {
+    const bonesButtons = frame.locator('[data-katha-character-name="true"]', {
       hasText: 'Billy Bones',
     });
 
@@ -524,7 +524,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(bonesButtons.first()).toBeVisible();
 
     // Headings must not contain annotated character name buttons
-    await expect(frame.locator('h1 button[data-katha-character-name="true"]')).toHaveCount(0);
+    await expect(frame.locator('h1 [data-katha-character-name="true"]')).toHaveCount(0);
 
     // 1. Single click on "Jim Hawkins" opens Who's who focused on Jim Hawkins with offline summary
     await jimButtons.first().click();
@@ -595,6 +595,49 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
     expect(pageErrors).toEqual([]);
   });
+
+  for (const viewport of [
+    { width: 390, height: 844 },
+    { width: 1280, height: 900 },
+  ]) {
+    test(`keeps multi-word character names inline so they wrap like text at ${viewport.width}x${viewport.height}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize(viewport);
+      await openEpubBuffer(page, createTreasureIslandEpub(), `treasure-island-wrap-${viewport.width}.epub`);
+
+      const frame = getContentFrame(page);
+      const jim = frame.locator('[data-katha-character-name="true"]', { hasText: 'Jim Hawkins' }).first();
+      await expect(jim).toBeVisible({ timeout: 10_000 });
+
+      // Narrow the paragraph so "Jim Hawkins" must break across two lines. A name that
+      // flows like text yields one client rect per line, each no taller than a line box;
+      // an atomic inline-block (what a <button> is) yields one rect two lines tall and
+      // pushes the rest of the paragraph apart.
+      const layout = await jim.evaluate((el) => {
+        const paragraph = el.closest('p') ?? el.parentElement!;
+        const previousWidth = (paragraph as HTMLElement).style.width;
+        (paragraph as HTMLElement).style.width = '1ch';
+        const view = el.ownerDocument.defaultView!;
+        const style = view.getComputedStyle(paragraph);
+        const fontSize = parseFloat(style.fontSize);
+        const lineHeight = style.lineHeight === 'normal' ? fontSize * 1.2 : parseFloat(style.lineHeight);
+        const rects = Array.from(el.getClientRects()).map((r) => ({ height: r.height, top: r.top }));
+        (paragraph as HTMLElement).style.width = previousWidth;
+        return { rects, lineHeight };
+      });
+
+      expect(layout.rects.length).toBeGreaterThanOrEqual(2);
+      for (const rect of layout.rects) {
+        expect(rect.height).toBeLessThanOrEqual(layout.lineHeight + 1);
+      }
+      expect(new Set(layout.rects.map((r) => Math.round(r.top))).size).toBe(layout.rects.length);
+
+      // Still exposed as a named, focusable button
+      await expect(frame.getByRole('button', { name: 'Jim Hawkins' }).first()).toBeVisible();
+      await expect(jim).toHaveAttribute('tabindex', '0');
+    });
+  }
 
   test('derives explicit, talks-to, and appears-with character relations without spoilers, links to passages, and passes axe scans', async ({
     page,
