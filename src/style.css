@@ -3725,16 +3725,25 @@ foliate-fxl.katha-foliate-view {
 
   #reader-view.has-footnote-open .reader-floating-bar,
   #reader-view.has-external-link-open .reader-floating-bar,
-  #reader-view.has-illustration-open .reader-floating-bar,
-  #reader-view:has(.is-panel-open):has(#fxl-zoom-group:not([hidden])) .reader-floating-bar {
+  #reader-view.has-illustration-open .reader-floating-bar {
     display: none;
   }
 
   #reader-view.has-footnote-open .reader-footer,
   #reader-view.has-external-link-open .reader-footer,
-  #reader-view.has-illustration-open .reader-footer,
-  #reader-view:has(.is-panel-open):has(#fxl-zoom-group:not([hidden])) .reader-footer {
+  #reader-view.has-illustration-open .reader-footer {
     padding-bottom: 0;
+  }
+
+  #reader-view:has(#fxl-zoom-group:not([hidden])) .toc-panel,
+  #reader-view:has(#fxl-zoom-group:not([hidden])) .typography-panel,
+  #reader-view:has(#fxl-zoom-group:not([hidden])) .search-panel,
+  #reader-view:has(#fxl-zoom-group:not([hidden])) .notes-panel,
+  #reader-view:has(#fxl-zoom-group:not([hidden])) .bookmarks-panel,
+  #reader-view:has(#fxl-zoom-group:not([hidden])) .highlights-panel,
+  #reader-view:has(#fxl-zoom-group:not([hidden])) .whos-who-panel {
+    max-height: min(9.5rem, 21dvh);
+    overflow-y: auto;
   }
 
   #reader-view.is-chrome-hidden .reader-toolbar {

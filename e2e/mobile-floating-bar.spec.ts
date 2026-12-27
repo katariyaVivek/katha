@@ -295,7 +295,9 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
         document.documentElement.style.removeProperty('--reader-safe-area-bottom');
       });
 
-      // 9. Full keyboard tab traversal + landmark + axe check
+      // 9. Return to scrolled layout and run full keyboard tab traversal + landmark + axe check
+      await selectReadingLayout(page, 'scrolled');
+      await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'scrolled');
       await page.mouse.click(0, 0);
       await checkAccessibility(page, testInfo, {
         name: `mobile floating bar (${vp.name})`,
