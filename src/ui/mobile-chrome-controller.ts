@@ -4,6 +4,7 @@ export const SCROLL_TOP_REVEAL_PX = 8;
 export const VIRTUAL_KEYBOARD_THRESHOLD_PX = 100;
 export const MIDDLE_TAP_MIN_RATIO = 0.25;
 export const MIDDLE_TAP_MAX_RATIO = 0.75;
+export const POST_REVEAL_HIDE_SUPPRESSION_MS = 300;
 
 const INTERACTIVE_TAP_SELECTOR = [
   'a[href]',
@@ -34,6 +35,7 @@ export interface MobileChromeControllerOptions {
   readonly isFocusInsideFloatingBar?: () => boolean;
   readonly onChromeHiddenChange: (hidden: boolean) => void;
   readonly onKeyboardStateChange?: (state: { readonly open: boolean; readonly insetPx: number }) => void;
+  readonly now?: () => number;
 }
 
 export interface MobileChromeController {
@@ -121,6 +123,8 @@ export function createMobileChromeController(
   let keyboardInsetPx = 0;
   let lastScrollOffset: number | null = null;
   let scrollDeltaAccumulator = 0;
+  let suppressPaginatedHideUntil = 0;
+  const getNow = options.now ?? (() => Date.now());
 
   const setChromeHidden = (nextHidden: boolean): boolean => {
     if (chromeHidden === nextHidden) {
@@ -149,6 +153,7 @@ export function createMobileChromeController(
 
   const showChrome = (): void => {
     scrollDeltaAccumulator = 0;
+    suppressPaginatedHideUntil = getNow() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     setChromeHidden(false);
   };
 
@@ -157,6 +162,7 @@ export function createMobileChromeController(
       return false;
     }
     scrollDeltaAccumulator = 0;
+    suppressPaginatedHideUntil = 0;
     setChromeHidden(true);
     return true;
   };
@@ -175,6 +181,7 @@ export function createMobileChromeController(
         ? Math.max(0, initialScrollOffset)
         : 0;
     scrollDeltaAccumulator = 0;
+    suppressPaginatedHideUntil = 0;
     setChromeHidden(false);
   };
 
@@ -189,6 +196,7 @@ export function createMobileChromeController(
     if (!options.isMobileMode()) {
       lastScrollOffset = null;
       scrollDeltaAccumulator = 0;
+      suppressPaginatedHideUntil = 0;
       setChromeHidden(false);
     }
   };
@@ -240,6 +248,9 @@ export function createMobileChromeController(
       return;
     }
     if (direction === 'forward') {
+      if (getNow() < suppressPaginatedHideUntil) {
+        return;
+      }
       hideChrome();
     }
   };

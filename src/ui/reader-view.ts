@@ -50,7 +50,11 @@ import type {
   SceneIllustrationDialogPayload,
 } from './illustration-dialog';
 import { createReaderToolbar, type ReaderToolbar } from './reader-toolbar';
-import { createMobileChromeController, hasNonCollapsedSelection } from './mobile-chrome-controller';
+import {
+  createMobileChromeController,
+  hasNonCollapsedSelection,
+  POST_REVEAL_HIDE_SUPPRESSION_MS,
+} from './mobile-chrome-controller';
 import { createReaderViewport, type ReaderViewport } from './reader-viewport';
 import { createSearchPanel, type SearchPanel } from './search-panel';
 import { createTocPanel, findActiveTocHref, renderTocList, syncActiveTocItem, type TocPanel } from './toc-panel';
@@ -851,6 +855,9 @@ export function createReaderView(
   chromeToggleButton.hidden = true;
 
   let mobileChrome: ReturnType<typeof createMobileChromeController> | null = null;
+  let suppressRelocateAutoHideUntil = 0;
+
+  const isChromeCurrentlyHidden = (): boolean => chromeHidden || (mobileChrome?.isChromeHidden() ?? false);
 
   const syncChromeVisibility = (): void => {
     const isPaginated = currentSession !== null && isPaginatedNavigation(currentSession);
@@ -858,8 +865,13 @@ export function createReaderView(
       chromeHidden = false;
     }
     const mobileHidden = mobileChrome?.isChromeHidden() ?? false;
+    const wasMainChromeHidden =
+      typeof mainEl.classList?.contains === 'function' && mainEl.classList.contains('is-chrome-hidden');
     root.classList.toggle('is-chrome-hidden', chromeHidden || mobileHidden);
     mainEl.classList.toggle('is-chrome-hidden', chromeHidden);
+    if (wasMainChromeHidden && !chromeHidden) {
+      suppressRelocateAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
+    }
     chromeToggleButton.hidden = root.hidden || (!chromeHidden && !isPaginated);
     chromeToggleButton.setAttribute('aria-pressed', String(chromeHidden));
     chromeToggleButton.setAttribute('aria-label', chromeHidden ? 'Show reader controls' : 'Hide reader controls');
@@ -883,7 +895,11 @@ export function createReaderView(
   };
 
   const toggleChrome = (): void => {
-    setChromeHidden(!chromeHidden, true);
+    if (isChromeCurrentlyHidden()) {
+      setChromeHidden(false, true);
+    } else {
+      setChromeHidden(true, true);
+    }
   };
 
   chromeToggleButton.addEventListener('click', () => {
@@ -2203,7 +2219,8 @@ export function createReaderView(
       typeof position.sectionFraction === 'number' && Number.isFinite(position.sectionFraction)
         ? position.sectionFraction
         : 0;
-    if (lastTrackedPosition && paginated && lastTrackedPosition.paginated) {
+    const suppressAutoHide = Date.now() < suppressRelocateAutoHideUntil;
+    if (!suppressAutoHide && lastTrackedPosition && paginated && lastTrackedPosition.paginated) {
       if (
         position.sectionIndex > lastTrackedPosition.sectionIndex ||
         (position.sectionIndex === lastTrackedPosition.sectionIndex &&
@@ -2318,6 +2335,7 @@ export function createReaderView(
     tocPanel.setPageList(session.pageList ?? []);
     tocPanel.setActiveTab('contents');
     lastTrackedPosition = null;
+    suppressRelocateAutoHideUntil = 0;
     mobileChrome.resetForSession();
     attachActiveRendererChromeListeners();
     updateSectionControls(session, session.currentPosition());
@@ -2365,6 +2383,7 @@ export function createReaderView(
     detachRendererListeners = null;
     attachedRendererEl = null;
     lastTrackedPosition = null;
+    suppressRelocateAutoHideUntil = 0;
     mobileChrome.resetForSession();
     chromeHidden = false;
     syncChromeVisibility();
@@ -2439,10 +2458,14 @@ export function createReaderView(
       setTocOpen(false, { restoreFocus: true });
       return;
     }
-    if (chromeHidden && event.key === 'Escape') {
+    if (isChromeCurrentlyHidden() && event.key === 'Escape') {
       event.preventDefault();
       setChromeHidden(false, true);
-      chromeToggleButton.focus();
+      if (!chromeToggleButton.hidden) {
+        chromeToggleButton.focus();
+      } else {
+        toolbar.focusTocToggle();
+      }
       return;
     }
     if (!readAloudControlsBar.hidden && event.key === 'Escape' && isTargetInsideReadAloudBar(event.target)) {
