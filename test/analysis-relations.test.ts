@@ -261,6 +261,60 @@ describe('src/analysis/relations.ts character relation extraction', () => {
     }
   });
 
+  it('requires non-direct talks-to endpoints to be causally verified explicit speakers while keeping direct-explicit addressees', () => {
+    const text = [
+      'Clara Vance walked past Ravenmoor before dusk.',
+      'Ravenmoor rose above the harbor while Clara Vance checked the quay.',
+      '"Good evening, Ravenmoor," said Clara Vance.',
+      '',
+      '"Good evening."',
+      '',
+      'Later, Clara Vance spoke beside Julian Novak at the gate.',
+      'Clara Vance turned to Julian Novak. "Wait by the lantern," said Clara Vance.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const clara = findCharByName(result.characters, 'clara vance');
+    const julian = findCharByName(result.characters, 'julian novak');
+    const ravenmoor = findCharByName(result.characters, 'ravenmoor');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+
+    // Direct-explicit addressee ("turned to Julian Novak") emits talks-to even before Julian speaks
+    expect(findRelation(result.relations, clara!.id, julian!.id, 'talks-to')).toBeDefined();
+
+    // Non-direct vocative/turn-taking with a non-explicitly-speaking place ("Ravenmoor") is filtered out
+    if (ravenmoor) {
+      expect(findRelation(result.relations, clara!.id, ravenmoor.id, 'talks-to')).toBeUndefined();
+    }
+  });
+
+  it('captures same-scene explicit multi-participant co-speakers on a single round and includes confirmed first-person narrators', () => {
+    const text = [
+      'My name is Arthur Pendelton, and I arrived at the pier with Clara Vance and Captain Orlov.',
+      'Arthur Pendelton checked the manifest while Clara Vance and Captain Orlov waited.',
+      '',
+      '"The harbor fog is lifting," said Clara Vance.',
+      '',
+      '"We should board at once," said I.',
+      '',
+      '"Cast off the bow line," said Captain Orlov.',
+    ].join('\n');
+
+    const result = analyzeStory({ text });
+    const arthur = findCharByName(result.characters, 'arthur pendelton');
+    const clara = findCharByName(result.characters, 'clara vance');
+    const orlov = findCharByName(result.characters, 'captain orlov');
+    expect(arthur).toBeDefined();
+    expect(clara).toBeDefined();
+    expect(orlov).toBeDefined();
+
+    // Confirmed first-person narrator ("said I") and both explicit co-speakers form talks-to edges
+    expect(findRelation(result.relations, arthur!.id, clara!.id, 'talks-to')).toBeDefined();
+    expect(findRelation(result.relations, arthur!.id, orlov!.id, 'talks-to')).toBeDefined();
+    expect(findRelation(result.relations, clara!.id, orlov!.id, 'talks-to')).toBeDefined();
+  });
+
   it('is strictly deterministic across repeated invocations', () => {
     const text = [
       "Mr. Vance's daughter Clara Vance met Julian Novak at the harbor.",
