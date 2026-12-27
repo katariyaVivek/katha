@@ -159,10 +159,10 @@ const EXPECTED_THEMES = [
   {
     value: 'dark' as const,
     label: 'Dark',
-    shellBg: 'rgb(23, 20, 15)',
-    shellFg: 'rgb(236, 230, 220)',
-    chapterBg: 'rgb(23, 20, 15)',
-    chapterFg: 'rgb(236, 230, 220)',
+    shellBg: 'rgb(27, 25, 23)',
+    shellFg: 'rgb(230, 224, 214)',
+    chapterBg: 'rgb(27, 25, 23)',
+    chapterFg: 'rgb(230, 224, 214)',
   },
   {
     value: 'high-contrast' as const,
@@ -175,10 +175,10 @@ const EXPECTED_THEMES = [
   {
     value: 'light' as const,
     label: 'Light',
-    shellBg: 'rgb(251, 247, 240)',
-    shellFg: 'rgb(31, 27, 22)',
-    chapterBg: 'rgb(251, 247, 240)',
-    chapterFg: 'rgb(31, 27, 22)',
+    shellBg: 'rgb(249, 246, 240)',
+    shellFg: 'rgb(44, 40, 36)',
+    chapterBg: 'rgb(249, 246, 240)',
+    chapterFg: 'rgb(44, 40, 36)',
   },
 ];
 
@@ -355,8 +355,8 @@ test.describe('reading themes', () => {
       const style = getComputedStyle(document.documentElement);
       return { bg: style.backgroundColor, fg: style.color };
     });
-    expect(darkShell.bg).toBe('rgb(23, 20, 15)');
-    expect(darkShell.fg).toBe('rgb(236, 230, 220)');
+    expect(darkShell.bg).toBe('rgb(27, 25, 23)');
+    expect(darkShell.fg).toBe('rgb(230, 224, 214)');
 
     await page.locator('#epub-file-input').setInputFiles({
       name: 'amber-compass-legacy.epub',
@@ -377,8 +377,8 @@ test.describe('reading themes', () => {
       const style = getComputedStyle(document.documentElement);
       return { bg: style.backgroundColor, fg: style.color };
     });
-    expect(explicitLightShell.bg).toBe('rgb(251, 247, 240)');
-    expect(explicitLightShell.fg).toBe('rgb(31, 27, 22)');
+    expect(explicitLightShell.bg).toBe('rgb(249, 246, 240)');
+    expect(explicitLightShell.fg).toBe('rgb(44, 40, 36)');
   });
 
   test('updates shell theme on fixed-layout books while disabling typography controls and leaving fixed-layout pages unaltered', async ({
@@ -419,7 +419,7 @@ test.describe('reading themes', () => {
     await expect(page.getByRole('status')).toHaveText('Theme set to Dark.');
 
     const shellBg = await page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
-    expect(shellBg).toBe('rgb(23, 20, 15)');
+    expect(shellBg).toBe('rgb(27, 25, 23)');
 
     // Fixed-layout chapter styling remains untouched
     const afterPlate = await fixedFrame.evaluate(() => ({
@@ -653,7 +653,7 @@ test.describe('reading themes', () => {
       await themeSelect.selectOption(theme);
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
 
-      const expectedBodyBg = theme === 'dark' ? 'rgb(23, 20, 15)' : 'rgb(0, 0, 0)';
+      const expectedBodyBg = theme === 'dark' ? 'rgb(27, 25, 23)' : 'rgb(0, 0, 0)';
       await expect
         .poll(async () => chapterFrame.evaluate(() => getComputedStyle(document.body).backgroundColor))
         .toBe(expectedBodyBg);
