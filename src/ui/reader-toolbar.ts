@@ -75,6 +75,7 @@ export interface ReaderToolbar {
   setWhosWhoExpanded(expanded: boolean): void;
   focusWhosWhoToggle(): void;
   setIllustrateSceneEnabled?(enabled: boolean): void;
+  setIllustrateSceneBusy?(busy: boolean): void;
   focusIllustrateSceneButton?(): void;
   setReadAloudState(state: ReadAloudState): void;
   focusReadAloudToggle(): void;
@@ -85,6 +86,10 @@ export interface ReaderToolbar {
 }
 
 const NARROW_TOOLBAR_MEDIA_QUERY = '(max-width: 60rem)';
+const ILLUSTRATE_DEFAULT_LABEL = 'Illustrate this scene';
+const ILLUSTRATE_BUSY_LABEL = 'Illustrating…';
+const ILLUSTRATE_DISABLED_HINT =
+  'Configure an image API key in Reading settings under AI and Illustrations to enable scene illustrations.';
 
 function createIconLabelButton(options: {
   readonly id: string;
@@ -162,6 +167,7 @@ export function createReaderToolbar(
   let currentLayout: ReadingLayout = initialLayout;
   let layoutDisabled = false;
   let illustrateEnabled = false;
+  let illustrateBusy = false;
   let readAloudActive = false;
   let moreMenuOpen = false;
   let narrowMode = false;
@@ -373,13 +379,45 @@ export function createReaderToolbar(
   illustrateSeparator.className = 'reader-menu-separator';
   illustrateSeparator.setAttribute('role', 'separator');
 
-  const { button: illustrateSceneButton } = createMenuItemButton({
+  const { button: illustrateSceneButton, labelEl: illustrateSceneLabel } = createMenuItemButton({
     id: 'illustrate-scene-button',
     role: 'menuitem',
-    label: 'Illustrate this scene',
+    label: ILLUSTRATE_DEFAULT_LABEL,
     icon: 'illustrate',
   });
-  illustrateSceneButton.setAttribute('aria-disabled', 'true');
+
+  const illustrateSceneHint = document.createElement('span');
+  illustrateSceneHint.id = 'illustrate-scene-hint';
+  illustrateSceneHint.className = 'visually-hidden';
+  illustrateSceneHint.textContent = ILLUSTRATE_DISABLED_HINT;
+
+  const syncIllustrateSceneButton = (): void => {
+    if (illustrateBusy) {
+      illustrateSceneButton.setAttribute('aria-busy', 'true');
+      illustrateSceneButton.setAttribute('aria-disabled', 'true');
+      illustrateSceneButton.removeAttribute('title');
+      illustrateSceneButton.removeAttribute('aria-describedby');
+      illustrateSceneHint.hidden = true;
+      illustrateSceneLabel.textContent = ILLUSTRATE_BUSY_LABEL;
+      return;
+    }
+
+    illustrateSceneButton.removeAttribute('aria-busy');
+    illustrateSceneLabel.textContent = ILLUSTRATE_DEFAULT_LABEL;
+
+    if (illustrateEnabled) {
+      illustrateSceneButton.removeAttribute('aria-disabled');
+      illustrateSceneButton.removeAttribute('title');
+      illustrateSceneButton.removeAttribute('aria-describedby');
+      illustrateSceneHint.hidden = true;
+    } else {
+      illustrateSceneButton.setAttribute('aria-disabled', 'true');
+      illustrateSceneButton.setAttribute('title', ILLUSTRATE_DISABLED_HINT);
+      illustrateSceneButton.setAttribute('aria-describedby', illustrateSceneHint.id);
+      illustrateSceneHint.hidden = false;
+    }
+  };
+  syncIllustrateSceneButton();
 
   moreMenu.append(
     menuSearchItem,
@@ -394,7 +432,7 @@ export function createReaderToolbar(
     illustrateSeparator,
     illustrateSceneButton,
   );
-  moreContainer.append(moreMenuButton, moreMenu);
+  moreContainer.append(moreMenuButton, moreMenu, illustrateSceneHint);
 
   actionsGroup.append(
     tocToggleButton,
@@ -916,7 +954,7 @@ export function createReaderToolbar(
     selectLayout('paginated');
   });
   illustrateSceneButton.addEventListener('click', () => {
-    if (!illustrateEnabled) {
+    if (!illustrateEnabled || illustrateBusy) {
       return;
     }
     closeMoreMenu({ restoreFocus: true });
@@ -1165,11 +1203,11 @@ export function createReaderToolbar(
     },
     setIllustrateSceneEnabled(enabled: boolean): void {
       illustrateEnabled = enabled;
-      if (enabled) {
-        illustrateSceneButton.removeAttribute('aria-disabled');
-      } else {
-        illustrateSceneButton.setAttribute('aria-disabled', 'true');
-      }
+      syncIllustrateSceneButton();
+    },
+    setIllustrateSceneBusy(busy: boolean): void {
+      illustrateBusy = busy;
+      syncIllustrateSceneButton();
     },
     focusIllustrateSceneButton(): void {
       focusOrMore(moreMenuButton);

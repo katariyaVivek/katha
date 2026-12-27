@@ -4369,6 +4369,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       illustrationGenAbortController.abort();
       illustrationGenAbortController = null;
     }
+    readerView.setIllustrateSceneBusy?.(false);
   };
 
   const getIllustrationApiKeys = (): Partial<Record<SelectableImageProviderId, string>> => {
@@ -4484,6 +4485,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
       announceError('Could not update illustration settings because browser storage is unavailable.');
       syncIllustrationSettingsView();
       return;
+    }
+    if (!enabled) {
+      illustrationRequestToken += 1;
+      cancelInFlightIllustrationGeneration();
     }
     try {
       currentIllustrationSettings = await store.saveIllustrationSettings({
@@ -4718,6 +4723,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleIllustrateScene = async (): Promise<void> => {
+    if (illustrationGenAbortController !== null) {
+      return;
+    }
     const session = activeSession;
     const bookId = activeBookId;
     const providerId = selectedImageProvider;
@@ -4727,16 +4735,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return;
     }
     const token = ++illustrationRequestToken;
-    cancelInFlightIllustrationGeneration();
     const abortController = new AbortController();
     illustrationGenAbortController = abortController;
-    const position = session.currentPosition();
-    const section = session.sections[position.sectionIndex];
-    const sectionTitle = section?.title?.trim() || `Section ${position.sectionIndex + 1}`;
-    const safeOffset = Math.max(0, position.visibleEndOffset ?? position.characterOffset);
+    readerView.setIllustrateSceneBusy?.(true);
+    announceStatus('Generating scene illustration…', { userAction: true });
 
     let imageMod: typeof import('../ai/image-providers') | null = null;
     try {
+      const position = session.currentPosition();
+      const section = session.sections[position.sectionIndex];
+      const sectionTitle = section?.title?.trim() || `Section ${position.sectionIndex + 1}`;
+      const safeOffset = Math.max(0, position.visibleEndOffset ?? position.characterOffset);
+
       const prefix =
         typeof session.readPrefixText === 'function'
           ? await session.readPrefixText({
@@ -4785,9 +4795,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession !== session || token !== illustrationRequestToken) {
         return;
       }
-      if (illustrationGenAbortController === abortController) {
-        illustrationGenAbortController = null;
-      }
 
       activeIllustrationDraft = {
         bookId,
@@ -4814,9 +4821,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
       });
       announceStatus(`Generated AI-made scene illustration for ${sectionTitle}.`);
     } catch (err) {
-      if (illustrationGenAbortController === abortController) {
-        illustrationGenAbortController = null;
-      }
       if (activeSession !== session || token !== illustrationRequestToken) {
         return;
       }
@@ -4830,6 +4834,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
             ? imageMod.redactImageApiKey('Could not generate a scene illustration right now.', apiKey)
             : 'Could not generate a scene illustration right now.';
       announceError(message);
+    } finally {
+      if (illustrationGenAbortController === abortController) {
+        illustrationGenAbortController = null;
+      }
+      if (illustrationGenAbortController === null) {
+        readerView.setIllustrateSceneBusy?.(false);
+      }
     }
   };
 
