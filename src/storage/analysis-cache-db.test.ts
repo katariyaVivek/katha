@@ -340,7 +340,7 @@ describe('IndexedDB v5 story analysis cache', () => {
     expect(await store.getStoryAnalysis('book-race', 0, 180)).toBeNull();
   });
 
-  it('persists AI chapter cache and reader corrections beside the book, preserves them across LRU eviction, and deletes them with the book', async () => {
+  it('evicts stale AI chapter cache entries in shared LRU eviction, preserves AI corrections, and deletes both with the book', async () => {
     const dbName = 'katha-test-ai-storage';
     const factory = createMockIdbFactoryV4({
       name: dbName,
@@ -384,7 +384,7 @@ describe('IndexedDB v5 story analysis cache', () => {
       updatedAt: 100,
     });
 
-    // Fill standard story analysis cache beyond LRU cap to ensure AI records are NOT evicted
+    // Fill standard story analysis cache beyond LRU cap: stale ai-chapter is evicted, ai-corrections is preserved
     const totalEntries = MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK + 3;
     for (let i = 0; i < totalEntries; i += 1) {
       await store.saveStoryAnalysis({
@@ -397,8 +397,24 @@ describe('IndexedDB v5 story analysis cache', () => {
       });
     }
 
-    const cachedChapter = await store.getAiChapterCache('book-ai', 0);
-    expect(cachedChapter?.requestKey).toBe('req-hash-ch0');
+    expect(await store.getAiChapterCache('book-ai', 0)).toBeNull();
+
+    // Saving a fresh AI chapter cache entry persists and participates in cascade delete
+    await store.saveAiChapterCache({
+      bookId: 'book-ai',
+      sectionIndex: 1,
+      requestKey: 'req-hash-ch1',
+      response: {
+        provider: 'fixture',
+        model: 'fixture-v1',
+        source: 'ai',
+        speakerSuggestions: [{ quoteId: 'quote-3', speaker: 'Jim Hawkins', characterId: 'char-1', confidence: 'high' }],
+        characterSuggestions: [{ characterId: 'char-1', mainName: 'Jim Hawkins', descriptionSoFar: 'Keeps watch at the pier.' }],
+      },
+      updatedAt: 1000,
+    });
+    const cachedChapter = await store.getAiChapterCache('book-ai', 1);
+    expect(cachedChapter?.requestKey).toBe('req-hash-ch1');
     expect(cachedChapter?.response.speakerSuggestions).toHaveLength(1);
 
     const savedCorrections = await store.getAiCorrections('book-ai');
@@ -413,7 +429,7 @@ describe('IndexedDB v5 story analysis cache', () => {
 
     // Deleting the book must cascade-delete AI chapter cache and AI corrections
     await store.deleteBook('book-ai');
-    expect(await store.getAiChapterCache('book-ai', 0)).toBeNull();
+    expect(await store.getAiChapterCache('book-ai', 1)).toBeNull();
     expect(await store.getAiCorrections('book-ai')).toBeNull();
   });
 });

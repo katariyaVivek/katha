@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  AI_CHAPTER_CACHE_LIMITS,
+  AI_CORRECTIONS_LIMITS,
   ANALYSIS_CACHE_VERSION,
   createIndexedDbLibraryStore,
   DEFAULT_LIBRARY_STORAGE_LIMITS,
@@ -2728,5 +2730,428 @@ describe('IndexedDB library storage', () => {
     // listIllustrations skips legacy SVG and corrupt rows cleanly without throwing
     const listed = await store.listIllustrations(book.id);
     expect(listed.map((item) => item.id)).toEqual(['ill-png', 'ill-jpeg', 'ill-webp']);
+  });
+
+  it('clamps AI chapter cache fields and trims oversized payloads to fit maxAnalysisCacheEntryBytes', async () => {
+    const idbFactory = createMockIdbFactory();
+    const maxEntryBytes = 1400;
+    const store = createIndexedDbLibraryStore('katha-ai-chapter-clamp-db', idbFactory, {
+      maxAnalysisCacheEntryBytes: maxEntryBytes,
+    });
+
+    const book = await store.saveBook({
+      id: 'book-ai-clamp',
+      title: 'Lantern Coast',
+      authors: ['Nadia Kestrel'],
+      fileName: 'lantern-coast.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+
+    const oversizedRequestKey = `rk-${'a'.repeat(AI_CHAPTER_CACHE_LIMITS.maxRequestKeyLength + 50)}`;
+    const oversizedModel = `model-${'m'.repeat(AI_CHAPTER_CACHE_LIMITS.maxModelLength + 50)}`;
+    const speakerSuggestions = Array.from({ length: AI_CHAPTER_CACHE_LIMITS.maxSpeakerSuggestions + 25 }, (_, i) => ({
+      quoteId: `q-${i}-${'q'.repeat(AI_CHAPTER_CACHE_LIMITS.maxQuoteIdLength + 20)}`,
+      speaker: `Speaker-${i}-${'s'.repeat(AI_CHAPTER_CACHE_LIMITS.maxNameLength + 20)}`,
+      characterId: `char-${i}-${'c'.repeat(AI_CHAPTER_CACHE_LIMITS.maxIdLength + 20)}`,
+      confidence: 'high' as const,
+      addressee: `Addressee-${i}-${'d'.repeat(AI_CHAPTER_CACHE_LIMITS.maxNameLength + 20)}`,
+      addresseeCharacterId: `addr-${i}-${'x'.repeat(AI_CHAPTER_CACHE_LIMITS.maxIdLength + 20)}`,
+      addresseeConfidence: 'medium' as const,
+      rationale: `Reason-${i}-${'r'.repeat(AI_CHAPTER_CACHE_LIMITS.maxRationaleLength + 50)}`,
+    }));
+    const characterSuggestions = Array.from({ length: 4 }, (_, i) => ({
+      characterId: `ch-${i}`,
+      mainName: `Name-${i}-${'n'.repeat(AI_CHAPTER_CACHE_LIMITS.maxNameLength + 30)}`,
+      aliases: Array.from({ length: AI_CHAPTER_CACHE_LIMITS.maxAliasesPerCharacter + 6 }, (_, a) =>
+        `Alias-${a}-${'z'.repeat(AI_CHAPTER_CACHE_LIMITS.maxNameLength + 10)}`,
+      ),
+      descriptionSoFar: `Desc-${i}-${'t'.repeat(AI_CHAPTER_CACHE_LIMITS.maxDescriptionLength + 100)}`,
+    }));
+
+    const saved = await store.saveAiChapterCache({
+      bookId: book.id,
+      sectionIndex: 0,
+      requestKey: oversizedRequestKey,
+      response: {
+        provider: 'fixture',
+        model: oversizedModel,
+        source: 'ai',
+        speakerSuggestions,
+        characterSuggestions,
+      },
+      updatedAt: 1000,
+    });
+
+    expect(saved.requestKey.length).toBeLessThanOrEqual(AI_CHAPTER_CACHE_LIMITS.maxRequestKeyLength);
+    expect(saved.response.model.length).toBeLessThanOrEqual(AI_CHAPTER_CACHE_LIMITS.maxModelLength);
+    expect(new TextEncoder().encode(JSON.stringify(saved)).byteLength).toBeLessThanOrEqual(maxEntryBytes);
+
+    const loaded = await store.getAiChapterCache(book.id, 0);
+    expect(loaded).toEqual(saved);
+
+    // Also verify field clamping when entry fits within the byte budget
+    const generousStore = createIndexedDbLibraryStore('katha-ai-chapter-clamp-generous-db', createMockIdbFactory());
+    const generousBook = await generousStore.saveBook({
+      id: 'book-ai-generous',
+      title: 'Lantern Coast',
+      authors: ['Nadia Kestrel'],
+      fileName: 'lantern-coast.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+    const clamped = await generousStore.saveAiChapterCache({
+      bookId: generousBook.id,
+      sectionIndex: 0,
+      requestKey: oversizedRequestKey,
+      response: {
+        provider: 'fixture',
+        model: oversizedModel,
+        source: 'ai',
+        speakerSuggestions: [speakerSuggestions[0]!],
+        characterSuggestions: [characterSuggestions[0]!],
+      },
+      updatedAt: 2000,
+    });
+    expect(clamped.requestKey.length).toBe(AI_CHAPTER_CACHE_LIMITS.maxRequestKeyLength);
+    expect(clamped.response.model.length).toBe(AI_CHAPTER_CACHE_LIMITS.maxModelLength);
+    expect(clamped.response.speakerSuggestions[0]!.quoteId.length).toBe(AI_CHAPTER_CACHE_LIMITS.maxQuoteIdLength);
+    expect(clamped.response.speakerSuggestions[0]!.speaker!.length).toBe(AI_CHAPTER_CACHE_LIMITS.maxNameLength);
+    expect(clamped.response.speakerSuggestions[0]!.rationale!.length).toBe(AI_CHAPTER_CACHE_LIMITS.maxRationaleLength);
+    expect(clamped.response.characterSuggestions[0]!.mainName.length).toBe(AI_CHAPTER_CACHE_LIMITS.maxNameLength);
+    expect(clamped.response.characterSuggestions[0]!.aliases!.length).toBe(AI_CHAPTER_CACHE_LIMITS.maxAliasesPerCharacter);
+    expect(clamped.response.characterSuggestions[0]!.aliases![0]!.length).toBe(AI_CHAPTER_CACHE_LIMITS.maxNameLength);
+    expect(clamped.response.characterSuggestions[0]!.descriptionSoFar!.length).toBe(
+      AI_CHAPTER_CACHE_LIMITS.maxDescriptionLength,
+    );
+  });
+
+  it('shares LRU eviction across rule-based and ai-chapter cache records while protecting ai-corrections', async () => {
+    const idbFactory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-shared-lru-db', idbFactory, {
+      maxAnalysisCacheEntriesPerBook: 2,
+      maxAnalysisCacheEntries: 3,
+      maxAnalysisCacheBytes: 64 * 1024,
+    });
+
+    const bookA = await store.saveBook({
+      id: 'book-lru-a',
+      title: 'Book A',
+      authors: ['Nadia Kestrel'],
+      fileName: 'a.epub',
+      data: new Uint8Array([1, 2]),
+    });
+    const bookB = await store.saveBook({
+      id: 'book-lru-b',
+      title: 'Book B',
+      authors: ['Tomas Orlov'],
+      fileName: 'b.epub',
+      data: new Uint8Array([3, 4]),
+    });
+
+    const sampleChar = {
+      id: 'char-1',
+      mainName: 'Nadia Kestrel',
+      aliases: ['Nadia'],
+      firstAppearanceOffset: 0,
+      lastAppearanceOffset: 50,
+      mentionCount: 2,
+      firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Ch 1' },
+      lastAppearance: { sectionIndex: 0, characterOffset: 50, sectionTitle: 'Ch 1' },
+    };
+
+    // Save user AI corrections for bookA at an old timestamp; they must never be evicted by LRU.
+    await store.saveAiCorrections({
+      bookId: bookA.id,
+      descriptions: { 'char-1': { action: 'edit', text: 'Signal keeper at the jetty.' } },
+      removedCharacterIds: [],
+      renamedCharacters: { 'char-1': 'Nadia K.' },
+      undoneMergeIds: [],
+      relations: {},
+      updatedAt: 10,
+    });
+
+    // Per-book cap = 2: save rule-based (t=100), ai-chapter (t=200), then ai-chapter (t=300) -> rule-based (t=100) evicted
+    await store.saveStoryAnalysis({
+      bookId: bookA.id,
+      sectionIndex: 0,
+      characterOffset: 100,
+      textLength: 100,
+      characters: [sampleChar],
+      updatedAt: 100,
+    });
+    await store.saveAiChapterCache({
+      bookId: bookA.id,
+      sectionIndex: 0,
+      requestKey: 'rk-a-0',
+      response: {
+        provider: 'fixture',
+        model: 'fixture-v1',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [{ characterId: 'char-1', mainName: 'Nadia Kestrel' }],
+      },
+      updatedAt: 200,
+    });
+    await store.saveAiChapterCache({
+      bookId: bookA.id,
+      sectionIndex: 1,
+      requestKey: 'rk-a-1',
+      response: {
+        provider: 'fixture',
+        model: 'fixture-v1',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [{ characterId: 'char-1', mainName: 'Nadia Kestrel' }],
+      },
+      updatedAt: 300,
+    });
+
+    expect(await store.getStoryAnalysis(bookA.id, 0, 100)).toBeNull();
+    expect(await store.getAiChapterCache(bookA.id, 0)).not.toBeNull();
+    expect(await store.getAiChapterCache(bookA.id, 1)).not.toBeNull();
+
+    // Global cap = 3: save two entries for bookB (t=400, t=500) -> oldest bookA ai-chapter (t=200) evicted
+    await store.saveStoryAnalysis({
+      bookId: bookB.id,
+      sectionIndex: 0,
+      characterOffset: 100,
+      textLength: 100,
+      characters: [sampleChar],
+      updatedAt: 400,
+    });
+    await store.saveStoryAnalysis({
+      bookId: bookB.id,
+      sectionIndex: 0,
+      characterOffset: 200,
+      textLength: 200,
+      characters: [sampleChar],
+      updatedAt: 500,
+    });
+
+    expect(await store.getAiChapterCache(bookA.id, 0)).toBeNull();
+    expect(await store.getAiChapterCache(bookA.id, 1)).not.toBeNull();
+    expect(await store.getStoryAnalysis(bookB.id, 0, 100)).not.toBeNull();
+    expect(await store.getStoryAnalysis(bookB.id, 0, 200)).not.toBeNull();
+
+    // AI corrections remain completely intact despite LRU evictions
+    const preservedCorrections = await store.getAiCorrections(bookA.id);
+    expect(preservedCorrections?.descriptions['char-1']).toEqual({
+      action: 'edit',
+      text: 'Signal keeper at the jetty.',
+    });
+    expect(preservedCorrections?.renamedCharacters['char-1']).toBe('Nadia K.');
+
+    // deleteStoryAnalysisForBook still deletes both ai-chapter and ai-corrections for that book
+    await store.deleteStoryAnalysisForBook(bookA.id);
+    expect(await store.getAiChapterCache(bookA.id, 1)).toBeNull();
+    expect(await store.getAiCorrections(bookA.id)).toBeNull();
+    // Book B entries remain untouched
+    expect(await store.getStoryAnalysis(bookB.id, 0, 200)).not.toBeNull();
+  });
+
+  it('enforces shared global byte cap across ai-chapter and rule-based entries while protecting ai-corrections', async () => {
+    const idbFactory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-shared-bytes-db', idbFactory, {
+      maxAnalysisCacheEntriesPerBook: 10,
+      maxAnalysisCacheEntries: 10,
+      maxAnalysisCacheEntryBytes: 1500,
+      maxAnalysisCacheBytes: 1800,
+    });
+
+    const book = await store.saveBook({
+      id: 'book-bytes',
+      title: 'Byte Budget',
+      authors: ['Soren Lind'],
+      fileName: 'bytes.epub',
+      data: new Uint8Array([5, 6]),
+    });
+
+    await store.saveAiCorrections({
+      bookId: book.id,
+      descriptions: { 'char-1': { action: 'edit', text: 'Must stay protected.' } },
+      removedCharacterIds: [],
+      renamedCharacters: {},
+      undoneMergeIds: [],
+      relations: {},
+      updatedAt: 1,
+    });
+
+    // Save an ~1100-byte ai-chapter entry
+    await store.saveAiChapterCache({
+      bookId: book.id,
+      sectionIndex: 0,
+      requestKey: 'rk-0',
+      response: {
+        provider: 'fixture',
+        model: 'fixture-v1',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [
+          {
+            characterId: 'char-1',
+            mainName: 'Soren Lind',
+            descriptionSoFar: 'x'.repeat(450),
+          },
+          {
+            characterId: 'char-2',
+            mainName: 'Clara Vance',
+            descriptionSoFar: 'y'.repeat(450),
+          },
+        ],
+      },
+      updatedAt: 100,
+    });
+    expect(await store.getAiChapterCache(book.id, 0)).not.toBeNull();
+
+    // Save a second ~1100-byte ai-chapter entry; combined bytes exceed 1800, so section 0 is evicted
+    await store.saveAiChapterCache({
+      bookId: book.id,
+      sectionIndex: 1,
+      requestKey: 'rk-1',
+      response: {
+        provider: 'fixture',
+        model: 'fixture-v1',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [
+          {
+            characterId: 'char-1',
+            mainName: 'Soren Lind',
+            descriptionSoFar: 'a'.repeat(450),
+          },
+          {
+            characterId: 'char-2',
+            mainName: 'Clara Vance',
+            descriptionSoFar: 'b'.repeat(450),
+          },
+        ],
+      },
+      updatedAt: 200,
+    });
+
+    expect(await store.getAiChapterCache(book.id, 0)).toBeNull();
+    expect(await store.getAiChapterCache(book.id, 1)).not.toBeNull();
+    expect((await store.getAiCorrections(book.id))?.descriptions['char-1']).toEqual({
+      action: 'edit',
+      text: 'Must stay protected.',
+    });
+  });
+
+  it('enforces AI corrections string clamping, map/array caps, and per-book and global byte quotas', async () => {
+    const idbFactory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-ai-corrections-quota-db', idbFactory, {
+      maxAiCorrectionsBytesPerBook: 1200,
+      maxTotalAiCorrectionsBytes: 1800,
+    });
+
+    const bookA = await store.saveBook({
+      id: 'book-corr-a',
+      title: 'Corrections A',
+      authors: ['Bram Hollis'],
+      fileName: 'corr-a.epub',
+      data: new Uint8Array([1, 2]),
+    });
+    const bookB = await store.saveBook({
+      id: 'book-corr-b',
+      title: 'Corrections B',
+      authors: ['Bram Hollis'],
+      fileName: 'corr-b.epub',
+      data: new Uint8Array([3, 4]),
+    });
+
+    // Oversized strings are clamped cleanly
+    const savedA = await store.saveAiCorrections({
+      bookId: bookA.id,
+      descriptions: {
+        'char-1': { action: 'edit', text: 'd'.repeat(AI_CORRECTIONS_LIMITS.maxDescriptionLength + 80) },
+      },
+      removedCharacterIds: ['rm-1', 'rm-1'],
+      renamedCharacters: {
+        'char-1': 'n'.repeat(AI_CORRECTIONS_LIMITS.maxCharacterNameLength + 40),
+      },
+      undoneMergeIds: ['um-1', 'um-1'],
+      relations: {
+        'char-1|char-2': {
+          action: 'edit',
+          label: 'l'.repeat(AI_CORRECTIONS_LIMITS.maxRelationLabelLength + 40),
+        },
+      },
+      updatedAt: 100,
+    });
+
+    expect(savedA.descriptions['char-1']?.text?.length).toBe(AI_CORRECTIONS_LIMITS.maxDescriptionLength);
+    expect(savedA.renamedCharacters['char-1']?.length).toBe(AI_CORRECTIONS_LIMITS.maxCharacterNameLength);
+    expect(savedA.relations['char-1|char-2']?.label?.length).toBe(AI_CORRECTIONS_LIMITS.maxRelationLabelLength);
+    expect(savedA.removedCharacterIds).toEqual(['rm-1']);
+    expect(savedA.undoneMergeIds).toEqual(['um-1']);
+
+    // Exceeding map size cap rejects with QUOTA_EXCEEDED and preserves existing corrections
+    const tooManyDescriptions: Record<string, { action: 'remove' }> = {};
+    for (let i = 0; i <= AI_CORRECTIONS_LIMITS.maxDescriptionsPerBook; i += 1) {
+      tooManyDescriptions[`c-${i}`] = { action: 'remove' };
+    }
+    await expect(
+      store.saveAiCorrections({
+        bookId: bookA.id,
+        descriptions: tooManyDescriptions,
+        removedCharacterIds: [],
+        renamedCharacters: {},
+        undoneMergeIds: [],
+        relations: {},
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+
+    // Exceeding array length cap rejects with QUOTA_EXCEEDED
+    const tooManyRemoved = Array.from(
+      { length: AI_CORRECTIONS_LIMITS.maxRemovedCharactersPerBook + 1 },
+      (_, i) => `rm-${i}`,
+    );
+    await expect(
+      store.saveAiCorrections({
+        bookId: bookA.id,
+        descriptions: {},
+        removedCharacterIds: tooManyRemoved,
+        renamedCharacters: {},
+        undoneMergeIds: [],
+        relations: {},
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+
+    // Exceeding per-book byte cap rejects with QUOTA_EXCEEDED
+    await expect(
+      store.saveAiCorrections({
+        bookId: bookA.id,
+        descriptions: {
+          'c-1': { action: 'edit', text: 'a'.repeat(450) },
+          'c-2': { action: 'edit', text: 'b'.repeat(450) },
+          'c-3': { action: 'edit', text: 'c'.repeat(450) },
+        },
+        removedCharacterIds: [],
+        renamedCharacters: {},
+        undoneMergeIds: [],
+        relations: {},
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+
+    // Previous corrections for bookA are still intact after rejected writes
+    const stillSavedA = await store.getAiCorrections(bookA.id);
+    expect(stillSavedA).toEqual(savedA);
+
+    // Exceeding global byte cap across books rejects bookB with QUOTA_EXCEEDED while preserving bookA
+    await expect(
+      store.saveAiCorrections({
+        bookId: bookB.id,
+        descriptions: {
+          'c-1': { action: 'edit', text: 'p'.repeat(450) },
+          'c-2': { action: 'edit', text: 'q'.repeat(450) },
+        },
+        removedCharacterIds: [],
+        renamedCharacters: {},
+        undoneMergeIds: [],
+        relations: {},
+      }),
+    ).rejects.toMatchObject({ code: 'QUOTA_EXCEEDED' });
+
+    expect(await store.getAiCorrections(bookB.id)).toBeNull();
+    expect(await store.getAiCorrections(bookA.id)).toEqual(savedA);
   });
 });
