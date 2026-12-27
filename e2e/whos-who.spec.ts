@@ -1229,4 +1229,176 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       expect(pageErrors).toEqual([]);
     });
   }
+
+  test('renders visible Relationship Map and Family Tree SVG edges, node pill borders, and opaque canvases across themes and contrast modes', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-eeee-4fff-8000-111122223333</dc:identifier>
+    <dc:title>Treasure Island Token Regression</dc:title>
+    <dc:creator>Robert Louis Stevenson</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: At the Benbow Inn</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: At the Benbow Inn</title></head>
+  <body>
+    <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
+    <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the doorway.</p>
+    <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>
+    <p>"Right away, Billy Bones," replied Jim Hawkins.</p>
+    <p>Dr. Livesey stood quietly beside Mrs. Sarah Hawkins and warned Billy Bones.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    const readMapAndFamilyStyles = async () => {
+      await page.locator('#whos-who-tab-map').click();
+      await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+
+      // Click a node that has connected edges so .is-connected is active
+      const firstNode = page.locator('#whos-who-map-svg g.whos-who-map-node').first();
+      await firstNode.click();
+      await expect(page.locator('#whos-who-map-svg g.whos-who-map-edge.is-connected').first()).toBeVisible();
+
+      const mapStyles = await page.evaluate(() => {
+        const explicitLine = document.querySelector<SVGElement>(
+          '#whos-who-map-svg .whos-who-map-edge--explicit .whos-who-map-edge-line',
+        );
+        const talksToLine = document.querySelector<SVGElement>(
+          '#whos-who-map-svg .whos-who-map-edge--talks-to .whos-who-map-edge-line',
+        );
+        const connectedLine = document.querySelector<SVGElement>(
+          '#whos-who-map-svg .whos-who-map-edge.is-connected .whos-who-map-edge-line',
+        );
+        const nodePill = document.querySelector<HTMLElement>(
+          '#whos-who-map-svg .whos-who-map-node:not(.is-active) .whos-who-map-node-pill',
+        );
+        const canvas = document.querySelector<HTMLElement>('#whos-who-tabpanel-map .whos-who-map-canvas');
+
+        return {
+          explicitStroke: explicitLine ? getComputedStyle(explicitLine).stroke : null,
+          talksToStroke: talksToLine ? getComputedStyle(talksToLine).stroke : null,
+          connectedStroke: connectedLine ? getComputedStyle(connectedLine).stroke : null,
+          nodePillBorderStyle: nodePill ? getComputedStyle(nodePill).borderTopStyle : null,
+          nodePillBorderWidth: nodePill ? parseFloat(getComputedStyle(nodePill).borderTopWidth) : 0,
+          canvasBg: canvas ? getComputedStyle(canvas).backgroundColor : null,
+        };
+      });
+
+      await page.locator('#whos-who-tab-family').click();
+      await expect(page.locator('#whos-who-family-svg')).toBeVisible();
+
+      const familyStyles = await page.evaluate(() => {
+        const edgeLine = document.querySelector<SVGElement>(
+          '#whos-who-family-svg .whos-who-family-edge:not(.whos-who-family-edge--weak) .whos-who-family-edge-line',
+        );
+        const canvas = document.querySelector<HTMLElement>('#whos-who-tabpanel-family .whos-who-map-canvas');
+        return {
+          familyStroke: edgeLine ? getComputedStyle(edgeLine).stroke : null,
+          familyCanvasBg: canvas ? getComputedStyle(canvas).backgroundColor : null,
+        };
+      });
+
+      return { ...mapStyles, ...familyStyles };
+    };
+
+    const assertVisibleStyles = (
+      styles: Awaited<ReturnType<typeof readMapAndFamilyStyles>>,
+      expectedFg: string,
+      expectedBg: string,
+    ) => {
+      expect(styles.explicitStroke).toBe(expectedFg);
+      expect(styles.talksToStroke).toBe(expectedFg);
+      expect(styles.connectedStroke).toBe(expectedFg);
+      expect(styles.familyStroke).toBe(expectedFg);
+      expect(styles.nodePillBorderStyle).not.toBe('none');
+      expect(styles.nodePillBorderWidth).toBeGreaterThan(0);
+      expect(styles.canvasBg).toBe(expectedBg);
+      expect(styles.familyCanvasBg).toBe(expectedBg);
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, epubBuffer, 'treasure-island-tokens.epub');
+    await page.locator('#whos-who-toggle').click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+
+    // 1. System dark mode without explicit data-theme attribute
+    await page.emulateMedia({ colorScheme: 'dark', contrast: 'no-preference', forcedColors: 'none' });
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.hasAttribute('data-theme')))
+      .toBe(false);
+    assertVisibleStyles(await readMapAndFamilyStyles(), 'rgb(236, 230, 220)', 'rgb(23, 20, 15)');
+
+    // 2. prefers-contrast: more (light and dark) without explicit data-theme attribute
+    await page.emulateMedia({ colorScheme: 'light', contrast: 'more', forcedColors: 'none' });
+    assertVisibleStyles(await readMapAndFamilyStyles(), 'rgb(0, 0, 0)', 'rgb(255, 255, 255)');
+
+    await page.emulateMedia({ colorScheme: 'dark', contrast: 'more', forcedColors: 'none' });
+    assertVisibleStyles(await readMapAndFamilyStyles(), 'rgb(255, 255, 255)', 'rgb(0, 0, 0)');
+
+    await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference', forcedColors: 'none' });
+
+    // 3. All four explicit themes
+    const themeExpectations = [
+      { theme: 'light', fg: 'rgb(31, 27, 22)', bg: 'rgb(251, 247, 240)' },
+      { theme: 'sepia', fg: 'rgb(44, 33, 21)', bg: 'rgb(244, 236, 216)' },
+      { theme: 'dark', fg: 'rgb(236, 230, 220)', bg: 'rgb(23, 20, 15)' },
+      { theme: 'high-contrast', fg: 'rgb(255, 255, 255)', bg: 'rgb(0, 0, 0)' },
+    ] as const;
+
+    for (const { theme, fg, bg } of themeExpectations) {
+      await page.locator('#typography-toggle').click();
+      await page.locator('#typography-theme').selectOption(theme);
+      await page.locator('#whos-who-toggle').click();
+      await expect(page.locator('#whos-who-panel')).toBeVisible();
+
+      assertVisibleStyles(await readMapAndFamilyStyles(), fg, bg);
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
 });
