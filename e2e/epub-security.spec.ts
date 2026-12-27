@@ -29,6 +29,7 @@ import {
   createRemoteResourceEpub,
   createRollLazyImageExternalLinkEpub,
   createScriptedSvgSpineFallbackHostileEpub,
+  createSrcsetTrailingCommaSmugglingEpub,
   createStandaloneSvgSpineHostileEpub,
   createStyleImportMxssHtmlCharsetEpub,
   createSvgHeadCspBypassEpub,
@@ -274,6 +275,11 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       fileName: 'backslash-url-marker-attributionsrc.epub',
       build: createBackslashUrlMarkerAttributionsrcEpub,
       clickInteractiveElements: true,
+    },
+    {
+      name: 'createSrcsetTrailingCommaSmugglingEpub (trailing-comma data: URI smuggling in img srcset, source srcset, and link imagesrcset)',
+      fileName: 'srcset-trailing-comma-smuggling.epub',
+      build: createSrcsetTrailingCommaSmugglingEpub,
     },
   ];
 
