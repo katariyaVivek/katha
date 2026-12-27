@@ -763,3 +763,90 @@ describe('ReaderToolbar mobile floating bar', () => {
   });
 });
 
+describe('ReaderToolbar illustrate scene disabled hint and busy state', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('explains why #illustrate-scene-button is disabled by default and manages busy state transitions', () => {
+    const dom = installStubDocument();
+    const onIllustrateScene = vi.fn();
+    const toolbar = createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onIllustrateScene,
+    });
+
+    const button = dom.elementsById.get('illustrate-scene-button')!;
+    const hint = dom.elementsById.get('illustrate-scene-hint')!;
+    const moreMenu = dom.elementsById.get('reader-more-menu')!;
+
+    // Default disabled state exposes tooltip + visually hidden aria-describedby outside role="menu"
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.getAttribute('aria-busy')).toBeNull();
+    expect(button.textContent).toBe('Illustrate this scene');
+    expect(button.getAttribute('title')).toMatch(/Reading settings/i);
+    expect(button.getAttribute('title')).toMatch(/AI and Illustrations/i);
+    expect(button.getAttribute('aria-describedby')).toBe('illustrate-scene-hint');
+    expect(hint.className).toBe('visually-hidden');
+    expect(hint.hidden).toBe(false);
+    expect(hint.textContent).toBe(button.getAttribute('title'));
+    expect(moreMenu.contains(hint)).toBe(false);
+
+    // Clicking while disabled is ignored
+    button.click();
+    expect(onIllustrateScene).not.toHaveBeenCalled();
+
+    // Enabling clears aria-disabled, title, aria-describedby, and hides the hint
+    toolbar.setIllustrateSceneEnabled?.(true);
+    expect(button.getAttribute('aria-disabled')).toBeNull();
+    expect(button.getAttribute('aria-busy')).toBeNull();
+    expect(button.getAttribute('title')).toBeNull();
+    expect(button.getAttribute('aria-describedby')).toBeNull();
+    expect(hint.hidden).toBe(true);
+    expect(button.textContent).toBe('Illustrate this scene');
+
+    // Clicking while enabled invokes callback
+    button.click();
+    expect(onIllustrateScene).toHaveBeenCalledTimes(1);
+
+    // Entering busy state sets aria-busy, aria-disabled, changes label, and ignores duplicate clicks
+    toolbar.setIllustrateSceneBusy?.(true);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.getAttribute('title')).toBeNull();
+    expect(button.getAttribute('aria-describedby')).toBeNull();
+    expect(hint.hidden).toBe(true);
+    expect(button.textContent).toBe('Illustrating…');
+
+    button.click();
+    expect(onIllustrateScene).toHaveBeenCalledTimes(1);
+
+    // Clearing busy restores enabled state and default label
+    toolbar.setIllustrateSceneBusy?.(false);
+    expect(button.getAttribute('aria-busy')).toBeNull();
+    expect(button.getAttribute('aria-disabled')).toBeNull();
+    expect(button.getAttribute('title')).toBeNull();
+    expect(button.getAttribute('aria-describedby')).toBeNull();
+    expect(button.textContent).toBe('Illustrate this scene');
+
+    // Disabling while busy then clearing busy restores disabled state with tooltip and hint
+    toolbar.setIllustrateSceneBusy?.(true);
+    toolbar.setIllustrateSceneEnabled?.(false);
+    expect(button.getAttribute('aria-busy')).toBe('true');
+    expect(button.textContent).toBe('Illustrating…');
+
+    toolbar.setIllustrateSceneBusy?.(false);
+    expect(button.getAttribute('aria-busy')).toBeNull();
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.getAttribute('title')).toMatch(/Reading settings/i);
+    expect(button.getAttribute('aria-describedby')).toBe('illustrate-scene-hint');
+    expect(hint.hidden).toBe(false);
+    expect(button.textContent).toBe('Illustrate this scene');
+  });
+});
+
+

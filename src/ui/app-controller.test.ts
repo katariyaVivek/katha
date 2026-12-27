@@ -72,6 +72,7 @@ let capturedReaderHandlers:
       }) => void;
       onToggleReadAloud?: () => void;
       onStopReadAloud?: () => void;
+      onToggleIllustrationsEnabled?: (enabled: boolean) => void;
       onIllustrateScene?: () => void;
       onSaveIllustration?: (altText: string) => void;
       onDiscardIllustration?: () => void;
@@ -130,6 +131,8 @@ let toolbarMock = {
 };
 let showIllustrationMock = vi.fn();
 let closeIllustrationMock = vi.fn();
+let setIllustrateSceneEnabledMock = vi.fn();
+let setIllustrateSceneBusyMock = vi.fn();
 let setSavedIllustrationsMock = vi.fn();
 let focusSavedIllustrationMock = vi.fn(() => true);
 let setBookmarkedCalls: boolean[] = [];
@@ -232,6 +235,7 @@ vi.mock('./reader-view', () => ({
       }) => void;
       onToggleReadAloud?: () => void;
       onStopReadAloud?: () => void;
+      onToggleIllustrationsEnabled?: (enabled: boolean) => void;
       onIllustrateScene?: () => void;
       onSaveIllustration?: (altText: string) => void;
       onDiscardIllustration?: () => void;
@@ -251,6 +255,8 @@ vi.mock('./reader-view', () => ({
       isWhosWhoOpen: () => whosWhoOpenState,
       showIllustration: showIllustrationMock,
       closeIllustration: closeIllustrationMock,
+      setIllustrateSceneEnabled: setIllustrateSceneEnabledMock,
+      setIllustrateSceneBusy: setIllustrateSceneBusyMock,
       setSavedIllustrations: setSavedIllustrationsMock,
       focusSavedIllustration: focusSavedIllustrationMock,
       viewport: {
@@ -2139,5 +2145,213 @@ describe('initKathaApp search coordination', () => {
       URL.revokeObjectURL = originalRevokeObjectURL;
       (document as unknown as { createElement: typeof originalCreateElement }).createElement = originalCreateElement;
     }
+  });
+
+  it('sets busy state, announces generation start, guards duplicate clicks, and clears busy on error or cancellation', async () => {
+    setupControllerDom();
+    statusCalls.length = 0;
+    errorCalls.length = 0;
+    showIllustrationMock.mockReset();
+    setIllustrateSceneEnabledMock.mockReset();
+    setIllustrateSceneBusyMock.mockReset();
+
+    let resolvePrefix: ((value: { position: BookPosition; sections: []; text: string }) => void) | null = null;
+    const readPrefixText = vi.fn(
+      () =>
+        new Promise<{ position: BookPosition; sections: []; text: string }>((resolve) => {
+          resolvePrefix = resolve;
+        }),
+    );
+
+    const session = {
+      bookId: 'ill-busy-1',
+      metadata: { title: 'Harbor Watch', authors: ['Mira Solis'], language: 'en' },
+      sections: [{ index: 0, id: 'ch1', href: 'chapter1.xhtml', title: 'Chapter 1', linear: true }],
+      toc: [{ label: 'Chapter 1', href: 'chapter1.xhtml', subitems: [] }],
+      sectionCount: () => 1,
+      currentLayout: () => 'paginated' as const,
+      currentPosition: () => ({ sectionIndex: 0, characterOffset: 25, atStart: true, atEnd: true }),
+      readPrefixText,
+      clearReadAloudHighlight: vi.fn(),
+      clearSearchHighlights: vi.fn(),
+      clearHighlightSelection: vi.fn(),
+      setHighlights: vi.fn(),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockReturnValue({
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    } as BookRenderer);
+
+    let storedIllustrationSettings = {
+      enabled: true,
+      provider: 'openai' as const,
+      model: 'gpt-image-1',
+      apiKey: 'img-test-key-4321',
+      apiKeys: { openai: 'img-test-key-4321' },
+      updatedAt: 1,
+    };
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'ill-busy-1',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(),
+      listIllustrations: vi.fn(async () => []),
+      getIllustrationSettings: vi.fn(async () => storedIllustrationSettings),
+      saveIllustrationSettings: vi.fn(async (next: typeof storedIllustrationSettings) => {
+        storedIllustrationSettings = { ...next, updatedAt: Date.now() };
+        return storedIllustrationSettings;
+      }),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    let capturedSignal: AbortSignal | undefined;
+    let resolveGeneration:
+      | ((value: {
+          imageBytes: Uint8Array;
+          mimeType: 'image/png';
+          promptUsed: string;
+          provider: 'openai';
+          model: string;
+          source: 'ai';
+        }) => void)
+      | null = null;
+    let rejectGeneration: ((reason?: unknown) => void) | null = null;
+
+    const imageProvider = {
+      id: 'openai' as const,
+      displayName: 'OpenAI',
+      generateSceneIllustration: vi.fn(
+        (_req: unknown, opts?: { signal?: AbortSignal }) =>
+          new Promise<{
+            imageBytes: Uint8Array;
+            mimeType: 'image/png';
+            promptUsed: string;
+            provider: 'openai';
+            model: string;
+            source: 'ai';
+          }>((resolve, reject) => {
+            capturedSignal = opts?.signal;
+            resolveGeneration = resolve;
+            rejectGeneration = reject;
+          }),
+      ),
+    };
+
+    initKathaApp({ store, positionStore, imageProvider });
+    capturedLibraryHandlers!.onReadBook('ill-busy-1');
+    await vi.waitFor(() => {
+      expect(setIllustrateSceneEnabledMock).toHaveBeenLastCalledWith(true);
+    });
+
+    // 1. Trigger generation -> immediately sets busy and announces start before readPrefixText resolves
+    statusCalls.length = 0;
+    setIllustrateSceneBusyMock.mockClear();
+    capturedReaderHandlers!.onIllustrateScene?.();
+
+    expect(setIllustrateSceneBusyMock).toHaveBeenCalledWith(true);
+    expect(statusCalls).toEqual(['Generating scene illustration…']);
+    expect(readPrefixText).toHaveBeenCalledTimes(1);
+
+    // 2. Duplicate click while in flight is ignored (no second readPrefixText or abort)
+    capturedReaderHandlers!.onIllustrateScene?.();
+    expect(readPrefixText).toHaveBeenCalledTimes(1);
+    expect(statusCalls).toEqual(['Generating scene illustration…']);
+
+    // Resolve prefix and verify provider is called once and duplicate click does not abort it
+    resolvePrefix!({
+      position: { sectionIndex: 0, characterOffset: 25 },
+      sections: [],
+      text: 'Captain Rowan stood beside the lantern on the pier.',
+    });
+    await vi.waitFor(() => {
+      expect(imageProvider.generateSceneIllustration).toHaveBeenCalledTimes(1);
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    capturedReaderHandlers!.onIllustrateScene?.();
+    expect(imageProvider.generateSceneIllustration).toHaveBeenCalledTimes(1);
+    expect(capturedSignal?.aborted).toBe(false);
+
+    // 3. Successful resolution clears busy state and shows illustration
+    resolveGeneration!({
+      imageBytes: new Uint8Array([1, 2, 3, 4]),
+      mimeType: 'image/png',
+      promptUsed: 'prompt',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      source: 'ai',
+    });
+    await vi.waitFor(() => {
+      expect(showIllustrationMock).toHaveBeenCalledTimes(1);
+      expect(setIllustrateSceneBusyMock).toHaveBeenLastCalledWith(false);
+    });
+
+    // 4. Provider error clears busy state so button never gets stuck
+    setIllustrateSceneBusyMock.mockClear();
+    errorCalls.length = 0;
+    readPrefixText.mockResolvedValueOnce({
+      position: { sectionIndex: 0, characterOffset: 25 },
+      sections: [],
+      text: 'Captain Rowan stood beside the lantern on the pier.',
+    });
+    capturedReaderHandlers!.onIllustrateScene?.();
+    await vi.waitFor(() => {
+      expect(imageProvider.generateSceneIllustration).toHaveBeenCalledTimes(2);
+    });
+    rejectGeneration!(new Error('boom'));
+    await vi.waitFor(() => {
+      expect(errorCalls.length).toBeGreaterThan(0);
+      expect(setIllustrateSceneBusyMock).toHaveBeenLastCalledWith(false);
+    });
+
+    // 5. Disabling illustrations mid-flight aborts pending request, clears busy, and disables button
+    setIllustrateSceneBusyMock.mockClear();
+    setIllustrateSceneEnabledMock.mockClear();
+    readPrefixText.mockResolvedValueOnce({
+      position: { sectionIndex: 0, characterOffset: 25 },
+      sections: [],
+      text: 'Captain Rowan stood beside the lantern on the pier.',
+    });
+    capturedReaderHandlers!.onIllustrateScene?.();
+    await vi.waitFor(() => {
+      expect(imageProvider.generateSceneIllustration).toHaveBeenCalledTimes(3);
+    });
+    const inFlightSignal = capturedSignal!;
+    expect(inFlightSignal.aborted).toBe(false);
+
+    capturedReaderHandlers!.onToggleIllustrationsEnabled?.(false);
+    expect(inFlightSignal.aborted).toBe(true);
+    await vi.waitFor(() => {
+      expect(setIllustrateSceneBusyMock).toHaveBeenLastCalledWith(false);
+      expect(setIllustrateSceneEnabledMock).toHaveBeenLastCalledWith(false);
+    });
   });
 });

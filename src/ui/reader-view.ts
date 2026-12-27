@@ -586,6 +586,7 @@ export interface ReaderView {
   setAiSettings?(state: AiSettingsViewState): void;
   setIllustrationSettings?(state: IllustrationSettingsViewState): void;
   setIllustrateSceneEnabled?(enabled: boolean): void;
+  setIllustrateSceneBusy?(busy: boolean): void;
   setSavedIllustrations?(illustrations: readonly StoredSceneIllustration[]): void;
   focusSavedIllustration?(illustrationId?: string): boolean;
   setZoomValue(zoom: FixedLayoutZoom): void;
@@ -2677,6 +2678,9 @@ export function createReaderView(
     },
     setIllustrateSceneEnabled(enabled: boolean): void {
       toolbar.setIllustrateSceneEnabled?.(enabled);
+    },
+    setIllustrateSceneBusy(busy: boolean): void {
+      toolbar.setIllustrateSceneBusy?.(busy);
     },
     setSavedIllustrations(illustrations: readonly StoredSceneIllustration[]): void {
       whosWhoPanel.setIllustrations?.(illustrations);

@@ -1,7 +1,7 @@
 import type { Frame, Page } from '@playwright/test';
 import sampleFixtureData from '../test/fixtures/ai/sample-scene-illustrations.json' with { type: 'json' };
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
-import { A11Y_MODES, checkAccessibility, runThemeMatrixAxeSweep } from './a11y';
+import { A11Y_MODES, checkAccessibility, runAxeScan, runThemeMatrixAxeSweep } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
 import { clickIllustrateScene, closeReadingSettings, openMoreMenu, openReadingSettings } from './toolbar-helpers';
 
@@ -1315,6 +1315,127 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       } finally {
         await context.close();
       }
+    }
+  });
+
+  test('explains disabled #illustrate-scene-button, shows busy state and start announcement, blocks duplicate clicks, and cleans up on mid-flight disable', async ({
+    page,
+    offlineGuard,
+  }, testInfo) => {
+    let requestCount = 0;
+    let releaseFirstRequest: (() => void) | null = null;
+    let releaseSecondRequest: (() => void) | null = null;
+
+    await page.route('https://api.openai.com/v1/images/generations', async (route) => {
+      requestCount += 1;
+      const currentReq = requestCount;
+      if (currentReq === 1) {
+        await new Promise<void>((resolve) => {
+          releaseFirstRequest = resolve;
+        });
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            created: 1700000000,
+            data: [{ b64_json: RECORDED_PNG_BASE64 }],
+          }),
+        });
+        return;
+      }
+      // Second request stays pending until released during cleanup
+      await new Promise<void>((resolve) => {
+        releaseSecondRequest = resolve;
+      });
+      await route.abort().catch(() => {});
+    });
+
+    try {
+      await openSampleBook(page);
+
+      // 1. Default disabled state exposes tooltip + visually hidden aria-describedby hint
+      await openMoreMenu(page);
+      const illustrateButton = page.locator('#illustrate-scene-button');
+      await expect(illustrateButton).toHaveAttribute('aria-disabled', 'true');
+      await expect(illustrateButton).not.toHaveAttribute('aria-busy', 'true');
+      await expect(illustrateButton).toHaveText('Illustrate this scene');
+      await expect(illustrateButton).toHaveAttribute(
+        'title',
+        /Configure an image API key in Reading settings under AI and Illustrations/i,
+      );
+      await expect(illustrateButton).toHaveAttribute('aria-describedby', 'illustrate-scene-hint');
+      await expect(page.locator('#illustrate-scene-hint')).toContainText(
+        /Configure an image API key in Reading settings under AI and Illustrations/i,
+      );
+
+      await runAxeScan(page, testInfo, 'More menu with disabled illustrate button hint');
+
+      // Close More menu before enabling illustrations
+      await page.keyboard.press('Escape');
+      await enableIllustrationsInSettings(page);
+
+      // Enabled state clears tooltip and aria-describedby
+      await openMoreMenu(page);
+      await expect(illustrateButton).not.toHaveAttribute('aria-disabled', 'true');
+      await expect(illustrateButton).not.toHaveAttribute('title', /.+/);
+      await expect(illustrateButton).not.toHaveAttribute('aria-describedby', /.+/);
+
+      // 2. Trigger illustration -> announces start, sets aria-busy="true", aria-disabled="true", label "Illustrating…"
+      await illustrateButton.click();
+      await expect(page.locator('#status-region')).toContainText('Generating scene illustration…');
+      await expect.poll(() => requestCount).toBe(1);
+
+      await openMoreMenu(page);
+      await expect(illustrateButton).toHaveAttribute('aria-busy', 'true');
+      await expect(illustrateButton).toHaveAttribute('aria-disabled', 'true');
+      await expect(illustrateButton).toHaveText('Illustrating…');
+
+      await runAxeScan(page, testInfo, 'More menu with busy illustrate button');
+
+      // Duplicate click while busy is ignored (no second request)
+      await illustrateButton.click({ force: true });
+      expect(requestCount).toBe(1);
+
+      // Releasing the first request completes generation, clears busy state, and opens the dialog
+      releaseFirstRequest!();
+      const dialog = page.locator('#illustration-dialog');
+      await expect(dialog).toBeVisible();
+      await expect(illustrateButton).not.toHaveAttribute('aria-busy', 'true');
+      await expect(illustrateButton).not.toHaveAttribute('aria-disabled', 'true');
+      await expect(illustrateButton).toHaveText('Illustrate this scene');
+
+      await dialog.getByRole('button', { name: 'Discard' }).click();
+      await expect(dialog).toBeHidden();
+
+      // 3. Disabling illustrations in Reading settings while a request is in flight aborts and restores disabled hint
+      await clickIllustrateScene(page);
+      await expect.poll(() => requestCount).toBe(2);
+      await openMoreMenu(page);
+      await expect(illustrateButton).toHaveAttribute('aria-busy', 'true');
+      await page.keyboard.press('Escape');
+
+      await openReadingSettings(page);
+      await page.getByRole('tab', { name: 'AI' }).click();
+      const illustrationsHeading = page.locator('#ai-illustrations-heading');
+      if ((await illustrationsHeading.getAttribute('aria-expanded')) !== 'true') {
+        await illustrationsHeading.click();
+      }
+      await page.locator('#ai-illustrations-enabled-toggle').uncheck();
+      await expect(page.locator('#ai-illustrations-enabled-toggle')).not.toBeChecked();
+      await closeReadingSettings(page);
+
+      await openMoreMenu(page);
+      await expect(illustrateButton).not.toHaveAttribute('aria-busy', 'true');
+      await expect(illustrateButton).toHaveAttribute('aria-disabled', 'true');
+      await expect(illustrateButton).toHaveText('Illustrate this scene');
+      await expect(illustrateButton).toHaveAttribute('aria-describedby', 'illustrate-scene-hint');
+      await expect(illustrateButton).toHaveAttribute('title', /Reading settings/i);
+      await expect(dialog).toBeHidden();
+
+      offlineGuard.assertNoBlockedRequests();
+    } finally {
+      releaseFirstRequest?.();
+      releaseSecondRequest?.();
     }
   });
 });
