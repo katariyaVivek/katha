@@ -463,7 +463,7 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     expect(firstReq.headers['anthropic-dangerous-direct-browser-access']).toBe('true');
     expect(firstReq.headers['content-type']).toBe('application/json');
     expect(firstReq.body.model).toBe('claude-haiku-4-5');
-    expect(firstReq.body.max_tokens).toBe(16);
+    expect(firstReq.body.max_tokens).toBe(1024);
 
     // 2. Every error path is shown accessibly in #ai-test-error, announced once (not in #error-region), without leaking key
     const errorCases: ReadonlyArray<{

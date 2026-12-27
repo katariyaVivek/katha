@@ -3,6 +3,7 @@ import {
   DEFAULT_ANTHROPIC_MODEL,
   isAnthropicModelId,
   normalizeAnthropicModel,
+  supportsAnthropicEffort,
   type AnthropicModelOption,
 } from './anthropic-models.ts';
 import { validateAiStoryAnalysisResponse } from './fixture-provider.ts';
@@ -18,14 +19,15 @@ export {
   DEFAULT_ANTHROPIC_MODEL,
   isAnthropicModelId,
   normalizeAnthropicModel,
+  supportsAnthropicEffort,
   type AnthropicModelOption,
 };
 
 export const ANTHROPIC_MESSAGES_URL = 'https://api.anthropic.com/v1/messages';
 export const ANTHROPIC_API_VERSION = '2023-06-01';
-export const DEFAULT_ANTHROPIC_MAX_TOKENS = 4096;
+export const DEFAULT_ANTHROPIC_MAX_TOKENS = 8192;
 export const DEFAULT_ANTHROPIC_TIMEOUT_MS = 60_000;
-export const TEST_KEY_MAX_TOKENS = 16;
+export const TEST_KEY_MAX_TOKENS = 1024;
 export const TEST_KEY_TIMEOUT_MS = 15_000;
 
 export type AnthropicProviderErrorCode =
@@ -81,7 +83,7 @@ export interface AnthropicAiProviderOptions {
   readonly apiKey: string | null;
   /** Model ID to request. Defaults to `claude-sonnet-5-6`. */
   readonly model?: string;
-  /** Maximum output tokens for analysis responses. Defaults to `4096`. */
+  /** Maximum output tokens for analysis responses. Defaults to `8192`. */
   readonly maxTokens?: number;
   /** Request timeout in milliseconds. Defaults to `60_000`. */
   readonly timeoutMs?: number;
@@ -280,6 +282,7 @@ export function buildAnthropicStoryAnalysisPrompt(
 function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null): {
   readonly text: string;
   readonly model: string;
+  readonly stopReason: string | null;
 } {
   if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
     throw new AnthropicProviderError(
@@ -289,7 +292,19 @@ function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null):
     );
   }
   const record = envelope as Record<string, unknown>;
+  const stopReason =
+    typeof record.stop_reason === 'string' && record.stop_reason.trim().length > 0
+      ? record.stop_reason.trim()
+      : null;
+
   if (!Array.isArray(record.content) || record.content.length === 0) {
+    if (Array.isArray(record.content) && stopReason === 'max_tokens') {
+      throw new AnthropicProviderError(
+        'INVALID_RESPONSE',
+        'Anthropic hit the output token limit before returning text.',
+        { apiKey },
+      );
+    }
     throw new AnthropicProviderError(
       'INVALID_RESPONSE',
       'Anthropic returned an empty or invalid response that Katha could not verify.',
@@ -311,6 +326,13 @@ function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null):
 
   const combined = textParts.join('').trim();
   if (combined.length === 0) {
+    if (stopReason === 'max_tokens') {
+      throw new AnthropicProviderError(
+        'INVALID_RESPONSE',
+        'Anthropic hit the output token limit before returning text.',
+        { apiKey },
+      );
+    }
     throw new AnthropicProviderError(
       'INVALID_RESPONSE',
       'Anthropic returned a response with no text content.',
@@ -323,7 +345,7 @@ function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null):
       ? record.model.trim()
       : '';
 
-  return { text: combined, model };
+  return { text: combined, model, stopReason };
 }
 
 function stripMarkdownCodeFences(text: string): string {
@@ -344,13 +366,20 @@ export function parseAndValidateAnthropicStoryResponse(
   envelope: unknown,
   apiKey?: string | null,
 ): AiStoryAnalysisResponse {
-  const { text } = extractAnthropicTextContent(envelope, apiKey);
+  const { text, stopReason } = extractAnthropicTextContent(envelope, apiKey);
   const jsonText = stripMarkdownCodeFences(text);
 
   let parsed: unknown;
   try {
     parsed = JSON.parse(jsonText);
   } catch {
+    if (stopReason === 'max_tokens') {
+      throw new AnthropicProviderError(
+        'INVALID_RESPONSE',
+        'Anthropic reached the output token limit before finishing the JSON response.',
+        { apiKey },
+      );
+    }
     throw new AnthropicProviderError(
       'INVALID_RESPONSE',
       'Anthropic returned an invalid answer (not valid JSON).',
@@ -607,13 +636,18 @@ export async function testAnthropicApiKey(
   const timeoutMs = normalizePositiveInt(options.timeoutMs, TEST_KEY_TIMEOUT_MS, 60_000);
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
+  const body: Record<string, unknown> = {
+    model,
+    max_tokens: TEST_KEY_MAX_TOKENS,
+    messages: [{ role: 'user', content: 'Reply with OK.' }],
+  };
+  if (supportsAnthropicEffort(model)) {
+    body.output_config = { effort: 'low' };
+  }
+
   const envelope = await postAnthropicMessages({
     apiKey,
-    body: {
-      model,
-      max_tokens: TEST_KEY_MAX_TOKENS,
-      messages: [{ role: 'user', content: 'Reply with OK.' }],
-    },
+    body,
     timeoutMs,
     signal: options.signal,
     fetchImpl,

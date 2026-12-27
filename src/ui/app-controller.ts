@@ -208,7 +208,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let searchRequestToken = 0;
   let readAloudRequestToken = 0;
   let readAloudNavigatingSection = false;
-  let lastReadAloudResumePoint: { sectionIndex: number; characterOffset: number } | null = null;
   let unsubscribeMediaOverlay: (() => void) | null = null;
   let lastMediaOverlayFragment: { sectionIndex: number; fragment: string } | null = null;
   let activeSearchAbort: AbortController | null = null;
@@ -981,10 +980,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
         snapshot.state === 'playing' ? 'playing' : snapshot.state === 'paused' ? 'paused' : 'none',
       );
       if (snapshot.state === 'playing' && snapshot.currentSentence !== null) {
-        lastReadAloudResumePoint = {
-          sectionIndex: snapshot.currentSentence.sectionIndex,
-          characterOffset: snapshot.currentSentence.startOffset,
-        };
         syncReadAloudMediaMetadata(activeSession, snapshot.currentSentence.sectionIndex);
         void activeSession?.highlightReadAloudSentence?.(snapshot.currentSentence)?.catch(() => {});
       } else {
@@ -1161,12 +1156,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const session = activeSession;
     const token = ++readAloudRequestToken;
     try {
-      const currentPos = session.currentPosition();
-      const startPos =
-        lastReadAloudResumePoint && lastReadAloudResumePoint.sectionIndex === currentPos.sectionIndex
-          ? lastReadAloudResumePoint
-          : undefined;
-      const sentences = await session.readSectionSentences(startPos, {
+      const sentences = await session.readSectionSentences(undefined, {
         announceImages: preferredReadAloudAnnounceImages,
       });
       if (activeSession !== session || token !== readAloudRequestToken) {
@@ -2066,7 +2056,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
         pushNavigationHistory(lastPositionSnapshot);
       }
       if (!readAloudNavigatingSection) {
-        lastReadAloudResumePoint = null;
         if (!isMediaOverlayPlaying(session)) {
           stopReadAloud();
         }
@@ -2169,7 +2158,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
       unsubscribeMediaOverlay = null;
     }
     lastMediaOverlayFragment = null;
-    lastReadAloudResumePoint = null;
     clearNavigationHistory();
     readAloud.setBookLanguage(undefined);
     readAloudMediaSession.clear();
