@@ -24,27 +24,27 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.59317,
+    "value": 0.606286,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.582807,
+    "value": 0.596767,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
-    "value": 0.706697,
+    "value": 0.71056,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ai": {
-    "value": 0.59317,
+    "value": 0.606286,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ai.dev": {
-    "value": 0.582807,
+    "value": 0.596767,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ai.heldOut": {
-    "value": 0.706697,
+    "value": 0.71056,
     "better": "higher"
   },
   "pdnc.characterRecall": {
@@ -84,15 +84,15 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.320932,
+    "value": 0.321397,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.328887,
+    "value": 0.32925,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
-    "value": 0.238095,
+    "value": 0.239521,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
@@ -168,7 +168,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheGambler": {
-    "value": 0.329857,
+    "value": 0.362451,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheInvisibleMan": {
@@ -180,7 +180,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheMysteriousAffairAtStyles": {
-    "value": 0.428802,
+    "value": 0.43525,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ThePictureOfDorianGray": {
@@ -188,7 +188,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSignOfTheFour": {
-    "value": 0.609375,
+    "value": 0.628125,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSportOfTheGods": {
@@ -196,7 +196,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSunAlsoRises": {
-    "value": 0.285057,
+    "value": 0.452874,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WhereAngelsFearToTread": {
@@ -208,15 +208,15 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai": {
-    "value": 0.320932,
+    "value": 0.321397,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai.dev": {
-    "value": 0.328887,
+    "value": 0.32925,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai.heldOut": {
-    "value": 0.238095,
+    "value": 0.239521,
     "better": "higher"
   }
 }
