@@ -132,6 +132,13 @@ const EPUB_NON_STORY_TYPES = new Set([
   'acknowledgments',
   'backmatter',
   'frontmatter',
+  'caption',
+  'credit',
+  'credits',
+  'figure',
+  'illustration',
+  'frontispiece',
+  'plate',
 ]);
 
 const EPUB_STORY_TYPES = new Set([
@@ -142,6 +149,45 @@ const EPUB_STORY_TYPES = new Set([
   'epilogue',
   'volume',
 ]);
+
+const CAPTION_CREDIT_TAGS = new Set(['figure', 'figcaption', 'caption']);
+
+const CAPTION_CREDIT_ROLES = new Set(['figure', 'caption', 'doc-credit', 'doc-credits']);
+
+const CAPTION_CREDIT_FIG_CLASS_RE =
+  /^fig(?:ure|caption|center|centre|left|right|box|wrap(?:per)?|container|\d+)?$/;
+
+const CAPTION_CREDIT_SEGMENT_CLASS_RE =
+  /(?:^|[-_])(?:figure|figcaption|caption|captions|credit|credits|copyright|illustration|illustrations|illus|frontispiece)(?:$|[-_])/;
+
+function isCaptionCreditOrFigureElement(element: Element): boolean {
+  if (CAPTION_CREDIT_TAGS.has(getLocalTagName(element))) {
+    return true;
+  }
+
+  const roleAttr = element.getAttribute?.('role') ?? '';
+  if (roleAttr.trim().length > 0) {
+    for (const token of roleAttr.trim().toLowerCase().split(/\s+/)) {
+      if (CAPTION_CREDIT_ROLES.has(token)) {
+        return true;
+      }
+    }
+  }
+
+  const classAttr = element.getAttribute?.('class') ?? '';
+  if (classAttr.trim().length > 0) {
+    for (const token of classAttr.trim().toLowerCase().split(/\s+/)) {
+      if (
+        CAPTION_CREDIT_FIG_CLASS_RE.test(token) ||
+        CAPTION_CREDIT_SEGMENT_CLASS_RE.test(token)
+      ) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
 
 function classifyEpubMatterElement(element: Element): 'non-story' | 'story' | null {
   const nsValue =
@@ -648,7 +694,12 @@ function extractLanguageRunsFromDocument(
   let rawOffset = 0;
   let fullRawText = '';
 
-  const walk = (node: Node, inheritedLang: string | undefined, inNonStory: boolean): void => {
+  const walk = (
+    node: Node,
+    inheritedLang: string | undefined,
+    inNonStory: boolean,
+    inCaptionOrFigure: boolean,
+  ): void => {
     if (node.nodeType === 3 /* TEXT_NODE */) {
       const value = node.nodeValue ?? '';
       if (value.length > 0) {
@@ -665,7 +716,7 @@ function extractLanguageRunsFromDocument(
         } else {
           rawRuns.push({ rawStart: start, rawEnd: rawOffset, language: inheritedLang });
         }
-        if (inNonStory) {
+        if (inNonStory || inCaptionOrFigure) {
           const prevNonStory = rawNonStoryRanges[rawNonStoryRanges.length - 1];
           if (prevNonStory && prevNonStory.rawEnd === start) {
             prevNonStory.rawEnd = rawOffset;
@@ -684,11 +735,12 @@ function extractLanguageRunsFromDocument(
       const el = node as Element;
       const nextLang = readElementLanguage(el) ?? inheritedLang;
       const matterClass = classifyEpubMatterElement(el);
+      const nextInCaptionOrFigure = inCaptionOrFigure || isCaptionCreditOrFigureElement(el);
       const nextNonStory =
         matterClass === 'non-story' ? true : matterClass === 'story' ? false : inNonStory;
       const children = el.childNodes ? Array.from(el.childNodes) : [];
       for (const child of children) {
-        walk(child, nextLang, nextNonStory);
+        walk(child, nextLang, nextNonStory, nextInCaptionOrFigure);
       }
     }
   };
@@ -696,9 +748,10 @@ function extractLanguageRunsFromDocument(
   const containerLang = readElementLanguage(container) ?? defaultLanguage;
   const containerMatter = classifyEpubMatterElement(container);
   const initialNonStory = containerMatter === 'non-story';
+  const initialInCaptionOrFigure = isCaptionCreditOrFigureElement(container);
   const children = Array.from(container.childNodes);
   for (const child of children) {
-    walk(child, containerLang, initialNonStory);
+    walk(child, containerLang, initialNonStory, initialInCaptionOrFigure);
   }
 
   const trimmed = fullRawText.trim();

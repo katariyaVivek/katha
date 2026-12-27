@@ -261,6 +261,32 @@ describe('src/analysis/characters.ts character discovery', () => {
     // Bridgemoor has 2 spatial mentions ("in Bridgemoor", "near Bridgemoor") and only 3 non-spatial mentions (2 * 2 >= 3)
     expect(characters.some((c) => allNamesOf(c).has('bridgemoor'))).toBe(false);
   });
+
+  it('never promotes book-metadata stop words like Copyright, Illustration, Frontispiece, Chapter, and Contents', () => {
+    const text = [
+      'Clara Vance reviewed the Frontispiece and Contents before reading Chapter One.',
+      'Under each Illustration stood Copyright, and again Copyright appeared below the Frontispiece.',
+      'Near the Contents page, Illustration and Plate repeated beside Figure and Edition.',
+      'Clara Vance closed the volume after checking Chapter Two, Publisher, and Copyright.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    expect(characters).toHaveLength(1);
+    expect(characters[0]!.mainName).toBe('Clara Vance');
+    for (const forbidden of [
+      'copyright',
+      'illustration',
+      'frontispiece',
+      'chapter',
+      'contents',
+      'figure',
+      'plate',
+      'publisher',
+      'edition',
+    ]) {
+      expect(characters.some((c) => allNamesOf(c).has(forbidden))).toBe(false);
+    }
+  });
 });
 
 describe('no-spoiler property for character discovery', () => {
