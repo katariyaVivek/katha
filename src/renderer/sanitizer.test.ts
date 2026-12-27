@@ -346,6 +346,81 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     ).toBe('local-2x.png 2x');
   });
 
+  it('blocks trailing-comma data: URI smuggling in srcset per WHATWG HTML 4.8.4.2.1', () => {
+    expect(
+      sanitizeSrcset('data:image/png;base64,AAAA, https://evil.example/smuggled.png 2x'),
+    ).toBe('data:image/png;base64,AAAA');
+    expect(
+      sanitizeSrcset('data:image/png;base64,AAAA, http://evil.example/smuggled.png 2x'),
+    ).toBe('data:image/png;base64,AAAA');
+    expect(
+      sanitizeSrcset('data:image/png;base64,AAAA, //evil.example/smuggled.png 2x'),
+    ).toBe('data:image/png;base64,AAAA');
+    expect(
+      sanitizeSrcset('data:image/png;base64,AAAA, data:image/svg+xml;base64,PHN2Zz4= 2x'),
+    ).toBe('data:image/png;base64,AAAA');
+    // Multiple consecutive trailing commas on a URL token
+    expect(
+      sanitizeSrcset('data:image/png;base64,AAAA,, https://evil.example/a.png 2x, local.png 3x'),
+    ).toBe('data:image/png;base64,AAAA, local.png 3x');
+    expect(
+      sanitizeSrcset('data:image/webp;base64,AAAA,,,\t\n\f\r https://evil.example/b.png 100w'),
+    ).toBe('data:image/webp;base64,AAAA');
+    // Trailing comma followed by another safe candidate preserves both
+    expect(
+      sanitizeSrcset('data:image/png;base64,AAAA, local-2x.png 2x'),
+    ).toBe('data:image/png;base64,AAAA, local-2x.png 2x');
+  });
+
+  it('validates srcset width (w) and pixel-density (x) descriptors and handles parenthesized tokens', () => {
+    // Valid w and x descriptors with local paths, blob:, and safe raster data: URIs
+    expect(
+      sanitizeSrcset(
+        'local-400.jpg 400w, blob:http://localhost/img 1.5x, data:image/png;base64,AAAA .5x, local-sci.png 2e0x, local-plain.png',
+      ),
+    ).toBe(
+      'local-400.jpg 400w, blob:http://localhost/img 1.5x, data:image/png;base64,AAAA .5x, local-sci.png 2e0x, local-plain.png',
+    );
+    // ASCII whitespace characters (\t, \n, \f, \r, space)
+    expect(
+      sanitizeSrcset('\tlocal-1.png\n100w\f,\r local-2.png\t2.5x '),
+    ).toBe('local-1.png 100w, local-2.png 2.5x');
+    // Drops invalid descriptors: multiple tokens, zero/negative values, wrong case, obsolete h, malformed floats, non-descriptor text
+    expect(
+      sanitizeSrcset(
+        [
+          'a.png 100w 2x',
+          'b.png 1x 2x',
+          'c.png 0w',
+          'd.png -100w',
+          'e.png 0x',
+          'f.png 0.0x',
+          'g.png -1.5x',
+          'h.png 100W',
+          'i.png 2X',
+          'j.png 100h',
+          'k.png 1.x',
+          'l.png +1x',
+          'm.png 1e500x',
+          'n.png 1e-500x',
+          'o.png bogus',
+          'p.png https://evil.example/in-desc.png',
+          'ok.png 320w',
+        ].join(', '),
+      ),
+    ).toBe('ok.png 320w');
+    // Parenthesized descriptors containing commas are tokenized per WHATWG and rejected as invalid descriptors
+    expect(
+      sanitizeSrcset('a.png (foo, https://evil.example/inside-parens.png) 1x, ok.png 2x'),
+    ).toBe('ok.png 2x');
+    expect(
+      sanitizeSrcset('a.png (foo,bar), ok.png 100w'),
+    ).toBe('ok.png 100w');
+    expect(
+      sanitizeSrcset('a.png (unclosed, https://evil.example/unclosed.png'),
+    ).toBe('');
+  });
+
   it('sanitizes CSS @import and url(...) remote/dangerous references while preserving blob: and safe raster data:', () => {
     const hostileCss = `
       @import url("http://evil.example/import.css");
