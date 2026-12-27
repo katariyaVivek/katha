@@ -1476,7 +1476,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect
       .poll(() => page.evaluate(() => document.documentElement.hasAttribute('data-theme')))
       .toBe(false);
-    assertVisibleStyles(await readMapAndFamilyStyles(), 'rgb(236, 230, 220)', 'rgb(23, 20, 15)');
+    assertVisibleStyles(await readMapAndFamilyStyles(), 'rgb(230, 224, 214)', 'rgb(27, 25, 23)');
 
     // 2. prefers-contrast: more (light and dark) without explicit data-theme attribute
     await page.emulateMedia({ colorScheme: 'light', contrast: 'more', forcedColors: 'none' });
@@ -1489,9 +1489,9 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
     // 3. All four explicit themes
     const themeExpectations = [
-      { theme: 'light', fg: 'rgb(31, 27, 22)', bg: 'rgb(251, 247, 240)' },
+      { theme: 'light', fg: 'rgb(44, 40, 36)', bg: 'rgb(249, 246, 240)' },
       { theme: 'sepia', fg: 'rgb(44, 33, 21)', bg: 'rgb(244, 236, 216)' },
-      { theme: 'dark', fg: 'rgb(236, 230, 220)', bg: 'rgb(23, 20, 15)' },
+      { theme: 'dark', fg: 'rgb(230, 224, 214)', bg: 'rgb(27, 25, 23)' },
       { theme: 'high-contrast', fg: 'rgb(255, 255, 255)', bg: 'rgb(0, 0, 0)' },
     ] as const;
 

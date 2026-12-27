@@ -143,7 +143,7 @@ test.describe('installable PWA and offline reading', () => {
 
     const themeColorMeta = page.locator('head meta[name="theme-color"]');
     await expect(themeColorMeta).toHaveCount(1);
-    await expect(themeColorMeta).toHaveAttribute('content', '#1f1b16');
+    await expect(themeColorMeta).toHaveAttribute('content', '#1b1917');
 
     const manifestResponse = await request.get('/manifest.webmanifest');
     expect(manifestResponse.status()).toBe(200);
@@ -155,8 +155,8 @@ test.describe('installable PWA and offline reading', () => {
     expect(manifest.display).toBe('standalone');
     expect(manifest.start_url).toBe('./');
     expect(manifest.scope).toBe('./');
-    expect(manifest.background_color).toBe('#fbf7f0');
-    expect(manifest.theme_color).toBe('#1f1b16');
+    expect(manifest.background_color).toBe('#f9f6f0');
+    expect(manifest.theme_color).toBe('#1b1917');
 
     expect(manifest.icons).toEqual(
       expect.arrayContaining([
