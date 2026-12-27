@@ -2,6 +2,11 @@ import type { AiProvider } from '../src/ai/types.ts';
 import type { AnalyzeStoryInput, StoryAnalysisResult } from '../src/analysis/types.ts';
 
 export const DEFAULT_ROADMAP_PATH: string;
+export const DEFAULT_RECORD_MAX_TOKENS: number;
+export const DEFAULT_RECORD_TIMEOUT_MS: number;
+export const DEFAULT_RETRY_MAX_RETRIES: number;
+export const DEFAULT_RETRY_BASE_DELAY_MS: number;
+export const DEFAULT_RETRY_MAX_DELAY_MS: number;
 export const ROADMAP_M4_AI_SCORE_UNCHECKED: string;
 export const ROADMAP_M4_AI_SCORE_CHECKED: string;
 export const ROADMAP_M5_MAP_AGREEMENT_UNCHECKED: string;
@@ -15,6 +20,7 @@ export interface RecordPdncArgs {
   novels: string[] | null;
   maxChapters: number | null;
   maxChapterChars: number;
+  resume: boolean;
   applyReplayedScores: boolean;
   verifyNoSecrets: boolean;
   replayedScoresPath: string;
@@ -34,6 +40,13 @@ export interface RecordPdncAiOptions {
   novels?: readonly string[] | null;
   maxChapters?: number | null;
   maxChapterChars?: number;
+  maxTokens?: number;
+  timeoutMs?: number;
+  resume?: boolean;
+  maxRetries?: number;
+  retryBaseDelayMs?: number;
+  retryMaxDelayMs?: number;
+  sleep?: (ms: number) => Promise<void>;
   provider?: AiProvider | null;
   analyze?: (input: AnalyzeStoryInput) => StoryAnalysisResult;
   fetch?: typeof globalThis.fetch;
@@ -46,6 +59,7 @@ export interface RecordPdncAiResult {
   reason?: string;
   novelsRecorded: number;
   chaptersRecorded: number;
+  chaptersSkipped?: number;
   summary?: {
     overall: number;
     dev: number;
