@@ -1402,13 +1402,12 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     expect(pageErrors).toEqual([]);
   });
 
-  test('keeps active tabpanel visible with #whos-who-empty inside it on empty books, exposes polite loading status, and supports keyboard Relationship Map node selection with zero axe violations', async ({
+  test('keeps active tabpanel visible with #whos-who-empty inside it on empty books and exposes polite loading status with zero axe violations', async ({
     page,
   }, testInfo) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    // 1. Empty-character EPUB: verifies loading live region + active tabpanel ownership + axe scan
     const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
@@ -1478,7 +1477,6 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(page.locator('#whos-who-tab-list')).toHaveAttribute('aria-selected', 'true');
     await expect(page.locator('#whos-who-tabpanel-list')).toBeVisible();
     await expect(page.locator('#whos-who-tabpanel-list #whos-who-empty')).toBeVisible();
-    await page.screenshot({ path: '/tmp/whos-who-empty-tabpanel.png' });
 
     await page.mouse.click(0, 0);
     await checkAccessibility(page, testInfo, {
@@ -1496,7 +1494,16 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(page.locator('#whos-who-tabpanel-map')).toBeVisible();
     await expect(page.locator('#whos-who-tabpanel-map #whos-who-empty')).toBeVisible();
 
-    // 2. Populated book: keyboard selection in Relationship Map Connections list highlights SVG nodes & edges
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('supports keyboard Relationship Map node selection with zero axe violations', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
     await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-map-kb.epub');
     await page.locator('#whos-who-toggle').click();
     await page.locator('#whos-who-tab-map').click();
@@ -1515,7 +1522,6 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(page.locator('#whos-who-map-svg g.whos-who-map-node.is-active')).toHaveCount(1);
     await expect(page.locator('#whos-who-map-svg g.whos-who-map-edge.is-connected').first()).toBeVisible();
     await expect(page.locator('#whos-who-map-list li.is-active')).toHaveAttribute('aria-current', 'true');
-    await page.screenshot({ path: '/tmp/whos-who-map-keyboard-select.png' });
 
     await page.mouse.click(0, 0);
     await checkAccessibility(page, testInfo, {
