@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_READING_TYPOGRAPHY, type BookRenderer, type BookSession } from '../renderer/contract';
+import {
+  DEFAULT_READING_TYPOGRAPHY,
+  type BookPosition,
+  type BookRenderer,
+  type BookSession,
+} from '../renderer/contract';
 import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
 import { LibraryStorageError } from '../storage/library-db';
@@ -66,6 +71,7 @@ let capturedReaderHandlers:
         createdAt: number;
       }) => void;
       onToggleReadAloud?: () => void;
+      onStopReadAloud?: () => void;
       onIllustrateScene?: () => void;
       onSaveIllustration?: (altText: string) => void;
       onDiscardIllustration?: () => void;
@@ -225,6 +231,7 @@ vi.mock('./reader-view', () => ({
         createdAt: number;
       }) => void;
       onToggleReadAloud?: () => void;
+      onStopReadAloud?: () => void;
       onIllustrateScene?: () => void;
       onSaveIllustration?: (altText: string) => void;
       onDiscardIllustration?: () => void;
@@ -1460,6 +1467,143 @@ describe('initKathaApp search coordination', () => {
     expect(readAloudStates.at(-1)).toBe('idle');
     expect(suppressionStates.at(-1)).toBe(false);
     expect(statusCalls).toContain('Switched to paginated mode.');
+  });
+
+  it('starts read-aloud from session.currentPosition() after stop and same-chapter navigation', async () => {
+    setupControllerDom();
+
+    const spoken: Array<{ text: string }> = [];
+    const synthesisMock = {
+      speaking: false,
+      paused: false,
+      pending: false,
+      speak: vi.fn((utterance: { text: string; onstart?: () => void }) => {
+        synthesisMock.speaking = true;
+        spoken.push(utterance);
+        utterance.onstart?.();
+      }),
+      cancel: vi.fn(() => {
+        synthesisMock.speaking = false;
+        synthesisMock.paused = false;
+      }),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      getVoices: vi.fn(() => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    class FakeUtterance {
+      text: string;
+      rate = 1;
+      lang = '';
+      voice: unknown = null;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((ev: { error: string }) => void) | null = null;
+      onboundary: ((ev: { name?: string; charIndex: number; charLength?: number }) => void) | null =
+        null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      speechSynthesis: synthesisMock,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const session = createFakeSession('The Spoken Sea');
+    let currentPos: BookPosition = { sectionIndex: 0, characterOffset: 0 };
+    session.currentPosition = vi.fn(() => currentPos);
+    const readSectionSentencesMock = vi.fn(async (from?: BookPosition) => {
+      const target = from ?? currentPos;
+      if (target.characterOffset >= 120) {
+        return [
+          {
+            sectionIndex: 0,
+            startOffset: 120,
+            endOffset: 137,
+            text: 'Second page line.',
+            language: 'en',
+          },
+        ];
+      }
+      return [
+        { sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Hello ocean.', language: 'en' },
+        { sectionIndex: 0, startOffset: 13, endOffset: 24, text: 'Calm tides.', language: 'en' },
+      ];
+    });
+    session.readSectionSentences = readSectionSentencesMock;
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'sea-2',
+          title: 'The Spoken Sea',
+          authors: ['Mira Solis'],
+          fileName: 'sea.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('sea-2');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // Start read-aloud at the beginning of section 0
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(1);
+    });
+    expect(spoken[0]?.text).toBe('Hello ocean.');
+    expect(readSectionSentencesMock).toHaveBeenNthCalledWith(1, undefined, {
+      announceImages: true,
+    });
+
+    // Stop read-aloud and move to a later position within the same chapter
+    capturedReaderHandlers!.onStopReadAloud?.();
+    currentPos = { sectionIndex: 0, characterOffset: 120 };
+
+    // Restart read-aloud -> must pass undefined (relying on session.currentPosition()) rather than stale offset 0
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(2);
+    });
+    expect(readSectionSentencesMock).toHaveBeenNthCalledWith(2, undefined, {
+      announceImages: true,
+    });
+    expect(spoken[1]?.text).toBe('Second page line.');
   });
 
   it('omits layout from renderer.open when no explicit layout preference is stored, and passes it after user switches layout', async () => {
