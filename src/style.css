@@ -57,7 +57,7 @@
   --focus-ring: #34546e;
 
   --floating-bar-bg: var(--surface-elevated);
-  --floating-bar-border: var(--border);
+  --floating-bar-border: var(--button-border);
   --floating-bar-shadow: var(--shadow-floating);
   --reader-safe-area-bottom: env(safe-area-inset-bottom, 0px);
   --reader-safe-area-left: env(safe-area-inset-left, 0px);
@@ -4461,7 +4461,19 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     min-width: 2.75rem;
     min-height: 2.75rem;
     padding: 0.4rem;
-    border-radius: 999px;
+    border-radius: var(--radius-pill, 999px);
+    background: var(--floating-bar-bg, var(--surface-elevated));
+  }
+
+  .reader-floating-bar .reader-toolbar-button:hover:not(:disabled):not([aria-disabled='true']) {
+    background: var(--button-hover-bg);
+  }
+
+  .reader-floating-bar .reader-toolbar-button[aria-expanded='true'],
+  .reader-floating-bar .reader-toolbar-button[aria-pressed='true'] {
+    color: var(--accent-fg);
+    background: var(--accent);
+    border-color: var(--accent);
   }
 
   .reader-floating-bar .reader-more-menu {
