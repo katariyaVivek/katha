@@ -22,6 +22,7 @@ import {
   normalizeAnthropicModel,
   parseAndValidateAnthropicStoryResponse,
   redactApiKey,
+  supportsAnthropicEffort,
   testAnthropicApiKey,
 } from './anthropic-provider';
 import type { AiStoryAnalysisRequest, AiStoryAnalysisResponse } from './types';
@@ -93,14 +94,28 @@ function createMockResponse(status: number, body: unknown): Response {
 }
 
 describe('Anthropic AiProvider', () => {
-  it('defaults to claude-sonnet-5-6, 4096 maxTokens, and 60s timeout and exposes model options', () => {
+  it('defaults to claude-sonnet-5-6, 8192 maxTokens, 1024 test-key maxTokens, and 60s timeout and exposes model options', () => {
     expect(DEFAULT_ANTHROPIC_MODEL).toBe('claude-sonnet-5-6');
-    expect(DEFAULT_ANTHROPIC_MAX_TOKENS).toBe(4096);
+    expect(DEFAULT_ANTHROPIC_MAX_TOKENS).toBe(8192);
+    expect(TEST_KEY_MAX_TOKENS).toBe(1024);
     expect(DEFAULT_ANTHROPIC_TIMEOUT_MS).toBe(60_000);
     expect(ANTHROPIC_MODEL_OPTIONS[0]?.id).toBe('claude-sonnet-5-6');
     expect(normalizeAnthropicModel('claude-haiku-4-5')).toBe('claude-haiku-4-5');
     expect(normalizeAnthropicModel('unknown-model')).toBe('claude-sonnet-5-6');
     expect(normalizeAnthropicModel(undefined)).toBe('claude-sonnet-5-6');
+  });
+
+  it('gates output_config.effort capability by model ID', () => {
+    expect(supportsAnthropicEffort('claude-sonnet-5-6')).toBe(true);
+    expect(supportsAnthropicEffort('claude-opus-4-6')).toBe(true);
+    expect(supportsAnthropicEffort('claude-sonnet-5-7')).toBe(true);
+    expect(supportsAnthropicEffort('claude-opus-5-0')).toBe(true);
+    expect(supportsAnthropicEffort('claude-5-sonnet')).toBe(true);
+    expect(supportsAnthropicEffort('claude-haiku-4-5')).toBe(false);
+    expect(supportsAnthropicEffort('claude-3-5-sonnet-20241022')).toBe(false);
+    expect(supportsAnthropicEffort('claude-sonnet-4-5')).toBe(false);
+    expect(supportsAnthropicEffort('custom-unknown-model')).toBe(false);
+    expect(supportsAnthropicEffort('   ')).toBe(false);
   });
 
   it('never calls fetch when AI is turned off or API key is missing', async () => {
@@ -639,6 +654,7 @@ describe('Anthropic AiProvider', () => {
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     expect(body.model).toBe('claude-sonnet-5-6');
     expect(body.max_tokens).toBe(TEST_KEY_MAX_TOKENS);
+    expect(body.output_config).toEqual({ effort: 'low' });
 
     // Rejects blank key without calling fetch
     const emptyFetch = vi.fn<typeof globalThis.fetch>();
@@ -652,6 +668,149 @@ describe('Anthropic AiProvider', () => {
     await expect(testAnthropicApiKey({ apiKey, fetch: badFetch })).rejects.toMatchObject({
       code: 'INVALID_RESPONSE',
     });
+  });
+
+  it('testAnthropicApiKey sends output_config.effort only for effort-capable models and omits it for haiku/unknown models', async () => {
+    const apiKey = 'sk-ant-effort-gating-key-1234';
+
+    const makeMockFetch = (model: string) =>
+      vi.fn<typeof globalThis.fetch>(async () =>
+        createMockResponse(200, {
+          id: 'msg_ping',
+          type: 'message',
+          role: 'assistant',
+          model,
+          content: [{ type: 'text', text: 'OK' }],
+        }),
+      );
+
+    for (const effortModel of ['claude-sonnet-5-6', 'claude-opus-4-6']) {
+      const mockFetch = makeMockFetch(effortModel);
+      const res = await testAnthropicApiKey({ apiKey, model: effortModel, fetch: mockFetch });
+      expect(res).toEqual({ ok: true, model: effortModel });
+      const body = JSON.parse(String(mockFetch.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+      expect(body.output_config, effortModel).toEqual({ effort: 'low' });
+    }
+
+    for (const nonEffortModel of ['claude-haiku-4-5', 'custom-legacy-model']) {
+      const mockFetch = makeMockFetch(nonEffortModel);
+      const res = await testAnthropicApiKey({ apiKey, model: nonEffortModel, fetch: mockFetch });
+      expect(res).toEqual({ ok: true, model: nonEffortModel });
+      const body = JSON.parse(String(mockFetch.mock.calls[0]?.[1]?.body)) as Record<string, unknown>;
+      expect('output_config' in body, nonEffortModel).toBe(false);
+    }
+  });
+
+  it('surfaces clear redacted INVALID_RESPONSE errors when stop_reason is max_tokens for thinking-only or truncated JSON responses', async () => {
+    const secretKey = 'sk-ant-truncation-secret-key-5678';
+
+    // 1. Thinking-only response with stop_reason: max_tokens in testAnthropicApiKey
+    const thinkingOnlyEnvelope = {
+      id: 'msg_thinking_only',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-sonnet-5-6',
+      stop_reason: 'max_tokens',
+      content: [{ type: 'thinking', thinking: `Evaluating request with ${secretKey}...` }],
+    };
+    const thinkingOnlyFetch = vi.fn<typeof globalThis.fetch>(async () =>
+      createMockResponse(200, thinkingOnlyEnvelope),
+    );
+
+    let testKeyErr: unknown;
+    try {
+      await testAnthropicApiKey({ apiKey: secretKey, fetch: thinkingOnlyFetch });
+    } catch (err) {
+      testKeyErr = err;
+    }
+    expect(testKeyErr).toBeInstanceOf(AnthropicProviderError);
+    expect((testKeyErr as AnthropicProviderError).code).toBe('INVALID_RESPONSE');
+    expect((testKeyErr as AnthropicProviderError).message).toMatch(/output token limit/i);
+    assertKeyNotLeaked([(testKeyErr as AnthropicProviderError).message], secretKey);
+
+    // 2. Thinking-only response with stop_reason: max_tokens in suggestStoryAnalysis
+    const thinkingProvider = createAnthropicAiProvider({
+      enabled: true,
+      apiKey: secretKey,
+      fetch: thinkingOnlyFetch,
+    });
+    let storyThinkingErr: unknown;
+    try {
+      await thinkingProvider.suggestStoryAnalysis(createSampleRequest());
+    } catch (err) {
+      storyThinkingErr = err;
+    }
+    expect(storyThinkingErr).toBeInstanceOf(AnthropicProviderError);
+    expect((storyThinkingErr as AnthropicProviderError).code).toBe('INVALID_RESPONSE');
+    expect((storyThinkingErr as AnthropicProviderError).message).toMatch(/output token limit/i);
+    assertKeyNotLeaked([(storyThinkingErr as AnthropicProviderError).message], secretKey);
+
+    // 3. Truncated JSON response with stop_reason: max_tokens in suggestStoryAnalysis / parseAndValidateAnthropicStoryResponse
+    const truncatedJsonEnvelope = {
+      id: 'msg_truncated_json',
+      type: 'message',
+      role: 'assistant',
+      model: 'claude-sonnet-5-6',
+      stop_reason: 'max_tokens',
+      content: [
+        { type: 'thinking', thinking: 'Planning speaker attribution...' },
+        {
+          type: 'text',
+          text: `{"provider":"anthropic","model":"claude-sonnet-5-6","source":"ai","speakerSuggestions":[{"quoteId":"q1","speaker":"Rowan"`,
+        },
+      ],
+    };
+    const truncatedFetch = vi.fn<typeof globalThis.fetch>(async () =>
+      createMockResponse(200, truncatedJsonEnvelope),
+    );
+    const truncatedProvider = createAnthropicAiProvider({
+      enabled: true,
+      apiKey: secretKey,
+      fetch: truncatedFetch,
+    });
+
+    let truncatedErr: unknown;
+    try {
+      await truncatedProvider.suggestStoryAnalysis(createSampleRequest());
+    } catch (err) {
+      truncatedErr = err;
+    }
+    expect(truncatedErr).toBeInstanceOf(AnthropicProviderError);
+    expect((truncatedErr as AnthropicProviderError).code).toBe('INVALID_RESPONSE');
+    expect((truncatedErr as AnthropicProviderError).message).toMatch(/output token limit/i);
+    expect((truncatedErr as AnthropicProviderError).message).toMatch(/JSON/i);
+    assertKeyNotLeaked([(truncatedErr as AnthropicProviderError).message], secretKey);
+  });
+
+  it('still succeeds when stop_reason is max_tokens if complete text or valid JSON was returned', async () => {
+    const apiKey = 'sk-ant-complete-at-limit-key-4321';
+
+    const okAtLimitFetch = vi.fn<typeof globalThis.fetch>(async () =>
+      createMockResponse(200, {
+        id: 'msg_ok_at_limit',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-5-6',
+        stop_reason: 'max_tokens',
+        content: [{ type: 'text', text: 'OK' }],
+      }),
+    );
+    const keyRes = await testAnthropicApiKey({ apiKey, fetch: okAtLimitFetch });
+    expect(keyRes).toEqual({ ok: true, model: 'claude-sonnet-5-6' });
+
+    const expected = createValidStoryResponse('claude-sonnet-5-6');
+    const parsed = parseAndValidateAnthropicStoryResponse(
+      {
+        id: 'msg_json_at_limit',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-5-6',
+        stop_reason: 'max_tokens',
+        content: [{ type: 'text', text: JSON.stringify(expected) }],
+      },
+      apiKey,
+    );
+    expect(parsed).toEqual(expected);
   });
 });
 
