@@ -187,6 +187,19 @@ export const compare = (a, b) => {
 
 const isTextNode = ({ nodeType }) => nodeType === 3 || nodeType === 4
 const isElementNode = ({ nodeType }) => nodeType === 1
+const FILTER_ACCEPT = typeof NodeFilter !== 'undefined' ? NodeFilter.FILTER_ACCEPT : 1
+const FILTER_REJECT = typeof NodeFilter !== 'undefined' ? NodeFilter.FILTER_REJECT : 2
+const FILTER_SKIP = typeof NodeFilter !== 'undefined' ? NodeFilter.FILTER_SKIP : 3
+
+const isKathaTransientWrapper = node =>
+    isElementNode(node)
+    && typeof node.hasAttribute === 'function'
+    && node.hasAttribute('data-katha-character-name')
+
+const composeFilter = filter => node => {
+    if (isKathaTransientWrapper(node)) return FILTER_SKIP
+    return filter ? filter(node) : FILTER_ACCEPT
+}
 
 const getChildNodes = (node, filter) => {
     const nodes = Array.from(node.childNodes)
@@ -194,8 +207,8 @@ const getChildNodes = (node, filter) => {
         .filter(node => isTextNode(node) || isElementNode(node))
     return filter ? nodes.map(node => {
         const accept = filter(node)
-        if (accept === NodeFilter.FILTER_REJECT) return null
-        else if (accept === NodeFilter.FILTER_SKIP) return getChildNodes(node, filter)
+        if (accept === FILTER_REJECT) return null
+        else if (accept === FILTER_SKIP) return getChildNodes(node, filter)
         else return node
     }).flat().filter(x => x) : nodes
 }
@@ -258,10 +271,23 @@ const partsToNode = (node, parts, filter) => {
 }
 
 const nodeToParts = (node, offset, filter) => {
+    if (filter && isElementNode(node) && filter(node) === FILTER_SKIP && node.childNodes?.length) {
+        if (offset != null && offset >= node.childNodes.length) {
+            const last = node.childNodes[node.childNodes.length - 1]
+            node = last
+            offset = isTextNode(last) ? (last.nodeValue?.length ?? 0) : last.childNodes?.length ?? 0
+        } else {
+            const child = node.childNodes[offset ?? 0] ?? node.firstChild
+            if (child) {
+                node = child
+                offset = 0
+            }
+        }
+    }
     let { id, parentNode } = node
     while (filter && parentNode
         && parentNode !== node.ownerDocument.documentElement
-        && filter(parentNode) === NodeFilter.FILTER_SKIP)
+        && filter(parentNode) === FILTER_SKIP)
         parentNode = parentNode.parentNode
     const indexed = indexChildNodes(parentNode, filter)
     const index = indexed.findIndex(x =>
@@ -286,20 +312,22 @@ const nodeToParts = (node, offset, filter) => {
 }
 
 export const fromRange = (range, filter) => {
+    const effectiveFilter = composeFilter(filter)
     const { startContainer, startOffset, endContainer, endOffset } = range
-    const start = nodeToParts(startContainer, startOffset, filter)
+    const start = nodeToParts(startContainer, startOffset, effectiveFilter)
     if (range.collapsed) return toString([start])
-    const end = nodeToParts(endContainer, endOffset, filter)
+    const end = nodeToParts(endContainer, endOffset, effectiveFilter)
     return buildRange([start], [end])
 }
 
 export const toRange = (doc, parts, filter) => {
+    const effectiveFilter = composeFilter(filter)
     const startParts = collapse(parts)
     const endParts = collapse(parts, true)
 
     const root = doc.documentElement
-    const start = partsToNode(root, startParts[0], filter)
-    const end = partsToNode(root, endParts[0], filter)
+    const start = partsToNode(root, startParts[0], effectiveFilter)
+    const end = partsToNode(root, endParts[0], effectiveFilter)
 
     const range = doc.createRange()
 
