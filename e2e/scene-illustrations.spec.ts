@@ -257,6 +257,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     );
     expect(stored.version).toBe(7);
     expect(stored.record?.apiKey).toBe(secretKey);
+    expect(stored.record?.apiKeys).toEqual({ google: secretKey });
     expect(stored.record?.provider).toBe('google');
     expect(stored.record?.model).toBe('imagen-3.0-fast-generate-001');
     expect(stored.record?.enabled).toBe(false);
@@ -669,17 +670,29 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#illustration-dialog-meta')).toContainText('OpenAI (gpt-image-1)');
     await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
 
-    // 3. Switch to Google Imagen: Test key + generate
+    // 3. Switch to unconfigured Google Imagen: OpenAI key stays isolated, controls disable immediately
     await page.getByRole('button', { name: 'Reading settings' }).click();
     await page.getByRole('tab', { name: 'AI' }).click();
     const illusHeading = page.locator('#ai-illustrations-heading');
     if ((await illusHeading.getAttribute('aria-expanded')) !== 'true') {
       await illusHeading.click();
     }
+    const requestCountBeforeGoogleSwitch = capturedRequests.length;
     await page.locator('#ai-illustrations-provider').selectOption('google');
+    await expect(page.locator('#ai-illustrations-saved-key-box')).toBeHidden();
+    await expect(page.locator('#ai-illustrations-status')).toContainText('no illustration key saved');
+    await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeDisabled();
+    await expect(page.locator('#ai-illustrations-enabled-toggle')).not.toBeChecked();
+    await expect(page.locator('#ai-illustrations-test-key')).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
+    expect(capturedRequests.length).toBe(requestCountBeforeGoogleSwitch);
+
     const googleKey = 'google-e2e-key-5678';
     await page.locator('#ai-illustrations-api-key-input').fill(googleKey);
     await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••5678');
+    await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeEnabled();
+    await page.locator('#ai-illustrations-enabled-toggle').check();
     await page.locator('#ai-illustrations-test-key').click();
     await expect(page.locator('#ai-illustrations-test-status')).toContainText('Connection succeeded with Google Imagen');
     await page.getByRole('button', { name: 'Reading settings' }).click();
@@ -690,16 +703,25 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#illustration-dialog-meta')).toContainText('Google Imagen (imagen-3.0-generate-002)');
     await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
 
-    // 4. Switch to Stability AI: Test key + generate
+    // 4. Switch to unconfigured Stability AI: blocks Test key & Illustrate until Stability key saved
     await page.getByRole('button', { name: 'Reading settings' }).click();
     await page.getByRole('tab', { name: 'AI' }).click();
     if ((await illusHeading.getAttribute('aria-expanded')) !== 'true') {
       await illusHeading.click();
     }
+    const requestCountBeforeStabilitySwitch = capturedRequests.length;
     await page.locator('#ai-illustrations-provider').selectOption('stability');
+    await expect(page.locator('#ai-illustrations-saved-key-box')).toBeHidden();
+    await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeDisabled();
+    await expect(page.locator('#ai-illustrations-test-key')).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
+    expect(capturedRequests.length).toBe(requestCountBeforeStabilitySwitch);
+
     const stabilityKey = 'stability-e2e-key-9012';
     await page.locator('#ai-illustrations-api-key-input').fill(stabilityKey);
     await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••9012');
+    await page.locator('#ai-illustrations-enabled-toggle').check();
     await page.locator('#ai-illustrations-test-key').click();
     await expect(page.locator('#ai-illustrations-test-status')).toContainText('Connection succeeded with Stability AI');
     await page.getByRole('button', { name: 'Reading settings' }).click();
@@ -711,7 +733,29 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#illustration-alt-input')).toBeVisible();
     await page.locator('#illustration-dialog').getByRole('button', { name: 'Discard' }).click();
 
-    // Verify headers, no keys in URLs, and no Chapter 2 spoiler in any outbound request
+    // 5. Switch back to previously configured OpenAI: restores masked key with zero network calls
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await page.getByRole('tab', { name: 'AI' }).click();
+    if ((await illusHeading.getAttribute('aria-expanded')) !== 'true') {
+      await illusHeading.click();
+    }
+    const requestCountBeforeOpenAiReturn = capturedRequests.length;
+    await page.locator('#ai-illustrations-provider').selectOption('openai');
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••4321');
+    await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeEnabled();
+    await expect(page.locator('#ai-illustrations-test-key')).toBeEnabled();
+    expect(capturedRequests.length).toBe(requestCountBeforeOpenAiReturn);
+
+    // Removing OpenAI key deletes only OpenAI; Google and Stability remain stored
+    await page.getByRole('button', { name: 'Remove illustration key' }).click();
+    await expect(page.locator('#ai-illustrations-saved-key-box')).toBeHidden();
+    await expect(page.locator('#ai-illustrations-test-key')).toBeDisabled();
+    await page.locator('#ai-illustrations-provider').selectOption('google');
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••5678');
+    await expect(page.locator('#ai-illustrations-test-key')).toBeEnabled();
+    expect(capturedRequests.length).toBe(requestCountBeforeOpenAiReturn);
+
+    // Verify headers, cross-vendor key isolation, no keys in URLs, and no Chapter 2 spoiler in any outbound request
     const openAiGenReq = capturedRequests.find((r) => r.url === 'https://api.openai.com/v1/images/generations');
     expect(openAiGenReq?.headers.authorization).toBe(`Bearer ${openAiKey}`);
     const googleGenReq = capturedRequests.find((r) => r.url.endsWith(':predict'));
@@ -725,6 +769,17 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       expect(req.url).not.toContain(googleKey);
       expect(req.url).not.toContain(stabilityKey);
       expect(req.postData ?? '').not.toContain(CHAPTER_2_SPOILER);
+      const serializedHeaders = JSON.stringify(req.headers);
+      if (req.url.startsWith('https://api.openai.com/')) {
+        expect(serializedHeaders).not.toContain(googleKey);
+        expect(serializedHeaders).not.toContain(stabilityKey);
+      } else if (req.url.startsWith('https://generativelanguage.googleapis.com/')) {
+        expect(serializedHeaders).not.toContain(openAiKey);
+        expect(serializedHeaders).not.toContain(stabilityKey);
+      } else if (req.url.startsWith('https://api.stability.ai/')) {
+        expect(serializedHeaders).not.toContain(openAiKey);
+        expect(serializedHeaders).not.toContain(googleKey);
+      }
     }
 
     // Verify SW caches never store any image provider origin
@@ -996,6 +1051,95 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     expect(activeAfterInlineRemove.id).toBe(
       activeAfterInlineRemove.mapHidden ? 'whos-who-heading' : 'whos-who-illustrations-heading',
     );
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('migrates legacy single-key illustration records strictly to their stored provider and cancels in-flight key tests on provider switch', async ({
+    page,
+    offlineGuard,
+  }) => {
+    let releaseOpenAiTest: (() => void) | null = null;
+    const openAiTestStarted = new Promise<void>((resolve) => {
+      void page.route('https://api.openai.com/v1/models', async (route) => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseOpenAiTest = done;
+        });
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ data: [{ id: 'gpt-image-1' }] }),
+        });
+      });
+    });
+
+    await openSampleBook(page);
+
+    // Seed a legacy v7 record with a single `apiKey` and no `apiKeys` map
+    await page.evaluate(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          const req = indexedDB.open('katha-library');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction('aiSettings', 'readwrite');
+            tx.objectStore('aiSettings').put({
+              key: 'illustrations',
+              enabled: true,
+              provider: 'openai',
+              model: 'gpt-image-1',
+              apiKey: 'legacy-openai-e2e-1234',
+              updatedAt: 1000,
+            });
+            tx.oncomplete = () => {
+              db.close();
+              resolve();
+            };
+            tx.onerror = () => {
+              db.close();
+              reject(tx.error);
+            };
+          };
+        }),
+    );
+
+    await page.reload();
+    await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
+
+    // Legacy key is active only for OpenAI
+    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeEnabled();
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await page.locator('#ai-illustrations-heading').click();
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••1234');
+    await expect(page.locator('#ai-illustrations-test-key')).toBeEnabled();
+
+    // Start an in-flight OpenAI key test, then switch to unconfigured Google Imagen mid-flight
+    await page.locator('#ai-illustrations-test-key').click();
+    await openAiTestStarted;
+    await expect(page.locator('#ai-illustrations-test-status')).toContainText('Testing OpenAI API key');
+
+    await page.locator('#ai-illustrations-provider').selectOption('google');
+    await expect(page.locator('#ai-illustrations-saved-key-box')).toBeHidden();
+    await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeDisabled();
+    await expect(page.locator('#ai-illustrations-test-key')).toBeDisabled();
+    await expect(page.locator('#ai-illustrations-test-status')).toBeHidden();
+    await expect(page.getByRole('button', { name: 'Illustrate this scene' })).toBeDisabled();
+
+    // Even if the deferred OpenAI response completes later, Google stays clean and unconfigured
+    releaseOpenAiTest?.();
+    await page.waitForTimeout(100);
+    await expect(page.locator('#ai-illustrations-test-status')).toBeHidden();
+    await expect(page.locator('#ai-illustrations-test-error')).toBeHidden();
+    await expect(page.locator('#ai-illustrations-saved-key-box')).toBeHidden();
+
+    // Switching back to OpenAI restores the migrated legacy key with zero network calls
+    await page.locator('#ai-illustrations-provider').selectOption('openai');
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••1234');
+    await expect(page.locator('#ai-illustrations-test-key')).toBeEnabled();
 
     offlineGuard.assertNoBlockedRequests();
   });

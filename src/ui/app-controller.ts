@@ -3773,17 +3773,42 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const getIllustrationApiKeys = (): Partial<Record<SelectableImageProviderId, string>> => {
+    const map: Partial<Record<SelectableImageProviderId, string>> = {};
+    if (!currentIllustrationSettings) {
+      return map;
+    }
+    if (currentIllustrationSettings.apiKeys) {
+      for (const providerId of ['openai', 'google', 'stability'] as const) {
+        const key = currentIllustrationSettings.apiKeys[providerId];
+        if (typeof key === 'string' && key.trim().length > 0) {
+          map[providerId] = key.trim();
+        }
+      }
+      return map;
+    }
+    if (currentIllustrationSettings.apiKey) {
+      const storedProvider = normalizeImageProvider(currentIllustrationSettings.provider);
+      map[storedProvider] = currentIllustrationSettings.apiKey;
+    }
+    return map;
+  };
+
+  const getActiveIllustrationApiKey = (
+    provider: SelectableImageProviderId = selectedImageProvider,
+  ): string | null => getIllustrationApiKeys()[provider] ?? null;
+
   const isIllustrationsEnabled = (): boolean =>
-    Boolean(currentIllustrationSettings?.apiKey && currentIllustrationSettings.enabled === true);
+    Boolean(getActiveIllustrationApiKey() && currentIllustrationSettings?.enabled === true);
 
   const syncIllustrationSettingsView = (): void => {
-    const hasKey =
-      currentIllustrationSettings?.apiKey !== null && currentIllustrationSettings?.apiKey !== undefined;
+    const activeKey = getActiveIllustrationApiKey();
+    const hasKey = activeKey !== null;
     const enabled = hasKey && currentIllustrationSettings?.enabled === true;
     readerView.setIllustrationSettings?.({
       enabled,
       hasKey,
-      maskedKey: hasKey ? maskApiKey(currentIllustrationSettings?.apiKey) : '',
+      maskedKey: hasKey ? maskApiKey(activeKey) : '',
       provider: selectedImageProvider,
       model: selectedImageModel,
       testState: hasKey ? illustrationTestState : { status: 'idle', message: '' },
@@ -3826,12 +3851,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     cancelInFlightIllustrationTest();
     illustrationTestState = { status: 'idle', message: '' };
     try {
+      const nextApiKeys = {
+        ...getIllustrationApiKeys(),
+        [selectedImageProvider]: trimmed,
+      };
       const nextEnabled = currentIllustrationSettings?.enabled === true;
       currentIllustrationSettings = await store.saveIllustrationSettings({
         enabled: nextEnabled,
         provider: selectedImageProvider,
         model: selectedImageModel,
         apiKey: trimmed,
+        apiKeys: nextApiKeys,
       });
       selectedImageProvider = normalizeImageProvider(currentIllustrationSettings.provider);
       selectedImageModel = normalizeImageModelForProvider(
@@ -3847,7 +3877,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleToggleIllustrationsEnabled = async (enabled: boolean): Promise<void> => {
-    if (!currentIllustrationSettings?.apiKey) {
+    const activeKey = getActiveIllustrationApiKey();
+    if (!activeKey) {
       syncIllustrationSettingsView();
       return;
     }
@@ -3861,7 +3892,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         enabled,
         provider: selectedImageProvider,
         model: selectedImageModel,
-        apiKey: currentIllustrationSettings.apiKey,
+        apiKey: activeKey,
+        apiKeys: getIllustrationApiKeys(),
       });
       syncIllustrationSettingsView();
       announceStatus(
@@ -3881,22 +3913,31 @@ export function initKathaApp(options?: AppControllerOptions): void {
     selectedImageProvider = normalizedProvider;
     selectedImageModel = normalizedModel;
     cancelInFlightIllustrationTest();
+    illustrationRequestToken += 1;
+    cancelInFlightIllustrationGeneration();
     illustrationTestState = { status: 'idle', message: '' };
-    if (!currentIllustrationSettings?.apiKey) {
-      syncIllustrationSettingsView();
+
+    const apiKeys = getIllustrationApiKeys();
+    const nextProviderKey = apiKeys[normalizedProvider] ?? null;
+    const nextEnabled = nextProviderKey !== null && currentIllustrationSettings?.enabled === true;
+    const hasAnySavedKey = Object.keys(apiKeys).length > 0;
+
+    syncIllustrationSettingsView();
+
+    if (!hasAnySavedKey) {
       return;
     }
     if (typeof store.saveIllustrationSettings !== 'function') {
-      syncIllustrationSettingsView();
       announceError('Could not save image provider choice because browser storage is unavailable.');
       return;
     }
     try {
       currentIllustrationSettings = await store.saveIllustrationSettings({
-        enabled: currentIllustrationSettings.enabled,
+        enabled: nextEnabled,
         provider: normalizedProvider,
         model: normalizedModel,
-        apiKey: currentIllustrationSettings.apiKey,
+        apiKey: nextProviderKey,
+        apiKeys,
       });
       syncIllustrationSettingsView();
       announceStatus(
@@ -3911,7 +3952,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const handleSelectIllustrationModel = async (model: string): Promise<void> => {
     const normalizedModel = normalizeImageModelForProvider(selectedImageProvider, model);
     selectedImageModel = normalizedModel;
-    if (!currentIllustrationSettings?.apiKey) {
+    const activeKey = getActiveIllustrationApiKey();
+    if (!activeKey) {
       syncIllustrationSettingsView();
       return;
     }
@@ -3922,10 +3964,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
     try {
       currentIllustrationSettings = await store.saveIllustrationSettings({
-        enabled: currentIllustrationSettings.enabled,
+        enabled: currentIllustrationSettings?.enabled === true,
         provider: selectedImageProvider,
         model: normalizedModel,
-        apiKey: currentIllustrationSettings.apiKey,
+        apiKey: activeKey,
+        apiKeys: getIllustrationApiKeys(),
       });
       syncIllustrationSettingsView();
       announceStatus(`Selected image model ${normalizedModel}.`);
@@ -3936,8 +3979,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleTestIllustrationKey = async (): Promise<void> => {
-    const apiKey = currentIllustrationSettings?.apiKey ?? null;
     const provider = selectedImageProvider;
+    const apiKey = getActiveIllustrationApiKey(provider);
     const modelToTest = selectedImageModel;
     const providerName = getImageProviderDisplayName(provider);
     if (!apiKey) {
@@ -3962,13 +4005,16 @@ export function initKathaApp(options?: AppControllerOptions): void {
     let imageMod: typeof import('../ai/image-providers') | null = null;
     try {
       [imageMod] = await loadImageModules();
+      if (illustrationTestAbortController !== controller || selectedImageProvider !== provider) {
+        return;
+      }
       const result = await imageMod.testImageProviderApiKey({
         provider,
         apiKey,
         model: modelToTest,
         signal: controller.signal,
       });
-      if (illustrationTestAbortController !== controller) {
+      if (illustrationTestAbortController !== controller || selectedImageProvider !== provider) {
         return;
       }
       illustrationTestAbortController = null;
@@ -4003,8 +4049,45 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const handleRemoveIllustrationKey = async (): Promise<void> => {
     cancelInFlightIllustrationTest();
+    illustrationRequestToken += 1;
     cancelInFlightIllustrationGeneration();
     illustrationTestState = { status: 'idle', message: '' };
+    const providerName = getImageProviderDisplayName(selectedImageProvider);
+    const remainingApiKeys = getIllustrationApiKeys();
+    delete remainingApiKeys[selectedImageProvider];
+    const hasRemainingKeys = Object.keys(remainingApiKeys).length > 0;
+
+    if (hasRemainingKeys) {
+      if (typeof store.saveIllustrationSettings !== 'function') {
+        currentIllustrationSettings = currentIllustrationSettings
+          ? {
+              ...currentIllustrationSettings,
+              enabled: false,
+              provider: selectedImageProvider,
+              model: selectedImageModel,
+              apiKey: null,
+              apiKeys: remainingApiKeys,
+            }
+          : null;
+        syncIllustrationSettingsView();
+        return;
+      }
+      try {
+        currentIllustrationSettings = await store.saveIllustrationSettings({
+          enabled: false,
+          provider: selectedImageProvider,
+          model: selectedImageModel,
+          apiKey: null,
+          apiKeys: remainingApiKeys,
+        });
+        syncIllustrationSettingsView();
+        announceStatus(`Removed ${providerName} illustration API key from this browser. Scene illustrations are off.`);
+      } catch {
+        announceError('Could not remove illustration API key from browser storage.');
+      }
+      return;
+    }
+
     if (typeof store.clearIllustrationSettings !== 'function') {
       currentIllustrationSettings = null;
       syncIllustrationSettingsView();
@@ -4039,7 +4122,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const handleIllustrateScene = async (): Promise<void> => {
     const session = activeSession;
     const bookId = activeBookId;
-    if (!session || !bookId || !isIllustrationsEnabled()) {
+    const providerId = selectedImageProvider;
+    const modelId = selectedImageModel;
+    const apiKey = getActiveIllustrationApiKey(providerId);
+    if (!session || !bookId || !isIllustrationsEnabled() || !apiKey) {
       return;
     }
     const token = ++illustrationRequestToken;
@@ -4050,7 +4136,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const section = session.sections[position.sectionIndex];
     const sectionTitle = section?.title?.trim() || `Section ${position.sectionIndex + 1}`;
     const safeOffset = Math.max(0, position.visibleEndOffset ?? position.characterOffset);
-    const apiKey = currentIllustrationSettings?.apiKey ?? null;
 
     let imageMod: typeof import('../ai/image-providers') | null = null;
     try {
@@ -4061,13 +4146,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
               characterOffset: safeOffset,
             })
           : { position, sections: [], text: '' };
-      if (activeSession !== session || token !== illustrationRequestToken) {
+      if (activeSession !== session || token !== illustrationRequestToken || selectedImageProvider !== providerId) {
         return;
       }
 
       const [loadedImageMod, sceneDescMod] = await loadImageModules();
       imageMod = loadedImageMod;
-      if (activeSession !== session || token !== illustrationRequestToken) {
+      if (
+        activeSession !== session ||
+        token !== illustrationRequestToken ||
+        selectedImageProvider !== providerId ||
+        !isIllustrationsEnabled() ||
+        getActiveIllustrationApiKey(providerId) !== apiKey
+      ) {
         return;
       }
 
@@ -4079,10 +4170,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const provider =
         options?.imageProvider ??
         loadedImageMod.createBrowserImageProvider({
-          provider: selectedImageProvider,
+          provider: providerId,
           enabled: isIllustrationsEnabled(),
           apiKey,
-          model: selectedImageModel,
+          model: modelId,
         });
 
       const response = await provider.generateSceneIllustration(

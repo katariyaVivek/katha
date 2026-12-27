@@ -299,7 +299,10 @@ export interface StoredIllustrationSettings {
   readonly enabled: boolean;
   readonly provider: SelectableImageProviderId;
   readonly model: string;
+  /** Resolved API key for the active `provider`, or `null` if that provider has no saved key. */
   readonly apiKey: string | null;
+  /** Saved API keys isolated by image provider ID. */
+  readonly apiKeys: Partial<Record<SelectableImageProviderId, string>>;
   readonly updatedAt: number;
 }
 
@@ -307,7 +310,8 @@ export interface SaveIllustrationSettingsInput {
   readonly enabled: boolean;
   readonly provider?: SelectableImageProviderId;
   readonly model?: string;
-  readonly apiKey: string | null;
+  readonly apiKey?: string | null;
+  readonly apiKeys?: Partial<Record<SelectableImageProviderId, string | null>>;
   readonly updatedAt?: number;
 }
 
@@ -375,6 +379,41 @@ function normalizeAiApiKey(apiKey: unknown): string | null {
   }
   const trimmed = apiKey.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+const SELECTABLE_IMAGE_PROVIDER_IDS: readonly SelectableImageProviderId[] = [
+  'openai',
+  'google',
+  'stability',
+];
+
+function normalizeIllustrationApiKeys(
+  raw: unknown,
+): Partial<Record<SelectableImageProviderId, string>> {
+  const result: Partial<Record<SelectableImageProviderId, string>> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result;
+  }
+  const source = raw as Record<string, unknown>;
+  for (const providerId of SELECTABLE_IMAGE_PROVIDER_IDS) {
+    const normalized = normalizeAiApiKey(source[providerId]);
+    if (normalized !== null) {
+      result[providerId] = normalized;
+    }
+  }
+  return result;
+}
+
+function extractStoredIllustrationApiKeys(
+  record: Record<string, unknown>,
+  provider: SelectableImageProviderId,
+): Partial<Record<SelectableImageProviderId, string>> {
+  if (record.apiKeys && typeof record.apiKeys === 'object' && !Array.isArray(record.apiKeys)) {
+    return normalizeIllustrationApiKeys(record.apiKeys);
+  }
+  // Legacy single-key migration: assign the legacy apiKey strictly to the record's stored provider.
+  const legacyKey = normalizeAiApiKey(record.apiKey);
+  return legacyKey !== null ? { [provider]: legacyKey } : {};
 }
 
 function normalizeAiModel(model: unknown): string | undefined {
@@ -2083,18 +2122,19 @@ export function createIndexedDbLibraryStore(
         const db = await openDb();
         const tx = db.transaction(STORE_AI_SETTINGS, 'readonly');
         const done = transactionComplete(tx);
-        const record = await requestToPromise<StoredIllustrationSettings | undefined>(
+        const record = await requestToPromise<Record<string, unknown> | undefined>(
           tx.objectStore(STORE_AI_SETTINGS).get(ILLUSTRATION_SETTINGS_KEY) as IDBRequest<
-            StoredIllustrationSettings | undefined
+            Record<string, unknown> | undefined
           >,
         );
         await done;
         if (!record || typeof record !== 'object') {
           return null;
         }
-        const apiKey = normalizeAiApiKey(record.apiKey);
         const provider = normalizeImageProvider(record.provider);
         const model = normalizeImageModelForProvider(provider, record.model);
+        const apiKeys = extractStoredIllustrationApiKeys(record, provider);
+        const apiKey = apiKeys[provider] ?? null;
         const enabled = apiKey !== null && record.enabled === true;
         const updatedAt =
           typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0;
@@ -2104,6 +2144,7 @@ export function createIndexedDbLibraryStore(
           provider,
           model,
           apiKey,
+          apiKeys,
           updatedAt,
         };
       } catch (err) {
@@ -2115,24 +2156,51 @@ export function createIndexedDbLibraryStore(
       input: SaveIllustrationSettingsInput,
     ): Promise<StoredIllustrationSettings> {
       try {
-        const apiKey = normalizeAiApiKey(input.apiKey);
         const provider = normalizeImageProvider(input.provider);
         const model = normalizeImageModelForProvider(provider, input.model);
-        const enabled = apiKey !== null && input.enabled === true;
         const updatedAt =
           typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : Date.now();
+        const db = await openDb();
+        const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
+        const done = transactionComplete(tx);
+        const store = tx.objectStore(STORE_AI_SETTINGS);
+
+        let apiKeys: Partial<Record<SelectableImageProviderId, string>>;
+        if (input.apiKeys !== undefined) {
+          apiKeys = normalizeIllustrationApiKeys(input.apiKeys);
+        } else {
+          const existing = await requestToPromise<Record<string, unknown> | undefined>(
+            store.get(ILLUSTRATION_SETTINGS_KEY) as IDBRequest<Record<string, unknown> | undefined>,
+          );
+          if (existing && typeof existing === 'object') {
+            const existingProvider = normalizeImageProvider(existing.provider);
+            apiKeys = extractStoredIllustrationApiKeys(existing, existingProvider);
+          } else {
+            apiKeys = {};
+          }
+        }
+
+        if (input.apiKey !== undefined) {
+          const normalizedKey = normalizeAiApiKey(input.apiKey);
+          if (normalizedKey !== null) {
+            apiKeys[provider] = normalizedKey;
+          } else {
+            delete apiKeys[provider];
+          }
+        }
+
+        const apiKey = apiKeys[provider] ?? null;
+        const enabled = apiKey !== null && input.enabled === true;
         const record: StoredIllustrationSettings = {
           key: ILLUSTRATION_SETTINGS_KEY,
           enabled,
           provider,
           model,
           apiKey,
+          apiKeys,
           updatedAt,
         };
-        const db = await openDb();
-        const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
-        const done = transactionComplete(tx);
-        tx.objectStore(STORE_AI_SETTINGS).put(record);
+        store.put(record);
         await done;
         return record;
       } catch (err) {
