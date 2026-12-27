@@ -6,6 +6,10 @@ export interface StatusUndoAction {
   readonly label?: string;
 }
 
+export interface StatusAnnouncementOptions {
+  readonly userAction?: boolean;
+}
+
 export interface StatusRegionOptions {
   readonly onUndo?: () => void;
 }
@@ -18,7 +22,7 @@ export interface StatusRegionView {
   readonly undoButton: HTMLButtonElement;
   readonly errorRegion: HTMLParagraphElement;
   setHeading(text: string, dir?: TextDirection): void;
-  announceStatus(message: string, undoAction?: StatusUndoAction): void;
+  announceStatus(message: string, undoAction?: StatusUndoAction, options?: StatusAnnouncementOptions): void;
   announceError(message: string): void;
   hideUndoAction(): void;
   setPoliteAnnouncementsSuppressed(suppressed: boolean): void;
@@ -86,9 +90,17 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
     statusRegion.setAttribute('aria-live', suppressed ? 'off' : 'polite');
   };
 
-  const announceStatus = (message: string, undoAction?: StatusUndoAction): void => {
-    if (politeAnnouncementsSuppressed) {
+  const announceStatus = (
+    message: string,
+    undoAction?: StatusUndoAction,
+    announceOptions?: StatusAnnouncementOptions,
+  ): void => {
+    if (politeAnnouncementsSuppressed && !announceOptions?.userAction) {
+      statusRegion.setAttribute('aria-live', 'off');
       return;
+    }
+    if (politeAnnouncementsSuppressed) {
+      statusRegion.setAttribute('aria-live', message.length > 0 ? 'polite' : 'off');
     }
     errorRegion.hidden = true;
     errorRegion.textContent = '';

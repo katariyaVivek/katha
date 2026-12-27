@@ -24,17 +24,20 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { extname, join, normalize, resolve } from 'node:path';
+import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { deflateRawSync, deflateSync } from 'node:zlib';
 import { startFlow } from 'lighthouse';
 import { chromium } from 'playwright-core';
 import puppeteer from 'puppeteer-core';
+import { validateScoreMap } from './score-schema.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const PAGES_BASE_PATH = '/katha/';
 const REPORTS_DIR = join(REPO_ROOT, 'reports');
 const JSON_REPORT_PATH = join(REPORTS_DIR, 'bench-open.json');
-const DEFAULT_RUNS = 5;
+export const DEFAULT_RUNS = 5;
+export const DEFAULT_MAX_MS = 1000;
+export const DEFAULT_SCORE_FILE = join(REPO_ROOT, '.scores', 'bench-open.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -725,92 +728,250 @@ async function benchmarkLighthouseOpenBook(chromiumPath, pagesUrl, epubPath, run
   };
 }
 
-function parseRunsArg(argv) {
-  for (const arg of argv) {
-    if (arg.startsWith('--runs=')) {
-      const n = Number.parseInt(arg.slice('--runs='.length), 10);
-      if (Number.isFinite(n) && n >= 1) {
-        return n;
-      }
-    }
+function parseNumberOption(flagName, rawValue) {
+  if (rawValue === undefined || rawValue === '') {
+    throw new Error(`${flagName} requires a numeric value`);
   }
-  return DEFAULT_RUNS;
+  const value = Number(rawValue);
+  if (!Number.isFinite(value)) {
+    throw new Error(`${flagName} must be a finite number (got "${rawValue}")`);
+  }
+  return value;
 }
 
-async function main() {
-  const skipBuild = process.argv.includes('--skip-build');
-  const runs = parseRunsArg(process.argv.slice(2));
-  const distDir = join(REPO_ROOT, 'dist');
+export function parseBenchOpenArgs(argv = process.argv.slice(2)) {
+  let runs = DEFAULT_RUNS;
+  let skipBuild = false;
+  let skipLighthouse = false;
+  let assertMaxMs = null;
 
-  if (!skipBuild) {
-    console.log('Building Pages bundle (vite build --mode pages)...');
-    const viteBin = join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-    execFileSync(process.execPath, [viteBin, 'build', '--mode', 'pages'], {
-      cwd: REPO_ROOT,
-      stdio: 'inherit',
-    });
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--skip-build') {
+      skipBuild = true;
+    } else if (arg === '--skip-lighthouse') {
+      skipLighthouse = true;
+    } else if (arg === '--runs') {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error('--runs requires a positive integer');
+      }
+      runs = parseNumberOption('--runs', next);
+      if (!Number.isInteger(runs) || runs < 1) {
+        throw new Error(`--runs must be a positive integer (got "${next}")`);
+      }
+      i += 1;
+    } else if (arg.startsWith('--runs=')) {
+      const raw = arg.slice('--runs='.length);
+      runs = parseNumberOption('--runs', raw);
+      if (!Number.isInteger(runs) || runs < 1) {
+        throw new Error(`--runs must be a positive integer (got "${raw}")`);
+      }
+    } else if (arg === '--assert-max-ms') {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error('--assert-max-ms requires a positive number');
+      }
+      assertMaxMs = parseNumberOption('--assert-max-ms', next);
+      if (assertMaxMs <= 0) {
+        throw new Error(`--assert-max-ms must be greater than 0 (got ${assertMaxMs})`);
+      }
+      i += 1;
+    } else if (arg.startsWith('--assert-max-ms=')) {
+      const raw = arg.slice('--assert-max-ms='.length);
+      assertMaxMs = parseNumberOption('--assert-max-ms', raw);
+      if (assertMaxMs <= 0) {
+        throw new Error(`--assert-max-ms must be greater than 0 (got ${assertMaxMs})`);
+      }
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
   }
 
-  const chromiumPath = resolveChromiumExecutable();
-  const epubBuf = createOneMegabyteEpub();
-  const tempDir = mkdtempSync(join(tmpdir(), 'katha-bench-open-'));
-  const epubPath = join(tempDir, 'saltwater-almanac-1mb.epub');
-  writeFileSync(epubPath, epubBuf);
+  return { runs, skipBuild, skipLighthouse, assertMaxMs };
+}
 
-  const { server, origin } = await startSubpathStaticServer(distDir, PAGES_BASE_PATH);
-  const pagesUrl = `${origin}${PAGES_BASE_PATH}`;
+function isValidDuration(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
 
-  try {
-    const epubSizeKb = (epubBuf.byteLength / 1024).toFixed(1);
-    console.log(
-      `\nBenchmarking 1 MB EPUB (${epubBuf.byteLength.toLocaleString()} bytes / ${epubSizeKb} KiB, 40 chapters, 12 PNGs, 2 CSS)`,
-    );
-    console.log(`Chromium: ${chromiumPath}`);
-    console.log(`Runs per metric: ${runs}\n`);
+export function evaluateOpenThresholds(summary, maxMs = DEFAULT_MAX_MS) {
+  const coldMedian = summary?.coldOpenMs?.median;
+  const reopenMedian = summary?.reopenMs?.median;
 
-    console.log('1/2 Measuring cold import & library reopen...');
-    const openMetrics = await benchmarkColdAndReopen(chromiumPath, pagesUrl, epubPath, runs);
+  const coldPassed = isValidDuration(coldMedian) && coldMedian < maxMs;
+  const reopenPassed = isValidDuration(reopenMedian) && reopenMedian < maxMs;
+  const failures = [];
 
-    console.log('\n2/2 Measuring Lighthouse "open book" timespan...');
-    const lighthouseMetrics = await benchmarkLighthouseOpenBook(chromiumPath, pagesUrl, epubPath, runs);
+  if (!coldPassed) {
+    const formatted = isValidDuration(coldMedian) ? `${coldMedian} ms` : 'missing/invalid';
+    failures.push(`Cold import median: ${formatted} (expected < ${maxMs} ms)`);
+  }
+  if (!reopenPassed) {
+    const formatted = isValidDuration(reopenMedian) ? `${reopenMedian} ms` : 'missing/invalid';
+    failures.push(`Library reopen median: ${formatted} (expected < ${maxMs} ms)`);
+  }
 
-    const summary = {
-      timestamp: new Date().toISOString(),
-      epubBytes: epubBuf.byteLength,
-      runs,
-      coldOpenMs: openMetrics.coldOpenMs,
-      reopenMs: openMetrics.reopenMs,
-      lighthouseOpenBook: lighthouseMetrics,
-    };
+  return {
+    maxMs,
+    passed: failures.length === 0,
+    coldPassed,
+    reopenPassed,
+    failures,
+  };
+}
 
-    mkdirSync(REPORTS_DIR, { recursive: true });
-    writeFileSync(JSON_REPORT_PATH, JSON.stringify(summary, null, 2), 'utf8');
+export function buildBenchOpenScoreMap(summary, maxMs = DEFAULT_MAX_MS) {
+  const evaluation = evaluateOpenThresholds(summary, maxMs);
+  return {
+    'benchOpen.underOneSecond': {
+      value: evaluation.passed ? 1 : 0,
+      better: 'higher',
+    },
+  };
+}
 
-    console.log('\n=== Katha 1 MB EPUB Open Benchmark Summary ===');
-    console.log(
-      `Cold import (1 MB EPUB):    median ${summary.coldOpenMs.median} ms | worst ${summary.coldOpenMs.worst} ms`,
-    );
-    console.log(
-      `Library reopen (1 MB EPUB): median ${summary.reopenMs.median} ms | worst ${summary.reopenMs.worst} ms`,
-    );
+export function removeStaleScoreFile(scoreFile = DEFAULT_SCORE_FILE) {
+  if (existsSync(scoreFile)) {
+    rmSync(scoreFile, { force: true });
+  }
+}
+
+export function writeBenchOpenScoreFile(scoreMap, scoreFile = DEFAULT_SCORE_FILE) {
+  const validated = validateScoreMap(scoreMap, scoreFile);
+  mkdirSync(dirname(scoreFile), { recursive: true });
+  writeFileSync(scoreFile, JSON.stringify(validated, null, 2) + '\n', 'utf8');
+  return validated;
+}
+
+export async function runBenchOpen(options = {}) {
+  const {
+    runs = DEFAULT_RUNS,
+    skipBuild = false,
+    skipLighthouse = false,
+    assertMaxMs = null,
+    scoreFile = DEFAULT_SCORE_FILE,
+    jsonReportPath = JSON_REPORT_PATH,
+    openRunner = null,
+    lighthouseRunner = null,
+  } = options;
+
+  if (assertMaxMs !== null) {
+    removeStaleScoreFile(scoreFile);
+  }
+
+  let epubBytes = 0;
+  let openMetrics;
+  let lighthouseMetrics = null;
+
+  if (openRunner) {
+    const result = await openRunner(runs);
+    openMetrics = { coldOpenMs: result.coldOpenMs, reopenMs: result.reopenMs };
+    epubBytes = result.epubBytes ?? 0;
+    if (!skipLighthouse && lighthouseRunner) {
+      lighthouseMetrics = await lighthouseRunner(runs);
+    }
+  } else {
+    const distDir = join(REPO_ROOT, 'dist');
+
+    if (!skipBuild) {
+      console.log('Building Pages bundle (vite build --mode pages)...');
+      const viteBin = join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+      execFileSync(process.execPath, [viteBin, 'build', '--mode', 'pages'], {
+        cwd: REPO_ROOT,
+        stdio: 'inherit',
+      });
+    }
+
+    const chromiumPath = resolveChromiumExecutable();
+    const epubBuf = createOneMegabyteEpub();
+    epubBytes = epubBuf.byteLength;
+    const tempDir = mkdtempSync(join(tmpdir(), 'katha-bench-open-'));
+    const epubPath = join(tempDir, 'saltwater-almanac-1mb.epub');
+    writeFileSync(epubPath, epubBuf);
+
+    const { server, origin } = await startSubpathStaticServer(distDir, PAGES_BASE_PATH);
+    const pagesUrl = `${origin}${PAGES_BASE_PATH}`;
+
+    try {
+      const epubSizeKb = (epubBuf.byteLength / 1024).toFixed(1);
+      console.log(
+        `\nBenchmarking 1 MB EPUB (${epubBuf.byteLength.toLocaleString()} bytes / ${epubSizeKb} KiB, 40 chapters, 12 PNGs, 2 CSS)`,
+      );
+      console.log(`Chromium: ${chromiumPath}`);
+      console.log(`Runs per metric: ${runs}\n`);
+
+      const totalSteps = skipLighthouse ? 1 : 2;
+      console.log(`1/${totalSteps} Measuring cold import & library reopen...`);
+      openMetrics = await benchmarkColdAndReopen(chromiumPath, pagesUrl, epubPath, runs);
+
+      if (!skipLighthouse) {
+        console.log(`\n2/${totalSteps} Measuring Lighthouse "open book" timespan...`);
+        lighthouseMetrics = await benchmarkLighthouseOpenBook(chromiumPath, pagesUrl, epubPath, runs);
+      }
+    } finally {
+      await new Promise((resolveClose) => server.close(() => resolveClose()));
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  }
+
+  const summary = {
+    timestamp: new Date().toISOString(),
+    epubBytes,
+    runs,
+    coldOpenMs: openMetrics.coldOpenMs,
+    reopenMs: openMetrics.reopenMs,
+    lighthouseOpenBook: lighthouseMetrics,
+  };
+
+  mkdirSync(dirname(jsonReportPath), { recursive: true });
+  writeFileSync(jsonReportPath, JSON.stringify(summary, null, 2), 'utf8');
+
+  console.log('\n=== Katha 1 MB EPUB Open Benchmark Summary ===');
+  console.log(
+    `Cold import (1 MB EPUB):    median ${summary.coldOpenMs.median} ms | worst ${summary.coldOpenMs.worst} ms | runs [${summary.coldOpenMs.runs.join(', ')}] ms`,
+  );
+  console.log(
+    `Library reopen (1 MB EPUB): median ${summary.reopenMs.median} ms | worst ${summary.reopenMs.worst} ms | runs [${summary.reopenMs.runs.join(', ')}] ms`,
+  );
+  if (summary.lighthouseOpenBook) {
     console.log(
       `Lighthouse open-book Perf:  median ${summary.lighthouseOpenBook.performanceScore.median} | worst ${summary.lighthouseOpenBook.performanceScore.worst}`,
     );
     console.log(
       `Lighthouse open-book TBT:   median ${summary.lighthouseOpenBook.totalBlockingTimeMs.median} ms | worst ${summary.lighthouseOpenBook.totalBlockingTimeMs.worst} ms`,
     );
-    console.log(`Report written to ${JSON_REPORT_PATH}`);
-  } finally {
-    await new Promise((resolveClose) => server.close(() => resolveClose()));
-    rmSync(tempDir, { recursive: true, force: true });
   }
+  console.log(`Report written to ${jsonReportPath}`);
+
+  let evaluation = null;
+  let scoreMap = null;
+  if (assertMaxMs !== null) {
+    evaluation = evaluateOpenThresholds(summary, assertMaxMs);
+    scoreMap = buildBenchOpenScoreMap(summary, assertMaxMs);
+    writeBenchOpenScoreFile(scoreMap, scoreFile);
+    console.log(`Score written to ${scoreFile}`);
+    if (!evaluation.passed) {
+      throw new Error(
+        `1 MB EPUB open latency gate failed (must be < ${assertMaxMs} ms):\n  - ${evaluation.failures.join('\n  - ')}`,
+      );
+    }
+    console.log(`1 MB EPUB open latency gate passed (cold & reopen medians < ${assertMaxMs} ms).`);
+  }
+
+  return { summary, evaluation, scoreMap };
+}
+
+async function main() {
+  const args = parseBenchOpenArgs(process.argv.slice(2));
+  await runBenchOpen(args);
 }
 
 const isDirectRun =
   process.argv[1] && resolve(process.argv[1]) === resolve(import.meta.filename);
 if (isDirectRun) {
   main().catch((err) => {
-    console.error(err);
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   });
 }
