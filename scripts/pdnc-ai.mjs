@@ -653,21 +653,54 @@ export async function evaluateNovelWithAi({
   for (const ch of baseRuleForMap?.characters ?? []) {
     finalCharactersById.set(ch.id, ch);
   }
+  const mergedIdRedirect = new Map();
   if (chaptersWithAi > 0) {
     for (const ch of lastMergedCharacters ?? []) {
       finalCharactersById.set(ch.id, ch);
+      for (const oldId of ch.aiMergedFrom ?? []) {
+        if (typeof oldId === 'string' && oldId !== ch.id) {
+          mergedIdRedirect.set(oldId, ch.id);
+        }
+      }
     }
     for (const [id, ch] of aiExtraCharactersById) {
       if (!finalCharactersById.has(id)) {
         finalCharactersById.set(id, ch);
       }
+      for (const oldId of ch.aiMergedFrom ?? []) {
+        if (typeof oldId === 'string' && oldId !== ch.id && !mergedIdRedirect.has(oldId)) {
+          mergedIdRedirect.set(oldId, ch.id);
+        }
+      }
+    }
+    for (const oldId of mergedIdRedirect.keys()) {
+      finalCharactersById.delete(oldId);
     }
   }
+  const resolveMergedCharId = (id) => {
+    let cur = id;
+    const seen = new Set();
+    while (mergedIdRedirect.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = mergedIdRedirect.get(cur);
+    }
+    return cur;
+  };
   const finalCharacters = Array.from(finalCharactersById.values());
-  const finalRelations =
+  const rawFinalRelations =
     chaptersWithAi > 0
       ? [...(baseRuleForMap?.relations ?? []), ...aiDerivedTalksTo]
       : (baseRuleForMap?.relations ?? []);
+  const finalRelations =
+    mergedIdRedirect.size > 0
+      ? rawFinalRelations
+          .map((rel) => ({
+            ...rel,
+            sourceCharacterId: resolveMergedCharId(rel.sourceCharacterId),
+            targetCharacterId: resolveMergedCharId(rel.targetCharacterId),
+          }))
+          .filter((rel) => rel.sourceCharacterId !== rel.targetCharacterId)
+      : rawFinalRelations;
 
   const discoveredCharIdToCanonicalId = new Map();
   for (const character of finalCharacters) {

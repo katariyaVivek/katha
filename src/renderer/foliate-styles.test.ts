@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_READING_TYPOGRAPHY } from './contract';
+import { markJustifiedElements } from './foliate-lifecycle';
 import {
   buildReaderContentStyles,
   createReaderStylesManager,
@@ -336,5 +337,94 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
         expect(prefersContrastSection).toContain('text-decoration-line: none !important;');
       }
     }
+  });
+
+  it('uses compact paginator margins on narrow screens and switches justified text to left-aligned + hyphens unless keepJustified is enabled', () => {
+    expect(getPaginatorMarginAttributes('narrow', true)).toEqual({ margin: '8px', maxInlineSize: '840px' });
+    expect(getPaginatorMarginAttributes('normal', true)).toEqual({ margin: '12px', maxInlineSize: '720px' });
+    expect(getPaginatorMarginAttributes('wide', true)).toEqual({ margin: '24px', maxInlineSize: '560px' });
+
+    const defaultCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+    expect(defaultCss).toContain('@media (max-width: 699.98px)');
+    expect(defaultCss).toContain('body[data-katha-horizontal-tb="true"]');
+    expect(defaultCss).toContain('hyphens: auto');
+    expect(defaultCss).toContain('[data-katha-was-justified="true"]');
+    expect(defaultCss).toContain('text-align: start !important');
+    expect(defaultCss).toContain(':not([data-katha-non-horizontal="true"])');
+
+    const keepJustifiedCss = buildReaderContentStyles({
+      ...DEFAULT_READING_TYPOGRAPHY,
+      keepJustified: true,
+    });
+    expect(keepJustifiedCss).toContain('@media (max-width: 699.98px)');
+    expect(keepJustifiedCss).toContain('body[data-katha-horizontal-tb="true"]');
+    expect(keepJustifiedCss).not.toContain('[data-katha-was-justified="true"]');
+  });
+
+  it('marks horizontal-tb justified blocks without touching vertical writing-mode documents or subtrees', () => {
+    const createMockEl = (styles: { writingMode?: string; textAlign?: string }) => {
+      const attrs = new Map<string, string>();
+      return {
+        styles,
+        attrs,
+        getAttribute(name: string) {
+          return attrs.get(name) ?? null;
+        },
+        setAttribute(name: string, value: string) {
+          attrs.set(name, value);
+        },
+        removeAttribute(name: string) {
+          attrs.delete(name);
+        },
+      };
+    };
+
+    const runOnDoc = (
+      htmlEl: ReturnType<typeof createMockEl>,
+      bodyEl: ReturnType<typeof createMockEl>,
+      descendants: Array<ReturnType<typeof createMockEl>>,
+    ) => {
+      const all = [bodyEl, ...descendants];
+      const doc = {
+        documentElement: htmlEl,
+        body: bodyEl,
+        defaultView: {
+          getComputedStyle(el: ReturnType<typeof createMockEl>) {
+            return {
+              writingMode: el.styles.writingMode ?? 'horizontal-tb',
+              textAlign: el.styles.textAlign ?? 'start',
+            };
+          },
+        },
+        querySelectorAll() {
+          return all;
+        },
+      } as unknown as Document;
+      markJustifiedElements(doc);
+    };
+
+    // 1. Vertical-rl body: never gets horizontal-tb or justified marker
+    const vHtml = createMockEl({ writingMode: 'horizontal-tb' });
+    const vBody = createMockEl({ writingMode: 'vertical-rl', textAlign: 'justify' });
+    const vP = createMockEl({ writingMode: 'vertical-rl', textAlign: 'justify' });
+    runOnDoc(vHtml, vBody, [vP]);
+    expect(vBody.getAttribute('data-katha-horizontal-tb')).toBeNull();
+    expect(vBody.getAttribute('data-katha-non-horizontal')).toBe('true');
+    expect(vBody.getAttribute('data-katha-was-justified')).toBeNull();
+    expect(vP.getAttribute('data-katha-non-horizontal')).toBe('true');
+    expect(vP.getAttribute('data-katha-was-justified')).toBeNull();
+
+    // 2. Mixed horizontal-tb body with a vertical-lr child: only horizontal justified child is marked
+    const mHtml = createMockEl({ writingMode: 'horizontal-tb' });
+    const mBody = createMockEl({ writingMode: 'horizontal-tb', textAlign: 'start' });
+    const mHorizontalP = createMockEl({ writingMode: 'horizontal-tb', textAlign: 'justify' });
+    const mVerticalP = createMockEl({ writingMode: 'vertical-lr', textAlign: 'justify' });
+    runOnDoc(mHtml, mBody, [mHorizontalP, mVerticalP]);
+    expect(mBody.getAttribute('data-katha-horizontal-tb')).toBe('true');
+    expect(mBody.getAttribute('data-katha-non-horizontal')).toBeNull();
+    expect(mHorizontalP.getAttribute('data-katha-was-justified')).toBe('true');
+    expect(mHorizontalP.getAttribute('data-katha-non-horizontal')).toBeNull();
+    expect(mVerticalP.getAttribute('data-katha-was-justified')).toBeNull();
+    expect(mVerticalP.getAttribute('data-katha-non-horizontal')).toBe('true');
   });
 });

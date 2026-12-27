@@ -2579,4 +2579,154 @@ describe('IndexedDB library storage', () => {
     await store.deleteIllustration('ill-other-book');
     expect(await store.listIllustrations(bookB.id)).toEqual([]);
   });
+
+  it('rejects image/svg+xml and spoofed magic bytes on save and skips legacy invalid rows in listIllustrations', async () => {
+    const idbFactory = createMockIdbFactory();
+    const dbName = 'katha-illustrations-raster-db';
+    const store = createIndexedDbLibraryStore(dbName, idbFactory);
+    const book = await store.saveBook({
+      id: 'book-raster',
+      title: 'Harbor Watch',
+      authors: ['Mira Solis'],
+      fileName: 'harbor.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0]);
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+
+    // Rejects image/svg+xml on save
+    await expect(
+      store.saveIllustration({
+        id: 'ill-svg',
+        bookId: book.id,
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1',
+        characterOffset: 10,
+        altText: 'SVG payload',
+        passage: 'Harbor scene.',
+        promptUsed: 'Harbor scene.',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/svg+xml' as unknown as 'image/png',
+        imageData: svgBytes,
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+
+    // Rejects spoofed magic bytes (SVG bytes labeled image/png)
+    await expect(
+      store.saveIllustration({
+        id: 'ill-spoofed',
+        bookId: book.id,
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1',
+        characterOffset: 10,
+        altText: 'Spoofed PNG payload',
+        passage: 'Harbor scene.',
+        promptUsed: 'Harbor scene.',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: svgBytes,
+      }),
+    ).rejects.toMatchObject({ code: 'STORAGE_ERROR' });
+
+    // Accepts valid PNG, JPEG, and WebP
+    await store.saveIllustration({
+      id: 'ill-png',
+      bookId: book.id,
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1',
+      characterOffset: 10,
+      altText: 'Valid PNG',
+      passage: 'Harbor scene.',
+      promptUsed: 'Harbor scene.',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      mimeType: 'image/png',
+      imageData: pngBytes,
+      createdAt: 100,
+    });
+    await store.saveIllustration({
+      id: 'ill-jpeg',
+      bookId: book.id,
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1',
+      characterOffset: 20,
+      altText: 'Valid JPEG',
+      passage: 'Harbor scene.',
+      promptUsed: 'Harbor scene.',
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      mimeType: 'image/jpeg',
+      imageData: jpegBytes,
+      createdAt: 200,
+    });
+    await store.saveIllustration({
+      id: 'ill-webp',
+      bookId: book.id,
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1',
+      characterOffset: 30,
+      altText: 'Valid WebP',
+      passage: 'Harbor scene.',
+      promptUsed: 'Harbor scene.',
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      mimeType: 'image/webp',
+      imageData: webpBytes,
+      createdAt: 300,
+    });
+
+    // Directly inject legacy image/svg+xml and corrupted PNG rows into the illustrations store
+    await new Promise<void>((resolve, reject) => {
+      const openReq = idbFactory.open(dbName, LIBRARY_DB_VERSION);
+      openReq.onerror = () => reject(openReq.error ?? new Error('open failed'));
+      openReq.onsuccess = () => {
+        const db = openReq.result;
+        const tx = db.transaction('illustrations', 'readwrite');
+        const illStore = tx.objectStore('illustrations');
+        illStore.put({
+          id: 'ill-legacy-svg',
+          bookId: book.id,
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          characterOffset: 40,
+          altText: 'Legacy SVG illustration',
+          passage: 'Harbor scene.',
+          promptUsed: 'Harbor scene.',
+          provider: 'fixture',
+          model: 'legacy',
+          source: 'ai',
+          mimeType: 'image/svg+xml',
+          imageData: svgBytes.slice().buffer,
+          createdAt: 400,
+        });
+        illStore.put({
+          id: 'ill-corrupt-png',
+          bookId: book.id,
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          characterOffset: 50,
+          altText: 'Corrupt PNG illustration',
+          passage: 'Harbor scene.',
+          promptUsed: 'Harbor scene.',
+          provider: 'openai',
+          model: 'gpt-image-1',
+          source: 'ai',
+          mimeType: 'image/png',
+          imageData: svgBytes.slice().buffer,
+          createdAt: 500,
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error ?? new Error('tx failed'));
+      };
+    });
+
+    // listIllustrations skips legacy SVG and corrupt rows cleanly without throwing
+    const listed = await store.listIllustrations(book.id);
+    expect(listed.map((item) => item.id)).toEqual(['ill-png', 'ill-jpeg', 'ill-webp']);
+  });
 });

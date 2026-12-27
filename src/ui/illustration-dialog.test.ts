@@ -173,7 +173,7 @@ describe('createIllustrationDialog', () => {
       provider: 'openai',
       model: 'gpt-image-1',
       mimeType: 'image/png',
-      imageBytes: new Uint8Array([137, 80, 78, 71]),
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       altText: 'Lantern light across the misty harbor pier.',
       passage: 'Captain Rowan stood at the pier. <script>alert(1)</script>',
     });
@@ -233,7 +233,7 @@ describe('createIllustrationDialog', () => {
       provider: 'google',
       model: 'imagen-3.0-generate-002',
       mimeType: 'image/png',
-      imageBytes: new Uint8Array([1, 2, 3, 4]),
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
       altText: 'Saved harbor view.',
       passage: 'A quiet pier at dusk.',
     });
@@ -244,5 +244,49 @@ describe('createIllustrationDialog', () => {
 
     deleteBtn.listeners.get('click')?.forEach((fn) => fn());
     expect(onDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses to create a blob URL for image/svg+xml or spoofed magic bytes', () => {
+    const dom = installStubDom();
+    const dialog = createIllustrationDialog({ onSave: vi.fn(), onDiscard: vi.fn() });
+    const image = dialog.image as unknown as StubElement;
+    const svgBytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>');
+
+    dialog.show({
+      sectionTitle: 'Chapter 1',
+      provider: 'fixture',
+      model: 'test',
+      mimeType: 'image/svg+xml' as unknown as 'image/png',
+      imageBytes: svgBytes,
+      altText: 'SVG payload',
+      passage: 'Harbor pier.',
+    });
+    expect(dom.createdUrls).toEqual([]);
+    expect(image.src).toBe('');
+
+    dialog.show({
+      sectionTitle: 'Chapter 1',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      mimeType: 'image/png',
+      imageBytes: svgBytes,
+      altText: 'Spoofed PNG payload',
+      passage: 'Harbor pier.',
+    });
+    expect(dom.createdUrls).toEqual([]);
+    expect(image.src).toBe('');
+
+    // Valid JPEG creates a blob URL
+    dialog.show({
+      sectionTitle: 'Chapter 1',
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      mimeType: 'image/jpeg',
+      imageBytes: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
+      altText: 'Valid JPEG harbor view.',
+      passage: 'Harbor pier.',
+    });
+    expect(dom.createdUrls).toEqual(['blob:test-1']);
+    expect(image.src).toBe('blob:test-1');
   });
 });

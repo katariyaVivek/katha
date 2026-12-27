@@ -231,6 +231,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     fontSize: initialPrefs.fontSize,
     lineHeight: initialPrefs.lineHeight,
     margins: initialPrefs.margins,
+    ...(initialPrefs.keepJustified ? { keepJustified: true } : {}),
   };
   let preferredTheme: ReadingTheme | undefined = initialPrefs.theme;
   let preferredReadAloudRate: number = initialPrefs.readAloudRate ?? DEFAULT_READ_ALOUD_RATE;
@@ -482,6 +483,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       fontSize: saved.fontSize,
       lineHeight: saved.lineHeight,
       margins: saved.margins,
+      ...(saved.keepJustified ? { keepJustified: true } : {}),
     };
     readerView.setTypographyValues(preferredTypography);
     if (!activeSession || !activeSession.supportsTypography) {
@@ -521,6 +523,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
       };
       return `Margins set to ${labels[update.margins]}.`;
     }
+    if (update.keepJustified !== undefined) {
+      return update.keepJustified
+        ? 'Justified text kept on small screens.'
+        : 'Left-aligned text enabled on small screens.';
+    }
     return 'Updated reading settings.';
   };
 
@@ -536,6 +543,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const resetReadingSettings = (): void => {
     const saved = saveReadingPreferences({
       ...DEFAULT_READING_TYPOGRAPHY,
+      keepJustified: false,
       theme: undefined,
     });
     preferredTypography = {
@@ -543,6 +551,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       fontSize: saved.fontSize,
       lineHeight: saved.lineHeight,
       margins: saved.margins,
+      ...(saved.keepJustified ? { keepJustified: true } : {}),
     };
     preferredTheme = saved.theme;
     applyShellTheme(preferredTheme);
@@ -616,6 +625,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onTypographyReset: () => {
         resetReadingSettings();
+      },
+      onChromeVisibilityChange: (hidden) => {
+        announceStatus(
+          hidden
+            ? 'Reader controls hidden. Activate Show controls or press Escape to show them.'
+            : 'Reader controls shown.',
+        );
       },
       onSaveAiKey: (apiKey) => {
         void handleSaveAiKey(apiKey);
@@ -2313,6 +2329,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession) {
         setPendingHighlightSelection(selection);
         void handleSelectionForWhosWho(selection);
+      }
+    },
+    onContentTapZone: (action) => {
+      if (activeSession) {
+        readerView.handleContentTapZone?.(action);
       }
     },
     onCharacterNameActivate: (activation) => {

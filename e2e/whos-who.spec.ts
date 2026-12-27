@@ -765,7 +765,9 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       await expect(page.locator('#whos-who-panel')).toBeVisible();
       await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
 
-      await page.mouse.click(0, 0);
+      if (!(await page.locator('#reader-bottom-sheet').isVisible())) {
+        await page.mouse.click(0, 0);
+      }
       await checkAccessibility(page, testInfo, mode);
     });
   }

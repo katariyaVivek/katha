@@ -8,8 +8,10 @@ import type {
   ClusterCausalInfo,
 } from './characters.ts';
 import {
+  ADDRESSEE_ACTION_VERBS,
   ADDRESSEE_PREPOSITIONS,
   ADDRESSEE_SPEECH_VERBS,
+  MOTION_SPATIAL_WORDS,
   NON_TERMINAL_ABBREVIATIONS,
   PERSON_SIGNAL_VERBS,
   PHRASAL_SPEECH_VERBS,
@@ -92,6 +94,7 @@ type ClauseItem =
 interface AddresseeMatch {
   readonly clusterIndex: number | null;
   readonly pronoun: AddresseePronoun | null;
+  readonly isDirectExplicit?: boolean;
 }
 
 interface ExplicitTagMatch {
@@ -99,6 +102,7 @@ interface ExplicitTagMatch {
   readonly speakerPronoun: 'he' | 'she' | 'i' | null;
   readonly addresseeClusterIndex: number | null;
   readonly addresseePronoun: AddresseePronoun | null;
+  readonly addresseeIsDirectExplicit?: boolean;
   readonly isReplyVerb: boolean;
 }
 
@@ -708,6 +712,44 @@ function isSubjectEligibleMention(
   return getCausalClusterState(clusters, item.clusterIndex, windowEnd) !== null;
 }
 
+/**
+ * Checks whether an addressee preposition (`to`, `at`, `toward`, `towards`) at `prepIdx`
+ * is licensed by a governing speech or gaze/action verb in the same clause rather than
+ * a motion/spatial phrase ("walked to <Place>", "arrived at <Place>").
+ */
+function isAddresseePrepositionLicensed(
+  items: readonly ClauseItem[],
+  prepIdx: number,
+): boolean {
+  const minIdx = Math.max(0, prepIdx - 6);
+  for (let i = prepIdx - 1; i >= minIdx; i -= 1) {
+    const prev = items[i]!;
+    if (prev.kind === 'punct') {
+      if (
+        prev.raw === '.' ||
+        prev.raw === '!' ||
+        prev.raw === '?' ||
+        prev.raw === ';' ||
+        prev.raw === ':'
+      ) {
+        return false;
+      }
+      continue;
+    }
+    if (prev.kind === 'speechVerb') {
+      return true;
+    }
+    if (prev.kind === 'actionVerb') {
+      if (MOTION_SPATIAL_WORDS.has(prev.verb)) return false;
+      if (ADDRESSEE_ACTION_VERBS.has(prev.verb)) return true;
+    } else if (prev.kind === 'word') {
+      if (MOTION_SPATIAL_WORDS.has(prev.lower)) return false;
+      if (ADDRESSEE_ACTION_VERBS.has(prev.lower)) return true;
+    }
+  }
+  return false;
+}
+
 function extractAddresseeFromClause(
   items: readonly ClauseItem[],
   verbIndex: number | null,
@@ -727,11 +769,11 @@ function extractAddresseeFromClause(
       }
       if (cur.kind === 'mention' && !cur.isPossessive && cur.clusterIndex !== speakerClusterIndex) {
         if (getCausalClusterState(clusters, cur.clusterIndex, windowEnd) !== null) {
-          return { clusterIndex: cur.clusterIndex, pronoun: null };
+          return { clusterIndex: cur.clusterIndex, pronoun: null, isDirectExplicit: true };
         }
       }
       if (cur.kind === 'objPronoun' && isObjectPronounUse(items, j)) {
-        return { clusterIndex: null, pronoun: cur.pronoun };
+        return { clusterIndex: null, pronoun: cur.pronoun, isDirectExplicit: true };
       }
       if (cur.kind === 'prep') break;
     }
@@ -753,18 +795,21 @@ function extractAddresseeFromClause(
 
   // 2. Prepositional addressee ("said to Julian", "turning to him", "looked at her and said")
   let pronounFallback: AddresseePronoun | null = null;
+  let pronounFallbackLicensed = false;
   for (let j = 0; j < items.length - 1; j += 1) {
     const cur = items[j]!;
     if (cur.kind === 'prep' && cur.isAddresseePrep) {
+      const licensed = isAddresseePrepositionLicensed(items, j);
       for (let k = j + 1; k < Math.min(items.length, j + 4); k += 1) {
         const target = items[k]!;
         if (target.kind === 'mention' && !target.isPossessive && target.clusterIndex !== speakerClusterIndex) {
           if (getCausalClusterState(clusters, target.clusterIndex, windowEnd) !== null) {
-            return { clusterIndex: target.clusterIndex, pronoun: null };
+            return { clusterIndex: target.clusterIndex, pronoun: null, isDirectExplicit: licensed };
           }
         }
         if (target.kind === 'objPronoun' && isObjectPronounUse(items, k) && pronounFallback === null) {
           pronounFallback = target.pronoun;
+          pronounFallbackLicensed = licensed;
           break;
         }
         if (target.kind === 'punct' || target.kind === 'speechVerb' || target.kind === 'actionVerb') {
@@ -774,7 +819,7 @@ function extractAddresseeFromClause(
     }
   }
 
-  return { clusterIndex: null, pronoun: pronounFallback };
+  return { clusterIndex: null, pronoun: pronounFallback, isDirectExplicit: pronounFallbackLicensed };
 }
 
 /**
@@ -842,6 +887,7 @@ function parseExplicitTagFromItems(
         speakerPronoun: subjPronoun,
         addresseeClusterIndex: addressee.clusterIndex,
         addresseePronoun: addressee.pronoun,
+        ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
         isReplyVerb: verbItem.isReplyVerb,
       };
     }
@@ -868,6 +914,7 @@ function parseExplicitTagFromItems(
             speakerPronoun: null,
             addresseeClusterIndex: addressee.clusterIndex,
             addresseePronoun: addressee.pronoun,
+            ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
             isReplyVerb: verbItem.isReplyVerb,
           };
         }
@@ -880,6 +927,7 @@ function parseExplicitTagFromItems(
           speakerPronoun: cur.pronoun,
           addresseeClusterIndex: addressee.clusterIndex,
           addresseePronoun: addressee.pronoun,
+          ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
           isReplyVerb: verbItem.isReplyVerb,
         };
       }
@@ -1360,11 +1408,13 @@ export interface DialoguePairEvidence {
   readonly speakerClusterIndex: number;
   readonly addresseeClusterIndex: number;
   readonly evidenceOffset: number;
+  readonly isDirectExplicit?: boolean;
 }
 
 export interface QuotationAttributionPassResult {
   readonly attributions: QuotationAttribution[];
   readonly dialoguePairs: readonly DialoguePairEvidence[];
+  readonly firstSpokeOffsets?: ReadonlyMap<number, number>;
 }
 
 /**
@@ -1419,6 +1469,13 @@ export function attributeQuotationsWithPairs(
   const sceneParticipants = new Map<number, number>();
   const activeSpeakersAndAddressees = new Set<number>();
   let sceneMentionCursor = 0;
+  const firstSpokeOffsets = new Map<number, number>();
+  const recentSceneSpeakers: Array<{
+    readonly clusterIndex: number;
+    readonly endOffset: number;
+    readonly evidenceOffset: number;
+  }> = [];
+  const sceneCoSpeakCounts = new Map<string, number>();
 
   // Causal first-person narrator tracker (multi-cue: narrative/quoted self-introductions,
   // vocative replies on explicit "I" tags and action beats, and "to me" + vocative turns)
@@ -1564,6 +1621,7 @@ export function attributeQuotationsWithPairs(
       activePair = null;
       activeDialoguePair = null;
       sceneParticipants.clear();
+      recentSceneSpeakers.length = 0;
       // Seed scene participants from immediate pre-quote narrative context (up to 600 chars before quote)
       sceneMentionCursor = lowerBoundMentions(mentions, Math.max(0, firstStart - 600));
     }
@@ -1608,6 +1666,7 @@ export function attributeQuotationsWithPairs(
     let attributionConfidence: AttributionConfidence | undefined = undefined;
     let detectedAddressee: number | null = vocatives[0] ?? null;
     let detectedAddresseePronoun: AddresseePronoun | null = null;
+    let detectedAddresseeIsDirectExplicit = false;
     let addressedToMe = false;
     let votedAddresseeForNarrator = false;
     let explicitPronoun: 'he' | 'she' | 'i' | null = null;
@@ -1647,8 +1706,10 @@ export function attributeQuotationsWithPairs(
             }
             if (tag.addresseeClusterIndex !== null) {
               detectedAddressee = tag.addresseeClusterIndex;
+              detectedAddresseeIsDirectExplicit = tag.addresseeIsDirectExplicit === true;
             } else if (tag.addresseePronoun !== null && detectedAddressee === null) {
               detectedAddresseePronoun = tag.addresseePronoun;
+              detectedAddresseeIsDirectExplicit = tag.addresseeIsDirectExplicit === true;
             }
             if (tag.isReplyVerb) {
               isReplyTag = true;
@@ -1684,6 +1745,7 @@ export function attributeQuotationsWithPairs(
         }
         if (tag.addresseeClusterIndex !== null && detectedAddressee === null) {
           detectedAddressee = tag.addresseeClusterIndex;
+          detectedAddresseeIsDirectExplicit = tag.addresseeIsDirectExplicit === true;
           const adItem = postItemsCache.find(
             (it) => it.kind === 'mention' && it.clusterIndex === tag.addresseeClusterIndex,
           );
@@ -1694,6 +1756,7 @@ export function attributeQuotationsWithPairs(
           detectedAddresseePronoun === null
         ) {
           detectedAddresseePronoun = tag.addresseePronoun;
+          detectedAddresseeIsDirectExplicit = tag.addresseeIsDirectExplicit === true;
           const adPrItem = postItemsCache.find(
             (it) => it.kind === 'objPronoun' && it.pronoun === tag.addresseePronoun,
           );
@@ -1733,12 +1796,14 @@ export function attributeQuotationsWithPairs(
         }
         if (tag.addresseeClusterIndex !== null && detectedAddressee === null) {
           detectedAddressee = tag.addresseeClusterIndex;
+          detectedAddresseeIsDirectExplicit = tag.addresseeIsDirectExplicit === true;
         } else if (
           tag.addresseePronoun !== null &&
           detectedAddressee === null &&
           detectedAddresseePronoun === null
         ) {
           detectedAddresseePronoun = tag.addresseePronoun;
+          detectedAddresseeIsDirectExplicit = tag.addresseeIsDirectExplicit === true;
         }
         if (tag.isReplyVerb) {
           isReplyTag = true;
@@ -2004,6 +2069,7 @@ export function attributeQuotationsWithPairs(
       // speaker attribution succeeded in an earlier step (e.g. `Clara turned to Julian. "Wait," she said.`).
       let extraAddressee: number | null = detectedAddressee;
       let extraPronoun: AddresseePronoun | null = detectedAddresseePronoun;
+      let extraAddresseeIsDirectExplicit = detectedAddresseeIsDirectExplicit;
 
       if ((extraAddressee === null && extraPronoun === null || (!addressedToMe && vocatives.length > 0)) && windowEnd > postStart) {
         postItemsCache ??= tokenizeClause(text, postStart, windowEnd, mentions);
@@ -2020,8 +2086,10 @@ export function attributeQuotationsWithPairs(
         if (extraAddressee === null && extraPronoun === null) {
           if (postAddr.clusterIndex !== null) {
             extraAddressee = postAddr.clusterIndex;
+            extraAddresseeIsDirectExplicit = postAddr.isDirectExplicit === true;
           } else if (postAddr.pronoun !== null) {
             extraPronoun = postAddr.pronoun;
+            extraAddresseeIsDirectExplicit = postAddr.isDirectExplicit === true;
           }
         }
       }
@@ -2041,8 +2109,10 @@ export function attributeQuotationsWithPairs(
         if (extraAddressee === null && extraPronoun === null) {
           if (preAddr.clusterIndex !== null) {
             extraAddressee = preAddr.clusterIndex;
+            extraAddresseeIsDirectExplicit = preAddr.isDirectExplicit === true;
           } else if (preAddr.pronoun !== null) {
             extraPronoun = preAddr.pronoun;
+            extraAddresseeIsDirectExplicit = preAddr.isDirectExplicit === true;
           }
         }
       }
@@ -2202,6 +2272,16 @@ export function attributeQuotationsWithPairs(
         }
       }
 
+      // Record causal first-spoke offset for this speaker cluster
+      const speakerPromotedAtNow = clusters[resolvedState.clusterIndex]?.promotedAtOffset ?? firstStart;
+      const causalSpeakerOffset =
+        text.length > 0
+          ? Math.min(text.length - 1, Math.max(firstStart, speakerEvidenceOffset, speakerPromotedAtNow))
+          : 0;
+      if (!firstSpokeOffsets.has(resolvedState.clusterIndex)) {
+        firstSpokeOffsets.set(resolvedState.clusterIndex, causalSpeakerOffset);
+      }
+
       for (const addresseeClusterIndex of turnAddressees) {
         if (!speculativeAddressee) {
           const speakerPromotedAt = clusters[resolvedState.clusterIndex]?.promotedAtOffset ?? firstStart;
@@ -2215,15 +2295,68 @@ export function attributeQuotationsWithPairs(
           );
           const evidenceOffset =
             text.length > 0 ? Math.min(text.length - 1, rawEvidenceOffset) : 0;
+          const isDirectExplicit =
+            addresseeClusterIndex === extraAddressee && extraAddresseeIsDirectExplicit;
           dialoguePairs.push({
             speakerClusterIndex: resolvedState.clusterIndex,
             addresseeClusterIndex,
             evidenceOffset,
+            ...(isDirectExplicit ? { isDirectExplicit: true } : {}),
           });
         }
         sceneParticipants.set(addresseeClusterIndex, windowEnd);
         if (addresseeConfidence === 'high' || addresseeConfidence === 'medium') {
           activeSpeakersAndAddressees.add(addresseeClusterIndex);
+        }
+      }
+
+      // Multi-participant scene co-speaking: when two confident speakers take turns in the
+      // same scene (without a scene break, within 16 turns and 6000 chars) at least twice,
+      // record a corroborated dialogue pair so 3+ participant conversations are captured.
+      if (attributionConfidence === 'high' || attributionConfidence === 'medium') {
+        const seenPartnersThisTurn = new Set<number>();
+        for (let rIdx = recentSceneSpeakers.length - 1; rIdx >= 0; rIdx -= 1) {
+          const prev = recentSceneSpeakers[rIdx]!;
+          if (firstStart - prev.endOffset > 6000) break;
+          if (
+            prev.clusterIndex === resolvedState.clusterIndex ||
+            seenPartnersThisTurn.has(prev.clusterIndex)
+          ) {
+            continue;
+          }
+          seenPartnersThisTurn.add(prev.clusterIndex);
+          const lo = Math.min(resolvedState.clusterIndex, prev.clusterIndex);
+          const hi = Math.max(resolvedState.clusterIndex, prev.clusterIndex);
+          const pairKey = `${lo}|${hi}`;
+          const nextCount = (sceneCoSpeakCounts.get(pairKey) ?? 0) + 1;
+          sceneCoSpeakCounts.set(pairKey, nextCount);
+          if (
+            nextCount >= 2 &&
+            !turnAddressees.has(prev.clusterIndex) &&
+            getCausalClusterState(clusters, prev.clusterIndex, windowEnd) !== null
+          ) {
+            const partnerPromotedAt = clusters[prev.clusterIndex]?.promotedAtOffset ?? firstStart;
+            const rawCoOffset = Math.max(
+              causalSpeakerOffset,
+              prev.evidenceOffset,
+              partnerPromotedAt,
+            );
+            const coEvidenceOffset =
+              text.length > 0 ? Math.min(text.length - 1, rawCoOffset) : 0;
+            dialoguePairs.push({
+              speakerClusterIndex: resolvedState.clusterIndex,
+              addresseeClusterIndex: prev.clusterIndex,
+              evidenceOffset: coEvidenceOffset,
+            });
+          }
+        }
+        recentSceneSpeakers.push({
+          clusterIndex: resolvedState.clusterIndex,
+          endOffset: lastEnd,
+          evidenceOffset: causalSpeakerOffset,
+        });
+        if (recentSceneSpeakers.length > 16) {
+          recentSceneSpeakers.shift();
         }
       }
 
@@ -2306,5 +2439,5 @@ export function attributeQuotationsWithPairs(
     lastParagraphIdx = endParaIdx;
   }
 
-  return { attributions: results, dialoguePairs };
+  return { attributions: results, dialoguePairs, firstSpokeOffsets };
 }
