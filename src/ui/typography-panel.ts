@@ -1,9 +1,4 @@
 import {
-  ANTHROPIC_MODEL_OPTIONS,
-  DEFAULT_ANTHROPIC_MODEL,
-  normalizeAnthropicModel,
-} from '../ai/anthropic-models';
-import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_PROVIDER,
   IMAGE_PROVIDER_OPTIONS,
@@ -14,6 +9,26 @@ import {
   normalizeImageProvider,
   type SelectableImageProviderId,
 } from '../ai/image-types';
+import {
+  DEFAULT_LOCAL_AI_HOST,
+  DEFAULT_LOCAL_AI_PORT,
+  DEFAULT_TEXT_AI_PROVIDER,
+  LM_STUDIO_DEFAULT_PORT,
+  MAX_LOCAL_AI_PORT,
+  MIN_LOCAL_AI_PORT,
+  TEXT_AI_PROVIDER_OPTIONS,
+  getTextAiHostLabel,
+  getTextAiProviderDisplayName,
+  getTextAiProviderOption,
+  normalizeLocalAiHost,
+  normalizeLocalAiPort,
+  normalizeTextAiModel,
+  normalizeTextAiProvider,
+  providerRequiresApiKey,
+  validateAndNormalizeCustomBaseUrl,
+  type LocalAiHost,
+} from '../ai/text-provider-catalog';
+import type { SelectableAiProviderId } from '../ai/types';
 import {
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -36,7 +51,12 @@ export interface AiSettingsViewState {
   readonly enabled: boolean;
   readonly hasKey: boolean;
   readonly maskedKey: string;
+  readonly provider?: SelectableAiProviderId;
   readonly model?: string;
+  readonly localHost?: LocalAiHost;
+  readonly localPort?: number;
+  readonly customBaseUrl?: string;
+  readonly customOriginAcknowledged?: boolean;
   readonly testState?: AiKeyTestViewState;
   readonly requestCount?: number;
 }
@@ -57,7 +77,11 @@ export interface TypographyPanelCallbacks {
   readonly onSaveAiKey?: (apiKey: string) => void;
   readonly onRemoveAiKey?: () => void;
   readonly onToggleAiEnabled?: (enabled: boolean) => void;
+  readonly onSelectAiProvider?: (provider: SelectableAiProviderId) => void;
   readonly onSelectAiModel?: (model: string) => void;
+  readonly onChangeLocalAiConfig?: (config: { readonly host: LocalAiHost; readonly port: number }) => void;
+  readonly onSaveCustomAiUrl?: (baseUrl: string) => void;
+  readonly onAcknowledgeCustomAiOrigin?: (origin: string, acknowledged: boolean) => void;
   readonly onTestAiKey?: () => void;
   readonly onSaveIllustrationKey?: (apiKey: string) => void;
   readonly onRemoveIllustrationKey?: () => void;
@@ -162,14 +186,24 @@ export function createTypographyPanel(
     enabled: boolean;
     hasKey: boolean;
     maskedKey: string;
+    provider: SelectableAiProviderId;
     model: string;
+    localHost: LocalAiHost;
+    localPort: number;
+    customBaseUrl: string;
+    customOriginAcknowledged: boolean;
     testState: AiKeyTestViewState;
     requestCount: number;
   } = {
     enabled: false,
     hasKey: false,
     maskedKey: '',
-    model: DEFAULT_ANTHROPIC_MODEL,
+    provider: DEFAULT_TEXT_AI_PROVIDER,
+    model: getTextAiProviderOption(DEFAULT_TEXT_AI_PROVIDER).defaultModel,
+    localHost: DEFAULT_LOCAL_AI_HOST,
+    localPort: DEFAULT_LOCAL_AI_PORT,
+    customBaseUrl: '',
+    customOriginAcknowledged: false,
     testState: { status: 'idle', message: '' },
     requestCount: 0,
   };
@@ -383,18 +417,28 @@ export function createTypographyPanel(
   const aiDisclosureList = document.createElement('ul');
   aiDisclosureList.className = 'ai-disclosure-list';
 
-  const disclosureItems: ReadonlyArray<{ readonly lead: string; readonly detail: string }> = [
+  const aiDisclosureRecipient = document.createElement('span');
+  aiDisclosureRecipient.id = 'ai-disclosure-recipient';
+
+  const aiDisclosureCost = document.createElement('span');
+  aiDisclosureCost.id = 'ai-disclosure-cost';
+
+  const disclosureItems: ReadonlyArray<{
+    readonly lead: string;
+    readonly detail?: string;
+    readonly detailEl?: HTMLSpanElement;
+  }> = [
     {
       lead: 'What is sent: ',
       detail: 'Only chapter text up to your reading position and characters found so far — never unread pages.',
     },
     {
       lead: 'To whom: ',
-      detail: 'Directly from this browser to Anthropic (api.anthropic.com). Katha has no server.',
+      detailEl: aiDisclosureRecipient,
     },
     {
       lead: 'Cost: ',
-      detail: 'Requests bill your own Anthropic account and cost you money.',
+      detailEl: aiDisclosureCost,
     },
     {
       lead: 'Stored locally: ',
@@ -406,24 +450,352 @@ export function createTypographyPanel(
     const li = document.createElement('li');
     const strong = document.createElement('strong');
     strong.textContent = item.lead;
-    const textSpan = document.createElement('span');
-    textSpan.textContent = item.detail;
+    const textSpan = item.detailEl ?? document.createElement('span');
+    if (item.detail !== undefined) {
+      textSpan.textContent = item.detail;
+    }
     li.append(strong, textSpan);
     aiDisclosureList.append(li);
   }
 
   aiDisclosure.append(aiDisclosureTitle, aiDisclosureList);
 
-  const aiModelField = createSelectField(
-    'ai-model-select',
-    'Model',
-    ANTHROPIC_MODEL_OPTIONS.map((option) => ({ value: option.id, label: option.label })),
-    DEFAULT_ANTHROPIC_MODEL,
-    (model) => {
-      aiState = { ...aiState, model: normalizeAnthropicModel(model) };
-      callbacks.onSelectAiModel?.(aiState.model);
+  const aiSelfHostedNote = document.createElement('p');
+  aiSelfHostedNote.id = 'ai-self-hosted-note';
+  aiSelfHostedNote.className = 'ai-self-hosted-note';
+  aiSelfHostedNote.textContent =
+    'Presets and Local model are shortcuts. Choose Custom (OpenAI-compatible) for any HTTPS OpenAI-compatible server (or http://localhost / http://127.0.0.1).';
+
+  const aiProviderField = createSelectField(
+    'ai-provider-select',
+    'AI provider',
+    TEXT_AI_PROVIDER_OPTIONS.map((option) => ({ value: option.id, label: option.label })),
+    DEFAULT_TEXT_AI_PROVIDER,
+    (provider) => {
+      const normalizedProvider = normalizeTextAiProvider(provider);
+      const nextModel = getTextAiProviderOption(normalizedProvider).defaultModel;
+      const providerChanged = normalizedProvider !== aiState.provider;
+      aiState = {
+        ...aiState,
+        provider: normalizedProvider,
+        model: nextModel,
+        ...(providerChanged
+          ? {
+              enabled: false,
+              hasKey: false,
+              maskedKey: '',
+              testState: { status: 'idle', message: '' },
+            }
+          : {}),
+      };
+      clearAiKeyError();
+      syncAiStates();
+      callbacks.onSelectAiProvider?.(normalizedProvider);
     },
   );
+
+  // Local model host/port configuration and setup help (shown only when provider === 'local')
+  const aiLocalConfig = document.createElement('div');
+  aiLocalConfig.id = 'ai-local-config';
+  aiLocalConfig.className = 'ai-local-config';
+  aiLocalConfig.hidden = true;
+
+  const aiLocalRow = document.createElement('div');
+  aiLocalRow.className = 'ai-local-row';
+
+  const aiLocalHostField = createSelectField<LocalAiHost>(
+    'ai-local-host',
+    'Local host',
+    [
+      { value: 'localhost', label: 'http://localhost' },
+      { value: '127.0.0.1', label: 'http://127.0.0.1' },
+    ],
+    DEFAULT_LOCAL_AI_HOST,
+    (host) => {
+      const normalizedHost = normalizeLocalAiHost(host);
+      aiState = { ...aiState, localHost: normalizedHost };
+      syncAiStates();
+      callbacks.onChangeLocalAiConfig?.({ host: normalizedHost, port: aiState.localPort });
+    },
+  );
+
+  const aiLocalPortGroup = document.createElement('div');
+  aiLocalPortGroup.className = 'typography-field';
+
+  const aiLocalPortLabel = document.createElement('label');
+  aiLocalPortLabel.htmlFor = 'ai-local-port';
+  aiLocalPortLabel.className = 'typography-label';
+  aiLocalPortLabel.textContent = 'Local port';
+
+  const aiLocalPortInput = document.createElement('input');
+  aiLocalPortInput.id = 'ai-local-port';
+  aiLocalPortInput.type = 'number';
+  aiLocalPortInput.className = 'ai-key-input ai-local-port-input';
+  aiLocalPortInput.min = String(MIN_LOCAL_AI_PORT);
+  aiLocalPortInput.max = String(MAX_LOCAL_AI_PORT);
+  aiLocalPortInput.step = '1';
+  aiLocalPortInput.value = String(DEFAULT_LOCAL_AI_PORT);
+  aiLocalPortInput.setAttribute('aria-describedby', 'ai-local-help ai-local-port-error');
+
+  const aiLocalPortError = document.createElement('p');
+  aiLocalPortError.id = 'ai-local-port-error';
+  aiLocalPortError.className = 'ai-key-error';
+  aiLocalPortError.setAttribute('role', 'alert');
+  aiLocalPortError.hidden = true;
+
+  aiLocalPortGroup.append(aiLocalPortLabel, aiLocalPortInput);
+  aiLocalRow.append(aiLocalHostField.group, aiLocalPortGroup);
+
+  const aiLocalHelp = document.createElement('div');
+  aiLocalHelp.id = 'ai-local-help';
+  aiLocalHelp.className = 'ai-local-help';
+
+  const kathaOrigin =
+    typeof window !== 'undefined' && typeof window.location?.origin === 'string' && window.location.origin !== 'null'
+      ? window.location.origin
+      : 'https://your-katha-origin';
+
+  const aiLocalHelpTitle = document.createElement('p');
+  aiLocalHelpTitle.className = 'ai-disclosure-title';
+  aiLocalHelpTitle.textContent = 'Local model setup (Ollama or LM Studio):';
+
+  const aiLocalHelpList = document.createElement('ul');
+  aiLocalHelpList.className = 'ai-disclosure-list';
+
+  const ollamaHelpItem = document.createElement('li');
+  const ollamaLead = document.createElement('strong');
+  ollamaLead.textContent = `Ollama (default port ${DEFAULT_LOCAL_AI_PORT}): `;
+  const ollamaDetail = document.createElement('span');
+  ollamaDetail.textContent = `Allow browser requests from Katha by starting Ollama with `;
+  const ollamaCmd = document.createElement('code');
+  ollamaCmd.className = 'ai-local-code';
+  ollamaCmd.textContent = `OLLAMA_ORIGINS="${kathaOrigin}" ollama serve`;
+  ollamaHelpItem.append(ollamaLead, ollamaDetail, ollamaCmd);
+
+  const lmStudioHelpItem = document.createElement('li');
+  const lmStudioLead = document.createElement('strong');
+  lmStudioLead.textContent = `LM Studio (default port ${LM_STUDIO_DEFAULT_PORT}): `;
+  const lmStudioDetail = document.createElement('span');
+  lmStudioDetail.textContent =
+    'Start the Local Server with CORS enabled, then enter the loaded model name below.';
+  lmStudioHelpItem.append(lmStudioLead, lmStudioDetail);
+
+  aiLocalHelpList.append(ollamaHelpItem, lmStudioHelpItem);
+  aiLocalHelp.append(aiLocalHelpTitle, aiLocalHelpList);
+  aiLocalConfig.append(aiLocalRow, aiLocalPortError, aiLocalHelp);
+
+  // Custom OpenAI-compatible endpoint configuration (shown only when provider === 'custom')
+  const aiCustomConfig = document.createElement('div');
+  aiCustomConfig.id = 'ai-custom-config';
+  aiCustomConfig.className = 'ai-custom-config';
+  aiCustomConfig.hidden = true;
+
+  const aiCustomUrlForm = document.createElement('form');
+  aiCustomUrlForm.id = 'ai-custom-url-form';
+  aiCustomUrlForm.className = 'ai-key-form';
+  aiCustomUrlForm.setAttribute('novalidate', '');
+
+  const aiCustomUrlLabel = document.createElement('label');
+  aiCustomUrlLabel.htmlFor = 'ai-custom-url-input';
+  aiCustomUrlLabel.className = 'typography-label';
+  aiCustomUrlLabel.textContent = 'Custom base URL';
+
+  const aiCustomUrlInput = document.createElement('input');
+  aiCustomUrlInput.id = 'ai-custom-url-input';
+  aiCustomUrlInput.type = 'url';
+  aiCustomUrlInput.className = 'ai-key-input';
+  aiCustomUrlInput.setAttribute('autocomplete', 'off');
+  aiCustomUrlInput.setAttribute('spellcheck', 'false');
+  aiCustomUrlInput.setAttribute('autocapitalize', 'off');
+  aiCustomUrlInput.setAttribute('placeholder', 'https://api.example.com/v1');
+  aiCustomUrlInput.setAttribute('aria-describedby', 'ai-custom-origin-preview ai-custom-url-error');
+
+  const aiCustomOriginPreview = document.createElement('p');
+  aiCustomOriginPreview.id = 'ai-custom-origin-preview';
+  aiCustomOriginPreview.className = 'ai-custom-origin-preview';
+  aiCustomOriginPreview.setAttribute('aria-live', 'polite');
+  aiCustomOriginPreview.hidden = true;
+
+  const aiCustomUrlError = document.createElement('p');
+  aiCustomUrlError.id = 'ai-custom-url-error';
+  aiCustomUrlError.className = 'ai-key-error';
+  aiCustomUrlError.setAttribute('role', 'alert');
+  aiCustomUrlError.hidden = true;
+
+  const aiCustomUrlActions = document.createElement('div');
+  aiCustomUrlActions.className = 'ai-key-actions';
+
+  const aiSaveCustomUrlButton = document.createElement('button');
+  aiSaveCustomUrlButton.id = 'ai-save-custom-url';
+  aiSaveCustomUrlButton.type = 'submit';
+  aiSaveCustomUrlButton.className = 'button primary-button';
+  aiSaveCustomUrlButton.textContent = 'Save URL';
+
+  aiCustomUrlActions.append(aiSaveCustomUrlButton);
+  aiCustomUrlForm.append(
+    aiCustomUrlLabel,
+    aiCustomUrlInput,
+    aiCustomOriginPreview,
+    aiCustomUrlError,
+    aiCustomUrlActions,
+  );
+
+  const aiCustomNotice = document.createElement('div');
+  aiCustomNotice.id = 'ai-custom-first-request-notice';
+  aiCustomNotice.className = 'ai-custom-notice';
+  aiCustomNotice.hidden = true;
+
+  const aiCustomNoticeText = document.createElement('p');
+  aiCustomNoticeText.id = 'ai-custom-notice-text';
+  aiCustomNoticeText.className = 'ai-custom-notice-text';
+
+  const aiCustomConsentField = document.createElement('div');
+  aiCustomConsentField.className = 'ai-enable-field';
+
+  const aiCustomConsentCheckbox = document.createElement('input');
+  aiCustomConsentCheckbox.id = 'ai-custom-consent-checkbox';
+  aiCustomConsentCheckbox.type = 'checkbox';
+  aiCustomConsentCheckbox.className = 'ai-enable-checkbox';
+  aiCustomConsentCheckbox.checked = false;
+  aiCustomConsentCheckbox.setAttribute('aria-describedby', aiCustomNoticeText.id);
+
+  const aiCustomConsentLabel = document.createElement('label');
+  aiCustomConsentLabel.htmlFor = aiCustomConsentCheckbox.id;
+  aiCustomConsentLabel.className = 'ai-enable-label';
+  aiCustomConsentLabel.textContent = 'I understand the text read so far will be sent to this server';
+
+  aiCustomConsentField.append(aiCustomConsentCheckbox, aiCustomConsentLabel);
+  aiCustomNotice.append(aiCustomNoticeText, aiCustomConsentField);
+  aiCustomConfig.append(aiCustomUrlForm, aiCustomNotice);
+
+  const updateCustomUrlPreview = (rawValue: string): void => {
+    const trimmed = rawValue.trim();
+    if (trimmed.length === 0) {
+      aiCustomOriginPreview.textContent = '';
+      aiCustomOriginPreview.hidden = true;
+      aiCustomUrlError.textContent = '';
+      aiCustomUrlError.hidden = true;
+      aiCustomUrlInput.removeAttribute('aria-invalid');
+      return;
+    }
+    const validated = validateAndNormalizeCustomBaseUrl(trimmed);
+    if (validated.ok) {
+      aiCustomUrlError.textContent = '';
+      aiCustomUrlError.hidden = true;
+      aiCustomUrlInput.removeAttribute('aria-invalid');
+      aiCustomOriginPreview.textContent = `Final origin: ${validated.origin} (requests go to ${validated.endpointUrl})`;
+      aiCustomOriginPreview.hidden = false;
+    } else {
+      aiCustomOriginPreview.textContent = '';
+      aiCustomOriginPreview.hidden = true;
+      aiCustomUrlError.textContent = validated.message;
+      aiCustomUrlError.hidden = false;
+      aiCustomUrlInput.setAttribute('aria-invalid', 'true');
+    }
+  };
+
+  aiCustomUrlInput.addEventListener('input', () => {
+    updateCustomUrlPreview(aiCustomUrlInput.value);
+  });
+
+  aiCustomUrlForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const validated = validateAndNormalizeCustomBaseUrl(aiCustomUrlInput.value);
+    if (!validated.ok) {
+      aiCustomOriginPreview.textContent = '';
+      aiCustomOriginPreview.hidden = true;
+      aiCustomUrlError.textContent = validated.message;
+      aiCustomUrlError.hidden = false;
+      aiCustomUrlInput.setAttribute('aria-invalid', 'true');
+      aiCustomUrlInput.focus();
+      return;
+    }
+    aiCustomUrlError.textContent = '';
+    aiCustomUrlError.hidden = true;
+    aiCustomUrlInput.removeAttribute('aria-invalid');
+    aiCustomUrlInput.value = validated.normalizedBaseUrl;
+    aiCustomOriginPreview.textContent = `Final origin: ${validated.origin} (requests go to ${validated.endpointUrl})`;
+    aiCustomOriginPreview.hidden = false;
+    callbacks.onSaveCustomAiUrl?.(validated.normalizedBaseUrl);
+  });
+
+  aiCustomConsentCheckbox.addEventListener('change', () => {
+    const validated = validateAndNormalizeCustomBaseUrl(aiState.customBaseUrl);
+    if (!validated.ok) {
+      aiCustomConsentCheckbox.checked = false;
+      return;
+    }
+    callbacks.onAcknowledgeCustomAiOrigin?.(validated.origin, aiCustomConsentCheckbox.checked);
+  });
+
+  // Free-text model field with suggested current models (<datalist>)
+  const aiModelGroup = document.createElement('div');
+  aiModelGroup.className = 'typography-field';
+
+  const aiModelLabel = document.createElement('label');
+  aiModelLabel.htmlFor = 'ai-model-input';
+  aiModelLabel.className = 'typography-label';
+  aiModelLabel.textContent = 'Model';
+
+  const aiModelInput = document.createElement('input');
+  aiModelInput.id = 'ai-model-input';
+  aiModelInput.type = 'text';
+  aiModelInput.className = 'ai-key-input ai-model-input';
+  aiModelInput.setAttribute('list', 'ai-model-suggestions');
+  aiModelInput.setAttribute('autocomplete', 'off');
+  aiModelInput.setAttribute('spellcheck', 'false');
+  aiModelInput.setAttribute('autocapitalize', 'off');
+  aiModelInput.value = getTextAiProviderOption(DEFAULT_TEXT_AI_PROVIDER).defaultModel;
+
+  const aiModelDatalist = document.createElement('datalist');
+  aiModelDatalist.id = 'ai-model-suggestions';
+
+  const populateAiModelSuggestions = (provider: SelectableAiProviderId): void => {
+    const providerOption = getTextAiProviderOption(provider);
+    const optionNodes = providerOption.suggestedModels.map((m) => {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      return opt;
+    });
+    if (typeof aiModelDatalist.replaceChildren === 'function') {
+      aiModelDatalist.replaceChildren(...optionNodes);
+    } else {
+      const stubChildren = (aiModelDatalist as unknown as { children?: unknown[] }).children;
+      if (Array.isArray(stubChildren)) {
+        stubChildren.length = 0;
+      }
+      aiModelDatalist.append(...optionNodes);
+    }
+    aiModelInput.setAttribute('placeholder', providerOption.defaultModel);
+  };
+
+  aiModelInput.addEventListener('change', () => {
+    const normalizedModel = normalizeTextAiModel(aiState.provider, aiModelInput.value);
+    aiState = { ...aiState, model: normalizedModel };
+    aiModelInput.value = normalizedModel;
+    callbacks.onSelectAiModel?.(normalizedModel);
+  });
+
+  aiLocalPortInput.addEventListener('change', () => {
+    const raw = aiLocalPortInput.value.trim();
+    const parsed = Number.parseInt(raw, 10);
+    if (!/^\d{1,5}$/.test(raw) || parsed < MIN_LOCAL_AI_PORT || parsed > MAX_LOCAL_AI_PORT) {
+      aiLocalPortError.textContent = `Enter a port number between ${MIN_LOCAL_AI_PORT} and ${MAX_LOCAL_AI_PORT}.`;
+      aiLocalPortError.hidden = false;
+      aiLocalPortInput.setAttribute('aria-invalid', 'true');
+      return;
+    }
+    aiLocalPortError.textContent = '';
+    aiLocalPortError.hidden = true;
+    aiLocalPortInput.removeAttribute('aria-invalid');
+    aiState = { ...aiState, localPort: parsed };
+    aiLocalPortInput.value = String(parsed);
+    syncAiStates();
+    callbacks.onChangeLocalAiConfig?.({ host: aiState.localHost, port: parsed });
+  });
+
+  aiModelGroup.append(aiModelLabel, aiModelInput, aiModelDatalist);
 
   const aiSavedKeyBox = document.createElement('div');
   aiSavedKeyBox.id = 'ai-saved-key-box';
@@ -515,7 +887,17 @@ export function createTypographyPanel(
   aiKeyActions.append(aiSaveButton, aiRemoveButton);
   aiKeyForm.append(aiKeyLabel, aiKeyInput, aiKeyError, aiKeyActions);
 
-  aiSettings.append(aiEnableField, aiDisclosure, aiSavedKeyBox, aiKeyForm, aiModelField.group);
+  aiSettings.append(
+    aiEnableField,
+    aiDisclosure,
+    aiProviderField.group,
+    aiLocalConfig,
+    aiCustomConfig,
+    aiModelGroup,
+    aiSavedKeyBox,
+    aiKeyForm,
+    aiSelfHostedNote,
+  );
 
   // Illustrations subsection inside Settings › AI (off by default, reader chooses provider & model + BYO key)
   const illustrationsSection = document.createElement('section');
@@ -877,17 +1259,101 @@ export function createTypographyPanel(
   aiTab.addEventListener('keydown', handleTabKeydown);
 
   const syncAiStates = (): void => {
-    const effectiveEnabled = aiState.hasKey && aiState.enabled;
+    const providerOption = getTextAiProviderOption(aiState.provider);
+    const providerName = getTextAiProviderDisplayName(aiState.provider);
+    const requiresKey = providerRequiresApiKey(aiState.provider);
+    const isLocal = aiState.provider === 'local';
+    const isCustom = aiState.provider === 'custom';
+    const customValidated = isCustom
+      ? validateAndNormalizeCustomBaseUrl(aiState.customBaseUrl)
+      : null;
+    const hasValidCustomUrl = customValidated !== null && customValidated.ok;
+    const customOrigin = customValidated && customValidated.ok ? customValidated.origin : '';
+    const customReady = hasValidCustomUrl && aiState.customOriginAcknowledged;
+    const canEnable = isCustom ? customReady : !requiresKey || aiState.hasKey;
+    const effectiveEnabled = canEnable && aiState.enabled;
+
     aiEnableCheckbox.checked = effectiveEnabled;
-    aiEnableCheckbox.disabled = !aiState.hasKey;
-    aiModelField.select.value = normalizeAnthropicModel(aiState.model);
+    aiEnableCheckbox.disabled = !canEnable;
+
+    aiProviderField.select.value = aiState.provider;
+    aiLocalConfig.hidden = !isLocal;
+    aiLocalHostField.select.value = aiState.localHost;
+    aiLocalPortInput.value = String(aiState.localPort);
+
+    aiCustomConfig.hidden = !isCustom;
+    if (isCustom) {
+      if (aiCustomUrlInput.value.trim() === '' && aiState.customBaseUrl.length > 0) {
+        aiCustomUrlInput.value = aiState.customBaseUrl;
+      }
+      if (hasValidCustomUrl && aiCustomUrlInput.value.trim() === aiState.customBaseUrl) {
+        aiCustomOriginPreview.textContent = `Final origin: ${customOrigin} (requests go to ${customValidated.endpointUrl})`;
+        aiCustomOriginPreview.hidden = false;
+        aiCustomUrlError.textContent = '';
+        aiCustomUrlError.hidden = true;
+        aiCustomUrlInput.removeAttribute('aria-invalid');
+      }
+      if (hasValidCustomUrl) {
+        aiCustomNotice.hidden = false;
+        aiCustomNoticeText.textContent = `Before your first request to ${customOrigin}: the book text you have read so far (never unread pages) will be sent directly to ${customOrigin}.`;
+        aiCustomConsentLabel.textContent = `I understand the text read so far will be sent to ${customOrigin}`;
+        aiCustomConsentCheckbox.checked = aiState.customOriginAcknowledged;
+        aiCustomConsentCheckbox.disabled = false;
+      } else {
+        aiCustomNotice.hidden = true;
+        aiCustomConsentCheckbox.checked = false;
+        aiCustomConsentCheckbox.disabled = true;
+      }
+    }
+
+    populateAiModelSuggestions(aiState.provider);
+    aiModelInput.value = normalizeTextAiModel(aiState.provider, aiState.model);
     aiRequestCount.textContent = `AI requests this session: ${aiState.requestCount}`;
 
-    if (!aiState.hasKey) {
-      aiStatus.textContent = 'Status: Off — no API key saved.';
-      aiSavedKeyBox.hidden = true;
-      aiSavedKeyMask.textContent = '';
-      aiRemoveButton.hidden = true;
+    const hostLabel = getTextAiHostLabel(aiState.provider, {
+      host: aiState.localHost,
+      port: aiState.localPort,
+      customBaseUrl: aiState.customBaseUrl,
+    });
+    aiDisclosureRecipient.textContent = `Directly from this browser to ${hostLabel}. Katha has no server.`;
+    aiDisclosureCost.textContent = isLocal
+      ? 'Runs on your own machine using your local model server (no cloud API billing).'
+      : isCustom
+        ? 'Requests go directly to your custom server and follow its own billing and privacy terms.'
+        : `Requests bill your own ${providerName} account and cost you money.`;
+
+    aiKeyLabel.textContent = isLocal
+      ? 'Local server API key (optional)'
+      : isCustom
+        ? hasValidCustomUrl
+          ? `API key for ${customOrigin} (optional)`
+          : 'Custom endpoint API key (save a base URL first)'
+        : `${providerName} API key`;
+    aiKeyInput.setAttribute('placeholder', providerOption.keyPlaceholder);
+    aiKeyInput.disabled = isCustom && !hasValidCustomUrl;
+    aiSaveButton.disabled = isCustom && !hasValidCustomUrl;
+
+    aiTestKeyNote.textContent = isLocal
+      ? `Testing sends one small request to ${hostLabel} to verify the connection.`
+      : isCustom
+        ? hasValidCustomUrl
+          ? `Stored only in this browser and sent only to ${customOrigin}. Testing sends one small request to ${customOrigin}.`
+          : 'Save a valid custom base URL and acknowledge the notice above before testing.'
+        : `Stored only in this browser. Testing sends one small request to ${providerName} and bills your account.`;
+
+    const canTest = isCustom ? customReady : aiState.hasKey || !requiresKey;
+    if (!canTest) {
+      aiStatus.textContent = isCustom
+        ? hasValidCustomUrl
+          ? `Status: Off — confirm the notice for ${customOrigin} before sending requests.`
+          : 'Status: Off — save a custom base URL first.'
+        : 'Status: Off — no API key saved.';
+      aiSavedKeyBox.hidden = !(isCustom && aiState.hasKey && hasValidCustomUrl);
+      aiSavedKeyMask.textContent =
+        isCustom && aiState.hasKey && hasValidCustomUrl
+          ? `Saved key for ${customOrigin}: ${aiState.maskedKey}`
+          : '';
+      aiRemoveButton.hidden = !(isCustom && aiState.hasKey && hasValidCustomUrl);
       aiTestButton.disabled = true;
       aiTestButton.textContent = 'Test key';
       aiTestButton.removeAttribute('aria-disabled');
@@ -897,12 +1363,32 @@ export function createTypographyPanel(
       aiTestError.textContent = '';
       aiTestError.hidden = true;
     } else {
-      aiStatus.textContent = effectiveEnabled
-        ? `Status: On — Anthropic (${aiState.maskedKey}).`
-        : `Status: Off — Anthropic key saved (${aiState.maskedKey}).`;
-      aiSavedKeyMask.textContent = `Saved key: ${aiState.maskedKey}`;
+      if (isLocal && !aiState.hasKey) {
+        aiStatus.textContent = effectiveEnabled
+          ? `Status: On — ${providerName} (${aiState.localHost}:${aiState.localPort}).`
+          : `Status: Off — ${providerName} (${aiState.localHost}:${aiState.localPort}).`;
+        aiSavedKeyMask.textContent = 'No API key required for local models (optional).';
+        aiRemoveButton.hidden = true;
+      } else if (isCustom && !aiState.hasKey) {
+        aiStatus.textContent = effectiveEnabled
+          ? `Status: On — ${providerName} (${customOrigin}).`
+          : `Status: Off — ${providerName} (${customOrigin}).`;
+        aiSavedKeyMask.textContent = `No API key saved for ${customOrigin} (optional).`;
+        aiRemoveButton.hidden = true;
+      } else if (isCustom && aiState.hasKey) {
+        aiStatus.textContent = effectiveEnabled
+          ? `Status: On — ${providerName} (${customOrigin}, ${aiState.maskedKey}).`
+          : `Status: Off — ${providerName} (${customOrigin}, ${aiState.maskedKey}).`;
+        aiSavedKeyMask.textContent = `Saved key for ${customOrigin}: ${aiState.maskedKey}`;
+        aiRemoveButton.hidden = false;
+      } else {
+        aiStatus.textContent = effectiveEnabled
+          ? `Status: On — ${providerName} (${aiState.maskedKey}).`
+          : `Status: Off — ${providerName} key saved (${aiState.maskedKey}).`;
+        aiSavedKeyMask.textContent = `Saved key: ${aiState.maskedKey}`;
+        aiRemoveButton.hidden = false;
+      }
       aiSavedKeyBox.hidden = false;
-      aiRemoveButton.hidden = false;
 
       const { status, message } = aiState.testState;
       if (status === 'testing') {
@@ -912,7 +1398,7 @@ export function createTypographyPanel(
         aiTestButton.setAttribute('aria-busy', 'true');
         aiTestError.textContent = '';
         aiTestError.hidden = true;
-        aiTestStatus.textContent = message || 'Testing Anthropic API key…';
+        aiTestStatus.textContent = message || `Testing ${providerName} connection…`;
         aiTestStatus.hidden = false;
       } else if (status === 'success') {
         aiTestButton.disabled = false;
@@ -1070,14 +1556,30 @@ export function createTypographyPanel(
   });
 
   aiTestButton.addEventListener('click', () => {
-    if (!aiState.hasKey || aiState.testState.status === 'testing') {
+    const customValidated =
+      aiState.provider === 'custom'
+        ? validateAndNormalizeCustomBaseUrl(aiState.customBaseUrl)
+        : null;
+    const canTest =
+      aiState.provider === 'custom'
+        ? customValidated !== null && customValidated.ok && aiState.customOriginAcknowledged
+        : aiState.hasKey || !providerRequiresApiKey(aiState.provider);
+    if (!canTest || aiState.testState.status === 'testing') {
       return;
     }
     callbacks.onTestAiKey?.();
   });
 
   aiEnableCheckbox.addEventListener('change', () => {
-    if (!aiState.hasKey) {
+    const customValidated =
+      aiState.provider === 'custom'
+        ? validateAndNormalizeCustomBaseUrl(aiState.customBaseUrl)
+        : null;
+    const canEnable =
+      aiState.provider === 'custom'
+        ? customValidated !== null && customValidated.ok && aiState.customOriginAcknowledged
+        : aiState.hasKey || !providerRequiresApiKey(aiState.provider);
+    if (!canEnable) {
       aiEnableCheckbox.checked = false;
       return;
     }
@@ -1097,7 +1599,8 @@ export function createTypographyPanel(
     event.preventDefault();
     const trimmed = aiKeyInput.value.trim();
     if (trimmed.length === 0) {
-      aiKeyError.textContent = 'Enter an Anthropic API key before saving.';
+      const providerName = getTextAiProviderDisplayName(aiState.provider);
+      aiKeyError.textContent = `Enter a ${providerName} API key before saving.`;
       aiKeyError.hidden = false;
       aiKeyInput.setAttribute('aria-invalid', 'true');
       aiKeyInput.focus();
@@ -1221,19 +1724,47 @@ export function createTypographyPanel(
       syncControlStates();
     },
     setAiSettings(state: AiSettingsViewState): void {
+      const provider = normalizeTextAiProvider(state.provider ?? aiState.provider);
+      const model = normalizeTextAiModel(provider, state.model ?? aiState.model);
+      const localHost = normalizeLocalAiHost(state.localHost ?? aiState.localHost);
+      const localPort = normalizeLocalAiPort(state.localPort ?? aiState.localPort);
+      const customBaseUrl =
+        state.customBaseUrl !== undefined ? state.customBaseUrl : aiState.customBaseUrl;
+      const customOriginAcknowledged =
+        state.customOriginAcknowledged !== undefined
+          ? state.customOriginAcknowledged
+          : aiState.customOriginAcknowledged;
+      const customValidated =
+        provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+      const canEnable =
+        provider === 'custom'
+          ? customValidated !== null && customValidated.ok && customOriginAcknowledged
+          : state.hasKey || !providerRequiresApiKey(provider);
+      const providerChanged = provider !== aiState.provider;
+      const customUrlChanged = customBaseUrl !== aiState.customBaseUrl;
       aiState = {
-        enabled: state.hasKey && state.enabled,
+        enabled: canEnable && state.enabled,
         hasKey: state.hasKey,
         maskedKey: state.hasKey ? state.maskedKey : '',
-        model: normalizeAnthropicModel(state.model ?? aiState.model),
-        testState: state.hasKey
-          ? (state.testState ?? { status: 'idle', message: '' })
-          : { status: 'idle', message: '' },
+        provider,
+        model,
+        localHost,
+        localPort,
+        customBaseUrl,
+        customOriginAcknowledged,
+        testState:
+          state.testState ??
+          (canEnable && !providerChanged && !customUrlChanged
+            ? aiState.testState
+            : { status: 'idle', message: '' }),
         requestCount:
           typeof state.requestCount === 'number' && Number.isFinite(state.requestCount) && state.requestCount >= 0
             ? Math.floor(state.requestCount)
             : aiState.requestCount,
       };
+      if (customUrlChanged) {
+        aiCustomUrlInput.value = customBaseUrl;
+      }
       syncAiStates();
     },
     setIllustrationSettings(state: IllustrationSettingsViewState): void {

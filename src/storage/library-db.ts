@@ -14,7 +14,17 @@ import {
   type SelectableImageProviderId,
 } from '../ai/image-types';
 import type { AiBookCorrections } from '../ai/story-refinement';
-import type { AiStoryAnalysisResponse } from '../ai/types';
+import {
+  SELECTABLE_TEXT_AI_PROVIDER_IDS,
+  normalizeLocalAiHost,
+  normalizeLocalAiPort,
+  normalizeTextAiProvider,
+  providerRequiresApiKey,
+  resolveApiKeyForOrigin,
+  validateAndNormalizeCustomBaseUrl,
+  type LocalAiHost,
+} from '../ai/text-provider-catalog';
+import type { AiStoryAnalysisResponse, SelectableAiProviderId } from '../ai/types';
 import type { WhosWhoCharacter } from '../analysis/whos-who';
 import type { TextDirection } from '../renderer/contract';
 
@@ -276,22 +286,44 @@ export interface ActiveSessionState {
   readonly updatedAt: number;
 }
 
-export type AiProviderId = 'anthropic';
+export type AiProviderId = SelectableAiProviderId;
 
 export interface StoredAiSettings {
   readonly key: 'ai';
   readonly enabled: boolean;
-  readonly provider: AiProviderId;
+  readonly provider: SelectableAiProviderId;
+  /** Resolved API key for the active `provider` (and active custom origin when `provider === 'custom'`), or `null`. */
   readonly apiKey: string | null;
+  /** Saved API keys isolated by fixed text AI provider ID (excludes `'custom'`, which is keyed per origin). */
+  readonly apiKeys?: Partial<Record<SelectableAiProviderId, string>>;
   readonly model?: string;
+  /** Saved free-text model IDs isolated by text AI provider ID. */
+  readonly models?: Partial<Record<SelectableAiProviderId, string>>;
+  /** Loopback host for the `'local'` provider (`'localhost'` or `'127.0.0.1'`). */
+  readonly localHost?: LocalAiHost;
+  /** Loopback port for the `'local'` provider (1–65535). */
+  readonly localPort?: number;
+  /** Validated & normalized base URL for the `'custom'` OpenAI-compatible provider. */
+  readonly customBaseUrl?: string;
+  /** Saved API keys for `'custom'` endpoints, strictly keyed by exact normalized origin. */
+  readonly customApiKeys?: Readonly<Record<string, string>>;
+  /** Normalized custom origins for which the reader acknowledged the first-request disclosure notice. */
+  readonly customAcknowledgedOrigins?: readonly string[];
   readonly updatedAt: number;
 }
 
 export interface SaveAiSettingsInput {
   readonly enabled: boolean;
-  readonly provider?: AiProviderId;
-  readonly apiKey: string | null;
+  readonly provider?: SelectableAiProviderId;
+  readonly apiKey?: string | null;
+  readonly apiKeys?: Partial<Record<SelectableAiProviderId, string | null>>;
   readonly model?: string;
+  readonly models?: Partial<Record<SelectableAiProviderId, string | null>>;
+  readonly localHost?: LocalAiHost;
+  readonly localPort?: number;
+  readonly customBaseUrl?: string | null;
+  readonly customApiKeys?: Readonly<Record<string, string | null>>;
+  readonly customAcknowledgedOrigins?: readonly string[];
   readonly updatedAt?: number;
 }
 
@@ -370,8 +402,8 @@ export function maskApiKey(apiKey: string | null | undefined): string {
   return `••••••••${trimmed.slice(-4)}`;
 }
 
-function normalizeAiProvider(provider: unknown): AiProviderId {
-  return provider === 'anthropic' ? 'anthropic' : 'anthropic';
+function normalizeAiProvider(provider: unknown): SelectableAiProviderId {
+  return normalizeTextAiProvider(provider);
 }
 
 function normalizeAiApiKey(apiKey: unknown): string | null {
@@ -380,6 +412,109 @@ function normalizeAiApiKey(apiKey: unknown): string | null {
   }
   const trimmed = apiKey.trim();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+function normalizeTextAiApiKeys(raw: unknown): Partial<Record<SelectableAiProviderId, string>> {
+  const result: Partial<Record<SelectableAiProviderId, string>> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result;
+  }
+  const source = raw as Record<string, unknown>;
+  for (const providerId of SELECTABLE_TEXT_AI_PROVIDER_IDS) {
+    // Custom endpoint keys are strictly stored per origin in `customApiKeys`, never in `apiKeys.custom`.
+    if (providerId === 'custom') {
+      continue;
+    }
+    const normalized = normalizeAiApiKey(source[providerId]);
+    if (normalized !== null) {
+      result[providerId] = normalized;
+    }
+  }
+  return result;
+}
+
+function normalizeCustomBaseUrl(raw: unknown): string | undefined {
+  const validated = validateAndNormalizeCustomBaseUrl(raw);
+  return validated.ok ? validated.normalizedBaseUrl : undefined;
+}
+
+function normalizeCustomApiKeys(raw: unknown): Record<string, string> {
+  const result: Record<string, string> = Object.create(null) as Record<string, string>;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  for (const [originKey, rawValue] of Object.entries(raw as Record<string, unknown>)) {
+    const validated = validateAndNormalizeCustomBaseUrl(originKey);
+    if (!validated.ok || validated.origin !== originKey) {
+      continue;
+    }
+    const normalizedKey = normalizeAiApiKey(rawValue);
+    if (normalizedKey !== null) {
+      result[validated.origin] = normalizedKey;
+    }
+  }
+  return { ...result };
+}
+
+function normalizeCustomAcknowledgedOrigins(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      continue;
+    }
+    const validated = validateAndNormalizeCustomBaseUrl(item);
+    if (!validated.ok || validated.origin !== item || seen.has(validated.origin)) {
+      continue;
+    }
+    seen.add(validated.origin);
+    result.push(validated.origin);
+  }
+  return result;
+}
+
+function extractStoredTextAiApiKeys(
+  record: Record<string, unknown>,
+  provider: SelectableAiProviderId,
+): Partial<Record<SelectableAiProviderId, string>> {
+  if (record.apiKeys && typeof record.apiKeys === 'object' && !Array.isArray(record.apiKeys)) {
+    return normalizeTextAiApiKeys(record.apiKeys);
+  }
+  if (provider === 'custom') {
+    return {};
+  }
+  // Legacy single-key migration: assign legacy apiKey strictly to the record's stored provider.
+  const legacyKey = normalizeAiApiKey(record.apiKey);
+  return legacyKey !== null ? { [provider]: legacyKey } : {};
+}
+
+function normalizeTextAiModels(raw: unknown): Partial<Record<SelectableAiProviderId, string>> {
+  const result: Partial<Record<SelectableAiProviderId, string>> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return result;
+  }
+  const source = raw as Record<string, unknown>;
+  for (const providerId of SELECTABLE_TEXT_AI_PROVIDER_IDS) {
+    const normalized = normalizeAiModel(source[providerId]);
+    if (normalized !== undefined) {
+      result[providerId] = normalized;
+    }
+  }
+  return result;
+}
+
+function extractStoredTextAiModels(
+  record: Record<string, unknown>,
+  provider: SelectableAiProviderId,
+): Partial<Record<SelectableAiProviderId, string>> {
+  if (record.models && typeof record.models === 'object' && !Array.isArray(record.models)) {
+    return normalizeTextAiModels(record.models);
+  }
+  const legacyModel = normalizeAiModel(record.model);
+  return legacyModel !== undefined ? { [provider]: legacyModel } : {};
 }
 
 const SELECTABLE_IMAGE_PROVIDER_IDS: readonly SelectableImageProviderId[] = [
@@ -2076,24 +2211,56 @@ export function createIndexedDbLibraryStore(
         const db = await openDb();
         const tx = db.transaction(STORE_AI_SETTINGS, 'readonly');
         const done = transactionComplete(tx);
-        const record = await requestToPromise<StoredAiSettings | undefined>(
-          tx.objectStore(STORE_AI_SETTINGS).get(AI_SETTINGS_KEY) as IDBRequest<StoredAiSettings | undefined>,
+        const record = await requestToPromise<Record<string, unknown> | undefined>(
+          tx.objectStore(STORE_AI_SETTINGS).get(AI_SETTINGS_KEY) as IDBRequest<
+            Record<string, unknown> | undefined
+          >,
         );
         await done;
         if (!record || typeof record !== 'object') {
           return null;
         }
-        const apiKey = normalizeAiApiKey(record.apiKey);
-        const enabled = apiKey !== null && record.enabled === true;
-        const model = normalizeAiModel(record.model);
+        const provider = normalizeAiProvider(record.provider);
+        const apiKeys = extractStoredTextAiApiKeys(record, provider);
+        const customBaseUrl = normalizeCustomBaseUrl(record.customBaseUrl);
+        const customApiKeys = normalizeCustomApiKeys(record.customApiKeys);
+        const customAcknowledgedOrigins = normalizeCustomAcknowledgedOrigins(
+          record.customAcknowledgedOrigins,
+        );
+        const apiKey =
+          provider === 'custom'
+            ? resolveApiKeyForOrigin(customApiKeys, customBaseUrl)
+            : (apiKeys[provider] ?? null);
+        const models = extractStoredTextAiModels(record, provider);
+        const model = models[provider] ?? normalizeAiModel(record.model);
+        const customValidated =
+          provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+        const canEnable =
+          provider === 'custom'
+            ? customValidated !== null &&
+              customValidated.ok &&
+              customAcknowledgedOrigins.includes(customValidated.origin)
+            : !providerRequiresApiKey(provider) || apiKey !== null;
+        const enabled = canEnable && record.enabled === true;
+        const localHost =
+          record.localHost !== undefined ? normalizeLocalAiHost(record.localHost) : undefined;
+        const localPort =
+          record.localPort !== undefined ? normalizeLocalAiPort(record.localPort) : undefined;
         const updatedAt =
           typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt) ? record.updatedAt : 0;
         return {
           key: AI_SETTINGS_KEY,
           enabled,
-          provider: normalizeAiProvider(record.provider),
+          provider,
           apiKey,
+          apiKeys,
           ...(model !== undefined ? { model } : {}),
+          ...(Object.keys(models).length > 0 ? { models } : {}),
+          ...(localHost !== undefined ? { localHost } : {}),
+          ...(localPort !== undefined ? { localPort } : {}),
+          ...(customBaseUrl !== undefined ? { customBaseUrl } : {}),
+          ...(Object.keys(customApiKeys).length > 0 ? { customApiKeys } : {}),
+          ...(customAcknowledgedOrigins.length > 0 ? { customAcknowledgedOrigins } : {}),
           updatedAt,
         };
       } catch (err) {
@@ -2103,23 +2270,142 @@ export function createIndexedDbLibraryStore(
 
     async saveAiSettings(input: SaveAiSettingsInput): Promise<StoredAiSettings> {
       try {
-        const apiKey = normalizeAiApiKey(input.apiKey);
-        const enabled = apiKey !== null && input.enabled === true;
-        const model = normalizeAiModel(input.model);
+        const provider = normalizeAiProvider(input.provider);
         const updatedAt =
           typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : Date.now();
-        const record: StoredAiSettings = {
-          key: AI_SETTINGS_KEY,
-          enabled,
-          provider: normalizeAiProvider(input.provider),
-          apiKey,
-          ...(model !== undefined ? { model } : {}),
-          updatedAt,
-        };
         const db = await openDb();
         const tx = db.transaction(STORE_AI_SETTINGS, 'readwrite');
         const done = transactionComplete(tx);
-        tx.objectStore(STORE_AI_SETTINGS).put(record);
+        const store = tx.objectStore(STORE_AI_SETTINGS);
+
+        const existing = await requestToPromise<Record<string, unknown> | undefined>(
+          store.get(AI_SETTINGS_KEY) as IDBRequest<Record<string, unknown> | undefined>,
+        );
+
+        let apiKeys: Partial<Record<SelectableAiProviderId, string>>;
+        if (input.apiKeys !== undefined) {
+          apiKeys = normalizeTextAiApiKeys(input.apiKeys);
+        } else if (existing && typeof existing === 'object') {
+          const existingProvider = normalizeAiProvider(existing.provider);
+          apiKeys = extractStoredTextAiApiKeys(existing, existingProvider);
+        } else {
+          apiKeys = {};
+        }
+
+        let customBaseUrl: string | undefined;
+        if (input.customBaseUrl !== undefined) {
+          customBaseUrl =
+            input.customBaseUrl === null ? undefined : normalizeCustomBaseUrl(input.customBaseUrl);
+        } else if (existing && typeof existing === 'object') {
+          customBaseUrl = normalizeCustomBaseUrl(existing.customBaseUrl);
+        } else {
+          customBaseUrl = undefined;
+        }
+
+        let customApiKeys: Record<string, string>;
+        if (input.customApiKeys !== undefined) {
+          customApiKeys = normalizeCustomApiKeys(input.customApiKeys);
+        } else if (existing && typeof existing === 'object') {
+          customApiKeys = normalizeCustomApiKeys(existing.customApiKeys);
+        } else {
+          customApiKeys = {};
+        }
+
+        let customAcknowledgedOrigins: string[];
+        if (input.customAcknowledgedOrigins !== undefined) {
+          customAcknowledgedOrigins = normalizeCustomAcknowledgedOrigins(
+            input.customAcknowledgedOrigins,
+          );
+        } else if (existing && typeof existing === 'object') {
+          customAcknowledgedOrigins = normalizeCustomAcknowledgedOrigins(
+            existing.customAcknowledgedOrigins,
+          );
+        } else {
+          customAcknowledgedOrigins = [];
+        }
+
+        if (input.apiKey !== undefined) {
+          const normalizedKey = normalizeAiApiKey(input.apiKey);
+          if (provider === 'custom') {
+            const validatedCustom = validateAndNormalizeCustomBaseUrl(customBaseUrl);
+            if (validatedCustom.ok) {
+              if (normalizedKey !== null) {
+                customApiKeys[validatedCustom.origin] = normalizedKey;
+              } else {
+                delete customApiKeys[validatedCustom.origin];
+              }
+            }
+          } else if (normalizedKey !== null) {
+            apiKeys[provider] = normalizedKey;
+          } else {
+            delete apiKeys[provider];
+          }
+        }
+
+        let models: Partial<Record<SelectableAiProviderId, string>>;
+        if (input.models !== undefined) {
+          models = normalizeTextAiModels(input.models);
+        } else if (existing && typeof existing === 'object') {
+          const existingProvider = normalizeAiProvider(existing.provider);
+          models = extractStoredTextAiModels(existing, existingProvider);
+        } else {
+          models = {};
+        }
+
+        if (input.model !== undefined) {
+          const normalizedModel = normalizeAiModel(input.model);
+          if (normalizedModel !== undefined) {
+            models[provider] = normalizedModel;
+          } else {
+            delete models[provider];
+          }
+        }
+
+        const apiKey =
+          provider === 'custom'
+            ? resolveApiKeyForOrigin(customApiKeys, customBaseUrl)
+            : (apiKeys[provider] ?? null);
+        const model = models[provider];
+        const validatedCustom =
+          provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+        const canEnable =
+          provider === 'custom'
+            ? validatedCustom !== null &&
+              validatedCustom.ok &&
+              customAcknowledgedOrigins.includes(validatedCustom.origin)
+            : !providerRequiresApiKey(provider) || apiKey !== null;
+        const enabled = canEnable && input.enabled === true;
+
+        const localHost =
+          input.localHost !== undefined
+            ? normalizeLocalAiHost(input.localHost)
+            : existing && typeof existing === 'object' && existing.localHost !== undefined
+              ? normalizeLocalAiHost(existing.localHost)
+              : undefined;
+        const localPort =
+          input.localPort !== undefined
+            ? normalizeLocalAiPort(input.localPort)
+            : existing && typeof existing === 'object' && existing.localPort !== undefined
+              ? normalizeLocalAiPort(existing.localPort)
+              : undefined;
+
+        const record: StoredAiSettings = {
+          key: AI_SETTINGS_KEY,
+          enabled,
+          provider,
+          apiKey,
+          apiKeys,
+          ...(model !== undefined ? { model } : {}),
+          ...(Object.keys(models).length > 0 ? { models } : {}),
+          ...(localHost !== undefined ? { localHost } : {}),
+          ...(localPort !== undefined ? { localPort } : {}),
+          ...(customBaseUrl !== undefined ? { customBaseUrl } : {}),
+          ...(Object.keys(customApiKeys).length > 0 ? { customApiKeys } : {}),
+          ...(customAcknowledgedOrigins.length > 0 ? { customAcknowledgedOrigins } : {}),
+          updatedAt,
+        };
+
+        store.put(record);
         await done;
         return record;
       } catch (err) {
