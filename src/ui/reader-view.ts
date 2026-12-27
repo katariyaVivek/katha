@@ -551,7 +551,10 @@ export interface ReaderView {
   setHighlightsOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
   toggleHighlights(): void;
   isWhosWhoOpen(): boolean;
-  setWhosWhoOpen(open: boolean, options?: { readonly restoreFocus?: boolean }): void;
+  setWhosWhoOpen(
+    open: boolean,
+    options?: { readonly restoreFocus?: boolean; readonly returnFocus?: (() => boolean) | null },
+  ): void;
   toggleWhosWho(): void;
   setHighlightSelection(selection: HighlightSelection | null, options?: { readonly focusNote?: boolean }): void;
   isFootnoteOpen(): boolean;
@@ -611,6 +614,7 @@ export function createReaderView(
   let highlightsOpen = false;
   let activeHighlightSelection: HighlightSelection | null = null;
   let whosWhoOpen = false;
+  let whosWhoReturnFocus: (() => boolean) | null = null;
   let footnoteOpen = false;
   let activeFootnote: FootnoteContent | null = null;
   let externalLinkOpen = false;
@@ -980,7 +984,10 @@ export function createReaderView(
     syncHighlightSelectionBar();
   };
 
-  const setWhosWhoOpen = (open: boolean, options?: { readonly restoreFocus?: boolean }): void => {
+  const setWhosWhoOpen = (
+    open: boolean,
+    options?: { readonly restoreFocus?: boolean; readonly returnFocus?: (() => boolean) | null },
+  ): void => {
     if (open && tocOpen) {
       tocOpen = false;
       tocPanel.setHidden(true);
@@ -1008,6 +1015,13 @@ export function createReaderView(
       toolbar.setHighlightsExpanded(false);
     }
     const wasOpen = whosWhoOpen;
+    if (open) {
+      whosWhoReturnFocus = options?.returnFocus ?? null;
+    }
+    const pendingReturnFocus = !open ? whosWhoReturnFocus : null;
+    if (!open) {
+      whosWhoReturnFocus = null;
+    }
     whosWhoOpen = open;
     whosWhoPanel.setHidden(!open);
     toolbar.setWhosWhoExpanded(open);
@@ -1016,7 +1030,10 @@ export function createReaderView(
       callbacks.onWhosWhoOpen?.();
     }
     if (!open && options?.restoreFocus) {
-      toolbar.focusWhosWhoToggle();
+      const restored = pendingReturnFocus?.() ?? false;
+      if (!restored) {
+        toolbar.focusWhosWhoToggle();
+      }
     }
   };
 

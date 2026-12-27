@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { EMPTY_AI_BOOK_CORRECTIONS } from '../ai/corrections-types';
+import { mergeAiAnalysisWithRules } from '../ai/story-refinement';
 import { createStoryAnalysisRunner } from './analysis-runner';
 import { analyzeStory } from './index';
 import {
@@ -240,5 +242,121 @@ describe("Who's who analysis helpers", () => {
 
     const byFirstAppearance = sortWhosWhoCharacters([leadLater, activeMid, minorEarly], 'first-appearance');
     expect(byFirstAppearance.map((c) => c.id)).toEqual(['char-minor', 'char-mid', 'char-lead']);
+  });
+
+  it('synthesizes deterministic offline descriptionSoFar with descriptionSource "rules" strictly from prefix facts', () => {
+    const ch1 = [
+      'Jim Hawkins watched Billy Bones enter the Admiral Benbow inn.',
+      'Jim Hawkins greeted his friend Dr. Livesey near the hearth.',
+      '"Bring rum, Hawkins," said Billy Bones.',
+      '"Right away, Billy Bones," replied Jim Hawkins while Dr. Livesey listened.',
+    ].join('\n');
+    const ch2 = [
+      'Weeks later, Long John Silver betrayed Jim Hawkins on Treasure Island.',
+      '"You will never leave the island, Hawkins," shouted Long John Silver.',
+    ].join('\n');
+
+    const prefixResult = analyzeStory({ text: ch1 });
+    expect(prefixResult.characters.length).toBeGreaterThanOrEqual(3);
+
+    for (const ch of prefixResult.characters) {
+      expect(ch.descriptionSoFar).toBeTruthy();
+      expect(ch.descriptionSource).toBe('rules');
+      // Zero spoilers from unread Chapter 2
+      expect(ch.descriptionSoFar).not.toContain('Silver');
+      expect(ch.descriptionSoFar).not.toContain('Treasure Island');
+    }
+
+    const prefixCharacters = buildWhosWhoCharacters(
+      prefixResult,
+      [ch1],
+      [{ index: 0, title: 'Chapter 1' }],
+    );
+    const jim = prefixCharacters.find((c) => c.mainName.includes('Jim'));
+    expect(jim?.descriptionSource).toBe('rules');
+    expect(jim?.descriptionSoFar).toMatch(/Mentioned \d+ times/);
+    expect(jim?.descriptionSoFar).toMatch(/speaks \d+ line/);
+
+    // Determinism & no-spoiler prefix invariance: re-running on the same prefix yields identical summary
+    const prefixResultRepeat = analyzeStory({ text: ch1 });
+    expect(prefixResultRepeat.characters.map((c) => c.descriptionSoFar)).toEqual(
+      prefixResult.characters.map((c) => c.descriptionSoFar),
+    );
+
+    // Analyzing ch1 + ch2 adds Silver only after ch2 is read
+    const fullResult = analyzeStory({ text: `${ch1}\n${ch2}` });
+    const silver = fullResult.characters.find((c) => c.mainName.includes('Silver'));
+    expect(silver?.descriptionSoFar).toBeTruthy();
+    expect(silver?.descriptionSource).toBe('rules');
+  });
+
+  it('preserves AI-generated and user-edited descriptions over the offline rules baseline', () => {
+    const text = [
+      'Jim Hawkins watched Billy Bones enter the Admiral Benbow inn.',
+      '"Bring rum, Hawkins," said Billy Bones.',
+      '"Right away," replied Jim Hawkins.',
+    ].join('\n');
+
+    const ruleResult = analyzeStory({ text });
+    const jimRule = ruleResult.characters.find((c) => c.mainName.includes('Jim'))!;
+    const bonesRule = ruleResult.characters.find((c) => c.mainName.includes('Bones'))!;
+    expect(jimRule.descriptionSource).toBe('rules');
+    expect(bonesRule.descriptionSource).toBe('rules');
+
+    const mergedAi = mergeAiAnalysisWithRules(
+      ruleResult,
+      {
+        provider: 'fixture',
+        model: 'test-model',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [
+          {
+            characterId: jimRule.id,
+            mainName: jimRule.mainName,
+            descriptionSoFar: 'Helps run the Admiral Benbow inn and watches Billy Bones.',
+          },
+        ],
+      },
+      { prefixText: text },
+    );
+
+    const jimAi = mergedAi.characters.find((c) => c.id === jimRule.id)!;
+    const bonesAi = mergedAi.characters.find((c) => c.id === bonesRule.id)!;
+    expect(jimAi.descriptionSource).toBe('ai');
+    expect(jimAi.descriptionSoFar).toBe('Helps run the Admiral Benbow inn and watches Billy Bones.');
+    // Characters without an AI suggestion retain their offline rule summary
+    expect(bonesAi.descriptionSource).toBe('rules');
+    expect(bonesAi.descriptionSoFar).toBe(bonesRule.descriptionSoFar);
+
+    const mergedUser = mergeAiAnalysisWithRules(
+      ruleResult,
+      {
+        provider: 'fixture',
+        model: 'test-model',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [
+          {
+            characterId: jimRule.id,
+            mainName: jimRule.mainName,
+            descriptionSoFar: 'Helps run the Admiral Benbow inn and watches Billy Bones.',
+          },
+        ],
+      },
+      {
+        prefixText: text,
+        corrections: {
+          ...EMPTY_AI_BOOK_CORRECTIONS,
+          descriptions: {
+            [jimRule.id]: { action: 'edit', text: 'The young narrator at the Admiral Benbow inn.' },
+          },
+        },
+      },
+    );
+
+    const jimUser = mergedUser.characters.find((c) => c.id === jimRule.id)!;
+    expect(jimUser.descriptionSource).toBe('user');
+    expect(jimUser.descriptionSoFar).toBe('The young narrator at the Admiral Benbow inn.');
   });
 });

@@ -313,6 +313,24 @@ export type HighlightSentenceStep = 'current' | 'next' | 'previous';
 /** Callback invoked when the reader's active text selection inside chapter content changes. */
 export type TextSelectionChangeHandler = (selection: HighlightSelection | null) => void;
 
+/** A discovered character whose surface names should be annotated as interactive controls in chapter text. */
+export interface CharacterNameTarget {
+  readonly id: string;
+  readonly mainName: string;
+  readonly aliases: readonly string[];
+}
+
+/** Activation payload delivered when a reader activates an annotated character name in chapter text. */
+export interface CharacterNameActivation {
+  readonly characterId: string;
+  readonly surfaceText: string;
+  /** Attempts to return focus to the originating character name element; returns false if unavailable/detached. */
+  readonly restoreFocus: () => boolean;
+}
+
+/** Callback invoked when a reader clicks, taps, or presses Enter/Space on an annotated character name in chapter content. */
+export type CharacterNameActivateHandler = (activation: CharacterNameActivation) => void;
+
 /** Options for opening a book through a renderer adapter. */
 export interface OpenBookOptions {
   readonly layout?: ReadingLayout;
@@ -372,6 +390,7 @@ export interface BookSession {
   selectSentenceForHighlight?(step?: HighlightSentenceStep, extend?: boolean): HighlightSelection | null;
   clearHighlightSelection?(): void;
   setHighlights?(highlights: readonly HighlightAnnotation[]): void;
+  setCharacterNames?(characters: readonly CharacterNameTarget[]): void;
   close(): Promise<void>;
 }
 

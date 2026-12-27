@@ -43,6 +43,7 @@ import {
   type BookHeading,
   type BookPosition,
   type BookSession,
+  type CharacterNameActivation,
   type ExternalLinkActivation,
   type HighlightSelection,
   type HighlightSentenceStep,
@@ -1406,13 +1407,16 @@ export function initKathaApp(options?: AppControllerOptions): void {
     session: BookSession,
     bookId: string | null,
     position: BookPosition,
+    options?: { readonly allowAi?: boolean },
   ): Promise<readonly WhosWhoCharacter[]> => {
     const cutoffOffset = getWhosWhoCutoffOffset(position);
-    const aiEnabled = isAiAssistanceActive();
+    const allowAi = options?.allowAi ?? true;
+    const aiEnabled = allowAi && isAiAssistanceActive();
     const aiModelTag = aiEnabled ? normalizeAnthropicModel(currentAiSettings?.model) : 'off';
     const positionKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${cutoffOffset}:ai=${aiModelTag}`;
 
     if (lastWhosWhoPositionKey === positionKey && inFlightWhosWhoPromise === null) {
+      session.setCharacterNames?.(currentWhosWhoCharacters);
       return Promise.resolve(currentWhosWhoCharacters);
     }
     if (inFlightWhosWhoPromise !== null && inFlightWhosWhoKey === positionKey) {
@@ -1658,6 +1662,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         lastWhosWhoQuotations = allPrefixQuotations;
         currentWhosWhoCharacters = [...characters];
         lastWhosWhoPositionKey = positionKey;
+        session.setCharacterNames?.(currentWhosWhoCharacters);
         readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
         const effectiveAnalysisResult = mergedResult ?? ruleResult;
         const familyTree = effectiveAnalysisResult
@@ -1728,6 +1733,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         activeSession.sections,
         lastWhosWhoMatterOptions,
       );
+      activeSession.setCharacterNames?.(currentWhosWhoCharacters);
       readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
     }
     announceStatus(announcement);
@@ -1835,19 +1841,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
     immediate = false,
   ): void => {
     cancelPendingWhosWhoIdle();
+    const allowAi = immediate || Boolean(readerView.isWhosWhoOpen?.());
     if (immediate) {
-      void computeWhosWhoForPosition(session, bookId, position);
-      return;
-    }
-
-    if (!readerView.isWhosWhoOpen?.()) {
+      void computeWhosWhoForPosition(session, bookId, position, { allowAi: true });
       return;
     }
 
     const cutoffOffset = getWhosWhoCutoffOffset(position);
-    const aiModelTag = isAiAssistanceActive() ? normalizeAnthropicModel(currentAiSettings?.model) : 'off';
+    const aiModelTag =
+      allowAi && isAiAssistanceActive() ? normalizeAnthropicModel(currentAiSettings?.model) : 'off';
     const positionKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${cutoffOffset}:ai=${aiModelTag}`;
     if (lastWhosWhoPositionKey === positionKey && inFlightWhosWhoPromise === null) {
+      session.setCharacterNames?.(currentWhosWhoCharacters);
       return;
     }
 
@@ -1856,7 +1861,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession !== session || activeBookId !== bookId) {
         return;
       }
-      void computeWhosWhoForPosition(session, bookId, position);
+      void computeWhosWhoForPosition(session, bookId, position, {
+        allowAi: Boolean(readerView.isWhosWhoOpen?.()),
+      });
     };
 
     const g = globalThis as typeof globalThis & {
@@ -2033,6 +2040,35 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const handleCharacterNameActivate = async (
+    activation: CharacterNameActivation,
+  ): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    const session = activeSession;
+    const bookId = activeBookId;
+    const position = session.currentPosition();
+    const characters = await computeWhosWhoForPosition(session, bookId, position);
+    if (activeSession !== session) {
+      return;
+    }
+    let matched = characters.find((ch) => ch.id === activation.characterId) ?? null;
+    if (!matched && activation.surfaceText.trim().length > 0) {
+      const [whosWhoMod] = await loadWhosWhoAnalysis();
+      if (activeSession !== session) {
+        return;
+      }
+      matched = whosWhoMod.findCharacterBySelectedName(characters, activation.surfaceText);
+    }
+    if (!matched) {
+      return;
+    }
+    readerView.setWhosWhoOpen?.(true, { returnFocus: activation.restoreFocus });
+    readerView.whosWhoPanel?.focusCharacter(matched.id);
+    announceStatus(`Opened Who's who for ${matched.mainName}.`);
+  };
+
   const handleSelectionForWhosWho = async (selection: HighlightSelection | null): Promise<void> => {
     if (!selection || !activeSession) {
       return;
@@ -2142,6 +2178,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     onContentTapZone: (action) => {
       if (activeSession) {
         readerView.handleContentTapZone?.(action);
+      }
+    },
+    onCharacterNameActivate: (activation) => {
+      if (activeSession) {
+        void handleCharacterNameActivate(activation);
       }
     },
   });
@@ -3228,6 +3269,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (requestToken !== openRequestToken) {
         return;
       }
+      analysisRunner.warmup?.();
+      void loadWhosWhoAnalysis().catch(() => undefined);
       const session = await renderer.open(record.data, {
         ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,
@@ -3397,6 +3440,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
       // Open through the concrete foliate-js adapter (runs Layer 1 ZIP pre-validation,
       // Layer 2 DOM/CSS sanitization, and Layer 3 per-document CSP injection).
+      analysisRunner.warmup?.();
+      void loadWhosWhoAnalysis().catch(() => undefined);
       const session = await renderer.open(buffer, {
         ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,

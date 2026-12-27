@@ -499,6 +499,103 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     expect(pageErrors).toEqual([]);
   });
 
+  test('opens Who’s who on single click or keyboard Enter/Space on inline character name buttons, shows offline rules summary, and restores focus on Escape', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-buttons.epub');
+
+    const whosWhoPanel = page.locator('#whos-who-panel');
+    await expect(whosWhoPanel).toBeHidden();
+
+    const frame = getContentFrame(page);
+    const jimButtons = frame.locator('button[data-katha-character-name="true"]', {
+      hasText: 'Jim Hawkins',
+    });
+    const bonesButtons = frame.locator('button[data-katha-character-name="true"]', {
+      hasText: 'Billy Bones',
+    });
+
+    // Background offline analysis annotates discovered Chapter 1 characters without opening the panel
+    await expect(jimButtons.first()).toBeVisible({ timeout: 10_000 });
+    await expect(bonesButtons.first()).toBeVisible();
+
+    // Headings must not contain annotated character name buttons
+    await expect(frame.locator('h1 button[data-katha-character-name="true"]')).toHaveCount(0);
+
+    // 1. Single click on "Jim Hawkins" opens Who's who focused on Jim Hawkins with offline summary
+    await jimButtons.first().click();
+
+    await expect(whosWhoPanel).toBeVisible();
+    const activeRow = page.locator('#whos-who-list li.is-active');
+    await expect(activeRow).toContainText('Jim Hawkins');
+    await expect(activeRow.locator('h3')).toBeFocused();
+    await expect(page.locator('#status-region')).toContainText("Opened Who's who for Jim Hawkins");
+
+    // Offline summary is rendered with data-description-source="rules" and zero AI badge
+    const descBlock = activeRow.locator('.whos-who-description-block');
+    await expect(descBlock).toBeVisible();
+    const descText = descBlock.locator('.whos-who-description');
+    await expect(descText).toHaveAttribute('data-description-source', 'rules');
+    await expect(descText).toContainText('Mentioned');
+    await expect(descBlock.locator('.ai-badge')).toHaveCount(0);
+    // Strict no-spoiler check: unread Chapter 2 characters never appear in Chapter 1 summaries
+    await expect(descText).not.toContainText('Silver');
+    await expect(descText).not.toContainText('Trelawney');
+
+    // Escape closes the panel and restores focus to the originating character name button
+    await page.keyboard.press('Escape');
+    await expect(whosWhoPanel).toBeHidden();
+    await expect(jimButtons.first()).toBeFocused();
+
+    // 2. Keyboard Enter on "Billy Bones" button opens panel to Billy Bones, Escape returns focus
+    await bonesButtons.first().focus();
+    await expect(bonesButtons.first()).toBeFocused();
+    await page.keyboard.press('Enter');
+
+    await expect(whosWhoPanel).toBeVisible();
+    const bonesRow = page.locator('#whos-who-list li.is-active');
+    await expect(bonesRow).toContainText('Billy Bones');
+    await expect(bonesRow.locator('h3')).toBeFocused();
+    await expect(bonesRow.locator('.whos-who-description')).toHaveAttribute(
+      'data-description-source',
+      'rules',
+    );
+
+    await page.keyboard.press('Escape');
+    await expect(whosWhoPanel).toBeHidden();
+    await expect(bonesButtons.first()).toBeFocused();
+
+    // 3. Keyboard Space on "Jim Hawkins" button also activates it without scrolling past
+    await jimButtons.first().focus();
+    await expect(jimButtons.first()).toBeFocused();
+    await page.keyboard.press('Space');
+
+    await expect(whosWhoPanel).toBeVisible();
+    await expect(page.locator('#whos-who-list li.is-active')).toContainText('Jim Hawkins');
+    await expect(page.locator('#whos-who-list li.is-active h3')).toBeFocused();
+
+    // 4. Verify axe-core passes with zero violations across all four themes
+    const themes = ['light', 'sepia', 'dark', 'high-contrast'] as const;
+    for (const theme of themes) {
+      await page.evaluate((t) => {
+        document.documentElement.dataset.theme = t;
+      }, theme);
+      await checkAccessibility(page, testInfo, {
+        name: `whos-who inline character buttons ${theme}`,
+        viewport: { width: 1280, height: 720 },
+        colorScheme: theme === 'dark' || theme === 'high-contrast' ? 'dark' : 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
+
   test('derives explicit, talks-to, and appears-with character relations without spoilers, links to passages, and passes axe scans', async ({
     page,
   }, testInfo) => {

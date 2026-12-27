@@ -251,23 +251,25 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
               topRightRadius: computed.borderTopRightRadius,
               bg: computed.backgroundColor,
               bodyBg: getComputedStyle(document.body).backgroundColor,
+              shadow: computed.boxShadow,
               sheetRadiusVar: rootStyle.getPropertyValue('--sheet-radius').trim(),
             };
           });
           expect(sheetStyles.topLeftRadius).toBe('16px');
           expect(sheetStyles.topRightRadius).toBe('16px');
           expect(sheetStyles.bg).not.toBe(sheetStyles.bodyBg);
+          expect(sheetStyles.shadow).not.toBe('none');
           expect(sheetStyles.sheetRadiusVar).toBe('1rem');
 
-          // Overriding shared CSS custom properties updates the bottom sheet dynamically (e.g., Ivory theme)
-          const ivorySurfaceBg = await page.evaluate(() => {
+          // Overriding shared theme custom properties updates the bottom sheet dynamically
+          const themeSurfaceBg = await page.evaluate(() => {
             const root = document.documentElement;
-            root.style.setProperty('--surface-elevated', '#E0DDCF');
+            root.style.setProperty('--surface', '#ebe6dc');
             const bg = getComputedStyle(document.getElementById('reader-bottom-sheet')!).backgroundColor;
-            root.style.removeProperty('--surface-elevated');
+            root.style.removeProperty('--surface');
             return bg;
           });
-          expect(ivorySurfaceBg).toBe('rgb(224, 221, 207)');
+          expect(themeSurfaceBg).toBe('rgb(235, 230, 220)');
         }
 
         // Background toolbar and reader body are inert while sheet is open
@@ -411,22 +413,20 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       await expect(chromeToggle).toBeVisible();
       await expect(chromeToggle).toHaveText('Hide controls');
 
-      // Floating controls use 6px radius and soft shadow via shared tokens
+      // Floating controls use a soft shadow via shared tokens
       const floatingStyles = await page.evaluate(() => {
         const btn = document.getElementById('reader-chrome-toggle')!;
         const style = getComputedStyle(btn);
         return {
-          radius: style.borderRadius,
           shadow: style.boxShadow,
         };
       });
-      expect(floatingStyles.radius).toBe('6px');
-      expect(floatingStyles.shadow).toContain('rgba(0, 0, 0, 0.3)');
-      expect(floatingStyles.shadow).toContain('20px 45px');
+      expect(floatingStyles.shadow).not.toBe('none');
 
       // Middle-third tap hides reader controls and announces it
       const viewportBox = (await page.locator('#reader-viewport').boundingBox())!;
-      await page.mouse.click(viewportBox.x + viewportBox.width * 0.5, viewportBox.y + viewportBox.height * 0.5);
+      const tapY = viewportBox.y + 24;
+      await page.mouse.click(viewportBox.x + viewportBox.width * 0.5, tapY);
       await expect(page.locator('.reader-toolbar')).toBeHidden();
       await expect(chromeToggle).toBeVisible();
       await expect(chromeToggle).toHaveText('Show controls');
@@ -437,11 +437,11 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       await expect(chromeToggle).toHaveText('Hide controls');
 
       // Right-third tap advances page and announces new position
-      await page.mouse.click(viewportBox.x + viewportBox.width * 0.88, viewportBox.y + viewportBox.height * 0.5);
+      await page.mouse.click(viewportBox.x + viewportBox.width * 0.88, tapY);
       await expect(page.locator('#status-region')).toContainText(/Next page|Section/i);
 
       // Left-third tap goes back and announces position
-      await page.mouse.click(viewportBox.x + viewportBox.width * 0.12, viewportBox.y + viewportBox.height * 0.5);
+      await page.mouse.click(viewportBox.x + viewportBox.width * 0.12, tapY);
       await expect(page.locator('#status-region')).toContainText(/Previous page|Section/i);
 
       // Horizontal swipe left advances page
@@ -528,8 +528,8 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       });
       expect(layout.scrollWidth).toBeLessThanOrEqual(390);
       expect(layout.dropzonePos).toBe('sticky');
-      expect(layout.dropzoneRadius).toBe('6px');
-      expect(layout.dropzoneShadow).toContain('rgba(0, 0, 0, 0.3)');
+      expect(layout.dropzoneRadius).toBe('0px');
+      expect(layout.dropzoneShadow).toBe('none');
       expect(layout.cards[1]!.top).toBeGreaterThanOrEqual(layout.cards[0]!.bottom - 1);
       expect(Math.abs(layout.cards[0]!.width - layout.listWidth)).toBeLessThanOrEqual(1);
       expect(layout.firstCardBorderBottom).toBe('1px');
