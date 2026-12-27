@@ -314,6 +314,29 @@ export function annotateCharacterNamesInDocument(
   doc: Document,
   characters: readonly CharacterNameTarget[],
 ): number {
+  let focusedCharacter: { readonly id: string; readonly occurrence: number } | null = null;
+  const activeEl = doc.activeElement;
+  if (
+    activeEl &&
+    typeof activeEl.getAttribute === 'function' &&
+    activeEl.getAttribute(CHARACTER_NAME_ATTR) === 'true'
+  ) {
+    const activeId = activeEl.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '';
+    if (activeId.length > 0 && typeof doc.querySelectorAll === 'function') {
+      const existing = Array.from(doc.querySelectorAll(CHARACTER_NAME_SELECTOR));
+      let occurrence = 0;
+      for (const btn of existing) {
+        if (btn === activeEl) {
+          focusedCharacter = { id: activeId, occurrence };
+          break;
+        }
+        if ((btn.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '') === activeId) {
+          occurrence += 1;
+        }
+      }
+    }
+  }
+
   unwrapCharacterNamesInDocument(doc);
 
   const body = doc.body;
@@ -327,6 +350,8 @@ export function annotateCharacterNamesInDocument(
 
   const textNodes = collectAnnotatableTextNodes(body);
   let createdCount = 0;
+  let seenFocusedIdCount = 0;
+  let buttonToRefocus: HTMLButtonElement | null = null;
 
   for (const textNode of textNodes) {
     const parent = textNode.parentNode;
@@ -364,7 +389,14 @@ export function annotateCharacterNamesInDocument(
       if (m.start > cursor) {
         fragment.appendChild(doc.createTextNode(text.slice(cursor, m.start)));
       }
-      fragment.appendChild(createCharacterNameButton(doc, m.id, m.surface));
+      const btn = createCharacterNameButton(doc, m.id, m.surface);
+      if (focusedCharacter && m.id === focusedCharacter.id) {
+        if (seenFocusedIdCount === focusedCharacter.occurrence) {
+          buttonToRefocus = btn;
+        }
+        seenFocusedIdCount += 1;
+      }
+      fragment.appendChild(btn);
       createdCount += 1;
       cursor = m.end;
     }
@@ -372,6 +404,14 @@ export function annotateCharacterNamesInDocument(
       fragment.appendChild(doc.createTextNode(text.slice(cursor)));
     }
     parent.replaceChild(fragment, textNode);
+  }
+
+  if (buttonToRefocus && typeof buttonToRefocus.focus === 'function') {
+    try {
+      buttonToRefocus.focus({ preventScroll: true });
+    } catch {
+      buttonToRefocus.focus();
+    }
   }
 
   return createdCount;

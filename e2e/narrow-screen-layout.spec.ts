@@ -249,7 +249,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
         {
           id: 'search',
           open: async () => toggleSearch(page),
-          returnFocusSelector: '#more-menu-button',
+          returnFocusSelector: '#search-toggle',
           label: 'Search in book',
           panel: '#search-panel',
         },
@@ -263,7 +263,7 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
         {
           id: 'whosWho',
           open: async () => toggleWhosWho(page),
-          returnFocusSelector: '#more-menu-button',
+          returnFocusSelector: '#whos-who-toggle',
           label: "Who's who",
           panel: '#whos-who-panel',
         },

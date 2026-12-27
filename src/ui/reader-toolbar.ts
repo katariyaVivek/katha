@@ -8,6 +8,7 @@ import {
 } from '../renderer/contract';
 import type { ReadAloudState } from '../speech/read-aloud';
 import { createToolbarIcon, type ToolbarIconName } from './icons';
+import { MOBILE_CHROME_MEDIA_QUERY } from './mobile-chrome-controller';
 
 export interface ReaderToolbarCallbacks {
   readonly onBackToLibrary: () => void;
@@ -28,6 +29,7 @@ export interface ReaderToolbarCallbacks {
   readonly onNavigatePrevious: () => void;
   readonly onNavigateNext: () => void;
   readonly onNavigationFocusFallback?: () => void;
+  readonly onMobileModeChange?: (mobile: boolean) => void;
 }
 
 export interface ToolbarNavigationState {
@@ -42,9 +44,12 @@ export interface ToolbarNavigationState {
 
 export interface ReaderToolbar {
   readonly root: HTMLElement;
+  readonly floatingBar: HTMLElement;
   readonly footer: HTMLElement;
   readonly moreMenuButton: HTMLButtonElement;
   readonly moreMenu: HTMLElement;
+  isMobileMode(): boolean;
+  containsTarget(target: EventTarget | null): boolean;
   attachTitleElement?(el: HTMLElement): void;
   isMoreMenuOpen(): boolean;
   closeMoreMenu(options?: { readonly restoreFocus?: boolean }): void;
@@ -160,6 +165,7 @@ export function createReaderToolbar(
   let readAloudActive = false;
   let moreMenuOpen = false;
   let narrowMode = false;
+  let mobileMode = false;
 
   const root = document.createElement('nav');
   root.className = 'reader-toolbar';
@@ -402,6 +408,96 @@ export function createReaderToolbar(
 
   root.append(leftGroup, actionsGroup);
 
+  // Floating bottom action bar for narrow phones (< 700px) and short landscape (<= 480px)
+  const floatingBar = document.createElement('div');
+  floatingBar.id = 'reader-floating-bar';
+  floatingBar.className = 'reader-floating-bar';
+  floatingBar.setAttribute('role', 'toolbar');
+  floatingBar.setAttribute('aria-label', 'Reader actions');
+  floatingBar.hidden = true;
+
+  const floatingBarButtons: readonly HTMLButtonElement[] = [
+    tocToggleButton,
+    searchToggleButton,
+    whosWhoToggleButton,
+    readAloudButton,
+    moreMenuButton,
+  ];
+  let activeFloatingButton: HTMLButtonElement = tocToggleButton;
+
+  const syncFloatingBarRovingTabIndex = (preferred?: HTMLButtonElement): void => {
+    if (!mobileMode) {
+      for (const btn of floatingBarButtons) {
+        btn.tabIndex = 0;
+      }
+      return;
+    }
+    if (preferred && floatingBarButtons.includes(preferred) && !preferred.hidden && !preferred.disabled) {
+      activeFloatingButton = preferred;
+    }
+    if (activeFloatingButton.hidden || activeFloatingButton.disabled) {
+      activeFloatingButton =
+        floatingBarButtons.find((btn) => !btn.hidden && !btn.disabled) ?? tocToggleButton;
+    }
+    for (const btn of floatingBarButtons) {
+      btn.tabIndex = btn === activeFloatingButton ? 0 : -1;
+    }
+  };
+
+  floatingBar.addEventListener('focusin', (event) => {
+    if (!mobileMode) {
+      return;
+    }
+    const target = event.target as HTMLButtonElement | null;
+    if (target && floatingBarButtons.includes(target)) {
+      syncFloatingBarRovingTabIndex(target);
+    }
+  });
+
+  floatingBar.addEventListener('keydown', (event) => {
+    if (!mobileMode) {
+      return;
+    }
+    const target = event.target;
+    if (
+      typeof Node !== 'undefined' &&
+      target instanceof Node &&
+      typeof moreMenu.contains === 'function' &&
+      moreMenu.contains(target)
+    ) {
+      return;
+    }
+    const visibleButtons = floatingBarButtons.filter((btn) => !btn.hidden && !btn.disabled);
+    if (visibleButtons.length === 0) {
+      return;
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const currentIndex = visibleButtons.findIndex((btn) => btn === activeEl);
+    if (currentIndex < 0) {
+      return;
+    }
+
+    let nextButton: HTMLButtonElement | undefined;
+    if (event.key === 'ArrowRight') {
+      nextButton = visibleButtons[(currentIndex + 1) % visibleButtons.length];
+    } else if (event.key === 'ArrowLeft') {
+      nextButton = visibleButtons[(currentIndex - 1 + visibleButtons.length) % visibleButtons.length];
+    } else if (event.key === 'Home') {
+      nextButton = visibleButtons[0];
+    } else if (event.key === 'End') {
+      nextButton = visibleButtons[visibleButtons.length - 1];
+    } else {
+      return;
+    }
+
+    if (nextButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      syncFloatingBarRovingTabIndex(nextButton);
+      nextButton.focus();
+    }
+  });
+
   // Slim footer bar for section/page navigation and optional fixed-layout zoom
   const footer = document.createElement('nav');
   footer.className = 'reader-footer';
@@ -492,6 +588,77 @@ export function createReaderToolbar(
     allMenuItems.filter((item) => !isElementEffectivelyHidden(item));
 
   const syncNarrowCollapse = (): void => {
+    floatingBar.hidden = !mobileMode;
+
+    if (mobileMode) {
+      // Reparent main actions into the floating bottom bar in calm mobile order.
+      if (
+        tocToggleButton.parentNode !== floatingBar ||
+        searchToggleButton.parentNode !== floatingBar ||
+        whosWhoToggleButton.parentNode !== floatingBar ||
+        readAloudButton.parentNode !== floatingBar ||
+        moreContainer.parentNode !== floatingBar
+      ) {
+        floatingBar.append(
+          tocToggleButton,
+          searchToggleButton,
+          whosWhoToggleButton,
+          readAloudButton,
+          moreContainer,
+        );
+      }
+
+      tocToggleButton.hidden = false;
+      searchToggleButton.hidden = false;
+      whosWhoToggleButton.hidden = false;
+      readAloudButton.hidden = false;
+      notesToggleButton.hidden = true;
+
+      if (
+        readAloudControlsToggle.parentNode === actionsGroup &&
+        typeof readAloudControlsToggle.remove === 'function'
+      ) {
+        readAloudControlsToggle.remove();
+      }
+
+      // Main actions live in the floating bar; only Notes and active Audio controls overflow into More.
+      menuSearchItem.hidden = true;
+      menuReadAloudItem.hidden = true;
+      menuWhosWhoItem.hidden = true;
+      menuNotesItem.hidden = false;
+      menuAudioControlsItem.hidden = !readAloudActive;
+      overflowSeparator.hidden = false;
+      syncFloatingBarRovingTabIndex();
+      return;
+    }
+
+    // Restore controls to the desktop/tablet top bar in canonical order.
+    if (tocToggleButton.parentNode !== actionsGroup || moreContainer.parentNode !== actionsGroup) {
+      if (readAloudActive && !narrowMode) {
+        actionsGroup.append(
+          tocToggleButton,
+          searchToggleButton,
+          readAloudButton,
+          readAloudControlsToggle,
+          whosWhoToggleButton,
+          bookmarkToggleButton,
+          notesToggleButton,
+          moreContainer,
+        );
+      } else {
+        actionsGroup.append(
+          tocToggleButton,
+          searchToggleButton,
+          readAloudButton,
+          whosWhoToggleButton,
+          bookmarkToggleButton,
+          notesToggleButton,
+          moreContainer,
+        );
+      }
+    }
+
+    tocToggleButton.hidden = false;
     searchToggleButton.hidden = narrowMode;
     readAloudButton.hidden = narrowMode;
     whosWhoToggleButton.hidden = narrowMode;
@@ -517,6 +684,7 @@ export function createReaderToolbar(
     menuWhosWhoItem.hidden = !narrowMode;
     menuNotesItem.hidden = !narrowMode;
     overflowSeparator.hidden = !narrowMode;
+    syncFloatingBarRovingTabIndex();
   };
 
   if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
@@ -528,6 +696,17 @@ export function createReaderToolbar(
     };
     if (typeof mql.addEventListener === 'function') {
       mql.addEventListener('change', handleMediaChange);
+    }
+
+    const mobileMql = window.matchMedia(MOBILE_CHROME_MEDIA_QUERY);
+    mobileMode = mobileMql.matches;
+    const handleMobileMediaChange = (event: MediaQueryListEvent): void => {
+      mobileMode = event.matches;
+      syncNarrowCollapse();
+      callbacks.onMobileModeChange?.(mobileMode);
+    };
+    if (typeof mobileMql.addEventListener === 'function') {
+      mobileMql.addEventListener('change', handleMobileMediaChange);
     }
   }
   syncNarrowCollapse();
@@ -860,17 +1039,41 @@ export function createReaderToolbar(
 
   const focusOrMore = (button: HTMLButtonElement): void => {
     if (!button.hidden && button.parentNode !== null) {
+      if (mobileMode && floatingBarButtons.includes(button)) {
+        syncFloatingBarRovingTabIndex(button);
+      }
       button.focus();
     } else {
+      if (mobileMode) {
+        syncFloatingBarRovingTabIndex(moreMenuButton);
+      }
       moreMenuButton.focus();
     }
   };
 
+  const containsTarget = (target: EventTarget | null): boolean => {
+    if (target === null || typeof target !== 'object') {
+      return false;
+    }
+    if (typeof Node !== 'undefined' && !(target instanceof Node)) {
+      return false;
+    }
+    const node = target as Node;
+    return (
+      (typeof root.contains === 'function' && root.contains(node)) ||
+      (typeof floatingBar.contains === 'function' && floatingBar.contains(node)) ||
+      (typeof footer.contains === 'function' && footer.contains(node))
+    );
+  };
+
   return {
     root,
+    floatingBar,
     footer,
     moreMenuButton,
     moreMenu,
+    isMobileMode: () => mobileMode,
+    containsTarget,
     attachTitleElement(el: HTMLElement): void {
       titleSlot.append(el);
     },
@@ -907,7 +1110,7 @@ export function createReaderToolbar(
       tocToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     },
     focusTocToggle(): void {
-      tocToggleButton.focus();
+      focusOrMore(tocToggleButton);
     },
     setSettingsExpanded(_expanded: boolean): void {
       // Reading settings lives inside the More menu; no aria-expanded on menuitem.
@@ -922,7 +1125,7 @@ export function createReaderToolbar(
       }
     },
     focusSettingsToggle(): void {
-      moreMenuButton.focus();
+      focusOrMore(moreMenuButton);
     },
     setSearchExpanded(expanded: boolean): void {
       searchToggleButton.setAttribute('aria-expanded', expanded ? 'true' : 'false');
@@ -969,7 +1172,7 @@ export function createReaderToolbar(
       }
     },
     focusIllustrateSceneButton(): void {
-      moreMenuButton.focus();
+      focusOrMore(moreMenuButton);
     },
     setReadAloudState(state: ReadAloudState): void {
       if (state === 'playing' || state === 'paused') {
@@ -1000,7 +1203,7 @@ export function createReaderToolbar(
       readAloudControlsToggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
     },
     focusReadAloudControlsToggle(): void {
-      if (!narrowMode && readAloudControlsToggle.parentNode === actionsGroup) {
+      if (!narrowMode && !mobileMode && readAloudControlsToggle.parentNode === actionsGroup) {
         readAloudControlsToggle.focus();
       } else {
         focusOrMore(readAloudButton);

@@ -289,28 +289,52 @@ test.describe('Compact reader toolbar, More menu, Notes panel, and narrow layout
     await expect(page.locator('#notes-tabpanel-bookmarks')).toContainText('1 bookmark');
   });
 
+  test('collapses actions into More menu in top bar at 768px tablet width', async ({ page }) => {
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await openLanternHarbor(page);
+
+    await expect(page.locator('#reader-floating-bar')).toBeHidden();
+    await expect(page.locator('#search-toggle')).toBeHidden();
+    await expect(page.locator('#read-aloud-toggle')).toBeHidden();
+    await expect(page.locator('#whos-who-toggle')).toBeHidden();
+    await expect(page.locator('#notes-toggle')).toBeHidden();
+
+    await openMoreMenu(page);
+    const moreMenu = page.getByRole('menu', { name: 'More' });
+    await expect(moreMenu.getByRole('menuitem', { name: 'Search' })).toBeVisible();
+    await expect(moreMenu.getByRole('menuitem', { name: 'Read aloud' })).toBeVisible();
+    await expect(moreMenu.getByRole('menuitem', { name: "Who's who" })).toBeVisible();
+    await expect(moreMenu.getByRole('menuitem', { name: 'Notes' })).toBeVisible();
+  });
+
   for (const viewport of [
     { name: '320px narrow phone', width: 320, height: 568 },
     { name: '360px phone', width: 360, height: 640 },
     { name: '640x360 200% zoom', width: 640, height: 360 },
   ]) {
-    test(`collapses actions into More menu with zero horizontal overflow at ${viewport.name}`, async ({
+    test(`moves main actions into floating bottom bar and keeps overflow in More menu with zero horizontal overflow at ${viewport.name}`, async ({
       page,
     }, testInfo) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height });
       await openLanternHarbor(page);
 
-      // Collapsed primary controls are hidden in the top bar
-      await expect(page.locator('#search-toggle')).toBeHidden();
-      await expect(page.locator('#read-aloud-toggle')).toBeHidden();
-      await expect(page.locator('#whos-who-toggle')).toBeHidden();
+      // Main actions live in the floating bottom bar; Notes stays in More menu
+      const floatingBar = page.getByRole('toolbar', { name: 'Reader actions' });
+      await expect(floatingBar).toBeVisible();
+      await expect(floatingBar.locator('#toc-toggle')).toBeVisible();
+      await expect(floatingBar.locator('#search-toggle')).toBeVisible();
+      await expect(floatingBar.locator('#whos-who-toggle')).toBeVisible();
+      await expect(floatingBar.locator('#read-aloud-toggle')).toBeVisible();
+      await expect(floatingBar.locator('#more-menu-button')).toBeVisible();
       await expect(page.locator('#notes-toggle')).toBeHidden();
 
-      // Core controls remain visible in top bar + footer with >= 44px targets and zero horizontal scroll
+      // Core controls remain visible in top bar, floating bottom bar, and footer with >= 44px targets and zero horizontal scroll
       const layoutMetrics = await page.evaluate(() => {
         const toolbar = document.querySelector('.reader-toolbar') as HTMLElement;
         const buttons = Array.from(
-          document.querySelectorAll<HTMLButtonElement>('.reader-toolbar button:not([hidden]), .reader-footer button:not([hidden])'),
+          document.querySelectorAll<HTMLButtonElement>(
+            '.reader-toolbar button:not([hidden]), .reader-floating-bar > button:not([hidden]), .reader-floating-bar #more-menu-button, .reader-footer button:not([hidden])',
+          ),
         ).filter((el) => !el.closest('[hidden]'));
         return {
           docScrollWidth: document.documentElement.scrollWidth,
@@ -327,12 +351,9 @@ test.describe('Compact reader toolbar, More menu, Notes panel, and narrow layout
       expect(layoutMetrics.minTargetWidth).toBeGreaterThanOrEqual(44);
       expect(layoutMetrics.minTargetHeight).toBeGreaterThanOrEqual(44);
 
-      // Open More menu: every collapsed action is present and reachable with zero horizontal overflow
+      // Open More menu: Notes, Reading settings, Layout, and Illustrate this scene are reachable with zero horizontal overflow
       await openMoreMenu(page);
       const moreMenu = page.getByRole('menu', { name: 'More' });
-      await expect(moreMenu.getByRole('menuitem', { name: 'Search' })).toBeVisible();
-      await expect(moreMenu.getByRole('menuitem', { name: 'Read aloud' })).toBeVisible();
-      await expect(moreMenu.getByRole('menuitem', { name: "Who's who" })).toBeVisible();
       await expect(moreMenu.getByRole('menuitem', { name: 'Notes' })).toBeVisible();
       await expect(moreMenu.getByRole('menuitem', { name: 'Reading settings' })).toBeVisible();
       await expect(moreMenu.getByRole('menuitemradio', { name: 'Scrolled' })).toBeVisible();

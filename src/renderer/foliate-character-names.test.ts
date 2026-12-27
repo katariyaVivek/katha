@@ -674,4 +674,33 @@ describe('foliate-character-names', () => {
     const roundTrippedCfi = CFI.fromRange(resolvedRange);
     expect(roundTrippedCfi).toBe(canonicalCfi);
   });
+
+  it('preserves keyboard focus on the active character-name button when re-annotating a document', () => {
+    const doc = new MockDocument();
+    const p = doc.createElement('p');
+    p.textContent = 'Jim Hawkins met Billy Bones, and then Jim Hawkins looked back.';
+    doc.body.appendChild(p);
+
+    annotateCharacterNamesInDocument(doc as unknown as Document, SAMPLE_CHARACTERS);
+    const initialButtons = doc.querySelectorAll(CHARACTER_NAME_SELECTOR);
+    const jimButtons = initialButtons.filter((b) => b.getAttribute(CHARACTER_ID_ATTR) === 'char-jim');
+    expect(jimButtons).toHaveLength(2);
+
+    // Simulate keyboard focus on the second occurrence of Jim Hawkins
+    (doc as unknown as { activeElement: unknown }).activeElement = jimButtons[1];
+
+    // Re-annotate with an expanded character list (e.g. after scrolling forward)
+    annotateCharacterNamesInDocument(doc as unknown as Document, [
+      ...SAMPLE_CHARACTERS,
+      { id: 'char-livesey', mainName: 'Dr. Livesey', aliases: ['Livesey'] },
+    ]);
+
+    const updatedJimButtons = doc
+      .querySelectorAll(CHARACTER_NAME_SELECTOR)
+      .filter((b) => b.getAttribute(CHARACTER_ID_ATTR) === 'char-jim');
+    expect(updatedJimButtons).toHaveLength(2);
+    expect(updatedJimButtons[0]!.focus).not.toHaveBeenCalled();
+    expect(updatedJimButtons[1]!.focus).toHaveBeenCalledTimes(1);
+    expect(updatedJimButtons[1]!.focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
 });
