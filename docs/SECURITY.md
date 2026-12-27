@@ -83,7 +83,7 @@ Before extracting or indexing an EPUB archive—and specifically **before** pass
 | Single entry uncompressed size | `ARCHIVE_LIMITS.maxEntryUncompressedBytes` | `52_428_800` (50 MiB) |
 | Compression ratio (uncompressed / compressed) | `ARCHIVE_LIMITS.maxCompressionRatio` | `100` (100:1) |
 | Total entry count | `ARCHIVE_LIMITS.maxEntryCount` | `5_000` |
-| Control XML entry uncompressed size (`META-INF/*.xml`, OPF, `nav`, `ncx`) | `ARCHIVE_LIMITS.maxControlXmlBytes` | `2_097_152` (2 MiB) |
+| Control XML entry uncompressed size (`META-INF/*.xml`, OPF, `nav`, `ncx`, SMIL media overlays) | `ARCHIVE_LIMITS.maxControlXmlBytes` | `2_097_152` (2 MiB) |
 | Container `<rootfile>` count | `ARCHIVE_LIMITS.maxRootfiles` | `16` |
 | OPF `<manifest>` `<item>` count | `ARCHIVE_LIMITS.maxManifestItems` | `5_000` |
 | OPF `<spine>` `<itemref>` count | `ARCHIVE_LIMITS.maxSpineItems` | `5_000` |

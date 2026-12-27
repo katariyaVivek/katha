@@ -19,10 +19,12 @@ import {
   createOpfManifestTraversalEpub,
   createOverlappingRangeEpub,
   createOversizedDoubleEncodedNavEpub,
+  createOversizedMediaOverlayRefEpub,
   createOversizedOpfEpub,
   createOversizedPaddedSpineTocNcxEpub,
   createOversizedQueryNavEpub,
   createOversizedShadowedSpineTocNcxEpub,
+  createOversizedSmilMediaTypeEpub,
   createPathTraversalEpub,
   createPercentEncodedOpfPathEpub,
   createQuotedGtXmlAttributeEpub,
@@ -36,7 +38,7 @@ import {
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../../test/security/zip-builder';
 import { TOC_LIMITS } from './foliate-toc';
 import { EPUB, parseNav, parseNCX, type FoliateTocItem } from './vendor/foliate-js/epub.js';
-import { EPUB_ARCHIVE_LIMITS, validateEpubArchive } from './zip-validator';
+import { EPUB_ARCHIVE_LIMITS, validateEpubArchive, validateEpubXmlReferences } from './zip-validator';
 
 describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
   it('accepts a clean valid EPUB archive and returns a canonical in-memory archive map', async () => {
@@ -1181,5 +1183,149 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
 
     const deepNcxResult = parseNCX(deepNcxDoc);
     expect(measureDepth(deepNcxResult.toc)).toBe(TOC_LIMITS.maxDepth);
+  });
+
+  it('rejects oversized SMIL media-type and media-overlay-referenced entries in both fallback and DOMParser paths', async () => {
+    const encoder = new TextEncoder();
+    const oversizedSmilBytes = encoder.encode(
+      `<smil xmlns="http://www.w3.org/ns/SMIL" version="3.0"><body><!-- ${'s'.repeat(EPUB_ARCHIVE_LIMITS.maxControlXmlBytes + 1024)} --></body></smil>`,
+    );
+    const makeEntries = (opfXml: string, smilPath: string, smilBytes: Uint8Array = oversizedSmilBytes) =>
+      new Map<string, Uint8Array>([
+        [
+          'META-INF/container.xml',
+          encoder.encode(
+            `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
+          ),
+        ],
+        ['OEBPS/content.opf', encoder.encode(opfXml)],
+        ['OEBPS/chapter1.xhtml', encoder.encode('<html xmlns="http://www.w3.org/1999/xhtml"><body/></html>')],
+        [smilPath, smilBytes],
+      ]);
+
+    const archiveCases = [
+      {
+        name: 'oversized application/smil+xml fixture',
+        build: () => createOversizedSmilMediaTypeEpub(),
+        expectedEntry: 'OEBPS/chapter1.smil',
+      },
+      {
+        name: 'oversized media-overlay reference with spoofed media-type fixture',
+        build: () => createOversizedMediaOverlayRefEpub(),
+        expectedEntry: 'OEBPS/overlay.dat',
+      },
+    ];
+
+    const xmlRefCases = [
+      {
+        name: 'parameterized application/smil+xml; charset=utf-8',
+        entries: makeEntries(
+          `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/><item id="mo1" href="chapter1.smil" media-type="application/smil+xml; charset=utf-8"/></manifest><spine><itemref idref="ch1"/></spine></package>`,
+          'OEBPS/chapter1.smil',
+        ),
+        expectedEntry: 'OEBPS/chapter1.smil',
+      },
+      {
+        name: 'media-overlay target with missing media-type and padded IDs',
+        entries: makeEntries(
+          `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0"><manifest><item id=" mo1 " href="missing-mime.xml"/><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml" media-overlay=" mo1 "/></manifest><spine><itemref idref="ch1"/></spine></package>`,
+          'OEBPS/missing-mime.xml',
+        ),
+        expectedEntry: 'OEBPS/missing-mime.xml',
+      },
+    ];
+
+    const runAssertions = async (mode: string): Promise<void> => {
+      for (const tc of archiveCases) {
+        const res = await validateEpubArchive(tc.build());
+        expect(res.ok, `${tc.name} should fail in ${mode}`).toBe(false);
+        expect(
+          res.violations.some((v) => v.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED' && v.entry === tc.expectedEntry),
+          `${tc.name} (${mode}) expected MAX_CONTROL_XML_BYTES_EXCEEDED on ${tc.expectedEntry}, got ${JSON.stringify(res.violations)}`,
+        ).toBe(true);
+      }
+
+      for (const tc of xmlRefCases) {
+        const violations = validateEpubXmlReferences(tc.entries);
+        expect(
+          violations.some((v) => v.code === 'MAX_CONTROL_XML_BYTES_EXCEEDED' && v.entry === tc.expectedEntry),
+          `${tc.name} (${mode}) expected MAX_CONTROL_XML_BYTES_EXCEEDED on ${tc.expectedEntry}, got ${JSON.stringify(violations)}`,
+        ).toBe(true);
+      }
+
+      // Valid under-limit SMIL EPUBs must pass cleanly
+      const validSmilRes = await validateEpubArchive(createOversizedSmilMediaTypeEpub(1024));
+      expect(validSmilRes.ok, `under-limit SMIL should pass in ${mode}`).toBe(true);
+      expect(validSmilRes.violations).toEqual([]);
+
+      const validMediaOverlayRefRes = await validateEpubArchive(createOversizedMediaOverlayRefEpub(1024));
+      expect(validMediaOverlayRefRes.ok, `under-limit media-overlay ref should pass in ${mode}`).toBe(true);
+      expect(validMediaOverlayRefRes.violations).toEqual([]);
+    };
+
+    // 1. Fallback XML scanner path (Node without DOMParser)
+    await runAssertions('fallback scanner');
+
+    // 2. DOMParser path
+    class MockDomElement {
+      readonly localName: string;
+      readonly attrs: Map<string, string>;
+      readonly children: MockDomElement[] = [];
+      constructor(localName: string, attrs: Record<string, string> = {}) {
+        this.localName = localName;
+        this.attrs = new Map(Object.entries(attrs));
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      getElementsByTagName(tag: string): MockDomElement[] {
+        const out: MockDomElement[] = [];
+        const walk = (el: MockDomElement): void => {
+          for (const child of el.children) {
+            if (tag === '*' || child.localName === tag) out.push(child);
+            walk(child);
+          }
+        };
+        walk(this);
+        return out;
+      }
+    }
+
+    const parseTagAttrs = (attrText: string): Record<string, string> => {
+      const attrs: Record<string, string> = {};
+      for (const m of attrText.matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g)) {
+        attrs[m[1]!] = m[2]!;
+      }
+      return attrs;
+    };
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(xml: string): { getElementsByTagName: (tag: string) => MockDomElement[] } {
+          const root = new MockDomElement('root');
+          if (xml.includes('<container')) {
+            for (const m of xml.matchAll(/<rootfile\b([^>]*)\/?>/g)) {
+              root.children.push(new MockDomElement('rootfile', parseTagAttrs(m[1]!)));
+            }
+          } else if (xml.includes('<package')) {
+            const manifest = new MockDomElement('manifest');
+            for (const m of xml.matchAll(/<item\b([^>]*)\/?>/g)) {
+              manifest.children.push(new MockDomElement('item', parseTagAttrs(m[1]!)));
+            }
+            root.children.push(manifest);
+            for (const m of xml.matchAll(/<(?:[A-Za-z_][\w.-]*:)?spine\b([^>]*)\/?>/g)) {
+              root.children.push(new MockDomElement('spine', parseTagAttrs(m[1]!)));
+            }
+          }
+          return { getElementsByTagName: (tag: string) => root.getElementsByTagName(tag) };
+        }
+      },
+    );
+    try {
+      await runAssertions('DOMParser');
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
