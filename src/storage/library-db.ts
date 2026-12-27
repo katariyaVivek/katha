@@ -6,7 +6,10 @@
  */
 
 import {
+  MAX_SCENE_ILLUSTRATION_BYTES,
   isImageProviderId,
+  isSceneIllustrationMimeType,
+  matchesIllustrationMagicBytes,
   normalizeImageModelForProvider,
   normalizeImageProvider,
   type ImageProviderId,
@@ -92,7 +95,7 @@ export const DEFAULT_LIBRARY_STORAGE_LIMITS: LibraryStorageLimits = {
   maxAnalysisCacheBytes: ANALYSIS_CACHE_LIMITS.maxTotalBytes,
   maxIllustrationsPerBook: 50,
   maxTotalIllustrations: 500,
-  maxIllustrationBytes: 10 * 1024 * 1024, // 10 MiB
+  maxIllustrationBytes: MAX_SCENE_ILLUSTRATION_BYTES, // 10 MiB
   maxTotalIllustrationBytes: 100 * 1024 * 1024, // 100 MiB
 };
 
@@ -807,15 +810,6 @@ function createIllustrationId(): string {
   return `illustration-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function isIllustrationMimeType(value: unknown): value is SceneIllustrationMimeType {
-  return (
-    value === 'image/png' ||
-    value === 'image/jpeg' ||
-    value === 'image/webp' ||
-    value === 'image/svg+xml'
-  );
-}
-
 function normalizeIllustrationText(value: unknown, maxLength: number): string {
   if (typeof value !== 'string') {
     return '';
@@ -871,7 +865,7 @@ function validateAndNormalizeIllustrationInput(
   const provider: ImageProviderId = isImageProviderId(input.provider) ? input.provider : 'fixture';
   const model =
     normalizeIllustrationText(input.model, ILLUSTRATION_LIMITS.maxModelLength) || 'recorded-fixture';
-  if (!isIllustrationMimeType(input.mimeType)) {
+  if (!isSceneIllustrationMimeType(input.mimeType)) {
     throw new LibraryStorageError('STORAGE_ERROR', 'Could not save scene illustration: unsupported image type.');
   }
 
@@ -883,6 +877,12 @@ function validateAndNormalizeIllustrationInput(
     throw new LibraryStorageError(
       'QUOTA_EXCEEDED',
       'This scene illustration is too large to save in browser storage.',
+    );
+  }
+  if (!matchesIllustrationMagicBytes(new Uint8Array(imageData), input.mimeType)) {
+    throw new LibraryStorageError(
+      'STORAGE_ERROR',
+      'Could not save scene illustration: image data does not match the declared image type.',
     );
   }
 
@@ -2543,10 +2543,17 @@ export function createIndexedDbLibraryStore(
           if (!record || typeof record !== 'object') {
             continue;
           }
-          if (!(record.imageData instanceof ArrayBuffer) || record.imageData.byteLength === 0) {
+          if (
+            !(record.imageData instanceof ArrayBuffer) ||
+            record.imageData.byteLength === 0 ||
+            record.imageData.byteLength > effectiveLimits.maxIllustrationBytes
+          ) {
             continue;
           }
-          if (!isIllustrationMimeType(record.mimeType)) {
+          if (!isSceneIllustrationMimeType(record.mimeType)) {
+            continue;
+          }
+          if (!matchesIllustrationMagicBytes(new Uint8Array(record.imageData), record.mimeType)) {
             continue;
           }
           const altText = normalizeIllustrationText(record.altText, ILLUSTRATION_LIMITS.maxAltTextLength);
