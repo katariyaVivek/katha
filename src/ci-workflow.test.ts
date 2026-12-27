@@ -169,6 +169,11 @@ describe('CI workflow score enforcement and summary gate (.github/workflows/ci.y
         step,
       ),
     );
+    const benchOpenIndex = steps.findIndex((step) =>
+      /^\s*-\s+run:\s*npm run bench:open -- --skip-build --skip-lighthouse --assert-max-ms=1000\s*$/m.test(
+        step,
+      ),
+    );
     const mergeScoresIndex = steps.findIndex((step) => /^\s*-\s+run:\s*npm run scores\s*$/m.test(step));
     const pdncIndex = steps.findIndex((step) =>
       /^\s*-\s+run:\s*npm run check:pdnc -- --require-corpus\s*$/m.test(step),
@@ -186,6 +191,10 @@ describe('CI workflow score enforcement and summary gate (.github/workflows/ci.y
     expect(
       lighthouseIndex,
       'scores job must run npm run lighthouse -- --skip-build --assert-min=95',
+    ).toBeGreaterThanOrEqual(0);
+    expect(
+      benchOpenIndex,
+      'scores job must run npm run bench:open -- --skip-build --skip-lighthouse --assert-max-ms=1000',
     ).toBeGreaterThanOrEqual(0);
     expect(mergeScoresIndex, 'scores job must run npm run scores').toBeGreaterThanOrEqual(0);
     expect(
@@ -209,8 +218,16 @@ describe('CI workflow score enforcement and summary gate (.github/workflows/ci.y
       'scores job must run npm run build:pages before npm run lighthouse',
     ).toBeLessThan(lighthouseIndex);
     expect(
+      buildPagesIndex,
+      'scores job must run npm run build:pages before npm run bench:open',
+    ).toBeLessThan(benchOpenIndex);
+    expect(
       lighthouseIndex,
       'scores job must run npm run lighthouse before npm run scores',
+    ).toBeLessThan(mergeScoresIndex);
+    expect(
+      benchOpenIndex,
+      'scores job must run npm run bench:open before npm run scores',
     ).toBeLessThan(mergeScoresIndex);
     expect(
       pdncIndex,

@@ -75,6 +75,7 @@ jobs:
       - run: npm run scores:pdnc
       - run: npm run build:pages
       - run: npm run lighthouse -- --skip-build --assert-min=95 --runs=3
+      - run: npm run bench:open -- --skip-build --skip-lighthouse --assert-max-ms=1000
       - name: Fetch PR base branch
         if: github.event_name == 'pull_request'
         env:
