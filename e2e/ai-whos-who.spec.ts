@@ -354,4 +354,66 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
 
     expect(offlineGuard.blockedUrls).toEqual([]);
   });
+
+  test("preserves keyboard focus across Who's who AI inline edits, Escape, and Alt+Shift+W", async ({
+    page,
+    offlineGuard,
+  }) => {
+    await installRecordedFixtureHook(page, 'success');
+    await openBookAndEnableAi(page);
+
+    // Open Who's who via Alt+Shift+W -> focuses panel heading
+    await page.keyboard.press('Alt+Shift+KeyW');
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await expect(page.locator('#whos-who-list .ai-badge').first()).toBeVisible();
+
+    const editClaraBtn = page.getByRole('button', { name: 'Edit description for Clara Vance' });
+    await editClaraBtn.focus();
+    await page.keyboard.press('Enter');
+    const editInput = page.getByRole('textbox', { name: 'Edit description for Clara Vance' });
+    await expect(editInput).toBeVisible();
+    await expect(editInput).toBeFocused();
+
+    // 1. Escape cancels only the inline edit form and restores focus to the Edit button
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await expect(editInput).toBeHidden();
+    await expect(editClaraBtn).toBeFocused();
+
+    // 2. Empty submit hides the form and restores focus to the Edit button (not BODY)
+    await page.keyboard.press('Enter');
+    await expect(editInput).toBeFocused();
+    await editInput.fill('   ');
+    await page.keyboard.press('Enter');
+    await expect(editInput).toBeHidden();
+    await expect(editClaraBtn).toBeFocused();
+
+    // 3. Saving a description preserves focus on the replacement Edit button (not BODY)
+    await page.keyboard.press('Enter');
+    await expect(editInput).toBeFocused();
+    await editInput.fill('Harbor keeper holding the pier lantern.');
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#whos-who-list')).toContainText('Harbor keeper holding the pier lantern.');
+    await expect(page.getByRole('button', { name: 'Edit description for Clara Vance' })).toBeFocused();
+    await page.screenshot({ path: '/tmp/whos-who-focus-after-save.png' });
+
+    // 4. Removing the description restores focus to Clara Vance's character heading (not BODY)
+    const removeDescBtn = page.getByRole('button', { name: 'Remove description for Clara Vance' });
+    await removeDescBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#whos-who-list')).not.toContainText('Harbor keeper holding the pier lantern.');
+    const activeAfterRemove = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName,
+      text: document.activeElement?.textContent?.trim(),
+    }));
+    expect(activeAfterRemove.tag).toBe('H3');
+    expect(activeAfterRemove.text).toBe('Clara Vance');
+
+    // 5. Alt+Shift+W closes Who's who and restores focus to #whos-who-toggle (not BODY)
+    await page.keyboard.press('Alt+Shift+KeyW');
+    await expect(page.locator('#whos-who-panel')).toBeHidden();
+    await expect(page.locator('#whos-who-toggle')).toBeFocused();
+
+    expect(offlineGuard.blockedUrls).toEqual([]);
+  });
 });

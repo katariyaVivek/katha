@@ -139,6 +139,9 @@ function installStubDom() {
   };
 
   vi.stubGlobal('document', {
+    get activeElement() {
+      return activeElement;
+    },
     createElement,
     createElementNS(_ns: string, tag: string): StubElement {
       return createElement(tag);
@@ -670,5 +673,182 @@ describe("Who's who panel", () => {
     expect(familyTab.hidden).toBe(true);
     expect(panel.getActiveTab()).toBe('list');
     expect(dom.wasInnerHtmlAssigned()).toBe(false);
+  });
+
+  it('preserves keyboard focus across AI edits, empty submits, removals, undo-merge, and cancelEditing', () => {
+    const dom = installStubDom();
+    const onSelectAppearance = vi.fn();
+    let characters: WhosWhoCharacter[] = [
+      {
+        id: 'char-1',
+        mainName: 'Clara Vance',
+        aliases: [],
+        source: 'ai',
+        descriptionSoFar: 'Watches the lantern pier.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 60,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 60, sectionTitle: 'Chapter 1' },
+        relations: [
+          {
+            targetCharacterId: 'char-2',
+            targetName: 'Captain Rowan',
+            kind: 'explicit',
+            label: 'ally of',
+            count: 1,
+            evidenceOffset: 20,
+            source: 'ai',
+            passage: { sectionIndex: 0, characterOffset: 20, sectionTitle: 'Chapter 1' },
+          },
+        ],
+      },
+      {
+        id: 'char-2',
+        mainName: 'Captain Rowan',
+        aliases: ['Rowan'],
+        aiMergedFrom: ['char-rowan-alt'],
+        descriptionSoFar: 'Checks the mooring ropes.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 80,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 80, sectionTitle: 'Chapter 1' },
+      },
+    ];
+
+    const panel = createWhosWhoPanel({
+      onSelectAppearance,
+      onCorrectAiDescription(character, nextDescription) {
+        characters = characters.map((c) =>
+          c.id === character.id ? { ...c, descriptionSoFar: nextDescription, descriptionSource: 'user' } : c,
+        );
+        panel.setCharacters(characters);
+      },
+      onRemoveAiDescription(character) {
+        characters = characters.map((c) => {
+          if (c.id !== character.id) return c;
+          const { descriptionSoFar: _d, descriptionSource: _s, ...rest } = c;
+          return rest;
+        });
+        panel.setCharacters(characters);
+      },
+      onRenameAiCharacter(character, nextName) {
+        characters = characters.map((c) => (c.id === character.id ? { ...c, mainName: nextName } : c));
+        panel.setCharacters(characters);
+      },
+      onRemoveAiCharacter(character) {
+        characters = characters.filter((c) => c.id !== character.id);
+        panel.setCharacters(characters);
+      },
+      onUndoAiMerge(character) {
+        characters = characters.map((c) => {
+          if (c.id !== character.id) return c;
+          const { aiMergedFrom: _m, ...rest } = c;
+          return rest;
+        });
+        panel.setCharacters(characters);
+      },
+      onRemoveAiRelation(character, relation) {
+        characters = characters.map((c) =>
+          c.id === character.id
+            ? { ...c, relations: (c.relations ?? []).filter((r) => r !== relation) }
+            : c,
+        );
+        panel.setCharacters(characters);
+      },
+    });
+
+    panel.setHidden(false);
+    panel.setCharacters(characters);
+
+    const listEl = panel.list as unknown as StubElement;
+    const findBtn = (label: string): StubElement =>
+      findElementsByTag(listEl, 'BUTTON').find((b) => b.attributes['aria-label'] === label)!;
+
+    // 1. Description empty submit hides form and restores focus to Edit button
+    const editDescBtn1 = findBtn('Edit description for Clara Vance');
+    editDescBtn1.listeners.click?.[0]?.({});
+    expect(panel.isEditing()).toBe(true);
+    const descForm1 = findElementsByTag(listEl, 'FORM').find((f) => !f.hidden)!;
+    const descInput1 = findElementsByTag(descForm1, 'INPUT')[0]! as StubElement & { value: string };
+    descInput1.value = '   ';
+    descForm1.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(descForm1.hidden).toBe(true);
+    expect(panel.isEditing()).toBe(false);
+    expect(dom.getActiveElement()).toBe(editDescBtn1);
+
+    // 2. Description save re-renders and restores focus to replacement Edit button
+    editDescBtn1.listeners.click?.[0]?.({});
+    descInput1.value = 'Harbor keeper at the lantern pier.';
+    descForm1.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Edit description for Clara Vance');
+    expect(dom.getActiveElement()).not.toBe(editDescBtn1);
+
+    // 3. Description removal falls back to the character's name heading
+    const removeDescBtn = findBtn('Remove description for Clara Vance');
+    removeDescBtn.focus();
+    removeDescBtn.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.tagName).toBe('H3');
+    expect(collectText(dom.getActiveElement()!)).toBe('Clara Vance');
+
+    // 4. AI character rename empty submit restores focus to Edit name button
+    const editNameBtn = findBtn('Edit AI character name Clara Vance');
+    editNameBtn.listeners.click?.[0]?.({});
+    expect(panel.isEditing()).toBe(true);
+    const renameForm = findElementsByTag(listEl, 'FORM').find((f) => !f.hidden)!;
+    const renameInput = findElementsByTag(renameForm, 'INPUT')[0]! as StubElement & { value: string };
+    renameInput.value = '   ';
+    renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(renameForm.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(editNameBtn);
+
+    // 5. AI character rename save restores focus to replacement Edit name button
+    editNameBtn.listeners.click?.[0]?.({});
+    renameInput.value = 'Clara V.';
+    renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Edit AI character name Clara V.');
+
+    // 6. Opening two inline forms then calling cancelEditing hides both and focuses the active form's trigger
+    const editNameBtn2 = findBtn('Edit AI character name Clara V.');
+    const editRowanDescBtn = findBtn('Edit description for Captain Rowan');
+    editNameBtn2.listeners.click?.[0]?.({});
+    editRowanDescBtn.listeners.click?.[0]?.({});
+    expect(panel.isEditing()).toBe(true);
+    expect(panel.cancelEditing({ restoreFocus: true })).toBe(true);
+    expect(panel.isEditing()).toBe(false);
+    expect(dom.getActiveElement()).toBe(editRowanDescBtn);
+    expect(panel.cancelEditing({ restoreFocus: true })).toBe(false);
+
+    // 7. Relation removal falls back to the character's name heading
+    const removeRelBtn = findElementsByTag(listEl, 'BUTTON').find((b) =>
+      b.attributes['aria-label']?.startsWith('Remove AI connection'),
+    )!;
+    removeRelBtn.focus();
+    removeRelBtn.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.tagName).toBe('H3');
+    expect(collectText(dom.getActiveElement()!)).toBe('Clara V.');
+
+    // 8. Undo merge falls back to the character's name heading
+    const undoMergeBtn = findBtn('Undo AI merge for Captain Rowan');
+    undoMergeBtn.focus();
+    undoMergeBtn.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.tagName).toBe('H3');
+    expect(collectText(dom.getActiveElement()!)).toBe('Captain Rowan');
+
+    // 9. Removing an AI character falls back to the next remaining row's name heading
+    const removeCharBtn = findBtn('Remove AI character Clara V.');
+    removeCharBtn.focus();
+    removeCharBtn.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.tagName).toBe('H3');
+    expect(collectText(dom.getActiveElement()!)).toBe('Captain Rowan');
+
+    // 10. Removing the last remaining character falls back to the panel heading
+    const rowanHeading = findElementsByTag(listEl, 'H3')[0]!;
+    rowanHeading.focus();
+    panel.setCharacters([]);
+    expect(dom.getActiveElement()).toBe(panel.heading as unknown as StubElement);
   });
 });
