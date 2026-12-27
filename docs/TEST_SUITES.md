@@ -465,44 +465,64 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
    quotations (such as pronoun tags and action beats) are eligible for AI refinement via `validateAndFilterAiResponse`
    and `mergeAiAnalysisWithRules`, falling back to the rule attribution whenever AI returns `null` or omits a quote.
 2. **Recorded fixtures (`scores/fixtures/pdnc/`)**: `npm run scores:pdnc:record` (`scripts/pdnc-record-ai.mjs`) runs the
-   Anthropic provider (`createAnthropicAiProvider`) chapter by chapter with explicit `maxTokens` (`8192`) and
-   `timeoutMs` (`90_000`) overrides, bounded exponential-backoff retries on transient `RATE_LIMIT`, `OVERLOADED`, and
-   `TIMEOUT` errors, and optional `--resume` support (reloading valid existing `<NovelSlug>.json` fixtures and skipping
-   chapters whose `requestKey` is already recorded). It saves only the validated structured `AiStoryAnalysisResponse` per
-   chapter into small, deterministic JSON files (`scores/fixtures/pdnc/<NovelSlug>.json` plus
-   `scores/fixtures/pdnc/manifest.json`), keyed by novel slug, chapter number, and `computeAiRequestKey(request)`. Every
-   file is checked by `assertFixtureContainsNoSecrets` so no API key or secret header can ever be written. Fixtures must
-   come from real model runs—never hand-written.
+   selected text AI provider (`--provider <id>`, default `anthropic`, supporting `anthropic`, `openai`, `google`,
+   `openrouter`, `groq`, `mistral`, `deepseek`, `xai`, `together`, and `local`; omitting `--model` resolves each
+   provider's catalog default from `src/ai/text-provider-catalog.ts`) chapter by chapter with explicit `maxTokens`
+   (`8192`) and `timeoutMs` (`90_000`) overrides, bounded exponential-backoff retries on transient `RATE_LIMIT`,
+   `OVERLOADED`, and `TIMEOUT` errors, and optional `--resume` support (reloading valid existing `<NovelSlug>.json`
+   fixtures and skipping chapters whose `requestKey` is already recorded). Default Anthropic fixtures live directly under
+   `scores/fixtures/pdnc/<NovelSlug>.json` (with `scores/fixtures/pdnc/manifest.json`), while additional providers write
+   to `scores/fixtures/pdnc/<provider>/<NovelSlug>.json`. Only the validated structured `AiStoryAnalysisResponse` per
+   chapter is saved, keyed by novel slug, chapter number, and `computeAiRequestKey(request)`. Every file is checked by
+   `assertFixtureContainsNoSecrets` so no API key or secret header can ever be written. Fixtures must come from real
+   model runs—never hand-written.
 3. **Free, offline CI replay**: CI's `scores` job runs `npm run scores:pdnc`, which replays recorded fixtures through
    `createFixtureAiProvider` with zero network calls and emits `pdnc.speakerAccuracy.ai`, `pdnc.speakerAccuracy.ai.dev`,
    `pdnc.speakerAccuracy.ai.heldOut`, `pdnc.mapEdgeAgreement.ai`, `pdnc.mapEdgeAgreement.ai.dev`, and
-   `pdnc.mapEdgeAgreement.ai.heldOut` alongside the rule-based scores. Any chapter without a recorded fixture falls back
-   deterministically to the chapter-prefix rule-based result (pass `--strict-fixtures` to require every chapter with target
-   quotations to have a recorded fixture). `npm run scores:check` fails if any AI score drops below `scores/baseline.json`.
+   `pdnc.mapEdgeAgreement.ai.heldOut` alongside the rule-based scores (plus per-provider
+   `pdnc.speakerAccuracy.ai.<provider>.*` and `pdnc.mapEdgeAgreement.ai.<provider>.*` metrics for any discovered
+   `scores/fixtures/pdnc/<provider>/` subdirectories). Any chapter without a recorded fixture falls back deterministically
+   to the chapter-prefix rule-based result. Pass `--strict-fixtures` (optionally paired with `--provider <id>`, default
+   `anthropic`) to require complete recorded fixtures for the target provider while keeping other provider directories in
+   non-strict fallback mode; when `--strict-fixtures` is paired with a non-Anthropic `--provider`, the target provider's
+   fixture directory must exist and cover every chapter with target quotations. `npm run scores:check` fails if any AI
+   score drops below `scores/baseline.json`.
 4. **Manual live evaluation workflow (`.github/workflows/pdnc-ai-eval.yml`)**: Triggered strictly by `workflow_dispatch`
-   (never on `pull_request` or `push`), with `permissions: {}` at the workflow level and a 180-minute `live-eval` job
-   timeout. When the repository secret `ANTHROPIC_API_KEY` is absent, both the workflow and `npm run scores:pdnc:record`
-   exit cleanly with `skipped: no key`. To record real fixtures across all 28 novels and close Milestone 4:
-   - The repository owner ensures `ANTHROPIC_API_KEY` is configured as a repository secret and dispatches **PDNC AI Live
-     Evaluation** (`model`: default `claude-sonnet-5-6`, `novels`: empty for all 28 novels, optional `resume: true` to
-     continue from existing valid fixtures in `scores/fixtures/pdnc/`).
-   - The `live-eval` job (`permissions: { contents: read }`, `timeout-minutes: 180`) passes the key only in the
-     `x-api-key` HTTP request header (never printed), records real model fixtures into `scores/fixtures/pdnc/` (passing
-     `--resume` when requested), and verifies offline replay via `npm run scores:pdnc -- --strict-fixtures` (or
-     `npm run scores:pdnc` for a subset of novels).
-   - From the replayed `.scores/pdnc.json`, `scripts/pdnc-record-ai.mjs --apply-replayed-scores` raises
-     `pdnc.speakerAccuracy.ai`, `pdnc.speakerAccuracy.ai.dev`, and `pdnc.speakerAccuracy.ai.heldOut` in
-     `scores/baseline.json` (raise-only; if `pdnc.speakerAccuracy.ai` is not above the rule-based
-     `pdnc.speakerAccuracy`, it writes that clearly to the step summary and leaves `scores/baseline.json`,
-     `docs/SCORES.md`, and `ROADMAP.md` unchanged), regenerates `docs/SCORES.md`, and ticks the M4 AI score box in
-     `ROADMAP.md` only when the AI score is above the rule-based score on both dev and held-out novels.
-   - `scores/fixtures/pdnc/` and the score report (`.scores/pdnc.json`, `.scores/pdnc-ai-report.md`, `docs/SCORES.md`)
-     are checked with `assertFixtureContainsNoSecrets` and uploaded as a workflow artifact.
+   (never on `pull_request` or `push`), with `permissions: {}` at the workflow level, concurrency protection, and a
+   180-minute `live-eval` job timeout. When the selected provider's repository secret (`ANTHROPIC_API_KEY`,
+   `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`, `MISTRAL_API_KEY`,
+   `DEEPSEEK_API_KEY`, `XAI_API_KEY`, or `TOGETHER_API_KEY`) is absent, both the workflow and `npm run scores:pdnc:record`
+   exit cleanly with `skipped: no key`. To record real fixtures across all 28 novels and close Milestone 4 or benchmark
+   another provider:
+   - The repository owner ensures the selected provider's repository secret is configured and dispatches **PDNC AI Live
+     Evaluation** (`provider`: choice of `anthropic` [default], `openai`, `google`, `openrouter`, `groq`, `mistral`,
+     `deepseek`, `xai`, or `together`; `model`: optional, empty uses the provider's catalog default from
+     `src/ai/text-provider-catalog.ts`; `novels`: empty for all 28 novels, or a comma-separated subset for a partial
+     test/resume run; optional `resume: true` to continue from existing valid fixtures).
+   - The `live-eval` job (`permissions: { contents: read }`, `timeout-minutes: 180`, `persist-credentials: false`) maps
+     only the selected provider's secret into the step environment (never echoed or logged), records real model fixtures
+     via `npm run scores:pdnc:record -- --provider <provider>` (adding `--model`, `--novels`, and `--resume` only when
+     set), and verifies offline replay via `npm run scores:pdnc -- --strict-fixtures --provider <provider>` on full runs
+     (or non-strict `npm run scores:pdnc -- --provider <provider>` when `inputs.novels` is non-empty).
+   - **Full runs only (`inputs.novels` empty)**: `scripts/pdnc-record-ai.mjs --apply-replayed-scores --provider <provider>`
+     reads `.scores/pdnc.json` and raises `pdnc.speakerAccuracy.ai` (or `.ai.<provider>`) and `pdnc.mapEdgeAgreement.ai`
+     (or `.ai.<provider>`) overall/dev/held-out entries in `scores/baseline.json` (raise-only; if neither speaker
+     accuracy nor map edge agreement beats rule-based overall, it records that clearly in the step summary and leaves
+     `scores/baseline.json`, `docs/SCORES.md`, and `ROADMAP.md` unchanged), regenerates `docs/SCORES.md`, and for the
+     default `anthropic` provider ticks the M4 speaker accuracy box in `ROADMAP.md` when AI beats rule-based on both dev
+     and held-out novels and ticks the M5 map edge agreement box when dev and held-out both reach at least 70%.
+   - **Partial runs (`inputs.novels` non-empty)**: The workflow skips `--apply-replayed-scores`, writes a clear
+     partial-run notice to the step summary, and uploads the recorded fixtures without modifying `scores/baseline.json`,
+     `docs/SCORES.md`, or `ROADMAP.md`.
+   - `scores/fixtures/pdnc`, `scores/baseline.json`, `docs/SCORES.md`, `ROADMAP.md`, and `.scores/pdnc-ai-report.md`
+     (when generated) are checked with `scripts/pdnc-record-ai.mjs --verify-no-secrets --provider <provider>` and
+     uploaded as a workflow artifact.
    - The final `publish-fixtures` job (the only job granted `permissions: { contents: write }`) re-runs
-     `assertFixtureContainsNoSecrets` over every recorded fixture and score file before committing, then commits and
-     pushes those changes using the default `GITHUB_TOKEN` to a new branch `pdnc-ai-fixtures/<run id>` (never pushing to
-     `main` and never opening a PR automatically). The repository owner opens or merges the pull request from
-     `pdnc-ai-fixtures/<run id>` after normal `pull_request` CI and the **CI passed** gate succeed.
+     `--verify-no-secrets` over `scores/fixtures/pdnc`, `scores/baseline.json`, `docs/SCORES.md`, `ROADMAP.md`, and the
+     artifact's `.scores/pdnc-ai-report.md` (when present) before committing, then commits and pushes those changes using
+     the default `GITHUB_TOKEN` to a new branch `pdnc-ai-fixtures/<run id>` (never pushing to `main` and never opening a
+     PR automatically). The repository owner opens or merges the pull request from `pdnc-ai-fixtures/<run id>` after
+     normal `pull_request` CI and the **CI passed** gate succeed.
    Prompt design and tuning must never inspect or tune on the 3 held-out novels.
 
 ## 1 MB EPUB open-latency CI gate (`npm run bench:open`)

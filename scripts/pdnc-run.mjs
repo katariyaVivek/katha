@@ -57,6 +57,7 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
   let scoreFile = DEFAULT_SCORE_FILE;
   let fixturesDir;
   let strictFixtures = false;
+  let providerId;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -99,6 +100,19 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
         throw new Error('--fixtures-dir requires a directory path argument');
       }
       fixturesDir = value;
+    } else if (arg === '--provider') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--') || !isSelectableAiProviderId(next)) {
+        throw new Error(`--provider requires a supported provider ID (got "${next ?? ''}")`);
+      }
+      providerId = next;
+      i += 1;
+    } else if (arg.startsWith('--provider=')) {
+      const value = arg.slice('--provider='.length);
+      if (!value || !isSelectableAiProviderId(value)) {
+        throw new Error(`--provider requires a supported provider ID (got "${value}")`);
+      }
+      providerId = value;
     } else if (arg === '--strict-fixtures') {
       strictFixtures = true;
     } else {
@@ -111,6 +125,7 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
     scoreFile,
     ...(fixturesDir !== undefined ? { fixturesDir } : {}),
     ...(strictFixtures ? { strictFixtures } : {}),
+    ...(providerId !== undefined ? { providerId } : {}),
   };
 }
 
@@ -674,6 +689,13 @@ export async function runPdncScoringWithAi(options = {}) {
   const scoreFile = options.scoreFile ?? DEFAULT_SCORE_FILE;
   const fixturesDir = options.fixturesDir ?? DEFAULT_PDNC_FIXTURES_DIR;
   const strictFixtures = options.strictFixtures === true;
+  const targetProviderId = options.providerId ?? DEFAULT_TEXT_AI_PROVIDER;
+  if (typeof targetProviderId !== 'string' || !isSelectableAiProviderId(targetProviderId)) {
+    throw new Error(
+      `providerId must be a supported provider ID (got "${String(options.providerId)}")`,
+    );
+  }
+  const strictAnthropicFixtures = strictFixtures && targetProviderId === DEFAULT_TEXT_AI_PROVIDER;
   const analyze = options.analyze ?? analyzeStory;
   const providerForNovel =
     options.providerForNovel ??
@@ -749,7 +771,7 @@ export async function runPdncScoringWithAi(options = {}) {
       quotations,
       provider,
       analyze,
-      strictFixtures,
+      strictFixtures: strictAnthropicFixtures,
       ...(options.maxChapterChars !== undefined ? { maxChapterChars: options.maxChapterChars } : {}),
     });
     aiNovelResults.push(aiResult);
@@ -808,7 +830,18 @@ export async function runPdncScoringWithAi(options = {}) {
   const additionalProviderDirs = options.providerForNovel
     ? []
     : discoverAdditionalProviderFixtureDirs(fixturesDir);
+  if (
+    strictFixtures &&
+    targetProviderId !== DEFAULT_TEXT_AI_PROVIDER &&
+    !options.providerForNovel &&
+    !additionalProviderDirs.some((entry) => entry.providerId === targetProviderId)
+  ) {
+    throw new Error(
+      `Missing recorded AI fixtures for provider "${targetProviderId}" in "${join(fixturesDir, targetProviderId)}".`,
+    );
+  }
   for (const { providerId, dir } of additionalProviderDirs) {
+    const strictForProvider = strictFixtures && providerId === targetProviderId;
     const providerTotals = {
       overall: {
         correctSpeakers: 0,
@@ -856,7 +889,7 @@ export async function runPdncScoringWithAi(options = {}) {
         quotations,
         provider,
         analyze,
-        strictFixtures,
+        strictFixtures: strictForProvider,
         ...(options.maxChapterChars !== undefined ? { maxChapterChars: options.maxChapterChars } : {}),
       });
       for (const bucket of [providerTotals.overall, providerTotals[result.split]]) {
@@ -951,6 +984,7 @@ async function main() {
     scoreFile: args.scoreFile,
     ...(args.fixturesDir !== undefined ? { fixturesDir: args.fixturesDir } : {}),
     ...(args.strictFixtures ? { strictFixtures: args.strictFixtures } : {}),
+    ...(args.providerId !== undefined ? { providerId: args.providerId } : {}),
   });
 }
 
