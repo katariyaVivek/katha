@@ -190,6 +190,7 @@ export function loadReadingPreferences(storage?: PreferencesStorageLike | null):
       fontSize: isReadingFontSize(record.fontSize) ? record.fontSize : DEFAULT_READING_PREFERENCES.fontSize,
       lineHeight: isReadingLineHeight(record.lineHeight) ? record.lineHeight : DEFAULT_READING_PREFERENCES.lineHeight,
       margins: isReadingMargins(record.margins) ? record.margins : DEFAULT_READING_PREFERENCES.margins,
+      ...(record.keepJustified === true ? { keepJustified: true } : {}),
       ...(isReadingTheme(record.theme) ? { theme: record.theme } : {}),
       ...(isReadAloudRate(record.readAloudRate)
         ? { readAloudRate: normalizeReadAloudRate(record.readAloudRate) }
@@ -297,6 +298,11 @@ export function saveReadingPreferences(
         : undefined
       : current.readAloudHighlightStyle;
 
+  const nextKeepJustified =
+    'keepJustified' in update
+      ? update.keepJustified === true
+      : current.keepJustified === true;
+
   const next: ReadingPreferences = {
     version: READING_PREFERENCES_VERSION,
     layout: isReadingLayout(update.layout) ? update.layout : current.layout,
@@ -304,6 +310,7 @@ export function saveReadingPreferences(
     fontSize: isReadingFontSize(update.fontSize) ? update.fontSize : current.fontSize,
     lineHeight: isReadingLineHeight(update.lineHeight) ? update.lineHeight : current.lineHeight,
     margins: isReadingMargins(update.margins) ? update.margins : current.margins,
+    ...(nextKeepJustified ? { keepJustified: true } : {}),
     ...(nextTheme !== undefined ? { theme: nextTheme } : {}),
     ...(nextReadAloudRate !== undefined ? { readAloudRate: nextReadAloudRate } : {}),
     ...(nextReadAloudVoiceURI !== undefined ? { readAloudVoiceURI: nextReadAloudVoiceURI } : {}),

@@ -148,7 +148,13 @@ async function enableIllustrationsInSettings(
   await expect(page.locator('#ai-illustrations-enabled-toggle')).toBeChecked();
 
   // Close Reading settings so the reader toolbar and viewport are unobstructed
-  await closeReadingSettings(page);
+  const sheetClose = page.locator('#bottom-sheet-close');
+  if (await sheetClose.isVisible().catch(() => false)) {
+    await sheetClose.click();
+    await expect(page.getByRole('complementary', { name: 'Reading settings' })).toBeHidden();
+  } else {
+    await closeReadingSettings(page);
+  }
 }
 
 async function countStoredIllustrations(page: Page): Promise<number> {

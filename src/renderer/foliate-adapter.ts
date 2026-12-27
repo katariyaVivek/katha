@@ -8,6 +8,7 @@ import {
   type BookSource,
   type CharacterNameActivateHandler,
   type ContentKeydownHandler,
+  type ContentTapZoneHandler,
   type ExternalLinkActivateHandler,
   type FixedLayoutZoom,
   type FootnoteActivateHandler,
@@ -50,6 +51,7 @@ import {
   createReaderStylesManager,
   FIXED_LAYOUT_CONTENT_STYLES,
   getPaginatorMarginAttributes,
+  isNarrowReaderViewport,
   normalizeTheme,
   normalizeTypography,
 } from './foliate-styles';
@@ -96,6 +98,8 @@ export interface FoliateRendererOptions {
   readonly onPositionChange?: (position: BookPosition) => void;
   /** Optional callback invoked for unhandled keydown events inside rendered chapter iframes. */
   readonly onContentKeydown?: ContentKeydownHandler;
+  /** Optional callback invoked for paginated tap zones or horizontal swipes inside chapter iframes. */
+  readonly onContentTapZone?: ContentTapZoneHandler;
   /** Optional callback invoked when a footnote or endnote reference is activated inside chapter content. */
   readonly onFootnoteActivate?: FootnoteActivateHandler;
   /** Optional callback invoked when an allowed external link (`http:`, `https:`, or `mailto:`) is activated inside chapter content. */
@@ -114,6 +118,7 @@ export class FoliateBookRenderer implements BookRenderer {
   private readonly container: HTMLElement | undefined;
   private readonly onPositionChange: ((position: BookPosition) => void) | undefined;
   private readonly onContentKeydown: ContentKeydownHandler | undefined;
+  private readonly onContentTapZone: ContentTapZoneHandler | undefined;
   private readonly onFootnoteActivate: FootnoteActivateHandler | undefined;
   private readonly onExternalLinkActivate: ExternalLinkActivateHandler | undefined;
   private readonly onTextSelectionChange: TextSelectionChangeHandler | undefined;
@@ -123,6 +128,7 @@ export class FoliateBookRenderer implements BookRenderer {
     this.container = options?.container;
     this.onPositionChange = options?.onPositionChange;
     this.onContentKeydown = options?.onContentKeydown;
+    this.onContentTapZone = options?.onContentTapZone;
     this.onFootnoteActivate = options?.onFootnoteActivate;
     this.onExternalLinkActivate = options?.onExternalLinkActivate;
     this.onTextSelectionChange = options?.onTextSelectionChange;
@@ -198,6 +204,7 @@ export class FoliateBookRenderer implements BookRenderer {
 
     const container = this.container;
     const onContentKeydown = this.onContentKeydown;
+    const onContentTapZone = this.onContentTapZone;
     const onFootnoteActivate = this.onFootnoteActivate;
     const onExternalLinkActivate = this.onExternalLinkActivate;
     const onTextSelectionChange = this.onTextSelectionChange;
@@ -207,6 +214,25 @@ export class FoliateBookRenderer implements BookRenderer {
     let currentEngine: FoliateEngineKind | null = null;
     let detachContainerKeydown: (() => void) | null = null;
     let layoutSwitchToken = 0;
+    let lastNarrowMarginState = isNarrowReaderViewport();
+
+    const handleViewportMarginResize = (): void => {
+      if (closed || !rendererEl || currentEngine === 'fxl' || isCurrentSectionFixed()) {
+        return;
+      }
+      const nextNarrow = isNarrowReaderViewport();
+      if (nextNarrow === lastNarrowMarginState) {
+        return;
+      }
+      lastNarrowMarginState = nextNarrow;
+      const marginAttrs = getPaginatorMarginAttributes(activeTypography.margins, nextNarrow);
+      rendererEl.setAttribute('margin', marginAttrs.margin);
+      rendererEl.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
+    };
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', handleViewportMarginResize);
+    }
 
     const assertOpen = (): void => {
       if (closed) {
@@ -469,6 +495,9 @@ export class FoliateBookRenderer implements BookRenderer {
         styles,
         scroll,
         ...(this.onContentKeydown !== undefined ? { onContentKeydown: this.onContentKeydown } : {}),
+        ...(this.onContentTapZone !== undefined ? { onContentTapZone: this.onContentTapZone } : {}),
+        isPaginated: () =>
+          isCurrentSectionFixed() || getEffectiveReflowLayout(positions.getPosition().sectionIndex) === 'paginated',
         ...(this.onFootnoteActivate !== undefined ? { onFootnoteActivate: this.onFootnoteActivate } : {}),
         ...(this.onExternalLinkActivate !== undefined ? { onExternalLinkActivate: this.onExternalLinkActivate } : {}),
         ...(navigateToTarget !== undefined ? { onNavigateTarget: navigateToTarget } : {}),
@@ -587,6 +616,9 @@ export class FoliateBookRenderer implements BookRenderer {
             styles,
             scroll,
             ...(onContentKeydown !== undefined ? { onContentKeydown } : {}),
+            ...(onContentTapZone !== undefined ? { onContentTapZone } : {}),
+            isPaginated: () =>
+              isCurrentSectionFixed() || getEffectiveReflowLayout(positions.getPosition().sectionIndex) === 'paginated',
             ...(onFootnoteActivate !== undefined ? { onFootnoteActivate } : {}),
             onCreateOverlayer: handleCreateOverlayer,
             onDocumentLoaded: handleDocumentLoaded,
@@ -636,7 +668,8 @@ export class FoliateBookRenderer implements BookRenderer {
           nextTypography.fontFamily !== activeTypography.fontFamily ||
           nextTypography.fontSize !== activeTypography.fontSize ||
           nextTypography.lineHeight !== activeTypography.lineHeight ||
-          nextTypography.margins !== activeTypography.margins;
+          nextTypography.margins !== activeTypography.margins ||
+          nextTypography.keepJustified !== activeTypography.keepJustified;
         if (!changed) {
           return;
         }
@@ -650,7 +683,7 @@ export class FoliateBookRenderer implements BookRenderer {
           );
 
           if (marginsChanged && rendererEl && currentEngine !== 'fxl') {
-            const marginAttrs = getPaginatorMarginAttributes(activeTypography.margins);
+            const marginAttrs = getPaginatorMarginAttributes(activeTypography.margins, isNarrowReaderViewport());
             rendererEl.setAttribute('margin', marginAttrs.margin);
             rendererEl.setAttribute('max-inline-size', marginAttrs.maxInlineSize);
           }
@@ -757,6 +790,9 @@ export class FoliateBookRenderer implements BookRenderer {
       async close(): Promise<void> {
         if (closed) return;
         closed = true;
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('resize', handleViewportMarginResize);
+        }
         readAloudHighlight.destroy();
         mediaOverlay?.destroy();
         searchController.destroy();
