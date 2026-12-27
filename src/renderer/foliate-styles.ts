@@ -28,7 +28,7 @@ interface ReaderThemePalette {
   readonly characterNameFocusOutline: string;
 }
 
-const CHARACTER_NAME_BUTTON_SELECTOR = 'button[data-katha-character-name="true"]';
+const CHARACTER_NAME_BUTTON_SELECTOR = 'span[data-katha-character-name="true"]';
 
 const READ_ALOUD_TTS_HIGHLIGHT_SELECTOR =
   'span[data-katha-read-aloud="true"], a:any-link span[data-katha-read-aloud="true"], a:visited span[data-katha-read-aloud="true"]';

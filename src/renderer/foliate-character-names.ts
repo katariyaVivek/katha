@@ -4,7 +4,7 @@ import { getTagNameLower, isNonContentElement } from './non-content-tags';
 
 export const CHARACTER_NAME_ATTR = 'data-katha-character-name';
 export const CHARACTER_ID_ATTR = 'data-katha-character-id';
-export const CHARACTER_NAME_SELECTOR = `button[${CHARACTER_NAME_ATTR}="true"]`;
+export const CHARACTER_NAME_SELECTOR = `span[${CHARACTER_NAME_ATTR}="true"]`;
 
 const NODE_TYPE_ELEMENT = 1;
 const NODE_TYPE_TEXT = 3;
@@ -261,20 +261,21 @@ function collectAnnotatableTextNodes(root: Node): Text[] {
   return result;
 }
 
-function createCharacterNameButton(doc: Document, characterId: string, surfaceText: string): HTMLButtonElement {
-  const button =
+function createCharacterNameElement(doc: Document, characterId: string, surfaceText: string): HTMLSpanElement {
+  const span =
     typeof doc.createElementNS === 'function'
-      ? (doc.createElementNS(XHTML_NS, 'button') as HTMLButtonElement)
-      : doc.createElement('button');
-  button.setAttribute('type', 'button');
-  button.setAttribute(CHARACTER_NAME_ATTR, 'true');
-  button.setAttribute(CHARACTER_ID_ATTR, characterId);
-  button.textContent = surfaceText;
-  return button;
+      ? (doc.createElementNS(XHTML_NS, 'span') as HTMLSpanElement)
+      : doc.createElement('span');
+  span.setAttribute('role', 'button');
+  span.setAttribute('tabindex', '0');
+  span.setAttribute(CHARACTER_NAME_ATTR, 'true');
+  span.setAttribute(CHARACTER_ID_ATTR, characterId);
+  span.textContent = surfaceText;
+  return span;
 }
 
 /**
- * Unwraps all Katha-injected character name buttons in `doc`, restoring plain
+ * Unwraps all Katha-injected character name controls in `doc`, restoring plain
  * normalized text nodes.
  */
 export function unwrapCharacterNamesInDocument(doc: Document): number {
@@ -306,7 +307,7 @@ export function unwrapCharacterNamesInDocument(doc: Document): number {
 }
 
 /**
- * Annotates matched character names in `doc` as inline `<button type="button">`
+ * Annotates matched character names in `doc` as inline `<span role="button" tabindex="0">`
  * controls strictly for characters in `characters`, skipping links, headings,
  * interactive controls, and non-content elements.
  */
@@ -364,7 +365,7 @@ export function annotateCharacterNamesInDocument(
       if (m.start > cursor) {
         fragment.appendChild(doc.createTextNode(text.slice(cursor, m.start)));
       }
-      fragment.appendChild(createCharacterNameButton(doc, m.id, m.surface));
+      fragment.appendChild(createCharacterNameElement(doc, m.id, m.surface));
       createdCount += 1;
       cursor = m.end;
     }
@@ -506,6 +507,47 @@ export function createCharacterNamesController(
       } else {
         activate();
       }
+    });
+
+    doc.addEventListener('keydown', (event) => {
+      if (isClosed() || !onCharacterNameActivate) {
+        return;
+      }
+      const keyEvent = event as KeyboardEvent;
+      if (
+        keyEvent.defaultPrevented ||
+        keyEvent.ctrlKey ||
+        keyEvent.altKey ||
+        keyEvent.metaKey ||
+        keyEvent.repeat
+      ) {
+        return;
+      }
+      const key = keyEvent.key;
+      if (key !== 'Enter' && key !== ' ' && key !== 'Spacebar') {
+        return;
+      }
+      const element = resolveClickElement(event.target, doc);
+      if (!element || typeof element.closest !== 'function') {
+        return;
+      }
+      const control = element.closest(CHARACTER_NAME_SELECTOR);
+      if (!control) {
+        return;
+      }
+      const characterId = control.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '';
+      const surfaceText = (control.textContent ?? '').trim();
+      if (characterId.length === 0 || surfaceText.length === 0) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      clearPendingClick();
+      onCharacterNameActivate({
+        characterId,
+        surfaceText,
+        restoreFocus: createRestoreFocus(control),
+      });
     });
   };
 

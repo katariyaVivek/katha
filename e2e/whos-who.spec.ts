@@ -512,19 +512,22 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await expect(whosWhoPanel).toBeHidden();
 
     const frame = getContentFrame(page);
-    const jimButtons = frame.locator('button[data-katha-character-name="true"]', {
+    const jimButtons = frame.locator('span[data-katha-character-name="true"]', {
       hasText: 'Jim Hawkins',
     });
-    const bonesButtons = frame.locator('button[data-katha-character-name="true"]', {
+    const bonesButtons = frame.locator('span[data-katha-character-name="true"]', {
       hasText: 'Billy Bones',
     });
 
     // Background offline analysis annotates discovered Chapter 1 characters without opening the panel
     await expect(jimButtons.first()).toBeVisible({ timeout: 10_000 });
     await expect(bonesButtons.first()).toBeVisible();
+    await expect(jimButtons.first()).toHaveAttribute('role', 'button');
+    await expect(jimButtons.first()).toHaveAttribute('tabindex', '0');
+    await expect(frame.getByRole('button', { name: 'Jim Hawkins' }).first()).toBeVisible();
 
-    // Headings must not contain annotated character name buttons
-    await expect(frame.locator('h1 button[data-katha-character-name="true"]')).toHaveCount(0);
+    // Headings must not contain annotated character name controls
+    await expect(frame.locator('h1 [data-katha-character-name="true"]')).toHaveCount(0);
 
     // 1. Single click on "Jim Hawkins" opens Who's who focused on Jim Hawkins with offline summary
     await jimButtons.first().click();
@@ -591,6 +594,191 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
         forcedColors: 'none',
         reducedMotion: 'no-preference',
       });
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('wraps multi-word inline character names across paragraph line boxes without atomic multi-line boxes at 390x844 and 1280x900', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-1111-4222-8333-444444444444</dc:identifier>
+    <dc:title>Longbourn Conversations</dc:title>
+    <dc:creator>Test Author</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter XXII</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    // Repeated justified prose with multi-word names placed at many offsets so
+    // multiple multi-word names naturally break across line boundaries at both
+    // phone (390x844) and desktop (1280x900) widths.
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Chapter XXII</title>
+    <style>
+      p { text-align: justify; margin: 0 0 1em 0; }
+    </style>
+  </head>
+  <body>
+    <h1>Chapter XXII</h1>
+    <p>The Bennets were engaged to dine with the Lucases, and again during the chief of the day was Miss Lucas so kind as to listen to Mr. Collins. Elizabeth Bennet took an opportunity of thanking her. "It keeps him in good humour," said Miss Bennet, "and I am more obliged to you than I can express." Charlotte Lucas assured her friend of her satisfaction in being useful, and that it amply repaid her for the little sacrifice of her time.</p>
+    <p>In the course of the morning, while the carriage waited by the shrubbery gate, Miss Bennet walked briskly along the gravel path with Charlotte Lucas and spoke of Netherfield. Soon afterward Mr. Collins joined Elizabeth Bennet and remarked upon the elegance of the drawing-room, while Miss Bennet listened with quiet amusement and turned toward Charlotte Lucas for a reassuring glance before Mr. Collins could begin another speech.</p>
+    <p>By afternoon every neighbour in the parlour had heard the news from Mr. Collins, yet Elizabeth Bennet remained composed and answered Miss Bennet with gentle clarity. Whenever Charlotte Lucas offered a polite observation, Mr. Collins bowed low to Miss Bennet and repeated his admiration for Elizabeth Bennet, until Charlotte Lucas suggested a walk across the meadow before dusk settled over the lane.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    for (const viewport of [
+      { width: 390, height: 844 },
+      { width: 1280, height: 900 },
+    ]) {
+      await page.setViewportSize(viewport);
+      await openEpubBuffer(page, epubBuffer, `wrapping-${viewport.width}x${viewport.height}.epub`);
+
+      const frame = getContentFrame(page);
+      const nameControls = frame.locator('span[data-katha-character-name="true"]');
+      await expect(nameControls.first()).toBeVisible({ timeout: 10_000 });
+      await expect(frame.locator('button[data-katha-character-name="true"]')).toHaveCount(0);
+
+      const metrics = await frame.evaluate(() => {
+        const controls = Array.from(
+          document.querySelectorAll<HTMLElement>('span[data-katha-character-name="true"]'),
+        );
+        const failures: string[] = [];
+        let multiWordCount = 0;
+        let wrappedMultiWordCount = 0;
+
+        for (const el of controls) {
+          const text = (el.textContent ?? '').trim();
+          const p = el.closest('p');
+          if (!p) {
+            continue;
+          }
+          const style = window.getComputedStyle(p);
+          const fontSize = Number.parseFloat(style.fontSize) || 16;
+          const parsedLineHeight = Number.parseFloat(style.lineHeight);
+          const lineHeight = Number.isFinite(parsedLineHeight) ? parsedLineHeight : fontSize * 1.65;
+          const maxSingleLineHeight = lineHeight * 1.35;
+
+          const pRect = p.getBoundingClientRect();
+          const rects = Array.from(el.getClientRects()).filter((r) => r.width > 0.5 && r.height > 0.5);
+          if (rects.length === 0) {
+            failures.push(`"${text}" has zero non-empty client rects`);
+            continue;
+          }
+
+          const isMultiWord = /\s+/.test(text);
+          if (isMultiWord) {
+            multiWordCount += 1;
+            if (rects.length >= 2) {
+              wrappedMultiWordCount += 1;
+            }
+          }
+
+          for (let i = 0; i < rects.length; i += 1) {
+            const rect = rects[i]!;
+            if (rect.height > maxSingleLineHeight) {
+              failures.push(
+                `"${text}" rect[${i}] height ${rect.height.toFixed(1)}px exceeds single line box limit ${maxSingleLineHeight.toFixed(1)}px (lineHeight=${lineHeight.toFixed(1)}px)`,
+              );
+            }
+            if (i > 0 && rect.top < rects[i - 1]!.top + fontSize * 0.5) {
+              failures.push(
+                `"${text}" rect[${i}] top ${rect.top.toFixed(1)}px did not advance to a new line box after rect[${i - 1}] top ${rects[i - 1]!.top.toFixed(1)}px`,
+              );
+            }
+            if (rect.left < pRect.left - 2 || rect.right > pRect.right + 2) {
+              failures.push(
+                `"${text}" rect[${i}] horizontal bounds [${rect.left.toFixed(1)}, ${rect.right.toFixed(1)}] overflow paragraph [${pRect.left.toFixed(1)}, ${pRect.right.toFixed(1)}]`,
+              );
+            }
+            if (rect.top < pRect.top - 2 || rect.bottom > pRect.bottom + 2) {
+              failures.push(
+                `"${text}" rect[${i}] vertical bounds [${rect.top.toFixed(1)}, ${rect.bottom.toFixed(1)}] overflow paragraph [${pRect.top.toFixed(1)}, ${pRect.bottom.toFixed(1)}]`,
+              );
+            }
+          }
+        }
+
+        // Verify zero layout shift compared to identical unannotated paragraphs
+        const paragraphs = Array.from(document.querySelectorAll<HTMLParagraphElement>('p'));
+        const annotatedHeights = paragraphs.map((p) => p.getBoundingClientRect().height);
+        for (const el of controls) {
+          const parent = el.parentNode;
+          if (!parent) continue;
+          while (el.firstChild) {
+            parent.insertBefore(el.firstChild, el);
+          }
+          parent.removeChild(el);
+          parent.normalize();
+        }
+        const plainHeights = paragraphs.map((p) => p.getBoundingClientRect().height);
+        for (let i = 0; i < paragraphs.length; i += 1) {
+          const diff = Math.abs(annotatedHeights[i]! - plainHeights[i]!);
+          if (diff > 0.5) {
+            failures.push(
+              `paragraph[${i}] height changed by ${diff.toFixed(2)}px when annotated (${annotatedHeights[i]!.toFixed(2)}px vs plain ${plainHeights[i]!.toFixed(2)}px)`,
+            );
+          }
+        }
+
+        return {
+          totalControls: controls.length,
+          multiWordCount,
+          wrappedMultiWordCount,
+          failures,
+        };
+      });
+
+      expect(metrics.totalControls, `viewport ${viewport.width}x${viewport.height}`).toBeGreaterThan(5);
+      expect(metrics.multiWordCount, `viewport ${viewport.width}x${viewport.height}`).toBeGreaterThan(3);
+      expect(
+        metrics.wrappedMultiWordCount,
+        `expected at least one multi-word name to wrap across lines at ${viewport.width}x${viewport.height}`,
+      ).toBeGreaterThanOrEqual(1);
+      expect(metrics.failures, `viewport ${viewport.width}x${viewport.height}`).toEqual([]);
     }
 
     expect(pageErrors).toEqual([]);

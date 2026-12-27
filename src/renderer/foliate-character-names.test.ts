@@ -286,7 +286,7 @@ class MockElement implements MockParent {
       const el = curr as MockElement;
       if (
         selector === CHARACTER_NAME_SELECTOR &&
-        el.localName === 'button' &&
+        el.localName === 'span' &&
         el.getAttribute(CHARACTER_NAME_ATTR) === 'true'
       ) {
         return el;
@@ -366,6 +366,17 @@ class MockDocument {
   readonly body: MockElement;
   readonly defaultView = { Element: MockElement };
   private readonly clickListeners: Array<(ev: { target: unknown; preventDefault: () => void; stopPropagation: () => void }) => void> = [];
+  private readonly keydownListeners: Array<(ev: {
+    target: unknown;
+    key: string;
+    defaultPrevented?: boolean;
+    ctrlKey?: boolean;
+    altKey?: boolean;
+    metaKey?: boolean;
+    repeat?: boolean;
+    preventDefault: () => void;
+    stopPropagation: () => void;
+  }) => void> = [];
   private selection: { rangeCount: number; isCollapsed: boolean; toString: () => string } | null = null;
 
   constructor() {
@@ -415,7 +426,7 @@ class MockDocument {
         const el = node as MockElement;
         if (
           selector === CHARACTER_NAME_SELECTOR &&
-          el.localName === 'button' &&
+          el.localName === 'span' &&
           el.getAttribute(CHARACTER_NAME_ATTR) === 'true'
         ) {
           out.push(el);
@@ -431,10 +442,22 @@ class MockDocument {
 
   addEventListener(
     type: string,
-    listener: (ev: { target: unknown; preventDefault: () => void; stopPropagation: () => void }) => void,
+    listener: (ev: {
+      target: unknown;
+      key?: string;
+      defaultPrevented?: boolean;
+      ctrlKey?: boolean;
+      altKey?: boolean;
+      metaKey?: boolean;
+      repeat?: boolean;
+      preventDefault: () => void;
+      stopPropagation: () => void;
+    }) => void,
   ): void {
     if (type === 'click') {
       this.clickListeners.push(listener);
+    } else if (type === 'keydown') {
+      this.keydownListeners.push(listener as (typeof this.keydownListeners)[number]);
     }
   }
 
@@ -443,6 +466,36 @@ class MockDocument {
     for (const listener of this.clickListeners) {
       listener(ev);
     }
+  }
+
+  dispatchKeydown(
+    target: MockElement,
+    key: string,
+    options?: {
+      readonly defaultPrevented?: boolean;
+      readonly ctrlKey?: boolean;
+      readonly altKey?: boolean;
+      readonly metaKey?: boolean;
+      readonly repeat?: boolean;
+    },
+  ): { readonly preventDefault: ReturnType<typeof vi.fn>; readonly stopPropagation: ReturnType<typeof vi.fn> } {
+    const preventDefault = vi.fn();
+    const stopPropagation = vi.fn();
+    const ev = {
+      target,
+      key,
+      defaultPrevented: options?.defaultPrevented ?? false,
+      ctrlKey: options?.ctrlKey ?? false,
+      altKey: options?.altKey ?? false,
+      metaKey: options?.metaKey ?? false,
+      repeat: options?.repeat ?? false,
+      preventDefault,
+      stopPropagation,
+    };
+    for (const listener of this.keydownListeners) {
+      listener(ev);
+    }
+    return { preventDefault, stopPropagation };
   }
 
   setMockSelection(sel: { rangeCount: number; isCollapsed: boolean; toString: () => string } | null): void {
@@ -461,7 +514,7 @@ const SAMPLE_CHARACTERS: readonly CharacterNameTarget[] = [
 ];
 
 describe('foliate-character-names', () => {
-  it('annotates discovered character names and aliases as inline native buttons with word boundaries', () => {
+  it('annotates discovered character names and aliases as inline role="button" spans with word boundaries', () => {
     const doc = new MockDocument();
     const p = doc.createElement('p');
     p.appendChild(
@@ -483,8 +536,9 @@ describe('foliate-character-names', () => {
     ]);
 
     for (const btn of buttons) {
-      expect(btn.tagName).toBe('BUTTON');
-      expect(btn.getAttribute('type')).toBe('button');
+      expect(btn.tagName).toBe('SPAN');
+      expect(btn.getAttribute('role')).toBe('button');
+      expect(btn.getAttribute('tabindex')).toBe('0');
       expect(btn.getAttribute(CHARACTER_NAME_ATTR)).toBe('true');
     }
 
@@ -639,6 +693,53 @@ describe('foliate-character-names', () => {
 
     controller.destroy();
     expect(doc.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(0);
+  });
+
+  it('activates inline character name spans on keyboard Enter and Space while ignoring modified or repeated keys', () => {
+    const activations: CharacterNameActivation[] = [];
+    const controller = createCharacterNamesController({
+      onCharacterNameActivate: (act) => activations.push(act),
+      isClosed: () => false,
+    });
+
+    const doc = new MockDocument();
+    const p = doc.createElement('p');
+    p.textContent = 'Jim Hawkins spoke with Billy Bones.';
+    doc.body.appendChild(p);
+
+    controller.handleDocumentLoaded(doc as unknown as Document, 0);
+    controller.setCharacterNames(SAMPLE_CHARACTERS);
+
+    const controls = doc.querySelectorAll(CHARACTER_NAME_SELECTOR);
+    const jimControl = controls.find((c) => c.getAttribute(CHARACTER_ID_ATTR) === 'char-jim')!;
+    const bonesControl = controls.find((c) => c.getAttribute(CHARACTER_ID_ATTR) === 'char-bones')!;
+
+    const enterEv = doc.dispatchKeydown(jimControl, 'Enter');
+    expect(enterEv.preventDefault).toHaveBeenCalledTimes(1);
+    expect(enterEv.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(activations).toHaveLength(1);
+    expect(activations[0]!.characterId).toBe('char-jim');
+    expect(activations[0]!.surfaceText).toBe('Jim Hawkins');
+    expect(activations[0]!.restoreFocus()).toBe(true);
+    expect(jimControl.focus).toHaveBeenCalledTimes(1);
+
+    const spaceEv = doc.dispatchKeydown(bonesControl, ' ');
+    expect(spaceEv.preventDefault).toHaveBeenCalledTimes(1);
+    expect(spaceEv.stopPropagation).toHaveBeenCalledTimes(1);
+    expect(activations).toHaveLength(2);
+    expect(activations[1]!.characterId).toBe('char-bones');
+    expect(activations[1]!.surfaceText).toBe('Billy Bones');
+
+    // Non-activation, modified, and repeated keys are ignored
+    const tabEv = doc.dispatchKeydown(jimControl, 'Tab');
+    expect(tabEv.preventDefault).not.toHaveBeenCalled();
+    const ctrlEnterEv = doc.dispatchKeydown(jimControl, 'Enter', { ctrlKey: true });
+    expect(ctrlEnterEv.preventDefault).not.toHaveBeenCalled();
+    const repeatSpaceEv = doc.dispatchKeydown(jimControl, ' ', { repeat: true });
+    expect(repeatSpaceEv.preventDefault).not.toHaveBeenCalled();
+    expect(activations).toHaveLength(2);
+
+    controller.destroy();
   });
 
   it('preserves canonical EPUB CFIs across fromRange and toRange when character names are wrapped', () => {

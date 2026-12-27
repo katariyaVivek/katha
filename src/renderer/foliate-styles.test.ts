@@ -427,4 +427,13 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     expect(mVerticalP.getAttribute('data-katha-was-justified')).toBeNull();
     expect(mVerticalP.getAttribute('data-katha-non-horizontal')).toBe('true');
   });
+
+  it('styles inline character names as flow-participating span controls across all themes', () => {
+    for (const theme of [undefined, 'light', 'sepia', 'dark', 'high-contrast'] as const) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, theme);
+      expect(css).toContain('span[data-katha-character-name="true"]');
+      expect(css).toContain('span[data-katha-character-name="true"]:focus-visible');
+      expect(css).not.toContain('button[data-katha-character-name="true"]');
+    }
+  });
 });
