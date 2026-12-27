@@ -296,7 +296,7 @@ const DIMINUTIVE_GROUPS: readonly (readonly string[])[] = [
   ['ann', 'anna', 'anne', 'annie', 'nancy', 'nan', 'nanny', 'nanette'],
   ['anthony', 'tony'],
   ['archibald', 'archie'],
-  ['arthur', 'art', 'artie'],
+  ['arthur', 'artie'],
   ['augustus', 'gus'],
   ['barbara', 'barb', 'barbie', 'babs'],
   ['beatrice', 'bea', 'trixie', 'trish'],
@@ -338,11 +338,11 @@ const DIMINUTIVE_GROUPS: readonly (readonly string[])[] = [
   ['gilbert', 'gil', 'bert'],
   ['gregory', 'greg'],
   ['hannah', 'nan', 'nanny'],
-  ['harold', 'hal', 'harry'],
+  ['harold', 'hal'],
   ['harriet', 'hattie', 'hatty'],
   ['helen', 'helena', 'nell', 'nellie', 'lena'],
   ['henrietta', 'hetty', 'ettie', 'netta'],
-  ['henry', 'harry', 'hal', 'hank'],
+  ['henry', 'harry', 'hank'],
   ['herbert', 'herb', 'bert', 'bertie'],
   ['horace', 'horry'],
   ['hugh', 'hughie'],
@@ -355,7 +355,7 @@ const DIMINUTIVE_GROUPS: readonly (readonly string[])[] = [
   ['jeremiah', 'jerry'],
   ['jessica', 'jess', 'jessie'],
   ['joanna', 'johanna', 'joan', 'jo'],
-  ['john', 'jack', 'johnny', 'johnnie', 'jock'],
+  ['john', 'jack', 'johnny', 'johnnie'],
   ['jonathan', 'jon', 'jonny'],
   ['joseph', 'joe', 'joey'],
   ['josephine', 'jo', 'josie'],
@@ -373,8 +373,8 @@ const DIMINUTIVE_GROUPS: readonly (readonly string[])[] = [
   ['lucy', 'lucia', 'lu'],
   ['lydia', 'lyddy'],
   ['madeline', 'magdalene', 'maddy', 'maddie', 'lena'],
-  ['margaret', 'maggie', 'meg', 'peggy', 'peg', 'marge', 'margie', 'madge', 'greta', 'rita', 'daisy'],
-  ['maria', 'mary', 'molly', 'polly', 'may', 'mae', 'mamie', 'minnie'],
+  ['margaret', 'maggie', 'meg', 'peggy', 'peg', 'marge', 'margie', 'greta', 'rita', 'daisy'],
+  ['maria', 'mary', 'polly', 'may', 'mae', 'mamie', 'minnie'],
   ['martha', 'patty', 'patsy', 'mattie', 'marty'],
   ['martin', 'marty'],
   ['matilda', 'tilly', 'mattie', 'maud', 'maude'],
@@ -494,8 +494,9 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
   'yes', 'yea', 'aye', 'ay', 'nay', 'no', 'oh', 'ah', 'aha', 'alas', 'eh', 'er', 'hm', 'hmm',
   'ha', 'hah', 'ugh', 'ow', 'humph', 'hmph', 'phoo', 'pshaw', 'tut', 'pish', 'bah', 'fie',
   'well', 'hello', 'hallo', 'hullo', 'hey', 'hi', 'goodbye', 'good-bye', 'farewell', 'please', 'thanks',
+  'good-morning', 'good-evening', 'good-night', 'good-afternoon',
   'thank', 'pardon', 'sorry', 'excuse', 'pray', 'anyhow', 'anyway',
-  'nonsense', 'rubbish', 'bravo', 'hurrah', 'hush',
+  'nonsense', 'rubbish', 'bravo', 'hurrah', 'hush', 'jove',
   'hark', 'behold', 'lo', 'come', 'wait', 'stop', 'listen', 'look', 'see', 'hear',
 
   // Common auxiliaries and verbs
@@ -512,7 +513,7 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
 
   // Common adjectives
   'good', 'bad', 'great', 'small', 'little', 'big', 'large', 'long', 'short', 'tall',
-  'high', 'low', 'old', 'new', 'young', 'dear', 'poor', 'rich', 'sweet', 'fine', 'fair',
+  'high', 'low', 'old', 'new', 'young', 'dear', 'naughty', 'poor', 'rich', 'sweet', 'fine', 'fair',
   'true', 'false', 'right', 'wrong', 'best', 'better', 'worst', 'worse', 'same', 'different',
   'real', 'certain', 'sure', 'clear', 'full', 'empty', 'open', 'closed', 'free', 'ready',
   'able', 'possible', 'impossible', 'necessary', 'important', 'strange', 'curious', 'wonderful',
@@ -547,8 +548,10 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
   'word', 'words', 'thing', 'things', 'way', 'place', 'side', 'point', 'fact', 'matter',
   'case', 'question', 'answer', 'reason', 'idea', 'thought', 'feeling', 'sense', 'kind',
   'sort', 'man', 'men', 'woman', 'women', 'boy', 'boys', 'girl', 'girls', 'child', 'children',
-  'people', 'person', 'family', 'friend', 'friends', 'people', 'crowd', 'company', 'party',
+  'people', 'person', 'family', 'friend', 'friends', 'crowd', 'company', 'party', 'comrade', 'comrades',
   'gentleman', 'gentlemen', 'ladies', 'sir', 'madam', 'ma', 'pa',
+  'art', 'music', 'poetry', 'science', 'history', 'philosophy', 'religion', 'politics', 'opera',
+  'gothic', 'renaissance', 'medieval', 'victorian', 'classical',
 
   // Nationalities, languages, major countries & cities (standalone)
   'english', 'british', 'american', 'americans',
@@ -557,7 +560,8 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
   'indian', 'indians', 'chinese', 'japanese', 'irish', 'scottish', 'welsh', 'dutch', 'swiss', 'austrian',
   'belgian', 'greek', 'roman', 'latin', 'european', 'african', 'asian', 'oriental', 'western',
   'eastern', 'northern', 'southern', 'north', 'south', 'east', 'west',
-  'christian', 'catholic', 'protestant', 'jewish', 'muslim', 'hindu', 'buddhist', 'anglican',
+  'christian', 'christians', 'catholic', 'protestant', 'jewish', 'muslim', 'hindu', 'buddhist', 'anglican',
+  'san', 'santa',
   'england', 'britain', 'scotland', 'ireland', 'wales', 'france', 'germany', 'italy', 'spain',
   'russia', 'europe', 'america', 'india', 'china', 'japan', 'egypt', 'canada', 'australia',
   'switzerland', 'austria', 'belgium', 'holland', 'greece', 'turkey', 'poland', 'sweden',
@@ -596,6 +600,17 @@ export const NON_PERSON_SUFFIXES: ReadonlySet<string> = new Set([
   'regiment', 'division', 'brigade', 'corps', 'fleet', 'navy', 'army', 'guard',
   'day', 'night', 'eve', 'morning', 'evening', 'sunday', 'monday', 'tuesday', 'wednesday',
   'thursday', 'friday', 'saturday',
+  'cave', 'caves', 'grange', 'corner', 'end', 'case', 'hands', 'circus', 'crescent', 'mews',
+  'quay', 'junction', 'depot', 'terminus', 'boulevard', 'parade', 'promenade', 'embankment',
+  'arcade', 'piazza', 'plaza', 'rue', 'affair', 'scandal', 'trial', 'murder', 'poisoning', 'incident',
+]);
+
+/**
+ * Spatial prepositions that strongly signal a following single capitalized word
+ * (without a title or human verb context) is a location rather than a person.
+ */
+export const SPATIAL_PREPOSITIONS: ReadonlySet<string> = new Set([
+  'in', 'at', 'from', 'into', 'near', 'through', 'across', 'beyond', 'via',
 ]);
 
 /**
@@ -624,13 +639,14 @@ export const PERSON_SIGNAL_VERBS: ReadonlySet<string> = new Set([
  */
 export const GENERIC_ROLE_NOUNS: ReadonlySet<string> = new Set([
   'captain', 'colonel', 'major', 'general', 'lieutenant', 'sergeant', 'corporal', 'admiral',
-  'commander', 'officer', 'soldier', 'sailor', 'inspector', 'detective', 'constable',
+  'commander', 'brigadier', 'officer', 'soldier', 'sailor', 'inspector', 'detective', 'constable',
   'policeman', 'watchman', 'guard', 'doctor', 'physician', 'surgeon', 'apothecary',
   'professor', 'teacher', 'master', 'mistress', 'governess', 'tutor', 'headmaster', 'scholar',
   'king', 'queen', 'prince', 'princess', 'duke', 'duchess', 'count', 'countess', 'baron',
-  'baroness', 'earl', 'lord', 'lady', 'squire', 'baronet', 'knight', 'emperor', 'empress',
+  'baroness', 'earl', 'viscount', 'marquis', 'marquess', 'marchioness', 'archduke',
+  'lord', 'lady', 'dame', 'squire', 'baronet', 'knight', 'emperor', 'empress',
   'judge', 'magistrate', 'lawyer', 'solicitor', 'barrister', 'clerk', 'mayor', 'governor',
-  'president', 'chief', 'sheriff', 'bailiff', 'beadle', 'sexton',
+  'president', 'senator', 'chief', 'sheriff', 'bailiff', 'beadle', 'sexton',
   'bishop', 'archbishop', 'archdeacon', 'deacon', 'dean', 'canon', 'vicar', 'parson',
   'rector', 'curate', 'pastor', 'priest', 'clergyman', 'minister', 'chaplain', 'monk', 'nun',
   'abbot', 'cardinal', 'pope',
@@ -1073,7 +1089,7 @@ export const FEMALE_GIVEN_NAMES: ReadonlySet<string> = new Set([
   'jennifer', 'jen', 'jenny', 'jennie', 'jessica', 'jess', 'jessie', 'jill', 'joan', 'joanna',
   'johanna', 'jocelyn', 'josephine', 'josie', 'joy', 'joyce', 'judith', 'judy', 'jude', 'julia',
   'juliana', 'julie', 'juliet', 'june', 'karen', 'kathleen', 'laura', 'laurel', 'lavinia',
-  'leah', 'lenore', 'leona', 'leonora', 'letitia', 'lillian', 'lilian', 'lily', 'lilly', 'lil',
+  'leah', 'lenore', 'leona', 'leonora', 'leslie', 'letitia', 'lillian', 'lilian', 'lily', 'lilly', 'lil',
   'linda', 'lisa', 'lois', 'lola', 'loretta', 'lorna', 'louisa', 'louise', 'lulu', 'lucia',
   'lucille', 'lucinda', 'lucy', 'lu', 'lydia', 'lyddy', 'mabel', 'madeline', 'magdalene', 'maddy',
   'maddie', 'madge', 'mae', 'maggie', 'maisie', 'mamie', 'marcia', 'margaret', 'marge', 'margie',

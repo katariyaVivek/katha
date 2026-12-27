@@ -80,41 +80,41 @@ Speaker accuracy is the share of dialogue quotations attributed to the right gro
 
 | Split | Novels | Speaker Accuracy | Speaker Accuracy (AI) | Character Recall | Character Precision | Character F1 | Map Edge Agreement | Map Edge Agreement (AI) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 58.6% (`0.586168`) | 58.6% (`0.586168`) | 66.3% (`0.662866`) | 26.8% (`0.268139`) | 38.2% (`0.381824`) | 30.0% (`0.3`) | 30.0% (`0.3`) |
-| Dev | 25 | 57.5% (`0.575195`) | 57.5% (`0.575195`) | 67.1% (`0.670974`) | 25.6% (`0.255896`) | 37.0% (`0.370493`) | 30.6% (`0.305972`) | 30.6% (`0.305972`) |
-| Held-out | 3 | 70.6% (`0.706375`) | 70.6% (`0.706375`) | 62.6% (`0.626126`) | 37.4% (`0.37386`) | 46.8% (`0.468173`) | 23.8% (`0.237624`) | 23.8% (`0.237624`) |
+| **Overall** | 28 | 59.3% (`0.59317`) | 59.3% (`0.59317`) | 66.4% (`0.664495`) | 28.3% (`0.282523`) | 39.6% (`0.396476`) | 32.1% (`0.320932`) | 32.1% (`0.320932`) |
+| Dev | 25 | 58.3% (`0.582807`) | 58.3% (`0.582807`) | 67.2% (`0.671968`) | 27.1% (`0.271124`) | 38.6% (`0.38636`) | 32.9% (`0.328887`) | 32.9% (`0.328887`) |
+| Held-out | 3 | 70.7% (`0.706697`) | 70.7% (`0.706697`) | 63.1% (`0.630631`) | 37.9% (`0.378882`) | 47.3% (`0.473366`) | 23.8% (`0.238095`) | 23.8% (`0.238095`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
 | Novel | Split | Speaker Accuracy | Score |
 |---|---|---:|---:|
-| A Handful Of Dust (`AHandfulOfDust`) | dev | 47.8% | `0.478391` |
+| A Handful Of Dust (`AHandfulOfDust`) | dev | 51.6% | `0.516046` |
 | A Passage To India (`APassageToIndia`) | dev | 42.8% | `0.428168` |
-| A Room With A View (`ARoomWithAView`) | dev | 59.9% | `0.599143` |
+| A Room With A View (`ARoomWithAView`) | dev | 60.4% | `0.604039` |
 | Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 84.8% | `0.84792` |
-| Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 83.9% | `0.839465` |
+| Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 84.0% | `0.840301` |
 | Daisy Miller (`DaisyMiller`) | dev | 79.8% | `0.798182` |
-| `Emma` | dev | 61.0% | `0.610169` |
+| `Emma` | dev | 61.5% | `0.614564` |
 | Hard Times (`HardTimes`) | dev | 67.3% | `0.672649` |
-| Howards End (`HowardsEnd`) | dev | 62.0% | `0.620491` |
-| Mansfield Park (`MansfieldPark`) | dev | 59.1% | `0.591184` |
-| Night And Day (`NightAndDay`) | dev | 63.7% | `0.637494` |
+| Howards End (`HowardsEnd`) | dev | 62.4% | `0.624328` |
+| Mansfield Park (`MansfieldPark`) | dev | 59.4% | `0.593777` |
+| Night And Day (`NightAndDay`) | dev | 64.0% | `0.640363` |
 | Northanger Abbey (`NorthangerAbbey`) | dev | 57.4% | `0.573634` |
-| Oliver Twist (`OliverTwist`) | dev | 69.5% | `0.694765` |
+| Oliver Twist (`OliverTwist`) | dev | 69.5% | `0.69515` |
 | `Persuasion` | dev | 58.6% | `0.586066` |
 | Pride And Prejudice (`PrideAndPrejudice`) | held-out | 63.0% | `0.629921` |
-| Sense And Sensibility (`SenseAndSensibility`) | dev | 65.5% | `0.6553` |
-| The Age Of Innocence (`TheAgeOfInnocence`) | dev | 51.3% | `0.512563` |
+| Sense And Sensibility (`SenseAndSensibility`) | dev | 66.1% | `0.660829` |
+| The Age Of Innocence (`TheAgeOfInnocence`) | dev | 51.3% | `0.513281` |
 | The Awakening (`TheAwakening`) | dev | 74.8% | `0.748288` |
-| The Gambler (`TheGambler`) | dev | 32.6% | `0.325945` |
-| The Invisible Man (`TheInvisibleMan`) | dev | 49.4% | `0.494469` |
-| The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 76.2% | `0.762203` |
+| The Gambler (`TheGambler`) | dev | 33.0% | `0.329857` |
+| The Invisible Man (`TheInvisibleMan`) | dev | 63.1% | `0.630531` |
+| The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 76.3% | `0.763454` |
 | The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 42.9% | `0.428802` |
 | The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 77.7% | `0.777114` |
 | The Sign Of The Four (`TheSignOfTheFour`) | held-out | 60.9% | `0.609375` |
 | The Sport Of The Gods (`TheSportOfTheGods`) | dev | 51.9% | `0.51875` |
 | The Sun Also Rises (`TheSunAlsoRises`) | dev | 28.5% | `0.285057` |
-| Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 70.4% | `0.704` |
+| Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 70.6% | `0.706` |
 | Winnie The Pooh (`WinnieThePooh`) | dev | 69.6% | `0.696246` |
 
 <!-- pdnc-scores:end -->

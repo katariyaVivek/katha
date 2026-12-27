@@ -7,6 +7,7 @@ import {
   areGivenNamesEquivalent,
   areTitleGroupsCompatible,
   canonicalizeTitle,
+  FEMALE_GIVEN_NAMES,
   FUNCTION_STOPWORDS,
   GENERIC_ROLE_NOUNS,
   getDiminutiveEquivalents,
@@ -14,11 +15,13 @@ import {
   getTitleGroup,
   HONORIFIC_GROUPS,
   inferGenderFromNameWords,
+  MALE_GIVEN_NAMES,
   NAME_PARTICLES,
   NON_PERSON_SUFFIXES,
   NON_TERMINAL_ABBREVIATIONS,
   PERSON_SIGNAL_VERBS,
   ROLE_ADJECTIVES,
+  SPATIAL_PREPOSITIONS,
   STOPWORDS,
   type InferredGender,
   type TitleGroup,
@@ -82,6 +85,10 @@ interface ParsedMention {
   readonly surname: string | null;
   readonly singleWord: string | null;
   readonly nameWords: readonly string[];
+  readonly hasSpeechVerb: boolean;
+  readonly hasPersonSignalVerb: boolean;
+  readonly isVocative: boolean;
+  readonly precededBySpatialPrep: boolean;
 }
 
 interface CharacterCluster {
@@ -91,6 +98,13 @@ interface CharacterCluster {
   firstAppearanceOffset: number;
   lastAppearanceOffset: number;
   mentionCount: number;
+  speechVerbCount: number;
+  personSignalVerbCount: number;
+  vocativeCount: number;
+  spatialPrepCount: number;
+  nonSpatialCount: number;
+  hasKnownGivenName: boolean;
+  hasFullName: boolean;
   readonly titles: Set<string>;
   titleGroup: TitleGroup | null;
   inferredGender: InferredGender;
@@ -294,8 +308,11 @@ function tokenize(text: string): Token[] {
   return tokens;
 }
 
+const CONTRACTION_SUFFIX_RE = /['\u2019](?:ll|ve|re|t|m|d)$/i;
+
 function isValidNameToken(token: Token): boolean {
   if (!token.isWord || token.isAllCaps) return false;
+  if (CONTRACTION_SUFFIX_RE.test(token.base)) return false;
   return VALID_NAME_WORD_RE.test(token.base);
 }
 
@@ -321,6 +338,10 @@ function buildParsedMention(
   titleGroup: TitleGroup | null,
   nameWords: readonly string[],
   isRolePhrase: boolean,
+  hasSpeechVerb = false,
+  hasPersonSignalVerb = false,
+  isVocative = false,
+  precededBySpatialPrep = false,
 ): ParsedMention {
   const normalizedKey = normalizeSurfaceKey(surface);
   let given: string | null = null;
@@ -334,8 +355,15 @@ function buildParsedMention(
         surname = singleWord;
       }
     } else if (nameWords.length >= 2) {
-      given = nameWords[0]!;
+      const candidateGiven = nameWords[0]!;
       surname = nameWords[nameWords.length - 1]!;
+      // Under historical married-woman naming ("Mrs. Julian Mercer"), the husband's
+      // male given name should not be stored as the wife's own given name.
+      const isHusbandGivenConvention =
+        titleGroup === 'female-married' &&
+        MALE_GIVEN_NAMES.has(candidateGiven) &&
+        !FEMALE_GIVEN_NAMES.has(candidateGiven);
+      given = isHusbandGivenConvention ? null : candidateGiven;
     }
   }
 
@@ -353,7 +381,24 @@ function buildParsedMention(
     surname,
     singleWord,
     nameWords,
+    hasSpeechVerb,
+    hasPersonSignalVerb,
+    isVocative,
+    precededBySpatialPrep,
   };
+}
+
+function isPrevTokenSpatialPrep(tokens: readonly Token[], index: number, isPossessive = false): boolean {
+  if (isPossessive || index <= 0) return false;
+  const prev = tokens[index - 1]!;
+  return prev.isWord && !prev.newlineBreakBefore && SPATIAL_PREPOSITIONS.has(prev.lower);
+}
+
+function isVocativeContext(tokens: readonly Token[], startIndex: number, endIndex: number): boolean {
+  const startTok = tokens[startIndex];
+  if (!startTok || !startTok.insideQuotes) return false;
+  const nextTok = endIndex < tokens.length ? tokens[endIndex] : undefined;
+  return nextTok !== undefined && !nextTok.isWord && (nextTok.raw === ',' || nextTok.raw === '!');
 }
 
 function isPrevTokenSpeechVerb(tokens: readonly Token[], index: number): boolean {
@@ -377,7 +422,69 @@ const DISTINCT_SURNAME_TITLES: ReadonlySet<string> = new Set([
   'saint',
 ]);
 
-function isClusterCompatibleWithMention(cluster: CharacterCluster, mention: ParsedMention): boolean {
+const NOBLE_OR_KNIGHT_TITLES: ReadonlySet<string> = new Set([
+  'sir', 'lord', 'lady', 'duke', 'duchess', 'count', 'countess', 'baron', 'baroness',
+  'earl', 'viscount', 'marquis', 'marquess', 'marchioness', 'archduke',
+  'king', 'queen', 'prince', 'princess',
+]);
+
+const COMMONER_TITLES: ReadonlySet<string> = new Set(['mr', 'mrs', 'miss', 'ms']);
+
+const MARRIED_FEMALE_TITLES: ReadonlySet<string> = new Set([
+  'mrs', 'madam', 'madame', 'signora', 'frau', 'dona', 'mistress', 'lady', 'widow',
+]);
+
+const PROFESSIONAL_NEUTRAL_TITLES: ReadonlySet<string> = new Set([
+  'doctor', 'professor', 'reverend', 'judge', 'magistrate',
+  'bishop', 'archbishop', 'archdeacon', 'deacon', 'canon', 'dean', 'vicar', 'parson',
+  'rector', 'curate', 'pastor', 'abbot', 'cardinal', 'pope',
+]);
+
+function hasTitleConflict(
+  titlesA: ReadonlySet<string>,
+  titlesB: ReadonlySet<string>,
+  sharedGiven: boolean,
+  sharedSurname: boolean,
+): boolean {
+  if (titlesA.size === 0 || titlesB.size === 0) return false;
+  for (const t of titlesA) {
+    if (titlesB.has(t)) return false;
+  }
+
+  // Never merge a noble/knight title (e.g. "Sir Alden") with a commoner title ("Mr. Alden Mercer")
+  // unless they also share a surname.
+  const aHasNoble = Array.from(titlesA).some((t) => NOBLE_OR_KNIGHT_TITLES.has(t));
+  const bHasNoble = Array.from(titlesB).some((t) => NOBLE_OR_KNIGHT_TITLES.has(t));
+  const aHasCommoner = Array.from(titlesA).some((t) => COMMONER_TITLES.has(t));
+  const bHasCommoner = Array.from(titlesB).some((t) => COMMONER_TITLES.has(t));
+  if (((aHasNoble && bHasCommoner) || (bHasNoble && aHasCommoner)) && !sharedSurname) {
+    return true;
+  }
+
+  // Prevent married-female titles ("Mrs. Vance") from merging with neutral professional/clerical
+  // titles ("Dr. Vance", "Professor Vance", "Vicar Vance") on surname alone without a shared given name.
+  const aHasMarriedFemale = Array.from(titlesA).some((t) => MARRIED_FEMALE_TITLES.has(t));
+  const bHasMarriedFemale = Array.from(titlesB).some((t) => MARRIED_FEMALE_TITLES.has(t));
+  const aHasProfNeutral = Array.from(titlesA).some((t) => PROFESSIONAL_NEUTRAL_TITLES.has(t));
+  const bHasProfNeutral = Array.from(titlesB).some((t) => PROFESSIONAL_NEUTRAL_TITLES.has(t));
+  if (((aHasMarriedFemale && bHasProfNeutral) || (bHasMarriedFemale && aHasProfNeutral)) && !sharedGiven) {
+    return true;
+  }
+
+  const involvesDistinctTitle =
+    Array.from(titlesA).some((t) => DISTINCT_SURNAME_TITLES.has(t)) ||
+    Array.from(titlesB).some((t) => DISTINCT_SURNAME_TITLES.has(t));
+  if (involvesDistinctTitle && !sharedGiven) {
+    return true;
+  }
+
+  return false;
+}
+
+function isClusterCompatibleWithMention(
+  cluster: CharacterCluster,
+  mention: ParsedMention,
+): boolean {
   if (!areTitleGroupsCompatible(cluster.titleGroup, mention.titleGroup)) {
     return false;
   }
@@ -389,9 +496,9 @@ function isClusterCompatibleWithMention(cluster: CharacterCluster, mention: Pars
     return false;
   }
 
-  // Prevent distinct honorific/military/noble titles from merging on surname alone
-  // without a shared given name (e.g. "Mr. Novak" vs "Captain Novak" vs "General Novak",
-  // "Sir Alden Vance" vs "Mr. Vance", "Admiral Mercer" vs "Mr. Mercer").
+  // Prevent distinct honorific/military/noble/professional titles from merging on surname alone
+  // without a shared given name (e.g. "Mr. Novak" vs "Captain Novak", "Mrs. Vance" vs "Dr. Vance",
+  // "Sir Alden" vs "Mr. Alden Mercer").
   const mentionGivenCandidate =
     mention.given ??
     (mention.title !== null &&
@@ -403,26 +510,21 @@ function isClusterCompatibleWithMention(cluster: CharacterCluster, mention: Pars
     mentionGivenCandidate !== null &&
     (clusterHasGivenMatch(cluster, mentionGivenCandidate) ||
       clusterHasSingleWordMatch(cluster, mentionGivenCandidate));
+  const sharedSurname =
+    mention.surname !== null &&
+    (cluster.surnames.has(mention.surname) || cluster.singleWords.has(mention.surname));
 
-  if (
-    !mention.isRolePhrase &&
-    mention.title !== null &&
-    cluster.titles.size > 0 &&
-    !cluster.titles.has(mention.title)
-  ) {
-    const involvesDistinctTitle =
-      DISTINCT_SURNAME_TITLES.has(mention.title) ||
-      Array.from(cluster.titles).some((t) => DISTINCT_SURNAME_TITLES.has(t));
-    if (involvesDistinctTitle && !sharedGiven) {
+  if (!mention.isRolePhrase && mention.title !== null && cluster.titles.size > 0) {
+    if (hasTitleConflict(cluster.titles, new Set([mention.title]), sharedGiven, sharedSurname)) {
       return false;
     }
   }
 
   // Enforce causal gender compatibility when:
-  // 1. An untitled cluster with an explicit given name meets an incoming opposite-gender title
-  //    (e.g. never merge "Mrs. Vance" into "Julian Vance" or "Mr. Vance" into "Clara Vance"), OR
-  // 2. A married-female cluster ("Mrs. X") meets an incoming untitled full name with a male given name
-  //    (e.g. never merge "Julian Novak" into "Mrs. Novak").
+  // 1. An untitled cluster with an explicit given name meets an incoming opposite-gender title, OR
+  // 2. A gendered-title cluster ("Mr. X", "Mrs. X", "Miss X") meets an incoming untitled full name
+  //    with an opposite-gender given name (e.g. "Miss Vance" vs "Freddy Vance"), OR
+  // 3. Two explicit given names have opposite known genders.
   const hasGenderedTitle = (group: TitleGroup | null): boolean =>
     group === 'male' ||
     group === 'female-married' ||
@@ -463,6 +565,53 @@ function isClusterCompatibleWithMention(cluster: CharacterCluster, mention: Pars
     if (!cluster.surnames.has(mention.surname)) {
       return false;
     }
+  }
+
+  return true;
+}
+
+function areClustersCompatible(a: CharacterCluster, b: CharacterCluster): boolean {
+  if (!areTitleGroupsCompatible(a.titleGroup, b.titleGroup)) {
+    return false;
+  }
+
+  if (a.titles.has('saint') !== b.titles.has('saint')) {
+    return false;
+  }
+
+  const genderA = getEffectiveClusterGender(a);
+  const genderB = getEffectiveClusterGender(b);
+  if (genderA !== 'unknown' && genderB !== 'unknown' && genderA !== genderB) {
+    return false;
+  }
+
+  let sharedGiven = false;
+  if (a.givens.size > 0 && b.givens.size > 0) {
+    for (const ga of a.givens) {
+      for (const gb of b.givens) {
+        if (areGivenNamesEquivalent(ga, gb)) {
+          sharedGiven = true;
+          break;
+        }
+      }
+      if (sharedGiven) break;
+    }
+    if (!sharedGiven) return false;
+  }
+
+  let sharedSurname = false;
+  if (a.surnames.size > 0 && b.surnames.size > 0) {
+    for (const sa of a.surnames) {
+      if (b.surnames.has(sa)) {
+        sharedSurname = true;
+        break;
+      }
+    }
+    if (!sharedSurname) return false;
+  }
+
+  if (hasTitleConflict(a.titles, b.titles, sharedGiven, sharedSurname)) {
+    return false;
   }
 
   return true;
@@ -557,8 +706,61 @@ function recordClusterSnapshot(cluster: CharacterCluster, offset: number): void 
   cluster.snapshots.push({ offset, speakerName, gender });
 }
 
+function isKnownGivenWord(word: string | null): boolean {
+  if (word === null) return false;
+  return MALE_GIVEN_NAMES.has(word) || FEMALE_GIVEN_NAMES.has(word);
+}
+
+function shouldPromoteCluster(cluster: CharacterCluster): boolean {
+  if (cluster.promoted) return false;
+
+  const hasRolePhrase = cluster.rolePhrases.size > 0;
+
+  // Causal 1-mention speaking-character promotion: promote a full name (given + surname)
+  // immediately when directly supported by an adjacent speech verb, avoiding premature
+  // promotion of partial names or generic/occupational role phrases that can split or steal turns.
+  if (cluster.mentionCount === 1) {
+    return cluster.speechVerbCount >= 1 && cluster.hasFullName;
+  }
+
+  if (cluster.mentionCount < MIN_MENTIONS_FOR_PROMOTION) {
+    return false;
+  }
+
+  // Clusters with explicit person structure (title, full name, known given name, or role phrase)
+  // promote normally at MIN_MENTIONS_FOR_PROMOTION.
+  if (cluster.titles.size > 0 || cluster.hasFullName || cluster.hasKnownGivenName || hasRolePhrase) {
+    return true;
+  }
+
+  // For untitled single-word clusters with an unknown given name (the main source of place-name
+  // noise like "in Alderton", "at Oakridge"), require either causal human-action/speech/vocative
+  // evidence or predominantly non-spatial occurrences.
+  if (cluster.speechVerbCount >= 1 || cluster.personSignalVerbCount >= 1 || cluster.vocativeCount >= 1) {
+    return true;
+  }
+  return cluster.nonSpatialCount >= MIN_MENTIONS_FOR_PROMOTION && cluster.spatialPrepCount < cluster.nonSpatialCount;
+}
+
 function addMentionToCluster(cluster: CharacterCluster, mention: ParsedMention): void {
   cluster.mentionCount += 1;
+  if (mention.hasSpeechVerb) cluster.speechVerbCount += 1;
+  if (mention.hasPersonSignalVerb) cluster.personSignalVerbCount += 1;
+  if (mention.isVocative) cluster.vocativeCount += 1;
+  if (mention.precededBySpatialPrep) {
+    cluster.spatialPrepCount += 1;
+  } else {
+    cluster.nonSpatialCount += 1;
+  }
+  if (isKnownGivenWord(mention.given) || (mention.title === null && isKnownGivenWord(mention.singleWord))) {
+    cluster.hasKnownGivenName = true;
+  }
+  const mentionHasFullName =
+    (mention.given !== null && mention.surname !== null) ||
+    (mention.titleGroup === 'female-married' && mention.nameWords.length >= 2 && mention.surname !== null);
+  if (mentionHasFullName) {
+    cluster.hasFullName = true;
+  }
   if (mention.start > cluster.lastAppearanceOffset) {
     cluster.lastAppearanceOffset = mention.start;
   }
@@ -615,7 +817,7 @@ function addMentionToCluster(cluster: CharacterCluster, mention: ParsedMention):
       firstOrder: cluster.surfaceOrderCounter,
       wordCount: mention.surface.split(' ').length,
       hasTitle: mention.title !== null && !mention.isRolePhrase,
-      hasFullName: mention.given !== null && mention.surname !== null,
+      hasFullName: mentionHasFullName,
     });
   }
 
@@ -624,6 +826,13 @@ function addMentionToCluster(cluster: CharacterCluster, mention: ParsedMention):
 
 function absorbUnpromotedCluster(target: CharacterCluster, source: CharacterCluster): void {
   target.mentionCount += source.mentionCount;
+  target.speechVerbCount += source.speechVerbCount;
+  target.personSignalVerbCount += source.personSignalVerbCount;
+  target.vocativeCount += source.vocativeCount;
+  target.spatialPrepCount += source.spatialPrepCount;
+  target.nonSpatialCount += source.nonSpatialCount;
+  if (source.hasKnownGivenName) target.hasKnownGivenName = true;
+  if (source.hasFullName) target.hasFullName = true;
   if (!target.promoted && source.firstAppearanceOffset < target.firstAppearanceOffset) {
     target.firstAppearanceOffset = source.firstAppearanceOffset;
   }
@@ -767,25 +976,32 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       matched = pickBestCluster(fullMatches);
 
       if (matched === null) {
-        const partialMatches = clusters.filter((c) => {
-          if (!isClusterCompatibleWithMention(c, mention)) return false;
-          const matchesSurname =
-            c.surnames.has(mention.surname!) ||
-            (c.singleWords.has(mention.surname!) && c.givens.size === 0);
-          const matchesGiven =
-            clusterHasGivenMatch(c, mention.given!) ||
-            (clusterHasSingleWordMatch(c, mention.given!) && c.surnames.size === 0);
-          return matchesSurname || matchesGiven;
-        });
-
+        const givenPartialMatches = clusters.filter(
+          (c) =>
+            isClusterCompatibleWithMention(c, mention) &&
+            (clusterHasGivenMatch(c, mention.given!) ||
+              (clusterHasSingleWordMatch(c, mention.given!) && c.surnames.size === 0)),
+        );
+        const surnamePartialMatches = clusters.filter(
+          (c) =>
+            isClusterCompatibleWithMention(c, mention) &&
+            (c.surnames.has(mention.surname!) ||
+              (c.singleWords.has(mention.surname!) && c.givens.size === 0)),
+        );
+        const partialMatches = Array.from(new Set([...givenPartialMatches, ...surnamePartialMatches]));
         matched = pickBestCluster(partialMatches);
 
-        // If the matched cluster is unpromoted, also merge any other compatible unpromoted partial matches
+        // If the matched cluster is unpromoted, also merge any other mutually compatible unpromoted partial matches
         // (e.g., 1 mention of "Clara" + 1 mention of "Miss Vance" when "Miss Clara Vance" arrives).
         // Never absorb into an already-promoted cluster to keep firstAppearanceOffset strictly immutable.
         if (matched !== null && !matched.promoted && partialMatches.length > 1) {
           for (const other of partialMatches) {
-            if (other !== matched && !other.promoted && isClusterCompatibleWithMention(matched, mention)) {
+            if (
+              other !== matched &&
+              !other.promoted &&
+              isClusterCompatibleWithMention(matched, mention) &&
+              areClustersCompatible(matched, other)
+            ) {
               absorbUnpromotedCluster(matched, other);
               absorbedInto.set(other, matched);
               const idx = clusters.indexOf(other);
@@ -796,10 +1012,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       }
     }
 
-    // 4. Titled single name (e.g., "Miss Vance", "Mr. Novak", "Lady Mara", "Miss Clara")
-    if (matched === null && mention.title !== null && mention.singleWord !== null && !mention.isRolePhrase) {
-      const word = mention.singleWord;
-      // 4a. Match by surname first (most common: "Mr. Novak", "Miss Vance")
+    // 4. Titled single name or married husband-name ("Miss Vance", "Mr. Novak", "Mrs. Julian Mercer")
+    const titledLookupWord = mention.singleWord ?? (mention.given === null ? mention.surname : null);
+    if (matched === null && mention.title !== null && titledLookupWord !== null && !mention.isRolePhrase) {
+      const word = titledLookupWord;
+      // 4a. Match by surname first (most common: "Mr. Novak", "Miss Vance", "Mrs. Julian Mercer")
       const surnameMatches = clusters.filter(
         (c) =>
           isClusterCompatibleWithMention(c, mention) &&
@@ -808,7 +1025,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       matched = pickBestCluster(surnameMatches);
 
       // 4b. For titles that commonly precede given names ("Miss Clara", "Lady Mara", "Sir Alden")
-      if (matched === null && GIVEN_NAME_COMPATIBLE_TITLES.has(mention.title)) {
+      if (matched === null && mention.singleWord !== null && GIVEN_NAME_COMPATIBLE_TITLES.has(mention.title)) {
         const givenMatches = clusters.filter(
           (c) =>
             isClusterCompatibleWithMention(c, mention) &&
@@ -857,7 +1074,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
     let targetCluster: CharacterCluster;
     if (matched !== null) {
       addMentionToCluster(matched, mention);
-      if (!matched.promoted && matched.mentionCount >= MIN_MENTIONS_FOR_PROMOTION) {
+      if (shouldPromoteCluster(matched)) {
         promotedCounter += 1;
         matched.promoted = true;
         matched.promotedAtOffset = mention.start;
@@ -872,6 +1089,13 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         firstAppearanceOffset: mention.start,
         lastAppearanceOffset: mention.start,
         mentionCount: 0,
+        speechVerbCount: 0,
+        personSignalVerbCount: 0,
+        vocativeCount: 0,
+        spatialPrepCount: 0,
+        nonSpatialCount: 0,
+        hasKnownGivenName: false,
+        hasFullName: false,
         titles: new Set<string>(),
         titleGroup: mention.titleGroup,
         inferredGender: 'unknown',
@@ -887,6 +1111,12 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         surfaceOrderCounter: 0,
       };
       addMentionToCluster(fresh, mention);
+      if (shouldPromoteCluster(fresh)) {
+        promotedCounter += 1;
+        fresh.promoted = true;
+        fresh.promotedAtOffset = mention.start;
+        fresh.id = `char-${promotedCounter}`;
+      }
       clusters.push(fresh);
       targetCluster = fresh;
     }
@@ -966,7 +1196,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                 cur.isWord &&
                 !cur.newlineBreakBefore &&
                 isValidNameToken(cur) &&
-                !STOPWORDS.has(cur.lower)
+                (!STOPWORDS.has(cur.lower) || GENERIC_ROLE_NOUNS.has(cur.lower))
               ) {
                 roleWords.push(cur.base);
                 endIdx += 1;
@@ -976,19 +1206,34 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             }
 
             const lastLower = roleWords[roleWords.length - 1]!.toLowerCase();
-            const isKnownRole = GENERIC_ROLE_NOUNS.has(lastLower) || HONORIFIC_GROUPS.has(lastLower);
-            const hasVerbContext =
-              isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, endIdx, PERSON_SIGNAL_VERBS);
+            const isKnownRole = GENERIC_ROLE_NOUNS.has(lastLower);
+            const hasSpeechVerb =
+              isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE);
+            const hasPersonSignalVerb = hasSpeechVerb || isNextTokenVerb(tokens, endIdx, PERSON_SIGNAL_VERBS);
             const surface = `the ${roleWords.join(' ')}`;
             const normKey = normalizeSurfaceKey(surface);
             const alreadyKnown = clusters.some((c) => c.normalizedKeys.has(normKey));
 
-            if (!NON_PERSON_SUFFIXES.has(lastLower) && (isKnownRole || hasVerbContext || alreadyKnown)) {
+            if (!NON_PERSON_SUFFIXES.has(lastLower) && (isKnownRole || hasPersonSignalVerb || alreadyKnown)) {
               const canonTitle = HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
               const lastTok = tokens[endIdx - 1]!;
               registerMention(
-                buildParsedMention(surface, tok.start, lastTok.end, lastTok.isPossessive, tok.insideQuotes, canonTitle, titleGroup, [], true),
+                buildParsedMention(
+                  surface,
+                  tok.start,
+                  lastTok.end,
+                  lastTok.isPossessive,
+                  tok.insideQuotes,
+                  canonTitle,
+                  titleGroup,
+                  [],
+                  true,
+                  hasSpeechVerb,
+                  hasPersonSignalVerb,
+                  false,
+                  isPrevTokenSpatialPrep(tokens, i),
+                ),
               );
               i = endIdx;
               continue;
@@ -1001,11 +1246,27 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               GENERIC_ROLE_NOUNS.has(next.lower) &&
               (isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, i + 2, PERSON_SIGNAL_VERBS))
             ) {
+              const hasSpeechVerb =
+                isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, i + 2, SPEECH_VERBS_FOR_ROLE);
               const surface = `the ${next.base}`;
               const canonTitle = HONORIFIC_GROUPS.has(next.lower) ? canonicalizeTitle(next.lower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
               registerMention(
-                buildParsedMention(surface, tok.start, next.end, next.isPossessive, tok.insideQuotes, canonTitle, titleGroup, [], true),
+                buildParsedMention(
+                  surface,
+                  tok.start,
+                  next.end,
+                  next.isPossessive,
+                  tok.insideQuotes,
+                  canonTitle,
+                  titleGroup,
+                  [],
+                  true,
+                  hasSpeechVerb,
+                  true,
+                  false,
+                  isPrevTokenSpatialPrep(tokens, i),
+                ),
               );
               seenLowercase.add(next.lower);
               i += 2;
@@ -1022,9 +1283,25 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                 GENERIC_ROLE_NOUNS.has(roleTok.lower) &&
                 (isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, i + 3, PERSON_SIGNAL_VERBS))
               ) {
+                const hasSpeechVerb =
+                  isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, i + 3, SPEECH_VERBS_FOR_ROLE);
                 const surface = `the ${next.base} ${roleTok.base}`;
                 registerMention(
-                  buildParsedMention(surface, tok.start, roleTok.end, roleTok.isPossessive, tok.insideQuotes, null, null, [], true),
+                  buildParsedMention(
+                    surface,
+                    tok.start,
+                    roleTok.end,
+                    roleTok.isPossessive,
+                    tok.insideQuotes,
+                    null,
+                    null,
+                    [],
+                    true,
+                    hasSpeechVerb,
+                    true,
+                    false,
+                    isPrevTokenSpatialPrep(tokens, i),
+                  ),
                 );
                 seenLowercase.add(next.lower);
                 seenLowercase.add(roleTok.lower);
@@ -1059,7 +1336,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               cur.isWord &&
               !cur.newlineBreakBefore &&
               isValidNameToken(cur) &&
-              !STOPWORDS.has(cur.lower)
+              (!STOPWORDS.has(cur.lower) || GENERIC_ROLE_NOUNS.has(cur.lower))
             ) {
               roleWords.push(cur.base);
               endIdx += 1;
@@ -1068,20 +1345,36 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             }
           }
           const lastLower = roleWords[roleWords.length - 1]!.toLowerCase();
-          const isKnownRole = GENERIC_ROLE_NOUNS.has(lastLower) || HONORIFIC_GROUPS.has(lastLower);
+          const isKnownRole = GENERIC_ROLE_NOUNS.has(lastLower);
+          const hasSpeechVerb = isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE);
+          const hasPersonSignalVerb = hasSpeechVerb || isNextTokenVerb(tokens, endIdx, PERSON_SIGNAL_VERBS);
           const surface = `The ${roleWords.join(' ')}`;
           const normKey = normalizeSurfaceKey(surface);
           const alreadyKnown = clusters.some((c) => c.normalizedKeys.has(normKey));
 
           if (
             !NON_PERSON_SUFFIXES.has(lastLower) &&
-            (alreadyKnown || (isKnownRole && isNextTokenVerb(tokens, endIdx, PERSON_SIGNAL_VERBS)))
+            (alreadyKnown || (isKnownRole && hasPersonSignalVerb))
           ) {
             const canonTitle = HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
             const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
             const lastTok = tokens[endIdx - 1]!;
             registerMention(
-              buildParsedMention(surface, tok.start, lastTok.end, lastTok.isPossessive, tok.insideQuotes, canonTitle, titleGroup, [], true),
+              buildParsedMention(
+                surface,
+                tok.start,
+                lastTok.end,
+                lastTok.isPossessive,
+                tok.insideQuotes,
+                canonTitle,
+                titleGroup,
+                [],
+                true,
+                hasSpeechVerb,
+                hasPersonSignalVerb,
+                false,
+                false,
+              ),
             );
             i = endIdx;
             continue;
@@ -1091,11 +1384,26 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             GENERIC_ROLE_NOUNS.has(next.lower) &&
             isNextTokenVerb(tokens, i + 2, PERSON_SIGNAL_VERBS)
           ) {
+            const hasSpeechVerb = isNextTokenVerb(tokens, i + 2, SPEECH_VERBS_FOR_ROLE);
             const surface = `the ${next.base}`;
             const canonTitle = HONORIFIC_GROUPS.has(next.lower) ? canonicalizeTitle(next.lower) : null;
             const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
             registerMention(
-              buildParsedMention(surface, tok.start, next.end, next.isPossessive, tok.insideQuotes, canonTitle, titleGroup, [], true),
+              buildParsedMention(
+                surface,
+                tok.start,
+                next.end,
+                next.isPossessive,
+                tok.insideQuotes,
+                canonTitle,
+                titleGroup,
+                [],
+                true,
+                hasSpeechVerb,
+                true,
+                false,
+                false,
+              ),
             );
             seenLowercase.add(next.lower);
             i += 2;
@@ -1111,9 +1419,24 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               GENERIC_ROLE_NOUNS.has(roleTok.lower) &&
               isNextTokenVerb(tokens, i + 3, PERSON_SIGNAL_VERBS)
             ) {
+              const hasSpeechVerb = isNextTokenVerb(tokens, i + 3, SPEECH_VERBS_FOR_ROLE);
               const surface = `the ${next.base} ${roleTok.base}`;
               registerMention(
-                buildParsedMention(surface, tok.start, roleTok.end, roleTok.isPossessive, tok.insideQuotes, null, null, [], true),
+                buildParsedMention(
+                  surface,
+                  tok.start,
+                  roleTok.end,
+                  roleTok.isPossessive,
+                  tok.insideQuotes,
+                  null,
+                  null,
+                  [],
+                  true,
+                  hasSpeechVerb,
+                  true,
+                  false,
+                  false,
+                ),
               );
               seenLowercase.add(next.lower);
               seenLowercase.add(roleTok.lower);
@@ -1176,8 +1499,26 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         if (!isPlace) {
           const surface = displayParts.join(' ');
           const lastTok = tokens[endIdx - 1]!;
+          const hasSpeechVerb =
+            isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, i);
+          const hasPersonSignalVerb =
+            hasSpeechVerb || isNextTokenVerb(tokens, endIdx, PERSON_SIGNAL_VERBS);
           registerMention(
-            buildParsedMention(surface, tok.start, lastTok.end, lastTok.isPossessive, tok.insideQuotes, canonTitle, titleGroup, nameWords, false),
+            buildParsedMention(
+              surface,
+              tok.start,
+              lastTok.end,
+              lastTok.isPossessive,
+              tok.insideQuotes,
+              canonTitle,
+              titleGroup,
+              nameWords,
+              false,
+              hasSpeechVerb,
+              hasPersonSignalVerb,
+              isVocativeContext(tokens, i, endIdx),
+              isPrevTokenSpatialPrep(tokens, i, lastTok.isPossessive),
+            ),
           );
           i = endIdx;
           continue;
@@ -1236,8 +1577,26 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         if (!NON_PERSON_SUFFIXES.has(lastWord)) {
           const surface = displayParts.join(' ');
           const lastTok = tokens[endIdx - 1]!;
+          const hasSpeechVerb =
+            isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, i);
+          const hasPersonSignalVerb =
+            hasSpeechVerb || isNextTokenVerb(tokens, endIdx, PERSON_SIGNAL_VERBS);
           registerMention(
-            buildParsedMention(surface, tok.start, lastTok.end, lastTok.isPossessive, tok.insideQuotes, null, null, nameWords, false),
+            buildParsedMention(
+              surface,
+              tok.start,
+              lastTok.end,
+              lastTok.isPossessive,
+              tok.insideQuotes,
+              null,
+              null,
+              nameWords,
+              false,
+              hasSpeechVerb,
+              hasPersonSignalVerb,
+              isVocativeContext(tokens, i, endIdx),
+              isPrevTokenSpatialPrep(tokens, i, lastTok.isPossessive),
+            ),
           );
           i = endIdx;
           continue;
@@ -1265,18 +1624,27 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       const isCommonLowercase = seenLowercase.has(word) && !isKnownWord && !hasSpeechVerb;
 
       if (!isCommonLowercase && !NON_PERSON_SUFFIXES.has(word)) {
-        const nextTok = endIdx < tokens.length ? tokens[endIdx] : undefined;
-        const isVocativeInQuotes =
-          tok.insideQuotes &&
-          nextTok !== undefined &&
-          !nextTok.isWord &&
-          (nextTok.raw === ',' || nextTok.raw === '!');
+        const isVocativeInQuotes = isVocativeContext(tokens, i, endIdx);
         const hasSignalVerb =
           hasSpeechVerb || isNextTokenVerb(tokens, endIdx, PERSON_SIGNAL_VERBS);
 
         if (!tok.sentenceStart || isKnownWord || hasSignalVerb || isVocativeInQuotes) {
           registerMention(
-            buildParsedMention(tok.base, tok.start, tok.end, tok.isPossessive, tok.insideQuotes, null, null, [word], false),
+            buildParsedMention(
+              tok.base,
+              tok.start,
+              tok.end,
+              tok.isPossessive,
+              tok.insideQuotes,
+              null,
+              null,
+              [word],
+              false,
+              hasSpeechVerb,
+              hasSignalVerb,
+              isVocativeInQuotes,
+              isPrevTokenSpatialPrep(tokens, i, tok.isPossessive),
+            ),
           );
         }
       }

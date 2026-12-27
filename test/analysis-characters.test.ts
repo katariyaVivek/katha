@@ -158,6 +158,86 @@ describe('src/analysis/characters.ts character discovery', () => {
     expect(mrsMercer).toBeDefined();
     expect(julianMercer!.id).not.toBe(mrsMercer!.id);
   });
+
+  it('prevents Mrs. vs Dr. surname conflation, Sir vs Mr. given-name conflation, and married husband-name leaks', () => {
+    const text = [
+      'Dr. Vance examined the charts while Mrs. Vance arranged the letters.',
+      'Dr. Vance spoke softly, and Mrs. Vance replied from the doorway.',
+      'Across town, Sir Alden greeted Mr. Alden Mercer at the pier.',
+      'Sir Alden nodded while Mr. Alden Mercer opened his ledger.',
+      'Meanwhile, Mrs. Julian Novak met Julian at the gate.',
+      'Mrs. Novak thanked Julian before returning inside.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+
+    const drVance = characters.find((c) => allNamesOf(c).has('dr. vance'));
+    const mrsVance = characters.find((c) => allNamesOf(c).has('mrs. vance'));
+    expect(drVance).toBeDefined();
+    expect(mrsVance).toBeDefined();
+    expect(drVance!.id).not.toBe(mrsVance!.id);
+
+    const sirAlden = characters.find((c) => allNamesOf(c).has('sir alden'));
+    const mrAldenMercer = characters.find((c) => allNamesOf(c).has('mr. alden mercer'));
+    expect(sirAlden).toBeDefined();
+    expect(mrAldenMercer).toBeDefined();
+    expect(sirAlden!.id).not.toBe(mrAldenMercer!.id);
+
+    const mrsJulianNovak = characters.find((c) => allNamesOf(c).has('mrs. julian novak'));
+    const julian = characters.find((c) => allNamesOf(c).has('julian'));
+    expect(mrsJulianNovak).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(mrsJulianNovak!.id).not.toBe(julian!.id);
+    expect(allNamesOf(mrsJulianNovak!).has('mrs. novak')).toBe(true);
+    expect(allNamesOf(mrsJulianNovak!).has('julian')).toBe(false);
+  });
+
+  it('enforces mutual compatibility when absorbing unpromoted partial matches', () => {
+    const text = [
+      'Mr. Vance waited outside while Clara checked the hall.',
+      'Miss Clara Vance stepped onto the porch and called to Mr. Vance.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const mrVance = characters.find((c) => allNamesOf(c).has('mr. vance'));
+    const claraVance = characters.find((c) => allNamesOf(c).has('miss clara vance'));
+
+    expect(mrVance).toBeDefined();
+    expect(claraVance).toBeDefined();
+    expect(mrVance!.id).not.toBe(claraVance!.id);
+    expect(allNamesOf(claraVance!).has('mr. vance')).toBe(false);
+  });
+
+  it('filters spatial-preposition place names, contractions, and non-role honorific phrases', () => {
+    const text = [
+      'Clara Vance stayed in Alderton all winter and sent letters from Alderton.',
+      'The road through Alderton wound past the hills near Alderton.',
+      'What\'ll Clara Vance say about the Mr. and the Miss?',
+      'Clara Vance laughed and visited Oakridge Grange.',
+      'Later, Oakridge Grange closed for the evening.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    expect(characters).toHaveLength(1);
+    const clara = characters[0]!;
+    expect(clara.mainName).toBe('Clara Vance');
+    expect(allNamesOf(clara).has('alderton')).toBe(false);
+    expect(allNamesOf(clara).has('oakridge grange')).toBe(false);
+    expect(allNamesOf(clara).has('the mr')).toBe(false);
+    expect(allNamesOf(clara).has('the miss')).toBe(false);
+  });
+
+  it('promotes a 1-mention full-name speaker causally without admitting stray 1-mention noise', () => {
+    const text = [
+      '"Hold the lantern steady," said Mateo Navarro.',
+      'Nearby, someone mentioned Alderton once in passing.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    expect(characters).toHaveLength(1);
+    expect(characters[0]!.mainName).toBe('Mateo Navarro');
+    expect(characters[0]!.mentionCount).toBe(1);
+  });
 });
 
 describe('no-spoiler property for character discovery', () => {
@@ -256,5 +336,29 @@ describe('no-spoiler property for character discovery', () => {
       const match = extendedCharacters.find((c) => c.id === prefixChar.id);
       expect(match).toEqual(prefixChar);
     }
+  });
+
+  it('preserves causal prefix immutability with 1-mention speaking promotion and spatial-preposition gating', () => {
+    const seg1 = 'Clara Vance arrived in Alderton and sent word from Alderton. ';
+    const seg2 = '"Keep watch," said Mateo Navarro. ';
+    const seg3 = 'Later, Clara Vance returned from Alderton and thanked Mateo Navarro.';
+
+    const p1 = analyzeStory({ text: seg1 }).characters;
+    const p2 = analyzeStory({ text: seg1 + seg2 }).characters;
+    const p3 = analyzeStory({ text: seg1 + seg2 + seg3 }).characters;
+
+    expect(p1).toEqual([]);
+    expect(p2).toHaveLength(1);
+    expect(p2[0]!.mainName).toBe('Mateo Navarro');
+    expect(p2[0]!.id).toBe('char-1');
+
+    const mateoInFull = p3.find((c) => c.id === 'char-1');
+    expect(mateoInFull).toBeDefined();
+    expect(mateoInFull!.firstAppearanceOffset).toBe(p2[0]!.firstAppearanceOffset);
+    expect(mateoInFull!.mentionCount).toBe(2);
+
+    const claraInFull = p3.find((c) => allNamesOf(c).has('clara vance'));
+    expect(claraInFull).toBeDefined();
+    expect(p3.some((c) => allNamesOf(c).has('alderton'))).toBe(false);
   });
 });
