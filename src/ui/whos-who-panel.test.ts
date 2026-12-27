@@ -1374,4 +1374,175 @@ describe("Who's who panel", () => {
     expect(getSvgNodes()).toHaveLength(15);
     expect(showAllBtn.attributes['aria-pressed']).toBe('false');
   });
+
+  it('preserves keyboard focus on Timeline and Family links across async DOM re-renders', () => {
+    const dom = installStubDom();
+    const onSelectPassage = vi.fn();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn(), onSelectPassage });
+    panel.setHidden(false);
+
+    panel.setCharacters([
+      {
+        id: 'char-1',
+        mainName: 'Maren Halstead',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 120,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Harbor' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 120, sectionTitle: 'Chapter 2: Lantern' },
+      },
+    ]);
+
+    panel.setActiveTab('timeline');
+    panel.setTimeline?.({
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1: Harbor',
+          firstAppearances: [],
+          mainSpeakers: [],
+          events: [
+            {
+              text: 'Maren Halstead arrived at the harbor before dusk.',
+              passage: { sectionIndex: 0, characterOffset: 15, sectionTitle: 'Chapter 1: Harbor' },
+            },
+          ],
+        },
+        {
+          sectionIndex: 1,
+          sectionTitle: 'Chapter 2: Lantern',
+          firstAppearances: [],
+          mainSpeakers: [],
+          events: [
+            {
+              text: 'Corbin Vane lit the brass lantern on the pier.',
+              passage: { sectionIndex: 1, characterOffset: 40, sectionTitle: 'Chapter 2: Lantern' },
+            },
+          ],
+        },
+      ],
+    });
+
+    const timelineListEl = panel.timelineList as unknown as StubElement;
+    const ch1EventLinkBefore = findElementsByTag(timelineListEl, 'A').find(
+      (a) => a.dataset.timelineKind === 'event' && collectText(a).includes('Maren Halstead arrived'),
+    )!;
+    expect(ch1EventLinkBefore).toBeDefined();
+    ch1EventLinkBefore.focus();
+    expect(dom.getActiveElement()).toBe(ch1EventLinkBefore);
+
+    // Async refresh updates Chapter 2 while Chapter 1 event link is focused
+    panel.setTimeline?.({
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1: Harbor',
+          firstAppearances: [],
+          mainSpeakers: [],
+          events: [
+            {
+              text: 'Maren Halstead arrived at the harbor before dusk.',
+              passage: { sectionIndex: 0, characterOffset: 15, sectionTitle: 'Chapter 1: Harbor' },
+            },
+          ],
+        },
+        {
+          sectionIndex: 1,
+          sectionTitle: 'Chapter 2: Lantern',
+          firstAppearances: [],
+          mainSpeakers: [],
+          events: [
+            {
+              text: 'Corbin Vane lit the brass lantern on the pier.',
+              passage: { sectionIndex: 1, characterOffset: 40, sectionTitle: 'Chapter 2: Lantern' },
+            },
+            {
+              text: 'Maren Halstead inspected the tide chart.',
+              passage: { sectionIndex: 1, characterOffset: 110, sectionTitle: 'Chapter 2: Lantern' },
+            },
+          ],
+        },
+      ],
+    });
+
+    const activeAfterTimelineRerender = dom.getActiveElement();
+    expect(activeAfterTimelineRerender).not.toBeNull();
+    expect(activeAfterTimelineRerender).not.toBe(ch1EventLinkBefore);
+    expect(activeAfterTimelineRerender?.dataset.timelineKind).toBe('event');
+    expect(collectText(activeAfterTimelineRerender!)).toContain('Maren Halstead arrived at the harbor before dusk.');
+
+    // Activating the restored link still navigates to Chapter 1
+    activeAfterTimelineRerender?.listeners.click?.[0]?.({ preventDefault: vi.fn() });
+    expect(onSelectPassage).toHaveBeenCalledWith(
+      'event in Chapter 1: Harbor',
+      { sectionIndex: 0, characterOffset: 15, sectionTitle: 'Chapter 1: Harbor' },
+      null,
+    );
+
+    // Family view link focus preservation across re-render and fallback on empty tree
+    const baseFamilyChars: WhosWhoCharacter[] = [
+      {
+        id: 'char-1',
+        mainName: 'Maren Halstead',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 120,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Harbor' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 120, sectionTitle: 'Chapter 2: Lantern' },
+        relations: [
+          {
+            targetCharacterId: 'char-2',
+            targetName: 'Tessa Halstead',
+            kind: 'explicit',
+            label: 'mother of',
+            count: 1,
+            evidenceOffset: 55,
+            passage: { sectionIndex: 1, characterOffset: 55, sectionTitle: 'Chapter 2: Lantern' },
+          },
+        ],
+      },
+      {
+        id: 'char-2',
+        mainName: 'Tessa Halstead',
+        aliases: [],
+        firstAppearanceOffset: 50,
+        lastAppearanceOffset: 90,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 1, characterOffset: 50, sectionTitle: 'Chapter 2: Lantern' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 90, sectionTitle: 'Chapter 2: Lantern' },
+      },
+    ];
+    panel.setCharacters(baseFamilyChars);
+    panel.setActiveTab('family');
+
+    const familyListEl = panel.familyList as unknown as StubElement;
+    const famLinkBefore = findElementsByTag(familyListEl, 'A')[0]!;
+    famLinkBefore.focus();
+    expect(dom.getActiveElement()).toBe(famLinkBefore);
+
+    panel.setCharacters([
+      ...baseFamilyChars,
+      {
+        id: 'char-3',
+        mainName: 'Gideon Halstead',
+        aliases: [],
+        firstAppearanceOffset: 95,
+        lastAppearanceOffset: 115,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 1, characterOffset: 95, sectionTitle: 'Chapter 2: Lantern' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 115, sectionTitle: 'Chapter 2: Lantern' },
+      },
+    ]);
+
+    const activeAfterFamilyRerender = dom.getActiveElement();
+    expect(activeAfterFamilyRerender).not.toBeNull();
+    expect(activeAfterFamilyRerender).not.toBe(famLinkBefore);
+    expect(collectText(activeAfterFamilyRerender!)).toContain('Halstead');
+
+    // When family tree empties, focus falls back to the panel heading instead of dropping to body
+    panel.setFamilyTree?.({ families: [] });
+    expect(dom.getActiveElement()?.id).toBe('whos-who-heading');
+  });
 });

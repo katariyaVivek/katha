@@ -701,7 +701,10 @@ export function mergeAiAnalysisWithRules(
         }
       }
     }
-    if (sug.descriptionSoFar !== undefined && target.descriptionSoFar === undefined) {
+    if (
+      sug.descriptionSoFar !== undefined &&
+      (target.descriptionSoFar === undefined || target.descriptionSource === 'rules')
+    ) {
       target.descriptionSoFar = sug.descriptionSoFar;
       target.descriptionSource = 'ai';
     }

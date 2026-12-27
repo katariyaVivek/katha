@@ -2,6 +2,7 @@
 // Executed directly by Node 22 via native type-stripping (zero build step,
 // zero network calls, zero AI models, zero corpus data).
 import { analyzeCharactersPass } from './characters.ts';
+import { attachOfflineCharacterDescriptions } from './character-summary.ts';
 import { maskNonStoryMatter } from './matter.ts';
 import { attributeQuotationsWithPairs, extractQuotations } from './quotations.ts';
 import { extractCharacterRelations } from './relations.ts';
@@ -11,6 +12,12 @@ import type {
 } from './types.ts';
 
 export { discoverCharacters } from './characters.ts';
+export {
+  attachOfflineCharacterDescriptions,
+  synthesizeCharacterDescriptionSoFar,
+  type CharacterSummaryInput,
+  type CharacterSummaryRelation,
+} from './character-summary.ts';
 export {
   detectNonStoryMatter,
   maskNonStoryMatter,
@@ -92,15 +99,30 @@ export function analyzeStory(input: AnalyzeStoryInput): StoryAnalysisResult {
   );
   const relations = extractCharacterRelations(maskedText, characterPass, dialoguePairs);
 
+  const speakingCountById = new Map<string, number>();
+  for (const quote of quotations) {
+    if (quote.characterId) {
+      speakingCountById.set(
+        quote.characterId,
+        (speakingCountById.get(quote.characterId) ?? 0) + 1,
+      );
+    }
+  }
+  const characters = attachOfflineCharacterDescriptions(
+    characterPass.characters,
+    speakingCountById,
+    relations,
+  );
+
   if (relations.length === 0) {
     return {
-      characters: characterPass.characters,
+      characters,
       quotations,
     };
   }
 
   return {
-    characters: characterPass.characters,
+    characters,
     quotations,
     relations,
   };

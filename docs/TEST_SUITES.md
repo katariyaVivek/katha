@@ -505,23 +505,41 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
      `pdnc-ai-fixtures/<run id>` after normal `pull_request` CI and the **CI passed** gate succeed.
    Prompt design and tuning must never inspect or tune on the 3 held-out novels.
 
-## Local open-book benchmark (`npm run bench:open`)
+## 1 MB EPUB open-latency CI gate (`npm run bench:open`)
 
-`npm run bench:open` (`scripts/bench-open.mjs`) is a local performance benchmark (not a CI gate) that measures how fast
-Katha opens a realistic ~1 MB EPUB 3 from action to first visible, readable page on the Pages build (`vite build --mode pages`,
-served locally under `/katha/` in Playwright's Chromium).
+`npm run bench:open` (`scripts/bench-open.mjs`) is both a CI gate in the `scores` job (`.github/workflows/ci.yml`) and a
+local performance benchmark that measures how fast Katha opens a realistic ~1 MB EPUB 3 from action to first visible,
+readable page on the Pages build (`vite build --mode pages`, served locally under `/katha/` in Playwright's Chromium).
 
+- **CI execution order**: runs `npm run bench:open -- --skip-build --skip-lighthouse --assert-max-ms=1000` after
+  `npm run build:pages` (and after `scores:w3c`, `scores:daisy`, and `scores:pdnc`, which rely on the root-base `dist/`
+  build) and before `npm run scores`.
 - **Generated fixture**: synthesized in memory at runtime (no large binary checked into the repo) — 1,060,412 bytes
   (~1.01 MiB / 1035.6 KiB) with 40 XHTML chapters, 12 deterministic 168×168 RGB PNGs, 2 CSS stylesheets, OPF package,
   and EPUB 3 `nav.xhtml`.
 - **Measurement**: uses User Timing marks (`katha:open-start` → `katha:first-page-rendered`, measured via
   `katha:open-to-first-page` on `requestAnimationFrame` after `showReaderView`) plus visible chapter text verification
-  inside the chapter iframe (no fixed sleeps). Runs 5 iterations (override with `--runs N`, `--skip-build` to reuse
-  `dist/`) and writes `reports/bench-open.json` (git-ignored).
-- **What it reports** (median and worst across runs):
+  inside the chapter iframe (no fixed sleeps). Runs 5 iterations by default and writes `reports/bench-open.json`
+  (git-ignored), logging median, worst, and all per-run timings.
+- **CLI flags** (`scripts/bench-open.mjs`):
+  - `--runs N` / `--runs=<N>`: number of benchmark iterations (default `5`).
+  - `--skip-build`: reuse the existing `dist/` Pages build.
+  - `--skip-lighthouse`: skip the Lighthouse open-book timespan step (used in CI where `npm run lighthouse` already runs
+    separately).
+  - `--assert-max-ms=<N>` / `--assert-max-ms N`: require both cold import and library reopen medians to be strictly under
+    `<N>` ms (CI uses `--assert-max-ms=1000`), write `.scores/bench-open.json`, and exit non-zero if either median reaches
+    or exceeds `<N>` ms. Local invocations without `--assert-max-ms` keep diagnostic exit-0 behavior and do not write
+    `.scores/bench-open.json`.
+- **Deterministic baseline metric** (`.scores/bench-open.json` → `scores/latest.json`, checked against
+  `scores/baseline.json`):
+  - `benchOpen.underOneSecond`: `1` when both cold import and library reopen medians are strictly under 1000 ms, else `0`.
+    Recording a binary threshold-pass metric rather than raw millisecond timings avoids false CI drift failures under
+    `scripts/check-scores.mjs`'s strict `EPSILON = 1e-9` comparison.
+- **What it reports** (median, worst, and per-run timings across runs):
   1. Cold import of the 1 MB EPUB (`#epub-file-input`)
   2. Library reopen of the 1 MB EPUB from IndexedDB
-  3. Lighthouse "open book" timespan on the 1 MB EPUB (Performance score and Total Blocking Time)
+  3. Lighthouse "open book" timespan on the 1 MB EPUB (Performance score and Total Blocking Time; skipped with
+     `--skip-lighthouse`)
 
 ### Before / after optimization measurements
 

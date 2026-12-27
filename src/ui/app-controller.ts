@@ -52,6 +52,7 @@ import {
   type BookHeading,
   type BookPosition,
   type BookSession,
+  type CharacterNameActivation,
   type ExternalLinkActivation,
   type HighlightSelection,
   type HighlightSentenceStep,
@@ -93,7 +94,7 @@ import { createReadAloudMediaSession } from '../speech/media-session';
 import { createReadAloudController } from '../speech/read-aloud';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
-import { createStatusRegion } from './status-region';
+import { createStatusRegion, type StatusAnnouncementOptions } from './status-region';
 import { findPageListItem } from './toc-panel';
 import type { AppearanceKind } from './whos-who-panel';
 
@@ -345,10 +346,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
-  const announceStatus = (message: string): void => {
+  const announceStatus = (message: string, options?: StatusAnnouncementOptions): void => {
     pendingUndo = null;
     lastStatusMessage = message;
-    status.announceStatus(message);
+    status.announceStatus(message, undefined, options);
   };
 
   const announceError = (message: string): void => {
@@ -1476,13 +1477,16 @@ export function initKathaApp(options?: AppControllerOptions): void {
     session: BookSession,
     bookId: string | null,
     position: BookPosition,
+    computeOptions?: { readonly allowAi?: boolean },
   ): Promise<readonly WhosWhoCharacter[]> => {
     const cutoffOffset = getWhosWhoCutoffOffset(position);
-    const aiEnabled = isAiAssistanceActive();
-    const aiModelTag = getActiveAiPositionTag();
+    const allowAi = computeOptions?.allowAi ?? true;
+    const aiEnabled = allowAi && isAiAssistanceActive();
+    const aiModelTag = aiEnabled ? getActiveAiPositionTag() : 'off';
     const positionKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${cutoffOffset}:ai=${aiModelTag}`;
 
     if (lastWhosWhoPositionKey === positionKey && inFlightWhosWhoPromise === null) {
+      session.setCharacterNames?.(currentWhosWhoCharacters);
       return Promise.resolve(currentWhosWhoCharacters);
     }
     if (inFlightWhosWhoPromise !== null && inFlightWhosWhoKey === positionKey) {
@@ -1744,6 +1748,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         lastWhosWhoQuotations = allPrefixQuotations;
         currentWhosWhoCharacters = [...characters];
         lastWhosWhoPositionKey = positionKey;
+        session.setCharacterNames?.(currentWhosWhoCharacters);
         readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
         const effectiveAnalysisResult = mergedResult ?? ruleResult;
         const familyTree = effectiveAnalysisResult
@@ -1814,6 +1819,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         activeSession.sections,
         lastWhosWhoMatterOptions,
       );
+      activeSession.setCharacterNames?.(currentWhosWhoCharacters);
       readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
     }
     announceStatus(announcement);
@@ -1921,19 +1927,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     immediate = false,
   ): void => {
     cancelPendingWhosWhoIdle();
+    const allowAi = immediate || Boolean(readerView.isWhosWhoOpen?.());
     if (immediate) {
-      void computeWhosWhoForPosition(session, bookId, position);
-      return;
-    }
-
-    if (!readerView.isWhosWhoOpen?.()) {
+      void computeWhosWhoForPosition(session, bookId, position, { allowAi: true });
       return;
     }
 
     const cutoffOffset = getWhosWhoCutoffOffset(position);
-    const aiModelTag = getActiveAiPositionTag();
+    const aiModelTag = allowAi && isAiAssistanceActive() ? getActiveAiPositionTag() : 'off';
     const positionKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${cutoffOffset}:ai=${aiModelTag}`;
     if (lastWhosWhoPositionKey === positionKey && inFlightWhosWhoPromise === null) {
+      session.setCharacterNames?.(currentWhosWhoCharacters);
       return;
     }
 
@@ -1942,7 +1946,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession !== session || activeBookId !== bookId) {
         return;
       }
-      void computeWhosWhoForPosition(session, bookId, position);
+      void computeWhosWhoForPosition(session, bookId, position, {
+        allowAi: Boolean(readerView.isWhosWhoOpen?.()),
+      });
     };
 
     const g = globalThis as typeof globalThis & {
@@ -2119,6 +2125,35 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const handleCharacterNameActivate = async (
+    activation: CharacterNameActivation,
+  ): Promise<void> => {
+    if (!activeSession) {
+      return;
+    }
+    const session = activeSession;
+    const bookId = activeBookId;
+    const position = session.currentPosition();
+    const characters = await computeWhosWhoForPosition(session, bookId, position);
+    if (activeSession !== session) {
+      return;
+    }
+    let matched = characters.find((ch) => ch.id === activation.characterId) ?? null;
+    if (!matched && activation.surfaceText.trim().length > 0) {
+      const [whosWhoMod] = await loadWhosWhoAnalysis();
+      if (activeSession !== session) {
+        return;
+      }
+      matched = whosWhoMod.findCharacterBySelectedName(characters, activation.surfaceText);
+    }
+    if (!matched) {
+      return;
+    }
+    readerView.setWhosWhoOpen?.(true, { returnFocus: activation.restoreFocus });
+    readerView.whosWhoPanel?.focusCharacter(matched.id);
+    announceStatus(`Opened Who's who for ${matched.mainName}.`);
+  };
+
   const handleSelectionForWhosWho = async (selection: HighlightSelection | null): Promise<void> => {
     if (!selection || !activeSession) {
       return;
@@ -2223,6 +2258,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession) {
         setPendingHighlightSelection(selection);
         void handleSelectionForWhosWho(selection);
+      }
+    },
+    onCharacterNameActivate: (activation) => {
+      if (activeSession) {
+        void handleCharacterNameActivate(activation);
       }
     },
   });
@@ -2687,13 +2727,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const pageList = activeSession.pageList ?? [];
     const trimmed = query.trim();
     if (trimmed.length === 0) {
-      announceStatus('Enter a print page number or label.');
+      announceStatus('Enter a print page number or label.', { userAction: true });
       readerView.tocPanel.focusPageJumpInput();
       return;
     }
     const match = findPageListItem(pageList, trimmed);
     if (!match) {
-      announceStatus(`Print page "${trimmed}" not found.`);
+      announceStatus(`Print page "${trimmed}" not found.`, { userAction: true });
       readerView.tocPanel.focusPageJumpInput();
       return;
     }
@@ -2705,7 +2745,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return;
     }
     if ((activeSession.pageList?.length ?? 0) === 0) {
-      announceStatus('This book does not have a print page list.');
+      announceStatus('This book does not have a print page list.', { userAction: true });
       return;
     }
     readerView.openPagesTab?.();
@@ -3221,7 +3261,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (highlightCount > 0) {
         parts.push(highlightCount === 1 ? '1 highlight' : `${highlightCount} highlights`);
       }
-      announceStatus(`Exported ${parts.join(' and ')} to ${filename}.`);
+      announceStatus(`Exported ${parts.join(' and ')} to ${filename}.`, { userAction: true });
     } catch (err) {
       announceError(`Could not export notes: ${describeError(err)}`);
     }
@@ -3309,6 +3349,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (requestToken !== openRequestToken) {
         return;
       }
+      analysisRunner.warmup?.();
+      void loadWhosWhoAnalysis().catch(() => undefined);
       const session = await renderer.open(record.data, {
         ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,
@@ -3478,6 +3520,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
       // Open through the concrete foliate-js adapter (runs Layer 1 ZIP pre-validation,
       // Layer 2 DOM/CSS sanitization, and Layer 3 per-document CSP injection).
+      analysisRunner.warmup?.();
+      void loadWhosWhoAnalysis().catch(() => undefined);
       const session = await renderer.open(buffer, {
         ...(explicitLayoutPreference !== undefined ? { layout: explicitLayoutPreference } : {}),
         typography: preferredTypography,

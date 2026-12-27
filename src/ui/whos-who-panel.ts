@@ -289,6 +289,16 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     readonly item: HTMLLIElement;
     readonly viewBtn: HTMLButtonElement;
   }> = [];
+  let renderedFamilyLinks: Array<{
+    readonly key: string;
+    readonly anchor: HTMLAnchorElement;
+  }> = [];
+  let renderedTimelineLinks: Array<{
+    readonly key: string;
+    readonly sectionIndex: number;
+    readonly kind: 'first-appearance' | 'speaker' | 'event';
+    readonly anchor: HTMLAnchorElement;
+  }> = [];
 
   const root = document.createElement('aside');
   root.id = 'whos-who-panel';
@@ -1329,10 +1339,18 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     }
     renderedFamilySignature = familySig;
 
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedFamilyLink =
+      activeEl !== null ? (renderedFamilyLinks.find((entry) => entry.anchor === activeEl) ?? null) : null;
+
     if (tree.families.length === 0) {
+      renderedFamilyLinks = [];
       familySvg.replaceChildren();
       familyList.replaceChildren();
       syncPanelVisibility();
+      if (focusedFamilyLink && !root.hidden) {
+        heading.focus();
+      }
       return;
     }
 
@@ -1463,6 +1481,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
     // Equivalent screen-reader and keyboard-accessible family list with passage citations
     const famItems: HTMLLIElement[] = [];
+    const nextFamilyLinks: Array<{
+      readonly key: string;
+      readonly anchor: HTMLAnchorElement;
+    }> = [];
     for (const fam of tree.families) {
       const li = document.createElement('li');
       li.className = 'whos-who-map-list-item whos-who-family-list-item';
@@ -1516,6 +1538,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           event.preventDefault();
           callbacks.onSelectPassage?.(summaryText, link.passage, link.sourceId);
         });
+        nextFamilyLinks.push({
+          key: `${fam.id}:${link.sourceId}:${link.targetId}:${link.label}:${link.passage.sectionIndex}:${link.passage.characterOffset}`,
+          anchor,
+        });
 
         linkItem.append(anchor);
         linksList.append(linkItem);
@@ -1525,8 +1551,20 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       famItems.push(li);
     }
 
+    renderedFamilyLinks = nextFamilyLinks;
     familyList.replaceChildren(...famItems);
     syncPanelVisibility();
+
+    if (focusedFamilyLink && !root.hidden && !familyPanel.hidden) {
+      const replacement =
+        renderedFamilyLinks.find((entry) => entry.key === focusedFamilyLink.key) ??
+        renderedFamilyLinks[0];
+      if (replacement) {
+        replacement.anchor.focus();
+      } else {
+        heading.focus();
+      }
+    }
   };
 
   const renderTimelineView = (timeline: StoryTimeline): void => {
@@ -1550,13 +1588,27 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     }
     renderedTimelineSignature = timelineSig;
 
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusedTimelineLink =
+      activeEl !== null ? (renderedTimelineLinks.find((entry) => entry.anchor === activeEl) ?? null) : null;
+
     if (timeline.chapters.length === 0) {
+      renderedTimelineLinks = [];
       timelineList.replaceChildren();
       syncPanelVisibility();
+      if (focusedTimelineLink && !root.hidden) {
+        heading.focus();
+      }
       return;
     }
 
     const chapterItems: HTMLLIElement[] = [];
+    const nextTimelineLinks: Array<{
+      readonly key: string;
+      readonly sectionIndex: number;
+      readonly kind: 'first-appearance' | 'speaker' | 'event';
+      readonly anchor: HTMLAnchorElement;
+    }> = [];
     for (let chapterIdx = 0; chapterIdx < timeline.chapters.length; chapterIdx += 1) {
       const chapter = timeline.chapters[chapterIdx]!;
       const li = document.createElement('li');
@@ -1608,6 +1660,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               item.characterId,
             );
           });
+          nextTimelineLinks.push({
+            key: `${chapter.sectionIndex}:first-appearance:${item.characterId}:${item.passage.characterOffset}`,
+            sectionIndex: chapter.sectionIndex,
+            kind: 'first-appearance',
+            anchor: a,
+          });
 
           itemLi.append(a);
           ul.append(itemLi);
@@ -1655,6 +1713,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               speaker.characterId,
             );
           });
+          nextTimelineLinks.push({
+            key: `${chapter.sectionIndex}:speaker:${speaker.characterId}:${speaker.passage.characterOffset}`,
+            sectionIndex: chapter.sectionIndex,
+            kind: 'speaker',
+            anchor: a,
+          });
 
           itemLi.append(a);
           ul.append(itemLi);
@@ -1698,6 +1762,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               null,
             );
           });
+          nextTimelineLinks.push({
+            key: `${chapter.sectionIndex}:event:${ev.passage.characterOffset}:${ev.text}`,
+            sectionIndex: chapter.sectionIndex,
+            kind: 'event',
+            anchor: a,
+          });
 
           itemLi.append(a);
           ul.append(itemLi);
@@ -1717,8 +1787,26 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       chapterItems.push(li);
     }
 
+    renderedTimelineLinks = nextTimelineLinks;
     timelineList.replaceChildren(...chapterItems);
     syncPanelVisibility();
+
+    if (focusedTimelineLink && !root.hidden && !timelinePanel.hidden) {
+      const replacement =
+        renderedTimelineLinks.find((entry) => entry.key === focusedTimelineLink.key) ??
+        renderedTimelineLinks.find(
+          (entry) =>
+            entry.sectionIndex === focusedTimelineLink.sectionIndex &&
+            entry.kind === focusedTimelineLink.kind,
+        ) ??
+        renderedTimelineLinks.find((entry) => entry.sectionIndex === focusedTimelineLink.sectionIndex) ??
+        renderedTimelineLinks[0];
+      if (replacement) {
+        replacement.anchor.focus();
+      } else {
+        heading.focus();
+      }
+    }
   };
 
   mapShowAllButton.addEventListener('click', () => {
@@ -2531,6 +2619,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       renderedMapListRows = [];
       renderedSvgNodes = [];
       renderedSvgEdges = [];
+      renderedFamilyLinks = [];
+      renderedTimelineLinks = [];
       loadingState.hidden = true;
       sortBar.hidden = true;
       mapControls.hidden = true;
