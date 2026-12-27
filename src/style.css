@@ -326,7 +326,7 @@ main#app:focus-visible {
   border: 2px dashed currentColor;
 }
 
-.button:hover:not(:disabled) {
+.button:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--surface-strong);
 }
 
@@ -336,7 +336,8 @@ main#app:focus-visible {
   background: var(--button-primary-bg);
 }
 
-.button:disabled {
+.button:disabled,
+.button[aria-disabled='true'] {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -3591,7 +3592,9 @@ foliate-fxl.katha-foliate-view {
     border: 2px solid ButtonText;
   }
   .button:disabled,
-  .primary-button:disabled {
+  .button[aria-disabled='true'],
+  .primary-button:disabled,
+  .primary-button[aria-disabled='true'] {
     color: GrayText;
     border-color: GrayText;
     opacity: 1;

@@ -780,4 +780,98 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       await context.close();
     }
   });
+
+  test('keeps keyboard focus on #ai-illustrations-test-key during and after key verification while preventing duplicate requests', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await openSampleBook(page);
+
+    await page.getByRole('button', { name: 'Reading settings' }).click();
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await page.locator('#ai-illustrations-heading').click();
+    await page.locator('#ai-illustrations-api-key-input').fill('img-focus-check-placeholder-4321');
+    await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••4321');
+
+    let requestCount = 0;
+    let releaseResponse: (() => void) | null = null;
+    let notifyRequestReceived: (() => void) | null = null;
+    let requestReceived = new Promise<void>((resolve) => {
+      notifyRequestReceived = resolve;
+    });
+    const resetRequestBarrier = (): void => {
+      requestReceived = new Promise<void>((resolve) => {
+        notifyRequestReceived = resolve;
+      });
+    };
+    let responseMode: 'ok' | '401' = 'ok';
+
+    await page.route('https://api.openai.com/v1/models', async (route) => {
+      requestCount += 1;
+      await new Promise<void>((resolve) => {
+        releaseResponse = resolve;
+        notifyRequestReceived?.();
+        notifyRequestReceived = null;
+      });
+      if (responseMode === '401') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { code: 'invalid_api_key', message: 'Invalid key' } }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: [{ id: 'gpt-image-1' }] }),
+      });
+    });
+
+    const testKeyButton = page.locator('#ai-illustrations-test-key');
+    await testKeyButton.focus();
+    await expect(testKeyButton).toBeFocused();
+
+    // Success flow: focus stays on #ai-illustrations-test-key during and after testing, and repeated Enter/Space does not fire a duplicate request
+    responseMode = 'ok';
+    await page.keyboard.press('Enter');
+    await expect(testKeyButton).toHaveAttribute('aria-busy', 'true');
+    await expect(testKeyButton).toHaveAttribute('aria-disabled', 'true');
+    await expect(testKeyButton).toHaveJSProperty('disabled', false);
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-test-key');
+    await requestReceived;
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    expect(requestCount).toBe(1);
+
+    releaseResponse!();
+    releaseResponse = null;
+
+    await expect(page.locator('#ai-illustrations-test-status')).toContainText('Connection succeeded with OpenAI');
+    await expect(testKeyButton).not.toHaveAttribute('aria-busy', 'true');
+    await expect(testKeyButton).not.toHaveAttribute('aria-disabled', 'true');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-test-key');
+
+    // Error flow: focus also stays on #ai-illustrations-test-key during and after a failed check
+    resetRequestBarrier();
+    responseMode = '401';
+    await page.keyboard.press('Enter');
+    await expect(testKeyButton).toHaveAttribute('aria-busy', 'true');
+    await expect(testKeyButton).toHaveAttribute('aria-disabled', 'true');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-test-key');
+    await requestReceived;
+
+    releaseResponse!();
+    releaseResponse = null;
+
+    await expect(page.locator('#ai-illustrations-test-error')).toBeVisible();
+    await expect(testKeyButton).not.toHaveAttribute('aria-busy', 'true');
+    await expect(testKeyButton).not.toHaveAttribute('aria-disabled', 'true');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-test-key');
+    expect(requestCount).toBe(2);
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });
