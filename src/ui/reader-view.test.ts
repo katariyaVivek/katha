@@ -555,22 +555,20 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(readerView.isSettingsOpen()).toBe(true);
     expect(readerView.isTocOpen()).toBe(false);
     expect(dom.elementsById.get('toc-toggle')?.attributes['aria-expanded']).toBe('false');
-    expect(dom.elementsById.get('typography-toggle')?.attributes['aria-expanded']).toBe('true');
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('typography-heading'));
 
     // Open TOC again -> Reading settings closes
     readerView.setTocOpen(true);
     expect(readerView.isTocOpen()).toBe(true);
     expect(readerView.isSettingsOpen()).toBe(false);
-    expect(dom.elementsById.get('typography-toggle')?.attributes['aria-expanded']).toBe('false');
 
-    // Re-open Reading settings and dismiss via Escape -> focus returns to #typography-toggle
+    // Re-open Reading settings and dismiss via Escape -> focus returns to #more-menu-button
     readerView.setSettingsOpen(true);
     const escapeEvt = makeKeyEvent({ key: 'Escape' });
     readerView.handleContentKeydown(escapeEvt.event);
     expect(escapeEvt.isDefaultPrevented()).toBe(true);
     expect(readerView.isSettingsOpen()).toBe(false);
-    expect(dom.elementsById.get('typography-toggle')?.attributes['aria-expanded']).toBe('false');
-    expect(dom.getActiveElement()).toBe(dom.elementsById.get('typography-toggle'));
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('more-menu-button'));
   });
 
   it('opens footnote dialog with focus, closes on Escape restoring link focus or falling back to #reader-viewport', () => {
@@ -826,17 +824,17 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(bareB.isDefaultPrevented()).toBe(false);
     expect(onToggleBookmark).toHaveBeenCalledTimes(1);
 
-    // Alt+Shift+B toggles #bookmarks-panel open
+    // Alt+Shift+B toggles #notes-panel open on the Bookmarks tab
     const altShiftB = makeKeyEvent({ key: 'B', code: 'KeyB', altKey: true, shiftKey: true });
     readerView.handleContentKeydown(altShiftB.event);
     expect(altShiftB.isDefaultPrevented()).toBe(true);
     expect(readerView.isBookmarksOpen()).toBe(true);
-    expect(dom.elementsById.get('bookmarks-toggle')?.attributes['aria-expanded']).toBe('true');
+    expect(dom.elementsById.get('notes-toggle')?.attributes['aria-expanded']).toBe('true');
 
-    // ArrowRight inside #bookmarks-panel does not turn pages
+    // ArrowRight inside #notes-panel does not turn pages
     const arrowInBookmarks = makeKeyEvent({
       key: 'ArrowRight',
-      target: dom.elementsById.get('bookmarks-heading')!,
+      target: dom.elementsById.get('notes-heading')!,
     });
     readerView.handleContentKeydown(arrowInBookmarks.event);
     expect(arrowInBookmarks.isDefaultPrevented()).toBe(false);
@@ -851,26 +849,25 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(readerView.isSearchOpen()).toBe(false);
     expect(onSearchClose).toHaveBeenCalledTimes(1);
 
-    // Escape closes Bookmarks and restores focus to #bookmarks-toggle
+    // Escape closes Notes and restores focus to #notes-toggle
     const escape = makeKeyEvent({ key: 'Escape' });
     readerView.handleContentKeydown(escape.event);
     expect(escape.isDefaultPrevented()).toBe(true);
     expect(readerView.isBookmarksOpen()).toBe(false);
-    expect(dom.getActiveElement()).toBe(dom.elementsById.get('bookmarks-toggle'));
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('notes-toggle'));
 
-    // Alt+Shift+B opens Bookmarks, and pressing Alt+Shift+B again closes it and restores focus to #bookmarks-toggle
+    // Alt+Shift+B opens Bookmarks, and pressing Alt+Shift+B again closes it and restores focus to #notes-toggle
     const reopenBookmarks = makeKeyEvent({ key: 'B', code: 'KeyB', altKey: true, shiftKey: true });
     readerView.handleContentKeydown(reopenBookmarks.event);
     expect(readerView.isBookmarksOpen()).toBe(true);
-    dom.elementsById.get('bookmarks-heading')!.focus();
-    expect(dom.getActiveElement()).toBe(dom.elementsById.get('bookmarks-heading'));
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('notes-heading'));
 
     const closeBookmarks = makeKeyEvent({ key: 'B', code: 'KeyB', altKey: true, shiftKey: true });
     readerView.handleContentKeydown(closeBookmarks.event);
     expect(closeBookmarks.isDefaultPrevented()).toBe(true);
     expect(readerView.isBookmarksOpen()).toBe(false);
-    expect(dom.elementsById.get('bookmarks-toggle')?.attributes['aria-expanded']).toBe('false');
-    expect(dom.getActiveElement()).toBe(dom.elementsById.get('bookmarks-toggle'));
+    expect(dom.elementsById.get('notes-toggle')?.attributes['aria-expanded']).toBe('false');
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('notes-toggle'));
   });
 
   it('shows dismissible orientation hint banner for mismatched fixed-layout orientation and hides on resize, dismiss, auto, and resetForLibrary', () => {
@@ -945,8 +942,8 @@ describe('ReaderView.handleContentKeydown', () => {
     readerView.showSession(rollSession);
     expect(zoomGroup.hidden).toBe(true);
     expect(banner.hidden).toBe(true);
-    const readingModeSelect = dom.elementsById.get('reading-mode')!;
-    expect(readingModeSelect.disabled).toBe(true);
+    const layoutScrolled = dom.elementsById.get('layout-scrolled')!;
+    expect(layoutScrolled.attributes['aria-disabled']).toBe('true');
   });
 
   it('enforces 90deg CSS rotation with swapped stage dimensions and attempts screen.orientation.lock on mismatch', () => {
@@ -1100,7 +1097,7 @@ describe('ReaderView.handleContentKeydown', () => {
     const selectionDismissBtn = dom.elementsById.get('highlight-selection-dismiss')!;
     const clearSelectionBtn = dom.elementsById.get('highlight-clear-selection')!;
     const viewport = dom.elementsById.get('reader-viewport')!;
-    const highlightsToggle = dom.elementsById.get('highlights-toggle')!;
+    const notesToggle = dom.elementsById.get('notes-toggle')!;
     const noteInput = dom.elementsById.get('highlight-note-input')!;
 
     const sampleSelection = {
@@ -1127,19 +1124,19 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(selectionBar.hidden).toBe(true);
     expect(dom.getActiveElement()).toBe(noteInput);
 
-    // 3. Alt+Shift+H toggles #highlights-panel open (focusing heading) and closed (restoring focus to #highlights-toggle)
+    // 3. Alt+Shift+H toggles #notes-panel open on Highlights tab (focusing heading) and closed (restoring focus to #notes-toggle)
     readerView.setHighlightsOpen(false);
     const altShiftHOpen = makeKeyEvent({ key: 'H', code: 'KeyH', altKey: true, shiftKey: true });
     readerView.handleContentKeydown(altShiftHOpen.event);
     expect(altShiftHOpen.isDefaultPrevented()).toBe(true);
     expect(readerView.isHighlightsOpen()).toBe(true);
-    expect(dom.getActiveElement()).toBe(dom.elementsById.get('highlights-heading'));
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('notes-heading'));
 
     const altShiftHClose = makeKeyEvent({ key: 'H', code: 'KeyH', altKey: true, shiftKey: true });
     readerView.handleContentKeydown(altShiftHClose.event);
     expect(altShiftHClose.isDefaultPrevented()).toBe(true);
     expect(readerView.isHighlightsOpen()).toBe(false);
-    expect(dom.getActiveElement()).toBe(highlightsToggle);
+    expect(dom.getActiveElement()).toBe(notesToggle);
 
     // 4. Escape layering: inline note edit -> active highlight selection -> highlights panel
     readerView.highlightsPanel.setHighlights([
@@ -1181,13 +1178,13 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(onClearHighlightSelection).toHaveBeenCalledTimes(1);
     expect(readerView.isHighlightsOpen()).toBe(true);
 
-    // Simulate callback clearing selection, then 3rd Escape closes #highlights-panel and restores focus to #highlights-toggle
+    // Simulate callback clearing selection, then 3rd Escape closes #notes-panel and restores focus to #notes-toggle
     readerView.setHighlightSelection(null);
     const esc3 = makeKeyEvent({ key: 'Escape' });
     readerView.handleContentKeydown(esc3.event);
     expect(esc3.isDefaultPrevented()).toBe(true);
     expect(readerView.isHighlightsOpen()).toBe(false);
-    expect(dom.getActiveElement()).toBe(highlightsToggle);
+    expect(dom.getActiveElement()).toBe(notesToggle);
   });
 
   it('defers session.getHeadings() while the TOC panel is closed and syncs lazily when opened', () => {

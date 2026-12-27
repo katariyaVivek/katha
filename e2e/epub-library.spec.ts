@@ -833,8 +833,12 @@ test.describe('EPUB reader and IndexedDB library', () => {
           const mainRect = mainEl.getBoundingClientRect();
           const viewportRect = viewportEl.getBoundingClientRect();
           const toolbarControlHeights = Array.from(
-            document.querySelectorAll<HTMLElement>('.reader-toolbar .button, .reader-toolbar .select-control'),
-          ).map((el) => el.getBoundingClientRect().height);
+            document.querySelectorAll<HTMLElement>(
+              '.reader-toolbar .button, .reader-toolbar .select-control, .reader-footer .button',
+            ),
+          )
+            .filter((el) => !el.hidden && !el.closest('[hidden]'))
+            .map((el) => el.getBoundingClientRect().height);
 
           return {
             scrollWidth: document.documentElement.scrollWidth,

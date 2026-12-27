@@ -1213,6 +1213,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const syncAnnotationsExportState = (): void => {
     const hasAnnotations = currentBookmarks.length > 0 || currentHighlights.length > 0;
+    readerView.notesPanel?.setCanExport(hasAnnotations);
     readerView.bookmarksPanel.setCanExport?.(hasAnnotations);
     readerView.highlightsPanel?.setCanExport?.(hasAnnotations);
   };
