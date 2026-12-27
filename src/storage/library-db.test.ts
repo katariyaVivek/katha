@@ -1683,6 +1683,59 @@ describe('IndexedDB library storage', () => {
     expect(removedOpenAi.apiKeys).toEqual({ anthropic: 'sk-ant-test-key-1111' });
   });
 
+  it('stores custom endpoint API keys strictly per origin and requires origin acknowledgement to enable', async () => {
+    const store = createIndexedDbLibraryStore('katha-ai-custom-origin-db', createMockIdbFactory());
+
+    // Saving custom URL + key stores the key strictly under the normalized origin
+    const savedA = await store.saveAiSettings({
+      enabled: true,
+      provider: 'custom',
+      customBaseUrl: 'HTTPS://Alpha.Example.Test/v1/',
+      apiKey: 'dummy-alpha-key-1111',
+      model: 'custom-alpha',
+      updatedAt: 100,
+    });
+    expect(savedA.customBaseUrl).toBe('https://alpha.example.test/v1');
+    expect(savedA.apiKey).toBe('dummy-alpha-key-1111');
+    expect(savedA.customApiKeys).toEqual({ 'https://alpha.example.test': 'dummy-alpha-key-1111' });
+    expect(savedA.apiKeys?.custom).toBeUndefined();
+    // Cannot enable until origin is acknowledged
+    expect(savedA.enabled).toBe(false);
+
+    // Acknowledge origin A -> now enabled succeeds
+    const ackedA = await store.saveAiSettings({
+      enabled: true,
+      provider: 'custom',
+      customBaseUrl: 'https://alpha.example.test/v1',
+      customAcknowledgedOrigins: ['https://alpha.example.test'],
+      updatedAt: 200,
+    });
+    expect(ackedA.enabled).toBe(true);
+    expect(ackedA.apiKey).toBe('dummy-alpha-key-1111');
+
+    // Switching customBaseUrl to origin B MUST NOT reuse origin A's key or acknowledgement
+    const switchedB = await store.saveAiSettings({
+      enabled: true,
+      provider: 'custom',
+      customBaseUrl: 'https://beta.example.test/v1',
+      updatedAt: 300,
+    });
+    expect(switchedB.customBaseUrl).toBe('https://beta.example.test/v1');
+    expect(switchedB.apiKey).toBeNull();
+    expect(switchedB.enabled).toBe(false);
+    expect(switchedB.customApiKeys).toEqual({ 'https://alpha.example.test': 'dummy-alpha-key-1111' });
+
+    // Switching back to a different path on origin A resolves origin A's key again
+    const backToA = await store.saveAiSettings({
+      enabled: true,
+      provider: 'custom',
+      customBaseUrl: 'https://alpha.example.test/v2',
+      updatedAt: 400,
+    });
+    expect(backToA.apiKey).toBe('dummy-alpha-key-1111');
+    expect(backToA.enabled).toBe(true);
+  });
+
   it('masks API keys safely and never leaks the key in storage errors', async () => {
     expect(maskApiKey(null)).toBe('');
     expect(maskApiKey(undefined)).toBe('');

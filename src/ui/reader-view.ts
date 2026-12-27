@@ -442,6 +442,8 @@ export interface ReaderViewCallbacks {
   readonly onSelectAiProvider?: (provider: SelectableAiProviderId) => void;
   readonly onSelectAiModel?: (model: string) => void;
   readonly onChangeLocalAiConfig?: (config: { readonly host: LocalAiHost; readonly port: number }) => void;
+  readonly onSaveCustomAiUrl?: (baseUrl: string) => void;
+  readonly onAcknowledgeCustomAiOrigin?: (origin: string, acknowledged: boolean) => void;
   readonly onTestAiKey?: () => void;
   readonly onSaveIllustrationKey?: (apiKey: string) => void;
   readonly onRemoveIllustrationKey?: () => void;
@@ -678,6 +680,12 @@ export function createReaderView(
       },
       onChangeLocalAiConfig: (config) => {
         callbacks.onChangeLocalAiConfig?.(config);
+      },
+      onSaveCustomAiUrl: (baseUrl) => {
+        callbacks.onSaveCustomAiUrl?.(baseUrl);
+      },
+      onAcknowledgeCustomAiOrigin: (origin, acknowledged) => {
+        callbacks.onAcknowledgeCustomAiOrigin?.(origin, acknowledged);
       },
       onTestAiKey: () => {
         callbacks.onTestAiKey?.();

@@ -29,6 +29,7 @@ import {
   normalizeLocalAiPort,
   normalizeTextAiModel,
   normalizeTextAiProvider,
+  validateAndNormalizeCustomBaseUrl,
   type LocalAiHost,
 } from './text-provider-catalog.ts';
 import type {
@@ -72,7 +73,22 @@ export interface LocalTextAiProviderOptions extends BaseTextAiProviderOptions {
   readonly localPort?: number | string;
 }
 
-export interface CreateTextAiProviderOptions extends LocalTextAiProviderOptions {
+export interface CustomOpenAiTextProviderOptions extends BaseTextAiProviderOptions {
+  /** Reader-supplied OpenAI-compatible base URL (`https://`, or `http://localhost` / `http://127.0.0.1`). */
+  readonly customBaseUrl?: string;
+  /**
+   * Optional exact origin the `apiKey` was saved for (e.g. `https://api.example.com`).
+   * When provided alongside a non-empty `apiKey`, the request is refused with `ORIGIN_MISMATCH`
+   * if `customBaseUrl`'s normalized origin does not match `apiKeyOrigin`.
+   */
+  readonly apiKeyOrigin?: string | null;
+  /** Optional response size cap in bytes (defaults to `MAX_TEXT_AI_RESPONSE_BYTES`). */
+  readonly maxResponseBytes?: number;
+}
+
+export interface CreateTextAiProviderOptions
+  extends LocalTextAiProviderOptions,
+    CustomOpenAiTextProviderOptions {
   readonly provider: SelectableAiProviderId;
 }
 
@@ -82,6 +98,9 @@ export interface TestTextAiConnectionOptions {
   readonly model?: string;
   readonly localHost?: LocalAiHost | string;
   readonly localPort?: number | string;
+  readonly customBaseUrl?: string;
+  readonly apiKeyOrigin?: string | null;
+  readonly maxResponseBytes?: number;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly fetch?: typeof globalThis.fetch;
@@ -554,6 +573,80 @@ export function createLocalTextProvider(options: LocalTextAiProviderOptions): Ai
 }
 
 /**
+ * Creates a browser-direct custom OpenAI-compatible `AiProvider` for any validated
+ * HTTPS endpoint (or `http://localhost` / `http://127.0.0.1`).
+ *
+ * Enforces URL validation, per-origin key binding (`apiKeyOrigin`), redirect blocking,
+ * response size limits, timeouts, and strict untrusted-JSON validation.
+ */
+export function createCustomOpenAiTextProvider(options: CustomOpenAiTextProviderOptions): AiProvider {
+  const model = normalizeTextAiModel('custom', options.model);
+  const maxTokens = normalizePositiveInt(options.maxTokens, DEFAULT_TEXT_AI_MAX_TOKENS, 16_384);
+  const timeoutMs = normalizePositiveInt(options.timeoutMs, DEFAULT_TEXT_AI_TIMEOUT_MS, 120_000);
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+
+  return {
+    id: 'custom',
+    displayName: options.displayName ?? getTextAiProviderDisplayName('custom'),
+    async suggestStoryAnalysis(
+      request: AiStoryAnalysisRequest,
+      requestOptions?: AiProviderRequestOptions,
+    ): Promise<AiStoryAnalysisResponse> {
+      const apiKey =
+        typeof options.apiKey === 'string' && options.apiKey.trim().length > 0
+          ? options.apiKey.trim()
+          : null;
+      if (!options.enabled) {
+        throw new TextAiProviderError(
+          'AI_DISABLED',
+          'AI assistance is turned off. Enable AI assistance in Settings › AI first.',
+          { provider: 'custom', apiKey },
+        );
+      }
+
+      const validated = validateAndNormalizeCustomBaseUrl(options.customBaseUrl);
+      if (!validated.ok) {
+        throw new TextAiProviderError('INVALID_URL', validated.message, {
+          provider: 'custom',
+          apiKey,
+        });
+      }
+
+      if (apiKey !== null && options.apiKeyOrigin !== undefined && options.apiKeyOrigin !== validated.origin) {
+        throw new TextAiProviderError(
+          'ORIGIN_MISMATCH',
+          `Refused to send an API key saved for a different origin to ${validated.origin}.`,
+          { provider: 'custom', apiKey },
+        );
+      }
+
+      const { system, user } = buildStoryAnalysisPrompt(request, { provider: 'custom', model });
+      const envelope = await postTextAiJson({
+        provider: 'custom',
+        url: validated.endpointUrl,
+        headers: buildOpenAiAuthHeaders(apiKey),
+        body: {
+          model,
+          max_tokens: maxTokens,
+          messages: [
+            { role: 'system', content: system },
+            { role: 'user', content: user },
+          ],
+          response_format: { type: 'json_object' },
+        },
+        apiKey,
+        timeoutMs,
+        ...(options.maxResponseBytes !== undefined ? { maxResponseBytes: options.maxResponseBytes } : {}),
+        signal: requestOptions?.signal,
+        fetchImpl,
+      });
+
+      return parseAndValidateOpenAiChatStoryResponse('custom', envelope, apiKey);
+    },
+  };
+}
+
+/**
  * Unified factory returning the `AiProvider` for any reader-selectable text AI provider.
  */
 export function createTextAiProvider(options: CreateTextAiProviderOptions): AiProvider {
@@ -569,6 +662,9 @@ export function createTextAiProvider(options: CreateTextAiProviderOptions): AiPr
   }
   if (provider === 'local') {
     return createLocalTextProvider(options);
+  }
+  if (provider === 'custom') {
+    return createCustomOpenAiTextProvider(options);
   }
   if (isOpenAiCompatiblePresetId(provider)) {
     return createOpenAiCompatibleTextProvider(provider, options);
@@ -632,10 +728,28 @@ export async function testTextAiProviderConnection(
     return { ok: true, provider: 'google', model: responseModel || model };
   }
 
-  const url =
-    provider === 'local'
-      ? buildLocalChatCompletionsUrl(options.localHost, options.localPort)
-      : providerOption.endpoint;
+  let url: string;
+  if (provider === 'local') {
+    url = buildLocalChatCompletionsUrl(options.localHost, options.localPort);
+  } else if (provider === 'custom') {
+    const validated = validateAndNormalizeCustomBaseUrl(options.customBaseUrl);
+    if (!validated.ok) {
+      throw new TextAiProviderError('INVALID_URL', validated.message, {
+        provider: 'custom',
+        apiKey: apiKey.length > 0 ? apiKey : null,
+      });
+    }
+    if (apiKey.length > 0 && options.apiKeyOrigin !== undefined && options.apiKeyOrigin !== validated.origin) {
+      throw new TextAiProviderError(
+        'ORIGIN_MISMATCH',
+        `Refused to send an API key saved for a different origin to ${validated.origin}.`,
+        { provider: 'custom', apiKey },
+      );
+    }
+    url = validated.endpointUrl;
+  } else {
+    url = providerOption.endpoint;
+  }
 
   const body: Record<string, unknown> =
     provider === 'openai'
@@ -657,6 +771,7 @@ export async function testTextAiProviderConnection(
     body,
     apiKey: apiKey.length > 0 ? apiKey : null,
     timeoutMs,
+    ...(options.maxResponseBytes !== undefined ? { maxResponseBytes: options.maxResponseBytes } : {}),
     signal: options.signal,
     fetchImpl,
   });

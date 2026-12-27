@@ -20,6 +20,8 @@ import {
   normalizeLocalAiPort,
   normalizeTextAiProvider,
   providerRequiresApiKey,
+  resolveApiKeyForOrigin,
+  validateAndNormalizeCustomBaseUrl,
   type LocalAiHost,
 } from '../ai/text-provider-catalog';
 import type { AiStoryAnalysisResponse, SelectableAiProviderId } from '../ai/types';
@@ -290,9 +292,9 @@ export interface StoredAiSettings {
   readonly key: 'ai';
   readonly enabled: boolean;
   readonly provider: SelectableAiProviderId;
-  /** Resolved API key for the active `provider`, or `null` if that provider has no saved key. */
+  /** Resolved API key for the active `provider` (and active custom origin when `provider === 'custom'`), or `null`. */
   readonly apiKey: string | null;
-  /** Saved API keys isolated by text AI provider ID. */
+  /** Saved API keys isolated by fixed text AI provider ID (excludes `'custom'`, which is keyed per origin). */
   readonly apiKeys?: Partial<Record<SelectableAiProviderId, string>>;
   readonly model?: string;
   /** Saved free-text model IDs isolated by text AI provider ID. */
@@ -301,6 +303,12 @@ export interface StoredAiSettings {
   readonly localHost?: LocalAiHost;
   /** Loopback port for the `'local'` provider (1–65535). */
   readonly localPort?: number;
+  /** Validated & normalized base URL for the `'custom'` OpenAI-compatible provider. */
+  readonly customBaseUrl?: string;
+  /** Saved API keys for `'custom'` endpoints, strictly keyed by exact normalized origin. */
+  readonly customApiKeys?: Readonly<Record<string, string>>;
+  /** Normalized custom origins for which the reader acknowledged the first-request disclosure notice. */
+  readonly customAcknowledgedOrigins?: readonly string[];
   readonly updatedAt: number;
 }
 
@@ -313,6 +321,9 @@ export interface SaveAiSettingsInput {
   readonly models?: Partial<Record<SelectableAiProviderId, string | null>>;
   readonly localHost?: LocalAiHost;
   readonly localPort?: number;
+  readonly customBaseUrl?: string | null;
+  readonly customApiKeys?: Readonly<Record<string, string | null>>;
+  readonly customAcknowledgedOrigins?: readonly string[];
   readonly updatedAt?: number;
 }
 
@@ -410,10 +421,57 @@ function normalizeTextAiApiKeys(raw: unknown): Partial<Record<SelectableAiProvid
   }
   const source = raw as Record<string, unknown>;
   for (const providerId of SELECTABLE_TEXT_AI_PROVIDER_IDS) {
+    // Custom endpoint keys are strictly stored per origin in `customApiKeys`, never in `apiKeys.custom`.
+    if (providerId === 'custom') {
+      continue;
+    }
     const normalized = normalizeAiApiKey(source[providerId]);
     if (normalized !== null) {
       result[providerId] = normalized;
     }
+  }
+  return result;
+}
+
+function normalizeCustomBaseUrl(raw: unknown): string | undefined {
+  const validated = validateAndNormalizeCustomBaseUrl(raw);
+  return validated.ok ? validated.normalizedBaseUrl : undefined;
+}
+
+function normalizeCustomApiKeys(raw: unknown): Record<string, string> {
+  const result: Record<string, string> = Object.create(null) as Record<string, string>;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  for (const [originKey, rawValue] of Object.entries(raw as Record<string, unknown>)) {
+    const validated = validateAndNormalizeCustomBaseUrl(originKey);
+    if (!validated.ok || validated.origin !== originKey) {
+      continue;
+    }
+    const normalizedKey = normalizeAiApiKey(rawValue);
+    if (normalizedKey !== null) {
+      result[validated.origin] = normalizedKey;
+    }
+  }
+  return { ...result };
+}
+
+function normalizeCustomAcknowledgedOrigins(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== 'string') {
+      continue;
+    }
+    const validated = validateAndNormalizeCustomBaseUrl(item);
+    if (!validated.ok || validated.origin !== item || seen.has(validated.origin)) {
+      continue;
+    }
+    seen.add(validated.origin);
+    result.push(validated.origin);
   }
   return result;
 }
@@ -424,6 +482,9 @@ function extractStoredTextAiApiKeys(
 ): Partial<Record<SelectableAiProviderId, string>> {
   if (record.apiKeys && typeof record.apiKeys === 'object' && !Array.isArray(record.apiKeys)) {
     return normalizeTextAiApiKeys(record.apiKeys);
+  }
+  if (provider === 'custom') {
+    return {};
   }
   // Legacy single-key migration: assign legacy apiKey strictly to the record's stored provider.
   const legacyKey = normalizeAiApiKey(record.apiKey);
@@ -2161,10 +2222,25 @@ export function createIndexedDbLibraryStore(
         }
         const provider = normalizeAiProvider(record.provider);
         const apiKeys = extractStoredTextAiApiKeys(record, provider);
-        const apiKey = apiKeys[provider] ?? null;
+        const customBaseUrl = normalizeCustomBaseUrl(record.customBaseUrl);
+        const customApiKeys = normalizeCustomApiKeys(record.customApiKeys);
+        const customAcknowledgedOrigins = normalizeCustomAcknowledgedOrigins(
+          record.customAcknowledgedOrigins,
+        );
+        const apiKey =
+          provider === 'custom'
+            ? resolveApiKeyForOrigin(customApiKeys, customBaseUrl)
+            : (apiKeys[provider] ?? null);
         const models = extractStoredTextAiModels(record, provider);
         const model = models[provider] ?? normalizeAiModel(record.model);
-        const canEnable = !providerRequiresApiKey(provider) || apiKey !== null;
+        const customValidated =
+          provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+        const canEnable =
+          provider === 'custom'
+            ? customValidated !== null &&
+              customValidated.ok &&
+              customAcknowledgedOrigins.includes(customValidated.origin)
+            : !providerRequiresApiKey(provider) || apiKey !== null;
         const enabled = canEnable && record.enabled === true;
         const localHost =
           record.localHost !== undefined ? normalizeLocalAiHost(record.localHost) : undefined;
@@ -2182,6 +2258,9 @@ export function createIndexedDbLibraryStore(
           ...(Object.keys(models).length > 0 ? { models } : {}),
           ...(localHost !== undefined ? { localHost } : {}),
           ...(localPort !== undefined ? { localPort } : {}),
+          ...(customBaseUrl !== undefined ? { customBaseUrl } : {}),
+          ...(Object.keys(customApiKeys).length > 0 ? { customApiKeys } : {}),
+          ...(customAcknowledgedOrigins.length > 0 ? { customAcknowledgedOrigins } : {}),
           updatedAt,
         };
       } catch (err) {
@@ -2213,9 +2292,50 @@ export function createIndexedDbLibraryStore(
           apiKeys = {};
         }
 
+        let customBaseUrl: string | undefined;
+        if (input.customBaseUrl !== undefined) {
+          customBaseUrl =
+            input.customBaseUrl === null ? undefined : normalizeCustomBaseUrl(input.customBaseUrl);
+        } else if (existing && typeof existing === 'object') {
+          customBaseUrl = normalizeCustomBaseUrl(existing.customBaseUrl);
+        } else {
+          customBaseUrl = undefined;
+        }
+
+        let customApiKeys: Record<string, string>;
+        if (input.customApiKeys !== undefined) {
+          customApiKeys = normalizeCustomApiKeys(input.customApiKeys);
+        } else if (existing && typeof existing === 'object') {
+          customApiKeys = normalizeCustomApiKeys(existing.customApiKeys);
+        } else {
+          customApiKeys = {};
+        }
+
+        let customAcknowledgedOrigins: string[];
+        if (input.customAcknowledgedOrigins !== undefined) {
+          customAcknowledgedOrigins = normalizeCustomAcknowledgedOrigins(
+            input.customAcknowledgedOrigins,
+          );
+        } else if (existing && typeof existing === 'object') {
+          customAcknowledgedOrigins = normalizeCustomAcknowledgedOrigins(
+            existing.customAcknowledgedOrigins,
+          );
+        } else {
+          customAcknowledgedOrigins = [];
+        }
+
         if (input.apiKey !== undefined) {
           const normalizedKey = normalizeAiApiKey(input.apiKey);
-          if (normalizedKey !== null) {
+          if (provider === 'custom') {
+            const validatedCustom = validateAndNormalizeCustomBaseUrl(customBaseUrl);
+            if (validatedCustom.ok) {
+              if (normalizedKey !== null) {
+                customApiKeys[validatedCustom.origin] = normalizedKey;
+              } else {
+                delete customApiKeys[validatedCustom.origin];
+              }
+            }
+          } else if (normalizedKey !== null) {
             apiKeys[provider] = normalizedKey;
           } else {
             delete apiKeys[provider];
@@ -2241,9 +2361,19 @@ export function createIndexedDbLibraryStore(
           }
         }
 
-        const apiKey = apiKeys[provider] ?? null;
+        const apiKey =
+          provider === 'custom'
+            ? resolveApiKeyForOrigin(customApiKeys, customBaseUrl)
+            : (apiKeys[provider] ?? null);
         const model = models[provider];
-        const canEnable = !providerRequiresApiKey(provider) || apiKey !== null;
+        const validatedCustom =
+          provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+        const canEnable =
+          provider === 'custom'
+            ? validatedCustom !== null &&
+              validatedCustom.ok &&
+              customAcknowledgedOrigins.includes(validatedCustom.origin)
+            : !providerRequiresApiKey(provider) || apiKey !== null;
         const enabled = canEnable && input.enabled === true;
 
         const localHost =
@@ -2269,6 +2399,9 @@ export function createIndexedDbLibraryStore(
           ...(Object.keys(models).length > 0 ? { models } : {}),
           ...(localHost !== undefined ? { localHost } : {}),
           ...(localPort !== undefined ? { localPort } : {}),
+          ...(customBaseUrl !== undefined ? { customBaseUrl } : {}),
+          ...(Object.keys(customApiKeys).length > 0 ? { customApiKeys } : {}),
+          ...(customAcknowledgedOrigins.length > 0 ? { customAcknowledgedOrigins } : {}),
           updatedAt,
         };
 

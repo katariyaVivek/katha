@@ -13,6 +13,9 @@ import type {
 export type TextAiProviderErrorCode =
   | 'AI_DISABLED'
   | 'MISSING_API_KEY'
+  | 'INVALID_URL'
+  | 'ORIGIN_MISMATCH'
+  | 'REDIRECT_BLOCKED'
   | 'BAD_KEY'
   | 'RATE_LIMIT'
   | 'OVERLOADED'
@@ -21,6 +24,9 @@ export type TextAiProviderErrorCode =
   | 'INVALID_RESPONSE'
   | 'ABORTED'
   | 'HTTP_ERROR';
+
+/** Maximum accepted response body size (1 MiB) when reading untrusted AI provider responses. */
+export const MAX_TEXT_AI_RESPONSE_BYTES = 1_048_576;
 
 const KEY_TOKEN_PATTERNS: readonly RegExp[] = [
   /sk-ant-[A-Za-z0-9_-]+/g,
@@ -526,11 +532,18 @@ export async function postTextAiJson(params: {
   readonly body: Record<string, unknown>;
   readonly apiKey?: string | null;
   readonly timeoutMs: number;
+  readonly maxResponseBytes?: number;
   readonly signal?: AbortSignal | undefined;
   readonly fetchImpl: typeof globalThis.fetch;
 }): Promise<unknown> {
   const { provider, url, headers, body, apiKey, timeoutMs, signal, fetchImpl } = params;
+  const maxResponseBytes = normalizePositiveInt(
+    params.maxResponseBytes,
+    MAX_TEXT_AI_RESPONSE_BYTES,
+    4 * 1_048_576,
+  );
   const providerName = getTextAiProviderDisplayName(provider);
+  const expectedOrigin = new URL(url).origin;
 
   if (signal?.aborted) {
     throw new TextAiProviderError('ABORTED', `The ${providerName} request was canceled.`, {
@@ -562,6 +575,7 @@ export async function postTextAiJson(params: {
       headers,
       body: JSON.stringify(body),
       signal: controller.signal,
+      redirect: 'error',
     });
   } catch (err) {
     if (timedOut) {
@@ -577,6 +591,13 @@ export async function postTextAiJson(params: {
         apiKey,
       });
     }
+    if (err instanceof Error && /redirect/i.test(err.message)) {
+      throw new TextAiProviderError(
+        'REDIRECT_BLOCKED',
+        `Blocked a redirect from ${providerName} so your API key and book text are never sent to another server.`,
+        { provider, apiKey },
+      );
+    }
     const offlineMessage =
       provider === 'local'
         ? `Could not reach ${providerName}. Check that your local server (Ollama or LM Studio) is running on the configured port with CORS enabled.`
@@ -589,6 +610,42 @@ export async function postTextAiJson(params: {
     }
   }
 
+  // Defense-in-depth redirect check: never accept redirected responses or cross-origin response URLs.
+  const isRedirectStatus = response.status >= 300 && response.status < 400;
+  let responseOriginMismatch = false;
+  if (typeof response.url === 'string' && response.url.length > 0) {
+    try {
+      responseOriginMismatch = new URL(response.url).origin !== expectedOrigin;
+    } catch {
+      responseOriginMismatch = true;
+    }
+  }
+  if (
+    isRedirectStatus ||
+    response.type === 'opaqueredirect' ||
+    response.redirected === true ||
+    responseOriginMismatch
+  ) {
+    throw new TextAiProviderError(
+      'REDIRECT_BLOCKED',
+      `Blocked a redirect from ${providerName} so your API key and book text are never sent to another server.`,
+      { provider, status: response.status, apiKey },
+    );
+  }
+
+  const contentLengthHeader =
+    typeof response.headers?.get === 'function' ? response.headers.get('content-length') : null;
+  if (contentLengthHeader !== null) {
+    const declaredBytes = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declaredBytes) && declaredBytes > maxResponseBytes) {
+      throw new TextAiProviderError(
+        'INVALID_RESPONSE',
+        `${providerName} returned a response larger than Katha's size limit.`,
+        { provider, status: response.status, apiKey },
+      );
+    }
+  }
+
   let responseText: string;
   try {
     responseText = await response.text();
@@ -596,6 +653,15 @@ export async function postTextAiJson(params: {
     throw new TextAiProviderError(
       'INVALID_RESPONSE',
       `Could not read the response from ${providerName}.`,
+      { provider, status: response.status, apiKey },
+    );
+  }
+
+  const responseBytes = new TextEncoder().encode(responseText).byteLength;
+  if (responseBytes > maxResponseBytes) {
+    throw new TextAiProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned a response larger than Katha's size limit.`,
       { provider, status: response.status, apiKey },
     );
   }

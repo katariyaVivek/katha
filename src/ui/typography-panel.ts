@@ -25,6 +25,7 @@ import {
   normalizeTextAiModel,
   normalizeTextAiProvider,
   providerRequiresApiKey,
+  validateAndNormalizeCustomBaseUrl,
   type LocalAiHost,
 } from '../ai/text-provider-catalog';
 import type { SelectableAiProviderId } from '../ai/types';
@@ -54,6 +55,8 @@ export interface AiSettingsViewState {
   readonly model?: string;
   readonly localHost?: LocalAiHost;
   readonly localPort?: number;
+  readonly customBaseUrl?: string;
+  readonly customOriginAcknowledged?: boolean;
   readonly testState?: AiKeyTestViewState;
   readonly requestCount?: number;
 }
@@ -77,6 +80,8 @@ export interface TypographyPanelCallbacks {
   readonly onSelectAiProvider?: (provider: SelectableAiProviderId) => void;
   readonly onSelectAiModel?: (model: string) => void;
   readonly onChangeLocalAiConfig?: (config: { readonly host: LocalAiHost; readonly port: number }) => void;
+  readonly onSaveCustomAiUrl?: (baseUrl: string) => void;
+  readonly onAcknowledgeCustomAiOrigin?: (origin: string, acknowledged: boolean) => void;
   readonly onTestAiKey?: () => void;
   readonly onSaveIllustrationKey?: (apiKey: string) => void;
   readonly onRemoveIllustrationKey?: () => void;
@@ -184,6 +189,8 @@ export function createTypographyPanel(
     model: string;
     localHost: LocalAiHost;
     localPort: number;
+    customBaseUrl: string;
+    customOriginAcknowledged: boolean;
     testState: AiKeyTestViewState;
     requestCount: number;
   } = {
@@ -194,6 +201,8 @@ export function createTypographyPanel(
     model: getTextAiProviderOption(DEFAULT_TEXT_AI_PROVIDER).defaultModel,
     localHost: DEFAULT_LOCAL_AI_HOST,
     localPort: DEFAULT_LOCAL_AI_PORT,
+    customBaseUrl: '',
+    customOriginAcknowledged: false,
     testState: { status: 'idle', message: '' },
     requestCount: 0,
   };
@@ -452,7 +461,7 @@ export function createTypographyPanel(
   aiSelfHostedNote.id = 'ai-self-hosted-note';
   aiSelfHostedNote.className = 'ai-self-hosted-note';
   aiSelfHostedNote.textContent =
-    'Other AI providers or custom endpoints need a self-hosted copy of Katha.';
+    'Presets and Local model are shortcuts. Choose Custom (OpenAI-compatible) for any HTTPS OpenAI-compatible server (or http://localhost / http://127.0.0.1).';
 
   const aiProviderField = createSelectField(
     'ai-provider-select',
@@ -571,6 +580,150 @@ export function createTypographyPanel(
   aiLocalHelpList.append(ollamaHelpItem, lmStudioHelpItem);
   aiLocalHelp.append(aiLocalHelpTitle, aiLocalHelpList);
   aiLocalConfig.append(aiLocalRow, aiLocalPortError, aiLocalHelp);
+
+  // Custom OpenAI-compatible endpoint configuration (shown only when provider === 'custom')
+  const aiCustomConfig = document.createElement('div');
+  aiCustomConfig.id = 'ai-custom-config';
+  aiCustomConfig.className = 'ai-custom-config';
+  aiCustomConfig.hidden = true;
+
+  const aiCustomUrlForm = document.createElement('form');
+  aiCustomUrlForm.id = 'ai-custom-url-form';
+  aiCustomUrlForm.className = 'ai-key-form';
+  aiCustomUrlForm.setAttribute('novalidate', '');
+
+  const aiCustomUrlLabel = document.createElement('label');
+  aiCustomUrlLabel.htmlFor = 'ai-custom-url-input';
+  aiCustomUrlLabel.className = 'typography-label';
+  aiCustomUrlLabel.textContent = 'Custom base URL';
+
+  const aiCustomUrlInput = document.createElement('input');
+  aiCustomUrlInput.id = 'ai-custom-url-input';
+  aiCustomUrlInput.type = 'url';
+  aiCustomUrlInput.className = 'ai-key-input';
+  aiCustomUrlInput.setAttribute('autocomplete', 'off');
+  aiCustomUrlInput.setAttribute('spellcheck', 'false');
+  aiCustomUrlInput.setAttribute('autocapitalize', 'off');
+  aiCustomUrlInput.setAttribute('placeholder', 'https://api.example.com/v1');
+  aiCustomUrlInput.setAttribute('aria-describedby', 'ai-custom-origin-preview ai-custom-url-error');
+
+  const aiCustomOriginPreview = document.createElement('p');
+  aiCustomOriginPreview.id = 'ai-custom-origin-preview';
+  aiCustomOriginPreview.className = 'ai-custom-origin-preview';
+  aiCustomOriginPreview.setAttribute('aria-live', 'polite');
+  aiCustomOriginPreview.hidden = true;
+
+  const aiCustomUrlError = document.createElement('p');
+  aiCustomUrlError.id = 'ai-custom-url-error';
+  aiCustomUrlError.className = 'ai-key-error';
+  aiCustomUrlError.setAttribute('role', 'alert');
+  aiCustomUrlError.hidden = true;
+
+  const aiCustomUrlActions = document.createElement('div');
+  aiCustomUrlActions.className = 'ai-key-actions';
+
+  const aiSaveCustomUrlButton = document.createElement('button');
+  aiSaveCustomUrlButton.id = 'ai-save-custom-url';
+  aiSaveCustomUrlButton.type = 'submit';
+  aiSaveCustomUrlButton.className = 'button primary-button';
+  aiSaveCustomUrlButton.textContent = 'Save URL';
+
+  aiCustomUrlActions.append(aiSaveCustomUrlButton);
+  aiCustomUrlForm.append(
+    aiCustomUrlLabel,
+    aiCustomUrlInput,
+    aiCustomOriginPreview,
+    aiCustomUrlError,
+    aiCustomUrlActions,
+  );
+
+  const aiCustomNotice = document.createElement('div');
+  aiCustomNotice.id = 'ai-custom-first-request-notice';
+  aiCustomNotice.className = 'ai-custom-notice';
+  aiCustomNotice.hidden = true;
+
+  const aiCustomNoticeText = document.createElement('p');
+  aiCustomNoticeText.id = 'ai-custom-notice-text';
+  aiCustomNoticeText.className = 'ai-custom-notice-text';
+
+  const aiCustomConsentField = document.createElement('div');
+  aiCustomConsentField.className = 'ai-enable-field';
+
+  const aiCustomConsentCheckbox = document.createElement('input');
+  aiCustomConsentCheckbox.id = 'ai-custom-consent-checkbox';
+  aiCustomConsentCheckbox.type = 'checkbox';
+  aiCustomConsentCheckbox.className = 'ai-enable-checkbox';
+  aiCustomConsentCheckbox.checked = false;
+  aiCustomConsentCheckbox.setAttribute('aria-describedby', aiCustomNoticeText.id);
+
+  const aiCustomConsentLabel = document.createElement('label');
+  aiCustomConsentLabel.htmlFor = aiCustomConsentCheckbox.id;
+  aiCustomConsentLabel.className = 'ai-enable-label';
+  aiCustomConsentLabel.textContent = 'I understand the text read so far will be sent to this server';
+
+  aiCustomConsentField.append(aiCustomConsentCheckbox, aiCustomConsentLabel);
+  aiCustomNotice.append(aiCustomNoticeText, aiCustomConsentField);
+  aiCustomConfig.append(aiCustomUrlForm, aiCustomNotice);
+
+  const updateCustomUrlPreview = (rawValue: string): void => {
+    const trimmed = rawValue.trim();
+    if (trimmed.length === 0) {
+      aiCustomOriginPreview.textContent = '';
+      aiCustomOriginPreview.hidden = true;
+      aiCustomUrlError.textContent = '';
+      aiCustomUrlError.hidden = true;
+      aiCustomUrlInput.removeAttribute('aria-invalid');
+      return;
+    }
+    const validated = validateAndNormalizeCustomBaseUrl(trimmed);
+    if (validated.ok) {
+      aiCustomUrlError.textContent = '';
+      aiCustomUrlError.hidden = true;
+      aiCustomUrlInput.removeAttribute('aria-invalid');
+      aiCustomOriginPreview.textContent = `Final origin: ${validated.origin} (requests go to ${validated.endpointUrl})`;
+      aiCustomOriginPreview.hidden = false;
+    } else {
+      aiCustomOriginPreview.textContent = '';
+      aiCustomOriginPreview.hidden = true;
+      aiCustomUrlError.textContent = validated.message;
+      aiCustomUrlError.hidden = false;
+      aiCustomUrlInput.setAttribute('aria-invalid', 'true');
+    }
+  };
+
+  aiCustomUrlInput.addEventListener('input', () => {
+    updateCustomUrlPreview(aiCustomUrlInput.value);
+  });
+
+  aiCustomUrlForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const validated = validateAndNormalizeCustomBaseUrl(aiCustomUrlInput.value);
+    if (!validated.ok) {
+      aiCustomOriginPreview.textContent = '';
+      aiCustomOriginPreview.hidden = true;
+      aiCustomUrlError.textContent = validated.message;
+      aiCustomUrlError.hidden = false;
+      aiCustomUrlInput.setAttribute('aria-invalid', 'true');
+      aiCustomUrlInput.focus();
+      return;
+    }
+    aiCustomUrlError.textContent = '';
+    aiCustomUrlError.hidden = true;
+    aiCustomUrlInput.removeAttribute('aria-invalid');
+    aiCustomUrlInput.value = validated.normalizedBaseUrl;
+    aiCustomOriginPreview.textContent = `Final origin: ${validated.origin} (requests go to ${validated.endpointUrl})`;
+    aiCustomOriginPreview.hidden = false;
+    callbacks.onSaveCustomAiUrl?.(validated.normalizedBaseUrl);
+  });
+
+  aiCustomConsentCheckbox.addEventListener('change', () => {
+    const validated = validateAndNormalizeCustomBaseUrl(aiState.customBaseUrl);
+    if (!validated.ok) {
+      aiCustomConsentCheckbox.checked = false;
+      return;
+    }
+    callbacks.onAcknowledgeCustomAiOrigin?.(validated.origin, aiCustomConsentCheckbox.checked);
+  });
 
   // Free-text model field with suggested current models (<datalist>)
   const aiModelGroup = document.createElement('div');
@@ -736,6 +889,7 @@ export function createTypographyPanel(
     aiDisclosure,
     aiProviderField.group,
     aiLocalConfig,
+    aiCustomConfig,
     aiModelGroup,
     aiSavedKeyBox,
     aiKeyForm,
@@ -1106,7 +1260,14 @@ export function createTypographyPanel(
     const providerName = getTextAiProviderDisplayName(aiState.provider);
     const requiresKey = providerRequiresApiKey(aiState.provider);
     const isLocal = aiState.provider === 'local';
-    const canEnable = !requiresKey || aiState.hasKey;
+    const isCustom = aiState.provider === 'custom';
+    const customValidated = isCustom
+      ? validateAndNormalizeCustomBaseUrl(aiState.customBaseUrl)
+      : null;
+    const hasValidCustomUrl = customValidated !== null && customValidated.ok;
+    const customOrigin = customValidated && customValidated.ok ? customValidated.origin : '';
+    const customReady = hasValidCustomUrl && aiState.customOriginAcknowledged;
+    const canEnable = isCustom ? customReady : !requiresKey || aiState.hasKey;
     const effectiveEnabled = canEnable && aiState.enabled;
 
     aiEnableCheckbox.checked = effectiveEnabled;
@@ -1117,6 +1278,31 @@ export function createTypographyPanel(
     aiLocalHostField.select.value = aiState.localHost;
     aiLocalPortInput.value = String(aiState.localPort);
 
+    aiCustomConfig.hidden = !isCustom;
+    if (isCustom) {
+      if (aiCustomUrlInput.value.trim() === '' && aiState.customBaseUrl.length > 0) {
+        aiCustomUrlInput.value = aiState.customBaseUrl;
+      }
+      if (hasValidCustomUrl && aiCustomUrlInput.value.trim() === aiState.customBaseUrl) {
+        aiCustomOriginPreview.textContent = `Final origin: ${customOrigin} (requests go to ${customValidated.endpointUrl})`;
+        aiCustomOriginPreview.hidden = false;
+        aiCustomUrlError.textContent = '';
+        aiCustomUrlError.hidden = true;
+        aiCustomUrlInput.removeAttribute('aria-invalid');
+      }
+      if (hasValidCustomUrl) {
+        aiCustomNotice.hidden = false;
+        aiCustomNoticeText.textContent = `Before your first request to ${customOrigin}: the book text you have read so far (never unread pages) will be sent directly to ${customOrigin}.`;
+        aiCustomConsentLabel.textContent = `I understand the text read so far will be sent to ${customOrigin}`;
+        aiCustomConsentCheckbox.checked = aiState.customOriginAcknowledged;
+        aiCustomConsentCheckbox.disabled = false;
+      } else {
+        aiCustomNotice.hidden = true;
+        aiCustomConsentCheckbox.checked = false;
+        aiCustomConsentCheckbox.disabled = true;
+      }
+    }
+
     populateAiModelSuggestions(aiState.provider);
     aiModelInput.value = normalizeTextAiModel(aiState.provider, aiState.model);
     aiRequestCount.textContent = `AI requests this session: ${aiState.requestCount}`;
@@ -1124,25 +1310,47 @@ export function createTypographyPanel(
     const hostLabel = getTextAiHostLabel(aiState.provider, {
       host: aiState.localHost,
       port: aiState.localPort,
+      customBaseUrl: aiState.customBaseUrl,
     });
     aiDisclosureRecipient.textContent = `Directly from this browser to ${hostLabel}. Katha has no server.`;
     aiDisclosureCost.textContent = isLocal
       ? 'Runs on your own machine using your local model server (no cloud API billing).'
-      : `Requests bill your own ${providerName} account and cost you money.`;
+      : isCustom
+        ? 'Requests go directly to your custom server and follow its own billing and privacy terms.'
+        : `Requests bill your own ${providerName} account and cost you money.`;
 
-    aiKeyLabel.textContent = isLocal ? 'Local server API key (optional)' : `${providerName} API key`;
+    aiKeyLabel.textContent = isLocal
+      ? 'Local server API key (optional)'
+      : isCustom
+        ? hasValidCustomUrl
+          ? `API key for ${customOrigin} (optional)`
+          : 'Custom endpoint API key (save a base URL first)'
+        : `${providerName} API key`;
     aiKeyInput.setAttribute('placeholder', providerOption.keyPlaceholder);
+    aiKeyInput.disabled = isCustom && !hasValidCustomUrl;
+    aiSaveButton.disabled = isCustom && !hasValidCustomUrl;
 
     aiTestKeyNote.textContent = isLocal
       ? `Testing sends one small request to ${hostLabel} to verify the connection.`
-      : `Stored only in this browser. Testing sends one small request to ${providerName} and bills your account.`;
+      : isCustom
+        ? hasValidCustomUrl
+          ? `Stored only in this browser and sent only to ${customOrigin}. Testing sends one small request to ${customOrigin}.`
+          : 'Save a valid custom base URL and acknowledge the notice above before testing.'
+        : `Stored only in this browser. Testing sends one small request to ${providerName} and bills your account.`;
 
-    const canTest = aiState.hasKey || !requiresKey;
+    const canTest = isCustom ? customReady : aiState.hasKey || !requiresKey;
     if (!canTest) {
-      aiStatus.textContent = 'Status: Off — no API key saved.';
-      aiSavedKeyBox.hidden = true;
-      aiSavedKeyMask.textContent = '';
-      aiRemoveButton.hidden = true;
+      aiStatus.textContent = isCustom
+        ? hasValidCustomUrl
+          ? `Status: Off — confirm the notice for ${customOrigin} before sending requests.`
+          : 'Status: Off — save a custom base URL first.'
+        : 'Status: Off — no API key saved.';
+      aiSavedKeyBox.hidden = !(isCustom && aiState.hasKey && hasValidCustomUrl);
+      aiSavedKeyMask.textContent =
+        isCustom && aiState.hasKey && hasValidCustomUrl
+          ? `Saved key for ${customOrigin}: ${aiState.maskedKey}`
+          : '';
+      aiRemoveButton.hidden = !(isCustom && aiState.hasKey && hasValidCustomUrl);
       aiTestButton.disabled = true;
       aiTestButton.textContent = 'Test key';
       aiTestButton.removeAttribute('aria-disabled');
@@ -1158,6 +1366,18 @@ export function createTypographyPanel(
           : `Status: Off — ${providerName} (${aiState.localHost}:${aiState.localPort}).`;
         aiSavedKeyMask.textContent = 'No API key required for local models (optional).';
         aiRemoveButton.hidden = true;
+      } else if (isCustom && !aiState.hasKey) {
+        aiStatus.textContent = effectiveEnabled
+          ? `Status: On — ${providerName} (${customOrigin}).`
+          : `Status: Off — ${providerName} (${customOrigin}).`;
+        aiSavedKeyMask.textContent = `No API key saved for ${customOrigin} (optional).`;
+        aiRemoveButton.hidden = true;
+      } else if (isCustom && aiState.hasKey) {
+        aiStatus.textContent = effectiveEnabled
+          ? `Status: On — ${providerName} (${customOrigin}, ${aiState.maskedKey}).`
+          : `Status: Off — ${providerName} (${customOrigin}, ${aiState.maskedKey}).`;
+        aiSavedKeyMask.textContent = `Saved key for ${customOrigin}: ${aiState.maskedKey}`;
+        aiRemoveButton.hidden = false;
       } else {
         aiStatus.textContent = effectiveEnabled
           ? `Status: On — ${providerName} (${aiState.maskedKey}).`
@@ -1333,7 +1553,14 @@ export function createTypographyPanel(
   });
 
   aiTestButton.addEventListener('click', () => {
-    const canTest = aiState.hasKey || !providerRequiresApiKey(aiState.provider);
+    const customValidated =
+      aiState.provider === 'custom'
+        ? validateAndNormalizeCustomBaseUrl(aiState.customBaseUrl)
+        : null;
+    const canTest =
+      aiState.provider === 'custom'
+        ? customValidated !== null && customValidated.ok && aiState.customOriginAcknowledged
+        : aiState.hasKey || !providerRequiresApiKey(aiState.provider);
     if (!canTest || aiState.testState.status === 'testing') {
       return;
     }
@@ -1341,7 +1568,14 @@ export function createTypographyPanel(
   });
 
   aiEnableCheckbox.addEventListener('change', () => {
-    const canEnable = aiState.hasKey || !providerRequiresApiKey(aiState.provider);
+    const customValidated =
+      aiState.provider === 'custom'
+        ? validateAndNormalizeCustomBaseUrl(aiState.customBaseUrl)
+        : null;
+    const canEnable =
+      aiState.provider === 'custom'
+        ? customValidated !== null && customValidated.ok && aiState.customOriginAcknowledged
+        : aiState.hasKey || !providerRequiresApiKey(aiState.provider);
     if (!canEnable) {
       aiEnableCheckbox.checked = false;
       return;
@@ -1491,8 +1725,20 @@ export function createTypographyPanel(
       const model = normalizeTextAiModel(provider, state.model ?? aiState.model);
       const localHost = normalizeLocalAiHost(state.localHost ?? aiState.localHost);
       const localPort = normalizeLocalAiPort(state.localPort ?? aiState.localPort);
-      const canEnable = state.hasKey || !providerRequiresApiKey(provider);
+      const customBaseUrl =
+        state.customBaseUrl !== undefined ? state.customBaseUrl : aiState.customBaseUrl;
+      const customOriginAcknowledged =
+        state.customOriginAcknowledged !== undefined
+          ? state.customOriginAcknowledged
+          : aiState.customOriginAcknowledged;
+      const customValidated =
+        provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+      const canEnable =
+        provider === 'custom'
+          ? customValidated !== null && customValidated.ok && customOriginAcknowledged
+          : state.hasKey || !providerRequiresApiKey(provider);
       const providerChanged = provider !== aiState.provider;
+      const customUrlChanged = customBaseUrl !== aiState.customBaseUrl;
       aiState = {
         enabled: canEnable && state.enabled,
         hasKey: state.hasKey,
@@ -1501,14 +1747,21 @@ export function createTypographyPanel(
         model,
         localHost,
         localPort,
+        customBaseUrl,
+        customOriginAcknowledged,
         testState:
           state.testState ??
-          (canEnable && !providerChanged ? aiState.testState : { status: 'idle', message: '' }),
+          (canEnable && !providerChanged && !customUrlChanged
+            ? aiState.testState
+            : { status: 'idle', message: '' }),
         requestCount:
           typeof state.requestCount === 'number' && Number.isFinite(state.requestCount) && state.requestCount >= 0
             ? Math.floor(state.requestCount)
             : aiState.requestCount,
       };
+      if (customUrlChanged) {
+        aiCustomUrlInput.value = customBaseUrl;
+      }
       syncAiStates();
     },
     setIllustrationSettings(state: IllustrationSettingsViewState): void {

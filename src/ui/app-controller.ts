@@ -8,6 +8,8 @@ import {
   normalizeTextAiModel,
   normalizeTextAiProvider,
   providerRequiresApiKey,
+  resolveApiKeyForOrigin,
+  validateAndNormalizeCustomBaseUrl,
   type LocalAiHost,
 } from '../ai/text-provider-catalog';
 import {
@@ -238,6 +240,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let selectedAiModel: string = normalizeTextAiModel(DEFAULT_TEXT_AI_PROVIDER, undefined);
   let selectedLocalAiHost: LocalAiHost = DEFAULT_LOCAL_AI_HOST;
   let selectedLocalAiPort: number = DEFAULT_LOCAL_AI_PORT;
+  let selectedCustomAiBaseUrl: string = '';
   let currentIllustrationSettings: StoredIllustrationSettings | null = null;
   let selectedImageProvider: SelectableImageProviderId = DEFAULT_IMAGE_PROVIDER;
   let selectedImageModel: string = DEFAULT_IMAGE_MODEL;
@@ -631,6 +634,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onChangeLocalAiConfig: (config) => {
         void handleChangeLocalAiConfig(config);
+      },
+      onSaveCustomAiUrl: (baseUrl) => {
+        void handleSaveCustomAiUrl(baseUrl);
+      },
+      onAcknowledgeCustomAiOrigin: (origin, acknowledged) => {
+        void handleAcknowledgeCustomAiOrigin(origin, acknowledged);
       },
       onTestAiKey: () => {
         void handleTestAiKey();
@@ -1285,12 +1294,28 @@ export function initKathaApp(options?: AppControllerOptions): void {
     return Math.max(0, Math.floor(position.characterOffset));
   };
 
+  const isCustomOriginAcknowledged = (
+    settings: StoredAiSettings | null,
+    baseUrl: string,
+  ): boolean => {
+    const validated = validateAndNormalizeCustomBaseUrl(baseUrl);
+    if (!validated.ok) {
+      return false;
+    }
+    return settings?.customAcknowledgedOrigins?.includes(validated.origin) === true;
+  };
+
   const getStoredAiKeyForProvider = (
     settings: StoredAiSettings | null,
     provider: SelectableAiProviderId,
+    customBaseUrlOverride?: string,
   ): string | null => {
     if (!settings) {
       return null;
+    }
+    if (provider === 'custom') {
+      const targetUrl = customBaseUrlOverride ?? settings.customBaseUrl ?? selectedCustomAiBaseUrl;
+      return resolveApiKeyForOrigin(settings.customApiKeys, targetUrl);
     }
     const fromMap = settings.apiKeys?.[provider];
     if (typeof fromMap === 'string' && fromMap.trim().length > 0) {
@@ -1329,6 +1354,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return false;
     }
     const provider = normalizeTextAiProvider(currentAiSettings.provider);
+    if (provider === 'custom') {
+      const customUrl = currentAiSettings.customBaseUrl ?? selectedCustomAiBaseUrl;
+      return isCustomOriginAcknowledged(currentAiSettings, customUrl);
+    }
     if (!providerRequiresApiKey(provider)) {
       return true;
     }
@@ -1345,6 +1374,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const host = normalizeLocalAiHost(currentAiSettings.localHost ?? selectedLocalAiHost);
       const port = normalizeLocalAiPort(currentAiSettings.localPort ?? selectedLocalAiPort);
       return `${provider}:${host}:${port}:${model}`;
+    }
+    if (provider === 'custom') {
+      const customUrl = currentAiSettings.customBaseUrl ?? selectedCustomAiBaseUrl;
+      const validated = validateAndNormalizeCustomBaseUrl(customUrl);
+      const customTag = validated.ok ? validated.normalizedBaseUrl : 'invalid';
+      return `${provider}:${customTag}:${model}`;
     }
     return `${provider}:${model}`;
   };
@@ -1428,10 +1463,23 @@ export function initKathaApp(options?: AppControllerOptions): void {
       };
     }
     const provider = normalizeTextAiProvider(currentAiSettings.provider);
-    if (provider !== 'local' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    const customBaseUrl = currentAiSettings.customBaseUrl ?? selectedCustomAiBaseUrl;
+    const customValidated =
+      provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+    if (provider === 'custom') {
+      if (!customValidated || !customValidated.ok) {
+        return null;
+      }
+      if (!isCustomOriginAcknowledged(currentAiSettings, customValidated.normalizedBaseUrl)) {
+        return null;
+      }
+    }
+    const isLoopbackTarget =
+      provider === 'local' || (provider === 'custom' && customValidated?.ok === true && customValidated.isLoopback);
+    if (!isLoopbackTarget && typeof navigator !== 'undefined' && navigator.onLine === false) {
       return null;
     }
-    const apiKey = getStoredAiKeyForProvider(currentAiSettings, provider);
+    const apiKey = getStoredAiKeyForProvider(currentAiSettings, provider, customBaseUrl);
     const model = getStoredAiModelForProvider(currentAiSettings, provider);
     const localHost = normalizeLocalAiHost(currentAiSettings.localHost ?? selectedLocalAiHost);
     const localPort = normalizeLocalAiPort(currentAiSettings.localPort ?? selectedLocalAiPort);
@@ -1442,6 +1490,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       model,
       localHost,
       localPort,
+      ...(provider === 'custom' && customValidated?.ok
+        ? {
+            customBaseUrl: customValidated.normalizedBaseUrl,
+            apiKeyOrigin: apiKey !== null ? customValidated.origin : null,
+          }
+        : {}),
     });
   };
 
@@ -3704,9 +3758,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const syncAiSettingsView = (): void => {
-    const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
+    const activeKey = getStoredAiKeyForProvider(
+      currentAiSettings,
+      selectedAiProvider,
+      selectedCustomAiBaseUrl,
+    );
     const hasKey = activeKey !== null;
-    const canEnable = !providerRequiresApiKey(selectedAiProvider) || hasKey;
+    const customAck =
+      selectedAiProvider === 'custom' &&
+      isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl);
+    const canEnable =
+      selectedAiProvider === 'custom'
+        ? customAck
+        : !providerRequiresApiKey(selectedAiProvider) || hasKey;
     const enabled =
       canEnable &&
       currentAiSettings?.enabled === true &&
@@ -3719,6 +3783,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       model: selectedAiModel,
       localHost: selectedLocalAiHost,
       localPort: selectedLocalAiPort,
+      customBaseUrl: selectedCustomAiBaseUrl,
+      customOriginAcknowledged: customAck,
       testState: canEnable ? aiTestState : { status: 'idle', message: '' },
       requestCount: aiRequestCount,
     });
@@ -3735,6 +3801,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       selectedAiModel = normalizeTextAiModel(DEFAULT_TEXT_AI_PROVIDER, undefined);
       selectedLocalAiHost = DEFAULT_LOCAL_AI_HOST;
       selectedLocalAiPort = DEFAULT_LOCAL_AI_PORT;
+      selectedCustomAiBaseUrl = '';
       syncAiSettingsView();
       return;
     }
@@ -3744,12 +3811,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
       selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
       selectedLocalAiHost = normalizeLocalAiHost(currentAiSettings?.localHost);
       selectedLocalAiPort = normalizeLocalAiPort(currentAiSettings?.localPort);
+      selectedCustomAiBaseUrl = currentAiSettings?.customBaseUrl ?? '';
     } catch {
       currentAiSettings = null;
       selectedAiProvider = DEFAULT_TEXT_AI_PROVIDER;
       selectedAiModel = normalizeTextAiModel(DEFAULT_TEXT_AI_PROVIDER, undefined);
       selectedLocalAiHost = DEFAULT_LOCAL_AI_HOST;
       selectedLocalAiPort = DEFAULT_LOCAL_AI_PORT;
+      selectedCustomAiBaseUrl = '';
     }
     syncAiSettingsView();
   };
@@ -3763,9 +3832,16 @@ export function initKathaApp(options?: AppControllerOptions): void {
     selectedAiModel = getStoredAiModelForProvider(currentAiSettings, nextProvider);
 
     if (currentAiSettings && typeof store.saveAiSettings === 'function') {
-      const nextKey = getStoredAiKeyForProvider(currentAiSettings, nextProvider);
+      const nextKey = getStoredAiKeyForProvider(
+        currentAiSettings,
+        nextProvider,
+        selectedCustomAiBaseUrl,
+      );
       const canKeepEnabled =
-        currentAiSettings.enabled === true && (!providerRequiresApiKey(nextProvider) || nextKey !== null);
+        currentAiSettings.enabled === true &&
+        (nextProvider === 'custom'
+          ? isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl)
+          : !providerRequiresApiKey(nextProvider) || nextKey !== null);
       try {
         currentAiSettings = await store.saveAiSettings({
           enabled: canKeepEnabled,
@@ -3774,6 +3850,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
           model: selectedAiModel,
           localHost: selectedLocalAiHost,
           localPort: selectedLocalAiPort,
+          ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
         });
         selectedAiProvider = normalizeTextAiProvider(currentAiSettings.provider);
         selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
@@ -3792,12 +3869,110 @@ export function initKathaApp(options?: AppControllerOptions): void {
     announceStatus(`Selected ${providerLabel} as AI provider.`);
   };
 
+  const handleSaveCustomAiUrl = async (rawBaseUrl: string): Promise<void> => {
+    const validated = validateAndNormalizeCustomBaseUrl(rawBaseUrl);
+    if (!validated.ok) {
+      announceError(validated.message);
+      return;
+    }
+    cancelInFlightAiTest();
+    aiTestState = { status: 'idle', message: '' };
+    selectedCustomAiBaseUrl = validated.normalizedBaseUrl;
+    if (typeof store.saveAiSettings !== 'function') {
+      syncAiSettingsView();
+      announceError('Could not save custom endpoint URL because browser storage is unavailable.');
+      return;
+    }
+    try {
+      const originAcknowledged = isCustomOriginAcknowledged(
+        currentAiSettings,
+        validated.normalizedBaseUrl,
+      );
+      const nextEnabled =
+        currentAiSettings?.enabled === true &&
+        normalizeTextAiProvider(currentAiSettings.provider) === 'custom' &&
+        originAcknowledged;
+      currentAiSettings = await store.saveAiSettings({
+        enabled: nextEnabled,
+        provider: 'custom',
+        model: selectedAiModel,
+        localHost: selectedLocalAiHost,
+        localPort: selectedLocalAiPort,
+        customBaseUrl: validated.normalizedBaseUrl,
+      });
+      selectedCustomAiBaseUrl = currentAiSettings.customBaseUrl ?? validated.normalizedBaseUrl;
+      syncAiSettingsView();
+      if (activeSession) {
+        lastWhosWhoPositionKey = null;
+        if (readerView.isWhosWhoOpen?.()) {
+          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+        }
+      }
+      announceStatus(`Saved custom endpoint origin ${validated.origin}. No network call was made.`);
+    } catch {
+      syncAiSettingsView();
+      announceError('Could not save custom endpoint URL to browser storage.');
+    }
+  };
+
+  const handleAcknowledgeCustomAiOrigin = async (
+    origin: string,
+    acknowledged: boolean,
+  ): Promise<void> => {
+    const validated = validateAndNormalizeCustomBaseUrl(origin);
+    if (!validated.ok || validated.origin !== origin) {
+      return;
+    }
+    if (typeof store.saveAiSettings !== 'function') {
+      announceError('Could not save custom endpoint confirmation because browser storage is unavailable.');
+      syncAiSettingsView();
+      return;
+    }
+    const existingOrigins = new Set(currentAiSettings?.customAcknowledgedOrigins ?? []);
+    if (acknowledged) {
+      existingOrigins.add(validated.origin);
+    } else {
+      existingOrigins.delete(validated.origin);
+    }
+    try {
+      const nextEnabled =
+        acknowledged &&
+        currentAiSettings?.enabled === true &&
+        normalizeTextAiProvider(currentAiSettings.provider) === 'custom';
+      currentAiSettings = await store.saveAiSettings({
+        enabled: nextEnabled,
+        provider: selectedAiProvider,
+        model: selectedAiModel,
+        localHost: selectedLocalAiHost,
+        localPort: selectedLocalAiPort,
+        ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
+        customAcknowledgedOrigins: Array.from(existingOrigins),
+      });
+      syncAiSettingsView();
+      announceStatus(
+        acknowledged
+          ? `Confirmed custom endpoint ${validated.origin}.`
+          : `Revoked confirmation for ${validated.origin}.`,
+      );
+    } catch {
+      syncAiSettingsView();
+      announceError('Could not update custom endpoint confirmation in browser storage.');
+    }
+  };
+
   const handleSaveAiKey = async (apiKey: string): Promise<void> => {
     const trimmed = apiKey.trim();
     if (trimmed.length === 0) {
       return;
     }
     const providerLabel = getTextAiProviderDisplayName(selectedAiProvider);
+    if (selectedAiProvider === 'custom') {
+      const validated = validateAndNormalizeCustomBaseUrl(selectedCustomAiBaseUrl);
+      if (!validated.ok) {
+        announceError('Save a valid custom base URL before saving an API key for it.');
+        return;
+      }
+    }
     cancelInFlightAiTest();
     aiTestState = { status: 'idle', message: '' };
     if (typeof store.saveAiSettings !== 'function') {
@@ -3815,6 +3990,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         model: selectedAiModel,
         localHost: selectedLocalAiHost,
         localPort: selectedLocalAiPort,
+        ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
       });
       selectedAiProvider = normalizeTextAiProvider(currentAiSettings.provider);
       selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
@@ -3826,8 +4002,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleToggleAiEnabled = async (enabled: boolean): Promise<void> => {
-    const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
-    if (providerRequiresApiKey(selectedAiProvider) && !activeKey) {
+    const activeKey = getStoredAiKeyForProvider(
+      currentAiSettings,
+      selectedAiProvider,
+      selectedCustomAiBaseUrl,
+    );
+    if (selectedAiProvider === 'custom') {
+      if (!isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl)) {
+        syncAiSettingsView();
+        return;
+      }
+    } else if (providerRequiresApiKey(selectedAiProvider) && !activeKey) {
       syncAiSettingsView();
       return;
     }
@@ -3844,6 +4029,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         model: selectedAiModel,
         localHost: selectedLocalAiHost,
         localPort: selectedLocalAiPort,
+        ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
       });
       syncAiSettingsView();
       if (activeSession) {
@@ -3945,8 +4131,31 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const handleTestAiKey = async (): Promise<void> => {
     const provider = selectedAiProvider;
     const providerLabel = getTextAiProviderDisplayName(provider);
-    const apiKey = getStoredAiKeyForProvider(currentAiSettings, provider);
-    if (providerRequiresApiKey(provider) && !apiKey) {
+    const apiKey = getStoredAiKeyForProvider(
+      currentAiSettings,
+      provider,
+      selectedCustomAiBaseUrl,
+    );
+    const customValidated =
+      provider === 'custom' ? validateAndNormalizeCustomBaseUrl(selectedCustomAiBaseUrl) : null;
+    if (provider === 'custom') {
+      if (!customValidated || !customValidated.ok) {
+        aiTestState = {
+          status: 'error',
+          message: customValidated?.message ?? 'Save a valid custom base URL before testing.',
+        };
+        syncAiSettingsView();
+        return;
+      }
+      if (!isCustomOriginAcknowledged(currentAiSettings, customValidated.normalizedBaseUrl)) {
+        aiTestState = {
+          status: 'error',
+          message: `Confirm the notice for ${customValidated.origin} before sending a request.`,
+        };
+        syncAiSettingsView();
+        return;
+      }
+    } else if (providerRequiresApiKey(provider) && !apiKey) {
       aiTestState = {
         status: 'error',
         message: `Save a ${providerLabel} API key before testing the connection.`,
@@ -3965,7 +4174,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       message:
         provider === 'local'
           ? `Testing local server at http://${selectedLocalAiHost}:${selectedLocalAiPort} with ${modelToTest}…`
-          : `Testing ${providerLabel} API key with ${modelToTest}…`,
+          : provider === 'custom' && customValidated?.ok
+            ? `Testing custom endpoint at ${customValidated.origin} with ${modelToTest}…`
+            : `Testing ${providerLabel} API key with ${modelToTest}…`,
     };
     syncAiSettingsView();
 
@@ -3978,6 +4189,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
         model: modelToTest,
         localHost: selectedLocalAiHost,
         localPort: selectedLocalAiPort,
+        ...(provider === 'custom' && customValidated?.ok
+          ? {
+              customBaseUrl: customValidated.normalizedBaseUrl,
+              apiKeyOrigin: apiKey !== null ? customValidated.origin : null,
+            }
+          : {}),
         signal: controller.signal,
       });
       if (aiTestAbortController !== controller) {
@@ -4029,8 +4246,20 @@ export function initKathaApp(options?: AppControllerOptions): void {
       ([keyProvider, val]) =>
         keyProvider !== selectedAiProvider && typeof val === 'string' && val.trim().length > 0,
     );
+    const activeCustomOrigin =
+      selectedAiProvider === 'custom'
+        ? (() => {
+            const v = validateAndNormalizeCustomBaseUrl(selectedCustomAiBaseUrl);
+            return v.ok ? v.origin : '';
+          })()
+        : '';
+    const otherCustomKeys = Object.entries(currentAiSettings?.customApiKeys ?? {}).filter(
+      ([origin, val]) =>
+        origin !== activeCustomOrigin && typeof val === 'string' && val.trim().length > 0,
+    );
     const shouldPreserveOtherProviders =
-      otherSavedKeys.length > 0 && typeof store.saveAiSettings === 'function';
+      (otherSavedKeys.length > 0 || otherCustomKeys.length > 0 || selectedAiProvider === 'custom') &&
+      typeof store.saveAiSettings === 'function';
 
     if (!shouldPreserveOtherProviders && typeof store.clearAiSettings !== 'function') {
       currentAiSettings = null;

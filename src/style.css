@@ -1122,6 +1122,48 @@ main#app:focus-visible {
   background: var(--surface);
 }
 
+.ai-custom-config {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+
+.ai-custom-config[hidden] {
+  display: none;
+}
+
+.ai-custom-origin-preview {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.35;
+  color: var(--text);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.ai-custom-notice {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+}
+
+.ai-custom-notice[hidden] {
+  display: none;
+}
+
+.ai-custom-notice-text {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--text);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
 .ai-request-count {
   margin: 0.35rem 0 0;
   font-size: 0.85rem;

@@ -5,6 +5,7 @@ import {
   ALLOWED_AI_CSP_CONNECT_SOURCES,
   DEFAULT_LOCAL_AI_HOST,
   DEFAULT_LOCAL_AI_PORT,
+  EXPECTED_APP_CSP_CONNECT_SRC,
   OPENAI_COMPATIBLE_PRESET_IDS,
   TEXT_AI_PROVIDER_OPTIONS,
   buildLocalChatCompletionsUrl,
@@ -14,9 +15,12 @@ import {
   normalizeLocalAiPort,
   normalizeTextAiModel,
   providerRequiresApiKey,
+  resolveApiKeyForOrigin,
+  validateAndNormalizeCustomBaseUrl,
 } from './text-provider-catalog';
 import {
   TextAiProviderError,
+  createCustomOpenAiTextProvider,
   createGoogleGeminiTextProvider,
   createLocalTextProvider,
   createOpenAiCompatibleTextProvider,
@@ -106,7 +110,7 @@ function makeJsonResponse(body: unknown, status = 200): Response {
 }
 
 describe('text-provider-catalog and loopback validation', () => {
-  it('lists all 10 supported providers with non-empty default models and suggestions', () => {
+  it('lists all 11 supported providers with non-empty default models and suggestions', () => {
     const ids = TEXT_AI_PROVIDER_OPTIONS.map((p) => p.id);
     expect(ids).toEqual([
       'anthropic',
@@ -119,6 +123,7 @@ describe('text-provider-catalog and loopback validation', () => {
       'xai',
       'together',
       'local',
+      'custom',
     ]);
     for (const option of TEXT_AI_PROVIDER_OPTIONS) {
       expect(option.label.length).toBeGreaterThan(0);
@@ -158,16 +163,147 @@ describe('text-provider-catalog and loopback validation', () => {
     );
   });
 
-  it('matches index.html CSP connect-src exactly with no broad wildcards', () => {
+  it('matches index.html CSP connect-src exactly and leaves all other directives unchanged', () => {
     const indexHtml = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
     const cspMatch = indexHtml.match(
       /<meta\s+http-equiv="Content-Security-Policy"\s+content="([^"]+)"\s*\/>/i,
     );
     expect(cspMatch).not.toBeNull();
-    const connectSrcMatch = cspMatch![1]!.match(/connect-src\s+([^;]+)/i);
-    expect(connectSrcMatch).not.toBeNull();
-    const tokens = connectSrcMatch![1]!.trim().split(/\s+/);
-    expect(tokens).toEqual(["'self'", ...ALLOWED_AI_CSP_CONNECT_SOURCES]);
+    const appCsp = cspMatch![1]!;
+    const directives = new Map<string, string>();
+    for (const rawDirective of appCsp.split(';')) {
+      const trimmed = rawDirective.trim();
+      if (!trimmed) continue;
+      const [name, ...values] = trimmed.split(/\s+/);
+      if (name) {
+        directives.set(name.toLowerCase(), values.join(' '));
+      }
+    }
+
+    const connectSrc = directives.get('connect-src')!;
+    expect(connectSrc).toBe(EXPECTED_APP_CSP_CONNECT_SRC);
+    expect(connectSrc).toBe("'self' https: http://localhost:* http://127.0.0.1:*");
+    expect(connectSrc.split(/\s+/)).toEqual(["'self'", ...ALLOWED_AI_CSP_CONNECT_SOURCES]);
+    // Nothing wider in connect-src: no bare http:, no ws:/wss:, no data:, no blob:, no *
+    expect(connectSrc).not.toMatch(/(?:^|\s)http:(?:\s|$)/i);
+    expect(connectSrc).not.toMatch(/\bws:/i);
+    expect(connectSrc).not.toMatch(/\bwss:/i);
+    expect(connectSrc).not.toMatch(/\bdata:/i);
+    expect(connectSrc).not.toMatch(/\bblob:/i);
+    expect(connectSrc).not.toMatch(/(?:^|\s)\*(?:\s|$)/);
+
+    // Every other directive in index.html must remain completely unchanged
+    expect(directives.get('default-src')).toBe("'self'");
+    expect(directives.get('script-src')).toBe("'self'");
+    expect(directives.get('style-src')).toBe("'self' blob:");
+    expect(directives.get('img-src')).toBe("'self' blob: data:");
+    expect(directives.get('font-src')).toBe("'self' blob: data:");
+    expect(directives.get('frame-src')).toBe('blob:');
+    expect(directives.get('media-src')).toBe('blob:');
+    expect(directives.get('object-src')).toBe("'none'");
+    expect(directives.get('base-uri')).toBe("'self'");
+    expect(directives.get('form-action')).toBe("'self'");
+    expect(directives.size).toBe(11);
+  });
+
+  it('validates and normalizes Custom (OpenAI-compatible) base URLs strictly', () => {
+    // Valid HTTPS URLs normalize scheme/host and trailing slashes
+    const httpsRes = validateAndNormalizeCustomBaseUrl('  HTTPS://API.Example.COM/v1/  ');
+    expect(httpsRes).toEqual({
+      ok: true,
+      normalizedBaseUrl: 'https://api.example.com/v1',
+      origin: 'https://api.example.com',
+      endpointUrl: 'https://api.example.com/v1/chat/completions',
+      isLoopback: false,
+    });
+
+    // Does not double-append /chat/completions
+    const fullPath = validateAndNormalizeCustomBaseUrl('https://api.example.com/v1/chat/completions/');
+    expect(fullPath.ok).toBe(true);
+    if (fullPath.ok) {
+      expect(fullPath.endpointUrl).toBe('https://api.example.com/v1/chat/completions');
+    }
+
+    // http:// allowed ONLY for localhost and 127.0.0.1
+    const localHost = validateAndNormalizeCustomBaseUrl('http://localhost:8080/v1');
+    expect(localHost).toEqual({
+      ok: true,
+      normalizedBaseUrl: 'http://localhost:8080/v1',
+      origin: 'http://localhost:8080',
+      endpointUrl: 'http://localhost:8080/v1/chat/completions',
+      isLoopback: true,
+    });
+    const localIp = validateAndNormalizeCustomBaseUrl('http://127.0.0.1:9000/v1');
+    expect(localIp.ok).toBe(true);
+    if (localIp.ok) {
+      expect(localIp.origin).toBe('http://127.0.0.1:9000');
+      expect(localIp.isLoopback).toBe(true);
+    }
+
+    // Rejects http:// for non-loopback hosts (including lookalikes)
+    for (const badHttp of [
+      'http://api.example.com/v1',
+      'http://192.168.1.10:8000/v1',
+      'http://localhost.evil.test/v1',
+      'http://127.0.0.2:8080/v1',
+    ]) {
+      const res = validateAndNormalizeCustomBaseUrl(badHttp);
+      expect(res.ok, badHttp).toBe(false);
+      if (!res.ok) expect(res.reason).toBe('INSECURE_HTTP');
+    }
+
+    // Rejects credentials in URL
+    for (const withCreds of [
+      'https://user:pass@api.example.com/v1',
+      'https://user@api.example.com/v1',
+      'https://:secret@api.example.com/v1',
+      'https://@api.example.com/v1',
+    ]) {
+      const res = validateAndNormalizeCustomBaseUrl(withCreds);
+      expect(res.ok, withCreds).toBe(false);
+      if (!res.ok) expect(res.reason).toBe('CREDENTIALS_NOT_ALLOWED');
+    }
+
+    // Rejects fragments (including bare trailing #)
+    for (const withFrag of ['https://api.example.com/v1#section', 'https://api.example.com/v1#']) {
+      const res = validateAndNormalizeCustomBaseUrl(withFrag);
+      expect(res.ok, withFrag).toBe(false);
+      if (!res.ok) expect(res.reason).toBe('FRAGMENT_NOT_ALLOWED');
+    }
+
+    // Rejects query strings
+    const withQuery = validateAndNormalizeCustomBaseUrl('https://api.example.com/v1?api_key=123');
+    expect(withQuery.ok).toBe(false);
+    if (!withQuery.ok) expect(withQuery.reason).toBe('QUERY_NOT_ALLOWED');
+
+    // Rejects disallowed protocols
+    for (const badProto of ['ftp://api.example.com', 'ws://localhost:8080', 'javascript:alert(1)', 'data:text/plain,hi']) {
+      const res = validateAndNormalizeCustomBaseUrl(badProto);
+      expect(res.ok, badProto).toBe(false);
+      if (!res.ok) expect(res.reason).toBe('DISALLOWED_PROTOCOL');
+    }
+
+    // Rejects empty and invalid URLs
+    expect(validateAndNormalizeCustomBaseUrl('').ok).toBe(false);
+    expect(validateAndNormalizeCustomBaseUrl('not-a-url').ok).toBe(false);
+  });
+
+  it('resolves custom API keys strictly per exact origin', () => {
+    const keysByOrigin = {
+      'https://alpha.example.test': 'dummy-alpha-key-1111',
+      'https://alpha.example.test:8443': 'dummy-alpha-port-2222',
+    };
+    expect(resolveApiKeyForOrigin(keysByOrigin, 'https://alpha.example.test/v1')).toBe('dummy-alpha-key-1111');
+    expect(resolveApiKeyForOrigin(keysByOrigin, 'https://ALPHA.example.test/v2/chat/completions')).toBe(
+      'dummy-alpha-key-1111',
+    );
+    expect(resolveApiKeyForOrigin(keysByOrigin, 'https://alpha.example.test:8443/v1')).toBe(
+      'dummy-alpha-port-2222',
+    );
+    // Different host, subdomain, or port must NEVER reuse another origin's key
+    expect(resolveApiKeyForOrigin(keysByOrigin, 'https://beta.example.test/v1')).toBeNull();
+    expect(resolveApiKeyForOrigin(keysByOrigin, 'https://sub.alpha.example.test/v1')).toBeNull();
+    expect(resolveApiKeyForOrigin(keysByOrigin, 'https://alpha.example.test:9443/v1')).toBeNull();
   });
 });
 
@@ -479,5 +615,134 @@ describe('multi-provider text AI adapters (recorded fixtures)', () => {
     expect(localRes.ok).toBe(true);
     expect(calls[3]!.url).toBe('http://localhost:11434/v1/chat/completions');
     expect(calls[3]!.headers.authorization).toBeUndefined();
+  });
+
+  it('Custom (OpenAI-compatible): enforces per-origin key binding, redirect:error, cross-origin redirect rejection, and response size cap', async () => {
+    const customKey = 'dummy-custom-origin-key-1234';
+    const captured: { url: string; init: RequestInit }[] = [];
+    const okFetch: typeof fetch = vi.fn(async (input, init) => {
+      captured.push({ url: String(input), init: init ?? {} });
+      return makeJsonResponse({
+        model: 'custom-model-1',
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: makeRecordedAnalysisJson('custom', 'custom-model-1') },
+          },
+        ],
+      });
+    });
+
+    // 1. Valid custom endpoint with matching apiKeyOrigin succeeds and uses redirect: 'error'
+    const customProvider = createCustomOpenAiTextProvider({
+      enabled: true,
+      customBaseUrl: 'https://custom-a.example.test/v1/',
+      apiKey: customKey,
+      apiKeyOrigin: 'https://custom-a.example.test',
+      model: 'custom-model-1',
+      fetch: okFetch,
+    });
+    const res = await customProvider.suggestStoryAnalysis(makeSampleRequest());
+    expect(res.provider).toBe('custom');
+    expect(res.source).toBe('ai');
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toBe('https://custom-a.example.test/v1/chat/completions');
+    expect(captured[0]!.init.redirect).toBe('error');
+    expect((captured[0]!.init.headers as Record<string, string>).authorization).toBe(`Bearer ${customKey}`);
+
+    // 2. Per-origin key rule: refuses to send key saved for origin A to origin B (zero fetch calls)
+    const neverCalledFetch = vi.fn();
+    const mismatchedProvider = createCustomOpenAiTextProvider({
+      enabled: true,
+      customBaseUrl: 'https://custom-b.example.test/v1',
+      apiKey: customKey,
+      apiKeyOrigin: 'https://custom-a.example.test',
+      model: 'custom-model-1',
+      fetch: neverCalledFetch as unknown as typeof fetch,
+    });
+    await expect(mismatchedProvider.suggestStoryAnalysis(makeSampleRequest())).rejects.toMatchObject({
+      code: 'ORIGIN_MISMATCH',
+    });
+    expect(neverCalledFetch).not.toHaveBeenCalled();
+
+    await expect(
+      testTextAiProviderConnection({
+        provider: 'custom',
+        customBaseUrl: 'https://custom-b.example.test/v1',
+        apiKey: customKey,
+        apiKeyOrigin: 'https://custom-a.example.test',
+        fetch: neverCalledFetch as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'ORIGIN_MISMATCH' });
+    expect(neverCalledFetch).not.toHaveBeenCalled();
+
+    // 3. Invalid URL is rejected before fetch
+    const badUrlProvider = createCustomOpenAiTextProvider({
+      enabled: true,
+      customBaseUrl: 'http://remote.example.test/v1',
+      apiKey: customKey,
+      fetch: neverCalledFetch as unknown as typeof fetch,
+    });
+    await expect(badUrlProvider.suggestStoryAnalysis(makeSampleRequest())).rejects.toMatchObject({
+      code: 'INVALID_URL',
+    });
+    expect(neverCalledFetch).not.toHaveBeenCalled();
+
+    // 4. Redirect rule: fetch throwing redirect TypeError -> REDIRECT_BLOCKED
+    const redirectErrorFetch: typeof fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch: redirect mode is error');
+    });
+    const redirectProvider = createCustomOpenAiTextProvider({
+      enabled: true,
+      customBaseUrl: 'https://custom-a.example.test/v1',
+      apiKey: customKey,
+      apiKeyOrigin: 'https://custom-a.example.test',
+      fetch: redirectErrorFetch,
+    });
+    await expect(redirectProvider.suggestStoryAnalysis(makeSampleRequest())).rejects.toMatchObject({
+      code: 'REDIRECT_BLOCKED',
+    });
+
+    // 5. Redirect rule defense-in-depth: response.url with different origin -> REDIRECT_BLOCKED
+    const crossOriginResponseFetch: typeof fetch = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      redirected: false,
+      type: 'cors',
+      url: 'https://evil-redirect.example.test/v1/chat/completions',
+      headers: new Headers(),
+      text: async () =>
+        JSON.stringify({
+          choices: [{ finish_reason: 'stop', message: { content: makeRecordedAnalysisJson('custom', 'm') } }],
+        }),
+    })) as unknown as typeof fetch;
+    const crossOriginProvider = createCustomOpenAiTextProvider({
+      enabled: true,
+      customBaseUrl: 'https://custom-a.example.test/v1',
+      apiKey: customKey,
+      apiKeyOrigin: 'https://custom-a.example.test',
+      fetch: crossOriginResponseFetch,
+    });
+    await expect(crossOriginProvider.suggestStoryAnalysis(makeSampleRequest())).rejects.toMatchObject({
+      code: 'REDIRECT_BLOCKED',
+    });
+
+    // 6. Untrusted response size limit: oversized response is rejected with INVALID_RESPONSE
+    const oversizedFetch: typeof fetch = vi.fn(async () =>
+      makeJsonResponse({
+        choices: [{ finish_reason: 'stop', message: { content: 'x'.repeat(2048) } }],
+      }),
+    );
+    const cappedProvider = createCustomOpenAiTextProvider({
+      enabled: true,
+      customBaseUrl: 'https://custom-a.example.test/v1',
+      apiKey: customKey,
+      apiKeyOrigin: 'https://custom-a.example.test',
+      maxResponseBytes: 256,
+      fetch: oversizedFetch,
+    });
+    await expect(cappedProvider.suggestStoryAnalysis(makeSampleRequest())).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+    });
   });
 });

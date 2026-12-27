@@ -21,7 +21,8 @@ export type SelectableAiProviderId =
   | 'openai'
   | 'google'
   | OpenAiCompatiblePresetId
-  | 'local';
+  | 'local'
+  | 'custom';
 
 export type AiProviderId = SelectableAiProviderId | 'fixture';
 

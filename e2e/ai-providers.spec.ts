@@ -106,9 +106,9 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
   }) => {
     await openSampleBookAndAiTab(page);
 
-    // Self-hosted note is visible in Settings > AI
+    // Shortcut / custom endpoint note is visible in Settings > AI
     await expect(page.locator('#ai-self-hosted-note')).toBeVisible();
-    await expect(page.locator('#ai-self-hosted-note')).toContainText(/self-hosted copy/i);
+    await expect(page.locator('#ai-self-hosted-note')).toContainText(/Custom \(OpenAI-compatible\)/i);
 
     const capturedByUrl = new Map<string, { url: string; headers: Record<string, string> }>();
 
@@ -299,20 +299,134 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     offlineGuard.assertNoBlockedRequests();
   });
 
-  test('passes axe accessibility sweep across all 5 themes for cloud and local AI settings', async ({
+  test('supports Custom (OpenAI-compatible) with URL validation, origin preview, first-request notice, and per-origin key isolation', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSampleBookAndAiTab(page);
+
+    const originARequests: Array<{ headers: Record<string, string> }> = [];
+    const originBRequests: Array<{ headers: Record<string, string> }> = [];
+
+    await page.route('https://custom-a.example.test/v1/chat/completions', async (route) => {
+      const req = route.request();
+      originARequests.push({ headers: req.headers() });
+      const bodyText = req.postData() ?? '';
+      const isAnalysis = bodyText.includes('chapterTextUpToPosition');
+      const content = isAnalysis
+        ? JSON.stringify({
+            provider: 'custom',
+            model: 'custom-alpha-1',
+            source: 'ai',
+            speakerSuggestions: [],
+            characterSuggestions: [
+              {
+                characterId: 'char-rowan',
+                mainName: 'Captain Rowan',
+                descriptionSoFar: 'Custom endpoint description: watches the fog from the pier.',
+              },
+            ],
+          })
+        : 'OK';
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          model: 'custom-alpha-1',
+          choices: [{ finish_reason: 'stop', message: { content } }],
+        }),
+      });
+    });
+
+    await page.route('https://custom-b.example.test/v1/chat/completions', async (route) => {
+      originBRequests.push({ headers: route.request().headers() });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          model: 'custom-beta-1',
+          choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+        }),
+      });
+    });
+
+    await page.locator('#ai-provider-select').selectOption('custom');
+    await expect(page.locator('#ai-custom-config')).toBeVisible();
+
+    // Rejects remote http://, credentials, and fragments
+    await page.locator('#ai-custom-url-input').fill('http://custom-a.example.test/v1');
+    await expect(page.locator('#ai-custom-url-error')).toContainText('HTTPS is required');
+    await page.locator('#ai-custom-url-input').fill('https://user:pass@custom-a.example.test/v1');
+    await expect(page.locator('#ai-custom-url-error')).toContainText('credentials');
+    await page.locator('#ai-custom-url-input').fill('https://custom-a.example.test/v1#frag');
+    await expect(page.locator('#ai-custom-url-error')).toContainText('fragment');
+
+    // Shows normalized final origin BEFORE saving
+    await page.locator('#ai-custom-url-input').fill('HTTPS://Custom-A.Example.Test/v1/');
+    await expect(page.locator('#ai-custom-origin-preview')).toContainText(
+      'Final origin: https://custom-a.example.test',
+    );
+    await page.locator('#ai-save-custom-url').click();
+
+    // Plain notice appears before first request; Enable & Test key stay disabled until confirmed
+    await expect(page.locator('#ai-custom-first-request-notice')).toBeVisible();
+    await expect(page.locator('#ai-custom-notice-text')).toContainText('text you have read so far');
+    await expect(page.locator('#ai-custom-notice-text')).toContainText('https://custom-a.example.test');
+    await expect(page.locator('#ai-enabled-toggle')).toBeDisabled();
+    await expect(page.locator('#ai-test-key')).toBeDisabled();
+
+    // Save model and per-origin key for origin A
+    await page.locator('#ai-model-input').fill('custom-alpha-1');
+    await page.locator('#ai-model-input').dispatchEvent('change');
+    const keyForOriginA = 'dummy-custom-a-9999';
+    await page.locator('#ai-api-key-input').fill(keyForOriginA);
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(page.locator('#ai-saved-key-mask')).toContainText('9999');
+
+    // Confirm notice for origin A -> now Test key and Enable are unlocked
+    await page.locator('#ai-custom-consent-checkbox').check();
+    await expect(page.locator('#ai-test-key')).toBeEnabled();
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    expect(originARequests).toHaveLength(1);
+    expect(originARequests[0]!.headers.authorization).toBe(`Bearer ${keyForOriginA}`);
+
+    await page.screenshot({ path: '/tmp/ai-settings-custom.png' });
+
+    // Switch to a DIFFERENT custom origin B: origin A's key MUST NOT be reused, and notice must be re-confirmed
+    await page.locator('#ai-custom-url-input').fill('https://custom-b.example.test/v1');
+    await page.locator('#ai-save-custom-url').click();
+    await expect(page.locator('#ai-custom-consent-checkbox')).not.toBeChecked();
+    await expect(page.locator('#ai-test-key')).toBeDisabled();
+    await page.locator('#ai-custom-consent-checkbox').check();
+    await expect(page.locator('#ai-saved-key-mask')).toContainText('No API key saved for https://custom-b.example.test');
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    expect(originBRequests).toHaveLength(1);
+    expect(originBRequests[0]!.headers.authorization).toBeUndefined();
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('passes axe accessibility sweep across all 5 themes for cloud, local, and custom AI settings', async ({
     page,
     offlineGuard,
   }, testInfo) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await openSampleBookAndAiTab(page);
 
-    // Switch to Local model so host/port/help/self-hosted-note are all visible for theme contrast sweep
-    await page.locator('#ai-provider-select').selectOption('local');
-    await expect(page.locator('#ai-local-config')).toBeVisible();
+    // Switch to Custom endpoint with a saved URL so URL input, preview, notice, and key form are all visible
+    await page.locator('#ai-provider-select').selectOption('custom');
+    await expect(page.locator('#ai-custom-config')).toBeVisible();
+    await page.locator('#ai-custom-url-input').fill('https://custom-axe.example.test/v1');
+    await page.locator('#ai-save-custom-url').click();
+    await expect(page.locator('#ai-custom-first-request-notice')).toBeVisible();
 
-    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Settings › AI (Local model)', {
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Settings › AI (Custom endpoint)', {
       beforeScan: async (p) => {
-        await expect(p.locator('#ai-local-config')).toBeVisible();
+        await expect(p.locator('#ai-custom-config')).toBeVisible();
+        await expect(p.locator('#ai-custom-first-request-notice')).toBeVisible();
       },
     });
 

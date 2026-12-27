@@ -5,7 +5,7 @@
 import { ANTHROPIC_MODEL_OPTIONS, DEFAULT_ANTHROPIC_MODEL } from './anthropic-models.ts';
 import type { AiProviderId, OpenAiCompatiblePresetId, SelectableAiProviderId } from './types.ts';
 
-export type TextAiProviderGroup = 'direct' | 'openai-compatible' | 'local';
+export type TextAiProviderGroup = 'direct' | 'openai-compatible' | 'local' | 'custom';
 
 export type LocalAiHost = 'localhost' | '127.0.0.1';
 
@@ -69,6 +69,7 @@ export const SELECTABLE_TEXT_AI_PROVIDER_IDS: readonly SelectableAiProviderId[] 
   'xai',
   'together',
   'local',
+  'custom',
 ];
 
 export const TEXT_AI_PROVIDER_OPTIONS: readonly TextAiProviderOption[] = [
@@ -251,23 +252,198 @@ export const TEXT_AI_PROVIDER_OPTIONS: readonly TextAiProviderOption[] = [
     ],
     envVar: 'LOCAL_AI_API_KEY',
   },
+  {
+    id: 'custom',
+    label: 'Custom (OpenAI-compatible)',
+    shortLabel: 'Custom endpoint',
+    group: 'custom',
+    origin: '',
+    endpoint: '',
+    hostLabel: 'your custom endpoint',
+    keyPlaceholder: 'Optional API key for this origin',
+    requiresApiKey: false,
+    defaultModel: 'gpt-4o-mini',
+    suggestedModels: [
+      { id: 'gpt-4o-mini', label: 'gpt-4o-mini (example)' },
+      { id: 'llama-3.3-70b-instruct', label: 'llama-3.3-70b-instruct (example)' },
+    ],
+    envVar: 'CUSTOM_AI_API_KEY',
+  },
 ];
 
-/** Exact `connect-src` entries required in `index.html` for all supported text & image AI providers. */
+/** Exact `connect-src` entries allowed in `index.html` alongside `'self'`. */
 export const ALLOWED_AI_CSP_CONNECT_SOURCES = [
-  'https://api.anthropic.com',
-  'https://api.openai.com',
-  'https://generativelanguage.googleapis.com',
-  'https://api.stability.ai',
-  'https://openrouter.ai',
-  'https://api.groq.com',
-  'https://api.mistral.ai',
-  'https://api.deepseek.com',
-  'https://api.x.ai',
-  'https://api.together.xyz',
+  'https:',
   'http://localhost:*',
   'http://127.0.0.1:*',
 ] as const;
+
+export const EXPECTED_APP_CSP_CONNECT_SRC = ["'self'", ...ALLOWED_AI_CSP_CONNECT_SOURCES].join(' ');
+
+export const MAX_CUSTOM_AI_URL_LENGTH = 2048;
+
+export type CustomEndpointValidationReason =
+  | 'EMPTY'
+  | 'TOO_LONG'
+  | 'INVALID_URL'
+  | 'DISALLOWED_PROTOCOL'
+  | 'INSECURE_HTTP'
+  | 'CREDENTIALS_NOT_ALLOWED'
+  | 'FRAGMENT_NOT_ALLOWED'
+  | 'QUERY_NOT_ALLOWED';
+
+export interface ValidatedCustomEndpoint {
+  readonly ok: true;
+  /** Normalized base URL (lowercase scheme/host, no trailing slash, no credentials/query/fragment). */
+  readonly normalizedBaseUrl: string;
+  /** Exact normalized origin (e.g. `https://api.example.com` or `http://localhost:8080`). */
+  readonly origin: string;
+  /** Chat Completions endpoint URL (`.../chat/completions`). */
+  readonly endpointUrl: string;
+  /** True when using `http://localhost` or `http://127.0.0.1`. */
+  readonly isLoopback: boolean;
+}
+
+export interface InvalidCustomEndpoint {
+  readonly ok: false;
+  readonly reason: CustomEndpointValidationReason;
+  readonly message: string;
+}
+
+export type CustomEndpointValidationResult = ValidatedCustomEndpoint | InvalidCustomEndpoint;
+
+/**
+ * Validates and normalizes a reader-supplied OpenAI-compatible base URL.
+ *
+ * Rules:
+ * - `https://` is required for remote hosts.
+ * - `http://` is allowed ONLY for `localhost` and `127.0.0.1`.
+ * - Credentials (`user:pass@`), fragments (`#...`), and query strings (`?...`) are rejected.
+ */
+export function validateAndNormalizeCustomBaseUrl(rawUrl: unknown): CustomEndpointValidationResult {
+  if (typeof rawUrl !== 'string') {
+    return {
+      ok: false,
+      reason: 'EMPTY',
+      message: 'Enter a base URL (for example, https://api.example.com/v1).',
+    };
+  }
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) {
+    return {
+      ok: false,
+      reason: 'EMPTY',
+      message: 'Enter a base URL (for example, https://api.example.com/v1).',
+    };
+  }
+  if (trimmed.length > MAX_CUSTOM_AI_URL_LENGTH) {
+    return {
+      ok: false,
+      reason: 'TOO_LONG',
+      message: `Base URL is too long (maximum ${MAX_CUSTOM_AI_URL_LENGTH} characters).`,
+    };
+  }
+  if (trimmed.includes('#')) {
+    return {
+      ok: false,
+      reason: 'FRAGMENT_NOT_ALLOWED',
+      message: 'Base URL must not include a # fragment.',
+    };
+  }
+  if (trimmed.includes('?')) {
+    return {
+      ok: false,
+      reason: 'QUERY_NOT_ALLOWED',
+      message: 'Base URL must not include a query string (?).',
+    };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return {
+      ok: false,
+      reason: 'INVALID_URL',
+      message: 'Enter a valid URL starting with https:// (or http://localhost / http://127.0.0.1).',
+    };
+  }
+
+  if (parsed.username !== '' || parsed.password !== '' || /^[a-z][a-z0-9+.-]*:\/\/[^/]*@/i.test(trimmed)) {
+    return {
+      ok: false,
+      reason: 'CREDENTIALS_NOT_ALLOWED',
+      message: 'Base URL must not include credentials (username or password). Save your API key in the key field instead.',
+    };
+  }
+
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return {
+      ok: false,
+      reason: 'DISALLOWED_PROTOCOL',
+      message: 'Only https:// URLs (or http:// for localhost / 127.0.0.1) are allowed.',
+    };
+  }
+
+  const hostname = parsed.hostname.toLowerCase();
+  const isLoopbackHost = hostname === 'localhost' || hostname === '127.0.0.1';
+  if (parsed.protocol === 'http:' && !isLoopbackHost) {
+    return {
+      ok: false,
+      reason: 'INSECURE_HTTP',
+      message: 'HTTPS is required for remote endpoints. HTTP is only allowed for localhost or 127.0.0.1.',
+    };
+  }
+
+  if (!parsed.origin || parsed.origin === 'null') {
+    return {
+      ok: false,
+      reason: 'INVALID_URL',
+      message: 'Enter a valid URL with a host name.',
+    };
+  }
+
+  const origin = parsed.origin;
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  const normalizedBaseUrl = `${origin}${cleanPath}`;
+  const endpointUrl = cleanPath.toLowerCase().endsWith('/chat/completions')
+    ? normalizedBaseUrl
+    : `${normalizedBaseUrl}/chat/completions`;
+
+  return {
+    ok: true,
+    normalizedBaseUrl,
+    origin,
+    endpointUrl,
+    isLoopback: parsed.protocol === 'http:' && isLoopbackHost,
+  };
+}
+
+/**
+ * Returns the saved API key ONLY for the exact normalized origin of `targetUrl`,
+ * never reusing a key saved for a different origin.
+ */
+export function resolveApiKeyForOrigin(
+  keysByOrigin: Readonly<Record<string, string>> | null | undefined,
+  targetUrl: unknown,
+): string | null {
+  if (!keysByOrigin || typeof keysByOrigin !== 'object') {
+    return null;
+  }
+  const validated = validateAndNormalizeCustomBaseUrl(targetUrl);
+  if (!validated.ok) {
+    return null;
+  }
+  if (!Object.prototype.hasOwnProperty.call(keysByOrigin, validated.origin)) {
+    return null;
+  }
+  const value = keysByOrigin[validated.origin];
+  if (typeof value !== 'string') {
+    return null;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
 
 const SELECTABLE_PROVIDER_SET = new Set<string>(SELECTABLE_TEXT_AI_PROVIDER_IDS);
 const OPENAI_COMPATIBLE_SET = new Set<string>(OPENAI_COMPATIBLE_PRESET_IDS);
@@ -363,10 +539,21 @@ export function buildLocalChatCompletionsUrl(host?: unknown, port?: unknown): st
 
 export function getTextAiHostLabel(
   provider: SelectableAiProviderId,
-  localConfig?: { readonly host?: unknown; readonly port?: unknown },
+  localConfig?: {
+    readonly host?: unknown;
+    readonly port?: unknown;
+    readonly customBaseUrl?: unknown;
+  },
 ): string {
   if (provider === 'local') {
     return `your local server (${buildLocalOrigin(localConfig?.host, localConfig?.port)})`;
+  }
+  if (provider === 'custom') {
+    const validated = validateAndNormalizeCustomBaseUrl(localConfig?.customBaseUrl);
+    if (validated.ok) {
+      return `your custom endpoint (${validated.origin})`;
+    }
+    return 'your custom endpoint';
   }
   return getTextAiProviderOption(provider).hostLabel;
 }
