@@ -640,6 +640,7 @@ export function extractCharacterRelations(
   text: string,
   characterPass: CharacterAnalysisPass,
   dialoguePairs: readonly DialoguePairEvidence[],
+  firstSpokeOffsets?: ReadonlyMap<number, number>,
 ): CharacterRelation[] {
   const { mentions, clusters } = characterPass;
   if (!text || clusters.length === 0) {
@@ -666,11 +667,20 @@ export function extractCharacterRelations(
   for (const pair of dialoguePairs) {
     const speakerCluster = clusters[pair.speakerClusterIndex];
     const addresseeCluster = clusters[pair.addresseeClusterIndex];
+    let effectiveOffset = pair.evidenceOffset;
+    if (!pair.isDirectExplicit && firstSpokeOffsets !== undefined) {
+      const speakerFirstSpoke = firstSpokeOffsets.get(pair.speakerClusterIndex);
+      const addresseeFirstSpoke = firstSpokeOffsets.get(pair.addresseeClusterIndex);
+      if (speakerFirstSpoke === undefined || addresseeFirstSpoke === undefined) {
+        continue;
+      }
+      effectiveOffset = Math.max(effectiveOffset, speakerFirstSpoke, addresseeFirstSpoke);
+    }
     if (
       !speakerCluster?.id ||
       !addresseeCluster?.id ||
-      speakerCluster.promotedAtOffset > pair.evidenceOffset ||
-      addresseeCluster.promotedAtOffset > pair.evidenceOffset
+      speakerCluster.promotedAtOffset > effectiveOffset ||
+      addresseeCluster.promotedAtOffset > effectiveOffset
     ) {
       continue;
     }
@@ -678,8 +688,8 @@ export function extractCharacterRelations(
       continue;
     }
     if (
-      isAnonymousDemoClusterAtOffset(pair.speakerClusterIndex, pair.evidenceOffset) ||
-      isAnonymousDemoClusterAtOffset(pair.addresseeClusterIndex, pair.evidenceOffset)
+      isAnonymousDemoClusterAtOffset(pair.speakerClusterIndex, effectiveOffset) ||
+      isAnonymousDemoClusterAtOffset(pair.addresseeClusterIndex, effectiveOffset)
     ) {
       continue;
     }
@@ -689,7 +699,7 @@ export function extractCharacterRelations(
       addresseeCluster.id,
       'talks-to',
       'talks with',
-      pair.evidenceOffset,
+      effectiveOffset,
     );
     recordRelation(
       accumulators,
@@ -697,7 +707,7 @@ export function extractCharacterRelations(
       speakerCluster.id,
       'talks-to',
       'talks with',
-      pair.evidenceOffset,
+      effectiveOffset,
     );
   }
 

@@ -983,6 +983,62 @@ export const ADDRESSEE_PREPOSITIONS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Non-speech action/gaze verbs and nouns that license a following addressee preposition
+ * ("turned to X", "looked at X", "with a nod to X").
+ */
+export const ADDRESSEE_ACTION_VERBS: ReadonlySet<string> = new Set([
+  'turned', 'turns', 'turning',
+  'looked', 'looks', 'looking', 'look',
+  'glanced', 'glances', 'glancing', 'glance',
+  'stared', 'stares', 'staring', 'stare',
+  'gazed', 'gazes', 'gazing', 'gaze',
+  'smiled', 'smiles', 'smiling', 'smile',
+  'nodded', 'nods', 'nodding', 'nod',
+  'bowed', 'bows', 'bowing', 'bow',
+  'beckoned', 'beckons', 'beckoning',
+  'pointed', 'points', 'pointing',
+  'gestured', 'gestures', 'gesturing', 'gesture',
+  'motioned', 'motions', 'motioning',
+  'appealed', 'appeals', 'appealing', 'appeal',
+  'listened', 'listens', 'listening',
+  'leaned', 'leans', 'leaning',
+  'bent', 'bends', 'bending',
+  'faced', 'faces', 'facing',
+  'frowned', 'frowns', 'frowning',
+  'winked', 'winks', 'winking', 'wink',
+  'waved', 'waves', 'waving', 'wave',
+  'signaled', 'signalled', 'signals', 'signaling',
+  'addressed', 'addresses', 'addressing',
+  'spoke', 'spoken', 'speaking',
+  'word', 'words', 'remark', 'reply', 'answer', 'question', 'whisper', 'call', 'cry', 'shout',
+]);
+
+/**
+ * Motion and spatial words that indicate a following `to`/`at`/`toward` introduces a place
+ * or destination rather than a conversational addressee ("returned to <Place>", "arrived at <Place>").
+ */
+export const MOTION_SPATIAL_WORDS: ReadonlySet<string> = new Set([
+  'went', 'go', 'going', 'gone',
+  'came', 'come', 'coming',
+  'walked', 'walk', 'walking',
+  'ran', 'run', 'running',
+  'drove', 'drive', 'driving', 'driven',
+  'rode', 'ride', 'riding', 'ridden',
+  'arrived', 'arrive', 'arriving',
+  'stayed', 'stay', 'staying',
+  'lived', 'live', 'living',
+  'travelled', 'traveled', 'travel', 'travelling', 'traveling',
+  'moved', 'move', 'moving',
+  'hurried', 'hurry', 'hurrying',
+  'rushed', 'rush', 'rushing',
+  'marched', 'march', 'marching',
+  'headed', 'head', 'heading',
+  'carried', 'carry', 'carrying',
+  'brought', 'bring', 'bringing',
+  'bound', 'back', 'home', 'down', 'up', 'out', 'away', 'off',
+]);
+
+/**
  * Speech verbs that explicitly mark a reply to the previous speaker
  * (e.g. `"Yes," replied Clara`, `"No," answered Julian`).
  */
