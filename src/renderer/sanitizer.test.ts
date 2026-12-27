@@ -678,6 +678,101 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     ).toBe('.a { background: image-set("local.png" 1x)');
   });
 
+  it('neutralizes quote-desync CSS bypass payloads while preserving literal CSS strings', () => {
+    // 5 verified quote-desync bypass vectors
+    const fiveVectors: ReadonlyArray<{ name: string; input: string; expected: string }> = [
+      {
+        name: '1. quoted remote url() after content: "url("',
+        input: `.a::before { content: "url("; } .b { background-image: url('https://evil.example/1.png'); }`,
+        expected: `.a::before { content: "url("; } .b { background-image: none; }`,
+      },
+      {
+        name: '2. unquoted remote url() after content: "url("',
+        input: `.a::before { content: "url("; } .b { background-image: url(https://evil.example/2.png); }`,
+        expected: `.a::before { content: "url("; } .b { background-image: none; }`,
+      },
+      {
+        name: '3. @font-face remote url() after content: "url("',
+        input: `.a::before { content: "url("; } @font-face { font-family: "F"; src: url('https://evil.example/3.woff2'); }`,
+        expected: `.a::before { content: "url("; } @font-face { font-family: "F"; src: none; }`,
+      },
+      {
+        name: '4. remote image-set() after content: "src("',
+        input: `.a::before { content: "src("; } .b { background-image: image-set('https://evil.example/4.png' 1x); }`,
+        expected: `.a::before { content: "src("; } .b { background-image: none; }`,
+      },
+      {
+        name: '5. data:image/svg+xml background URI after content: "url("',
+        input: `.a::before { content: "url("; } .b { background-image: url('data:image/svg+xml;base64,PHN2Zz4='); }`,
+        expected: `.a::before { content: "url("; } .b { background-image: none; }`,
+      },
+    ];
+
+    for (const v of fiveVectors) {
+      const cleaned = sanitizeCss(v.input);
+      expect(cleaned, v.name).toBe(v.expected);
+      expect(cleaned, v.name).not.toMatch(/evil\.example|image\/svg\+xml/i);
+    }
+
+    // Single-quoted string desync variants (surviving Loader.replaceCSS)
+    expect(
+      sanitizeCss(`.a::before { content: 'url('; } .b { background-image: url("https://evil.example/sq.png"); }`),
+    ).toBe(`.a::before { content: 'url('; } .b { background-image: none; }`);
+    expect(
+      sanitizeCss(`.a::before { content: 'src('; } .b { background-image: -webkit-image-set("https://evil.example/sq-wk.png" 1x); }`),
+    ).toBe(`.a::before { content: 'src('; } .b { background-image: none; }`);
+
+    // Escaped quotes and trailing escaped backslashes inside strings
+    expect(
+      sanitizeCss(`.a::before { content: "escaped \\" url("; } .b { background: url('https://evil.example/esc1.png'); }`),
+    ).toBe(`.a::before { content: "escaped \\" url("; } .b { background: none; }`);
+    expect(
+      sanitizeCss(`.a::before { content: "url(\\\\"; } .b { background: url('https://evil.example/esc2.png'); }`),
+    ).toBe(`.a::before { content: "url(\\\\"; } .b { background: none; }`);
+
+    // Escaped quote outside strings must not open a fake string and hide following url()
+    expect(
+      sanitizeCss(`.a { x: \\" ; } .b { background: url('https://evil.example/out-esc.png'); }`),
+    ).toBe(`.a { x: \\" ; } .b { background: none; }`);
+
+    // Unclosed strings terminated at unescaped newlines (\n, \r, \f)
+    for (const nl of ['\n', '\r', '\f']) {
+      const cleaned = sanitizeCss(
+        `.a::before { content: "url(${nl}.b { background: url('https://evil.example/nl.png'); }`,
+      );
+      expect(cleaned).toBe(`.a::before { content: "url(${nl}.b { background: none; }`);
+      expect(cleaned).not.toMatch(/evil\.example/i);
+    }
+
+    // @import inside a CSS string is preserved verbatim while a following real @import is stripped
+    expect(
+      sanitizeCss(`.a::before { content: "@import \\"https://evil.example/literal.css\\";"; } @import "https://evil.example/real.css";`),
+    ).toBe(`.a::before { content: "@import \\"https://evil.example/literal.css\\";"; } /* stripped */`);
+    expect(
+      sanitizeCss(`.a::before { content: "@import "; } @import url('https://evil.example/real2.css');`),
+    ).toBe(`.a::before { content: "@import "; } /* stripped */`);
+    // Semicolon inside @import quoted URL does not truncate the stripped rule
+    expect(sanitizeCss(`@import "https://evil.example/a;b.css"; .ok { color: red; }`)).toBe(
+      `/* stripped */ .ok { color: red; }`,
+    );
+
+    // expression() inside a CSS string is preserved verbatim while a following real expression() is neutralized
+    expect(
+      sanitizeCss(`.a::before { content: "expression(1)"; } .b { width: expression(alert(1)); }`),
+    ).toBe(`.a::before { content: "expression(1)"; } .b { width: none; }`);
+    expect(
+      sanitizeCss(`.a::before { content: "expression("; } .b { width: expression(alert(1)); }`),
+    ).toBe(`.a::before { content: "expression("; } .b { width: none; }`);
+
+    // Valid CSS content strings alongside local relative, blob:, and safe raster data: URIs remain intact
+    const validCss =
+      '.note::before { content: "url(keep) src(keep) @import expression(1)"; } ' +
+      '.img { background-image: url("images/local.png"); } ' +
+      '.blob { background-image: url("blob:http://localhost:4173/safe"); } ' +
+      '.png { background-image: url("data:image/png;base64,iVBORw0KGgo="); }';
+    expect(sanitizeCss(validCss)).toBe(validCss);
+  });
+
   it('sanitizes SVG presentation attributes that accept CSS url() values while preserving local fragment references', () => {
     const svg = new FakeElement('svg', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
     const hostileRect = new FakeElement(
