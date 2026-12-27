@@ -6,7 +6,14 @@ import {
   supportsAnthropicEffort,
   type AnthropicModelOption,
 } from './anthropic-models.ts';
-import { validateAiStoryAnalysisResponse } from './fixture-provider.ts';
+import {
+  TextAiProviderError,
+  buildStoryAnalysisPrompt,
+  normalizePositiveInt,
+  parseAndValidateStoryAnalysisJson,
+  redactApiKey,
+  type TextAiProviderErrorCode,
+} from './story-prompt.ts';
 import type {
   AiProvider,
   AiProviderRequestOptions,
@@ -19,6 +26,7 @@ export {
   DEFAULT_ANTHROPIC_MODEL,
   isAnthropicModelId,
   normalizeAnthropicModel,
+  redactApiKey,
   supportsAnthropicEffort,
   type AnthropicModelOption,
 };
@@ -30,49 +38,16 @@ export const DEFAULT_ANTHROPIC_TIMEOUT_MS = 60_000;
 export const TEST_KEY_MAX_TOKENS = 1024;
 export const TEST_KEY_TIMEOUT_MS = 15_000;
 
-export type AnthropicProviderErrorCode =
-  | 'AI_DISABLED'
-  | 'MISSING_API_KEY'
-  | 'BAD_KEY'
-  | 'RATE_LIMIT'
-  | 'OVERLOADED'
-  | 'OFFLINE'
-  | 'TIMEOUT'
-  | 'INVALID_RESPONSE'
-  | 'ABORTED'
-  | 'HTTP_ERROR';
+export type AnthropicProviderErrorCode = TextAiProviderErrorCode;
 
-const ANTHROPIC_KEY_PATTERN = /sk-ant-[A-Za-z0-9_-]+/g;
-
-/**
- * Removes any occurrence of the reader's API key (or Anthropic key token shape)
- * from text before it can appear in errors, UI announcements, or logs.
- */
-export function redactApiKey(text: string, apiKey?: string | null): string {
-  let sanitized = text;
-  const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
-  if (trimmedKey.length > 0) {
-    sanitized = sanitized.split(trimmedKey).join('[REDACTED]');
-  }
-  sanitized = sanitized.replace(ANTHROPIC_KEY_PATTERN, '[REDACTED]');
-  return sanitized;
-}
-
-export class AnthropicProviderError extends Error {
-  readonly code: AnthropicProviderErrorCode;
-  readonly status?: number;
-
+export class AnthropicProviderError extends TextAiProviderError {
   constructor(
     code: AnthropicProviderErrorCode,
     message: string,
     options?: { readonly status?: number | undefined; readonly apiKey?: string | null | undefined },
   ) {
-    super(redactApiKey(message, options?.apiKey));
+    super(code, message, { provider: 'anthropic', status: options?.status, apiKey: options?.apiKey });
     this.name = code === 'ABORTED' ? 'AbortError' : 'AnthropicProviderError';
-    this.code = code;
-    if (options?.status !== undefined) {
-      this.status = options.status;
-    }
   }
 }
 
@@ -111,13 +86,6 @@ export interface TestAnthropicApiKeyResult {
   readonly model: string;
 }
 
-function normalizePositiveInt(value: number | undefined, fallback: number, max: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    return fallback;
-  }
-  return Math.min(Math.floor(value), max);
-}
-
 function buildAnthropicHeaders(apiKey: string): Record<string, string> {
   return {
     'x-api-key': apiKey,
@@ -125,82 +93,6 @@ function buildAnthropicHeaders(apiKey: string): Record<string, string> {
     'anthropic-dangerous-direct-browser-access': 'true',
     'content-type': 'application/json',
   };
-}
-
-const MAX_PROMPT_CHARACTERS = 60;
-const MAX_PROMPT_ALIASES_PER_CHARACTER = 5;
-
-function isLockedHighConfidenceAttribution(
-  attr: AiStoryAnalysisRequest['ruleBasedAttributions'][number] | undefined,
-): boolean {
-  if (!attr) {
-    return false;
-  }
-  const speakerLocked = attr.characterId !== null && attr.confidence === 'high';
-  const addresseeLocked =
-    typeof attr.addresseeCharacterId === 'string' &&
-    attr.addresseeCharacterId.length > 0 &&
-    attr.addresseeConfidence === 'high';
-  return speakerLocked && addresseeLocked;
-}
-
-function selectCompactPromptCharacters(
-  request: AiStoryAnalysisRequest,
-  eligibleAttributions: AiStoryAnalysisRequest['ruleBasedAttributions'],
-): Array<{ readonly id: string; readonly mainName: string; readonly aliases?: readonly string[] }> {
-  const formatCharacter = (c: AiStoryAnalysisRequest['ruleBasedCharacters'][number]) => {
-    const aliases = c.aliases.slice(0, MAX_PROMPT_ALIASES_PER_CHARACTER);
-    return {
-      id: c.id,
-      mainName: c.mainName,
-      ...(aliases.length > 0 ? { aliases } : {}),
-    };
-  };
-
-  if (request.ruleBasedCharacters.length <= MAX_PROMPT_CHARACTERS) {
-    return request.ruleBasedCharacters.map(formatCharacter);
-  }
-
-  const chapterLower = request.chapterTextUpToPosition.toLowerCase();
-  const referencedIds = new Set<string>();
-  for (const attr of eligibleAttributions) {
-    if (attr.characterId) referencedIds.add(attr.characterId);
-    if (attr.addresseeCharacterId) referencedIds.add(attr.addresseeCharacterId);
-  }
-
-  const priorityIds = new Set<string>();
-  for (const ch of request.ruleBasedCharacters) {
-    if (referencedIds.has(ch.id)) {
-      priorityIds.add(ch.id);
-      continue;
-    }
-    const appearsInChapter = [ch.mainName, ...ch.aliases].some((name) => {
-      const trimmed = name.trim().toLowerCase();
-      return trimmed.length > 0 && chapterLower.includes(trimmed);
-    });
-    if (appearsInChapter) {
-      priorityIds.add(ch.id);
-    }
-  }
-
-  if (priorityIds.size < MAX_PROMPT_CHARACTERS) {
-    const remaining = request.ruleBasedCharacters
-      .filter((ch) => !priorityIds.has(ch.id))
-      .sort(
-        (a, b) =>
-          b.mentionCount - a.mentionCount ||
-          a.firstAppearanceOffset - b.firstAppearanceOffset ||
-          a.id.localeCompare(b.id),
-      );
-    for (const ch of remaining) {
-      if (priorityIds.size >= MAX_PROMPT_CHARACTERS) break;
-      priorityIds.add(ch.id);
-    }
-  }
-
-  return request.ruleBasedCharacters
-    .filter((ch) => priorityIds.has(ch.id))
-    .map(formatCharacter);
 }
 
 /**
@@ -213,70 +105,7 @@ export function buildAnthropicStoryAnalysisPrompt(
   request: AiStoryAnalysisRequest,
   model: string,
 ): { readonly system: string; readonly user: string } {
-  const system = [
-    'You are a careful literary assistant helping an e-book reader track characters and dialogue speakers.',
-    'CRITICAL NO-SPOILER RULE: Base every suggestion strictly on the provided chapter text up to the reader\'s current position. Never invent or infer events, names, or facts beyond the provided text.',
-    'Focus on: (1) speakers for quotations the rules left unattributed (speaker: null) or marked low or medium confidence (never override high-confidence rule speakers), (2) addressees (addressee, addresseeCharacterId, addresseeConfidence) for quotations where rules left addressee missing or marked low or medium confidence (never override high-confidence rule addressees, and never set addressee equal to speaker), (3) merges (mergeWithCharacterId) or splits (splitFromCharacterId) of rule-based characters, and (4) a concise one-sentence descriptionSoFar for each character based only on the provided text.',
-    'Return ONLY a single raw JSON object (no markdown fences, no commentary) matching this exact schema:',
-    JSON.stringify({
-      provider: 'anthropic',
-      model,
-      source: 'ai',
-      speakerSuggestions: [
-        {
-          quoteId: 'string (non-empty)',
-          speaker: 'string or null',
-          characterId: 'string or null',
-          confidence: 'high | medium | low',
-          addressee: 'string or null',
-          addresseeCharacterId: 'string or null',
-          addresseeConfidence: 'high | medium | low',
-          rationale: 'short string',
-        },
-      ],
-      characterSuggestions: [
-        {
-          characterId: 'string (non-empty)',
-          mainName: 'string (non-empty)',
-          aliases: ['string'],
-          descriptionSoFar: 'one-sentence spoiler-free description based only on the provided text',
-          mergeWithCharacterId: 'string or null',
-          splitFromCharacterId: 'string or null',
-        },
-      ],
-    }),
-  ].join('\n');
-
-  const attributionByQuoteId = new Map(
-    request.ruleBasedAttributions.map((attr) => [attr.quoteId, attr] as const),
-  );
-  const eligibleQuotations = (request.quotations ?? []).filter(
-    (q) => !isLockedHighConfidenceAttribution(attributionByQuoteId.get(q.id)),
-  );
-  const eligibleAttributions = request.ruleBasedAttributions.filter(
-    (a) => !isLockedHighConfidenceAttribution(a),
-  );
-
-  const payload = {
-    chapterTextUpToPosition: request.chapterTextUpToPosition,
-    quotations: eligibleQuotations.map((q) => ({
-      id: q.id,
-      text: q.text,
-    })),
-    ruleBasedCharacters: selectCompactPromptCharacters(request, eligibleAttributions),
-    ruleBasedAttributions: eligibleAttributions.map((a) => ({
-      quoteId: a.quoteId,
-      speaker: a.speaker,
-      characterId: a.characterId,
-      ...(a.confidence !== undefined ? { confidence: a.confidence } : {}),
-      ...(a.addressee !== undefined ? { addressee: a.addressee } : {}),
-      ...(a.addresseeCharacterId !== undefined ? { addresseeCharacterId: a.addresseeCharacterId } : {}),
-      ...(a.addresseeConfidence !== undefined ? { addresseeConfidence: a.addresseeConfidence } : {}),
-    })),
-  };
-
-  const user = `Analyze this spoiler-free reading prefix and return ONLY the JSON object:\n${JSON.stringify(payload)}`;
-  return { system, user };
+  return buildStoryAnalysisPrompt(request, { provider: 'anthropic', model });
 }
 
 function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null): {
@@ -348,15 +177,6 @@ function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null):
   return { text: combined, model, stopReason };
 }
 
-function stripMarkdownCodeFences(text: string): string {
-  const trimmed = text.trim();
-  const fencedMatch = trimmed.match(/^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i);
-  if (fencedMatch) {
-    return fencedMatch[1]!.trim();
-  }
-  return trimmed;
-}
-
 /**
  * Parses an Anthropic Messages API response envelope and validates the
  * structured JSON answer with `validateAiStoryAnalysisResponse`, rejecting
@@ -367,54 +187,12 @@ export function parseAndValidateAnthropicStoryResponse(
   apiKey?: string | null,
 ): AiStoryAnalysisResponse {
   const { text, stopReason } = extractAnthropicTextContent(envelope, apiKey);
-  const jsonText = stripMarkdownCodeFences(text);
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(jsonText);
-  } catch {
-    if (stopReason === 'max_tokens') {
-      throw new AnthropicProviderError(
-        'INVALID_RESPONSE',
-        'Anthropic reached the output token limit before finishing the JSON response.',
-        { apiKey },
-      );
-    }
-    throw new AnthropicProviderError(
-      'INVALID_RESPONSE',
-      'Anthropic returned an invalid answer (not valid JSON).',
-      { apiKey },
-    );
-  }
-
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new AnthropicProviderError(
-      'INVALID_RESPONSE',
-      'Anthropic returned an invalid answer (expected a JSON object).',
-      { apiKey },
-    );
-  }
-
-  let validated: AiStoryAnalysisResponse;
-  try {
-    validated = validateAiStoryAnalysisResponse(parsed);
-  } catch {
-    throw new AnthropicProviderError(
-      'INVALID_RESPONSE',
-      'Anthropic returned an invalid answer that did not match the expected story analysis format.',
-      { apiKey },
-    );
-  }
-
-  if (validated.provider !== 'anthropic') {
-    throw new AnthropicProviderError(
-      'INVALID_RESPONSE',
-      'Anthropic returned an invalid answer with an unexpected provider value.',
-      { apiKey },
-    );
-  }
-
-  return validated;
+  return parseAndValidateStoryAnalysisJson(text, {
+    provider: 'anthropic',
+    stopReason,
+    apiKey,
+    createError: (code, message, key) => new AnthropicProviderError(code, message, { apiKey: key }),
+  });
 }
 
 function extractAnthropicErrorType(bodyText: string): string | null {

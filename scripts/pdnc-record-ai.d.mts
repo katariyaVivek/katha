@@ -1,4 +1,5 @@
-import type { AiProvider } from '../src/ai/types.ts';
+import type { AiProvider, SelectableAiProviderId } from '../src/ai/types.ts';
+import type { LocalAiHost } from '../src/ai/text-provider-catalog.ts';
 import type { AnalyzeStoryInput, StoryAnalysisResult } from '../src/analysis/types.ts';
 
 export const DEFAULT_ROADMAP_PATH: string;
@@ -13,10 +14,15 @@ export const ROADMAP_M5_MAP_AGREEMENT_UNCHECKED: string;
 export const ROADMAP_M5_MAP_AGREEMENT_CHECKED: string;
 export const M5_MAP_AGREEMENT_TARGET: number;
 
+export const PROVIDER_ENV_VARS: Readonly<Record<SelectableAiProviderId, readonly string[]>>;
+
 export interface RecordPdncArgs {
   corpusDir: string;
+  providerId: SelectableAiProviderId;
   fixturesDir: string;
   model: string;
+  localHost: LocalAiHost;
+  localPort: number;
   novels: string[] | null;
   maxChapters: number | null;
   maxChapterChars: number;
@@ -34,8 +40,11 @@ export interface RecordPdncArgs {
 
 export interface RecordPdncAiOptions {
   corpusDir?: string;
+  providerId?: SelectableAiProviderId;
   fixturesDir?: string;
   model?: string;
+  localHost?: LocalAiHost;
+  localPort?: number;
   apiKey?: string;
   novels?: readonly string[] | null;
   maxChapters?: number | null;
@@ -74,6 +83,7 @@ export interface RecordPdncAiResult {
 
 export interface UpdateBaselineFromReplayedScoresOptions {
   cwd?: string;
+  providerId?: SelectableAiProviderId;
   replayedScoresPath?: string;
   baselinePath?: string;
   scoresDocPath?: string;
@@ -100,6 +110,11 @@ export interface UpdateBaselineFromReplayedScoresResult {
   summaryMarkdown: string;
 }
 
+export function getProviderApiKeyFromEnv(
+  providerId?: SelectableAiProviderId,
+  env?: Readonly<Record<string, string | undefined>>,
+): string;
+export function getDefaultFixturesDirForProvider(providerId?: SelectableAiProviderId): string;
 export function parseRecordArgs(argv?: readonly string[]): RecordPdncArgs;
 export function recordPdncAiFixtures(options?: RecordPdncAiOptions): Promise<RecordPdncAiResult>;
 export function updateBaselineFromReplayedScores(

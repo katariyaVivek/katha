@@ -9,10 +9,16 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } fr
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  DEFAULT_ANTHROPIC_MODEL,
-  createAnthropicAiProvider,
-  redactApiKey,
-} from '../src/ai/anthropic-provider.ts';
+  DEFAULT_LOCAL_AI_HOST,
+  DEFAULT_LOCAL_AI_PORT,
+  DEFAULT_TEXT_AI_PROVIDER,
+  isSelectableAiProviderId,
+  normalizeLocalAiHost,
+  normalizeLocalAiPort,
+  normalizeTextAiModel,
+  providerRequiresApiKey,
+} from '../src/ai/text-provider-catalog.ts';
+import { createTextAiProvider, redactApiKey } from '../src/ai/text-providers.ts';
 import { computeAiRequestKey } from '../src/ai/fixture-provider.ts';
 import { analyzeStory } from '../src/analysis/index.ts';
 import {
@@ -137,10 +143,43 @@ const AI_MAP_BASELINE_METRICS = Object.freeze([
   'pdnc.mapEdgeAgreement.ai.heldOut',
 ]);
 
+export const PROVIDER_ENV_VARS = Object.freeze({
+  anthropic: ['ANTHROPIC_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  google: ['GEMINI_API_KEY', 'GOOGLE_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  groq: ['GROQ_API_KEY'],
+  mistral: ['MISTRAL_API_KEY'],
+  deepseek: ['DEEPSEEK_API_KEY'],
+  xai: ['XAI_API_KEY'],
+  together: ['TOGETHER_API_KEY'],
+  local: ['LOCAL_AI_API_KEY'],
+});
+
+export function getProviderApiKeyFromEnv(providerId = DEFAULT_TEXT_AI_PROVIDER, env = process.env) {
+  const vars = PROVIDER_ENV_VARS[providerId] ?? [];
+  for (const envName of vars) {
+    const raw = env?.[envName];
+    if (typeof raw === 'string' && raw.trim().length > 0) {
+      return raw.trim();
+    }
+  }
+  return '';
+}
+
+export function getDefaultFixturesDirForProvider(providerId = DEFAULT_TEXT_AI_PROVIDER) {
+  return providerId === DEFAULT_TEXT_AI_PROVIDER
+    ? DEFAULT_PDNC_FIXTURES_DIR
+    : join(DEFAULT_PDNC_FIXTURES_DIR, providerId);
+}
+
 export function parseRecordArgs(argv = process.argv.slice(2)) {
   let corpusDir = DEFAULT_CORPUS_DIR;
-  let fixturesDir = DEFAULT_PDNC_FIXTURES_DIR;
-  let model = DEFAULT_ANTHROPIC_MODEL;
+  let providerId = DEFAULT_TEXT_AI_PROVIDER;
+  let fixturesDir = null;
+  let model = null;
+  let localHost = DEFAULT_LOCAL_AI_HOST;
+  let localPort = DEFAULT_LOCAL_AI_PORT;
   let novels = null;
   let maxChapters = null;
   let maxChapterChars = DEFAULT_MAX_CHAPTER_CHARS;
@@ -163,6 +202,42 @@ export function parseRecordArgs(argv = process.argv.slice(2)) {
       resume = true;
     } else if (arg === '--verify-no-secrets') {
       verifyNoSecrets = true;
+    } else if (arg === '--provider') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--') || !isSelectableAiProviderId(next)) {
+        throw new Error(`--provider requires a supported provider ID (got "${next ?? ''}")`);
+      }
+      providerId = next;
+      i += 1;
+    } else if (arg.startsWith('--provider=')) {
+      const value = arg.slice('--provider='.length);
+      if (!value || !isSelectableAiProviderId(value)) {
+        throw new Error(`--provider requires a supported provider ID (got "${value}")`);
+      }
+      providerId = value;
+    } else if (arg === '--local-host') {
+      const next = argv[i + 1];
+      if (!next || next.startsWith('--')) throw new Error('--local-host requires localhost or 127.0.0.1');
+      localHost = normalizeLocalAiHost(next);
+      i += 1;
+    } else if (arg.startsWith('--local-host=')) {
+      const value = arg.slice('--local-host='.length);
+      if (!value) throw new Error('--local-host requires localhost or 127.0.0.1');
+      localHost = normalizeLocalAiHost(value);
+    } else if (arg === '--local-port') {
+      const next = argv[i + 1];
+      const parsed = Number.parseInt(next ?? '', 10);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+        throw new Error('--local-port requires an integer between 1 and 65535');
+      }
+      localPort = normalizeLocalAiPort(parsed);
+      i += 1;
+    } else if (arg.startsWith('--local-port=')) {
+      const parsed = Number.parseInt(arg.slice('--local-port='.length), 10);
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 65535) {
+        throw new Error('--local-port requires an integer between 1 and 65535');
+      }
+      localPort = normalizeLocalAiPort(parsed);
     } else if (arg === '--corpus-dir') {
       const next = argv[i + 1];
       if (!next || next.startsWith('--')) throw new Error('--corpus-dir requires a directory path');
@@ -297,8 +372,11 @@ export function parseRecordArgs(argv = process.argv.slice(2)) {
 
   return {
     corpusDir,
-    fixturesDir,
-    model,
+    providerId,
+    fixturesDir: fixturesDir ?? getDefaultFixturesDirForProvider(providerId),
+    model: model ?? normalizeTextAiModel(providerId, undefined),
+    localHost,
+    localPort,
     novels,
     maxChapters,
     maxChapterChars,
@@ -319,17 +397,24 @@ export function parseRecordArgs(argv = process.argv.slice(2)) {
  * Records chapter-by-chapter AI provider responses for PDNC novels into
  * versioned fixture files under `fixturesDir`.
  *
- * If no custom `provider` is injected and `apiKey` is empty/absent, returns
- * `{ skipped: true, reason: 'no key' }` without making any network calls.
+ * If no custom `provider` is injected and `apiKey` is empty/absent (for providers
+ * that require a key), returns `{ skipped: true, reason: 'no key' }` without
+ * making any network calls.
  */
 export async function recordPdncAiFixtures(options = {}) {
   const corpusDir = options.corpusDir ?? DEFAULT_CORPUS_DIR;
-  const fixturesDir = options.fixturesDir ?? DEFAULT_PDNC_FIXTURES_DIR;
-  const model = options.model ?? DEFAULT_ANTHROPIC_MODEL;
+  const providerId =
+    typeof options.providerId === 'string' && isSelectableAiProviderId(options.providerId)
+      ? options.providerId
+      : DEFAULT_TEXT_AI_PROVIDER;
+  const fixturesDir = options.fixturesDir ?? getDefaultFixturesDirForProvider(providerId);
+  const model = options.model ?? normalizeTextAiModel(providerId, undefined);
+  const localHost = normalizeLocalAiHost(options.localHost);
+  const localPort = normalizeLocalAiPort(options.localPort);
   const apiKey =
     typeof options.apiKey === 'string'
       ? options.apiKey.trim()
-      : (process.env.ANTHROPIC_API_KEY ?? '').trim();
+      : getProviderApiKeyFromEnv(providerId);
   const maxChapters = options.maxChapters ?? null;
   const maxChapterChars = options.maxChapterChars ?? DEFAULT_MAX_CHAPTER_CHARS;
   const maxTokens = options.maxTokens ?? DEFAULT_RECORD_MAX_TOKENS;
@@ -340,9 +425,10 @@ export async function recordPdncAiFixtures(options = {}) {
 
   let baseProvider = options.provider ?? null;
   if (!baseProvider) {
-    if (apiKey.length === 0) {
+    if (providerRequiresApiKey(providerId) && apiKey.length === 0) {
+      const envNames = (PROVIDER_ENV_VARS[providerId] ?? []).join(' or ');
       if (!quiet) {
-        console.log('skipped: no key (ANTHROPIC_API_KEY is not set)');
+        console.log(`skipped: no key (${envNames} is not set)`);
       }
       return {
         skipped: true,
@@ -352,10 +438,13 @@ export async function recordPdncAiFixtures(options = {}) {
         chaptersSkipped: 0,
       };
     }
-    baseProvider = createAnthropicAiProvider({
+    baseProvider = createTextAiProvider({
+      provider: providerId,
       enabled: true,
-      apiKey,
+      apiKey: apiKey || null,
       model,
+      localHost,
+      localPort,
       maxTokens,
       timeoutMs,
       ...(options.fetch ? { fetch: options.fetch } : {}),
@@ -628,6 +717,19 @@ function writeSummaryOutputs(markdown, { reportPath = null, stepSummaryPath = nu
  */
 export function updateBaselineFromReplayedScores(options = {}) {
   const cwd = options.cwd ?? process.cwd();
+  const providerId =
+    typeof options.providerId === 'string' && isSelectableAiProviderId(options.providerId)
+      ? options.providerId
+      : DEFAULT_TEXT_AI_PROVIDER;
+  const isDefaultAnthropic = providerId === DEFAULT_TEXT_AI_PROVIDER;
+  const speakerPrefix = isDefaultAnthropic
+    ? 'pdnc.speakerAccuracy.ai'
+    : `pdnc.speakerAccuracy.ai.${providerId}`;
+  const mapPrefix = isDefaultAnthropic
+    ? 'pdnc.mapEdgeAgreement.ai'
+    : `pdnc.mapEdgeAgreement.ai.${providerId}`;
+  const speakerMetrics = [speakerPrefix, `${speakerPrefix}.dev`, `${speakerPrefix}.heldOut`];
+  const mapMetrics = [mapPrefix, `${mapPrefix}.dev`, `${mapPrefix}.heldOut`];
   const replayedScoresPath = options.replayedScoresPath ?? DEFAULT_SCORE_FILE;
   const baselinePath = options.baselinePath ?? DEFAULT_BASELINE_PATH;
   const scoresDocPath = options.scoresDocPath ?? DEFAULT_SCORES_DOC_PATH;
@@ -650,22 +752,22 @@ export function updateBaselineFromReplayedScores(options = {}) {
   const ruleDev = requireMetricValue(replayed, 'pdnc.speakerAccuracy.dev', replayedScoresPath);
   const ruleHeldOut = requireMetricValue(replayed, 'pdnc.speakerAccuracy.heldOut', replayedScoresPath);
 
-  const aiOverall = requireMetricValue(replayed, 'pdnc.speakerAccuracy.ai', replayedScoresPath);
-  const aiDev = requireMetricValue(replayed, 'pdnc.speakerAccuracy.ai.dev', replayedScoresPath);
-  const aiHeldOut = requireMetricValue(replayed, 'pdnc.speakerAccuracy.ai.heldOut', replayedScoresPath);
+  const aiOverall = requireMetricValue(replayed, speakerMetrics[0], replayedScoresPath);
+  const aiDev = requireMetricValue(replayed, speakerMetrics[1], replayedScoresPath);
+  const aiHeldOut = requireMetricValue(replayed, speakerMetrics[2], replayedScoresPath);
 
-  const prevAiOverall = baseline['pdnc.speakerAccuracy.ai']?.value ?? null;
-  const prevAiDev = baseline['pdnc.speakerAccuracy.ai.dev']?.value ?? null;
-  const prevAiHeldOut = baseline['pdnc.speakerAccuracy.ai.heldOut']?.value ?? null;
+  const prevAiOverall = baseline[speakerMetrics[0]]?.value ?? null;
+  const prevAiDev = baseline[speakerMetrics[1]]?.value ?? null;
+  const prevAiHeldOut = baseline[speakerMetrics[2]]?.value ?? null;
 
   const aiAboveRuleOverall = isBetter(aiOverall, ruleOverall, 'higher');
   const aiAboveRuleDev = isBetter(aiDev, ruleDev, 'higher');
   const aiAboveRuleHeldOut = isBetter(aiHeldOut, ruleHeldOut, 'higher');
 
   const hasMapMetrics =
-    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.ai') &&
-    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.ai.dev') &&
-    Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.ai.heldOut') &&
+    Object.prototype.hasOwnProperty.call(replayed, mapMetrics[0]) &&
+    Object.prototype.hasOwnProperty.call(replayed, mapMetrics[1]) &&
+    Object.prototype.hasOwnProperty.call(replayed, mapMetrics[2]) &&
     Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement') &&
     Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.dev') &&
     Object.prototype.hasOwnProperty.call(replayed, 'pdnc.mapEdgeAgreement.heldOut');
@@ -673,12 +775,12 @@ export function updateBaselineFromReplayedScores(options = {}) {
   const ruleMapOverall = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement'].value : null;
   const ruleMapDev = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.dev'].value : null;
   const ruleMapHeldOut = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.heldOut'].value : null;
-  const aiMapOverall = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.ai'].value : null;
-  const aiMapDev = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.ai.dev'].value : null;
-  const aiMapHeldOut = hasMapMetrics ? replayed['pdnc.mapEdgeAgreement.ai.heldOut'].value : null;
-  const prevAiMapOverall = baseline['pdnc.mapEdgeAgreement.ai']?.value ?? null;
-  const prevAiMapDev = baseline['pdnc.mapEdgeAgreement.ai.dev']?.value ?? null;
-  const prevAiMapHeldOut = baseline['pdnc.mapEdgeAgreement.ai.heldOut']?.value ?? null;
+  const aiMapOverall = hasMapMetrics ? replayed[mapMetrics[0]].value : null;
+  const aiMapDev = hasMapMetrics ? replayed[mapMetrics[1]].value : null;
+  const aiMapHeldOut = hasMapMetrics ? replayed[mapMetrics[2]].value : null;
+  const prevAiMapOverall = baseline[mapMetrics[0]]?.value ?? null;
+  const prevAiMapDev = baseline[mapMetrics[1]]?.value ?? null;
+  const prevAiMapHeldOut = baseline[mapMetrics[2]]?.value ?? null;
 
   const aiMapAboveRuleOverall =
     hasMapMetrics && isBetter(aiMapOverall, ruleMapOverall, 'higher');
@@ -739,8 +841,8 @@ export function updateBaselineFromReplayedScores(options = {}) {
 
   // Raise-only baseline update: never lower an existing baseline score.
   const metricsToRaise = [
-    ...(aiAboveRuleOverall ? AI_SPEAKER_BASELINE_METRICS : []),
-    ...(aiMapAboveRuleOverall ? AI_MAP_BASELINE_METRICS : []),
+    ...(aiAboveRuleOverall ? speakerMetrics : []),
+    ...(aiMapAboveRuleOverall ? mapMetrics : []),
   ];
   const updatedMetrics = [];
   for (const metric of metricsToRaise) {
@@ -771,7 +873,7 @@ export function updateBaselineFromReplayedScores(options = {}) {
 
   let tickedRoadmap = false;
   const roadmapNotes = [];
-  if (aiAboveRuleDev && aiAboveRuleHeldOut) {
+  if (isDefaultAnthropic && aiAboveRuleDev && aiAboveRuleHeldOut) {
     if (!existsSync(roadmapFullPath)) {
       throw new Error(`Missing roadmap file "${roadmapPath}".`);
     }
@@ -797,7 +899,7 @@ export function updateBaselineFromReplayedScores(options = {}) {
     );
   }
 
-  if (hasMapMetrics) {
+  if (isDefaultAnthropic && hasMapMetrics) {
     const m5Met =
       (ruleMapDev >= M5_MAP_AGREEMENT_TARGET && ruleMapHeldOut >= M5_MAP_AGREEMENT_TARGET) ||
       (aiMapDev >= M5_MAP_AGREEMENT_TARGET && aiMapHeldOut >= M5_MAP_AGREEMENT_TARGET);
@@ -848,7 +950,7 @@ async function main() {
   if (args.verifyNoSecrets) {
     const targets = [args.fixturesDir, ...args.checkFiles];
     const { filesChecked } = verifyFilesContainNoSecrets(targets, {
-      apiKey: process.env.ANTHROPIC_API_KEY ?? null,
+      apiKey: getProviderApiKeyFromEnv(args.providerId) || null,
     });
     console.log(`ok: verified ${filesChecked.length} file(s) contain no secrets.`);
     return;
@@ -856,6 +958,7 @@ async function main() {
 
   if (args.applyReplayedScores) {
     updateBaselineFromReplayedScores({
+      providerId: args.providerId,
       replayedScoresPath: args.replayedScoresPath,
       baselinePath: args.baselinePath,
       scoresDocPath: args.scoresDocPath,
@@ -871,8 +974,16 @@ async function main() {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   main().catch((err) => {
-    const rawMessage = err instanceof Error ? err.message : String(err);
-    console.error(redactApiKey(rawMessage, process.env.ANTHROPIC_API_KEY ?? null));
+    let rawMessage = err instanceof Error ? err.message : String(err);
+    for (const vars of Object.values(PROVIDER_ENV_VARS)) {
+      for (const envName of vars) {
+        const key = process.env[envName];
+        if (key) {
+          rawMessage = redactApiKey(rawMessage, key);
+        }
+      }
+    }
+    console.error(rawMessage);
     process.exit(1);
   });
 }
