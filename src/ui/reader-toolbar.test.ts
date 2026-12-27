@@ -20,6 +20,7 @@ interface StubElement {
   getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
   append(...nodes: StubElement[]): void;
+  contains(node: unknown): boolean;
   addEventListener(event: string, listener: (event?: unknown) => void): void;
   focus(): void;
   click(): void;
@@ -91,9 +92,25 @@ function installStubDocument(): {
         },
         append(...nodes: StubElement[]): void {
           for (const node of nodes) {
+            if (node.parentNode) {
+              const idx = node.parentNode.children.indexOf(node);
+              if (idx >= 0) {
+                node.parentNode.children.splice(idx, 1);
+              }
+            }
             node.parentNode = el;
             el.children.push(node);
           }
+        },
+        contains(node: unknown): boolean {
+          let cursor = node as StubElement | null;
+          while (cursor) {
+            if (cursor === el) {
+              return true;
+            }
+            cursor = cursor.parentNode ?? null;
+          }
+          return false;
         },
         addEventListener(event: string, listener: (event?: unknown) => void): void {
           (el.listeners[event] ??= []).push(listener);
@@ -603,3 +620,146 @@ describe('ReaderToolbar.updateNavigationState focus transfer', () => {
     expect(zoomIn.disabled).toBe(true);
   });
 });
+
+describe('ReaderToolbar mobile floating bar', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  function stubMatchMedia(initialMatches: Record<string, boolean>): {
+    setMatches(query: string, matches: boolean): void;
+  } {
+    const states = new Map<string, boolean>(Object.entries(initialMatches));
+    const listeners = new Map<string, Array<(event: { matches: boolean }) => void>>();
+
+    vi.stubGlobal('window', {
+      matchMedia(query: string) {
+        return {
+          get matches() {
+            return states.get(query) ?? false;
+          },
+          addEventListener(_event: string, listener: (event: { matches: boolean }) => void) {
+            (listeners.get(query) ?? (() => {
+              const arr: Array<(event: { matches: boolean }) => void> = [];
+              listeners.set(query, arr);
+              return arr;
+            })()).push(listener);
+          },
+        };
+      },
+    });
+
+    return {
+      setMatches(query: string, matches: boolean) {
+        states.set(query, matches);
+        for (const fn of listeners.get(query) ?? []) {
+          fn({ matches });
+        }
+      },
+    };
+  }
+
+  it('reparents main actions into #reader-floating-bar in mobile mode, supports roving tabindex + arrow keys, and restores desktop order', () => {
+    const dom = installStubDocument();
+    const mql = stubMatchMedia({
+      '(max-width: 56rem)': true,
+      '(max-width: 699px), (max-height: 30rem)': true,
+    });
+    const onMobileModeChange = vi.fn();
+
+    const toolbar = createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onMobileModeChange,
+    });
+
+    const floatingBar = dom.elementsById.get('reader-floating-bar')!;
+    const tocBtn = dom.elementsById.get('toc-toggle')!;
+    const searchBtn = dom.elementsById.get('search-toggle')!;
+    const whosWhoBtn = dom.elementsById.get('whos-who-toggle')!;
+    const readAloudBtn = dom.elementsById.get('read-aloud-toggle')!;
+    const moreBtn = dom.elementsById.get('more-menu-button')!;
+    const moreMenu = dom.elementsById.get('reader-more-menu')!;
+
+    expect(toolbar.isMobileMode()).toBe(true);
+    expect(floatingBar.hidden).toBe(false);
+    expect(floatingBar.getAttribute('role')).toBe('toolbar');
+    expect(floatingBar.getAttribute('aria-label')).toBe('Reader actions');
+
+    // Floating bar holds TOC, Search, Who's who, Read aloud, and More container in order
+    expect(tocBtn.parentNode).toBe(floatingBar);
+    expect(searchBtn.parentNode).toBe(floatingBar);
+    expect(whosWhoBtn.parentNode).toBe(floatingBar);
+    expect(readAloudBtn.parentNode).toBe(floatingBar);
+    expect(moreBtn.parentNode?.parentNode).toBe(floatingBar);
+
+    // Roving tabindex initialized: first button = 0, others = -1
+    expect(tocBtn.tabIndex).toBe(0);
+    expect(searchBtn.tabIndex).toBe(-1);
+    expect(whosWhoBtn.tabIndex).toBe(-1);
+    expect(readAloudBtn.tabIndex).toBe(-1);
+    expect(moreBtn.tabIndex).toBe(-1);
+
+    const dispatchKey = (key: string, target: unknown): { prevented: boolean } => {
+      let prevented = false;
+      const event = {
+        key,
+        target,
+        altKey: false,
+        ctrlKey: false,
+        metaKey: false,
+        preventDefault: () => {
+          prevented = true;
+        },
+        stopPropagation: () => {},
+      };
+      for (const fn of floatingBar.listeners.keydown ?? []) {
+        fn(event);
+      }
+      return { prevented };
+    };
+
+    tocBtn.focus();
+    expect(dispatchKey('ArrowRight', tocBtn).prevented).toBe(true);
+    expect(dom.getActiveElement()).toBe(searchBtn);
+    expect(searchBtn.tabIndex).toBe(0);
+    expect(tocBtn.tabIndex).toBe(-1);
+
+    expect(dispatchKey('End', searchBtn).prevented).toBe(true);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+    expect(moreBtn.tabIndex).toBe(0);
+
+    expect(dispatchKey('ArrowRight', moreBtn).prevented).toBe(true);
+    expect(dom.getActiveElement()).toBe(tocBtn);
+
+    expect(dispatchKey('ArrowLeft', tocBtn).prevented).toBe(true);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+
+    expect(dispatchKey('Home', moreBtn).prevented).toBe(true);
+    expect(dom.getActiveElement()).toBe(tocBtn);
+
+    // Key events originating inside the open More menu must be ignored by toolbar roving nav
+    const layoutItem = dom.elementsById.get('layout-scrolled')!;
+    expect(moreMenu.contains(layoutItem)).toBe(true);
+    layoutItem.focus();
+    expect(dispatchKey('ArrowRight', layoutItem).prevented).toBe(false);
+    expect(dom.getActiveElement()).toBe(layoutItem);
+
+    // Exiting mobile mode restores controls to desktop top bar and clears roving tabindex
+    mql.setMatches('(max-width: 699px), (max-height: 30rem)', false);
+    mql.setMatches('(max-width: 56rem)', false);
+    expect(onMobileModeChange).toHaveBeenCalledWith(false);
+    expect(toolbar.isMobileMode()).toBe(false);
+    expect(floatingBar.hidden).toBe(true);
+    expect(tocBtn.parentNode).not.toBe(floatingBar);
+    expect(tocBtn.tabIndex).toBe(0);
+    expect(searchBtn.tabIndex).toBe(0);
+    expect(whosWhoBtn.tabIndex).toBe(0);
+    expect(readAloudBtn.tabIndex).toBe(0);
+    expect(moreBtn.tabIndex).toBe(0);
+  });
+});
+
