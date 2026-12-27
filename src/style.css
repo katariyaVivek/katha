@@ -570,7 +570,7 @@ main#app:focus-visible {
   border-color: var(--button-primary-bg);
 }
 
-.primary-button:hover:not(:disabled) {
+.button.primary-button:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--button-primary-hover-bg);
   border-color: var(--button-primary-hover-bg);
 }
@@ -581,7 +581,7 @@ main#app:focus-visible {
   border-color: var(--button-border);
 }
 
-.book-actions .primary-button:hover:not(:disabled) {
+.book-actions .primary-button:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--surface-strong);
   border-color: var(--border);
 }
