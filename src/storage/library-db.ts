@@ -16,7 +16,11 @@ import {
   type SceneIllustrationMimeType,
   type SelectableImageProviderId,
 } from '../ai/image-types';
-import type { AiBookCorrections } from '../ai/story-refinement';
+import type {
+  AiBookCorrections,
+  AiDescriptionCorrection,
+  AiRelationCorrection,
+} from '../ai/story-refinement';
 import {
   SELECTABLE_TEXT_AI_PROVIDER_IDS,
   normalizeLocalAiHost,
@@ -27,7 +31,14 @@ import {
   validateAndNormalizeCustomBaseUrl,
   type LocalAiHost,
 } from '../ai/text-provider-catalog';
-import type { AiStoryAnalysisResponse, SelectableAiProviderId } from '../ai/types';
+import type {
+  AiCharacterSuggestion,
+  AiProviderId as StoryAiProviderId,
+  AiSpeakerSuggestion,
+  AiStoryAnalysisResponse,
+  AiSuggestionConfidence,
+  SelectableAiProviderId,
+} from '../ai/types';
 import type { WhosWhoCharacter } from '../analysis/whos-who';
 import type { TextDirection } from '../renderer/contract';
 
@@ -56,6 +67,8 @@ export interface LibraryStorageLimits {
   readonly maxAnalysisCacheEntries: number;
   readonly maxAnalysisCacheEntryBytes: number;
   readonly maxAnalysisCacheBytes: number;
+  readonly maxAiCorrectionsBytesPerBook: number;
+  readonly maxTotalAiCorrectionsBytes: number;
   readonly maxIllustrationsPerBook: number;
   readonly maxTotalIllustrations: number;
   readonly maxIllustrationBytes: number;
@@ -82,6 +95,35 @@ export const ANALYSIS_CACHE_LIMITS = {
   maxTotalBytes: 4 * 1024 * 1024, // 4 MiB
 } as const;
 
+export const AI_CHAPTER_CACHE_LIMITS = {
+  maxIdLength: MAX_STORAGE_ID_LENGTH,
+  maxRequestKeyLength: 128,
+  maxModelLength: 128,
+  maxSpeakerSuggestions: 200,
+  maxCharacterSuggestions: 200,
+  maxAliasesPerCharacter: ANALYSIS_CACHE_LIMITS.maxAliasesPerCharacter,
+  maxQuoteIdLength: MAX_STORAGE_ID_LENGTH,
+  maxNameLength: ANALYSIS_CACHE_LIMITS.maxMainNameLength,
+  maxRationaleLength: 256,
+  maxDescriptionLength: ANALYSIS_CACHE_LIMITS.maxDescriptionLength,
+  maxEntryBytes: ANALYSIS_CACHE_LIMITS.maxEntryBytes, // 64 KiB
+} as const;
+
+export const AI_CORRECTIONS_LIMITS = {
+  maxIdLength: MAX_STORAGE_ID_LENGTH,
+  maxRelationKeyLength: MAX_STORAGE_ID_LENGTH * 2 + 1,
+  maxDescriptionsPerBook: 200,
+  maxRemovedCharactersPerBook: 200,
+  maxRenamedCharactersPerBook: 200,
+  maxUndoneMergesPerBook: 200,
+  maxRelationsPerBook: 400,
+  maxDescriptionLength: ANALYSIS_CACHE_LIMITS.maxDescriptionLength,
+  maxCharacterNameLength: ANALYSIS_CACHE_LIMITS.maxMainNameLength,
+  maxRelationLabelLength: 128,
+  maxBytesPerBook: 64 * 1024, // 64 KiB
+  maxTotalBytes: 1024 * 1024, // 1 MiB
+} as const;
+
 export const DEFAULT_LIBRARY_STORAGE_LIMITS: LibraryStorageLimits = {
   maxTotalBytes: 500 * 1024 * 1024, // 500 MiB
   maxBookCount: 200,
@@ -93,6 +135,8 @@ export const DEFAULT_LIBRARY_STORAGE_LIMITS: LibraryStorageLimits = {
   maxAnalysisCacheEntries: ANALYSIS_CACHE_LIMITS.maxTotalEntries,
   maxAnalysisCacheEntryBytes: ANALYSIS_CACHE_LIMITS.maxEntryBytes,
   maxAnalysisCacheBytes: ANALYSIS_CACHE_LIMITS.maxTotalBytes,
+  maxAiCorrectionsBytesPerBook: AI_CORRECTIONS_LIMITS.maxBytesPerBook,
+  maxTotalAiCorrectionsBytes: AI_CORRECTIONS_LIMITS.maxTotalBytes,
   maxIllustrationsPerBook: 50,
   maxTotalIllustrations: 500,
   maxIllustrationBytes: MAX_SCENE_ILLUSTRATION_BYTES, // 10 MiB
@@ -1043,6 +1087,433 @@ function buildBoundedStoryAnalysisRecord(
   };
 }
 
+type EvictableAnalysisCacheEntry = StoredStoryAnalysisEntry | StoredAiChapterCacheEntry;
+
+function isEvictableAnalysisCacheEntry(entry: unknown): entry is EvictableAnalysisCacheEntry {
+  if (!entry || typeof entry !== 'object') {
+    return false;
+  }
+  const candidate = entry as { key?: unknown; bookId?: unknown; recordKind?: unknown };
+  if (typeof candidate.key !== 'string' || typeof candidate.bookId !== 'string') {
+    return false;
+  }
+  return candidate.recordKind === undefined || candidate.recordKind === 'ai-chapter';
+}
+
+function isAiCorrectionsEntry(entry: unknown): entry is StoredAiBookCorrections {
+  if (!entry || typeof entry !== 'object') {
+    return false;
+  }
+  const candidate = entry as { key?: unknown; bookId?: unknown; recordKind?: unknown };
+  return (
+    typeof candidate.key === 'string' &&
+    typeof candidate.bookId === 'string' &&
+    candidate.recordKind === 'ai-corrections'
+  );
+}
+
+function computeAnalysisCacheEvictions(
+  allEntries: readonly unknown[],
+  record: EvictableAnalysisCacheEntry,
+  limits: LibraryStorageLimits,
+): Set<string> {
+  const compareNewestFirst = (a: EvictableAnalysisCacheEntry, b: EvictableAnalysisCacheEntry): number =>
+    (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || b.key.localeCompare(a.key);
+
+  const otherEntries = allEntries.filter(
+    (entry): entry is EvictableAnalysisCacheEntry =>
+      isEvictableAnalysisCacheEntry(entry) && entry.key !== record.key,
+  );
+  const keysToEvict = new Set<string>();
+
+  // Per-book entry count cap (shared across rule-based and ai-chapter records)
+  const maxPerBook = Math.max(1, limits.maxAnalysisCacheEntriesPerBook);
+  const otherBookEntries = otherEntries
+    .filter((entry) => entry.bookId === record.bookId)
+    .sort(compareNewestFirst);
+  if (otherBookEntries.length >= maxPerBook) {
+    for (const stale of otherBookEntries.slice(maxPerBook - 1)) {
+      keysToEvict.add(stale.key);
+    }
+  }
+
+  // Global entry count and serialized byte caps across all books
+  const maxTotalEntries = Math.max(1, limits.maxAnalysisCacheEntries);
+  const maxTotalBytes = limits.maxAnalysisCacheBytes;
+  const remainingGlobalEntries = otherEntries
+    .filter((entry) => !keysToEvict.has(entry.key))
+    .sort(compareNewestFirst);
+
+  let keptCount = 1; // reserve slot for `record`
+  let keptBytes = estimateSerializedBytes(record);
+  for (const entry of remainingGlobalEntries) {
+    const entryBytes = estimateSerializedBytes(entry);
+    if (keptCount + 1 > maxTotalEntries || keptBytes + entryBytes > maxTotalBytes) {
+      keysToEvict.add(entry.key);
+    } else {
+      keptCount += 1;
+      keptBytes += entryBytes;
+    }
+  }
+
+  return keysToEvict;
+}
+
+function normalizeAiSuggestionConfidence(value: unknown): AiSuggestionConfidence | undefined {
+  return value === 'high' || value === 'medium' || value === 'low' ? value : undefined;
+}
+
+function normalizeAiSpeakerSuggestion(suggestion: AiSpeakerSuggestion): AiSpeakerSuggestion | null {
+  if (!suggestion || typeof suggestion !== 'object') {
+    return null;
+  }
+  const quoteId =
+    typeof suggestion.quoteId === 'string'
+      ? clampMetadataString(suggestion.quoteId, AI_CHAPTER_CACHE_LIMITS.maxQuoteIdLength)
+      : '';
+  if (quoteId.length === 0) {
+    return null;
+  }
+  const speaker =
+    typeof suggestion.speaker === 'string'
+      ? clampMetadataString(suggestion.speaker, AI_CHAPTER_CACHE_LIMITS.maxNameLength) || null
+      : null;
+  const characterId =
+    typeof suggestion.characterId === 'string'
+      ? clampMetadataString(suggestion.characterId, AI_CHAPTER_CACHE_LIMITS.maxIdLength) || null
+      : null;
+  const confidence = normalizeAiSuggestionConfidence(suggestion.confidence);
+  const addressee =
+    suggestion.addressee === null
+      ? null
+      : typeof suggestion.addressee === 'string'
+        ? clampMetadataString(suggestion.addressee, AI_CHAPTER_CACHE_LIMITS.maxNameLength) || null
+        : undefined;
+  const addresseeCharacterId =
+    suggestion.addresseeCharacterId === null
+      ? null
+      : typeof suggestion.addresseeCharacterId === 'string'
+        ? clampMetadataString(suggestion.addresseeCharacterId, AI_CHAPTER_CACHE_LIMITS.maxIdLength) || null
+        : undefined;
+  const addresseeConfidence = normalizeAiSuggestionConfidence(suggestion.addresseeConfidence);
+  const rationale =
+    typeof suggestion.rationale === 'string'
+      ? clampMetadataString(suggestion.rationale, AI_CHAPTER_CACHE_LIMITS.maxRationaleLength)
+      : '';
+
+  return {
+    quoteId,
+    speaker,
+    characterId,
+    ...(confidence !== undefined ? { confidence } : {}),
+    ...(addressee !== undefined ? { addressee } : {}),
+    ...(addresseeCharacterId !== undefined ? { addresseeCharacterId } : {}),
+    ...(addresseeConfidence !== undefined ? { addresseeConfidence } : {}),
+    ...(rationale.length > 0 ? { rationale } : {}),
+  };
+}
+
+function normalizeAiCharacterSuggestion(suggestion: AiCharacterSuggestion): AiCharacterSuggestion | null {
+  if (!suggestion || typeof suggestion !== 'object') {
+    return null;
+  }
+  const characterId =
+    typeof suggestion.characterId === 'string'
+      ? clampMetadataString(suggestion.characterId, AI_CHAPTER_CACHE_LIMITS.maxIdLength)
+      : '';
+  const mainName =
+    typeof suggestion.mainName === 'string'
+      ? clampMetadataString(suggestion.mainName, AI_CHAPTER_CACHE_LIMITS.maxNameLength)
+      : '';
+  if (characterId.length === 0 || mainName.length === 0) {
+    return null;
+  }
+
+  const aliases: string[] = [];
+  if (Array.isArray(suggestion.aliases)) {
+    for (const rawAlias of suggestion.aliases) {
+      if (aliases.length >= AI_CHAPTER_CACHE_LIMITS.maxAliasesPerCharacter) {
+        break;
+      }
+      if (typeof rawAlias !== 'string') {
+        continue;
+      }
+      const clampedAlias = clampMetadataString(rawAlias, AI_CHAPTER_CACHE_LIMITS.maxNameLength);
+      if (clampedAlias.length > 0) {
+        aliases.push(clampedAlias);
+      }
+    }
+  }
+
+  const descriptionSoFar =
+    typeof suggestion.descriptionSoFar === 'string'
+      ? clampMetadataString(suggestion.descriptionSoFar, AI_CHAPTER_CACHE_LIMITS.maxDescriptionLength)
+      : '';
+  const mergeWithCharacterId =
+    suggestion.mergeWithCharacterId === null
+      ? null
+      : typeof suggestion.mergeWithCharacterId === 'string'
+        ? clampMetadataString(suggestion.mergeWithCharacterId, AI_CHAPTER_CACHE_LIMITS.maxIdLength) || undefined
+        : undefined;
+  const splitFromCharacterId =
+    suggestion.splitFromCharacterId === null
+      ? null
+      : typeof suggestion.splitFromCharacterId === 'string'
+        ? clampMetadataString(suggestion.splitFromCharacterId, AI_CHAPTER_CACHE_LIMITS.maxIdLength) || undefined
+        : undefined;
+
+  return {
+    characterId,
+    mainName,
+    ...(aliases.length > 0 ? { aliases } : {}),
+    ...(descriptionSoFar.length > 0 ? { descriptionSoFar } : {}),
+    ...(mergeWithCharacterId !== undefined ? { mergeWithCharacterId } : {}),
+    ...(splitFromCharacterId !== undefined ? { splitFromCharacterId } : {}),
+  };
+}
+
+function normalizeAiStoryProvider(provider: unknown): StoryAiProviderId {
+  return provider === 'fixture' ? 'fixture' : normalizeTextAiProvider(provider);
+}
+
+function buildBoundedAiChapterCacheRecord(
+  base: Omit<StoredAiChapterCacheEntry, 'response'>,
+  rawResponse: AiStoryAnalysisResponse,
+  maxEntryBytes: number,
+): StoredAiChapterCacheEntry {
+  const provider = normalizeAiStoryProvider(rawResponse.provider);
+  const rawModel =
+    typeof rawResponse.model === 'string'
+      ? clampMetadataString(rawResponse.model, AI_CHAPTER_CACHE_LIMITS.maxModelLength)
+      : '';
+  const model = rawModel.length > 0 ? rawModel : 'unknown';
+
+  const speakers: AiSpeakerSuggestion[] = [];
+  if (Array.isArray(rawResponse.speakerSuggestions)) {
+    for (const rawItem of rawResponse.speakerSuggestions) {
+      if (speakers.length >= AI_CHAPTER_CACHE_LIMITS.maxSpeakerSuggestions) {
+        break;
+      }
+      const normalized = normalizeAiSpeakerSuggestion(rawItem);
+      if (normalized) {
+        speakers.push(normalized);
+      }
+    }
+  }
+
+  const characters: AiCharacterSuggestion[] = [];
+  if (Array.isArray(rawResponse.characterSuggestions)) {
+    for (const rawItem of rawResponse.characterSuggestions) {
+      if (characters.length >= AI_CHAPTER_CACHE_LIMITS.maxCharacterSuggestions) {
+        break;
+      }
+      const normalized = normalizeAiCharacterSuggestion(rawItem);
+      if (normalized) {
+        characters.push(normalized);
+      }
+    }
+  }
+
+  const buildRecord = (
+    speakerList: readonly AiSpeakerSuggestion[],
+    characterList: readonly AiCharacterSuggestion[],
+  ): StoredAiChapterCacheEntry => ({
+    ...base,
+    response: {
+      provider,
+      model,
+      source: 'ai',
+      speakerSuggestions: speakerList,
+      characterSuggestions: characterList,
+    },
+  });
+
+  const fullRecord = buildRecord(speakers, characters);
+  if (estimateSerializedBytes(fullRecord) <= maxEntryBytes) {
+    return fullRecord;
+  }
+
+  // First try keeping all characterSuggestions and binary-searching speakerSuggestions.
+  const charsOnlyRecord = buildRecord([], characters);
+  if (estimateSerializedBytes(charsOnlyRecord) <= maxEntryBytes) {
+    let low = 0;
+    let high = speakers.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (estimateSerializedBytes(buildRecord(speakers.slice(0, mid), characters)) <= maxEntryBytes) {
+        low = mid;
+      } else {
+        high = mid - 1;
+      }
+    }
+    return buildRecord(speakers.slice(0, low), characters);
+  }
+
+  // Otherwise drop speakerSuggestions and binary-search characterSuggestions.
+  let low = 0;
+  let high = characters.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (estimateSerializedBytes(buildRecord([], characters.slice(0, mid))) <= maxEntryBytes) {
+      low = mid;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return buildRecord([], characters.slice(0, low));
+}
+
+function normalizeAndValidateAiCorrections(
+  input: SaveAiBookCorrectionsInput,
+  bookId: string,
+  updatedAt: number,
+): StoredAiBookCorrections {
+  const descriptions: Record<string, AiDescriptionCorrection> = {};
+  let descriptionCount = 0;
+  if (input.descriptions && typeof input.descriptions === 'object') {
+    for (const [rawKey, rawValue] of Object.entries(input.descriptions)) {
+      const key = clampMetadataString(rawKey, AI_CORRECTIONS_LIMITS.maxIdLength);
+      if (key.length === 0 || !rawValue || typeof rawValue !== 'object') {
+        continue;
+      }
+      if (rawValue.action !== 'edit' && rawValue.action !== 'remove') {
+        continue;
+      }
+      if (!(key in descriptions)) {
+        descriptionCount += 1;
+        if (descriptionCount > AI_CORRECTIONS_LIMITS.maxDescriptionsPerBook) {
+          throw new LibraryStorageError(
+            'QUOTA_EXCEEDED',
+            `This book has reached its limit of ${AI_CORRECTIONS_LIMITS.maxDescriptionsPerBook} saved AI description corrections.`,
+          );
+        }
+      }
+      if (rawValue.action === 'edit') {
+        const text =
+          typeof rawValue.text === 'string'
+            ? clampMetadataString(rawValue.text, AI_CORRECTIONS_LIMITS.maxDescriptionLength)
+            : '';
+        descriptions[key] = text.length > 0 ? { action: 'edit', text } : { action: 'edit' };
+      } else {
+        descriptions[key] = { action: 'remove' };
+      }
+    }
+  }
+
+  const removedCharacterIds: string[] = [];
+  const seenRemoved = new Set<string>();
+  if (Array.isArray(input.removedCharacterIds)) {
+    for (const rawId of input.removedCharacterIds) {
+      if (typeof rawId !== 'string') {
+        continue;
+      }
+      const id = clampMetadataString(rawId, AI_CORRECTIONS_LIMITS.maxIdLength);
+      if (id.length === 0 || seenRemoved.has(id)) {
+        continue;
+      }
+      if (removedCharacterIds.length >= AI_CORRECTIONS_LIMITS.maxRemovedCharactersPerBook) {
+        throw new LibraryStorageError(
+          'QUOTA_EXCEEDED',
+          `This book has reached its limit of ${AI_CORRECTIONS_LIMITS.maxRemovedCharactersPerBook} removed AI characters.`,
+        );
+      }
+      seenRemoved.add(id);
+      removedCharacterIds.push(id);
+    }
+  }
+
+  const renamedCharacters: Record<string, string> = {};
+  let renamedCount = 0;
+  if (input.renamedCharacters && typeof input.renamedCharacters === 'object') {
+    for (const [rawKey, rawName] of Object.entries(input.renamedCharacters)) {
+      if (typeof rawName !== 'string') {
+        continue;
+      }
+      const key = clampMetadataString(rawKey, AI_CORRECTIONS_LIMITS.maxIdLength);
+      const name = clampMetadataString(rawName, AI_CORRECTIONS_LIMITS.maxCharacterNameLength);
+      if (key.length === 0 || name.length === 0) {
+        continue;
+      }
+      if (!(key in renamedCharacters)) {
+        renamedCount += 1;
+        if (renamedCount > AI_CORRECTIONS_LIMITS.maxRenamedCharactersPerBook) {
+          throw new LibraryStorageError(
+            'QUOTA_EXCEEDED',
+            `This book has reached its limit of ${AI_CORRECTIONS_LIMITS.maxRenamedCharactersPerBook} renamed AI characters.`,
+          );
+        }
+      }
+      renamedCharacters[key] = name;
+    }
+  }
+
+  const undoneMergeIds: string[] = [];
+  const seenUndone = new Set<string>();
+  if (Array.isArray(input.undoneMergeIds)) {
+    for (const rawId of input.undoneMergeIds) {
+      if (typeof rawId !== 'string') {
+        continue;
+      }
+      const id = clampMetadataString(rawId, AI_CORRECTIONS_LIMITS.maxIdLength);
+      if (id.length === 0 || seenUndone.has(id)) {
+        continue;
+      }
+      if (undoneMergeIds.length >= AI_CORRECTIONS_LIMITS.maxUndoneMergesPerBook) {
+        throw new LibraryStorageError(
+          'QUOTA_EXCEEDED',
+          `This book has reached its limit of ${AI_CORRECTIONS_LIMITS.maxUndoneMergesPerBook} undone AI merges.`,
+        );
+      }
+      seenUndone.add(id);
+      undoneMergeIds.push(id);
+    }
+  }
+
+  const relations: Record<string, AiRelationCorrection> = {};
+  let relationCount = 0;
+  if (input.relations && typeof input.relations === 'object') {
+    for (const [rawKey, rawValue] of Object.entries(input.relations)) {
+      const key = clampMetadataString(rawKey, AI_CORRECTIONS_LIMITS.maxRelationKeyLength);
+      if (key.length === 0 || !rawValue || typeof rawValue !== 'object') {
+        continue;
+      }
+      if (rawValue.action !== 'edit' && rawValue.action !== 'remove') {
+        continue;
+      }
+      if (!(key in relations)) {
+        relationCount += 1;
+        if (relationCount > AI_CORRECTIONS_LIMITS.maxRelationsPerBook) {
+          throw new LibraryStorageError(
+            'QUOTA_EXCEEDED',
+            `This book has reached its limit of ${AI_CORRECTIONS_LIMITS.maxRelationsPerBook} saved AI relation corrections.`,
+          );
+        }
+      }
+      if (rawValue.action === 'edit') {
+        const label =
+          typeof rawValue.label === 'string'
+            ? clampMetadataString(rawValue.label, AI_CORRECTIONS_LIMITS.maxRelationLabelLength)
+            : '';
+        relations[key] = label.length > 0 ? { action: 'edit', label } : { action: 'edit' };
+      } else {
+        relations[key] = { action: 'remove' };
+      }
+    }
+  }
+
+  return {
+    key: buildAiCorrectionsKey(bookId),
+    recordKind: 'ai-corrections',
+    bookId,
+    descriptions,
+    removedCharacterIds,
+    renamedCharacters,
+    undoneMergeIds,
+    relations,
+    updatedAt,
+  };
+}
+
 function clampMetadataString(value: string, maxLength: number): string {
   const trimmed = value.trim();
   if (trimmed.length <= maxLength) {
@@ -1231,6 +1702,10 @@ export function createIndexedDbLibraryStore(
       limits?.maxAnalysisCacheEntryBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAnalysisCacheEntryBytes,
     maxAnalysisCacheBytes:
       limits?.maxAnalysisCacheBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAnalysisCacheBytes,
+    maxAiCorrectionsBytesPerBook:
+      limits?.maxAiCorrectionsBytesPerBook ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxAiCorrectionsBytesPerBook,
+    maxTotalAiCorrectionsBytes:
+      limits?.maxTotalAiCorrectionsBytes ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxTotalAiCorrectionsBytes,
     maxIllustrationsPerBook:
       limits?.maxIllustrationsPerBook ?? DEFAULT_LIBRARY_STORAGE_LIMITS.maxIllustrationsPerBook,
     maxTotalIllustrations:
@@ -1956,49 +2431,8 @@ export function createIndexedDbLibraryStore(
           );
           if (existingBook) {
             const store = tx.objectStore(STORE_ANALYSIS_CACHE);
-            const allEntries = await requestToPromise<StoredStoryAnalysisEntry[]>(store.getAll());
-
-            const compareNewestFirst = (a: StoredStoryAnalysisEntry, b: StoredStoryAnalysisEntry): number =>
-              (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || b.key.localeCompare(a.key);
-
-            const otherEntries = allEntries.filter(
-              (entry) =>
-                entry &&
-                typeof entry.key === 'string' &&
-                entry.key !== key &&
-                (entry as { recordKind?: string }).recordKind === undefined,
-            );
-            const keysToEvict = new Set<string>();
-
-            // Per-book entry count cap
-            const maxPerBook = Math.max(1, effectiveLimits.maxAnalysisCacheEntriesPerBook);
-            const otherBookEntries = otherEntries
-              .filter((entry) => entry.bookId === bookId)
-              .sort(compareNewestFirst);
-            if (otherBookEntries.length >= maxPerBook) {
-              for (const stale of otherBookEntries.slice(maxPerBook - 1)) {
-                keysToEvict.add(stale.key);
-              }
-            }
-
-            // Global entry count and serialized byte caps across all books
-            const maxTotalEntries = Math.max(1, effectiveLimits.maxAnalysisCacheEntries);
-            const maxTotalBytes = effectiveLimits.maxAnalysisCacheBytes;
-            const remainingGlobalEntries = otherEntries
-              .filter((entry) => !keysToEvict.has(entry.key))
-              .sort(compareNewestFirst);
-
-            let keptCount = 1; // reserve slot for `record`
-            let keptBytes = estimateSerializedBytes(record);
-            for (const entry of remainingGlobalEntries) {
-              const entryBytes = estimateSerializedBytes(entry);
-              if (keptCount + 1 > maxTotalEntries || keptBytes + entryBytes > maxTotalBytes) {
-                keysToEvict.add(entry.key);
-              } else {
-                keptCount += 1;
-                keptBytes += entryBytes;
-              }
-            }
+            const allEntries = await requestToPromise<unknown[]>(store.getAll());
+            const keysToEvict = computeAnalysisCacheEvictions(allEntries, record, effectiveLimits);
 
             store.put(record);
             for (const staleKey of keysToEvict) {
@@ -2085,41 +2519,73 @@ export function createIndexedDbLibraryStore(
     async saveAiChapterCache(input: SaveAiChapterCacheInput): Promise<StoredAiChapterCacheEntry> {
       try {
         const bookId = typeof input.bookId === 'string' ? input.bookId.trim() : '';
-        if (bookId.length === 0 || bookId.length > ANALYSIS_CACHE_LIMITS.maxIdLength) {
+        if (bookId.length === 0 || bookId.length > AI_CHAPTER_CACHE_LIMITS.maxIdLength) {
           throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache AI chapter analysis: invalid book identifier.');
         }
         if (!Number.isInteger(input.sectionIndex) || input.sectionIndex < 0) {
           throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache AI chapter analysis: invalid section index.');
         }
-        const requestKey = typeof input.requestKey === 'string' ? input.requestKey.trim() : '';
+        const requestKey =
+          typeof input.requestKey === 'string'
+            ? clampMetadataString(input.requestKey, AI_CHAPTER_CACHE_LIMITS.maxRequestKeyLength)
+            : '';
         if (requestKey.length === 0) {
           throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache AI chapter analysis: missing request key.');
+        }
+        if (!input.response || typeof input.response !== 'object') {
+          throw new LibraryStorageError('STORAGE_ERROR', 'Could not cache AI chapter analysis: missing response.');
         }
         const updatedAt =
           typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt)
             ? input.updatedAt
             : Date.now();
-        const record: StoredAiChapterCacheEntry = {
-          key: buildAiChapterCacheKey(bookId, input.sectionIndex),
-          recordKind: 'ai-chapter',
-          bookId,
-          sectionIndex: input.sectionIndex,
-          requestKey,
-          response: input.response,
-          updatedAt,
-        };
+        const maxEntryBytes = Math.min(
+          effectiveLimits.maxAnalysisCacheEntryBytes,
+          effectiveLimits.maxAnalysisCacheBytes,
+        );
+        const record = buildBoundedAiChapterCacheRecord(
+          {
+            key: buildAiChapterCacheKey(bookId, input.sectionIndex),
+            recordKind: 'ai-chapter',
+            bookId,
+            sectionIndex: input.sectionIndex,
+            requestKey,
+            updatedAt,
+          },
+          input.response,
+          maxEntryBytes,
+        );
 
         const db = await openDb();
         const tx = db.transaction([STORE_BOOKS, STORE_ANALYSIS_CACHE], 'readwrite');
         const done = transactionComplete(tx);
-        const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
-          tx.objectStore(STORE_BOOKS).get(bookId) as IDBRequest<StoredBookMetadata | undefined>,
-        );
-        if (existingBook) {
-          tx.objectStore(STORE_ANALYSIS_CACHE).put(record);
+        try {
+          const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
+            tx.objectStore(STORE_BOOKS).get(bookId) as IDBRequest<StoredBookMetadata | undefined>,
+          );
+          if (existingBook) {
+            const store = tx.objectStore(STORE_ANALYSIS_CACHE);
+            const allEntries = await requestToPromise<unknown[]>(store.getAll());
+            const keysToEvict = computeAnalysisCacheEvictions(allEntries, record, effectiveLimits);
+
+            store.put(record);
+            for (const staleKey of keysToEvict) {
+              store.delete(staleKey);
+            }
+          }
+          await done;
+          return record;
+        } catch (err) {
+          done.catch(() => undefined);
+          if (typeof tx.abort === 'function') {
+            try {
+              tx.abort();
+            } catch {
+              // Ignore InvalidStateError if the transaction already finished or aborted.
+            }
+          }
+          throw err;
         }
-        await done;
-        return record;
       } catch (err) {
         throw classifyStorageError(err, 'Could not cache AI chapter analysis in browser storage.');
       }
@@ -2171,36 +2637,65 @@ export function createIndexedDbLibraryStore(
     async saveAiCorrections(input: SaveAiBookCorrectionsInput): Promise<StoredAiBookCorrections> {
       try {
         const bookId = typeof input.bookId === 'string' ? input.bookId.trim() : '';
-        if (bookId.length === 0 || bookId.length > ANALYSIS_CACHE_LIMITS.maxIdLength) {
+        if (bookId.length === 0 || bookId.length > AI_CORRECTIONS_LIMITS.maxIdLength) {
           throw new LibraryStorageError('STORAGE_ERROR', 'Could not save AI corrections: invalid book identifier.');
         }
         const updatedAt =
           typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt)
             ? input.updatedAt
             : Date.now();
-        const record: StoredAiBookCorrections = {
-          key: buildAiCorrectionsKey(bookId),
-          recordKind: 'ai-corrections',
-          bookId,
-          descriptions: { ...input.descriptions },
-          removedCharacterIds: [...input.removedCharacterIds],
-          renamedCharacters: { ...input.renamedCharacters },
-          undoneMergeIds: [...input.undoneMergeIds],
-          relations: { ...input.relations },
-          updatedAt,
-        };
+        const record = normalizeAndValidateAiCorrections(input, bookId, updatedAt);
+        const recordBytes = estimateSerializedBytes(record);
+        if (recordBytes > effectiveLimits.maxAiCorrectionsBytesPerBook) {
+          throw new LibraryStorageError(
+            'QUOTA_EXCEEDED',
+            'Saved AI corrections for this book have reached the browser storage limit. Remove some existing corrections to save new changes.',
+          );
+        }
+        if (recordBytes > effectiveLimits.maxTotalAiCorrectionsBytes) {
+          throw new LibraryStorageError(
+            'QUOTA_EXCEEDED',
+            'Saved AI corrections have reached the browser storage limit. Remove some existing corrections or delete unused books to free space.',
+          );
+        }
 
         const db = await openDb();
         const tx = db.transaction([STORE_BOOKS, STORE_ANALYSIS_CACHE], 'readwrite');
         const done = transactionComplete(tx);
-        const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
-          tx.objectStore(STORE_BOOKS).get(bookId) as IDBRequest<StoredBookMetadata | undefined>,
-        );
-        if (existingBook) {
-          tx.objectStore(STORE_ANALYSIS_CACHE).put(record);
+        try {
+          const existingBook = await requestToPromise<StoredBookMetadata | undefined>(
+            tx.objectStore(STORE_BOOKS).get(bookId) as IDBRequest<StoredBookMetadata | undefined>,
+          );
+          if (existingBook) {
+            const store = tx.objectStore(STORE_ANALYSIS_CACHE);
+            const allEntries = await requestToPromise<unknown[]>(store.getAll());
+            let otherCorrectionsBytes = 0;
+            for (const entry of allEntries) {
+              if (isAiCorrectionsEntry(entry) && entry.key !== record.key) {
+                otherCorrectionsBytes += estimateSerializedBytes(entry);
+              }
+            }
+            if (otherCorrectionsBytes + recordBytes > effectiveLimits.maxTotalAiCorrectionsBytes) {
+              throw new LibraryStorageError(
+                'QUOTA_EXCEEDED',
+                'Saved AI corrections have reached the browser storage limit. Remove some existing corrections or delete unused books to free space.',
+              );
+            }
+            store.put(record);
+          }
+          await done;
+          return record;
+        } catch (err) {
+          done.catch(() => undefined);
+          if (typeof tx.abort === 'function') {
+            try {
+              tx.abort();
+            } catch {
+              // Ignore InvalidStateError if the transaction already finished or aborted.
+            }
+          }
+          throw err;
         }
-        await done;
-        return record;
       } catch (err) {
         throw classifyStorageError(err, 'Could not save AI corrections to browser storage.');
       }

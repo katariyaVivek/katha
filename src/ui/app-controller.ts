@@ -67,6 +67,7 @@ import {
   type TocItem,
 } from '../renderer';
 import {
+  AI_CORRECTIONS_LIMITS,
   ANALYSIS_CACHE_VERSION,
   buildAnnotationsFilename,
   createIndexedDbLibraryStore,
@@ -1716,14 +1717,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
                   (resp.provider === activeProvider && resp.model === activeModel);
                 const cacheKey = `${bookId ?? 'ephemeral'}:${position.sectionIndex}:${activeProvider}:${activeModel}`;
 
-                let rawAiResponse: AiStoryAnalysisResponse | null = null;
                 const memCached = aiChapterMemoryCache.get(cacheKey);
                 if (
                   memCached &&
                   memCached.requestKey === requestKey &&
                   matchesActiveAiConfig(memCached.response)
                 ) {
-                  rawAiResponse = memCached.response;
+                  validatedAiResponse = memCached.response;
                 } else if (bookId && typeof store.getAiChapterCache === 'function') {
                   const dbCached = await store
                     .getAiChapterCache(bookId, position.sectionIndex)
@@ -1736,15 +1736,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
                     dbCached.requestKey === requestKey &&
                     matchesActiveAiConfig(dbCached.response)
                   ) {
-                    rawAiResponse = dbCached.response;
+                    validatedAiResponse = refinementMod.validateAndFilterAiResponse(
+                      request,
+                      dbCached.response,
+                      {
+                        prefixText: prefix.text,
+                      },
+                    );
                     aiChapterMemoryCache.set(cacheKey, {
                       requestKey,
-                      response: dbCached.response,
+                      response: validatedAiResponse,
                     });
                   }
                 }
 
-                if (!rawAiResponse) {
+                if (!validatedAiResponse) {
                   const provider = await resolveAiProvider();
                   if (provider) {
                     const controller = new AbortController();
@@ -1760,15 +1766,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
                         return currentWhosWhoCharacters;
                       }
                       aiRequestCount += 1;
-                      rawAiResponse = response;
-                      aiChapterMemoryCache.set(cacheKey, { requestKey, response });
+                      const filteredResponse = refinementMod.validateAndFilterAiResponse(request, response, {
+                        prefixText: prefix.text,
+                      });
+                      validatedAiResponse = filteredResponse;
+                      aiChapterMemoryCache.set(cacheKey, { requestKey, response: filteredResponse });
                       if (bookId && typeof store.saveAiChapterCache === 'function') {
                         void store
                           .saveAiChapterCache({
                             bookId,
                             sectionIndex: position.sectionIndex,
                             requestKey,
-                            response,
+                            response: filteredResponse,
                           })
                           .catch(() => {});
                       }
@@ -1778,15 +1787,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
                         aiAnalysisAbortController = null;
                       }
                       // Silent fallback to rule-based analysis when offline, aborted, or failing.
-                      rawAiResponse = null;
+                      validatedAiResponse = null;
                     }
                   }
                 }
 
-                if (rawAiResponse) {
-                  validatedAiResponse = refinementMod.validateAndFilterAiResponse(request, rawAiResponse, {
-                    prefixText: prefix.text,
-                  });
+                if (validatedAiResponse) {
                   mergedResult = refinementMod.mergeAiAnalysisWithRules(ruleResult, validatedAiResponse, {
                     prefixText: prefix.text,
                     quotations: allPrefixQuotations,
@@ -1859,21 +1865,49 @@ export function initKathaApp(options?: AppControllerOptions): void {
     return run;
   };
 
+  const clampCorrectionText = (value: string, maxLength: number): string => {
+    const trimmed = value.trim();
+    if (trimmed.length <= maxLength) {
+      return trimmed;
+    }
+    let end = maxLength;
+    const lastCodeUnit = trimmed.charCodeAt(end - 1);
+    if (lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff) {
+      end -= 1;
+    }
+    return trimmed.slice(0, end).trimEnd();
+  };
+
   const applyAiCorrectionAndRerender = async (
     updater: (prev: AiBookCorrections) => AiBookCorrections,
     announcement: string,
   ): Promise<void> => {
-    const next = updater(currentBookCorrections);
-    currentBookCorrections = next;
-    currentBookCorrectionsBookId = activeBookId;
+    const prev = currentBookCorrections;
+    const prevBookId = currentBookCorrectionsBookId;
+    const next = updater(prev);
+    let persisted: AiBookCorrections = next;
     if (activeBookId && typeof store.saveAiCorrections === 'function') {
-      await store
-        .saveAiCorrections({
+      try {
+        const saved = await store.saveAiCorrections({
           bookId: activeBookId,
           ...next,
-        })
-        .catch(() => {});
+        });
+        persisted = {
+          descriptions: saved.descriptions,
+          removedCharacterIds: saved.removedCharacterIds,
+          renamedCharacters: saved.renamedCharacters,
+          undoneMergeIds: saved.undoneMergeIds,
+          relations: saved.relations,
+        };
+      } catch (err) {
+        currentBookCorrections = prev;
+        currentBookCorrectionsBookId = prevBookId;
+        announceError(describeError(err));
+        return;
+      }
     }
+    currentBookCorrections = persisted;
+    currentBookCorrectionsBookId = activeBookId;
     if (activeSession && lastWhosWhoRuleResult && lastWhosWhoAiResponse) {
       const [[whosWhoMod], [, , refinementMod]] = await Promise.all([
         loadWhosWhoAnalysis(),
@@ -1882,7 +1916,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const merged = refinementMod.mergeAiAnalysisWithRules(lastWhosWhoRuleResult, lastWhosWhoAiResponse, {
         prefixText: lastWhosWhoPrefixText,
         quotations: lastWhosWhoQuotations,
-        corrections: next,
+        corrections: persisted,
       });
       currentWhosWhoCharacters = whosWhoMod.buildWhosWhoCharacters(
         merged,
@@ -1900,7 +1934,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     character: WhosWhoCharacter,
     description: string,
   ): Promise<void> => {
-    const trimmed = description.trim();
+    const trimmed = clampCorrectionText(description, AI_CORRECTIONS_LIMITS.maxDescriptionLength);
     if (trimmed.length === 0) {
       await handleRemoveAiDescription(character);
       return;
@@ -1934,7 +1968,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     character: WhosWhoCharacter,
     newName: string,
   ): Promise<void> => {
-    const trimmed = newName.trim();
+    const trimmed = clampCorrectionText(newName, AI_CORRECTIONS_LIMITS.maxCharacterNameLength);
     if (trimmed.length === 0) {
       return;
     }

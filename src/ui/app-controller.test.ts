@@ -7,7 +7,7 @@ import {
 } from '../renderer/contract';
 import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
-import { LibraryStorageError } from '../storage/library-db';
+import { AI_CORRECTIONS_LIMITS, LibraryStorageError } from '../storage/library-db';
 import type { LibraryStore, ReadingPositionStore, StoredBookRecord } from '../storage';
 
 const { createBookRendererMock } = vi.hoisted(() => ({
@@ -79,6 +79,9 @@ let capturedReaderHandlers:
       onDeleteIllustration?: () => void;
       onSelectSavedIllustration?: (illustration: unknown) => void;
       onRemoveSavedIllustration?: (illustration: unknown) => void;
+      onWhosWhoOpen?: () => void;
+      onCorrectAiDescription?: (character: unknown, description: string) => void;
+      onRenameAiCharacter?: (character: unknown, newName: string) => void;
     }
   | undefined;
 let capturedRendererOptions:
@@ -2145,6 +2148,221 @@ describe('initKathaApp search coordination', () => {
       URL.revokeObjectURL = originalRevokeObjectURL;
       (document as unknown as { createElement: typeof originalCreateElement }).createElement = originalCreateElement;
     }
+  });
+
+  it('filters AI provider responses before caching and clamps/synchronizes AI corrections on quota errors', async () => {
+    setupControllerDom();
+    whosWhoOpenState = true;
+
+    const chapterText = 'Nadia Kestrel stood by the lantern. "Hold the rope," Nadia Kestrel called to Tomas Orlov.';
+    const session = {
+      metadata: {
+        title: 'Lantern Coast',
+        authors: ['Mira Solis'],
+      },
+      sections: [{ index: 0, title: 'Chapter 1', href: 'chapter1.xhtml' }],
+      toc: [],
+      sectionCount: 1,
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      typography: DEFAULT_READING_TYPOGRAPHY,
+      currentPosition: () => ({
+        sectionIndex: 0,
+        sectionCount: 1,
+        sectionTitle: 'Chapter 1',
+        characterOffset: chapterText.length,
+      }),
+      goToSection: vi.fn(async () => ({
+        sectionIndex: 0,
+        sectionCount: 1,
+        sectionTitle: 'Chapter 1',
+        characterOffset: chapterText.length,
+      })),
+      goToHref: vi.fn(async () => null),
+      nextSection: vi.fn(async () => null),
+      prevSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      prevPage: vi.fn(async () => null),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      clearSearchHighlights: vi.fn(),
+      onPositionChange: vi.fn(() => () => {}),
+      onContentKeydown: vi.fn(() => () => {}),
+      readPrefixText: vi.fn(async () => ({
+        text: chapterText,
+        sections: [chapterText],
+      })),
+      destroy: vi.fn(),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockReturnValue({
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    } as BookRenderer);
+
+    const savedAiChapters: Array<{ response: { speakerSuggestions: readonly unknown[]; characterSuggestions: readonly unknown[] } }> = [];
+    const savedCorrectionPayloads: Array<{
+      descriptions: Record<string, { action: string; text?: string }>;
+      renamedCharacters: Record<string, string>;
+    }> = [];
+    let rejectNextCorrectionSave = false;
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'book-ai-ctrl',
+          title: 'Lantern Coast',
+          authors: ['Mira Solis'],
+          fileName: 'lantern.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ]),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'book-ai-ctrl',
+          title: 'Lantern Coast',
+          authors: ['Mira Solis'],
+          fileName: 'lantern.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(16),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => ({
+        key: 'ai' as const,
+        enabled: true,
+        provider: 'anthropic' as const,
+        apiKey: 'test-key-1234',
+        model: 'claude-3-5-haiku-latest',
+        updatedAt: 1,
+      })),
+      getAiChapterCache: vi.fn(async () => null),
+      saveAiChapterCache: vi.fn(async (input) => {
+        savedAiChapters.push(input);
+        return {
+          key: `ai-chapter:${input.bookId}:${input.sectionIndex}`,
+          recordKind: 'ai-chapter' as const,
+          ...input,
+          updatedAt: 1,
+        };
+      }),
+      getAiCorrections: vi.fn(async () => null),
+      saveAiCorrections: vi.fn(async (input) => {
+        if (rejectNextCorrectionSave) {
+          throw new LibraryStorageError('QUOTA_EXCEEDED', 'Saved AI corrections have reached the browser storage limit.');
+        }
+        savedCorrectionPayloads.push({
+          descriptions: { ...input.descriptions },
+          renamedCharacters: { ...input.renamedCharacters },
+        });
+        return {
+          key: `ai-corrections:${input.bookId}`,
+          recordKind: 'ai-corrections' as const,
+          ...input,
+          updatedAt: 1,
+        };
+      }),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    const aiProviderFactory = vi.fn(() => ({
+      id: 'anthropic' as const,
+      displayName: 'Mock AI',
+      suggestStoryAnalysis: vi.fn(async () => ({
+        provider: 'anthropic' as const,
+        model: 'claude-3-5-haiku-latest',
+        source: 'ai' as const,
+        speakerSuggestions: [
+          {
+            quoteId: 'nonexistent-quote-id',
+            speaker: 'Invented Ghost',
+            characterId: 'ghost-char-id',
+            confidence: 'high' as const,
+          },
+        ],
+        characterSuggestions: [
+          {
+            characterId: 'ghost-char-id',
+            mainName: 'Invented Ghost',
+            descriptionSoFar: 'Secret villain from a future chapter.',
+          },
+        ],
+      })),
+    }));
+
+    initKathaApp({ store, positionStore, aiProviderFactory });
+    await vi.waitFor(() => {
+      expect(capturedLibraryHandlers).toBeDefined();
+    });
+
+    capturedLibraryHandlers!.onReadBook('book-ai-ctrl');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBeGreaterThan(0);
+    });
+    capturedReaderHandlers!.onWhosWhoOpen?.();
+    await vi.waitFor(() => {
+      expect(savedAiChapters.length).toBe(1);
+    });
+
+    // Unvalidated/ungrounded suggestions must be filtered out before saveAiChapterCache is called
+    expect(savedAiChapters[0]!.response.speakerSuggestions).toEqual([]);
+    expect(savedAiChapters[0]!.response.characterSuggestions).toEqual([]);
+
+    // Oversized description and rename strings are clamped before persisting
+    const targetCharacter = {
+      id: 'char-nadia',
+      mainName: 'Nadia Kestrel',
+      aliases: [],
+      firstAppearanceOffset: 0,
+      lastAppearanceOffset: 10,
+      mentionCount: 2,
+      firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+      lastAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+    };
+    const longDescription = 'd'.repeat(AI_CORRECTIONS_LIMITS.maxDescriptionLength + 40);
+    capturedReaderHandlers!.onCorrectAiDescription?.(targetCharacter, longDescription);
+    await vi.waitFor(() => {
+      expect(savedCorrectionPayloads.length).toBe(1);
+    });
+    expect(savedCorrectionPayloads[0]!.descriptions['char-nadia']?.text?.length).toBe(
+      AI_CORRECTIONS_LIMITS.maxDescriptionLength,
+    );
+
+    // When saveAiCorrections rejects with QUOTA_EXCEEDED, report error and keep in-memory state synced with persisted state
+    rejectNextCorrectionSave = true;
+    errorCalls.length = 0;
+    const longRename = 'r'.repeat(AI_CORRECTIONS_LIMITS.maxCharacterNameLength + 30);
+    capturedReaderHandlers!.onRenameAiCharacter?.(targetCharacter, longRename);
+    await vi.waitFor(() => {
+      expect(errorCalls.length).toBeGreaterThan(0);
+    });
+    expect(errorCalls[0]).toContain('storage limit');
+
+    // A subsequent valid edit must NOT contain the failed rename from the rejected write
+    rejectNextCorrectionSave = false;
+    capturedReaderHandlers!.onCorrectAiDescription?.(targetCharacter, 'Lantern keeper.');
+    await vi.waitFor(() => {
+      expect(savedCorrectionPayloads.length).toBe(2);
+    });
+    expect(savedCorrectionPayloads[1]!.descriptions['char-nadia']).toEqual({
+      action: 'edit',
+      text: 'Lantern keeper.',
+    });
+    expect(savedCorrectionPayloads[1]!.renamedCharacters).toEqual({});
   });
 
   it('sets busy state, announces generation start, guards duplicate clicks, and clears busy on error or cancellation', async () => {

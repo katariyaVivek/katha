@@ -7,6 +7,8 @@ export {
   type ExportAnnotationsInput,
 } from './annotations-export';
 export {
+  AI_CHAPTER_CACHE_LIMITS,
+  AI_CORRECTIONS_LIMITS,
   ANALYSIS_CACHE_LIMITS,
   ANALYSIS_CACHE_VERSION,
   BOOKMARK_LIMITS,
