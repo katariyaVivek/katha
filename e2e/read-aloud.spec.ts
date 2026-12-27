@@ -1623,4 +1623,226 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
       .poll(async () => (await inspectActiveHighlight(page)).text)
       .toContain('Paragraph 6 describes');
   });
+
+  test('preserves >= 4.5:1 contrast on nested inline elements and links in active EPUB 3 SMIL highlights across high-contrast and forced-colors, and honors Highlight Off under forced colors', async ({
+    page,
+  }) => {
+    const createSmilInlineContrastEpub = (): Buffer => {
+      const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+      const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-cccc-4222-8333-444444444444</dc:identifier>
+    <dc:title>SMIL Inline Contrast Book</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="media:active-class">-epub-media-overlay-active</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml" media-overlay="smil1"/>
+    <item id="smil1" href="chapter1.smil" media-type="application/smil+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+      const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Inline Signals</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+      const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: Inline Signals</title></head>
+  <body>
+    <p id="p1">Active SMIL sentence with <em id="inline-em">emphasized text</em>, <strong id="inline-strong">strong text</strong>, <span id="inline-span">plain span</span>, and <a id="inline-link" href="#note1">a link with <em id="inline-link-em">nested emphasis</em></a>.</p>
+    <p id="note1">Non-highlighted reference paragraph with <em id="plain-em">normal emphasis</em> and <a id="plain-link" href="#p1">normal link</a>.</p>
+  </body>
+</html>`;
+
+      const smil1 = `<?xml version="1.0" encoding="UTF-8"?>
+<smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0">
+  <body>
+    <par id="par1">
+      <text src="chapter1.xhtml#p1"/>
+    </par>
+  </body>
+</smil>`;
+
+      return buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.smil', data: smil1, method: ZIP_METHOD_DEFLATE },
+      ]);
+    };
+
+    const inspectSmilInlineMetrics = async () => {
+      for (const frame of page.frames()) {
+        if (!frame.url().startsWith('blob:')) continue;
+        try {
+          const result = await frame.evaluate(() => {
+            const active = document.querySelector<HTMLElement>('#p1.-epub-media-overlay-active');
+            if (!active) return null;
+
+            const parseRgba = (color: string): [number, number, number, number] => {
+              const match = color.match(/rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:[,/\s]+([\d.]+))?\s*\)/i);
+              if (!match) {
+                throw new Error(`Unexpected CSS color format: ${color}`);
+              }
+              return [
+                Number(match[1]),
+                Number(match[2]),
+                Number(match[3]),
+                match[4] !== undefined ? Number(match[4]) : 1,
+              ];
+            };
+
+            const relativeLuminance = (r: number, g: number, b: number): number => {
+              const channel = (v: number): number => {
+                const srgb = v / 255;
+                return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+              };
+              return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
+            };
+
+            const contrastRatio = (
+              fg: [number, number, number, number],
+              bg: [number, number, number, number],
+            ): number => {
+              const l1 = relativeLuminance(fg[0], fg[1], fg[2]);
+              const l2 = relativeLuminance(bg[0], bg[1], bg[2]);
+              return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+            };
+
+            const resolveOpaqueBackground = (el: Element): [number, number, number, number] => {
+              let current: Element | null = el;
+              while (current) {
+                const rgba = parseRgba(getComputedStyle(current).backgroundColor);
+                if (rgba[3] > 0) return rgba;
+                current = current.parentElement;
+              }
+              return [0, 0, 0, 0];
+            };
+
+            const activeStyle = getComputedStyle(active);
+            const activeBg = resolveOpaqueBackground(active);
+            const measure = (id: string) => {
+              const el = document.getElementById(id);
+              if (!el) throw new Error(`Missing element #${id}`);
+              const cs = getComputedStyle(el);
+              const fg = parseRgba(cs.color);
+              const bg = resolveOpaqueBackground(el);
+              return {
+                color: cs.color,
+                backgroundColor: cs.backgroundColor,
+                contrast: contrastRatio(fg, bg),
+              };
+            };
+
+            return {
+              activeBackgroundColor: activeStyle.backgroundColor,
+              activeBgAlpha: parseRgba(activeStyle.backgroundColor)[3],
+              activeOutlineStyle: activeStyle.outlineStyle,
+              activeTextDecorationLine: activeStyle.textDecorationLine,
+              containerContrast: contrastRatio(parseRgba(activeStyle.color), activeBg),
+              em: measure('inline-em'),
+              strong: measure('inline-strong'),
+              span: measure('inline-span'),
+              link: measure('inline-link'),
+              linkEm: measure('inline-link-em'),
+              plainNoteBg: getComputedStyle(document.getElementById('note1')!).backgroundColor,
+            };
+          });
+          if (result) return result;
+        } catch {
+          // Frame may be navigating
+        }
+      }
+      return null;
+    };
+
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'smil-inline-contrast.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createSmilInlineContrastEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'SMIL Inline Contrast Book' })).toBeVisible();
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect.poll(async () => await inspectSmilInlineMetrics()).not.toBeNull();
+
+    // 1. High Contrast theme: container and all nested inline elements/links achieve >= 4.5:1 contrast
+    await page.locator('#typography-toggle').click();
+    await page.locator('#typography-theme').selectOption('high-contrast');
+    await page.locator('#typography-toggle').click();
+
+    await expect
+      .poll(async () => (await inspectSmilInlineMetrics())?.em.contrast ?? 0)
+      .toBeGreaterThanOrEqual(4.5);
+    const highContrast = (await inspectSmilInlineMetrics())!;
+    expect(highContrast.activeBgAlpha).toBeGreaterThan(0);
+    expect(highContrast.containerContrast).toBeGreaterThanOrEqual(4.5);
+    expect(highContrast.em.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(highContrast.strong.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(highContrast.span.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(highContrast.link.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(highContrast.linkEm.contrast).toBeGreaterThanOrEqual(4.5);
+    expect(highContrast.plainNoteBg).toBe('rgba(0, 0, 0, 0)');
+
+    // 2. Forced-colors light and dark modes: >= 4.5:1 contrast on container and all inline descendants
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      await expect
+        .poll(async () => (await inspectSmilInlineMetrics())?.em.contrast ?? 0)
+        .toBeGreaterThanOrEqual(4.5);
+      const forcedActive = (await inspectSmilInlineMetrics())!;
+      expect(forcedActive.activeBgAlpha, `forced-colors ${colorScheme} should paint active bg`).toBeGreaterThan(0);
+      expect(forcedActive.containerContrast, `forced-colors ${colorScheme} container`).toBeGreaterThanOrEqual(4.5);
+      expect(forcedActive.em.contrast, `forced-colors ${colorScheme} em`).toBeGreaterThanOrEqual(4.5);
+      expect(forcedActive.strong.contrast, `forced-colors ${colorScheme} strong`).toBeGreaterThanOrEqual(4.5);
+      expect(forcedActive.span.contrast, `forced-colors ${colorScheme} span`).toBeGreaterThanOrEqual(4.5);
+      expect(forcedActive.link.contrast, `forced-colors ${colorScheme} a`).toBeGreaterThanOrEqual(4.5);
+      expect(forcedActive.linkEm.contrast, `forced-colors ${colorScheme} a > em`).toBeGreaterThanOrEqual(4.5);
+    }
+
+    // 3. Highlight Off ('none') suppresses active highlight painting under forced colors (light and dark)
+    const highlightSelect = page.locator('#read-aloud-highlight-style');
+    await expect(highlightSelect).toBeVisible();
+    await highlightSelect.selectOption('none');
+
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      await expect
+        .poll(async () => (await inspectSmilInlineMetrics())?.activeBgAlpha ?? 1)
+        .toBe(0);
+      const forcedOff = (await inspectSmilInlineMetrics())!;
+      expect(forcedOff.activeBgAlpha).toBe(0);
+      expect(forcedOff.activeOutlineStyle).toBe('none');
+      expect(forcedOff.activeTextDecorationLine).toBe('none');
+    }
+  });
 });

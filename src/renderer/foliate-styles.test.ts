@@ -270,4 +270,71 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
       }
     }
   });
+
+  it('styles inline descendants inside active read-aloud highlights for high-contrast, prefers-contrast: more, and forced-colors while excluding word highlight spans', () => {
+    const highContrastCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, 'high-contrast');
+    const forcedColorsIdx = highContrastCss.indexOf('@media (forced-colors: active)');
+    expect(forcedColorsIdx).toBeGreaterThan(-1);
+
+    const highContrastExplicit = highContrastCss.slice(0, forcedColorsIdx);
+    const highContrastForced = highContrastCss.slice(forcedColorsIdx);
+
+    // Explicit high-contrast theme styles inline descendants and links with highlight foreground (#000000)
+    // and excludes word highlight spans so word highlights retain their own palette.
+    expect(highContrastExplicit).toMatch(
+      /:is\([^)]*\.-epub-media-overlay-active\)\s*:is\([^)]*em[^)]*strong[^)]*a:any-link,\s*a:visited\):not\(\[data-katha-read-aloud-word="true"\]\)\s*\{\s*color:\s*#000000\s*!important;\s*text-decoration-color:\s*#000000\s*!important;\s*\}/,
+    );
+    const hcDescendantIdx = highContrastExplicit.indexOf(':not([data-katha-read-aloud-word="true"])');
+    const hcWordIdx = highContrastExplicit.indexOf('span[data-katha-read-aloud-word="true"]');
+    expect(hcDescendantIdx).toBeGreaterThan(-1);
+    expect(hcWordIdx).toBeGreaterThan(hcDescendantIdx);
+
+    // Forced-colors mode styles inline descendants with forced-color-adjust: none and HighlightText
+    expect(highContrastForced).toMatch(
+      /:is\([^)]*\.-epub-media-overlay-active\)\s*:is\([^)]*em[^)]*strong[^)]*a:any-link,\s*a:visited\):not\(\[data-katha-read-aloud-word="true"\]\)\s*\{\s*forced-color-adjust:\s*none;\s*color:\s*HighlightText\s*!important;\s*text-decoration-color:\s*HighlightText\s*!important;\s*\}/,
+    );
+    const fcDescendantIdx = highContrastForced.indexOf(':not([data-katha-read-aloud-word="true"])');
+    const fcWordIdx = highContrastForced.indexOf('span[data-katha-read-aloud-word="true"]');
+    expect(fcDescendantIdx).toBeGreaterThan(-1);
+    expect(fcWordIdx).toBeGreaterThan(fcDescendantIdx);
+
+    // Unthemed prefers-contrast: more blocks also style inline descendants with #000000
+    const unthemedCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+    const prefersContrastIdx = unthemedCss.indexOf('@media (prefers-contrast: more)');
+    const unthemedForcedIdx = unthemedCss.indexOf('@media (forced-colors: active)');
+    expect(prefersContrastIdx).toBeGreaterThan(-1);
+    expect(unthemedForcedIdx).toBeGreaterThan(prefersContrastIdx);
+
+    const prefersContrastSection = unthemedCss.slice(prefersContrastIdx, unthemedForcedIdx);
+    const prefersContrastDescendantMatches = prefersContrastSection.match(
+      /:is\([^)]*\.-epub-media-overlay-active\)\s*:is\([^)]*a:any-link,\s*a:visited\):not\(\[data-katha-read-aloud-word="true"\]\)\s*\{\s*color:\s*#000000\s*!important;\s*text-decoration-color:\s*#000000\s*!important;\s*\}/g,
+    );
+    expect(prefersContrastDescendantMatches).toHaveLength(2);
+  });
+
+  it('suppresses active read-aloud highlight rules in forced-colors and prefers-contrast: more when readAloudHighlightStyle is none', () => {
+    for (const theme of [undefined, 'light', 'dark', 'high-contrast'] as const) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, theme, 'none');
+      const forcedColorsIdx = css.indexOf('@media (forced-colors: active)');
+      expect(forcedColorsIdx).toBeGreaterThan(-1);
+
+      const forcedColorsSection = css.slice(forcedColorsIdx);
+      expect(forcedColorsSection).not.toContain('background-color: Highlight !important;');
+      expect(forcedColorsSection).not.toContain('color: HighlightText !important;');
+      expect(forcedColorsSection).not.toContain('forced-color-adjust: none;');
+      expect(forcedColorsSection).toContain('background-color: transparent !important;');
+      expect(forcedColorsSection).toContain('outline: none !important;');
+      expect(forcedColorsSection).toContain('text-decoration-line: none !important;');
+
+      if (theme === undefined) {
+        const prefersContrastIdx = css.indexOf('@media (prefers-contrast: more)');
+        expect(prefersContrastIdx).toBeGreaterThan(-1);
+        const prefersContrastSection = css.slice(prefersContrastIdx, forcedColorsIdx);
+        expect(prefersContrastSection).not.toContain('background-color: #ffea00 !important;');
+        expect(prefersContrastSection).toContain('background-color: transparent !important;');
+        expect(prefersContrastSection).toContain('outline: none !important;');
+        expect(prefersContrastSection).toContain('text-decoration-line: none !important;');
+      }
+    }
+  });
 });
