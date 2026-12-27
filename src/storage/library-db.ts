@@ -97,6 +97,7 @@ export const ANALYSIS_CACHE_LIMITS = {
 
 export const AI_CHAPTER_CACHE_LIMITS = {
   maxIdLength: MAX_STORAGE_ID_LENGTH,
+  maxConfigTagLength: 256,
   maxRequestKeyLength: 128,
   maxModelLength: 128,
   maxSpeakerSuggestions: 200,
@@ -294,6 +295,7 @@ export interface StoredAiChapterCacheEntry {
   readonly recordKind: 'ai-chapter';
   readonly bookId: string;
   readonly sectionIndex: number;
+  readonly configTag?: string;
   readonly requestKey: string;
   readonly response: AiStoryAnalysisResponse;
   readonly updatedAt: number;
@@ -302,6 +304,7 @@ export interface StoredAiChapterCacheEntry {
 export interface SaveAiChapterCacheInput {
   readonly bookId: string;
   readonly sectionIndex: number;
+  readonly configTag?: string;
   readonly requestKey: string;
   readonly response: AiStoryAnalysisResponse;
   readonly updatedAt?: number;
@@ -319,8 +322,18 @@ export interface SaveAiBookCorrectionsInput extends AiBookCorrections {
   readonly updatedAt?: number;
 }
 
-export function buildAiChapterCacheKey(bookId: string, sectionIndex: number): string {
-  return `ai-chapter:${bookId}:${sectionIndex}`;
+export function buildAiChapterCacheKey(
+  bookId: string,
+  sectionIndex: number,
+  configTag?: string,
+): string {
+  const normalizedConfigTag =
+    typeof configTag === 'string'
+      ? clampMetadataString(configTag, AI_CHAPTER_CACHE_LIMITS.maxConfigTagLength)
+      : '';
+  return normalizedConfigTag.length > 0
+    ? `ai-chapter:${bookId}:${sectionIndex}:${normalizedConfigTag}`
+    : `ai-chapter:${bookId}:${sectionIndex}`;
 }
 
 export function buildAiCorrectionsKey(bookId: string): string {
@@ -1636,7 +1649,11 @@ export interface LibraryStore {
   ): Promise<StoredStoryAnalysisEntry | null>;
   saveStoryAnalysis?(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
   deleteStoryAnalysisForBook?(bookId: string): Promise<void>;
-  getAiChapterCache?(bookId: string, sectionIndex: number): Promise<StoredAiChapterCacheEntry | null>;
+  getAiChapterCache?(
+    bookId: string,
+    sectionIndex: number,
+    configTag?: string,
+  ): Promise<StoredAiChapterCacheEntry | null>;
   saveAiChapterCache?(input: SaveAiChapterCacheInput): Promise<StoredAiChapterCacheEntry>;
   getAiCorrections?(bookId: string): Promise<StoredAiBookCorrections | null>;
   saveAiCorrections?(input: SaveAiBookCorrectionsInput): Promise<StoredAiBookCorrections>;
@@ -1663,7 +1680,11 @@ export interface IndexedDbLibraryStore extends LibraryStore {
   ): Promise<StoredStoryAnalysisEntry | null>;
   saveStoryAnalysis(input: SaveStoryAnalysisInput): Promise<StoredStoryAnalysisEntry>;
   deleteStoryAnalysisForBook(bookId: string): Promise<void>;
-  getAiChapterCache(bookId: string, sectionIndex: number): Promise<StoredAiChapterCacheEntry | null>;
+  getAiChapterCache(
+    bookId: string,
+    sectionIndex: number,
+    configTag?: string,
+  ): Promise<StoredAiChapterCacheEntry | null>;
   saveAiChapterCache(input: SaveAiChapterCacheInput): Promise<StoredAiChapterCacheEntry>;
   getAiCorrections(bookId: string): Promise<StoredAiBookCorrections | null>;
   saveAiCorrections(input: SaveAiBookCorrectionsInput): Promise<StoredAiBookCorrections>;
@@ -2478,6 +2499,7 @@ export function createIndexedDbLibraryStore(
     async getAiChapterCache(
       bookId: string,
       sectionIndex: number,
+      configTag?: string,
     ): Promise<StoredAiChapterCacheEntry | null> {
       try {
         const trimmedBookId = typeof bookId === 'string' ? bookId.trim() : '';
@@ -2489,7 +2511,7 @@ export function createIndexedDbLibraryStore(
         ) {
           return null;
         }
-        const key = buildAiChapterCacheKey(trimmedBookId, sectionIndex);
+        const key = buildAiChapterCacheKey(trimmedBookId, sectionIndex, configTag);
         const db = await openDb();
         const tx = db.transaction(STORE_ANALYSIS_CACHE, 'readonly');
         const done = transactionComplete(tx);
@@ -2543,12 +2565,17 @@ export function createIndexedDbLibraryStore(
           effectiveLimits.maxAnalysisCacheEntryBytes,
           effectiveLimits.maxAnalysisCacheBytes,
         );
+        const normalizedConfigTag =
+          typeof input.configTag === 'string'
+            ? clampMetadataString(input.configTag, AI_CHAPTER_CACHE_LIMITS.maxConfigTagLength)
+            : '';
         const record = buildBoundedAiChapterCacheRecord(
           {
-            key: buildAiChapterCacheKey(bookId, input.sectionIndex),
+            key: buildAiChapterCacheKey(bookId, input.sectionIndex, normalizedConfigTag),
             recordKind: 'ai-chapter',
             bookId,
             sectionIndex: input.sectionIndex,
+            ...(normalizedConfigTag.length > 0 ? { configTag: normalizedConfigTag } : {}),
             requestKey,
             updatedAt,
           },

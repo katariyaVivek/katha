@@ -3,6 +3,7 @@ import {
   AI_CHAPTER_CACHE_LIMITS,
   AI_CORRECTIONS_LIMITS,
   ANALYSIS_CACHE_VERSION,
+  buildAiChapterCacheKey,
   createIndexedDbLibraryStore,
   DEFAULT_LIBRARY_STORAGE_LIMITS,
   LIBRARY_DB_VERSION,
@@ -3153,5 +3154,90 @@ describe('IndexedDB library storage', () => {
 
     expect(await store.getAiCorrections(bookB.id)).toBeNull();
     expect(await store.getAiCorrections(bookA.id)).toEqual(savedA);
+  });
+
+  it('isolates AI chapter cache entries by endpoint configTag across providers, models, local host/port, and custom base URLs with backward compatibility', async () => {
+    const idbFactory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-ai-chapter-config-isolation-db', idbFactory);
+
+    const book = await store.saveBook({
+      id: 'book-config-iso',
+      title: 'Endpoint Isolation',
+      authors: ['Mira Solis'],
+      fileName: 'iso.epub',
+      data: new Uint8Array([1, 2, 3]),
+    });
+
+    const tags = [
+      'anthropic:claude-3-5-haiku-latest',
+      'openai:gpt-4o-mini',
+      'local:localhost:11434:llama3.2',
+      'local:127.0.0.1:11435:llama3.2',
+      'custom:https://endpoint-a.example/v1:model-a',
+      'custom:https://endpoint-b.example/v1:model-a',
+    ] as const;
+
+    // Backward-compatible legacy call without configTag
+    expect(buildAiChapterCacheKey(book.id, 0)).toBe(`ai-chapter:${book.id}:0`);
+    expect(buildAiChapterCacheKey(book.id, 0, tags[0])).toBe(`ai-chapter:${book.id}:0:${tags[0]}`);
+
+    await store.saveAiChapterCache({
+      bookId: book.id,
+      sectionIndex: 0,
+      requestKey: 'req-legacy',
+      response: {
+        provider: 'anthropic',
+        model: 'claude-3-5-haiku-latest',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [
+          { characterId: 'c1', mainName: 'Clara', descriptionSoFar: 'Legacy untagged entry.' },
+        ],
+      },
+      updatedAt: 50,
+    });
+
+    for (let i = 0; i < tags.length; i += 1) {
+      const tag = tags[i]!;
+      await store.saveAiChapterCache({
+        bookId: book.id,
+        sectionIndex: 0,
+        configTag: tag,
+        requestKey: `req-${i}`,
+        response: {
+          provider: tag.startsWith('openai:')
+            ? 'openai'
+            : tag.startsWith('local:')
+              ? 'local'
+              : tag.startsWith('custom:')
+                ? 'custom'
+                : 'anthropic',
+          model: `model-${i}`,
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [
+            { characterId: 'c1', mainName: 'Clara', descriptionSoFar: `Entry for ${tag}.` },
+          ],
+        },
+        updatedAt: 100 + i,
+      });
+    }
+
+    // Legacy untagged entry is still intact and separate from tagged entries
+    const legacyLoaded = await store.getAiChapterCache(book.id, 0);
+    expect(legacyLoaded?.requestKey).toBe('req-legacy');
+    expect(legacyLoaded?.response.characterSuggestions[0]?.descriptionSoFar).toBe('Legacy untagged entry.');
+
+    // Every tagged endpoint retrieves its own isolated entry without overwriting others
+    for (let i = 0; i < tags.length; i += 1) {
+      const tag = tags[i]!;
+      const loaded = await store.getAiChapterCache(book.id, 0, tag);
+      expect(loaded?.configTag).toBe(tag);
+      expect(loaded?.requestKey).toBe(`req-${i}`);
+      expect(loaded?.response.characterSuggestions[0]?.descriptionSoFar).toBe(`Entry for ${tag}.`);
+    }
+
+    // Uncached endpoint tag returns null
+    expect(await store.getAiChapterCache(book.id, 0, 'local:localhost:9999:other')).toBeNull();
   });
 });
