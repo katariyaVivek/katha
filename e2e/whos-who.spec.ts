@@ -551,6 +551,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 1: At the Benbow Inn</title></head>
   <body>
     <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins and Mrs. Sarah Hawkins prepared the Benbow Inn for evening guests.</p>
     <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
     <p>Mrs. Sarah Hawkins watched Billy Bones haul his sea-chest indoors while Jim Hawkins bolted the door.</p>
     <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>
@@ -565,6 +566,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 2: At the Bristol Docks</title></head>
   <body>
     <h1>Chapter 2: At the Bristol Docks</h1>
+    <p>Weeks later, Squire Trelawney waited along the Bristol quays.</p>
     <p>Weeks later, Dr. Livesey greeted his friend, Squire Trelawney, at the Bristol quays.</p>
     <p>Squire Trelawney introduced Long John Silver to Jim Hawkins and Dr. Livesey.</p>
     <p>"Welcome aboard the Hispaniola, Jim Hawkins," said Long John Silver.</p>
@@ -862,6 +864,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 2: The Hawkins Household</title></head>
   <body>
     <h1>Chapter 2: The Hawkins Household</h1>
+    <p>The next morning Mrs. Sarah Hawkins and Mr. Arthur Hawkins opened the parlor shutters.</p>
     <p>The next morning Jim Hawkins helped his mother, Mrs. Sarah Hawkins, lock the parlor shutters.</p>
     <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the hearth.</p>
     <p>Mr. Arthur Hawkins warned Jim Hawkins and Mrs. Sarah Hawkins that rough weather was approaching.</p>
@@ -1070,6 +1073,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 1: The Hawkins Household</title></head>
   <body>
     <h1>Chapter 1: The Hawkins Household</h1>
+    <p>Jim Hawkins, Mrs. Sarah Hawkins, and Mr. Arthur Hawkins gathered at the Benbow Inn.</p>
     <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
     <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the parlor door.</p>
     <p>Mr. Arthur Hawkins warned Jim Hawkins and Mrs. Sarah Hawkins about the storm.</p>
@@ -1279,6 +1283,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 1: At the Benbow Inn</title></head>
   <body>
     <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins, Mrs. Sarah Hawkins, and Mr. Arthur Hawkins gathered at the Benbow Inn.</p>
     <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
     <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the doorway.</p>
     <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>
@@ -1398,6 +1403,145 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
       assertVisibleStyles(await readMapAndFamilyStyles(), fg, bg);
     }
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('keeps active tabpanel visible with #whos-who-empty inside it on empty books and exposes polite loading status with zero axe violations', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-eeee-4111-8222-333333333333</dc:identifier>
+    <dc:title>Quiet Harbor</dc:title>
+    <dc:creator>Test Author</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Still Water</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: Still Water</title></head>
+  <body>
+    <h1>Chapter 1: Still Water</h1>
+    <p>Waves lapped gently against the timber pilings as morning fog drifted across the quiet bay.</p>
+  </body>
+</html>`;
+
+    const emptyBookBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, emptyBookBuffer, 'quiet-harbor.epub');
+    await page.locator('#whos-who-toggle').click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+
+    // Loading state has polite live region semantics
+    const loadingEl = page.locator('#whos-who-loading');
+    await expect(loadingEl).toHaveAttribute('role', 'status');
+    await expect(loadingEl).toHaveAttribute('aria-live', 'polite');
+
+    // List tabpanel stays visible and owns #whos-who-empty
+    await expect(page.locator('#whos-who-tab-list')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#whos-who-tabpanel-list')).toBeVisible();
+    await expect(page.locator('#whos-who-tabpanel-list #whos-who-empty')).toBeVisible();
+
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who empty list tabpanel light',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    // Map tabpanel stays visible and owns #whos-who-empty when switching tabs via keyboard
+    await page.locator('#whos-who-tab-list').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(page.locator('#whos-who-tab-map')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.locator('#whos-who-tabpanel-map')).toBeVisible();
+    await expect(page.locator('#whos-who-tabpanel-map #whos-who-empty')).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('supports keyboard Relationship Map node selection with zero axe violations', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-map-kb.epub');
+    await page.locator('#whos-who-toggle').click();
+    await page.locator('#whos-who-tab-map').click();
+    await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+
+    const selectBtn = page
+      .locator('#whos-who-map-list button.whos-who-map-select-btn', { hasText: 'Highlight' })
+      .first();
+    await expect(selectBtn).toBeVisible();
+    await expect(selectBtn).toHaveAttribute('aria-pressed', 'false');
+
+    // Keyboard Enter activates selection and highlights matching SVG node and connected edges
+    await selectBtn.focus();
+    await page.keyboard.press('Enter');
+    await expect(selectBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-node.is-active')).toHaveCount(1);
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-edge.is-connected').first()).toBeVisible();
+    await expect(page.locator('#whos-who-map-list li.is-active')).toHaveAttribute('aria-current', 'true');
+
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who map keyboard-selected light',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    // Keyboard Space toggles selection back off
+    await selectBtn.focus();
+    await page.keyboard.press('Space');
+    await expect(selectBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect(page.locator('#whos-who-map-svg g.whos-who-map-node.is-active')).toHaveCount(0);
 
     expect(pageErrors).toEqual([]);
   });

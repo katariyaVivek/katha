@@ -113,8 +113,11 @@ describe('src/analysis/relations.ts character relation extraction', () => {
 
     const claraJulian = findRelation(result.relations, clara!.id, julian!.id, 'appears-with');
     expect(claraJulian).toBeDefined();
-    expect(claraJulian!.count).toBe(2);
-    expect(claraJulian!.evidenceOffset).toBe(0);
+    // Paragraph 1 mentions Clara Vance and Julian Novak for the first time (unpromoted);
+    // paragraph 3 promotes both, so only paragraph 3 emits a causal appears-with relation.
+    expect(claraJulian!.count).toBe(1);
+    const secondParaStart = text.indexOf('Later, Clara Vance');
+    expect(claraJulian!.evidenceOffset).toBeGreaterThanOrEqual(secondParaStart);
 
     // Captain Orlov never shared a paragraph with Clara or Julian
     expect(findRelation(result.relations, clara!.id, orlov!.id, 'appears-with')).toBeUndefined();
@@ -123,6 +126,7 @@ describe('src/analysis/relations.ts character relation extraction', () => {
 
   it('extracts explicit kinship and role relations from possessive, pronoun, and of-phrases', () => {
     const text = [
+      'Mr. Vance, Miss Clara Vance, Thomas Mercer, Abigail Sterling, Julian Novak, and Captain Orlov gathered in the hall.',
       "Mr. Vance's daughter, Miss Clara Vance, greeted the guests in the hall.",
       'Mr. Vance smiled warmly while Miss Clara Vance poured the tea.',
       'Thomas Mercer arrived with his sister, Abigail Sterling.',
@@ -248,6 +252,7 @@ describe('no-spoiler property for character relations', () => {
       const suffix = fullText.slice(prefixLength);
       const prefixResult = analyzeStory({ text: prefix });
       const prefixCharIds = new Set(prefixResult.characters.map((c) => c.id));
+      const prefixKeys = new Set((prefixResult.relations ?? []).map(keyOf));
 
       for (const prefixRel of prefixResult.relations ?? []) {
         // Strict no-spoiler bounds: offsets and character IDs must belong strictly to the prefix
@@ -263,6 +268,13 @@ describe('no-spoiler property for character relations', () => {
         expect(fullRel, `missing relation ${keyOf(prefixRel)} after appending suffix`).toBeDefined();
         expect(fullRel!.evidenceOffset).toBe(prefixRel.evidenceOffset);
         expect(fullRel!.count).toBeGreaterThanOrEqual(prefixRel.count);
+      }
+
+      // Backward direction: full analysis must emit zero new relations with evidenceOffset < prefix.length
+      for (const fullRel of fullResult.relations ?? []) {
+        if (!prefixKeys.has(keyOf(fullRel))) {
+          expect(fullRel.evidenceOffset).toBeGreaterThanOrEqual(prefix.length);
+        }
       }
 
       // No relation referencing a character introduced solely in the unread suffix may appear in the prefix
@@ -305,5 +317,101 @@ describe('no-spoiler property for character relations', () => {
     );
 
     expect(extendedRelationsForPrefixChars).toEqual(prefixResult.relations ?? []);
+  });
+
+  it('emits zero retroactive relations inside a prefix when later text promotes a second character', () => {
+    const chapterOne = [
+      'Clara Vance waited at the harbor gate.',
+      "Clara Vance's friend Julian Novak carried a brass lantern.",
+      'Clara Vance checked her ledger before dusk.',
+    ].join('\n');
+    const chapterTwo = '\n\nChapter Two.\n\nJulian Novak returned at dawn and waved from the pier.';
+
+    const prefixResult = analyzeStory({ text: chapterOne });
+    const fullResult = analyzeStory({ text: chapterOne + chapterTwo });
+
+    const keyOf = (r: CharacterRelation): string =>
+      `${r.sourceCharacterId}|${r.targetCharacterId}|${r.kind}|${r.label}`;
+    const prefixKeys = new Set((prefixResult.relations ?? []).map(keyOf));
+
+    // Julian Novak is only mentioned once in Chapter One and promoted in Chapter Two:
+    // no relation in fullResult may retroactively place evidenceOffset inside Chapter One.
+    for (const rel of fullResult.relations ?? []) {
+      if (!prefixKeys.has(keyOf(rel))) {
+        expect(rel.evidenceOffset).toBeGreaterThanOrEqual(chapterOne.length);
+      }
+    }
+  });
+
+  it('enforces bidirectional relation invariance across arbitrary character-offset cutoffs with late promotions and dialogue', () => {
+    const story = [
+      'Chapter One.\n\n',
+      'Clara Vance lit the brass lamp while Thomas Mercer watched the pier.\n',
+      'Clara Vance greeted her colleague Julian Novak near the gate.\n',
+      '"Have you brought the ledger, Clara?" asked Mateo Navarro.\n',
+      '"Keep it dry, Mateo," replied Clara Vance.\n\n',
+      'Chapter Two.\n\n',
+      'Thomas Mercer met his sister, Miss Abigail Sterling, beside the quay.\n',
+      'Miss Abigail Sterling smiled at Thomas Mercer.\n',
+      'Julian Novak returned and handed Clara Vance the sealed chart.\n',
+      'Clara Vance thanked her colleague Julian Novak.\n',
+      '"The tide is turning, Julian," said Clara Vance.\n',
+      '"Then we depart now, Clara," replied Julian Novak.\n',
+    ].join('');
+
+    const fullResult = analyzeStory({ text: story });
+    const keyOf = (r: CharacterRelation): string =>
+      `${r.sourceCharacterId}|${r.targetCharacterId}|${r.kind}|${r.label}`;
+    const fullByKey = new Map((fullResult.relations ?? []).map((r) => [keyOf(r), r]));
+
+    // Test every sentence/clause/word boundary cutoff (arbitrary character offsets that do not split mid-word)
+    const cutoffs: number[] = [];
+    for (let i = 1; i <= story.length; i += 1) {
+      const prev = story[i - 1]!;
+      const next = story[i];
+      if (i === story.length || /[\s.,!?;:"\u201D\n]/.test(prev) || (next !== undefined && /[\n]/.test(next))) {
+        cutoffs.push(i);
+      }
+    }
+
+    for (const cut of cutoffs) {
+      const prefix = story.slice(0, cut);
+      const prefixResult = analyzeStory({ text: prefix });
+      const prefixByKey = new Map((prefixResult.relations ?? []).map((r) => [keyOf(r), r]));
+      const prefixCharIds = new Set(prefixResult.characters.map((c) => c.id));
+
+      // Completed-unit boundary: end of sentence or line/paragraph (not mid-sentence inside a post-quote tag)
+      const isCompletedBoundary =
+        cut === story.length ||
+        prefix.endsWith('\n') ||
+        /[.!?]["\u201D]?\s*$/.test(prefix);
+
+      // Forward direction: every prefix relation stays in full analysis
+      for (const prefixRel of prefixResult.relations ?? []) {
+        expect(prefixRel.evidenceOffset).toBeGreaterThanOrEqual(0);
+        expect(prefixRel.evidenceOffset).toBeLessThan(prefix.length);
+        expect(prefixCharIds.has(prefixRel.sourceCharacterId)).toBe(true);
+        expect(prefixCharIds.has(prefixRel.targetCharacterId)).toBe(true);
+
+        const fullRel = fullByKey.get(keyOf(prefixRel));
+        expect(fullRel, `missing relation ${keyOf(prefixRel)} at cutoff ${cut}`).toBeDefined();
+        if (isCompletedBoundary || prefixRel.kind !== 'talks-to') {
+          expect(fullRel!.evidenceOffset).toBe(prefixRel.evidenceOffset);
+        }
+        expect(fullRel!.count).toBeGreaterThanOrEqual(prefixRel.count);
+      }
+
+      // Backward direction: full analysis emits no new relation with evidenceOffset inside a completed prefix unit
+      if (isCompletedBoundary) {
+        for (const fullRel of fullResult.relations ?? []) {
+          if (!prefixByKey.has(keyOf(fullRel))) {
+            expect(
+              fullRel.evidenceOffset,
+              `retroactive relation ${keyOf(fullRel)} at offset ${fullRel.evidenceOffset} < prefix.length ${prefix.length}`,
+            ).toBeGreaterThanOrEqual(prefix.length);
+          }
+        }
+      }
+    }
   });
 });

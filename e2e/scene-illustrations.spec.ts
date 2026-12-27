@@ -193,6 +193,9 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     await page.getByRole('button', { name: 'Reading settings' }).click();
     await page.getByRole('tab', { name: 'AI' }).click();
+    const illustrationsHeadingRole = page.getByRole('heading', { level: 3, name: 'Illustrations' });
+    await expect(illustrationsHeadingRole).toBeVisible();
+    await expect(illustrationsHeadingRole.locator('#ai-illustrations-heading')).toBeVisible();
     await page.locator('#ai-illustrations-heading').click();
     await expect(page.locator('#ai-illustrations-disclosure')).toBeVisible();
 
@@ -203,6 +206,26 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#ai-illustrations-disclosure')).toContainText('OpenAI (api.openai.com)');
     await expect(page.locator('#ai-illustrations-disclosure')).toContainText('costs you money');
 
+    // Empty submit shows accessible alert linked via aria-describedby; whitespace keeps it; non-empty input clears it
+    const illustrationsKeyInput = page.locator('#ai-illustrations-api-key-input');
+    const illustrationsKeyError = page.locator('#ai-illustrations-key-error');
+    await expect(illustrationsKeyInput).toHaveAttribute(
+      'aria-describedby',
+      'ai-illustrations-disclosure ai-illustrations-key-error',
+    );
+    await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await expect(illustrationsKeyError).toBeVisible();
+    await expect(illustrationsKeyInput).toHaveAttribute('aria-invalid', 'true');
+
+    await illustrationsKeyInput.fill('   ');
+    await expect(illustrationsKeyError).toBeVisible();
+    await expect(illustrationsKeyInput).toHaveAttribute('aria-invalid', 'true');
+
+    await illustrationsKeyInput.fill('draft-key');
+    await expect(illustrationsKeyError).toBeHidden();
+    await expect(illustrationsKeyInput).not.toHaveAttribute('aria-invalid', 'true');
+    await illustrationsKeyInput.fill('');
+
     // Switching provider updates model list and disclosure recipient
     await page.locator('#ai-illustrations-provider').selectOption('google');
     await expect(page.locator('#ai-illustrations-disclosure')).toContainText('Google (generativelanguage.googleapis.com)');
@@ -210,7 +233,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     // Save a placeholder key — zero network calls, masked in UI, IndexedDB-only
     const secretKey = 'img-placeholder-secret-7890';
-    await page.locator('#ai-illustrations-api-key-input').fill(secretKey);
+    await illustrationsKeyInput.fill(secretKey);
     await page.getByRole('button', { name: 'Save illustration key' }).click();
 
     await expect(page.locator('#ai-illustrations-api-key-input')).toHaveValue('');
@@ -971,7 +994,14 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(page.locator('#whos-who-illustrations-list')).toBeVisible();
 
     const viewButtons = page.locator('#whos-who-illustrations-list .whos-who-illustrations-view-button');
+    const removeButtons = page.locator('#whos-who-illustrations-list .whos-who-illustrations-remove-button');
     await expect(viewButtons).toHaveCount(2);
+    await expect(removeButtons).toHaveCount(2);
+
+    const viewLabels = await viewButtons.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+    const removeLabels = await removeButtons.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+    expect(new Set(viewLabels).size).toBe(2);
+    expect(new Set(removeLabels).size).toBe(2);
 
     // 2. Open the second saved illustration via Enter, edit and Save -> focus returns to that same item's View button
     await viewButtons.nth(1).focus();

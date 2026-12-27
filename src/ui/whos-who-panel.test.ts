@@ -581,10 +581,10 @@ describe("Who's who panel", () => {
     expect(dom.getActiveElement()?.id).toBe('whos-who-illustrations-heading');
     expect(dom.getActiveElement()?.tabIndex).toBe(-1);
 
-    // Empty illustrations list with zero characters (mapPanel hidden) falls back to #whos-who-heading
+    // Empty illustrations list with zero characters still keeps mapPanel visible, focusing #whos-who-illustrations-heading
     panel.setCharacters([]);
     expect(panel.focusIllustration?.()).toBe(true);
-    expect(dom.getActiveElement()?.id).toBe('whos-who-heading');
+    expect(dom.getActiveElement()?.id).toBe('whos-who-illustrations-heading');
     expect(findElementsByTag(rootEl, 'H3').find((h) => h.id === 'whos-who-illustrations-heading')?.tabIndex).toBe(-1);
   });
 
@@ -934,5 +934,309 @@ describe("Who's who panel", () => {
     rowanHeading.focus();
     panel.setCharacters([]);
     expect(dom.getActiveElement()).toBe(panel.heading as unknown as StubElement);
+  });
+
+  it('announces loading via a polite status region and keeps #whos-who-empty inside the active visible tabpanel', () => {
+    installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const rootEl = panel.root as unknown as StubElement;
+    const loadingEl = panel.loadingState as unknown as StubElement;
+    const emptyEl = panel.emptyState as unknown as StubElement;
+    const listPanel = findElementsByTag(rootEl, 'DIV').find((d) => d.id === 'whos-who-tabpanel-list')!;
+    const mapPanel = findElementsByTag(rootEl, 'DIV').find((d) => d.id === 'whos-who-tabpanel-map')!;
+    const illustrationsSection = findElementsByTag(rootEl, 'SECTION').find(
+      (s) => s.id === 'whos-who-illustrations-section',
+    )!;
+
+    // #whos-who-loading has role="status" and aria-live="polite"
+    expect(loadingEl.attributes.role).toBe('status');
+    expect(loadingEl.attributes['aria-live']).toBe('polite');
+
+    // Initial empty state: listPanel is visible and owns #whos-who-empty
+    expect(listPanel.hidden).toBe(false);
+    expect(listPanel.contains(emptyEl)).toBe(true);
+    expect(emptyEl.hidden).toBe(false);
+
+    // Loading state hides #whos-who-empty while keeping the active tabpanel visible
+    panel.setLoading(true);
+    expect(loadingEl.hidden).toBe(false);
+    expect(emptyEl.hidden).toBe(true);
+    expect(listPanel.hidden).toBe(false);
+
+    panel.setLoading(false);
+    expect(loadingEl.hidden).toBe(true);
+    expect(emptyEl.hidden).toBe(false);
+    expect(listPanel.hidden).toBe(false);
+
+    // Switching to Map tab with 0 characters and 0 illustrations keeps mapPanel visible and moves #whos-who-empty inside it
+    panel.setActiveTab('map');
+    expect(listPanel.hidden).toBe(true);
+    expect(mapPanel.hidden).toBe(false);
+    expect(mapPanel.contains(emptyEl)).toBe(true);
+    expect(emptyEl.hidden).toBe(false);
+    expect(illustrationsSection.hidden).toBe(false);
+
+    // Edge case: Map tab with 0 characters and >= 1 saved illustration keeps mapPanel and illustrationsSection visible with #whos-who-empty hidden
+    panel.setIllustrations?.([
+      {
+        id: 'ill-empty-book',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1: Harbor',
+        altText: 'Mist over the stone pier.',
+        passage: 'Mist hung over the pier.',
+        promptUsed: 'Book illustration: Mist',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: new Uint8Array([1, 2, 3]).buffer,
+        characterOffset: 10,
+        source: 'ai',
+        createdAt: 1000,
+      },
+    ]);
+    expect(mapPanel.hidden).toBe(false);
+    expect(illustrationsSection.hidden).toBe(false);
+    expect(emptyEl.hidden).toBe(true);
+
+    // Switching back to List tab moves #whos-who-empty back into listPanel and reveals it
+    panel.setActiveTab('list');
+    expect(listPanel.hidden).toBe(false);
+    expect(mapPanel.hidden).toBe(true);
+    expect(listPanel.contains(emptyEl)).toBe(true);
+    expect(emptyEl.hidden).toBe(false);
+  });
+
+  it('wires unique aria-controls and synced aria-expanded on inline edit buttons and unique aria-labels on same-chapter illustrations', () => {
+    installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    panel.setHidden(false);
+
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'char/a 1',
+        mainName: 'Clara Vance',
+        aliases: [],
+        source: 'ai',
+        descriptionSoFar: 'Watches the lantern pier.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 50,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 50, sectionTitle: 'Chapter 1' },
+      },
+      {
+        id: 'char/a 2',
+        mainName: 'Captain Rowan',
+        aliases: [],
+        source: 'ai',
+        descriptionSoFar: 'Checks the mooring ropes.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 60,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 60, sectionTitle: 'Chapter 1' },
+      },
+    ];
+    panel.setCharacters(characters);
+
+    const listEl = panel.list as unknown as StubElement;
+    const buttons = findElementsByTag(listEl, 'BUTTON');
+    const forms = findElementsByTag(listEl, 'FORM');
+
+    const editName1 = buttons.find((b) => b.attributes['aria-label'] === 'Edit AI character name Clara Vance')!;
+    const editName2 = buttons.find((b) => b.attributes['aria-label'] === 'Edit AI character name Captain Rowan')!;
+    const editDesc1 = buttons.find((b) => b.attributes['aria-label'] === 'Edit description for Clara Vance')!;
+    const editDesc2 = buttons.find((b) => b.attributes['aria-label'] === 'Edit description for Captain Rowan')!;
+
+    const controlIds = [
+      editName1.attributes['aria-controls'],
+      editName2.attributes['aria-controls'],
+      editDesc1.attributes['aria-controls'],
+      editDesc2.attributes['aria-controls'],
+    ];
+    // All four IDs are non-empty, whitespace-free, unique, and match actual form IDs
+    expect(new Set(controlIds).size).toBe(4);
+    for (const id of controlIds) {
+      expect(id).toBeTruthy();
+      expect(id).not.toMatch(/\s/);
+      expect(forms.some((f) => f.id === id)).toBe(true);
+    }
+
+    expect(editName1.attributes['aria-expanded']).toBe('false');
+    expect(editDesc1.attributes['aria-expanded']).toBe('false');
+
+    // Open and Cancel rename form
+    editName1.listeners.click?.[0]?.({});
+    expect(editName1.attributes['aria-expanded']).toBe('true');
+    const renameForm1 = forms.find((f) => f.id === editName1.attributes['aria-controls'])!;
+    const renameCancel1 = findElementsByTag(renameForm1, 'BUTTON').find((b) => b.textContent === 'Cancel')!;
+    renameCancel1.listeners.click?.[0]?.({});
+    expect(editName1.attributes['aria-expanded']).toBe('false');
+
+    // Open and Submit description form
+    editDesc1.listeners.click?.[0]?.({});
+    expect(editDesc1.attributes['aria-expanded']).toBe('true');
+    const descForm1 = forms.find((f) => f.id === editDesc1.attributes['aria-controls'])!;
+    descForm1.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(editDesc1.attributes['aria-expanded']).toBe('false');
+
+    // Open then cancelEditing resets aria-expanded
+    editName1.listeners.click?.[0]?.({});
+    editDesc1.listeners.click?.[0]?.({});
+    expect(editName1.attributes['aria-expanded']).toBe('true');
+    expect(editDesc1.attributes['aria-expanded']).toBe('true');
+    expect(panel.cancelEditing({ restoreFocus: true })).toBe(true);
+    expect(editName1.attributes['aria-expanded']).toBe('false');
+    expect(editDesc1.attributes['aria-expanded']).toBe('false');
+
+    // Open then setHidden(true) resets aria-expanded
+    editName1.listeners.click?.[0]?.({});
+    expect(editName1.attributes['aria-expanded']).toBe('true');
+    panel.setHidden(true);
+    expect(editName1.attributes['aria-expanded']).toBe('false');
+
+    // Multiple illustrations in the same chapter have distinct aria-labels on View and Remove buttons
+    panel.setIllustrations?.([
+      {
+        id: 'ill-same-1',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1: Harbor',
+        altText: 'Lantern glowing on the timber pier.',
+        passage: 'Lantern glowing.',
+        promptUsed: 'Lantern',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: new Uint8Array([1, 2]).buffer,
+        characterOffset: 10,
+        source: 'ai',
+        createdAt: 1000,
+      },
+      {
+        id: 'ill-same-2',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1: Harbor',
+        altText: 'Small skiff tied beside the stone wall.',
+        passage: 'Small skiff.',
+        promptUsed: 'Skiff',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: new Uint8Array([3, 4]).buffer,
+        characterOffset: 80,
+        source: 'ai',
+        createdAt: 2000,
+      },
+    ]);
+
+    const illustrationsList = panel.illustrationsList as unknown as StubElement;
+    const illButtons = findElementsByTag(illustrationsList, 'BUTTON');
+    const viewLabels = illButtons.filter((b) => b.textContent === 'View').map((b) => b.attributes['aria-label']);
+    const removeLabels = illButtons.filter((b) => b.textContent === 'Remove').map((b) => b.attributes['aria-label']);
+    expect(viewLabels).toHaveLength(2);
+    expect(removeLabels).toHaveLength(2);
+    expect(new Set(viewLabels).size).toBe(2);
+    expect(new Set(removeLabels).size).toBe(2);
+    expect(viewLabels[0]).toContain('Chapter 1: Harbor');
+    expect(viewLabels[1]).toContain('Chapter 1: Harbor');
+  });
+
+  it('provides keyboard-accessible character highlight toggle buttons in the Map connections list synced with SVG nodes', () => {
+    const dom = installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    panel.setHidden(false);
+
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'char-1',
+        mainName: 'Jim Hawkins',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 60,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 60, sectionTitle: 'Chapter 1' },
+        relations: [
+          {
+            targetCharacterId: 'char-2',
+            targetName: 'Billy Bones',
+            kind: 'talks-to',
+            label: 'talks with',
+            count: 2,
+            evidenceOffset: 20,
+            passage: { sectionIndex: 0, characterOffset: 20, sectionTitle: 'Chapter 1' },
+          },
+        ],
+      },
+      {
+        id: 'char-2',
+        mainName: 'Billy Bones',
+        aliases: [],
+        firstAppearanceOffset: 15,
+        lastAppearanceOffset: 50,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 15, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 50, sectionTitle: 'Chapter 1' },
+      },
+    ];
+    panel.setCharacters(characters);
+    panel.setActiveTab('map');
+
+    const mapListEl = panel.mapList as unknown as StubElement;
+    const mapSvgEl = panel.mapSvg as unknown as StubElement;
+    const selectBtns = findElementsByTag(mapListEl, 'BUTTON').filter((b) =>
+      b.className.includes('whos-who-map-select-btn'),
+    );
+    expect(selectBtns).toHaveLength(2);
+
+    const jimBtn = selectBtns.find((b) => b.attributes['aria-label'] === 'Highlight Jim Hawkins on relationship map')!;
+    const bonesBtn = selectBtns.find((b) => b.attributes['aria-label'] === 'Highlight Billy Bones on relationship map')!;
+    expect(jimBtn.attributes['aria-pressed']).toBe('false');
+    expect(bonesBtn.attributes['aria-pressed']).toBe('false');
+
+    // Activating Jim's button highlights Jim's SVG node, connected edge, and list item
+    jimBtn.focus();
+    jimBtn.listeners.click?.[0]?.({});
+    expect(jimBtn.attributes['aria-pressed']).toBe('true');
+    expect(bonesBtn.attributes['aria-pressed']).toBe('false');
+
+    const svgNodes = findElementsByTag(mapSvgEl, 'G').filter((g) => g.attributes['data-character-id']);
+    const jimNode = svgNodes.find((g) => g.attributes['data-character-id'] === 'char-1')!;
+    const bonesNode = svgNodes.find((g) => g.attributes['data-character-id'] === 'char-2')!;
+    expect(jimNode.classes.has('is-active')).toBe(true);
+    expect(bonesNode.classes.has('is-active')).toBe(false);
+
+    // Clicking Billy's SVG node syncs aria-pressed back to the Connections list buttons
+    bonesNode.listeners.click?.[0]?.({});
+    expect(jimBtn.attributes['aria-pressed']).toBe('false');
+    expect(bonesBtn.attributes['aria-pressed']).toBe('true');
+    expect(bonesNode.classes.has('is-active')).toBe(true);
+
+    // Clicking Billy's button again toggles highlight off
+    bonesBtn.listeners.click?.[0]?.({});
+    expect(bonesBtn.attributes['aria-pressed']).toBe('false');
+    expect(bonesNode.classes.has('is-active')).toBe(false);
+
+    // Re-rendering while focused on selectBtn preserves focus on the replacement selectBtn
+    jimBtn.focus();
+    panel.setCharacters([
+      ...characters,
+      {
+        id: 'char-3',
+        mainName: 'Dr. Livesey',
+        aliases: [],
+        firstAppearanceOffset: 70,
+        lastAppearanceOffset: 90,
+        mentionCount: 1,
+        firstAppearance: { sectionIndex: 0, characterOffset: 70, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 90, sectionTitle: 'Chapter 1' },
+      },
+    ]);
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Highlight Jim Hawkins on relationship map');
   });
 });

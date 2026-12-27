@@ -146,6 +146,7 @@ describe('src/analysis/family-tree.ts', () => {
 
   it('extracts uncle, aunt, and cousin kinship links end-to-end from plain text', () => {
     const text = [
+      'Clara Vance, Mr. Victor Vance, Mrs. Nora Vance, and Thomas Vance gathered at the observatory.',
       'Clara Vance visited her uncle, Mr. Victor Vance, at the observatory.',
       'Mr. Victor Vance introduced his wife, Mrs. Nora Vance, to Clara Vance.',
       'Mrs. Nora Vance poured tea while Clara Vance walked with her cousin, Thomas Vance, along the pier.',
@@ -232,14 +233,14 @@ describe('no-spoiler property for family tree', () => {
 
   it('keeps existing family group links identical when unrelated later text is appended', () => {
     const prefix = [
-      "Mr. Henry Vance's daughter, Clara Vance, spoke with her brother, Owen Vance.",
       'Mr. Henry Vance stood beside Clara Vance and Owen Vance at the pier.',
+      "Mr. Henry Vance's daughter, Clara Vance, spoke with her brother, Owen Vance.",
     ].join('\n');
 
     const unrelatedSuffix = [
       '\n\nChapter Two.\n\n',
-      'Across town, Captain Orlov met his sister, Elena Reyes, outside the customs house.',
       'Captain Orlov and Elena Reyes inspected the harbor manifest.',
+      'Across town, Captain Orlov met his sister, Elena Reyes, outside the customs house.',
     ].join('\n');
 
     const prefixTree = buildFamilyTree(analyzeStory({ text: prefix }));

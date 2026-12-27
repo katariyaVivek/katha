@@ -1034,6 +1034,10 @@ main#app:focus-visible {
   background: var(--surface);
 }
 
+.ai-subsection-title {
+  margin: 0;
+}
+
 .ai-subsection-heading {
   width: 100%;
   justify-content: space-between;
@@ -1893,6 +1897,22 @@ main#app:focus-visible {
   border-color: var(--fg);
 }
 
+.whos-who-map-select-btn[aria-pressed='true'] {
+  color: var(--button-primary-fg);
+  background: var(--button-primary-bg);
+  border-color: var(--button-primary-bg);
+}
+
+.whos-who-map-select-btn[aria-pressed='true']:hover {
+  background: var(--button-primary-bg);
+  border-color: var(--fg);
+}
+
+.whos-who-map-select-btn[aria-pressed='true']:focus-visible {
+  outline: 2px solid var(--button-primary-bg);
+  outline-offset: 3px;
+}
+
 .whos-who-edit-form {
   display: flex;
   flex-direction: column;
@@ -2297,8 +2317,7 @@ main#app:focus-visible {
   background: var(--surface);
 }
 
-.whos-who-map-panel > .whos-who-empty,
-.whos-who-family-panel > .whos-who-empty {
+.whos-who-tabpanel > .whos-who-empty {
   background: var(--surface);
 }
 
@@ -3799,6 +3818,13 @@ foliate-fxl.katha-foliate-view {
     forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+    border-color: Highlight;
+  }
+  .whos-who-map-select-btn[aria-pressed='true'],
+  .whos-who-map-select-btn[aria-pressed='true']:hover {
+    forced-color-adjust: none;
+    color: HighlightText;
+    background: rgb(from Highlight r g b / 1);
     border-color: Highlight;
   }
   .bookmark-jump-button,

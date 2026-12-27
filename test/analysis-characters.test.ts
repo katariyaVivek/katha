@@ -384,4 +384,48 @@ describe('no-spoiler property for character discovery', () => {
     expect(claraInFull).toBeDefined();
     expect(p3.some((c) => allNamesOf(c).has('alderton'))).toBe(false);
   });
+
+  it('maintains character identity and offset immutability across arbitrary character-offset cutoffs with late promotions', () => {
+    const story = [
+      'Chapter One.\n\n',
+      'Clara Vance waited at the pier while Julian Novak studied the chart.\n',
+      'Clara Vance lit the brass lantern before dusk.\n',
+      '"Steady now," said Mateo Navarro.\n\n',
+      'Chapter Two.\n\n',
+      'At dawn, Julian Novak returned with Inspector Hale.\n',
+      'Inspector Hale handed Clara Vance a sealed envelope.\n',
+    ].join('');
+
+    const fullResult = analyzeStory({ text: story });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    // Check every whitespace/punctuation boundary cutoff (non-mid-word arbitrary character offsets)
+    for (let cut = 1; cut <= story.length; cut += 1) {
+      const prev = story[cut - 1]!;
+      if (cut < story.length && !/[\s.,!?;:"\u201D\n]/.test(prev)) {
+        continue;
+      }
+      const prefix = story.slice(0, cut);
+      const prefixResult = analyzeStory({ text: prefix });
+
+      for (const prefixChar of prefixResult.characters) {
+        expect(prefixChar.firstAppearanceOffset).toBeGreaterThanOrEqual(0);
+        expect(prefixChar.firstAppearanceOffset).toBeLessThan(prefix.length);
+        expect(prefixChar.lastAppearanceOffset).toBeLessThan(prefix.length);
+
+        const fullChar = fullById.get(prefixChar.id);
+        expect(fullChar, `missing character ${prefixChar.id} at cutoff ${cut}`).toBeDefined();
+        expect(fullChar!.firstAppearanceOffset).toBe(prefixChar.firstAppearanceOffset);
+        expect(fullChar!.lastAppearanceOffset).toBeGreaterThanOrEqual(prefixChar.lastAppearanceOffset);
+        expect(fullChar!.mentionCount).toBeGreaterThanOrEqual(prefixChar.mentionCount);
+        const nextChar = story[cut];
+        const splitsCapitalizedName = prev === ' ' && nextChar !== undefined && /[A-Z]/.test(nextChar);
+        if (!splitsCapitalizedName) {
+          for (const name of allNamesOf(prefixChar)) {
+            expect(allNamesOf(fullChar!).has(name)).toBe(true);
+          }
+        }
+      }
+    }
+  });
 });
