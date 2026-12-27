@@ -154,14 +154,24 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await expect(disclosure).toContainText(/cost you money/i);
     await expect(disclosure).toContainText(/only in this browser/i);
 
-    // Submitting blank key shows accessible alert
+    // Submitting blank key shows accessible alert linked via aria-describedby
+    const aiKeyInput = page.locator('#ai-api-key-input');
+    const aiKeyError = page.locator('#ai-key-error');
+    await expect(aiKeyInput).toHaveAttribute('aria-describedby', 'ai-disclosure-summary ai-key-error');
     await page.getByRole('button', { name: 'Save key' }).click();
-    await expect(page.locator('#ai-key-error')).toBeVisible();
-    await expect(page.locator('#ai-api-key-input')).toHaveAttribute('aria-invalid', 'true');
+    await expect(aiKeyError).toBeVisible();
+    await expect(aiKeyInput).toHaveAttribute('aria-invalid', 'true');
+
+    // Whitespace-only input keeps the validation error; typing a key clears it immediately
+    await aiKeyInput.fill('   ');
+    await expect(aiKeyError).toBeVisible();
+    await expect(aiKeyInput).toHaveAttribute('aria-invalid', 'true');
 
     // Save a synthetic placeholder API key
     const testPlaceholderKey = 'example-key-local-browser-7890';
-    await page.locator('#ai-api-key-input').fill(testPlaceholderKey);
+    await aiKeyInput.fill(testPlaceholderKey);
+    await expect(aiKeyError).toBeHidden();
+    await expect(aiKeyInput).not.toHaveAttribute('aria-invalid', 'true');
     await page.getByRole('button', { name: 'Save key' }).click();
 
     // Key is masked in UI, input is cleared, plaintext never appears in DOM, URL, console, or Web Storage
