@@ -1323,8 +1323,8 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     offlineGuard,
   }, testInfo) => {
     let requestCount = 0;
-    let releaseFirstRequest: (() => void) | null = null;
-    let releaseSecondRequest: (() => void) | null = null;
+    let releaseFirstRequest: () => void = () => {};
+    let releaseSecondRequest: () => void = () => {};
 
     await page.route('https://api.openai.com/v1/images/generations', async (route) => {
       requestCount += 1;
@@ -1397,7 +1397,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       expect(requestCount).toBe(1);
 
       // Releasing the first request completes generation, clears busy state, and opens the dialog
-      releaseFirstRequest!();
+      releaseFirstRequest();
       const dialog = page.locator('#illustration-dialog');
       await expect(dialog).toBeVisible();
       await expect(illustrateButton).not.toHaveAttribute('aria-busy', 'true');
@@ -1434,8 +1434,8 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
       offlineGuard.assertNoBlockedRequests();
     } finally {
-      releaseFirstRequest?.();
-      releaseSecondRequest?.();
+      releaseFirstRequest();
+      releaseSecondRequest();
     }
   });
 });
