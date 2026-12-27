@@ -1947,12 +1947,12 @@ export function createReaderView(
 
   root.append(
     toolbar.root,
+    chromeToggleButton,
     readAloudControlsBar,
     orientationBanner,
     selectionBar,
     readerBody,
     toolbar.footer,
-    chromeToggleButton,
     footnoteDialog.root,
     externalLinkDialog.root,
     illustrationDialog.root,
