@@ -825,6 +825,9 @@ img, svg, video {
   max-width: 100%;
   height: auto;
 }
+body[data-katha-horizontal-tb="true"] :is(div, figure, table, blockquote, section, aside, p):not([data-katha-non-horizontal="true"]) {
+  max-width: 100%;
+}
 :focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
