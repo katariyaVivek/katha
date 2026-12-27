@@ -329,49 +329,130 @@ export function parseAllowedExternalAnchorUri(rawValue: string): ValidatedExtern
   return null;
 }
 
+const SRCSET_WIDTH_DESCRIPTOR_REGEX = /^[0-9]+w$/;
+const SRCSET_DENSITY_DESCRIPTOR_REGEX = /^(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?x$/;
+
+function isAsciiWhitespace(ch: string): boolean {
+  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f';
+}
+
+function isValidSrcsetDescriptor(descriptor: string): boolean {
+  if (SRCSET_WIDTH_DESCRIPTOR_REGEX.test(descriptor)) {
+    const value = Number.parseInt(descriptor.slice(0, -1), 10);
+    return Number.isFinite(value) && value > 0;
+  }
+  if (SRCSET_DENSITY_DESCRIPTOR_REGEX.test(descriptor)) {
+    const value = Number(descriptor.slice(0, -1));
+    return Number.isFinite(value) && value > 0;
+  }
+  return false;
+}
+
 /**
- * Sanitizes an HTML/SVG `srcset` attribute value, dropping candidates with remote URLs
- * or executable data: URIs while preserving local archive paths and safe raster data: URIs.
+ * Sanitizes an HTML/SVG `srcset` or `imagesrcset` attribute value following the WHATWG HTML
+ * srcset parsing algorithm (section 4.8.4.2.1) with strict width (`w`) and pixel-density (`x`)
+ * descriptor validation. Drops candidates with empty URLs, invalid/multiple descriptors, or URLs
+ * rejected by `isUnsafeUri`, while preserving local archive paths, `blob:` URIs, and safe raster
+ * `data:` URIs.
  */
 export function sanitizeSrcset(rawSrcset: string): string {
   const safeCandidates: string[] = [];
-  let i = 0;
+  let pos = 0;
   const len = rawSrcset.length;
 
-  while (i < len) {
-    // Skip leading whitespace and commas
-    while (i < len && (rawSrcset[i] === ',' || /\s/.test(rawSrcset[i] ?? ''))) {
-      i++;
+  while (pos < len) {
+    // Splitting loop: skip leading ASCII whitespace and commas
+    while (pos < len && (rawSrcset[pos] === ',' || isAsciiWhitespace(rawSrcset[pos] ?? ''))) {
+      pos++;
     }
-    if (i >= len) break;
+    if (pos >= len) break;
 
-    const urlStart = i;
-    const restLower = rawSrcset.slice(i, i + 5).toLowerCase();
-    if (restLower === 'data:') {
-      // Data URIs may contain commas; read until whitespace
-      while (i < len && !/\s/.test(rawSrcset[i] ?? '')) {
-        i++;
+    // Collect URL as a sequence of non-ASCII-whitespace code points
+    const urlStart = pos;
+    while (pos < len && !isAsciiWhitespace(rawSrcset[pos] ?? '')) {
+      pos++;
+    }
+    let url = rawSrcset.slice(urlStart, pos);
+
+    const descriptors: string[] = [];
+
+    // If URL ends with U+002C COMMA, strip all trailing commas and end candidate with no descriptors
+    if (url.endsWith(',')) {
+      let end = url.length;
+      while (end > 0 && url[end - 1] === ',') {
+        end--;
       }
+      url = url.slice(0, end);
     } else {
-      while (i < len && rawSrcset[i] !== ',' && !/\s/.test(rawSrcset[i] ?? '')) {
-        i++;
+      // Descriptor tokenizer (WHATWG HTML 4.8.4.2.1)
+      while (pos < len && isAsciiWhitespace(rawSrcset[pos] ?? '')) {
+        pos++;
+      }
+
+      let currentDescriptor = '';
+      let state: 'in-descriptor' | 'in-parens' | 'after-descriptor' = 'in-descriptor';
+
+      while (true) {
+        const ch = pos < len ? (rawSrcset[pos] ?? '') : '';
+        const isEof = pos >= len;
+
+        if (state === 'in-descriptor') {
+          if (isEof) {
+            if (currentDescriptor.length > 0) {
+              descriptors.push(currentDescriptor);
+            }
+            break;
+          }
+          if (isAsciiWhitespace(ch)) {
+            if (currentDescriptor.length > 0) {
+              descriptors.push(currentDescriptor);
+              currentDescriptor = '';
+            }
+            state = 'after-descriptor';
+          } else if (ch === ',') {
+            pos++;
+            if (currentDescriptor.length > 0) {
+              descriptors.push(currentDescriptor);
+            }
+            break;
+          } else if (ch === '(') {
+            currentDescriptor += ch;
+            state = 'in-parens';
+          } else {
+            currentDescriptor += ch;
+          }
+        } else if (state === 'in-parens') {
+          if (isEof) {
+            descriptors.push(currentDescriptor);
+            break;
+          }
+          currentDescriptor += ch;
+          if (ch === ')') {
+            state = 'in-descriptor';
+          }
+        } else {
+          // state === 'after-descriptor'
+          if (isEof) {
+            break;
+          }
+          if (!isAsciiWhitespace(ch)) {
+            state = 'in-descriptor';
+            continue;
+          }
+        }
+
+        pos++;
       }
     }
-    const url = rawSrcset.slice(urlStart, i);
 
-    // Read optional descriptor up to next comma
-    const descStart = i;
-    while (i < len && rawSrcset[i] !== ',') {
-      i++;
-    }
-    const descriptor = rawSrcset.slice(descStart, i).trim();
-
-    if (url.length > 0 && !isUnsafeUri(url)) {
-      safeCandidates.push(descriptor.length > 0 ? `${url} ${descriptor}` : url);
+    if (url.length === 0 || isUnsafeUri(url)) {
+      continue;
     }
 
-    if (i < len && rawSrcset[i] === ',') {
-      i++;
+    if (descriptors.length === 0) {
+      safeCandidates.push(url);
+    } else if (descriptors.length === 1 && isValidSrcsetDescriptor(descriptors[0] ?? '')) {
+      safeCandidates.push(`${url} ${descriptors[0]}`);
     }
   }
 

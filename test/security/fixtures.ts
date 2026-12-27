@@ -2014,6 +2014,52 @@ export function createCssQuoteDesyncBypassEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-02 fixture: structurally valid EPUB attempting `srcset` and `imagesrcset` URL smuggling
+ * via trailing-comma `data:` URIs (`data:image/png;base64,AAAA, https://evil.example/...`) across
+ * `<img>`, `<source>`, and `<link>` elements.
+ */
+export function createSrcsetTrailingCommaSmugglingEpub(): Buffer {
+  const opfWithLocalCss = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css1" href="local.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const tinyPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const chapter = wrapChapterXhtml(
+    `<link rel="preload" as="image" imagesrcset="data:image/png;base64,${tinyPngBase64}, https://evil.example/link-preload-smuggled.png 2x" />
+    <link rel="stylesheet" href="local.css" imagesrcset="data:image/png;base64,${tinyPngBase64},, http://evil.example/link-stylesheet-smuggled.png 2x" />`,
+    `<h1>Chapter 1</h1>
+    <p class="local-styled">Trailing-comma data: URI srcset smuggling fixture.</p>
+    <picture>
+      <source srcset="data:image/png;base64,${tinyPngBase64}, //evil.example/source-smuggled.png 2x, data:image/svg+xml;base64,PHN2Zz4= 3x" />
+      <img src="data:image/png;base64,${tinyPngBase64}" srcset="data:image/png;base64,${tinyPngBase64}, https://evil.example/img-smuggled.png 2x, data:image/png;base64,${tinyPngBase64} 1.5x" alt="smuggled" />
+    </picture>`,
+  );
+  return buildZipBuffer(
+    buildMinimalEpubEntries(chapter, {
+      contentOpf: opfWithLocalCss,
+      extraEntries: [
+        { name: 'OEBPS/local.css', data: '.local-styled { font-style: italic; }', method: ZIP_METHOD_DEFLATE },
+      ],
+    }),
+  );
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2473,5 +2519,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'CSS quote-desynchronization via preceding "url(" / "src(" strings smuggling remote url(), @font-face, image-set(), and data:image/svg+xml',
     expectArchiveValid: true,
     build: createCssQuoteDesyncBypassEpub,
+  },
+  {
+    id: 'srcset-trailing-comma-smuggling',
+    invariantId: 'SEC-02',
+    threatCategory: 'Trailing-comma data: URI smuggling remote and SVG data URLs in img srcset, source srcset, and link imagesrcset',
+    expectArchiveValid: true,
+    build: createSrcsetTrailingCommaSmugglingEpub,
   },
 ];
