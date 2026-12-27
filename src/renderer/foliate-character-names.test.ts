@@ -286,7 +286,7 @@ class MockElement implements MockParent {
       const el = curr as MockElement;
       if (
         selector === CHARACTER_NAME_SELECTOR &&
-        el.localName === 'button' &&
+        el.getAttribute('role') === 'button' &&
         el.getAttribute(CHARACTER_NAME_ATTR) === 'true'
       ) {
         return el;
@@ -365,6 +365,7 @@ class MockDocument {
   readonly documentElement: MockElement;
   readonly body: MockElement;
   readonly defaultView = { Element: MockElement };
+  private readonly keydownListeners: Array<(ev: MockKeyEvent) => void> = [];
   private readonly clickListeners: Array<(ev: { target: unknown; preventDefault: () => void; stopPropagation: () => void }) => void> = [];
   private selection: { rangeCount: number; isCollapsed: boolean; toString: () => string } | null = null;
 
@@ -415,7 +416,7 @@ class MockDocument {
         const el = node as MockElement;
         if (
           selector === CHARACTER_NAME_SELECTOR &&
-          el.localName === 'button' &&
+          el.getAttribute('role') === 'button' &&
           el.getAttribute(CHARACTER_NAME_ATTR) === 'true'
         ) {
           out.push(el);
@@ -435,7 +436,28 @@ class MockDocument {
   ): void {
     if (type === 'click') {
       this.clickListeners.push(listener);
+    } else if (type === 'keydown') {
+      this.keydownListeners.push(listener as unknown as (ev: MockKeyEvent) => void);
     }
+  }
+
+  dispatchKeydown(target: MockElement, key: string, init: Partial<MockKeyEvent> = {}): MockKeyEvent {
+    const ev: MockKeyEvent = {
+      target,
+      key,
+      repeat: false,
+      altKey: false,
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn(),
+      ...init,
+    };
+    for (const listener of this.keydownListeners) {
+      listener(ev);
+    }
+    return ev;
   }
 
   dispatchClick(target: MockElement): void {
@@ -452,6 +474,18 @@ class MockDocument {
   getSelection(): { rangeCount: number; isCollapsed: boolean; toString: () => string } | null {
     return this.selection;
   }
+}
+
+interface MockKeyEvent {
+  readonly target: unknown;
+  readonly key: string;
+  readonly repeat: boolean;
+  readonly altKey: boolean;
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly shiftKey: boolean;
+  readonly preventDefault: ReturnType<typeof vi.fn>;
+  readonly stopPropagation: ReturnType<typeof vi.fn>;
 }
 
 const SAMPLE_CHARACTERS: readonly CharacterNameTarget[] = [
@@ -483,8 +517,11 @@ describe('foliate-character-names', () => {
     ]);
 
     for (const btn of buttons) {
-      expect(btn.tagName).toBe('BUTTON');
-      expect(btn.getAttribute('type')).toBe('button');
+      // An inline span, not a <button>: buttons are atomic inline-blocks that cannot
+      // wrap across lines and tear multi-word names out of the paragraph.
+      expect(btn.tagName).toBe('SPAN');
+      expect(btn.getAttribute('role')).toBe('button');
+      expect(btn.getAttribute('tabindex')).toBe('0');
       expect(btn.getAttribute(CHARACTER_NAME_ATTR)).toBe('true');
     }
 
@@ -639,6 +676,48 @@ describe('foliate-character-names', () => {
 
     controller.destroy();
     expect(doc.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(0);
+  });
+
+  it('activates inline character names with Enter and Space and keeps the keys from scrolling or turning the page', () => {
+    const activations: CharacterNameActivation[] = [];
+    const controller = createCharacterNamesController({
+      onCharacterNameActivate: (act) => activations.push(act),
+      isClosed: () => false,
+    });
+
+    const doc = new MockDocument();
+    const p = doc.createElement('p');
+    p.textContent = 'Jim Hawkins spoke with Billy Bones.';
+    doc.body.appendChild(p);
+    controller.handleDocumentLoaded(doc as unknown as Document, 0);
+    controller.setCharacterNames(SAMPLE_CHARACTERS);
+
+    const buttons = doc.querySelectorAll(CHARACTER_NAME_SELECTOR);
+    const jimButton = buttons.find((b) => b.getAttribute(CHARACTER_ID_ATTR) === 'char-jim')!;
+    const bonesButton = buttons.find((b) => b.getAttribute(CHARACTER_ID_ATTR) === 'char-bones')!;
+
+    const enter = doc.dispatchKeydown(jimButton, 'Enter');
+    expect(enter.preventDefault).toHaveBeenCalled();
+    expect(activations.map((a) => a.characterId)).toEqual(['char-jim']);
+    expect(activations[0]!.restoreFocus()).toBe(true);
+
+    const space = doc.dispatchKeydown(bonesButton, ' ');
+    expect(space.preventDefault).toHaveBeenCalled();
+    expect(activations.map((a) => a.characterId)).toEqual(['char-jim', 'char-bones']);
+
+    // Held keys, modified keys and other keys do nothing extra
+    doc.dispatchKeydown(bonesButton, ' ', { repeat: true });
+    const ctrlEnter = doc.dispatchKeydown(jimButton, 'Enter', { ctrlKey: true });
+    expect(ctrlEnter.preventDefault).not.toHaveBeenCalled();
+    const arrow = doc.dispatchKeydown(jimButton, 'ArrowDown');
+    expect(arrow.preventDefault).not.toHaveBeenCalled();
+    expect(activations).toHaveLength(2);
+
+    // Keys on ordinary text are left alone
+    const plain = doc.dispatchKeydown(p, ' ');
+    expect(plain.preventDefault).not.toHaveBeenCalled();
+
+    controller.destroy();
   });
 
   it('preserves canonical EPUB CFIs across fromRange and toRange when character names are wrapped', () => {
