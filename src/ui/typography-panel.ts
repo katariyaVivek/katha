@@ -646,10 +646,19 @@ export function createTypographyPanel(
     (provider) => {
       const normalizedProvider = normalizeImageProvider(provider);
       const nextModel = normalizeImageModelForProvider(normalizedProvider, undefined);
+      const providerChanged = normalizedProvider !== illustrationState.provider;
       illustrationState = {
         ...illustrationState,
         provider: normalizedProvider,
         model: nextModel,
+        ...(providerChanged
+          ? {
+              enabled: false,
+              hasKey: false,
+              maskedKey: '',
+              testState: { status: 'idle', message: '' },
+            }
+          : {}),
       };
       syncIllustrationStates();
       callbacks.onSelectIllustrationProvider?.(normalizedProvider);
@@ -1197,13 +1206,16 @@ export function createTypographyPanel(
     setIllustrationSettings(state: IllustrationSettingsViewState): void {
       const provider = normalizeImageProvider(state.provider ?? illustrationState.provider);
       const model = normalizeImageModelForProvider(provider, state.model ?? illustrationState.model);
+      const providerChanged = provider !== illustrationState.provider;
       illustrationState = {
         enabled: state.hasKey && state.enabled,
         hasKey: state.hasKey,
         maskedKey: state.hasKey ? state.maskedKey : '',
         provider,
         model,
-        testState: state.testState ?? (state.hasKey ? illustrationState.testState : { status: 'idle', message: '' }),
+        testState:
+          state.testState ??
+          (state.hasKey && !providerChanged ? illustrationState.testState : { status: 'idle', message: '' }),
       };
       syncIllustrationStates();
     },
