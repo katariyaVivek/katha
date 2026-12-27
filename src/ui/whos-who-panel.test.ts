@@ -504,6 +504,90 @@ describe("Who's who panel", () => {
     expect(collectText(rootEl)).toContain('No saved scene illustrations yet');
   });
 
+  it('restores keyboard focus with focusIllustration for matching item, remaining item, and empty list', () => {
+    const dom = installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const rootEl = panel.root as unknown as StubElement;
+
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'char-1',
+        mainName: 'Captain Rowan',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 100,
+        firstAppearance: { sectionIndex: 0, sectionTitle: 'Chapter 1: The Harbor', characterOffset: 0 },
+        lastAppearance: { sectionIndex: 0, sectionTitle: 'Chapter 1: The Harbor', characterOffset: 100 },
+        mentionCount: 2,
+        relations: [],
+      },
+    ];
+    const ill1 = {
+      id: 'ill-1',
+      bookId: 'book-1',
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1: The Harbor',
+      altText: 'Lantern light across the misty harbor pier.',
+      passage: 'Captain Rowan stood at the pier.',
+      promptUsed: 'Book illustration: Lantern light',
+      provider: 'openai' as const,
+      model: 'gpt-image-1',
+      mimeType: 'image/png' as const,
+      imageData: new Uint8Array([1, 2, 3, 4]).buffer,
+      characterOffset: 120,
+      source: 'ai' as const,
+      createdAt: 1000,
+    };
+    const ill2 = {
+      id: 'ill-2',
+      bookId: 'book-1',
+      sectionIndex: 1,
+      sectionTitle: 'Chapter 2: The Lighthouse',
+      altText: 'Beam of light sweeping the rocky coast.',
+      passage: 'The lighthouse beam swept the coast.',
+      promptUsed: 'Book illustration: Beam of light',
+      provider: 'openai' as const,
+      model: 'gpt-image-1',
+      mimeType: 'image/png' as const,
+      imageData: new Uint8Array([5, 6, 7, 8]).buffer,
+      characterOffset: 240,
+      source: 'ai' as const,
+      createdAt: 2000,
+    };
+
+    panel.setCharacters(characters);
+    panel.setIllustrations?.([ill1, ill2]);
+
+    // Hidden panel returns false and does not move focus
+    expect(panel.focusIllustration?.('ill-2')).toBe(false);
+    expect(dom.getActiveElement()).toBeNull();
+
+    // Visible panel focuses matching illustration's View button
+    panel.setHidden(false);
+    expect(panel.focusIllustration?.('ill-2')).toBe(true);
+    expect(panel.getActiveTab()).toBe('map');
+    expect(dom.getActiveElement()?.className).toContain('whos-who-illustrations-view-button');
+    expect(dom.getActiveElement()?.attributes['aria-label']).toContain('Chapter 2: The Lighthouse');
+
+    // Missing/deleted ID falls back to the first remaining illustration's View button
+    panel.setIllustrations?.([ill2]);
+    expect(panel.focusIllustration?.('ill-1')).toBe(true);
+    expect(dom.getActiveElement()?.className).toContain('whos-who-illustrations-view-button');
+    expect(dom.getActiveElement()?.attributes['aria-label']).toContain('Chapter 2: The Lighthouse');
+
+    // Empty illustrations list with characters present focuses #whos-who-illustrations-heading (tabIndex = -1)
+    panel.setIllustrations?.([]);
+    expect(panel.focusIllustration?.()).toBe(true);
+    expect(dom.getActiveElement()?.id).toBe('whos-who-illustrations-heading');
+    expect(dom.getActiveElement()?.tabIndex).toBe(-1);
+
+    // Empty illustrations list with zero characters (mapPanel hidden) falls back to #whos-who-heading
+    panel.setCharacters([]);
+    expect(panel.focusIllustration?.()).toBe(true);
+    expect(dom.getActiveElement()?.id).toBe('whos-who-heading');
+    expect(findElementsByTag(rootEl, 'H3').find((h) => h.id === 'whos-who-illustrations-heading')?.tabIndex).toBe(-1);
+  });
+
   it('shows Family tab only when explicit families exist, renders accessible SVG and list with passage links, and renders Timeline without innerHTML', () => {
     const dom = installStubDom();
     const onSelectAppearance = vi.fn();

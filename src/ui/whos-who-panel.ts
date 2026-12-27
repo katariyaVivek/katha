@@ -73,6 +73,7 @@ export interface WhosWhoPanel {
   cancelEditing(options?: { readonly restoreFocus?: boolean }): boolean;
   focusHeading(): void;
   focusCharacter(characterId: string): boolean;
+  focusIllustration?(illustrationId?: string): boolean;
   clear(): void;
   containsTarget(target: EventTarget | null): boolean;
 }
@@ -266,6 +267,11 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     readonly targetId: string;
     readonly group: SVGGElement;
   }> = [];
+  let renderedIllustrationItems: Array<{
+    readonly id: string;
+    readonly item: HTMLLIElement;
+    readonly viewBtn: HTMLButtonElement;
+  }> = [];
 
   const root = document.createElement('aside');
   root.id = 'whos-who-panel';
@@ -442,6 +448,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   const illustrationsHeading = document.createElement('h3');
   illustrationsHeading.id = 'whos-who-illustrations-heading';
   illustrationsHeading.className = 'whos-who-illustrations-heading';
+  illustrationsHeading.tabIndex = -1;
   illustrationsHeading.textContent = 'Scene illustrations';
 
   const illustrationsEmpty = document.createElement('p');
@@ -567,6 +574,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   const renderIllustrations = (illustrations: readonly StoredSceneIllustration[]): void => {
     revokeIllustrationUrls();
     currentIllustrations = illustrations;
+    renderedIllustrationItems = [];
 
     if (illustrations.length === 0) {
       illustrationsEmpty.hidden = false;
@@ -666,6 +674,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         itemActions.append(viewBtn, removeBtn);
         itemLi.append(badge, caption, itemActions);
         itemsList.append(itemLi);
+        renderedIllustrationItems.push({ id: ill.id, item: itemLi, viewBtn });
       }
 
       chapterLi.append(chapterHeading, itemsList);
@@ -2182,6 +2191,32 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         row.item.scrollIntoView({ block: 'nearest' });
       }
       row.nameHeading.focus();
+      return true;
+    },
+    focusIllustration(illustrationId?: string): boolean {
+      if (root.hidden) {
+        return false;
+      }
+      if (activeTab !== 'map') {
+        setActiveTab('map');
+      }
+      if (renderedIllustrationItems.length > 0 && !mapPanel.hidden && !illustrationsList.hidden) {
+        const target =
+          (illustrationId ? renderedIllustrationItems.find((entry) => entry.id === illustrationId) : undefined) ??
+          renderedIllustrationItems[0];
+        if (target) {
+          if (typeof target.item.scrollIntoView === 'function') {
+            target.item.scrollIntoView({ block: 'nearest' });
+          }
+          target.viewBtn.focus();
+          return true;
+        }
+      }
+      if (!mapPanel.hidden) {
+        illustrationsHeading.focus();
+        return true;
+      }
+      heading.focus();
       return true;
     },
     clear(): void {

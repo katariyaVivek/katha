@@ -4172,8 +4172,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
         ...(draft.createdAt !== undefined ? { createdAt: draft.createdAt } : {}),
       });
       activeIllustrationDraft = null;
-      readerView.closeIllustration?.({ restoreFocus: true });
       await refreshSavedIllustrations(draft.bookId);
+      if (draft.savedId) {
+        readerView.closeIllustration?.({ restoreFocus: false });
+        if (!readerView.focusSavedIllustration?.(draft.savedId)) {
+          readerView.toolbar?.focusIllustrateSceneButton?.();
+        }
+      } else {
+        readerView.closeIllustration?.({ restoreFocus: true });
+      }
       announceStatus(
         draft.savedId
           ? `Updated scene illustration in ${draft.sectionTitle}.`
@@ -4200,8 +4207,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     try {
       await store.deleteIllustration(draft.savedId);
       activeIllustrationDraft = null;
-      readerView.closeIllustration?.({ restoreFocus: true });
       await refreshSavedIllustrations(draft.bookId);
+      readerView.closeIllustration?.({ restoreFocus: false });
+      if (!readerView.focusSavedIllustration?.()) {
+        readerView.toolbar?.focusIllustrateSceneButton?.();
+      }
       announceStatus(`Removed scene illustration from ${draft.sectionTitle}.`);
     } catch {
       announceError('Could not remove scene illustration from browser storage.');
@@ -4240,13 +4250,25 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (typeof store.deleteIllustration !== 'function') {
       return;
     }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+    const focusWasInList =
+      activeEl !== null &&
+      typeof readerView.whosWhoPanel.illustrationsList?.contains === 'function' &&
+      readerView.whosWhoPanel.illustrationsList.contains(activeEl);
     try {
       await store.deleteIllustration(illustration.id);
+      let closedMatchingDialog = false;
       if (activeIllustrationDraft?.savedId === illustration.id) {
         activeIllustrationDraft = null;
         readerView.closeIllustration?.({ restoreFocus: false });
+        closedMatchingDialog = true;
       }
       await refreshSavedIllustrations(illustration.bookId);
+      if (focusWasInList || closedMatchingDialog) {
+        if (!readerView.focusSavedIllustration?.()) {
+          readerView.toolbar?.focusIllustrateSceneButton?.();
+        }
+      }
       announceStatus(`Removed scene illustration from ${illustration.sectionTitle}.`);
     } catch {
       announceError('Could not remove scene illustration from browser storage.');

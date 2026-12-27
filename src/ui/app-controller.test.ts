@@ -64,6 +64,12 @@ let capturedReaderHandlers:
         createdAt: number;
       }) => void;
       onToggleReadAloud?: () => void;
+      onIllustrateScene?: () => void;
+      onSaveIllustration?: (altText: string) => void;
+      onDiscardIllustration?: () => void;
+      onDeleteIllustration?: () => void;
+      onSelectSavedIllustration?: (illustration: unknown) => void;
+      onRemoveSavedIllustration?: (illustration: unknown) => void;
     }
   | undefined;
 let capturedRendererOptions:
@@ -107,7 +113,17 @@ let whosWhoPanelMock = {
   setActiveCharacter: vi.fn(),
   focusCharacter: vi.fn(),
   clear: vi.fn(),
+  illustrationsList: {
+    contains: vi.fn(() => false),
+  },
 };
+let toolbarMock = {
+  focusIllustrateSceneButton: vi.fn(),
+};
+let showIllustrationMock = vi.fn();
+let closeIllustrationMock = vi.fn();
+let setSavedIllustrationsMock = vi.fn();
+let focusSavedIllustrationMock = vi.fn(() => true);
 let setBookmarkedCalls: boolean[] = [];
 let bookmarksOpenState = false;
 let whosWhoOpenState = false;
@@ -205,16 +221,27 @@ vi.mock('./reader-view', () => ({
         createdAt: number;
       }) => void;
       onToggleReadAloud?: () => void;
+      onIllustrateScene?: () => void;
+      onSaveIllustration?: (altText: string) => void;
+      onDiscardIllustration?: () => void;
+      onDeleteIllustration?: () => void;
+      onSelectSavedIllustration?: (illustration: unknown) => void;
+      onRemoveSavedIllustration?: (illustration: unknown) => void;
     },
   ) => {
     capturedReaderHandlers = handlers;
     return {
       root: {} as HTMLElement,
+      toolbar: toolbarMock,
       searchPanel: searchPanelMock,
       bookmarksPanel: bookmarksPanelMock,
       tocPanel: tocPanelMock,
       whosWhoPanel: whosWhoPanelMock,
       isWhosWhoOpen: () => whosWhoOpenState,
+      showIllustration: showIllustrationMock,
+      closeIllustration: closeIllustrationMock,
+      setSavedIllustrations: setSavedIllustrationsMock,
+      focusSavedIllustration: focusSavedIllustrationMock,
       viewport: {
         root: {} as HTMLElement,
         clear: vi.fn(),
@@ -1651,6 +1678,163 @@ describe('initKathaApp search coordination', () => {
       });
     } finally {
       whosWhoOpenState = false;
+    }
+  });
+
+  it('refreshes saved illustrations before closing and restores focus on save, delete, and remove', async () => {
+    setupControllerDom();
+    const callOrder: string[] = [];
+    toolbarMock.focusIllustrateSceneButton.mockReset();
+    showIllustrationMock.mockReset();
+    closeIllustrationMock.mockReset().mockImplementation((opts?: { restoreFocus?: boolean }) => {
+      callOrder.push(`close:${String(opts?.restoreFocus)}`);
+    });
+    setSavedIllustrationsMock.mockReset().mockImplementation(() => {
+      callOrder.push('setSavedIllustrations');
+    });
+    focusSavedIllustrationMock.mockReset().mockImplementation((id?: string) => {
+      callOrder.push(`focusSaved:${id ?? ''}`);
+      return true;
+    });
+    whosWhoPanelMock.illustrationsList.contains.mockReset().mockReturnValue(false);
+
+    const savedIllustration = {
+      id: 'ill-saved-1',
+      bookId: 'ill-book-1',
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1',
+      characterOffset: 10,
+      altText: 'Original scene description',
+      passage: 'A lantern glowed over the pier.',
+      promptUsed: 'Book illustration: lantern',
+      provider: 'openai' as const,
+      model: 'gpt-image-1',
+      source: 'ai' as const,
+      mimeType: 'image/png' as const,
+      imageData: new Uint8Array([1, 2, 3, 4]).buffer,
+      createdAt: 1000,
+    };
+
+    const session = {
+      bookId: 'ill-book-1',
+      metadata: { title: 'Harbor Watch', authors: ['Mira Solis'], language: 'en' },
+      toc: [{ label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] }],
+      sectionCount: () => 1,
+      currentLayout: () => 'paginated' as const,
+      currentPosition: () => ({ sectionIndex: 0, characterOffset: 10, atStart: true, atEnd: true }),
+      readPrefixText: vi.fn(async () => 'A lantern glowed over the pier.'),
+      destroy: vi.fn(),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockReturnValue({
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    } as BookRenderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'ill-book-1',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(),
+      listIllustrations: vi.fn(async () => [savedIllustration]),
+      saveIllustration: vi.fn(async () => savedIllustration),
+      deleteIllustration: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('ill-book-1');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBeGreaterThan(0);
+    });
+
+    // 1. Editing an existing saved illustration refreshes BEFORE closing and focuses the saved item
+    callOrder.length = 0;
+    capturedReaderHandlers!.onSelectSavedIllustration?.(savedIllustration);
+    capturedReaderHandlers!.onSaveIllustration?.('Updated alt text');
+    await vi.waitFor(() => {
+      expect(callOrder).toEqual(['setSavedIllustrations', 'close:false', 'focusSaved:ill-saved-1']);
+    });
+    expect(toolbarMock.focusIllustrateSceneButton).not.toHaveBeenCalled();
+
+    // 2. When Who's Who is hidden (focusSavedIllustration returns false), falls back to toolbar focus
+    callOrder.length = 0;
+    focusSavedIllustrationMock.mockImplementationOnce((id?: string) => {
+      callOrder.push(`focusSaved:${id ?? ''}`);
+      return false;
+    });
+    capturedReaderHandlers!.onSelectSavedIllustration?.(savedIllustration);
+    capturedReaderHandlers!.onSaveIllustration?.('Updated while panel hidden');
+    await vi.waitFor(() => {
+      expect(toolbarMock.focusIllustrateSceneButton).toHaveBeenCalledTimes(1);
+    });
+    expect(callOrder).toEqual(['setSavedIllustrations', 'close:false', 'focusSaved:ill-saved-1']);
+
+    // 3. Deleting an active saved illustration refreshes BEFORE closing and focuses remaining/heading
+    callOrder.length = 0;
+    capturedReaderHandlers!.onSelectSavedIllustration?.(savedIllustration);
+    capturedReaderHandlers!.onDeleteIllustration?.();
+    await vi.waitFor(() => {
+      expect(callOrder).toEqual(['setSavedIllustrations', 'close:false', 'focusSaved:']);
+    });
+
+    // 4. Deleting when Who's Who is hidden falls back to toolbar focus
+    callOrder.length = 0;
+    focusSavedIllustrationMock.mockImplementationOnce((id?: string) => {
+      callOrder.push(`focusSaved:${id ?? ''}`);
+      return false;
+    });
+    capturedReaderHandlers!.onSelectSavedIllustration?.(savedIllustration);
+    capturedReaderHandlers!.onDeleteIllustration?.();
+    await vi.waitFor(() => {
+      expect(toolbarMock.focusIllustrateSceneButton).toHaveBeenCalledTimes(2);
+    });
+    expect(callOrder).toEqual(['setSavedIllustrations', 'close:false', 'focusSaved:']);
+
+    // 5. Removing via inline Remove button restores focus when focus was inside the list
+    callOrder.length = 0;
+    whosWhoPanelMock.illustrationsList.contains.mockReturnValueOnce(true);
+    const originalDocument = globalThis.document;
+    const fakeRemoveBtn = {};
+    Object.defineProperty(globalThis, 'document', {
+      value: { ...originalDocument, activeElement: fakeRemoveBtn },
+      configurable: true,
+    });
+    try {
+      capturedReaderHandlers!.onRemoveSavedIllustration?.(savedIllustration);
+      await vi.waitFor(() => {
+        expect(callOrder).toEqual(['setSavedIllustrations', 'focusSaved:']);
+      });
+    } finally {
+      Object.defineProperty(globalThis, 'document', {
+        value: originalDocument,
+        configurable: true,
+      });
     }
   });
 });
