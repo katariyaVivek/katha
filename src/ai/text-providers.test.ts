@@ -34,37 +34,37 @@ import type {
 function makeSampleRequest(): AiStoryAnalysisRequest {
   return {
     chapterTextUpToPosition:
-      '"Good morning, Mr. Darcy," said Elizabeth Bennet. "Have you walked far today?"',
+      '"Good morning, Captain Rowan," said Nadia Kestrel. "Have you walked far today?"',
     quotations: [
       {
         id: 'q-1',
-        text: 'Good morning, Mr. Darcy,',
-        spans: [{ start: 0, end: 26 }],
+        text: 'Good morning, Captain Rowan,',
+        spans: [{ start: 0, end: 29 }],
       },
     ],
     ruleBasedCharacters: [
       {
-        id: 'elizabeth-bennet',
-        mainName: 'Elizabeth Bennet',
-        aliases: ['Elizabeth', 'Lizzy'],
+        id: 'nadia-kestrel',
+        mainName: 'Nadia Kestrel',
+        aliases: ['Nadia', 'Kestrel'],
         mentionCount: 5,
-        firstAppearanceOffset: 32,
-        lastAppearanceOffset: 48,
+        firstAppearanceOffset: 36,
+        lastAppearanceOffset: 49,
       },
       {
-        id: 'mr-darcy',
-        mainName: 'Mr. Darcy',
-        aliases: ['Darcy'],
+        id: 'captain-rowan',
+        mainName: 'Captain Rowan',
+        aliases: ['Rowan'],
         mentionCount: 4,
         firstAppearanceOffset: 15,
-        lastAppearanceOffset: 24,
+        lastAppearanceOffset: 28,
       },
     ],
     ruleBasedAttributions: [
       {
         quoteId: 'q-1',
-        speaker: 'Elizabeth Bennet',
-        characterId: 'elizabeth-bennet',
+        speaker: 'Nadia Kestrel',
+        characterId: 'nadia-kestrel',
       },
     ],
   };
@@ -78,21 +78,21 @@ function makeRecordedAnalysisJson(provider: SelectableAiProviderId, model: strin
     speakerSuggestions: [
       {
         quoteId: 'q-1',
-        speaker: 'Elizabeth Bennet',
-        characterId: 'elizabeth-bennet',
+        speaker: 'Nadia Kestrel',
+        characterId: 'nadia-kestrel',
         confidence: 'high',
-        addressee: 'Mr. Darcy',
-        addresseeCharacterId: 'mr-darcy',
+        addressee: 'Captain Rowan',
+        addresseeCharacterId: 'captain-rowan',
         addresseeConfidence: 'high',
-        rationale: 'Explicit speech tag attributes the greeting to Elizabeth Bennet.',
+        rationale: 'Explicit speech tag attributes the greeting to Nadia Kestrel.',
       },
     ],
     characterSuggestions: [
       {
-        characterId: 'elizabeth-bennet',
-        mainName: 'Elizabeth Bennet',
-        aliases: ['Elizabeth', 'Lizzy'],
-        descriptionSoFar: 'Greets Mr. Darcy politely during a morning walk.',
+        characterId: 'nadia-kestrel',
+        mainName: 'Nadia Kestrel',
+        aliases: ['Nadia', 'Kestrel'],
+        descriptionSoFar: 'Greets Captain Rowan politely during a morning walk.',
       },
     ],
   });
@@ -204,8 +204,8 @@ describe('multi-provider text AI adapters (recorded fixtures)', () => {
     expect(result.model).toBe('gpt-4.1-mini');
     expect(result.source).toBe('ai');
     expect(result.speakerSuggestions).toHaveLength(1);
-    expect(result.speakerSuggestions[0]?.speaker).toBe('Elizabeth Bennet');
-    expect(result.speakerSuggestions[0]?.addressee).toBe('Mr. Darcy');
+    expect(result.speakerSuggestions[0]?.speaker).toBe('Nadia Kestrel');
+    expect(result.speakerSuggestions[0]?.addressee).toBe('Captain Rowan');
 
     expect(captured).toHaveLength(1);
     expect(captured[0]!.url).toBe('https://api.openai.com/v1/chat/completions');
@@ -249,7 +249,7 @@ describe('multi-provider text AI adapters (recorded fixtures)', () => {
     expect(result.provider).toBe('google');
     expect(result.model).toBe('gemini-2.5-flash');
     expect(result.source).toBe('ai');
-    expect(result.speakerSuggestions[0]?.speaker).toBe('Elizabeth Bennet');
+    expect(result.speakerSuggestions[0]?.speaker).toBe('Nadia Kestrel');
 
     expect(captured).toHaveLength(1);
     expect(captured[0]!.url).toBe(
@@ -296,7 +296,7 @@ describe('multi-provider text AI adapters (recorded fixtures)', () => {
       const result = await provider.suggestStoryAnalysis(makeSampleRequest());
       expect(result.provider).toBe(preset.id);
       expect(result.source).toBe('ai');
-      expect(result.speakerSuggestions[0]?.speaker).toBe('Elizabeth Bennet');
+      expect(result.speakerSuggestions[0]?.speaker).toBe('Nadia Kestrel');
 
       expect(captured).toHaveLength(1);
       expect(captured[0]!.url).toBe(preset.endpoint);

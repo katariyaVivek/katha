@@ -76,60 +76,15 @@ async function openSampleBookAndAiTab(page: Page): Promise<void> {
 }
 
 const CLOUD_PROVIDERS = [
-  {
-    id: 'anthropic',
-    key: 'sk-ant-e2e-multi-1111',
-    authHeader: 'x-api-key',
-    expectedAuth: 'sk-ant-e2e-multi-1111',
-  },
-  {
-    id: 'openai',
-    key: 'sk-proj-e2e-multi-2222',
-    authHeader: 'authorization',
-    expectedAuth: 'Bearer sk-proj-e2e-multi-2222',
-  },
-  {
-    id: 'google',
-    key: 'AIzaSyE2eGeminiHeaderOnly3333',
-    authHeader: 'x-goog-api-key',
-    expectedAuth: 'AIzaSyE2eGeminiHeaderOnly3333',
-  },
-  {
-    id: 'openrouter',
-    key: 'sk-or-v1-e2e-multi-4444',
-    authHeader: 'authorization',
-    expectedAuth: 'Bearer sk-or-v1-e2e-multi-4444',
-  },
-  {
-    id: 'groq',
-    key: 'gsk_e2e_multi_5555555555',
-    authHeader: 'authorization',
-    expectedAuth: 'Bearer gsk_e2e_multi_5555555555',
-  },
-  {
-    id: 'mistral',
-    key: 'mistral-e2e-multi-6666',
-    authHeader: 'authorization',
-    expectedAuth: 'Bearer mistral-e2e-multi-6666',
-  },
-  {
-    id: 'deepseek',
-    key: 'deepseek-e2e-multi-7777',
-    authHeader: 'authorization',
-    expectedAuth: 'Bearer deepseek-e2e-multi-7777',
-  },
-  {
-    id: 'xai',
-    key: 'xai-e2e-multi-8888888888',
-    authHeader: 'authorization',
-    expectedAuth: 'Bearer xai-e2e-multi-8888888888',
-  },
-  {
-    id: 'together',
-    key: 'together-e2e-multi-9999',
-    authHeader: 'authorization',
-    expectedAuth: 'Bearer together-e2e-multi-9999',
-  },
+  { id: 'anthropic', key: 'dummy-anthropic-1111', authHeader: 'x-api-key', bearer: false },
+  { id: 'openai', key: 'dummy-openai-2222', authHeader: 'authorization', bearer: true },
+  { id: 'google', key: 'dummy-google-3333', authHeader: 'x-goog-api-key', bearer: false },
+  { id: 'openrouter', key: 'dummy-openrouter-4444', authHeader: 'authorization', bearer: true },
+  { id: 'groq', key: 'dummy-groq-5555', authHeader: 'authorization', bearer: true },
+  { id: 'mistral', key: 'dummy-mistral-6666', authHeader: 'authorization', bearer: true },
+  { id: 'deepseek', key: 'dummy-deepseek-7777', authHeader: 'authorization', bearer: true },
+  { id: 'xai', key: 'dummy-xai-8888', authHeader: 'authorization', bearer: true },
+  { id: 'together', key: 'dummy-together-9999', authHeader: 'authorization', bearer: true },
 ].map((entry) => {
   const option = getTextAiProviderOption(entry.id as Parameters<typeof getTextAiProviderOption>[0]);
   const url =
@@ -138,6 +93,7 @@ const CLOUD_PROVIDERS = [
       : option.endpoint;
   return {
     ...entry,
+    expectedAuth: entry.bearer ? `Bearer ${entry.key}` : entry.key,
     url,
     model: option.defaultModel,
   };
