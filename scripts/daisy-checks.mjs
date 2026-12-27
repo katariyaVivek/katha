@@ -107,6 +107,50 @@ async function ensureTocOpen(page) {
   }
 }
 
+async function openMoreMenu(page) {
+  const menu = page.locator('#reader-more-menu');
+  if (!(await menu.isVisible())) {
+    await page.locator('#more-menu-button').click();
+    await menu.waitFor({ state: 'visible', timeout: 5000 });
+  }
+}
+
+async function selectReadingLayout(page, mode) {
+  await openMoreMenu(page);
+  await page.locator(mode === 'paginated' ? '#layout-paginated' : '#layout-scrolled').click();
+}
+
+async function openReadingSettings(page) {
+  const panel = page.locator('#typography-panel');
+  if (!(await panel.isVisible())) {
+    await openMoreMenu(page);
+    await page.locator('#typography-toggle').click();
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+  }
+}
+
+async function toggleNotesPanel(page) {
+  const barBtn = page.locator('#notes-toggle');
+  if (await barBtn.isVisible()) {
+    await barBtn.click();
+  } else {
+    await openMoreMenu(page);
+    await page.locator('#menu-notes-toggle').click();
+  }
+}
+
+async function openNotesTab(page, tab) {
+  const panel = page.locator('#notes-panel');
+  if (!(await panel.isVisible())) {
+    await toggleNotesPanel(page);
+    await panel.waitFor({ state: 'visible', timeout: 5000 });
+  }
+  const tabBtn = page.locator(tab === 'bookmarks' ? '#notes-tab-bookmarks' : '#notes-tab-highlights');
+  if ((await tabBtn.getAttribute('aria-selected')) !== 'true') {
+    await tabBtn.click();
+  }
+}
+
 async function clickTocEntry(page, labelText) {
   await ensureTocOpen(page);
   const contentsTab = page.locator('#toc-tab-contents');
@@ -611,7 +655,7 @@ export const DAISY_CHECKS = [
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      await page.locator('#reading-mode').selectOption('paginated');
+      await selectReadingLayout(page, 'paginated');
       await new Promise((r) => setTimeout(r, 250));
 
       const before = ((await page.locator('#section-indicator').textContent()) ?? '').trim();
@@ -717,7 +761,7 @@ export const DAISY_CHECKS = [
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      await page.locator('#reading-mode').selectOption('scrolled');
+      await selectReadingLayout(page, 'scrolled');
       await new Promise((r) => setTimeout(r, 200));
 
       // Navigate to Basic-functionality-tests.xhtml first, then step forward via #next-section without TOC.
@@ -784,18 +828,16 @@ export const DAISY_CHECKS = [
       await waitForChapterFrameWithText(page, 'Supplemental Content', 6000);
 
       // Open bookmarks list, close it to resume, reopen and activate saved bookmark.
-      await page.locator('#bookmarks-toggle').click();
-      await page.locator('#bookmarks-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openNotesTab(page, 'bookmarks');
       const items = page.locator('#bookmarks-list li button');
       const count = await pollUntil(async () => ((await items.count()) > 0 ? items.count() : null), 4000);
       if (!count) {
         return { pass: false, detail: 'Saved bookmark did not appear in #bookmarks-list' };
       }
-      await page.locator('#bookmarks-toggle').click();
-      await page.locator('#bookmarks-panel').waitFor({ state: 'hidden', timeout: 5000 });
+      await toggleNotesPanel(page);
+      await page.locator('#notes-panel').waitFor({ state: 'hidden', timeout: 5000 });
 
-      await page.locator('#bookmarks-toggle').click();
-      await page.locator('#bookmarks-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openNotesTab(page, 'bookmarks');
       await items.first().click();
 
       const returned = await waitForChapterFrameWithSelector(page, '#anno-110', 6000);
@@ -821,8 +863,7 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, 'Add a note');
       await waitForChapterFrameWithSelector(page, '#anno-210', 6000);
 
-      await page.locator('#highlights-toggle').click();
-      await page.locator('#highlights-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openNotesTab(page, 'highlights');
       await page.locator('#highlight-select-current').click();
 
       const noteText = 'Line one of DAISY accessibility note.\nLine two confirming multi-line note storage.';
@@ -855,8 +896,7 @@ export const DAISY_CHECKS = [
       await clickTocEntry(page, 'Review and navigate Notes');
       await waitForChapterFrameWithSelector(page, '#anno-310', 6000);
 
-      await page.locator('#highlights-toggle').click();
-      await page.locator('#highlights-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openNotesTab(page, 'highlights');
       await page.locator('#highlight-select-current').click();
       await page.locator('#highlight-note-input').fill('DAISY review note target');
       await page.locator('#highlight-save-button').click();
@@ -870,13 +910,11 @@ export const DAISY_CHECKS = [
       await waitForChapterFrameWithText(page, 'Supplemental Content', 6000);
 
       // Open notes list, close to resume, reopen and click note to navigate back.
-      await page.locator('#highlights-toggle').click();
-      await page.locator('#highlights-panel').waitFor({ state: 'visible', timeout: 5000 });
-      await page.locator('#highlights-toggle').click();
-      await page.locator('#highlights-panel').waitFor({ state: 'hidden', timeout: 5000 });
+      await openNotesTab(page, 'highlights');
+      await toggleNotesPanel(page);
+      await page.locator('#notes-panel').waitFor({ state: 'hidden', timeout: 5000 });
 
-      await page.locator('#highlights-toggle').click();
-      await page.locator('#highlights-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openNotesTab(page, 'highlights');
       await page.locator('#highlights-list li button').first().click();
 
       const returned = await waitForChapterFrameWithSelector(page, '#anno-310', 6000);
@@ -1222,8 +1260,7 @@ export const DAISY_CHECKS = [
         });
 
       const base = await measure();
-      await page.locator('#typography-toggle').click();
-      await page.locator('#typography-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openReadingSettings(page);
       await page.locator('#typography-font-size-increase').click();
       await page.locator('#typography-font-size-increase').click();
       await new Promise((r) => setTimeout(r, 250));
@@ -1259,8 +1296,7 @@ export const DAISY_CHECKS = [
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       const frame = settled.frame;
-      await page.locator('#typography-toggle').click();
-      await page.locator('#typography-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openReadingSettings(page);
 
       const readColors = () =>
         frame.evaluate(() => {
@@ -1304,8 +1340,7 @@ export const DAISY_CHECKS = [
         return { pass: false, detail: 'Could not locate test chapter with image' };
       }
 
-      await page.locator('#typography-toggle').click();
-      await page.locator('#typography-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openReadingSettings(page);
       await page.locator('#typography-theme').selectOption('high-contrast');
       await new Promise((r) => setTimeout(r, 200));
 
@@ -1375,8 +1410,7 @@ export const DAISY_CHECKS = [
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       const frame = settled.frame;
-      await page.locator('#typography-toggle').click();
-      await page.locator('#typography-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openReadingSettings(page);
 
       await page.locator('#typography-font').selectOption('serif');
       await new Promise((r) => setTimeout(r, 150));
@@ -1432,8 +1466,7 @@ export const DAISY_CHECKS = [
         return { pass: false, detail: `MathML did not render with non-zero dimensions: ${JSON.stringify(last)}` };
       }
 
-      await page.locator('#typography-toggle').click();
-      await page.locator('#typography-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openReadingSettings(page);
       await page.locator('#typography-font-size-increase').click();
       await page.locator('#typography-font-size-increase').click();
       await page.locator('#typography-theme').selectOption('dark');
@@ -2284,8 +2317,7 @@ export const DAISY_CHECKS = [
       if (!before) {
         return { pass: false, detail: 'SVG image in #visual-710 did not render with non-zero size' };
       }
-      await page.locator('#typography-toggle').click();
-      await page.locator('#typography-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openReadingSettings(page);
       await page.locator('#typography-font-size-increase').click();
       await page.locator('#typography-font-size-increase').click();
       const after = await pollUntil(async () => {
@@ -3340,7 +3372,7 @@ export const DAISY_CHECKS = [
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      await page.locator('#reading-mode').selectOption('paginated');
+      await selectReadingLayout(page, 'paginated');
       await clickTocEntry(page, 'Move to next page');
       await waitForChapterFrameWithSelector(page, '#MOA-NAV-050', 6000);
       await page.locator('#read-aloud-toggle').click();
@@ -3371,7 +3403,7 @@ export const DAISY_CHECKS = [
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      await page.locator('#reading-mode').selectOption('paginated');
+      await selectReadingLayout(page, 'paginated');
       await clickTocEntry(page, 'Move to previous page');
       await waitForChapterFrameWithSelector(page, '#MOA-NAV-060', 6000);
       await page.locator('#read-aloud-toggle').click();
@@ -3469,8 +3501,7 @@ export const DAISY_CHECKS = [
       await waitForChapterFrameWithSelector(page, '#MOA-BASIC-010', 6000);
 
       // Jump back via Bookmarks panel
-      await page.locator('#bookmarks-toggle').click();
-      await page.locator('#bookmarks-panel').waitFor({ state: 'visible', timeout: 5000 });
+      await openNotesTab(page, 'bookmarks');
       await page.locator('#bookmarks-list button').first().click();
       const returnedFrame = await waitForChapterFrameWithSelector(page, '#MOA-NAV-080', 6000);
       if (!returnedFrame) return { pass: false, detail: 'Bookmark jump did not return to #MOA-NAV-080' };
@@ -3547,7 +3578,7 @@ export const DAISY_CHECKS = [
       if (!settled || settled.kind !== 'frame') {
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
-      await page.locator('#reading-mode').selectOption('paginated');
+      await selectReadingLayout(page, 'paginated');
       await clickTocEntry(page, 'Continuous playback across page turns');
       await waitForChapterFrameWithSelector(page, '#MOA-NAV-100', 6000);
       await page.locator('#read-aloud-toggle').click();
@@ -4367,7 +4398,7 @@ export const DAISY_CHECKS = [
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       const verifyMode = async (mode) => {
-        await page.locator('#reading-mode').selectOption(mode);
+        await selectReadingLayout(page, mode);
         await clickTocEntry(page, '170 Expanding details and ease of reading');
         const frame = await waitForChapterFrameWithSelector(page, '#extdesc-170 ~ details > summary', 6000);
         if (!frame) return { ok: false, reason: `Could not find #extdesc-170 details in ${mode}` };
@@ -4416,7 +4447,7 @@ export const DAISY_CHECKS = [
         return { pass: false, detail: settled?.errorText || 'Book did not open' };
       }
       const verifyCollapse = async (mode) => {
-        await page.locator('#reading-mode').selectOption(mode);
+        await selectReadingLayout(page, mode);
         await clickTocEntry(page, '180 Collapsing and pagination');
         const frame = await waitForChapterFrameWithSelector(page, '#extdesc-180 ~ details > summary', 6000);
         if (!frame) return { ok: false, reason: `Could not find #extdesc-180 details in ${mode}` };

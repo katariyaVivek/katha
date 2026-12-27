@@ -419,10 +419,10 @@ main#app:focus-visible {
 .reader-toolbar {
   position: relative;
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem;
+  gap: 0.35rem 0.5rem;
   margin-bottom: 0.35rem;
   padding-bottom: 0.25rem;
   border-bottom: 1px solid var(--border);
@@ -458,9 +458,12 @@ main#app:focus-visible {
 
 .reader-toolbar-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.2rem;
-  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 
 .reader-toolbar-button {
