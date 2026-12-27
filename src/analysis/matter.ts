@@ -13,6 +13,7 @@ export type MatterCategory =
   | 'publisher-imprint'
   | 'contents'
   | 'illustrations'
+  | 'caption-credit'
   | 'transcriber-note'
   | 'editor-note'
   | 'non-author-preface'
@@ -87,6 +88,12 @@ const TRANSCRIBER_INLINE_RE =
   /^\[?\s*(?:Transcriber(?:'|\u2019)?s\s+Note\s*:|Produced\s+by\s+[A-Z]|This\s+eBook\s+was\s+produced\s+by\b)/i;
 const EDITOR_INLINE_RE =
   /^\[?\s*(?:Editor(?:'|\u2019)?s\s+Note\s*:|Editorial\s+Note\s*:|Publisher(?:'|\u2019)?s\s+Note\s*:|Translator(?:'|\u2019)?s\s+Note\s*:)/i;
+const COPYRIGHT_CREDIT_LINE_RE =
+  /^(?:[\[(]\s*)?(?:copyright(?:\s*,\s*|\s+)(?:\u00a9\s*)?(?:\d{4}\b|by\b|all\s+rights\s+reserved\b)|\u00a9\s*\d{4}\b|\(c\)\s*\d{4}\b|all\s+rights\s+reserved\b|entered\s+(?:according\s+to\s+act\s+of\s+congress|at\s+stationers['\u2019]?\s+hall)\b)[^\n]{0,180}$/i;
+const PUBLISHER_OR_ILLUSTRATION_CREDIT_LINE_RE =
+  /^(?:[\[(]\s*)?(?:(?:published|printed|illustrated|illustrations?|frontispiece|engraved|engraving|photographed|reproduced)\s+(?:by|for|at)\s+[A-Z][^\n]{1,120}|courtesy\s+of\s+[A-Z][^\n]{1,120}|(?:illustration|frontispiece|plate)\s*(?:[IVXLCDM\d]+)?\s*(?:[:.\-\u2014\u2013]\s*[^\n]{0,160})?[\])]\.?)$/i;
+const INLINE_BRACKETED_CREDIT_RE =
+  /\[\s*(?:copyright\b|\u00a9|\(c\)\s*\d{4}\b|(?:illustration|frontispiece|plate)(?:\s*[IVXLCDM\d]+)?(?:\s*[:.\-\u2014\u2013]|\s*\])|(?:published|printed|illustrated|illustrations?|engraved|drawn)\s+by\s+)[^\]]{0,200}\]|\(\s*(?:copyright\b|\u00a9)[^)]{0,160}\)/gi;
 const BY_AUTHOR_LINE_RE = /^(?:by|written\s+by)\s+([A-Z][A-Za-z.'\u2019 -]{1,80}?)\.?$/i;
 const STANDALONE_BY_LINE_RE = /^(?:by|written\s+by)$/i;
 const AUTHOR_NAME_LINE_RE =
@@ -597,7 +604,8 @@ export function detectNonStoryMatter(
     segments.push({ headingKind: segKind, startLine: segStart, endLine: scanLineEnd });
   }
 
-  // 3. Also detect standalone inline Transcriber's / Editor's note lines anywhere in the scan range
+  // 3. Also detect standalone inline Transcriber's / Editor's note lines and
+  //    copyright / publisher / illustration credit lines anywhere in the scan range
   for (let i = scanLineStart; i < scanLineEnd; i += 1) {
     const line = lines[i]!;
     if (line.trimmed.length === 0) {
@@ -605,8 +613,39 @@ export function detectNonStoryMatter(
     }
     if (TRANSCRIBER_INLINE_RE.test(line.trimmed)) {
       spans.push({ start: line.start, end: line.end, category: 'transcriber-note' });
-    } else if (EDITOR_INLINE_RE.test(line.trimmed)) {
+      continue;
+    }
+    if (EDITOR_INLINE_RE.test(line.trimmed)) {
       spans.push({ start: line.start, end: line.end, category: 'editor-note' });
+      continue;
+    }
+    const isBracketedLine =
+      (line.trimmed.startsWith('[') && line.trimmed.endsWith(']')) ||
+      (line.trimmed.startsWith('(') && line.trimmed.endsWith(')'));
+    const hasDialogueQuote = DIALOGUE_QUOTE_RE.test(line.trimmed);
+    if (
+      line.trimmed.length <= 200 &&
+      (isBracketedLine || !hasDialogueQuote) &&
+      (COPYRIGHT_CREDIT_LINE_RE.test(line.trimmed) ||
+        PUBLISHER_OR_ILLUSTRATION_CREDIT_LINE_RE.test(line.trimmed))
+    ) {
+      spans.push({ start: line.start, end: line.end, category: 'caption-credit' });
+      continue;
+    }
+
+    // Mask inline bracketed/parenthesized copyright or illustration credit spans
+    // (e.g. "[Copyright 1894 by ...]" or "[Illustration: ...]") without masking prose
+    if (line.text.includes('[') || line.text.includes('(')) {
+      INLINE_BRACKETED_CREDIT_RE.lastIndex = 0;
+      let match: RegExpExecArray | null = INLINE_BRACKETED_CREDIT_RE.exec(line.text);
+      while (match !== null) {
+        spans.push({
+          start: line.start + match.index,
+          end: line.start + match.index + match[0].length,
+          category: 'caption-credit',
+        });
+        match = INLINE_BRACKETED_CREDIT_RE.exec(line.text);
+      }
     }
   }
 
