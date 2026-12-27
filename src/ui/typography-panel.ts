@@ -860,6 +860,7 @@ export function createTypographyPanel(
       aiRemoveButton.hidden = true;
       aiTestButton.disabled = true;
       aiTestButton.textContent = 'Test key';
+      aiTestButton.removeAttribute('aria-disabled');
       aiTestButton.removeAttribute('aria-busy');
       aiTestStatus.textContent = '';
       aiTestStatus.hidden = true;
@@ -875,8 +876,9 @@ export function createTypographyPanel(
 
       const { status, message } = aiState.testState;
       if (status === 'testing') {
-        aiTestButton.disabled = true;
+        aiTestButton.disabled = false;
         aiTestButton.textContent = 'Testing…';
+        aiTestButton.setAttribute('aria-disabled', 'true');
         aiTestButton.setAttribute('aria-busy', 'true');
         aiTestError.textContent = '';
         aiTestError.hidden = true;
@@ -885,6 +887,7 @@ export function createTypographyPanel(
       } else if (status === 'success') {
         aiTestButton.disabled = false;
         aiTestButton.textContent = 'Test key';
+        aiTestButton.removeAttribute('aria-disabled');
         aiTestButton.removeAttribute('aria-busy');
         aiTestError.textContent = '';
         aiTestError.hidden = true;
@@ -893,6 +896,7 @@ export function createTypographyPanel(
       } else if (status === 'error') {
         aiTestButton.disabled = false;
         aiTestButton.textContent = 'Test key';
+        aiTestButton.removeAttribute('aria-disabled');
         aiTestButton.removeAttribute('aria-busy');
         aiTestStatus.textContent = '';
         aiTestStatus.hidden = true;
@@ -901,6 +905,7 @@ export function createTypographyPanel(
       } else {
         aiTestButton.disabled = false;
         aiTestButton.textContent = 'Test key';
+        aiTestButton.removeAttribute('aria-disabled');
         aiTestButton.removeAttribute('aria-busy');
         aiTestStatus.textContent = '';
         aiTestStatus.hidden = true;
@@ -933,6 +938,7 @@ export function createTypographyPanel(
       illustrationsRemoveButton.hidden = true;
       illustrationsTestButton.disabled = true;
       illustrationsTestButton.textContent = 'Test key';
+      illustrationsTestButton.removeAttribute('aria-disabled');
       illustrationsTestButton.removeAttribute('aria-busy');
       illustrationsTestStatus.textContent = '';
       illustrationsTestStatus.hidden = true;
@@ -948,8 +954,9 @@ export function createTypographyPanel(
 
       const { status, message } = illustrationState.testState;
       if (status === 'testing') {
-        illustrationsTestButton.disabled = true;
+        illustrationsTestButton.disabled = false;
         illustrationsTestButton.textContent = 'Testing…';
+        illustrationsTestButton.setAttribute('aria-disabled', 'true');
         illustrationsTestButton.setAttribute('aria-busy', 'true');
         illustrationsTestError.textContent = '';
         illustrationsTestError.hidden = true;
@@ -958,6 +965,7 @@ export function createTypographyPanel(
       } else if (status === 'success') {
         illustrationsTestButton.disabled = false;
         illustrationsTestButton.textContent = 'Test key';
+        illustrationsTestButton.removeAttribute('aria-disabled');
         illustrationsTestButton.removeAttribute('aria-busy');
         illustrationsTestError.textContent = '';
         illustrationsTestError.hidden = true;
@@ -966,6 +974,7 @@ export function createTypographyPanel(
       } else if (status === 'error') {
         illustrationsTestButton.disabled = false;
         illustrationsTestButton.textContent = 'Test key';
+        illustrationsTestButton.removeAttribute('aria-disabled');
         illustrationsTestButton.removeAttribute('aria-busy');
         illustrationsTestStatus.textContent = '';
         illustrationsTestStatus.hidden = true;
@@ -974,6 +983,7 @@ export function createTypographyPanel(
       } else {
         illustrationsTestButton.disabled = false;
         illustrationsTestButton.textContent = 'Test key';
+        illustrationsTestButton.removeAttribute('aria-disabled');
         illustrationsTestButton.removeAttribute('aria-busy');
         illustrationsTestStatus.textContent = '';
         illustrationsTestStatus.hidden = true;

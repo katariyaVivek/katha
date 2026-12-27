@@ -456,7 +456,8 @@ describe('TypographyPanel Settings › AI section', () => {
     testButton.dispatch('click');
     expect(onTestAiKey).toHaveBeenCalledTimes(1);
 
-    // Testing state disables button and announces via polite status live region
+    // Testing state keeps button focusable with aria-disabled and aria-busy, ignores duplicate clicks, and announces via polite status live region
+    testButton.focus();
     panel.setAiSettings({
       enabled: false,
       hasKey: true,
@@ -464,13 +465,17 @@ describe('TypographyPanel Settings › AI section', () => {
       model: 'claude-haiku-4-5',
       testState: { status: 'testing', message: 'Testing Anthropic API key…' },
     });
-    expect(testButton.disabled).toBe(true);
+    expect(testButton.disabled).toBe(false);
+    expect(testButton.getAttribute('aria-disabled')).toBe('true');
     expect(testButton.getAttribute('aria-busy')).toBe('true');
+    expect(dom.getActiveElement()).toBe(testButton);
+    testButton.dispatch('click');
+    expect(onTestAiKey).toHaveBeenCalledTimes(1);
     expect(testStatus.hidden).toBe(false);
     expect(testStatus.getAttribute('role')).toBe('status');
     expect(testError.hidden).toBe(true);
 
-    // Error state shows accessible alert and clears status region
+    // Error state clears aria-disabled/aria-busy, keeps focus, shows accessible alert, and clears status region
     panel.setAiSettings({
       enabled: false,
       hasKey: true,
@@ -479,6 +484,9 @@ describe('TypographyPanel Settings › AI section', () => {
       testState: { status: 'error', message: 'Anthropic rejected your API key (401).' },
     });
     expect(testButton.disabled).toBe(false);
+    expect(testButton.getAttribute('aria-disabled')).toBeNull();
+    expect(testButton.getAttribute('aria-busy')).toBeNull();
+    expect(dom.getActiveElement()).toBe(testButton);
     expect(testStatus.hidden).toBe(true);
     expect(testError.hidden).toBe(false);
     expect(testError.getAttribute('role')).toBe('alert');
@@ -492,9 +500,25 @@ describe('TypographyPanel Settings › AI section', () => {
       model: 'claude-haiku-4-5',
       testState: { status: 'success', message: 'Connection succeeded with claude-haiku-4-5.' },
     });
+    expect(testButton.disabled).toBe(false);
+    expect(testButton.getAttribute('aria-disabled')).toBeNull();
+    expect(testButton.getAttribute('aria-busy')).toBeNull();
+    expect(dom.getActiveElement()).toBe(testButton);
     expect(testError.hidden).toBe(true);
     expect(testStatus.hidden).toBe(false);
     expect(testStatus.textContent).toContain('Connection succeeded');
+
+    // Removing the key disables the hidden test button and clears busy/aria-disabled attributes
+    panel.setAiSettings({
+      enabled: false,
+      hasKey: false,
+      maskedKey: '',
+      model: 'claude-haiku-4-5',
+      testState: { status: 'idle', message: '' },
+    });
+    expect(testButton.disabled).toBe(true);
+    expect(testButton.getAttribute('aria-disabled')).toBeNull();
+    expect(testButton.getAttribute('aria-busy')).toBeNull();
   });
 
   it('renders Settings > AI > Illustrations off by default, supports provider/model selection, key masking, and one-step removal', () => {
@@ -617,7 +641,8 @@ describe('TypographyPanel Settings › AI section', () => {
     testButton.dispatch('click');
     expect(onTestIllustrationKey).toHaveBeenCalledTimes(1);
 
-    // Testing state disables button and sets aria-busy
+    // Testing state keeps button focusable with aria-disabled and aria-busy and ignores duplicate clicks
+    testButton.focus();
     panel.setIllustrationSettings?.({
       enabled: false,
       hasKey: true,
@@ -626,12 +651,16 @@ describe('TypographyPanel Settings › AI section', () => {
       model: 'gpt-image-1',
       testState: { status: 'testing', message: 'Testing OpenAI API key…' },
     });
-    expect(testButton.disabled).toBe(true);
+    expect(testButton.disabled).toBe(false);
+    expect(testButton.getAttribute('aria-disabled')).toBe('true');
     expect(testButton.getAttribute('aria-busy')).toBe('true');
+    expect(dom.getActiveElement()).toBe(testButton);
+    testButton.dispatch('click');
+    expect(onTestIllustrationKey).toHaveBeenCalledTimes(1);
     expect(testStatus.hidden).toBe(false);
     expect(testError.hidden).toBe(true);
 
-    // Success state displays polite status
+    // Success state clears aria-disabled/aria-busy, keeps focus, and displays polite status
     panel.setIllustrationSettings?.({
       enabled: false,
       hasKey: true,
@@ -641,11 +670,14 @@ describe('TypographyPanel Settings › AI section', () => {
       testState: { status: 'success', message: 'Connection succeeded with OpenAI (gpt-image-1).' },
     });
     expect(testButton.disabled).toBe(false);
+    expect(testButton.getAttribute('aria-disabled')).toBeNull();
+    expect(testButton.getAttribute('aria-busy')).toBeNull();
+    expect(dom.getActiveElement()).toBe(testButton);
     expect(testStatus.hidden).toBe(false);
     expect(testStatus.textContent).toContain('Connection succeeded');
     expect(testError.hidden).toBe(true);
 
-    // Error state displays alert error
+    // Error state clears aria-disabled/aria-busy, keeps focus, and displays alert error
     panel.setIllustrationSettings?.({
       enabled: false,
       hasKey: true,
@@ -655,8 +687,24 @@ describe('TypographyPanel Settings › AI section', () => {
       testState: { status: 'error', message: 'OpenAI rejected your API key (401).' },
     });
     expect(testButton.disabled).toBe(false);
+    expect(testButton.getAttribute('aria-disabled')).toBeNull();
+    expect(testButton.getAttribute('aria-busy')).toBeNull();
+    expect(dom.getActiveElement()).toBe(testButton);
     expect(testStatus.hidden).toBe(true);
     expect(testError.hidden).toBe(false);
     expect(testError.textContent).toContain('401');
+
+    // Removing the key disables the hidden test button and clears busy/aria-disabled attributes
+    panel.setIllustrationSettings?.({
+      enabled: false,
+      hasKey: false,
+      maskedKey: '',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      testState: { status: 'idle', message: '' },
+    });
+    expect(testButton.disabled).toBe(true);
+    expect(testButton.getAttribute('aria-disabled')).toBeNull();
+    expect(testButton.getAttribute('aria-busy')).toBeNull();
   });
 });

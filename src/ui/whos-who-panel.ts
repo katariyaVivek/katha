@@ -69,6 +69,8 @@ export interface WhosWhoPanel {
   setFamilyTree?(tree: WhosWhoFamilyTree): void;
   setTimeline?(timeline: StoryTimeline): void;
   setActiveCharacter(characterId: string | null): void;
+  isEditing(): boolean;
+  cancelEditing(options?: { readonly restoreFocus?: boolean }): boolean;
   focusHeading(): void;
   focusCharacter(characterId: string): boolean;
   clear(): void;
@@ -240,6 +242,14 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     readonly firstLink: HTMLAnchorElement;
     readonly lastLink: HTMLAnchorElement;
     readonly relationLinks: HTMLAnchorElement[];
+    readonly editNameBtn: HTMLButtonElement | null;
+    readonly removeCharBtn: HTMLButtonElement | null;
+    readonly undoMergeBtn: HTMLButtonElement | null;
+    readonly renameForm: HTMLFormElement | null;
+    readonly editDescBtn: HTMLButtonElement | null;
+    readonly removeDescBtn: HTMLButtonElement | null;
+    readonly descForm: HTMLFormElement | null;
+    readonly removeRelBtns: Array<HTMLButtonElement | null>;
   }> = [];
   let renderedMapListRows: Array<{
     readonly id: string;
@@ -1481,6 +1491,16 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     setActiveTab,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
+      if (hidden) {
+        for (const row of renderedRows) {
+          if (row.renameForm) {
+            row.renameForm.hidden = true;
+          }
+          if (row.descForm) {
+            row.descForm.hidden = true;
+          }
+        }
+      }
     },
     setLoading(loading: boolean): void {
       loadingState.hidden = !loading;
@@ -1534,28 +1554,85 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       // Capture focus if the user is currently focused inside either view
       const currentActiveEl = typeof document !== 'undefined' ? document.activeElement : null;
       let focusedTarget:
-        | { readonly view: 'list'; readonly id: string; readonly kind: 'heading' | 'first' | 'last' }
-        | { readonly view: 'list'; readonly id: string; readonly kind: 'relation'; readonly relationIndex: number }
+        | {
+            readonly view: 'list';
+            readonly id: string;
+            readonly rowIndex: number;
+            readonly kind:
+              | 'heading'
+              | 'first'
+              | 'last'
+              | 'edit-name'
+              | 'remove-char'
+              | 'undo-merge'
+              | 'edit-desc'
+              | 'remove-desc';
+          }
+        | {
+            readonly view: 'list';
+            readonly id: string;
+            readonly rowIndex: number;
+            readonly kind: 'relation' | 'remove-relation';
+            readonly relationIndex: number;
+          }
         | { readonly view: 'map'; readonly id: string; readonly kind: 'heading' }
         | { readonly view: 'map'; readonly id: string; readonly kind: 'relation'; readonly relationIndex: number }
         | null = null;
       if (currentActiveEl) {
-        for (const row of renderedRows) {
+        for (let rowIndex = 0; rowIndex < renderedRows.length; rowIndex += 1) {
+          const row = renderedRows[rowIndex]!;
           if (currentActiveEl === row.nameHeading) {
-            focusedTarget = { view: 'list', id: row.id, kind: 'heading' };
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'heading' };
             break;
           }
           if (currentActiveEl === row.firstLink) {
-            focusedTarget = { view: 'list', id: row.id, kind: 'first' };
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'first' };
             break;
           }
           if (currentActiveEl === row.lastLink) {
-            focusedTarget = { view: 'list', id: row.id, kind: 'last' };
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'last' };
+            break;
+          }
+          if (
+            currentActiveEl === row.editNameBtn ||
+            (row.renameForm !== null && row.renameForm.contains(currentActiveEl))
+          ) {
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'edit-name' };
+            break;
+          }
+          if (currentActiveEl === row.removeCharBtn) {
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'remove-char' };
+            break;
+          }
+          if (currentActiveEl === row.undoMergeBtn) {
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'undo-merge' };
+            break;
+          }
+          if (
+            currentActiveEl === row.editDescBtn ||
+            (row.descForm !== null && row.descForm.contains(currentActiveEl))
+          ) {
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'edit-desc' };
+            break;
+          }
+          if (currentActiveEl === row.removeDescBtn) {
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'remove-desc' };
             break;
           }
           const relIdx = row.relationLinks.indexOf(currentActiveEl as HTMLAnchorElement);
           if (relIdx >= 0) {
-            focusedTarget = { view: 'list', id: row.id, kind: 'relation', relationIndex: relIdx };
+            focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'relation', relationIndex: relIdx };
+            break;
+          }
+          const removeRelIdx = row.removeRelBtns.indexOf(currentActiveEl as HTMLButtonElement);
+          if (removeRelIdx >= 0) {
+            focusedTarget = {
+              view: 'list',
+              id: row.id,
+              rowIndex,
+              kind: 'remove-relation',
+              relationIndex: removeRelIdx,
+            };
             break;
           }
         }
@@ -1623,28 +1700,39 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         }
         li.append(nameRow);
 
+        let editNameBtn: HTMLButtonElement | null = null;
+        let removeCharBtn: HTMLButtonElement | null = null;
+        let undoMergeBtn: HTMLButtonElement | null = null;
+        let renameForm: HTMLFormElement | null = null;
+        let editDescBtn: HTMLButtonElement | null = null;
+        let removeDescBtn: HTMLButtonElement | null = null;
+        let descForm: HTMLFormElement | null = null;
+
         if (isAiChar || isAiMerged) {
           const charActions = document.createElement('div');
           charActions.className = 'whos-who-ai-actions';
           if (isAiChar) {
-            const editNameBtn = document.createElement('button');
-            editNameBtn.type = 'button';
-            editNameBtn.className = 'whos-who-inline-btn';
-            editNameBtn.textContent = 'Edit name';
-            editNameBtn.setAttribute('aria-label', `Edit AI character name ${character.mainName}`);
+            const editNameButton = document.createElement('button');
+            editNameButton.type = 'button';
+            editNameButton.className = 'whos-who-inline-btn';
+            editNameButton.textContent = 'Edit name';
+            editNameButton.setAttribute('aria-label', `Edit AI character name ${character.mainName}`);
+            editNameBtn = editNameButton;
 
-            const removeCharBtn = document.createElement('button');
-            removeCharBtn.type = 'button';
-            removeCharBtn.className = 'whos-who-inline-btn';
-            removeCharBtn.textContent = 'Remove';
-            removeCharBtn.setAttribute('aria-label', `Remove AI character ${character.mainName}`);
-            removeCharBtn.addEventListener('click', () => {
+            const removeCharButton = document.createElement('button');
+            removeCharButton.type = 'button';
+            removeCharButton.className = 'whos-who-inline-btn';
+            removeCharButton.textContent = 'Remove';
+            removeCharButton.setAttribute('aria-label', `Remove AI character ${character.mainName}`);
+            removeCharButton.addEventListener('click', () => {
               callbacks.onRemoveAiCharacter?.(character);
             });
+            removeCharBtn = removeCharButton;
 
-            const renameForm = document.createElement('form');
-            renameForm.className = 'whos-who-edit-form';
-            renameForm.hidden = true;
+            const renameFormEl = document.createElement('form');
+            renameFormEl.className = 'whos-who-edit-form';
+            renameFormEl.hidden = true;
+            renameForm = renameFormEl;
 
             const renameInputId = `whos-who-rename-${encodeURIComponent(character.id)}`;
             const renameLabel = document.createElement('label');
@@ -1668,38 +1756,42 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             renameCancel.className = 'whos-who-inline-btn';
             renameCancel.textContent = 'Cancel';
             renameCancel.addEventListener('click', () => {
-              renameForm.hidden = true;
-              editNameBtn.focus();
+              renameFormEl.hidden = true;
+              editNameButton.focus();
             });
 
-            renameForm.addEventListener('submit', (event) => {
+            renameFormEl.addEventListener('submit', (event) => {
               event.preventDefault();
               const nextName = renameInput.value.trim();
               if (nextName.length > 0) {
                 callbacks.onRenameAiCharacter?.(character, nextName);
               }
-              renameForm.hidden = true;
+              renameFormEl.hidden = true;
+              if (list.contains(editNameButton)) {
+                editNameButton.focus();
+              }
             });
 
-            editNameBtn.addEventListener('click', () => {
+            editNameButton.addEventListener('click', () => {
               renameInput.value = character.mainName;
-              renameForm.hidden = false;
+              renameFormEl.hidden = false;
               renameInput.focus();
             });
 
-            renameForm.append(renameLabel, renameInput, renameSave, renameCancel);
-            charActions.append(editNameBtn, removeCharBtn);
-            li.append(charActions, renameForm);
+            renameFormEl.append(renameLabel, renameInput, renameSave, renameCancel);
+            charActions.append(editNameButton, removeCharButton);
+            li.append(charActions, renameFormEl);
           } else if (isAiMerged) {
-            const undoMergeBtn = document.createElement('button');
-            undoMergeBtn.type = 'button';
-            undoMergeBtn.className = 'whos-who-inline-btn';
-            undoMergeBtn.textContent = 'Undo merge';
-            undoMergeBtn.setAttribute('aria-label', `Undo AI merge for ${character.mainName}`);
-            undoMergeBtn.addEventListener('click', () => {
+            const undoMergeButton = document.createElement('button');
+            undoMergeButton.type = 'button';
+            undoMergeButton.className = 'whos-who-inline-btn';
+            undoMergeButton.textContent = 'Undo merge';
+            undoMergeButton.setAttribute('aria-label', `Undo AI merge for ${character.mainName}`);
+            undoMergeButton.addEventListener('click', () => {
               callbacks.onUndoAiMerge?.(character);
             });
-            charActions.append(undoMergeBtn);
+            undoMergeBtn = undoMergeButton;
+            charActions.append(undoMergeButton);
             li.append(charActions);
           }
         }
@@ -1727,24 +1819,27 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             const descActions = document.createElement('div');
             descActions.className = 'whos-who-ai-actions';
 
-            const editDescBtn = document.createElement('button');
-            editDescBtn.type = 'button';
-            editDescBtn.className = 'whos-who-inline-btn';
-            editDescBtn.textContent = 'Edit';
-            editDescBtn.setAttribute('aria-label', `Edit description for ${character.mainName}`);
+            const editDescButton = document.createElement('button');
+            editDescButton.type = 'button';
+            editDescButton.className = 'whos-who-inline-btn';
+            editDescButton.textContent = 'Edit';
+            editDescButton.setAttribute('aria-label', `Edit description for ${character.mainName}`);
+            editDescBtn = editDescButton;
 
-            const removeDescBtn = document.createElement('button');
-            removeDescBtn.type = 'button';
-            removeDescBtn.className = 'whos-who-inline-btn';
-            removeDescBtn.textContent = 'Remove';
-            removeDescBtn.setAttribute('aria-label', `Remove description for ${character.mainName}`);
-            removeDescBtn.addEventListener('click', () => {
+            const removeDescButton = document.createElement('button');
+            removeDescButton.type = 'button';
+            removeDescButton.className = 'whos-who-inline-btn';
+            removeDescButton.textContent = 'Remove';
+            removeDescButton.setAttribute('aria-label', `Remove description for ${character.mainName}`);
+            removeDescButton.addEventListener('click', () => {
               callbacks.onRemoveAiDescription?.(character);
             });
+            removeDescBtn = removeDescButton;
 
-            const descForm = document.createElement('form');
-            descForm.className = 'whos-who-edit-form';
-            descForm.hidden = true;
+            const descFormEl = document.createElement('form');
+            descFormEl.className = 'whos-who-edit-form';
+            descFormEl.hidden = true;
+            descForm = descFormEl;
 
             const descInputId = `whos-who-desc-${encodeURIComponent(character.id)}`;
             const descLabel = document.createElement('label');
@@ -1768,28 +1863,31 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             descCancel.className = 'whos-who-inline-btn';
             descCancel.textContent = 'Cancel';
             descCancel.addEventListener('click', () => {
-              descForm.hidden = true;
-              editDescBtn.focus();
+              descFormEl.hidden = true;
+              editDescButton.focus();
             });
 
-            descForm.addEventListener('submit', (event) => {
+            descFormEl.addEventListener('submit', (event) => {
               event.preventDefault();
               const nextDesc = descInput.value.trim();
               if (nextDesc.length > 0) {
                 callbacks.onCorrectAiDescription?.(character, nextDesc);
               }
-              descForm.hidden = true;
+              descFormEl.hidden = true;
+              if (list.contains(editDescButton)) {
+                editDescButton.focus();
+              }
             });
 
-            editDescBtn.addEventListener('click', () => {
+            editDescButton.addEventListener('click', () => {
               descInput.value = character.descriptionSoFar ?? '';
-              descForm.hidden = false;
+              descFormEl.hidden = false;
               descInput.focus();
             });
 
-            descForm.append(descLabel, descInput, descSave, descCancel);
-            descActions.append(editDescBtn, removeDescBtn);
-            descBlock.append(descActions, descForm);
+            descFormEl.append(descLabel, descInput, descSave, descCancel);
+            descActions.append(editDescButton, removeDescButton);
+            descBlock.append(descActions, descFormEl);
           }
 
           li.append(descBlock);
@@ -1852,6 +1950,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         li.append(appearances);
 
         const relationLinks: HTMLAnchorElement[] = [];
+        const removeRelBtns: Array<HTMLButtonElement | null> = [];
         const relations = character.relations ?? [];
         if (relations.length > 0) {
           const relationsSection = document.createElement('div');
@@ -1900,23 +1999,26 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             });
 
             relItem.append(relLink);
+            let removeRelBtn: HTMLButtonElement | null = null;
             if (isAiRel) {
               relItem.append(createAiBadge('connection'));
-              const removeRelBtn = document.createElement('button');
-              removeRelBtn.type = 'button';
-              removeRelBtn.className = 'whos-who-inline-btn';
-              removeRelBtn.textContent = 'Remove';
-              removeRelBtn.setAttribute(
+              const removeRelButton = document.createElement('button');
+              removeRelButton.type = 'button';
+              removeRelButton.className = 'whos-who-inline-btn';
+              removeRelButton.textContent = 'Remove';
+              removeRelButton.setAttribute(
                 'aria-label',
                 `Remove AI connection ${relationText} for ${character.mainName}`,
               );
-              removeRelBtn.addEventListener('click', () => {
+              removeRelButton.addEventListener('click', () => {
                 callbacks.onRemoveAiRelation?.(character, relation);
               });
-              relItem.append(removeRelBtn);
+              removeRelBtn = removeRelButton;
+              relItem.append(removeRelButton);
             }
             relationsList.append(relItem);
             relationLinks.push(relLink);
+            removeRelBtns.push(removeRelBtn);
           }
 
           relationsSection.append(relationsHeading, relationsList);
@@ -1931,6 +2033,14 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           firstLink,
           lastLink,
           relationLinks,
+          editNameBtn,
+          removeCharBtn,
+          undoMergeBtn,
+          renameForm,
+          editDescBtn,
+          removeDescBtn,
+          descForm,
+          removeRelBtns,
         });
       }
 
@@ -1955,11 +2065,33 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               } else {
                 replacement.nameHeading.focus();
               }
+            } else if (focusedTarget.kind === 'remove-relation') {
+              const relRemoveBtn = replacement.removeRelBtns[focusedTarget.relationIndex];
+              if (relRemoveBtn) {
+                relRemoveBtn.focus();
+              } else {
+                replacement.nameHeading.focus();
+              }
+            } else if (focusedTarget.kind === 'edit-name') {
+              (replacement.editNameBtn ?? replacement.nameHeading).focus();
+            } else if (focusedTarget.kind === 'remove-char') {
+              (replacement.removeCharBtn ?? replacement.nameHeading).focus();
+            } else if (focusedTarget.kind === 'undo-merge') {
+              (replacement.undoMergeBtn ?? replacement.nameHeading).focus();
+            } else if (focusedTarget.kind === 'edit-desc') {
+              (replacement.editDescBtn ?? replacement.nameHeading).focus();
+            } else if (focusedTarget.kind === 'remove-desc') {
+              (replacement.removeDescBtn ?? replacement.nameHeading).focus();
             } else {
               replacement.nameHeading.focus();
             }
           } else {
-            heading.focus();
+            const fallbackRow = renderedRows[Math.min(focusedTarget.rowIndex, renderedRows.length - 1)];
+            if (fallbackRow) {
+              fallbackRow.nameHeading.focus();
+            } else {
+              heading.focus();
+            }
           }
         } else {
           const replacement = renderedMapListRows.find((row) => row.id === focusedTarget.id);
@@ -1987,6 +2119,51 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     setIllustrations(illustrations: readonly StoredSceneIllustration[]): void {
       renderIllustrations(illustrations);
       syncPanelVisibility();
+    },
+    isEditing(): boolean {
+      if (root.hidden || activeTab !== 'list') {
+        return false;
+      }
+      return renderedRows.some(
+        (row) =>
+          (row.renameForm !== null && !row.renameForm.hidden) ||
+          (row.descForm !== null && !row.descForm.hidden),
+      );
+    },
+    cancelEditing(options?: { readonly restoreFocus?: boolean }): boolean {
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      let cancelled = false;
+      let focusedTrigger: HTMLButtonElement | null = null;
+      let fallbackTrigger: HTMLButtonElement | null = null;
+      for (const row of renderedRows) {
+        if (row.renameForm !== null && !row.renameForm.hidden) {
+          if (!focusedTrigger && activeEl && row.renameForm.contains(activeEl)) {
+            focusedTrigger = row.editNameBtn;
+          }
+          if (!fallbackTrigger) {
+            fallbackTrigger = row.editNameBtn;
+          }
+          row.renameForm.hidden = true;
+          cancelled = true;
+        }
+        if (row.descForm !== null && !row.descForm.hidden) {
+          if (!focusedTrigger && activeEl && row.descForm.contains(activeEl)) {
+            focusedTrigger = row.editDescBtn;
+          }
+          if (!fallbackTrigger) {
+            fallbackTrigger = row.editDescBtn;
+          }
+          row.descForm.hidden = true;
+          cancelled = true;
+        }
+      }
+      if (!cancelled) {
+        return false;
+      }
+      if (options?.restoreFocus && !root.hidden && activeTab === 'list') {
+        (focusedTrigger ?? fallbackTrigger)?.focus();
+      }
+      return true;
     },
     focusHeading(): void {
       heading.focus();

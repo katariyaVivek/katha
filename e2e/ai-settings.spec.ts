@@ -566,4 +566,104 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
       reducedMotion: 'no-preference',
     });
   });
+
+  test('keeps keyboard focus on #ai-test-key during and after key verification while preventing duplicate requests', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await openSampleBookAndAiTab(page);
+
+    await page.locator('#ai-api-key-input').fill('example-key-focus-check-4321');
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(page.locator('#ai-saved-key-mask')).toHaveText('Saved key: ••••••••4321');
+
+    let requestCount = 0;
+    let releaseResponse: (() => void) | null = null;
+    let notifyRequestReceived: (() => void) | null = null;
+    let requestReceived = new Promise<void>((resolve) => {
+      notifyRequestReceived = resolve;
+    });
+    const resetRequestBarrier = (): void => {
+      requestReceived = new Promise<void>((resolve) => {
+        notifyRequestReceived = resolve;
+      });
+    };
+    let responseMode: 'ok' | '401' = 'ok';
+
+    await page.route('https://api.anthropic.com/v1/messages', async (route) => {
+      requestCount += 1;
+      await new Promise<void>((resolve) => {
+        releaseResponse = resolve;
+        notifyRequestReceived?.();
+        notifyRequestReceived = null;
+      });
+      if (responseMode === '401') {
+        await route.fulfill({
+          status: 401,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            type: 'error',
+            error: { type: 'authentication_error', message: 'invalid api key' },
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'msg_e2e_focus_ok',
+          type: 'message',
+          role: 'assistant',
+          model: 'claude-sonnet-5-6',
+          content: [{ type: 'text', text: 'OK' }],
+        }),
+      });
+    });
+
+    const testKeyButton = page.locator('#ai-test-key');
+    await testKeyButton.focus();
+    await expect(testKeyButton).toBeFocused();
+
+    // Success flow: focus stays on #ai-test-key during and after testing, and repeated Enter/Space does not fire a duplicate request
+    responseMode = 'ok';
+    await page.keyboard.press('Enter');
+    await expect(testKeyButton).toHaveAttribute('aria-busy', 'true');
+    await expect(testKeyButton).toHaveAttribute('aria-disabled', 'true');
+    await expect(testKeyButton).toHaveJSProperty('disabled', false);
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-test-key');
+    await requestReceived;
+
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Space');
+    expect(requestCount).toBe(1);
+
+    releaseResponse!();
+    releaseResponse = null;
+
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    await expect(testKeyButton).not.toHaveAttribute('aria-busy', 'true');
+    await expect(testKeyButton).not.toHaveAttribute('aria-disabled', 'true');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-test-key');
+
+    // Error flow: focus also stays on #ai-test-key during and after a failed check
+    resetRequestBarrier();
+    responseMode = '401';
+    await page.keyboard.press('Enter');
+    await expect(testKeyButton).toHaveAttribute('aria-busy', 'true');
+    await expect(testKeyButton).toHaveAttribute('aria-disabled', 'true');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-test-key');
+    await requestReceived;
+
+    releaseResponse!();
+    releaseResponse = null;
+
+    await expect(page.locator('#ai-test-error')).toBeVisible();
+    await expect(testKeyButton).not.toHaveAttribute('aria-busy', 'true');
+    await expect(testKeyButton).not.toHaveAttribute('aria-disabled', 'true');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-test-key');
+    expect(requestCount).toBe(2);
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });

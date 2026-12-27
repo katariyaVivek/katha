@@ -236,6 +236,12 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
       bufferedActiveCharacterId = characterId;
       real?.setActiveCharacter(characterId);
     },
+    isEditing() {
+      return real ? real.isEditing() : false;
+    },
+    cancelEditing(options) {
+      return real ? real.cancelEditing(options) : false;
+    },
     focusHeading() {
       if (real) {
         real.focusHeading();
@@ -1804,6 +1810,11 @@ export function createReaderView(
       highlightsPanel.cancelEditing({ restoreFocus: true });
       return;
     }
+    if (whosWhoOpen && whosWhoPanel.isEditing() && event.key === 'Escape') {
+      event.preventDefault();
+      whosWhoPanel.cancelEditing({ restoreFocus: true });
+      return;
+    }
     if (whosWhoOpen && event.key === 'Escape') {
       event.preventDefault();
       setWhosWhoOpen(false, { restoreFocus: true });
@@ -1933,8 +1944,9 @@ export function createReaderView(
       !isFormControlTarget(event.target)
     ) {
       event.preventDefault();
-      setWhosWhoOpen(!whosWhoOpen);
-      if (whosWhoOpen) {
+      const nextOpen = !whosWhoOpen;
+      setWhosWhoOpen(nextOpen, { restoreFocus: !nextOpen });
+      if (nextOpen) {
         whosWhoPanel.focusHeading();
       }
       return;
