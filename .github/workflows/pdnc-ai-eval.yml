@@ -3,10 +3,25 @@ name: PDNC AI Live Evaluation
 on:
   workflow_dispatch:
     inputs:
-      model:
-        description: Anthropic model ID to evaluate
+      provider:
+        description: AI provider to evaluate
         required: false
-        default: claude-sonnet-5-6
+        default: anthropic
+        type: choice
+        options:
+          - anthropic
+          - openai
+          - google
+          - openrouter
+          - groq
+          - mistral
+          - deepseek
+          - xai
+          - together
+      model:
+        description: Optional model ID to evaluate (empty = provider default)
+        required: false
+        default: ''
         type: string
       novels:
         description: Optional comma-separated PDNC novel slugs (empty = all 28 novels)
@@ -36,14 +51,69 @@ jobs:
       has_key: ${{ steps.check-key.outputs.has_key }}
       artifact_name: ${{ steps.artifact-meta.outputs.artifact_name }}
     steps:
-      - name: Check ANTHROPIC_API_KEY secret
+      - name: Check provider API key secret
         id: check-key
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_PROVIDER: ${{ inputs.provider || 'anthropic' }}
+          ANTHROPIC_API_KEY: ${{ (inputs.provider || 'anthropic') == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ inputs.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ inputs.provider == 'google' && secrets.GEMINI_API_KEY || '' }}
+          GOOGLE_API_KEY: ${{ inputs.provider == 'google' && secrets.GOOGLE_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ inputs.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+          GROQ_API_KEY: ${{ inputs.provider == 'groq' && secrets.GROQ_API_KEY || '' }}
+          MISTRAL_API_KEY: ${{ inputs.provider == 'mistral' && secrets.MISTRAL_API_KEY || '' }}
+          DEEPSEEK_API_KEY: ${{ inputs.provider == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
+          XAI_API_KEY: ${{ inputs.provider == 'xai' && secrets.XAI_API_KEY || '' }}
+          TOGETHER_API_KEY: ${{ inputs.provider == 'together' && secrets.TOGETHER_API_KEY || '' }}
         run: |
-          if [ -z "${ANTHROPIC_API_KEY:-}" ]; then
+          has_key=false
+          case "$EVAL_PROVIDER" in
+            anthropic)
+              [ -n "${ANTHROPIC_API_KEY:-}" ] && has_key=true
+              secret_hint="ANTHROPIC_API_KEY"
+              ;;
+            openai)
+              [ -n "${OPENAI_API_KEY:-}" ] && has_key=true
+              secret_hint="OPENAI_API_KEY"
+              ;;
+            google)
+              if [ -n "${GEMINI_API_KEY:-}" ] || [ -n "${GOOGLE_API_KEY:-}" ]; then
+                has_key=true
+              fi
+              secret_hint="GEMINI_API_KEY (or GOOGLE_API_KEY)"
+              ;;
+            openrouter)
+              [ -n "${OPENROUTER_API_KEY:-}" ] && has_key=true
+              secret_hint="OPENROUTER_API_KEY"
+              ;;
+            groq)
+              [ -n "${GROQ_API_KEY:-}" ] && has_key=true
+              secret_hint="GROQ_API_KEY"
+              ;;
+            mistral)
+              [ -n "${MISTRAL_API_KEY:-}" ] && has_key=true
+              secret_hint="MISTRAL_API_KEY"
+              ;;
+            deepseek)
+              [ -n "${DEEPSEEK_API_KEY:-}" ] && has_key=true
+              secret_hint="DEEPSEEK_API_KEY"
+              ;;
+            xai)
+              [ -n "${XAI_API_KEY:-}" ] && has_key=true
+              secret_hint="XAI_API_KEY"
+              ;;
+            together)
+              [ -n "${TOGETHER_API_KEY:-}" ] && has_key=true
+              secret_hint="TOGETHER_API_KEY"
+              ;;
+            *)
+              echo "Unsupported provider: $EVAL_PROVIDER" >&2
+              exit 1
+              ;;
+          esac
+          if [ "$has_key" != "true" ]; then
             echo "skipped: no key"
-            echo "skipped: no key (add the ANTHROPIC_API_KEY repository secret and re-run this workflow)." >> "$GITHUB_STEP_SUMMARY"
+            echo "skipped: no key (add the ${secret_hint} repository secret for provider \`${EVAL_PROVIDER}\` and re-run this workflow)." >> "$GITHUB_STEP_SUMMARY"
             echo "has_key=false" >> "$GITHUB_OUTPUT"
           else
             echo "has_key=true" >> "$GITHUB_OUTPUT"
@@ -71,12 +141,25 @@ jobs:
       - name: Record live AI fixtures for PDNC novels
         if: steps.check-key.outputs.has_key == 'true'
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_PROVIDER: ${{ inputs.provider || 'anthropic' }}
+          ANTHROPIC_API_KEY: ${{ (inputs.provider || 'anthropic') == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ inputs.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ inputs.provider == 'google' && secrets.GEMINI_API_KEY || '' }}
+          GOOGLE_API_KEY: ${{ inputs.provider == 'google' && secrets.GOOGLE_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ inputs.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+          GROQ_API_KEY: ${{ inputs.provider == 'groq' && secrets.GROQ_API_KEY || '' }}
+          MISTRAL_API_KEY: ${{ inputs.provider == 'mistral' && secrets.MISTRAL_API_KEY || '' }}
+          DEEPSEEK_API_KEY: ${{ inputs.provider == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
+          XAI_API_KEY: ${{ inputs.provider == 'xai' && secrets.XAI_API_KEY || '' }}
+          TOGETHER_API_KEY: ${{ inputs.provider == 'together' && secrets.TOGETHER_API_KEY || '' }}
           EVAL_MODEL: ${{ inputs.model }}
           EVAL_NOVELS: ${{ inputs.novels }}
           EVAL_RESUME: ${{ inputs.resume }}
         run: |
-          args=(--model "$EVAL_MODEL")
+          args=(--provider "$EVAL_PROVIDER")
+          if [ -n "${EVAL_MODEL:-}" ]; then
+            args+=(--model "$EVAL_MODEL")
+          fi
           if [ -n "${EVAL_NOVELS:-}" ]; then
             args+=(--novels "$EVAL_NOVELS")
           fi
@@ -88,19 +171,23 @@ jobs:
       - name: Verify offline replay from recorded fixtures
         if: steps.check-key.outputs.has_key == 'true'
         env:
+          EVAL_PROVIDER: ${{ inputs.provider || 'anthropic' }}
           EVAL_NOVELS: ${{ inputs.novels }}
         run: |
           if [ -n "${EVAL_NOVELS:-}" ]; then
-            npm run scores:pdnc
+            npm run scores:pdnc -- --provider "$EVAL_PROVIDER"
           else
-            npm run scores:pdnc -- --strict-fixtures
+            npm run scores:pdnc -- --strict-fixtures --provider "$EVAL_PROVIDER"
           fi
 
       - name: Update baseline, SCORES.md, and ROADMAP.md from replayed scores
-        if: steps.check-key.outputs.has_key == 'true'
+        if: steps.check-key.outputs.has_key == 'true' && inputs.novels == ''
+        env:
+          EVAL_PROVIDER: ${{ inputs.provider || 'anthropic' }}
         run: |
           node scripts/pdnc-record-ai.mjs \
             --apply-replayed-scores \
+            --provider "$EVAL_PROVIDER" \
             --replayed-scores .scores/pdnc.json \
             --baseline scores/baseline.json \
             --scores-doc docs/SCORES.md \
@@ -112,16 +199,46 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Note partial-run baseline guard
+        if: steps.check-key.outputs.has_key == 'true' && inputs.novels != ''
+        env:
+          EVAL_PROVIDER: ${{ inputs.provider || 'anthropic' }}
+          EVAL_NOVELS: ${{ inputs.novels }}
+        run: |
+          {
+            echo "## Partial PDNC AI Run (${EVAL_PROVIDER})"
+            echo ""
+            echo "Skipped \`--apply-replayed-scores\` because \`inputs.novels\` was set (\`${EVAL_NOVELS}\`)."
+            echo "Left \`scores/baseline.json\`, \`docs/SCORES.md\`, and \`ROADMAP.md\` untouched; re-run with empty \`novels\` to evaluate all 28 novels and update baseline scores."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Verify recorded files contain no secrets
         if: steps.check-key.outputs.has_key == 'true'
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          EVAL_PROVIDER: ${{ inputs.provider || 'anthropic' }}
+          ANTHROPIC_API_KEY: ${{ (inputs.provider || 'anthropic') == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
+          OPENAI_API_KEY: ${{ inputs.provider == 'openai' && secrets.OPENAI_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ inputs.provider == 'google' && secrets.GEMINI_API_KEY || '' }}
+          GOOGLE_API_KEY: ${{ inputs.provider == 'google' && secrets.GOOGLE_API_KEY || '' }}
+          OPENROUTER_API_KEY: ${{ inputs.provider == 'openrouter' && secrets.OPENROUTER_API_KEY || '' }}
+          GROQ_API_KEY: ${{ inputs.provider == 'groq' && secrets.GROQ_API_KEY || '' }}
+          MISTRAL_API_KEY: ${{ inputs.provider == 'mistral' && secrets.MISTRAL_API_KEY || '' }}
+          DEEPSEEK_API_KEY: ${{ inputs.provider == 'deepseek' && secrets.DEEPSEEK_API_KEY || '' }}
+          XAI_API_KEY: ${{ inputs.provider == 'xai' && secrets.XAI_API_KEY || '' }}
+          TOGETHER_API_KEY: ${{ inputs.provider == 'together' && secrets.TOGETHER_API_KEY || '' }}
         run: |
-          node scripts/pdnc-record-ai.mjs \
-            --verify-no-secrets \
-            --fixtures-dir scores/fixtures/pdnc \
-            --check-file scores/baseline.json \
+          verify_args=(
+            --verify-no-secrets
+            --provider "$EVAL_PROVIDER"
+            --fixtures-dir scores/fixtures/pdnc
+            --check-file scores/baseline.json
             --check-file docs/SCORES.md
+            --check-file ROADMAP.md
+          )
+          if [ -f .scores/pdnc-ai-report.md ]; then
+            verify_args+=(--check-file .scores/pdnc-ai-report.md)
+          fi
+          node scripts/pdnc-record-ai.mjs "${verify_args[@]}"
 
       - name: Prepare artifact metadata
         id: artifact-meta
@@ -178,12 +295,21 @@ jobs:
           cp /tmp/pdnc-ai-artifact/ROADMAP.md ROADMAP.md
 
       - name: Verify every file contains no secrets before committing
+        env:
+          EVAL_PROVIDER: ${{ inputs.provider || 'anthropic' }}
         run: |
-          node scripts/pdnc-record-ai.mjs \
-            --verify-no-secrets \
-            --fixtures-dir scores/fixtures/pdnc \
-            --check-file scores/baseline.json \
+          verify_args=(
+            --verify-no-secrets
+            --provider "$EVAL_PROVIDER"
+            --fixtures-dir scores/fixtures/pdnc
+            --check-file scores/baseline.json
             --check-file docs/SCORES.md
+            --check-file ROADMAP.md
+          )
+          if [ -f /tmp/pdnc-ai-artifact/.scores/pdnc-ai-report.md ]; then
+            verify_args+=(--check-file /tmp/pdnc-ai-artifact/.scores/pdnc-ai-report.md)
+          fi
+          node scripts/pdnc-record-ai.mjs "${verify_args[@]}"
 
       - name: Commit and push to pdnc-ai-fixtures/<run id>
         env:

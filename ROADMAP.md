@@ -48,7 +48,7 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 - [x] Settings › AI: the reader adds their own key (Anthropic first), stored only in the browser; off by default
 - [x] AI improves speaker attribution and character descriptions, sent only the text up to the reader's position
 - [x] Recorded AI answers (fixtures) make every test deterministic and free in CI; a live evaluation runs only when the
-      `ANTHROPIC_API_KEY` secret exists
+      selected provider API key secret exists
 - [ ] Score: PDNC speaker accuracy with AI above the rule-based score
 
 ## M5: Draws the story

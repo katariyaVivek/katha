@@ -20,9 +20,13 @@ export const DEFAULT_MAP_NODE_LIMIT = 15;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 
+export type WhosWhoAiFallbackReason = 'none' | 'offline' | 'error';
+
 export interface WhosWhoAiStatusState {
   readonly enabled: boolean;
   readonly requestCount: number;
+  readonly fallback?: WhosWhoAiFallbackReason;
+  readonly hasEarlierAiNotes?: boolean;
 }
 
 export interface WhosWhoPanelCallbacks {
@@ -106,6 +110,12 @@ function createAiBadge(srContext: string): HTMLSpanElement {
 export function formatWhosWhoAiStatus(state: WhosWhoAiStatusState): string {
   const reqWord = state.requestCount === 1 ? 'request' : 'requests';
   if (state.enabled) {
+    if (state.fallback === 'offline') {
+      return `AI offline · Using built-in analysis · ${state.requestCount} ${reqWord}`;
+    }
+    if (state.fallback === 'error') {
+      return `AI unavailable · Using built-in analysis · ${state.requestCount} ${reqWord}`;
+    }
     return `AI on · ${state.requestCount} ${reqWord}`;
   }
   return `AI off · ${state.requestCount} ${reqWord}`;
@@ -324,6 +334,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   const aiStatus = document.createElement('p');
   aiStatus.id = 'whos-who-ai-status';
   aiStatus.className = 'whos-who-ai-status';
+  aiStatus.setAttribute('role', 'status');
+  aiStatus.setAttribute('aria-live', 'polite');
+  aiStatus.setAttribute('aria-atomic', 'true');
   aiStatus.hidden = true;
 
   header.append(heading, count, aiStatus);
@@ -2275,11 +2288,37 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     setAiStatus(state: WhosWhoAiStatusState): void {
       if (!state.enabled && state.requestCount === 0) {
         aiStatus.hidden = true;
+        aiStatus.removeAttribute('data-fallback');
+        aiStatus.replaceChildren();
         aiStatus.textContent = '';
         return;
       }
       aiStatus.hidden = false;
-      aiStatus.textContent = formatWhosWhoAiStatus(state);
+      const fallback = state.enabled ? (state.fallback ?? 'none') : 'none';
+      const formatted = formatWhosWhoAiStatus({
+        ...state,
+        fallback,
+      });
+      if (fallback === 'offline' || fallback === 'error') {
+        aiStatus.setAttribute('data-fallback', fallback);
+        const primary = document.createElement('span');
+        primary.className = 'whos-who-ai-status-primary';
+        primary.textContent = formatted;
+        if (state.hasEarlierAiNotes) {
+          const detail = document.createElement('span');
+          detail.className = 'whos-who-ai-status-detail';
+          detail.textContent = 'Earlier chapter AI notes kept.';
+          aiStatus.textContent = '';
+          aiStatus.replaceChildren(primary, detail);
+        } else {
+          aiStatus.textContent = '';
+          aiStatus.replaceChildren(primary);
+        }
+        return;
+      }
+      aiStatus.removeAttribute('data-fallback');
+      aiStatus.replaceChildren();
+      aiStatus.textContent = formatted;
     },
     setFamilyTree(tree: WhosWhoFamilyTree): void {
       renderFamilyView(tree);
