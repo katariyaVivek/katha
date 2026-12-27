@@ -1,0 +1,365 @@
+import type { Frame, Page } from '@playwright/test';
+import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
+import { checkAccessibility, runThemeMatrixAxeSweep } from './a11y';
+import { expect, test } from './fixtures';
+import { openMoreMenu, selectReadingLayout } from './toolbar-helpers';
+
+function createLongMobileReadingEpub(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:99112233-4455-4666-8777-aabbccddeeff</dc:identifier>
+    <dc:title>The Lantern Harbor</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Harbor Bells</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: Stone Quay</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  const paragraphs = Array.from(
+    { length: 28 },
+    (_, i) =>
+      `<p id="p${i + 1}">Paragraph ${i + 1}: The harbor bells rang softly across the water at dusk while Clara and Thomas walked along the lantern-lit stone quay. Every skiff followed the steady amber beam home through the silver mist.</p>`,
+  ).join('\n');
+
+  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: Harbor Bells</title></head>
+  <body>
+    <h1>Chapter 1: Harbor Bells</h1>
+    <p id="link-para">Read ahead to <a id="ch2-link" href="chapter2.xhtml">Chapter 2</a> if you wish.</p>
+    ${paragraphs}
+  </body>
+</html>`;
+
+  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2: Stone Quay</title></head>
+  <body>
+    <h1>Chapter 2: Stone Quay</h1>
+    <p id="ch2-p1">At dawn the stone quay glistened with salt spray and coiled mooring lines.</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+async function waitForChapterFrame(page: Page, expectedText: string): Promise<Frame> {
+  let matched: Frame | null = null;
+  await expect
+    .poll(
+      async () => {
+        for (const frame of page.frames()) {
+          if (!frame.url().startsWith('blob:')) continue;
+          try {
+            const text = await frame.evaluate(() => document.body?.textContent ?? '');
+            if (text.includes(expectedText)) {
+              matched = frame;
+              return true;
+            }
+          } catch {
+            // Frame may still be loading
+          }
+        }
+        return false;
+      },
+      { timeout: 10_000 },
+    )
+    .toBe(true);
+  return matched!;
+}
+
+async function openMobileBook(page: Page): Promise<Frame> {
+  await page.goto('/');
+  await page.locator('#epub-file-input').setInputFiles({
+    name: 'lantern-harbor-mobile.epub',
+    mimeType: 'application/epub+zip',
+    buffer: createLongMobileReadingEpub(),
+  });
+  await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+  const frame = await waitForChapterFrame(page, 'Paragraph 1: The harbor bells');
+  await expect(page.locator('#reader-floating-bar')).toBeVisible();
+  return frame;
+}
+
+async function scrollPaginatorBy(page: Page, deltaY: number): Promise<void> {
+  await page.evaluate((delta) => {
+    const paginator = document.querySelector('foliate-paginator') as HTMLElement & {
+      scrollContent?: (opts: { delta: number; instant?: boolean }) => boolean;
+    };
+    if (!paginator || typeof paginator.scrollContent !== 'function') {
+      throw new Error('Expected foliate-paginator.scrollContent');
+    }
+    paginator.scrollContent({ delta, instant: true });
+  }, deltaY);
+}
+
+test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
+  for (const vp of [
+    { name: '390x844 phone', width: 390, height: 844 },
+    { name: '320x640 narrow phone', width: 320, height: 640 },
+  ]) {
+    test(`shows, hides on scroll/page/middle-tap, supports toolbar keyboard nav, and respects safe-area at ${vp.name}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await openMobileBook(page);
+
+      const readerView = page.locator('#reader-view');
+      const topBar = page.locator('.reader-toolbar');
+      const floatingBar = page.getByRole('toolbar', { name: 'Reader actions' });
+      const footer = page.getByRole('navigation', { name: 'Reading navigation' });
+
+      await expect(floatingBar).toBeVisible();
+      await expect(topBar).toBeVisible();
+      await expect(footer).toBeVisible();
+
+      // Verify rounded pill styling, >= 44px hit targets, zero horizontal overflow, and no overlap with viewport or footer controls
+      const initialGeometry = await page.evaluate(() => {
+        const bar = document.getElementById('reader-floating-bar')!;
+        const viewport = document.getElementById('reader-viewport')!;
+        const footerNav = document.querySelector('.reader-nav-group')!;
+        const barRect = bar.getBoundingClientRect();
+        const vpRect = viewport.getBoundingClientRect();
+        const footerNavRect = footerNav.getBoundingClientRect();
+        const style = getComputedStyle(bar);
+        const buttons = Array.from(bar.querySelectorAll<HTMLButtonElement>('button')).filter(
+          (b) => !b.closest('[hidden]'),
+        );
+        return {
+          docScrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          borderRadius: Number.parseFloat(style.borderTopLeftRadius),
+          boxShadow: style.boxShadow,
+          barLeft: barRect.left,
+          barRight: barRect.right,
+          barTop: barRect.top,
+          barBottom: barRect.bottom,
+          vpBottom: vpRect.bottom,
+          footerNavBottom: footerNavRect.bottom,
+          minBtnWidth: Math.min(...buttons.map((b) => b.getBoundingClientRect().width)),
+          minBtnHeight: Math.min(...buttons.map((b) => b.getBoundingClientRect().height)),
+        };
+      });
+
+      expect(initialGeometry.docScrollWidth).toBeLessThanOrEqual(vp.width);
+      expect(initialGeometry.borderRadius).toBeGreaterThanOrEqual(16);
+      expect(initialGeometry.boxShadow).not.toBe('none');
+      expect(initialGeometry.barLeft).toBeGreaterThanOrEqual(0);
+      expect(initialGeometry.barRight).toBeLessThanOrEqual(vp.width);
+      expect(initialGeometry.barBottom).toBeLessThanOrEqual(vp.height);
+      expect(initialGeometry.minBtnWidth).toBeGreaterThanOrEqual(44);
+      expect(initialGeometry.minBtnHeight).toBeGreaterThanOrEqual(44);
+      // Floating bottom bar sits below both the reading viewport and the footer prev/next row (never covers text or nav)
+      expect(initialGeometry.vpBottom).toBeLessThanOrEqual(initialGeometry.barTop + 1);
+      expect(initialGeometry.footerNavBottom).toBeLessThanOrEqual(initialGeometry.barTop + 1);
+
+      // Capture status region text before hide/show to assert nothing noisy is announced
+      const statusBefore = await page.locator('#status-region').textContent();
+
+      // 1. Scroll forward -> hides top bar and floating bottom bar without noisy announcements
+      await scrollPaginatorBy(page, 180);
+      await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+      await expect
+        .poll(async () =>
+          page.evaluate(() => ({
+            topOpacity: Number.parseFloat(getComputedStyle(document.querySelector('.reader-toolbar')!).opacity),
+            barOpacity: Number.parseFloat(getComputedStyle(document.getElementById('reader-floating-bar')!).opacity),
+            barPointerEvents: getComputedStyle(document.getElementById('reader-floating-bar')!).pointerEvents,
+          })),
+        )
+        .toEqual({
+          topOpacity: 0,
+          barOpacity: 0,
+          barPointerEvents: 'none',
+        });
+      expect(await page.locator('#status-region').textContent()).toBe(statusBefore);
+
+      // 2. Scroll up -> brings top bar and floating bottom bar back
+      await scrollPaginatorBy(page, -100);
+      await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+      expect(await page.locator('#status-region').textContent()).toBe(statusBefore);
+
+      // 3. Edge taps (< 25% and > 75%) do NOT toggle chrome (cooperate with tap zones)
+      const vpBox = (await page.locator('#reader-viewport').boundingBox())!;
+      const midY = vpBox.y + vpBox.height * 0.5;
+      await page.mouse.click(vp.width * 0.12, midY);
+      await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+      await page.mouse.click(vp.width * 0.88, midY);
+      await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+
+      // 4. Middle tap toggles chrome hidden, then middle tap again brings it back
+      await page.mouse.click(vp.width * 0.5, midY);
+      await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+      await page.mouse.click(vp.width * 0.5, midY);
+      await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+
+      // 5. Keyboard focus moving into hidden chrome reveals it immediately without losing focus
+      await page.mouse.click(vp.width * 0.5, midY);
+      await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+      await page.locator('#toc-toggle').focus();
+      await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+      await expect(page.locator('#toc-toggle')).toBeFocused();
+
+      // 6. Toolbar landmark roving tabindex & arrow-key navigation (ArrowRight, ArrowLeft, Home, End)
+      await expect(page.locator('#toc-toggle')).toHaveAttribute('tabindex', '0');
+      await expect(page.locator('#search-toggle')).toHaveAttribute('tabindex', '-1');
+
+      await page.keyboard.press('ArrowRight');
+      await expect(page.locator('#search-toggle')).toBeFocused();
+      await expect(page.locator('#search-toggle')).toHaveAttribute('tabindex', '0');
+      await expect(page.locator('#toc-toggle')).toHaveAttribute('tabindex', '-1');
+
+      await page.keyboard.press('End');
+      await expect(page.locator('#more-menu-button')).toBeFocused();
+
+      await page.keyboard.press('ArrowRight');
+      await expect(page.locator('#toc-toggle')).toBeFocused();
+
+      await page.keyboard.press('ArrowLeft');
+      await expect(page.locator('#more-menu-button')).toBeFocused();
+
+      await page.keyboard.press('Home');
+      await expect(page.locator('#toc-toggle')).toBeFocused();
+
+      // 7. Paginated mode: paging forward hides chrome; keyboard shortcut (Ctrl+F) opens Search and brings chrome back
+      await selectReadingLayout(page, 'paginated');
+      await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+      await page.locator('#reader-viewport').focus();
+      await page.keyboard.press('ArrowRight');
+      await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+
+      await page.keyboard.press('Control+KeyF');
+      await expect(page.locator('#search-panel')).toBeVisible();
+      await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#search-panel')).toBeHidden();
+      await expect(page.locator('#search-toggle')).toBeFocused();
+
+      // ArrowRight inside floating bottom bar in paginated mode navigates toolbar, NOT book pages
+      await page.keyboard.press('ArrowRight');
+      await expect(page.locator('#whos-who-toggle')).toBeFocused();
+
+      // 8. Safe-area spacing: --reader-safe-area-bottom shifts floating bar upward and expands footer padding
+      const beforeSafeArea = await page.evaluate(() => ({
+        barBottom: document.getElementById('reader-floating-bar')!.getBoundingClientRect().bottom,
+        footerPaddingBottom: Number.parseFloat(getComputedStyle(document.querySelector('.reader-footer')!).paddingBottom),
+      }));
+      await page.evaluate(() => {
+        document.documentElement.style.setProperty('--reader-safe-area-bottom', '34px');
+      });
+      const afterSafeArea = await page.evaluate(() => ({
+        barBottom: document.getElementById('reader-floating-bar')!.getBoundingClientRect().bottom,
+        footerPaddingBottom: Number.parseFloat(getComputedStyle(document.querySelector('.reader-footer')!).paddingBottom),
+      }));
+      expect(beforeSafeArea.barBottom - afterSafeArea.barBottom).toBeGreaterThanOrEqual(30);
+      expect(afterSafeArea.footerPaddingBottom - beforeSafeArea.footerPaddingBottom).toBeGreaterThanOrEqual(30);
+      await page.evaluate(() => {
+        document.documentElement.style.removeProperty('--reader-safe-area-bottom');
+      });
+
+      // 9. Full keyboard tab traversal + landmark + axe check
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        name: `mobile floating bar (${vp.name})`,
+        viewport: { width: vp.width, height: vp.height },
+        colorScheme: 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+    });
+
+    test(`passes axe-core in every theme and forced-colors at ${vp.name}`, async ({ page }, testInfo) => {
+      test.slow();
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await openMobileBook(page);
+
+      await runThemeMatrixAxeSweep(page, testInfo, `mobile floating bar default (${vp.name})`, {
+        beforeScan: async (p) => {
+          await expect(p.locator('#reader-floating-bar')).toBeVisible();
+        },
+      });
+
+      await openMoreMenu(page);
+      await runThemeMatrixAxeSweep(page, testInfo, `mobile floating bar More menu (${vp.name})`, {
+        beforeScan: async (p) => {
+          if (!(await p.locator('#reader-more-menu').isVisible())) {
+            await openMoreMenu(p);
+          }
+          await expect(p.locator('#reader-more-menu')).toBeVisible();
+        },
+      });
+    });
+  }
+
+  test('respects prefers-reduced-motion (no slide animation) and keeps desktop layout unchanged', async ({ page }) => {
+    // 1. Reduced motion at 390x844
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMobileBook(page);
+
+    const visibleTransform = await page.evaluate(() => ({
+      topTransform: getComputedStyle(document.querySelector('.reader-toolbar')!).transform,
+      barTransform: getComputedStyle(document.getElementById('reader-floating-bar')!).transform,
+    }));
+
+    await scrollPaginatorBy(page, 180);
+    await expect(page.locator('#reader-view')).toHaveClass(/\bis-chrome-hidden\b/);
+
+    const hiddenTransform = await page.evaluate(() => ({
+      topTransform: getComputedStyle(document.querySelector('.reader-toolbar')!).transform,
+      barTransform: getComputedStyle(document.getElementById('reader-floating-bar')!).transform,
+    }));
+
+    expect(hiddenTransform.topTransform).toBe('none');
+    expect(hiddenTransform.barTransform).toBe(visibleTransform.barTransform);
+
+    // 2. Resizing to desktop (1280x720) restores #175 desktop layout and reveals chrome
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await expect(page.locator('#reader-floating-bar')).toBeHidden();
+    await expect(page.locator('#reader-view')).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(page.locator('.reader-toolbar #toc-toggle')).toBeVisible();
+    await expect(page.locator('.reader-toolbar #search-toggle')).toBeVisible();
+    await expect(page.locator('.reader-toolbar #whos-who-toggle')).toBeVisible();
+    await expect(page.locator('.reader-toolbar #read-aloud-toggle')).toBeVisible();
+    await expect(page.locator('.reader-toolbar #notes-toggle')).toBeVisible();
+    await expect(page.locator('.reader-toolbar #more-menu-button')).toBeVisible();
+  });
+});
