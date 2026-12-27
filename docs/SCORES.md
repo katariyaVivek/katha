@@ -80,15 +80,15 @@ Speaker accuracy is the share of dialogue quotations attributed to the right gro
 
 | Split | Novels | Speaker Accuracy | Speaker Accuracy (AI) | Character Recall | Character Precision | Character F1 | Map Edge Agreement | Map Edge Agreement (AI) |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 59.3% (`0.59317`) | 59.3% (`0.59317`) | 66.4% (`0.664495`) | 28.3% (`0.282523`) | 39.6% (`0.396476`) | 32.1% (`0.320932`) | 32.1% (`0.320932`) |
-| Dev | 25 | 58.3% (`0.582807`) | 58.3% (`0.582807`) | 67.2% (`0.671968`) | 27.1% (`0.271124`) | 38.6% (`0.38636`) | 32.9% (`0.328887`) | 32.9% (`0.328887`) |
+| **Overall** | 28 | 59.4% (`0.594463`) | 59.4% (`0.594463`) | 66.5% (`0.665309`) | 28.3% (`0.283037`) | 39.7% (`0.397127`) | 32.2% (`0.321807`) | 32.2% (`0.321807`) |
+| Dev | 25 | 58.4% (`0.584217`) | 58.4% (`0.584217`) | 67.3% (`0.672962`) | 27.2% (`0.271691`) | 38.7% (`0.3871`) | 33.0% (`0.329842`) | 33.0% (`0.329842`) |
 | Held-out | 3 | 70.7% (`0.706697`) | 70.7% (`0.706697`) | 63.1% (`0.630631`) | 37.9% (`0.378882`) | 47.3% (`0.473366`) | 23.8% (`0.238095`) | 23.8% (`0.238095`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
 | Novel | Split | Speaker Accuracy | Score |
 |---|---|---:|---:|
-| A Handful Of Dust (`AHandfulOfDust`) | dev | 51.6% | `0.516046` |
+| A Handful Of Dust (`AHandfulOfDust`) | dev | 51.6% | `0.516474` |
 | A Passage To India (`APassageToIndia`) | dev | 42.8% | `0.428168` |
 | A Room With A View (`ARoomWithAView`) | dev | 60.4% | `0.604039` |
 | Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 84.8% | `0.84792` |
@@ -106,7 +106,7 @@ Speaker accuracy is the share of dialogue quotations attributed to the right gro
 | Sense And Sensibility (`SenseAndSensibility`) | dev | 66.1% | `0.660829` |
 | The Age Of Innocence (`TheAgeOfInnocence`) | dev | 51.3% | `0.513281` |
 | The Awakening (`TheAwakening`) | dev | 74.8% | `0.748288` |
-| The Gambler (`TheGambler`) | dev | 33.0% | `0.329857` |
+| The Gambler (`TheGambler`) | dev | 39.1% | `0.391134` |
 | The Invisible Man (`TheInvisibleMan`) | dev | 63.1% | `0.630531` |
 | The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 76.3% | `0.763454` |
 | The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 42.9% | `0.428802` |
