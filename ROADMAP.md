@@ -61,5 +61,5 @@ Tick a box in the PR that completes it. Outside test suites and how they are sco
 ## M6: Polish
 
 - [x] Lighthouse 95+ for performance, accessibility, best practices and PWA on the reading screen
-- [ ] Opening a 1 MB EPUB shows the first page in under one second on CI's machine
+- [x] Opening a 1 MB EPUB shows the first page in under one second on CI's machine
 - [x] Published to GitHub Pages from `main`
