@@ -1528,6 +1528,7 @@ describe('IndexedDB library storage', () => {
       enabled: false,
       provider: 'anthropic',
       apiKey: 'example-key-trim-9876',
+      apiKeys: { anthropic: 'example-key-trim-9876' },
       updatedAt: 1000,
     });
     expect(await store.getAiSettings()).toEqual(saved);
@@ -1600,10 +1601,142 @@ describe('IndexedDB library storage', () => {
       enabled: true,
       provider: 'anthropic',
       apiKey: 'example-key-model-1234',
+      apiKeys: { anthropic: 'example-key-model-1234' },
       model: 'claude-haiku-4-5',
+      models: { anthropic: 'claude-haiku-4-5' },
       updatedAt: 500,
     });
     expect(await store.getAiSettings()).toEqual(saved);
+  });
+
+  it('stores per-provider API keys and models independently and allows local provider without an API key', async () => {
+    const store = createIndexedDbLibraryStore('katha-ai-multiprovider-db', createMockIdbFactory());
+    const anthropicKey = ['test', 'key', 'anthropic', '1111'].join('-');
+    const openAiKey = ['test', 'key', 'openai', '2222'].join('-');
+
+    // Save Anthropic key and model
+    await store.saveAiSettings({
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: anthropicKey,
+      model: 'claude-sonnet-5-6',
+      updatedAt: 100,
+    });
+
+    // Save OpenAI key and model: Anthropic key and model must be preserved
+    const afterOpenAi = await store.saveAiSettings({
+      enabled: true,
+      provider: 'openai',
+      apiKey: openAiKey,
+      model: 'gpt-4.1-mini',
+      updatedAt: 200,
+    });
+    expect(afterOpenAi.provider).toBe('openai');
+    expect(afterOpenAi.apiKey).toBe(openAiKey);
+    expect(afterOpenAi.apiKeys).toEqual({
+      anthropic: anthropicKey,
+      openai: openAiKey,
+    });
+    expect(afterOpenAi.models).toEqual({
+      anthropic: 'claude-sonnet-5-6',
+      openai: 'gpt-4.1-mini',
+    });
+
+    // Cloud provider without a key cannot be enabled
+    const googleWithoutKey = await store.saveAiSettings({
+      enabled: true,
+      provider: 'google',
+      apiKey: null,
+      model: 'gemini-2.5-flash',
+      updatedAt: 300,
+    });
+    expect(googleWithoutKey.enabled).toBe(false);
+    expect(googleWithoutKey.apiKey).toBeNull();
+    expect(googleWithoutKey.apiKeys?.anthropic).toBe(anthropicKey);
+    expect(googleWithoutKey.apiKeys?.openai).toBe(openAiKey);
+
+    // Local provider CAN be enabled without an API key, and persists host + port
+    const localEnabled = await store.saveAiSettings({
+      enabled: true,
+      provider: 'local',
+      apiKey: null,
+      model: 'llama3.2',
+      localHost: '127.0.0.1',
+      localPort: 1234,
+      updatedAt: 400,
+    });
+    expect(localEnabled.enabled).toBe(true);
+    expect(localEnabled.provider).toBe('local');
+    expect(localEnabled.apiKey).toBeNull();
+    expect(localEnabled.localHost).toBe('127.0.0.1');
+    expect(localEnabled.localPort).toBe(1234);
+    expect(localEnabled.apiKeys?.anthropic).toBe(anthropicKey);
+    expect(localEnabled.apiKeys?.openai).toBe(openAiKey);
+    expect(await store.getAiSettings()).toEqual(localEnabled);
+
+    // Removing only OpenAI's key preserves Anthropic's key
+    const removedOpenAi = await store.saveAiSettings({
+      enabled: false,
+      provider: 'openai',
+      apiKey: null,
+      updatedAt: 500,
+    });
+    expect(removedOpenAi.apiKey).toBeNull();
+    expect(removedOpenAi.apiKeys).toEqual({ anthropic: anthropicKey });
+  });
+
+  it('stores custom endpoint API keys strictly per origin and requires origin acknowledgement to enable', async () => {
+    const store = createIndexedDbLibraryStore('katha-ai-custom-origin-db', createMockIdbFactory());
+    const alphaKey = ['test', 'key', 'alpha', '1111'].join('-');
+
+    // Saving custom URL + key stores the key strictly under the normalized origin
+    const savedA = await store.saveAiSettings({
+      enabled: true,
+      provider: 'custom',
+      customBaseUrl: 'HTTPS://Alpha.Example.Test/v1/',
+      apiKey: alphaKey,
+      model: 'custom-alpha',
+      updatedAt: 100,
+    });
+    expect(savedA.customBaseUrl).toBe('https://alpha.example.test/v1');
+    expect(savedA.apiKey).toBe(alphaKey);
+    expect(savedA.customApiKeys).toEqual({ 'https://alpha.example.test': alphaKey });
+    expect(savedA.apiKeys?.custom).toBeUndefined();
+    // Cannot enable until origin is acknowledged
+    expect(savedA.enabled).toBe(false);
+
+    // Acknowledge origin A -> now enabled succeeds
+    const ackedA = await store.saveAiSettings({
+      enabled: true,
+      provider: 'custom',
+      customBaseUrl: 'https://alpha.example.test/v1',
+      customAcknowledgedOrigins: ['https://alpha.example.test'],
+      updatedAt: 200,
+    });
+    expect(ackedA.enabled).toBe(true);
+    expect(ackedA.apiKey).toBe(alphaKey);
+
+    // Switching customBaseUrl to origin B MUST NOT reuse origin A's key or acknowledgement
+    const switchedB = await store.saveAiSettings({
+      enabled: true,
+      provider: 'custom',
+      customBaseUrl: 'https://beta.example.test/v1',
+      updatedAt: 300,
+    });
+    expect(switchedB.customBaseUrl).toBe('https://beta.example.test/v1');
+    expect(switchedB.apiKey).toBeNull();
+    expect(switchedB.enabled).toBe(false);
+    expect(switchedB.customApiKeys).toEqual({ 'https://alpha.example.test': alphaKey });
+
+    // Switching back to a different path on origin A resolves origin A's key again
+    const backToA = await store.saveAiSettings({
+      enabled: true,
+      provider: 'custom',
+      customBaseUrl: 'https://alpha.example.test/v2',
+      updatedAt: 400,
+    });
+    expect(backToA.apiKey).toBe(alphaKey);
+    expect(backToA.enabled).toBe(true);
   });
 
   it('masks API keys safely and never leaks the key in storage errors', async () => {

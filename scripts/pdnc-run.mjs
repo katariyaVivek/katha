@@ -6,6 +6,10 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { analyzeStory, buildRelationshipMap } from '../src/analysis/index.ts';
+import {
+  DEFAULT_TEXT_AI_PROVIDER,
+  isSelectableAiProviderId,
+} from '../src/ai/text-provider-catalog.ts';
 import { HELD_OUT_NOVEL_SLUGS, parseAliasesField, parseCsv } from './check-pdnc-leakage.mjs';
 import {
   DEFAULT_PDNC_FIXTURES_DIR,
@@ -641,6 +645,30 @@ export function runPdncScoring(options = {}) {
   return { scores, novelResults, totals };
 }
 
+function discoverAdditionalProviderFixtureDirs(fixturesDir) {
+  if (!existsSync(fixturesDir)) {
+    return [];
+  }
+  const entries = readdirSync(fixturesDir, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+  const discovered = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    if (entry.name === DEFAULT_TEXT_AI_PROVIDER || !isSelectableAiProviderId(entry.name)) {
+      continue;
+    }
+    const subDir = join(fixturesDir, entry.name);
+    const hasFixtures = readdirSync(subDir).some(
+      (fileName) => fileName.endsWith('.json') && fileName !== 'manifest.json',
+    );
+    if (hasFixtures) {
+      discovered.push({ providerId: entry.name, dir: subDir });
+    }
+  }
+  return discovered;
+}
+
 export async function runPdncScoringWithAi(options = {}) {
   const corpusDir = options.corpusDir ?? DEFAULT_CORPUS_DIR;
   const scoreFile = options.scoreFile ?? DEFAULT_SCORE_FILE;
@@ -774,6 +802,105 @@ export async function runPdncScoringWithAi(options = {}) {
       better: 'higher',
     },
   };
+
+  // Replay any additional per-provider fixture subdirectories under `fixturesDir/<provider>/`
+  // without altering the rule-based or default Anthropic metrics.
+  const additionalProviderDirs = options.providerForNovel
+    ? []
+    : discoverAdditionalProviderFixtureDirs(fixturesDir);
+  for (const { providerId, dir } of additionalProviderDirs) {
+    const providerTotals = {
+      overall: {
+        correctSpeakers: 0,
+        totalQuotations: 0,
+        agreeingMapEdges: 0,
+        totalMapEdges: 0,
+        totalGtAddresseePairs: 0,
+      },
+      dev: {
+        correctSpeakers: 0,
+        totalQuotations: 0,
+        agreeingMapEdges: 0,
+        totalMapEdges: 0,
+        totalGtAddresseePairs: 0,
+      },
+      heldOut: {
+        correctSpeakers: 0,
+        totalQuotations: 0,
+        agreeingMapEdges: 0,
+        totalMapEdges: 0,
+        totalGtAddresseePairs: 0,
+      },
+    };
+    for (const slug of slugs) {
+      const novelDir = join(corpusDir, slug);
+      const novelTextPath = join(novelDir, 'novel_text.txt');
+      const characterInfoPath = join(novelDir, 'character_info.csv');
+      const quotationInfoPath = join(novelDir, 'quotation_info.csv');
+      const novelText = readFileSync(novelTextPath, 'utf8');
+      const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+        readFileSync(characterInfoPath, 'utf8'),
+        characterInfoPath,
+      );
+      const quotations = parseQuotationInfoCsv(
+        readFileSync(quotationInfoPath, 'utf8'),
+        aliasToCanonicalId,
+        quotationInfoPath,
+      );
+      const provider = createPdncFixtureProviderForNovel(dir, slug);
+      const result = await evaluateNovelWithAi({
+        slug,
+        novelText,
+        characters,
+        aliasToCanonicalId,
+        quotations,
+        provider,
+        analyze,
+        strictFixtures,
+        ...(options.maxChapterChars !== undefined ? { maxChapterChars: options.maxChapterChars } : {}),
+      });
+      for (const bucket of [providerTotals.overall, providerTotals[result.split]]) {
+        bucket.correctSpeakers += result.correctSpeakers;
+        bucket.totalQuotations += result.totalQuotations;
+        bucket.agreeingMapEdges += result.agreeingMapEdges;
+        bucket.totalMapEdges += result.totalMapEdges;
+        bucket.totalGtAddresseePairs += result.totalGtAddresseePairs;
+      }
+    }
+    scores[`pdnc.speakerAccuracy.ai.${providerId}`] = {
+      value: roundScore(providerTotals.overall.correctSpeakers, providerTotals.overall.totalQuotations),
+      better: 'higher',
+    };
+    scores[`pdnc.speakerAccuracy.ai.${providerId}.dev`] = {
+      value: roundScore(providerTotals.dev.correctSpeakers, providerTotals.dev.totalQuotations),
+      better: 'higher',
+    };
+    scores[`pdnc.speakerAccuracy.ai.${providerId}.heldOut`] = {
+      value: roundScore(providerTotals.heldOut.correctSpeakers, providerTotals.heldOut.totalQuotations),
+      better: 'higher',
+    };
+    scores[`pdnc.mapEdgeAgreement.ai.${providerId}`] = {
+      value: roundScore(
+        2 * providerTotals.overall.agreeingMapEdges,
+        providerTotals.overall.totalMapEdges + providerTotals.overall.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    };
+    scores[`pdnc.mapEdgeAgreement.ai.${providerId}.dev`] = {
+      value: roundScore(
+        2 * providerTotals.dev.agreeingMapEdges,
+        providerTotals.dev.totalMapEdges + providerTotals.dev.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    };
+    scores[`pdnc.mapEdgeAgreement.ai.${providerId}.heldOut`] = {
+      value: roundScore(
+        2 * providerTotals.heldOut.agreeingMapEdges,
+        providerTotals.heldOut.totalMapEdges + providerTotals.heldOut.totalGtAddresseePairs,
+      ),
+      better: 'higher',
+    };
+  }
 
   validateScoreMap(scores, scoreFile);
   mkdirSync(dirname(scoreFile), { recursive: true });

@@ -34,8 +34,15 @@ const CHAPTER_HEADING_RE =
 
 const SECRET_PATTERNS = [
   /sk-ant-[A-Za-z0-9_-]{6,}/i,
+  /sk-proj-[A-Za-z0-9_-]{6,}/i,
+  /sk-or-v1-[A-Za-z0-9_-]{6,}/i,
+  /AIza[0-9A-Za-z_-]{20,}/,
+  /gsk_[A-Za-z0-9_-]{12,}/,
+  /xai-[A-Za-z0-9_-]{12,}/,
   /\bx-api-key\b/i,
-  /\bANTHROPIC_API_KEY\b/,
+  /\bx-goog-api-key\b/i,
+  /\bAuthorization\s*:\s*Bearer\s+\S+/i,
+  /\b(?:ANTHROPIC|OPENAI|GEMINI|GOOGLE|OPENROUTER|GROQ|MISTRAL|DEEPSEEK|XAI|TOGETHER)_API_KEY\b/,
 ];
 
 function normalizeEntityName(name) {

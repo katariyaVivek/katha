@@ -417,14 +417,17 @@ describe('TypographyPanel Settings › AI section', () => {
       onTestAiKey,
     });
 
-    const modelSelect = dom.elementsById.get('ai-model-select')!;
+    const modelInput = dom.elementsById.get('ai-model-input')!;
+    const modelSuggestions = dom.elementsById.get('ai-model-suggestions')!;
     const savedKeyBox = dom.elementsById.get('ai-saved-key-box')!;
     const costNote = dom.elementsById.get('ai-test-key-note')!;
     const testButton = dom.elementsById.get('ai-test-key')!;
     const testStatus = dom.elementsById.get('ai-test-status')!;
     const testError = dom.elementsById.get('ai-test-error')!;
 
-    expect(modelSelect.value).toBe('claude-sonnet-5-6');
+    expect(modelInput.value).toBe('claude-sonnet-5-6');
+    expect(modelInput.getAttribute('list')).toBe('ai-model-suggestions');
+    expect(modelSuggestions.children.length).toBeGreaterThan(0);
     expect(testButton.disabled).toBe(true);
     expect(testButton.getAttribute('aria-describedby')).toBe('ai-test-key-note');
     expect(costNote.textContent).toMatch(/small request|bills your account/i);
@@ -435,9 +438,9 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(costNoteIdx).toBeGreaterThanOrEqual(0);
     expect(testActionsIdx).toBeGreaterThan(costNoteIdx);
 
-    // Model selection fires callback
-    modelSelect.value = 'claude-haiku-4-5';
-    modelSelect.dispatch('change');
+    // Model selection fires callback (free-text input)
+    modelInput.value = 'claude-haiku-4-5';
+    modelInput.dispatch('change');
     expect(onSelectAiModel).toHaveBeenCalledWith('claude-haiku-4-5');
 
     // Clicking Test key while no key is saved does nothing
