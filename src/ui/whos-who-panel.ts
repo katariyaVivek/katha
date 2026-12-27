@@ -256,6 +256,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     readonly id: string;
     readonly item: HTMLLIElement;
     readonly nameHeading: HTMLHeadingElement;
+    readonly selectBtn: HTMLButtonElement;
     readonly relationLinks: HTMLAnchorElement[];
   }> = [];
   let renderedSvgNodes: Array<{
@@ -352,6 +353,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   const loadingState = document.createElement('p');
   loadingState.id = 'whos-who-loading';
   loadingState.className = 'whos-who-empty';
+  loadingState.setAttribute('role', 'status');
+  loadingState.setAttribute('aria-live', 'polite');
   loadingState.textContent = 'Finding characters in the text read so far…';
   loadingState.hidden = true;
 
@@ -367,14 +370,15 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   listPanel.className = 'whos-who-tabpanel';
   listPanel.setAttribute('role', 'tabpanel');
   listPanel.setAttribute('aria-labelledby', listTab.id);
-  listPanel.hidden = true;
+  listPanel.hidden = false;
 
   const list = document.createElement('ol');
   list.id = 'whos-who-list';
   list.className = 'whos-who-list';
   list.setAttribute('aria-label', 'Characters so far');
   list.hidden = true;
-  listPanel.append(list);
+  listPanel.append(emptyState, list);
+  let emptyStateHost: 'list' | 'map' = 'list';
 
   // Tabpanel 2: Accessible SVG Relationship Map + equivalent keyboard-navigable connections list
   const mapPanel = document.createElement('div');
@@ -544,7 +548,36 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
   timelinePanel.append(timelineEmpty, timelineList);
 
-  root.append(header, tablist, loadingState, emptyState, listPanel, mapPanel, familyPanel, timelinePanel);
+  root.append(header, tablist, loadingState, listPanel, mapPanel, familyPanel, timelinePanel);
+
+  const placeEmptyStateIn = (target: 'list' | 'map'): void => {
+    if (emptyStateHost === target) {
+      return;
+    }
+    if (target === 'map') {
+      listPanel.replaceChildren(list);
+      mapPanel.replaceChildren(
+        emptyState,
+        mapLegend,
+        mapCanvas,
+        mapNoEdges,
+        mapListHeading,
+        mapList,
+        illustrationsSection,
+      );
+    } else {
+      mapPanel.replaceChildren(
+        mapLegend,
+        mapCanvas,
+        mapNoEdges,
+        mapListHeading,
+        mapList,
+        illustrationsSection,
+      );
+      listPanel.replaceChildren(emptyState, list);
+    }
+    emptyStateHost = target;
+  };
 
   const getTabButton = (tab: WhosWhoViewTab): HTMLButtonElement => {
     if (tab === 'map') return mapTab;
@@ -623,7 +656,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       itemsList.className = 'whos-who-illustrations-items';
       itemsList.setAttribute('aria-label', `Scene illustrations in ${group.sectionTitle}`);
 
-      for (const ill of group.items) {
+      for (let itemIdx = 0; itemIdx < group.items.length; itemIdx += 1) {
+        const ill = group.items[itemIdx]!;
         const itemLi = document.createElement('li');
         itemLi.className = 'whos-who-illustrations-item';
         itemLi.dataset.illustrationId = ill.id;
@@ -653,11 +687,17 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         const itemActions = document.createElement('div');
         itemActions.className = 'whos-who-illustrations-actions';
 
+        const illNumber = itemIdx + 1;
+        const altSnippet = truncateSvgLabel(ill.altText, 48);
+        const illDescriptor = altSnippet
+          ? `scene illustration ${illNumber} from ${group.sectionTitle}: ${altSnippet}`
+          : `scene illustration ${illNumber} from ${group.sectionTitle}`;
+
         const viewBtn = document.createElement('button');
         viewBtn.type = 'button';
         viewBtn.className = 'button whos-who-illustrations-view-button';
         viewBtn.textContent = 'View';
-        viewBtn.setAttribute('aria-label', `View scene illustration from ${group.sectionTitle}`);
+        viewBtn.setAttribute('aria-label', `View ${illDescriptor}`);
         viewBtn.addEventListener('click', () => {
           callbacks.onSelectIllustration?.(ill);
         });
@@ -666,7 +706,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         removeBtn.type = 'button';
         removeBtn.className = 'button whos-who-illustrations-remove-button';
         removeBtn.textContent = 'Remove';
-        removeBtn.setAttribute('aria-label', `Remove scene illustration from ${group.sectionTitle}`);
+        removeBtn.setAttribute('aria-label', `Remove ${illDescriptor}`);
         removeBtn.addEventListener('click', () => {
           callbacks.onRemoveIllustration?.(ill);
         });
@@ -717,8 +757,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
     timelinePanel.hidden = true;
 
-    if (activeTab === 'map' && !hasCharacters && hasIllustrations) {
-      emptyState.hidden = true;
+    if (activeTab === 'map' && !hasCharacters) {
       listPanel.hidden = true;
       list.hidden = true;
       familyPanel.hidden = true;
@@ -728,12 +767,20 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       mapNoEdges.hidden = true;
       mapListHeading.hidden = true;
       mapList.hidden = true;
+      illustrationsSection.hidden = false;
+      if (hasIllustrations) {
+        emptyState.hidden = true;
+      } else {
+        placeEmptyStateIn('map');
+        emptyState.hidden = loadingState.hidden === false;
+      }
       return;
     }
 
     if (!hasCharacters) {
+      placeEmptyStateIn('list');
       emptyState.hidden = loadingState.hidden === false;
-      listPanel.hidden = true;
+      listPanel.hidden = false;
       mapPanel.hidden = true;
       familyPanel.hidden = true;
       list.hidden = true;
@@ -749,6 +796,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       mapCanvas.hidden = false;
       mapListHeading.hidden = false;
       mapList.hidden = false;
+      illustrationsSection.hidden = false;
     }
     familyPanel.hidden = activeTab !== 'family' || !hasFamilies;
   };
@@ -766,6 +814,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     for (const row of renderedMapListRows) {
       const isActive = activeCharacterId !== null && row.id === activeCharacterId;
       row.item.classList.toggle('is-active', isActive);
+      row.selectBtn.setAttribute('aria-pressed', String(isActive));
       if (isActive) {
         row.item.setAttribute('aria-current', 'true');
       } else {
@@ -963,6 +1012,18 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       nameHeading.append(document.createTextNode(character.mainName));
       nameRow.append(nameHeading);
 
+      const selectBtn = document.createElement('button');
+      selectBtn.type = 'button';
+      selectBtn.className = 'whos-who-inline-btn whos-who-map-select-btn';
+      selectBtn.textContent = 'Highlight';
+      selectBtn.setAttribute('aria-label', `Highlight ${character.mainName} on relationship map`);
+      selectBtn.setAttribute('aria-pressed', String(activeCharacterId === character.id));
+      selectBtn.addEventListener('click', () => {
+        activeCharacterId = activeCharacterId === character.id ? null : character.id;
+        syncActiveRows();
+      });
+      nameRow.append(selectBtn);
+
       if (isAiChar || isAiMerged) {
         nameRow.append(createAiBadge(isAiChar ? 'character' : 'character merge'));
       }
@@ -1063,6 +1124,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         id: character.id,
         item: li,
         nameHeading,
+        selectBtn,
         relationLinks,
       });
     }
@@ -1504,22 +1566,19 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         for (const row of renderedRows) {
           if (row.renameForm) {
             row.renameForm.hidden = true;
+            row.editNameBtn?.setAttribute('aria-expanded', 'false');
           }
           if (row.descForm) {
             row.descForm.hidden = true;
+            row.editDescBtn?.setAttribute('aria-expanded', 'false');
           }
         }
       }
     },
     setLoading(loading: boolean): void {
       loadingState.hidden = !loading;
-      if (loading && renderedRows.length === 0) {
-        emptyState.hidden = true;
-        listPanel.hidden = true;
-        mapPanel.hidden = true;
-        familyPanel.hidden = true;
-        timelinePanel.hidden = true;
-        list.hidden = true;
+      if (renderedRows.length === 0) {
+        syncPanelVisibility();
       }
     },
     setAiStatus(state: WhosWhoAiStatusState): void {
@@ -1584,7 +1643,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             readonly kind: 'relation' | 'remove-relation';
             readonly relationIndex: number;
           }
-        | { readonly view: 'map'; readonly id: string; readonly kind: 'heading' }
+        | { readonly view: 'map'; readonly id: string; readonly kind: 'heading' | 'select' }
         | { readonly view: 'map'; readonly id: string; readonly kind: 'relation'; readonly relationIndex: number }
         | null = null;
       if (currentActiveEl) {
@@ -1651,6 +1710,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               focusedTarget = { view: 'map', id: row.id, kind: 'heading' };
               break;
             }
+            if (currentActiveEl === row.selectBtn) {
+              focusedTarget = { view: 'map', id: row.id, kind: 'select' };
+              break;
+            }
             const relIdx = row.relationLinks.indexOf(currentActiveEl as HTMLAnchorElement);
             if (relIdx >= 0) {
               focusedTarget = { view: 'map', id: row.id, kind: 'relation', relationIndex: relIdx };
@@ -1709,6 +1772,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         }
         li.append(nameRow);
 
+        const encodedId = encodeURIComponent(character.id);
         let editNameBtn: HTMLButtonElement | null = null;
         let removeCharBtn: HTMLButtonElement | null = null;
         let undoMergeBtn: HTMLButtonElement | null = null;
@@ -1721,11 +1785,14 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           const charActions = document.createElement('div');
           charActions.className = 'whos-who-ai-actions';
           if (isAiChar) {
+            const renameFormId = `whos-who-rename-form-${encodedId}`;
             const editNameButton = document.createElement('button');
             editNameButton.type = 'button';
             editNameButton.className = 'whos-who-inline-btn';
             editNameButton.textContent = 'Edit name';
             editNameButton.setAttribute('aria-label', `Edit AI character name ${character.mainName}`);
+            editNameButton.setAttribute('aria-controls', renameFormId);
+            editNameButton.setAttribute('aria-expanded', 'false');
             editNameBtn = editNameButton;
 
             const removeCharButton = document.createElement('button');
@@ -1739,11 +1806,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             removeCharBtn = removeCharButton;
 
             const renameFormEl = document.createElement('form');
+            renameFormEl.id = renameFormId;
             renameFormEl.className = 'whos-who-edit-form';
             renameFormEl.hidden = true;
             renameForm = renameFormEl;
 
-            const renameInputId = `whos-who-rename-${encodeURIComponent(character.id)}`;
+            const renameInputId = `whos-who-rename-${encodedId}`;
             const renameLabel = document.createElement('label');
             renameLabel.htmlFor = renameInputId;
             renameLabel.className = 'sr-only';
@@ -1766,6 +1834,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             renameCancel.textContent = 'Cancel';
             renameCancel.addEventListener('click', () => {
               renameFormEl.hidden = true;
+              editNameButton.setAttribute('aria-expanded', 'false');
               editNameButton.focus();
             });
 
@@ -1776,6 +1845,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
                 callbacks.onRenameAiCharacter?.(character, nextName);
               }
               renameFormEl.hidden = true;
+              editNameButton.setAttribute('aria-expanded', 'false');
               if (list.contains(editNameButton)) {
                 editNameButton.focus();
               }
@@ -1784,6 +1854,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             editNameButton.addEventListener('click', () => {
               renameInput.value = character.mainName;
               renameFormEl.hidden = false;
+              editNameButton.setAttribute('aria-expanded', 'true');
               renameInput.focus();
             });
 
@@ -1828,11 +1899,14 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             const descActions = document.createElement('div');
             descActions.className = 'whos-who-ai-actions';
 
+            const descFormId = `whos-who-desc-form-${encodedId}`;
             const editDescButton = document.createElement('button');
             editDescButton.type = 'button';
             editDescButton.className = 'whos-who-inline-btn';
             editDescButton.textContent = 'Edit';
             editDescButton.setAttribute('aria-label', `Edit description for ${character.mainName}`);
+            editDescButton.setAttribute('aria-controls', descFormId);
+            editDescButton.setAttribute('aria-expanded', 'false');
             editDescBtn = editDescButton;
 
             const removeDescButton = document.createElement('button');
@@ -1846,11 +1920,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             removeDescBtn = removeDescButton;
 
             const descFormEl = document.createElement('form');
+            descFormEl.id = descFormId;
             descFormEl.className = 'whos-who-edit-form';
             descFormEl.hidden = true;
             descForm = descFormEl;
 
-            const descInputId = `whos-who-desc-${encodeURIComponent(character.id)}`;
+            const descInputId = `whos-who-desc-${encodedId}`;
             const descLabel = document.createElement('label');
             descLabel.htmlFor = descInputId;
             descLabel.className = 'sr-only';
@@ -1873,6 +1948,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             descCancel.textContent = 'Cancel';
             descCancel.addEventListener('click', () => {
               descFormEl.hidden = true;
+              editDescButton.setAttribute('aria-expanded', 'false');
               editDescButton.focus();
             });
 
@@ -1883,6 +1959,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
                 callbacks.onCorrectAiDescription?.(character, nextDesc);
               }
               descFormEl.hidden = true;
+              editDescButton.setAttribute('aria-expanded', 'false');
               if (list.contains(editDescButton)) {
                 editDescButton.focus();
               }
@@ -1891,6 +1968,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             editDescButton.addEventListener('click', () => {
               descInput.value = character.descriptionSoFar ?? '';
               descFormEl.hidden = false;
+              editDescButton.setAttribute('aria-expanded', 'true');
               descInput.focus();
             });
 
@@ -1916,8 +1994,6 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
         const appearances = document.createElement('div');
         appearances.className = 'whos-who-appearances';
-
-        const encodedId = encodeURIComponent(character.id);
 
         const firstLink = document.createElement('a');
         firstLink.href = `#whos-who-first-${encodedId}`;
@@ -2112,6 +2188,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               } else {
                 replacement.nameHeading.focus();
               }
+            } else if (focusedTarget.kind === 'select') {
+              replacement.selectBtn.focus();
             } else {
               replacement.nameHeading.focus();
             }
@@ -2153,6 +2231,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             fallbackTrigger = row.editNameBtn;
           }
           row.renameForm.hidden = true;
+          row.editNameBtn?.setAttribute('aria-expanded', 'false');
           cancelled = true;
         }
         if (row.descForm !== null && !row.descForm.hidden) {
@@ -2163,6 +2242,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             fallbackTrigger = row.editDescBtn;
           }
           row.descForm.hidden = true;
+          row.editDescBtn?.setAttribute('aria-expanded', 'false');
           cancelled = true;
         }
       }

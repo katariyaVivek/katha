@@ -368,9 +368,16 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
     await expect(page.locator('#whos-who-list .ai-badge').first()).toBeVisible();
 
     const editClaraBtn = page.getByRole('button', { name: 'Edit description for Clara Vance' });
+    const editClaraControls = await editClaraBtn.getAttribute('aria-controls');
+    expect(editClaraControls).toBeTruthy();
+    await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.locator(`[id="${editClaraControls!}"]`)).toBeHidden();
+
     await editClaraBtn.focus();
     await page.keyboard.press('Enter');
     const editInput = page.getByRole('textbox', { name: 'Edit description for Clara Vance' });
+    await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator(`[id="${editClaraControls!}"]`)).toBeVisible();
     await expect(editInput).toBeVisible();
     await expect(editInput).toBeFocused();
 
@@ -378,23 +385,29 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
     await page.keyboard.press('Escape');
     await expect(page.locator('#whos-who-panel')).toBeVisible();
     await expect(editInput).toBeHidden();
+    await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'false');
     await expect(editClaraBtn).toBeFocused();
 
     // 2. Empty submit hides the form and restores focus to the Edit button (not BODY)
     await page.keyboard.press('Enter');
+    await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'true');
     await expect(editInput).toBeFocused();
     await editInput.fill('   ');
     await page.keyboard.press('Enter');
     await expect(editInput).toBeHidden();
+    await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'false');
     await expect(editClaraBtn).toBeFocused();
 
     // 3. Saving a description preserves focus on the replacement Edit button (not BODY)
     await page.keyboard.press('Enter');
+    await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'true');
     await expect(editInput).toBeFocused();
     await editInput.fill('Harbor keeper holding the pier lantern.');
     await page.keyboard.press('Enter');
     await expect(page.locator('#whos-who-list')).toContainText('Harbor keeper holding the pier lantern.');
-    await expect(page.getByRole('button', { name: 'Edit description for Clara Vance' })).toBeFocused();
+    const replacementEditClaraBtn = page.getByRole('button', { name: 'Edit description for Clara Vance' });
+    await expect(replacementEditClaraBtn).toBeFocused();
+    await expect(replacementEditClaraBtn).toHaveAttribute('aria-expanded', 'false');
     await page.screenshot({ path: '/tmp/whos-who-focus-after-save.png' });
 
     // 4. Removing the description restores focus to Clara Vance's character heading (not BODY)
