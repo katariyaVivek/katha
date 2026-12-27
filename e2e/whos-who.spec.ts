@@ -551,6 +551,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 1: At the Benbow Inn</title></head>
   <body>
     <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins and Mrs. Sarah Hawkins prepared the Benbow Inn for evening guests.</p>
     <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
     <p>Mrs. Sarah Hawkins watched Billy Bones haul his sea-chest indoors while Jim Hawkins bolted the door.</p>
     <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>
@@ -565,6 +566,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 2: At the Bristol Docks</title></head>
   <body>
     <h1>Chapter 2: At the Bristol Docks</h1>
+    <p>Weeks later, Squire Trelawney waited along the Bristol quays.</p>
     <p>Weeks later, Dr. Livesey greeted his friend, Squire Trelawney, at the Bristol quays.</p>
     <p>Squire Trelawney introduced Long John Silver to Jim Hawkins and Dr. Livesey.</p>
     <p>"Welcome aboard the Hispaniola, Jim Hawkins," said Long John Silver.</p>
@@ -862,6 +864,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 2: The Hawkins Household</title></head>
   <body>
     <h1>Chapter 2: The Hawkins Household</h1>
+    <p>The next morning Mrs. Sarah Hawkins and Mr. Arthur Hawkins opened the parlor shutters.</p>
     <p>The next morning Jim Hawkins helped his mother, Mrs. Sarah Hawkins, lock the parlor shutters.</p>
     <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the hearth.</p>
     <p>Mr. Arthur Hawkins warned Jim Hawkins and Mrs. Sarah Hawkins that rough weather was approaching.</p>
@@ -1070,6 +1073,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 1: The Hawkins Household</title></head>
   <body>
     <h1>Chapter 1: The Hawkins Household</h1>
+    <p>Jim Hawkins, Mrs. Sarah Hawkins, and Mr. Arthur Hawkins gathered at the Benbow Inn.</p>
     <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
     <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the parlor door.</p>
     <p>Mr. Arthur Hawkins warned Jim Hawkins and Mrs. Sarah Hawkins about the storm.</p>
@@ -1279,6 +1283,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
   <head><title>Chapter 1: At the Benbow Inn</title></head>
   <body>
     <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins, Mrs. Sarah Hawkins, and Mr. Arthur Hawkins gathered at the Benbow Inn.</p>
     <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, tend the hearth of the Benbow Inn.</p>
     <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the doorway.</p>
     <p>"Bring me a glass of rum, Jim Hawkins," said Billy Bones.</p>

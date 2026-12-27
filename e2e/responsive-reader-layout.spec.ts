@@ -559,6 +559,7 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
   <head><title>Chapter 1: At the Benbow Inn</title></head>
   <body>
     <h1>Chapter 1: At the Benbow Inn</h1>
+    <p>Jim Hawkins, Mrs. Sarah Hawkins, and Mr. Arthur Hawkins gathered at the Benbow Inn.</p>
     <p>Jim Hawkins helped his mother, Mrs. Sarah Hawkins, lock the parlor shutters at the Benbow Inn.</p>
     <p>Mrs. Sarah Hawkins greeted her husband, Mr. Arthur Hawkins, beside the hearth.</p>
     <p>Mr. Arthur Hawkins warned Jim Hawkins and Mrs. Sarah Hawkins that rough weather was coming.</p>
