@@ -75,7 +75,7 @@ test.describe('privacy and Content Security Policy', () => {
     expect(directives.get('script-src')).toBe("'self'");
     expect(directives.get('style-src')).toBe("'self' blob:");
     expect(directives.get('connect-src')).toBe(
-      "'self' https://api.anthropic.com https://api.openai.com https://generativelanguage.googleapis.com https://api.stability.ai",
+      "'self' https: http://localhost:* http://127.0.0.1:*",
     );
     expect(directives.get('base-uri')).toBe("'self'");
     expect(directives.get('form-action')).toBe("'self'");
@@ -98,7 +98,7 @@ test.describe('privacy and Content Security Policy', () => {
     expect(violations).toEqual([]);
   });
 
-  test('actively blocks off-origin fetch requests via Content Security Policy', async ({ page }) => {
+  test('actively blocks non-loopback HTTP fetch requests via Content Security Policy', async ({ page }) => {
     await page.goto('/');
 
     const result = await page.evaluate(async () => {
@@ -118,7 +118,7 @@ test.describe('privacy and Content Security Policy', () => {
 
       let rejected = false;
       try {
-        await fetch('https://example.com/telemetry');
+        await fetch('http://example.com/telemetry');
       } catch {
         rejected = true;
       }
@@ -129,7 +129,7 @@ test.describe('privacy and Content Security Policy', () => {
 
     expect(result.rejected).toBe(true);
     expect(result.violation.effectiveDirective).toBe('connect-src');
-    expect(result.violation.blockedURI).toBe('https://example.com/telemetry');
+    expect(result.violation.blockedURI).toBe('http://example.com/telemetry');
   });
 
   test('actively blocks inline <style> elements on the parent document via Content Security Policy', async ({
