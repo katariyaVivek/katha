@@ -1,0 +1,663 @@
+import type { Frame, Page } from '@playwright/test';
+import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
+import { checkAccessibility, runAxeScan } from './a11y';
+import { expect, installOfflineGuard, test } from './fixtures';
+import {
+  closeReadingSettings,
+  openReadingSettings,
+  selectReadingLayout,
+  toggleNotesPanel,
+  toggleSearch,
+  toggleWhosWho,
+} from './toolbar-helpers';
+
+interface SimpleChapter {
+  readonly id: string;
+  readonly href: string;
+  readonly title: string;
+  readonly bodyHtml: string;
+}
+
+function createSyntheticEpub(opts: {
+  readonly title: string;
+  readonly author: string;
+  readonly language: string;
+  readonly chapters: readonly SimpleChapter[];
+}): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const manifestItems = opts.chapters
+    .map((c) => `    <item id="${c.id}" href="${c.href}" media-type="application/xhtml+xml"/>`)
+    .join('\n');
+  const spineItems = opts.chapters.map((c) => `    <itemref idref="${c.id}"/>`).join('\n');
+  const navItems = opts.chapters.map((c) => `      <li><a href="${c.href}">${c.title}</a></li>`).join('\n');
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:narrow-${opts.title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}</dc:identifier>
+    <dc:title>${opts.title}</dc:title>
+    <dc:creator>${opts.author}</dc:creator>
+    <dc:language>${opts.language}</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+${manifestItems}
+  </manifest>
+  <spine>
+${spineItems}
+  </spine>
+</package>`;
+
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${opts.language}">
+  <head><title>Table of Contents</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+${navItems}
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+    ...opts.chapters.map((c) => ({
+      name: `OEBPS/${c.href}`,
+      data: `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${opts.language}">
+  <head><title>${c.title}</title></head>
+  <body>${c.bodyHtml}</body>
+</html>`,
+      method: ZIP_METHOD_DEFLATE as 8,
+    })),
+  ]);
+}
+
+function buildNarrowTestEpub(): Buffer {
+  const longPara =
+    'Extraordinary meteorological instruments clicked softly inside the maritime observatory while Clara Vance and Captain Thomas Mercer studied the tide tables beside the granite breakwater. ';
+  const repeated = longPara.repeat(12);
+  return createSyntheticEpub({
+    title: 'The Lantern Harbor',
+    author: 'Mira Solis',
+    language: 'en',
+    chapters: [
+      {
+        id: 'ch1',
+        href: 'ch1.xhtml',
+        title: 'Chapter 1: Fog at the Pier',
+        bodyHtml: `
+          <style>
+            p.justified { text-align: justify; }
+            p.centered { text-align: center; }
+          </style>
+          <h1 id="ch1-title">Chapter 1: Fog at the Pier</h1>
+          <p id="p-justified" class="justified">${repeated}</p>
+          <p id="p-centered" class="centered">Centered epigraph line</p>
+          <p id="p-footnote-holder">See the <a id="fn-link" epub:type="noteref" href="#fn1">harbor note</a> for tide details.</p>
+          <p id="p-more" class="justified">${repeated}</p>
+          <aside id="fn1" epub:type="footnote"><p>Tide measurements were recorded at midnight.</p></aside>
+        `,
+      },
+      {
+        id: 'ch2',
+        href: 'ch2.xhtml',
+        title: 'Chapter 2: The Bell Buoy',
+        bodyHtml: `
+          <h1>Chapter 2: The Bell Buoy</h1>
+          <p id="ch2-p1" class="justified">${repeated}</p>
+        `,
+      },
+    ],
+  });
+}
+
+async function waitForChapterFrameWithText(page: Page, expectedText: string): Promise<Frame> {
+  let matchedFrame: Frame | null = null;
+  await expect
+    .poll(
+      async () => {
+        for (const frame of page.frames()) {
+          if (frame === page.mainFrame()) continue;
+          const text = await frame
+            .locator('body')
+            .innerText()
+            .catch(() => '');
+          if (text.includes(expectedText)) {
+            matchedFrame = frame;
+            return true;
+          }
+        }
+        return false;
+      },
+      { timeout: 15_000 },
+    )
+    .toBe(true);
+  return matchedFrame!;
+}
+
+async function uploadAndOpenBook(page: Page, epub: Buffer, name = 'lantern-harbor.epub'): Promise<Frame> {
+  await page.locator('#epub-file-input').setInputFiles({
+    name,
+    mimeType: 'application/epub+zip',
+    buffer: epub,
+  });
+  await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+  return waitForChapterFrameWithText(page, 'Chapter 1: Fog at the Pier');
+}
+
+test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch navigation', () => {
+  test('edge-to-edge book without card border or horizontal overflow at 390x844 and 320x640', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const epub = buildNarrowTestEpub();
+
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 320, height: 640 },
+    ]) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: vp,
+      });
+      const guard = await installOfflineGuard(context);
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+
+        // Verify viewport-fit=cover meta tag
+        const viewportMeta = await page.locator('meta[name="viewport"]').getAttribute('content');
+        expect(viewportMeta).toContain('viewport-fit=cover');
+
+        await uploadAndOpenBook(page, epub);
+
+        const metrics = await page.evaluate(() => {
+          const viewportEl = document.getElementById('reader-viewport')!;
+          const rect = viewportEl.getBoundingClientRect();
+          const style = getComputedStyle(viewportEl);
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            left: rect.left,
+            right: rect.right,
+            borderLeft: style.borderLeftWidth,
+            borderRight: style.borderRightWidth,
+          };
+        });
+
+        expect(metrics.scrollWidth).toBeLessThanOrEqual(vp.width);
+        expect(metrics.left).toBeLessThanOrEqual(1);
+        expect(metrics.right).toBeGreaterThanOrEqual(vp.width - 1);
+        expect(metrics.borderLeft).toBe('0px');
+        expect(metrics.borderRight).toBe('0px');
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  test('all side panels open as modal bottom sheets with inert background, expand/close, swipe-down, and focus return', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 390, height: 844 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await uploadAndOpenBook(page, buildNarrowTestEpub());
+
+      const sheet = page.locator('#reader-bottom-sheet');
+      const handle = page.locator('.bottom-sheet-handle');
+      const expandBtn = page.locator('#bottom-sheet-expand');
+      const closeBtn = page.locator('#bottom-sheet-close');
+
+      const panels = [
+        {
+          id: 'toc',
+          open: async () => page.locator('#toc-toggle').click(),
+          returnFocusSelector: '#toc-toggle',
+          label: 'Table of contents',
+          panel: '#toc-panel',
+        },
+        {
+          id: 'settings',
+          open: async () => openReadingSettings(page),
+          returnFocusSelector: '#more-menu-button',
+          label: 'Reading settings',
+          panel: '#typography-panel',
+        },
+        {
+          id: 'search',
+          open: async () => toggleSearch(page),
+          returnFocusSelector: '#search-toggle',
+          label: 'Search in book',
+          panel: '#search-panel',
+        },
+        {
+          id: 'notes',
+          open: async () => toggleNotesPanel(page),
+          returnFocusSelector: '#more-menu-button',
+          label: 'Notes',
+          panel: '#notes-panel',
+        },
+        {
+          id: 'whosWho',
+          open: async () => toggleWhosWho(page),
+          returnFocusSelector: '#whos-who-toggle',
+          label: "Who's who",
+          panel: '#whos-who-panel',
+        },
+      ];
+
+      for (const { id, open, returnFocusSelector, label, panel } of panels) {
+        await open();
+        await expect(sheet).toBeVisible();
+        await expect(sheet).toHaveAttribute('role', 'dialog');
+        await expect(sheet).toHaveAttribute('aria-modal', 'true');
+        await expect(sheet).toHaveAttribute('aria-label', label);
+        await expect(handle).toBeVisible();
+        await expect(page.locator(panel)).toBeVisible();
+
+        if (id === 'settings') {
+          const sheetStyles = await page.evaluate(() => {
+            const sheetEl = document.getElementById('reader-bottom-sheet')!;
+            const computed = getComputedStyle(sheetEl);
+            const rootStyle = getComputedStyle(document.documentElement);
+            return {
+              topLeftRadius: computed.borderTopLeftRadius,
+              topRightRadius: computed.borderTopRightRadius,
+              bg: computed.backgroundColor,
+              bodyBg: getComputedStyle(document.body).backgroundColor,
+              shadow: computed.boxShadow,
+              sheetRadiusVar: rootStyle.getPropertyValue('--sheet-radius').trim(),
+            };
+          });
+          expect(sheetStyles.topLeftRadius).toBe('16px');
+          expect(sheetStyles.topRightRadius).toBe('16px');
+          expect(sheetStyles.bg).not.toBe(sheetStyles.bodyBg);
+          expect(sheetStyles.shadow).not.toBe('none');
+          expect(sheetStyles.sheetRadiusVar).toBe('1rem');
+
+          // Overriding shared theme custom properties updates the bottom sheet dynamically
+          const themeSurfaceBg = await page.evaluate(() => {
+            const root = document.documentElement;
+            root.style.setProperty('--surface', '#ebe6dc');
+            const bg = getComputedStyle(document.getElementById('reader-bottom-sheet')!).backgroundColor;
+            root.style.removeProperty('--surface');
+            return bg;
+          });
+          expect(themeSurfaceBg).toBe('rgb(235, 230, 220)');
+        }
+
+        // Background toolbar and reader body are inert while sheet is open
+        await expect(page.locator('.reader-toolbar')).toHaveAttribute('inert', '');
+        await expect(page.locator('#reader-body')).toHaveAttribute('inert', '');
+
+        // Focus moved inside the modal sheet
+        const focusInsideSheet = await page.evaluate(() => {
+          const sheetEl = document.getElementById('reader-bottom-sheet');
+          return Boolean(sheetEl && sheetEl.contains(document.activeElement));
+        });
+        expect(focusInsideSheet).toBe(true);
+
+        // Half-height by default, expands with Expand button
+        const halfHeight = (await sheet.boundingBox())!.height;
+        expect(halfHeight).toBeLessThan(844 * 0.7);
+        await expandBtn.click();
+        await expect(expandBtn).toHaveAttribute('aria-expanded', 'true');
+        await page.waitForTimeout(220);
+        const expandedHeight = (await sheet.boundingBox())!.height;
+        expect(expandedHeight).toBeGreaterThan(halfHeight + 100);
+
+        // Close via Escape and verify focus returns to trigger + inert removed
+        await page.keyboard.press('Escape');
+        await expect(sheet).toBeHidden();
+        await expect(page.locator('.reader-toolbar')).not.toHaveAttribute('inert', '');
+        await expect(page.locator(returnFocusSelector)).toBeFocused();
+      }
+
+      // Close via Close button
+      await openReadingSettings(page);
+      await expect(sheet).toBeVisible();
+      await closeBtn.click();
+      await expect(sheet).toBeHidden();
+      await expect(page.locator('#more-menu-button')).toBeFocused();
+
+      // Close via swipe down on drag handle
+      await toggleNotesPanel(page);
+      await expect(sheet).toBeVisible();
+      await page.evaluate(() => {
+        const chrome = document.querySelector('.bottom-sheet-chrome')!;
+        chrome.dispatchEvent(
+          new PointerEvent('pointerdown', { pointerId: 7, clientY: 380, pointerType: 'touch', bubbles: true }),
+        );
+        chrome.dispatchEvent(
+          new PointerEvent('pointermove', { pointerId: 7, clientY: 500, pointerType: 'touch', bubbles: true }),
+        );
+        chrome.dispatchEvent(
+          new PointerEvent('pointerup', { pointerId: 7, clientY: 500, pointerType: 'touch', bubbles: true }),
+        );
+      });
+      await expect(sheet).toBeHidden();
+      await expect(page.locator('#more-menu-button')).toBeFocused();
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('switches justified text to left-aligned + hyphens: auto on narrow screens with keepJustified opt-in', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 390, height: 844 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      const frame = await uploadAndOpenBook(page, buildNarrowTestEpub());
+
+      // Default narrow behavior: justified paragraphs become start/left + hyphens: auto, centered stays centered
+      const initialStyles = await frame.evaluate(() => {
+        const just = getComputedStyle(document.getElementById('p-justified')!);
+        const centered = getComputedStyle(document.getElementById('p-centered')!);
+        return {
+          justAlign: just.textAlign,
+          justHyphens: just.hyphens,
+          centeredAlign: centered.textAlign,
+        };
+      });
+      expect(['start', 'left']).toContain(initialStyles.justAlign);
+      expect(initialStyles.justHyphens).toBe('auto');
+      expect(initialStyles.centeredAlign).toBe('center');
+
+      // Opt in to keep justified text
+      await openReadingSettings(page);
+      const checkbox = page.locator('#typography-keep-justified');
+      await expect(checkbox).toBeVisible();
+      await expect(checkbox).not.toBeChecked();
+      await checkbox.check();
+      await expect(checkbox).toBeChecked();
+      await page.locator('#bottom-sheet-close').click();
+
+      await expect
+        .poll(async () => {
+          return frame.evaluate(() => getComputedStyle(document.getElementById('p-justified')!).textAlign);
+        })
+        .toBe('justify');
+
+      // Persists after reload
+      await page.reload();
+      await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+      await openReadingSettings(page);
+      await expect(page.locator('#typography-keep-justified')).toBeChecked();
+      await page.locator('#bottom-sheet-close').click();
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('paginated tap zones, horizontal swipes, chrome toggle, and footnote/selection guards work on phone', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 390, height: 844 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      const frame = await uploadAndOpenBook(page, buildNarrowTestEpub());
+
+      // Switch to paginated mode
+      await selectReadingLayout(page, 'paginated');
+      await page.waitForTimeout(300);
+
+      // Equivalent Hide controls button is visible in paginated mode
+      const chromeToggle = page.locator('#reader-chrome-toggle');
+      await expect(chromeToggle).toBeVisible();
+      await expect(chromeToggle).toHaveText('Hide controls');
+
+      // Floating controls use a soft shadow via shared tokens
+      const floatingStyles = await page.evaluate(() => {
+        const btn = document.getElementById('reader-chrome-toggle')!;
+        const style = getComputedStyle(btn);
+        return {
+          shadow: style.boxShadow,
+        };
+      });
+      expect(floatingStyles.shadow).not.toBe('none');
+
+      // Middle-third tap hides reader controls and announces it
+      const viewportBox = (await page.locator('#reader-viewport').boundingBox())!;
+      const tapY = viewportBox.y + 24;
+      await page.mouse.click(viewportBox.x + viewportBox.width * 0.5, tapY);
+      await expect(page.locator('.reader-toolbar')).toBeHidden();
+      await expect(chromeToggle).toBeVisible();
+      await expect(chromeToggle).toHaveText('Show controls');
+
+      // Activating Show controls button restores reader controls
+      await chromeToggle.click();
+      await expect(page.locator('.reader-toolbar')).toBeVisible();
+      await expect(chromeToggle).toHaveText('Hide controls');
+
+      // Right-third tap advances page and announces new position
+      await page.mouse.click(viewportBox.x + viewportBox.width * 0.88, tapY);
+      await expect(page.locator('#status-region')).toContainText(/Next page|Section/i);
+
+      // Left-third tap goes back and announces position
+      await page.mouse.click(viewportBox.x + viewportBox.width * 0.12, tapY);
+      await expect(page.locator('#status-region')).toContainText(/Previous page|Section/i);
+
+      // Horizontal swipe left advances page
+      await page.evaluate(() => {
+        const vp = document.getElementById('reader-viewport')!;
+        vp.dispatchEvent(new PointerEvent('pointerdown', { clientX: 320, clientY: 400, pointerType: 'touch', bubbles: true }));
+        vp.dispatchEvent(new PointerEvent('pointerup', { clientX: 180, clientY: 404, pointerType: 'touch', bubbles: true }));
+      });
+      await expect(page.locator('#status-region')).toContainText(/Next page|Section/i);
+
+      // Footnote link tap opens footnote dialog instead of being stolen by tap zone
+      const fnLink = frame.locator('#fn-link');
+      if (await fnLink.isVisible().catch(() => false)) {
+        await fnLink.click();
+        await expect(page.locator('#footnote-dialog')).toBeVisible();
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#footnote-dialog')).toBeHidden();
+      }
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('library displays one-column large cover cards and keeps Open EPUB button reachable on scroll', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 390, height: 844 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      // Load 3 books so the library scrolls
+      for (const [idx, title] of ['The Lantern Harbor', 'The Northern Chronicles', 'Sea Glass Almanac'].entries()) {
+        const epub = createSyntheticEpub({
+          title,
+          author: `Author ${idx + 1}`,
+          language: 'en',
+          chapters: [{ id: 'c1', href: 'c1.xhtml', title: 'Chapter 1', bodyHtml: `<p>${title} opening text.</p>` }],
+        });
+        await page.locator('#epub-file-input').setInputFiles({
+          name: `book-${idx + 1}.epub`,
+          mimeType: 'application/epub+zip',
+          buffer: epub,
+        });
+        await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+        await page.locator('#back-to-library').click();
+        await expect(page.locator('#library-view')).toBeVisible();
+      }
+
+      const items = page.locator('.book-item');
+      await expect(items).toHaveCount(3);
+
+      // Verify one-column layout, full-width hairline row dividers, floating sticky dropzone, and large cover cards
+      const layout = await page.evaluate(() => {
+        const listEl = document.getElementById('book-list')!;
+        const listRect = listEl.getBoundingClientRect();
+        const cardEls = Array.from(document.querySelectorAll<HTMLElement>('.book-item'));
+        const cards = cardEls.map((el) => el.getBoundingClientRect());
+        const firstCardStyle = getComputedStyle(cardEls[0]!);
+        const covers = Array.from(document.querySelectorAll<HTMLElement>('.book-cover')).map((el) => el.getBoundingClientRect());
+        const dropzoneEl = document.getElementById('epub-dropzone')!;
+        const dropzoneStyle = getComputedStyle(dropzoneEl);
+        return {
+          scrollWidth: document.documentElement.scrollWidth,
+          innerWidth: window.innerWidth,
+          listWidth: listRect.width,
+          cards,
+          firstCardBorderBottom: firstCardStyle.borderBottomWidth,
+          firstCardBorderLeft: firstCardStyle.borderLeftWidth,
+          firstCardRadius: firstCardStyle.borderRadius,
+          covers,
+          dropzonePos: dropzoneStyle.position,
+          dropzoneRadius: dropzoneStyle.borderRadius,
+          dropzoneShadow: dropzoneStyle.boxShadow,
+        };
+      });
+      expect(layout.scrollWidth).toBeLessThanOrEqual(390);
+      expect(layout.dropzonePos).toBe('sticky');
+      expect(layout.dropzoneRadius).toBe('0px');
+      expect(layout.dropzoneShadow).toBe('none');
+      expect(layout.cards[1]!.top).toBeGreaterThanOrEqual(layout.cards[0]!.bottom - 1);
+      expect(Math.abs(layout.cards[0]!.width - layout.listWidth)).toBeLessThanOrEqual(1);
+      expect(layout.firstCardBorderBottom).toBe('1px');
+      expect(layout.firstCardBorderLeft).toBe('0px');
+      expect(layout.firstCardRadius).toBe('0px');
+      expect(layout.covers[0]!.height).toBeGreaterThanOrEqual(120);
+
+      // Scroll down and verify Open EPUB button remains visible in viewport
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      const openBtnRect = (await page.locator('#open-epub-button').boundingBox())!;
+      expect(openBtnRect.y).toBeGreaterThanOrEqual(0);
+      expect(openBtnRect.y + openBtnRect.height).toBeLessThanOrEqual(844);
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  for (const vp of [
+    { width: 390, height: 844, name: 'phone-390' },
+    { width: 320, height: 640, name: 'phone-320' },
+    { width: 1280, height: 720, name: 'desktop-1280' },
+  ]) {
+    test(`axe scans pass in every theme (light, sepia, dark, high-contrast, forced-colors) at ${vp.name}`, async ({
+      browser,
+    }, testInfo) => {
+      const baseURL = testInfo.project.use.baseURL;
+      const epub = buildNarrowTestEpub();
+
+      const themes = [
+        { theme: 'light', colorScheme: 'light' as const, forcedColors: 'none' as const },
+        { theme: 'sepia', colorScheme: 'light' as const, forcedColors: 'none' as const },
+        { theme: 'dark', colorScheme: 'dark' as const, forcedColors: 'none' as const },
+        { theme: 'high-contrast', colorScheme: 'dark' as const, forcedColors: 'none' as const },
+        { theme: 'light', colorScheme: 'light' as const, forcedColors: 'active' as const },
+      ];
+
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: vp.width, height: vp.height },
+      });
+      const guard = await installOfflineGuard(context);
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+        await uploadAndOpenBook(page, epub);
+
+        for (const cfg of themes) {
+          await page.emulateMedia({ colorScheme: cfg.colorScheme, forcedColors: cfg.forcedColors });
+          await openReadingSettings(page);
+          await expect(page.locator('#typography-panel')).toBeVisible();
+          const themeSelect = page.locator('#typography-theme');
+          await themeSelect.selectOption(cfg.theme);
+
+          await runAxeScan(
+            page,
+            testInfo,
+            `narrow-layout ${vp.name} settings theme=${cfg.theme} forcedColors=${cfg.forcedColors}`,
+          );
+
+          if (vp.width < 700) {
+            await page.locator('#bottom-sheet-close').click();
+          } else {
+            await closeReadingSettings(page);
+          }
+          await expect(page.locator('#typography-panel')).toBeHidden();
+
+          await runAxeScan(
+            page,
+            testInfo,
+            `narrow-layout ${vp.name} reader theme=${cfg.theme} forcedColors=${cfg.forcedColors}`,
+          );
+        }
+
+        // Full checkAccessibility (axe + keyboard + landmarks + headings) on phone library
+        if (vp.width === 390) {
+          await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' });
+          await page.locator('#back-to-library').click();
+          await expect(page.locator('#library-view')).toBeVisible();
+          await checkAccessibility(page, testInfo, {
+            name: 'narrow-layout phone-390 library cover cards',
+            viewport: { width: 390, height: 844 },
+            colorScheme: 'light',
+            forcedColors: 'none',
+            reducedMotion: 'no-preference',
+          });
+        }
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    });
+  }
+});

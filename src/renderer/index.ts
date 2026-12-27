@@ -17,6 +17,8 @@ export type {
   CharacterNameActivation,
   CharacterNameTarget,
   ContentKeydownHandler,
+  ContentTapZoneAction,
+  ContentTapZoneHandler,
   ExternalLinkActivateHandler,
   ExternalLinkActivation,
   ExternalLinkKind,
