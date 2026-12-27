@@ -36,7 +36,7 @@
   /* One quiet slate-blue accent, used sparingly for current/active state */
   --accent: #34546e;
   --accent-fg: #fcfbf7;
-  --accent-subtle: rgba(52, 84, 110, 0.1);
+  --accent-subtle: #e5eaef;
 
   --button-primary-bg: #2c2824;
   --button-primary-fg: #f9f6f0;
@@ -80,7 +80,7 @@
 
     --accent: #8ab0cc;
     --accent-fg: #1b1917;
-    --accent-subtle: rgba(138, 176, 204, 0.14);
+    --accent-subtle: #283138;
 
     --button-primary-bg: #e6e0d6;
     --button-primary-fg: #1b1917;
@@ -124,7 +124,7 @@
 
   --accent: #34546e;
   --accent-fg: #fcfbf7;
-  --accent-subtle: rgba(52, 84, 110, 0.1);
+  --accent-subtle: #e5eaef;
 
   --button-primary-bg: #2c2824;
   --button-primary-fg: #f9f6f0;
@@ -167,7 +167,7 @@
 
   --accent: #34546e;
   --accent-fg: #f8f2e4;
-  --accent-subtle: rgba(52, 84, 110, 0.11);
+  --accent-subtle: #e0ddce;
 
   --button-primary-bg: #2c2115;
   --button-primary-fg: #f8f2e4;
@@ -210,7 +210,7 @@
 
   --accent: #8ab0cc;
   --accent-fg: #1b1917;
-  --accent-subtle: rgba(138, 176, 204, 0.14);
+  --accent-subtle: #283138;
 
   --button-primary-bg: #e6e0d6;
   --button-primary-fg: #1b1917;
@@ -427,6 +427,7 @@ main#app:focus-visible {
   background: var(--bg);
   border: 2px solid var(--fg);
   border-radius: var(--radius);
+  outline-offset: 3px;
   text-decoration: none;
   font-weight: 600;
 }
@@ -525,7 +526,7 @@ main#app:focus-visible {
 
 .button[aria-pressed='mixed'] {
   background: var(--surface-strong);
-  border: var(--border-width) dashed var(--accent);
+  border: 2px dashed var(--accent);
 }
 
 .button:hover:not(:disabled):not([aria-disabled='true']) {
@@ -1530,7 +1531,7 @@ main#app:focus-visible {
   font: inherit;
   text-align: left;
   color: var(--button-fg);
-  background: transparent;
+  background: var(--surface);
   border: 0;
   border-radius: var(--radius);
   cursor: pointer;
@@ -1790,7 +1791,7 @@ main#app:focus-visible {
   flex-direction: column;
   gap: 0.45rem;
   padding: 0.65rem 0;
-  background: transparent;
+  background: var(--surface);
   border: 0;
   border-bottom: var(--divider-width) solid var(--divider);
   border-radius: 0;
@@ -1905,7 +1906,7 @@ main#app:focus-visible {
   gap: 0.4rem;
   min-width: 0;
   padding: 0.65rem 0.25rem;
-  background: transparent;
+  background: var(--surface);
   border: 0;
   border-bottom: var(--divider-width) solid var(--divider);
   border-radius: 0;
@@ -1981,7 +1982,7 @@ main#app:focus-visible {
   gap: 0.5rem;
   min-width: 0;
   padding: 0.6rem 0.25rem;
-  background: transparent;
+  background: var(--surface);
   border: 0;
   border-bottom: var(--divider-width) solid var(--divider);
   border-radius: 0;
