@@ -1640,7 +1640,7 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
 
     // Switch to paginated mode so Next turns pages within Chapter 1
-    await page.locator('#reading-mode').selectOption('paginated');
+    await selectReadingLayout(page, 'paginated');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
 
     const readAloudBtn = page.locator('#read-aloud-toggle');
