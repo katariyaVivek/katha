@@ -158,6 +158,13 @@ describe('createIllustrationDialog', () => {
     expect(root.attributes['role']).toBe('dialog');
     expect(root.attributes['aria-modal']).toBe('false');
     expect(root.attributes['aria-labelledby']).toBe('illustration-dialog-heading');
+    const body = root.children.find(
+      (child): child is StubElement => child.nodeType === 1 && child.id === 'illustration-dialog-body',
+    );
+    expect(body).toBeDefined();
+    expect(body?.tabIndex).toBe(0);
+    expect(body?.attributes['role']).toBe('region');
+    expect(body?.attributes['aria-labelledby']).toBe('illustration-dialog-heading');
     expect(badge.textContent).toBe('AI-made');
     expect(dialog.isHidden()).toBe(true);
 

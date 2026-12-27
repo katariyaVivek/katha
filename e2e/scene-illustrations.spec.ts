@@ -1174,4 +1174,139 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('Scene illustration dialog body is keyboard-focusable and scrollable without viewport overlap at 640x360 and 360x640', async ({
+    browser,
+  }, testInfo) => {
+    const viewports = [
+      { width: 640, height: 360, label: '640x360 (200% zoom)' },
+      { width: 360, height: 640, label: '360x640 (mobile)' },
+    ] as const;
+
+    const baseURL = testInfo.project.use.baseURL;
+
+    for (const vp of viewports) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: vp.width, height: vp.height },
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await routeOpenAiSuccess(page);
+        await openSampleBook(page);
+        await enableIllustrationsInSettings(page);
+
+        await page.getByRole('button', { name: 'Illustrate this scene' }).click();
+        const dialog = page.locator('#illustration-dialog');
+        await expect(dialog).toBeVisible();
+
+        const body = page.locator('#illustration-dialog-body');
+        await expect(body).toHaveAttribute('role', 'region');
+        await expect(body).toHaveAttribute('aria-labelledby', 'illustration-dialog-heading');
+        await expect(body).toHaveJSProperty('tabIndex', 0);
+
+        // Wait for image decode so layout settles at its real height
+        await expect
+          .poll(async () =>
+            page
+              .locator('#illustration-dialog-image')
+              .evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0),
+          )
+          .toBe(true);
+
+        const initialGeometry = await page.evaluate(() => {
+          const readerViewport = document.querySelector<HTMLElement>('.reader-viewport');
+          const dlg = document.getElementById('illustration-dialog');
+          const dlgBody = document.getElementById('illustration-dialog-body');
+          if (!readerViewport || !dlg || !dlgBody) {
+            throw new Error('Expected .reader-viewport, #illustration-dialog, and #illustration-dialog-body');
+          }
+          const viewportRect = readerViewport.getBoundingClientRect();
+          const dialogRect = dlg.getBoundingClientRect();
+          return {
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+            viewportBottom: viewportRect.bottom,
+            dialogTop: dialogRect.top,
+            scrollHeight: dlgBody.scrollHeight,
+            clientHeight: dlgBody.clientHeight,
+            scrollTop: dlgBody.scrollTop,
+          };
+        });
+
+        expect(initialGeometry.scrollWidth).toBeLessThanOrEqual(vp.width);
+        expect(initialGeometry.viewportBottom).toBeLessThanOrEqual(initialGeometry.dialogTop);
+        expect(initialGeometry.scrollHeight).toBeGreaterThan(initialGeometry.clientHeight);
+        expect(initialGeometry.scrollTop).toBe(0);
+
+        // Focus #illustration-dialog-body and scroll with keyboard (ArrowDown + PageDown) to bring #illustration-passage into view
+        await body.focus();
+        await expect(body).toBeFocused();
+
+        await page.keyboard.press('ArrowDown');
+        await expect
+          .poll(async () => body.evaluate((el) => el.scrollTop))
+          .toBeGreaterThan(0);
+
+        await expect
+          .poll(
+            async () => {
+              await page.keyboard.press('PageDown');
+              return page.evaluate(() => {
+                const dlgBody = document.getElementById('illustration-dialog-body');
+                const passage = document.getElementById('illustration-passage');
+                if (!dlgBody || !passage) return false;
+                const bodyRect = dlgBody.getBoundingClientRect();
+                const passageRect = passage.getBoundingClientRect();
+                return (
+                  dlgBody.scrollTop > 0 &&
+                  passageRect.height > 0 &&
+                  passageRect.top < bodyRect.bottom &&
+                  passageRect.bottom > bodyRect.top
+                );
+              });
+            },
+            { timeout: 5_000, intervals: [100, 150, 200] },
+          )
+          .toBe(true);
+
+        const afterScroll = await page.evaluate(() => {
+          const dlgBody = document.getElementById('illustration-dialog-body');
+          const passage = document.getElementById('illustration-passage');
+          if (!dlgBody || !passage) {
+            throw new Error('Expected #illustration-dialog-body and #illustration-passage');
+          }
+          const bodyRect = dlgBody.getBoundingClientRect();
+          const passageRect = passage.getBoundingClientRect();
+          return {
+            scrollTop: dlgBody.scrollTop,
+            bodyTop: bodyRect.top,
+            bodyBottom: bodyRect.bottom,
+            passageTop: passageRect.top,
+            passageBottom: passageRect.bottom,
+            passageHeight: passageRect.height,
+          };
+        });
+
+        expect(afterScroll.scrollTop).toBeGreaterThan(0);
+        expect(afterScroll.passageHeight).toBeGreaterThan(0);
+        expect(afterScroll.passageTop).toBeLessThan(afterScroll.bodyBottom);
+        expect(afterScroll.passageBottom).toBeGreaterThan(afterScroll.bodyTop);
+
+        await checkAccessibility(page, testInfo, {
+          name: `${vp.label} (Scene Illustration dialog scrollable body)`,
+          viewport: { width: vp.width, height: vp.height },
+          colorScheme: 'light',
+          forcedColors: 'none',
+          reducedMotion: 'no-preference',
+        });
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
 });
