@@ -1227,5 +1227,91 @@ describe('ReaderView.handleContentKeydown', () => {
     readerView.setTocOpen(true);
     expect(getHeadings).toHaveBeenCalledTimes(2);
   });
+
+  it("cancels Who's who inline AI edits on Escape before closing and restores focus on Alt+Shift+W close", async () => {
+    const dom = installStubDom();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+    readerView.whosWhoPanel.setCharacters([
+      {
+        id: 'char-1',
+        mainName: 'Clara Vance',
+        aliases: [],
+        descriptionSoFar: 'Watches the lantern pier.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 40,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 40, sectionTitle: 'Chapter 1' },
+      },
+    ]);
+
+    const whosWhoToggle = dom.elementsById.get('whos-who-toggle')!;
+
+    // 1. Alt+Shift+W opens Who's who and focuses heading once loaded
+    const altShiftWOpen = makeKeyEvent({ key: 'W', code: 'KeyW', altKey: true, shiftKey: true });
+    readerView.handleContentKeydown(altShiftWOpen.event);
+    expect(altShiftWOpen.isDefaultPrevented()).toBe(true);
+    expect(readerView.isWhosWhoOpen()).toBe(true);
+    await vi.waitFor(() => {
+      expect((readerView.whosWhoPanel.list as unknown as StubElement).tagName).toBe('OL');
+    });
+    expect(dom.getActiveElement()).toBe(readerView.whosWhoPanel.heading as unknown as StubElement);
+
+    // 2. Open inline description edit form -> 1st Escape cancels form only and restores focus to Edit button
+    const findButtons = (root: StubElement): StubElement[] => {
+      const out: StubElement[] = [];
+      const visit = (el: StubElement): void => {
+        if (!el || !Array.isArray(el.children)) return;
+        if (el.tagName === 'BUTTON') out.push(el);
+        for (const child of el.children) {
+          visit(child);
+        }
+      };
+      visit(root);
+      return out;
+    };
+    const editDescBtn = findButtons(readerView.whosWhoPanel.list as unknown as StubElement).find(
+      (b) => b.attributes['aria-label'] === 'Edit description for Clara Vance',
+    )!;
+    editDescBtn.listeners.click?.[0]?.({});
+    expect(readerView.whosWhoPanel.isEditing()).toBe(true);
+
+    const esc1 = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(esc1.event);
+    expect(esc1.isDefaultPrevented()).toBe(true);
+    expect(readerView.whosWhoPanel.isEditing()).toBe(false);
+    expect(readerView.isWhosWhoOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(editDescBtn);
+
+    // 3. 2nd Escape closes Who's who and restores focus to #whos-who-toggle
+    const esc2 = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(esc2.event);
+    expect(esc2.isDefaultPrevented()).toBe(true);
+    expect(readerView.isWhosWhoOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(whosWhoToggle);
+
+    // 4. Alt+Shift+W open then Alt+Shift+W close restores focus to #whos-who-toggle
+    const reopen = makeKeyEvent({ key: 'W', code: 'KeyW', altKey: true, shiftKey: true });
+    readerView.handleContentKeydown(reopen.event);
+    expect(readerView.isWhosWhoOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(readerView.whosWhoPanel.heading as unknown as StubElement);
+
+    const altShiftWClose = makeKeyEvent({ key: 'W', code: 'KeyW', altKey: true, shiftKey: true });
+    readerView.handleContentKeydown(altShiftWClose.event);
+    expect(altShiftWClose.isDefaultPrevented()).toBe(true);
+    expect(readerView.isWhosWhoOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(whosWhoToggle);
+  });
 });
 
