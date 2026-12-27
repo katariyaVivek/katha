@@ -155,8 +155,19 @@ describe('CI workflow score enforcement and summary gate (.github/workflows/ci.y
     const w3cIndex = steps.findIndex((step) =>
       /^\s*-\s+run:\s*npm run scores:w3c -- --skip-build\s*$/m.test(step),
     );
+    const daisyIndex = steps.findIndex((step) =>
+      /^\s*-\s+run:\s*npm run scores:daisy -- --skip-build\s*$/m.test(step),
+    );
     const pdncScoreIndex = steps.findIndex((step) =>
       /^\s*-\s+run:\s*npm run scores:pdnc\s*$/m.test(step),
+    );
+    const buildPagesIndex = steps.findIndex((step) =>
+      /^\s*-\s+run:\s*npm run build:pages\s*$/m.test(step),
+    );
+    const lighthouseIndex = steps.findIndex((step) =>
+      /^\s*-\s+run:\s*npm run lighthouse -- --skip-build --assert-min=95(?:\s+--runs=\d+)?\s*$/m.test(
+        step,
+      ),
     );
     const mergeScoresIndex = steps.findIndex((step) => /^\s*-\s+run:\s*npm run scores\s*$/m.test(step));
     const pdncIndex = steps.findIndex((step) =>
@@ -166,7 +177,16 @@ describe('CI workflow score enforcement and summary gate (.github/workflows/ci.y
     expect(cleanIndex, 'scores job must run npm run scores:clean').toBeGreaterThanOrEqual(0);
     expect(e2eIndex, 'scores job must run npm run e2e').toBeGreaterThanOrEqual(0);
     expect(w3cIndex, 'scores job must run npm run scores:w3c -- --skip-build').toBeGreaterThanOrEqual(0);
+    expect(
+      daisyIndex,
+      'scores job must run npm run scores:daisy -- --skip-build',
+    ).toBeGreaterThanOrEqual(0);
     expect(pdncScoreIndex, 'scores job must run npm run scores:pdnc').toBeGreaterThanOrEqual(0);
+    expect(buildPagesIndex, 'scores job must run npm run build:pages').toBeGreaterThanOrEqual(0);
+    expect(
+      lighthouseIndex,
+      'scores job must run npm run lighthouse -- --skip-build --assert-min=95',
+    ).toBeGreaterThanOrEqual(0);
     expect(mergeScoresIndex, 'scores job must run npm run scores').toBeGreaterThanOrEqual(0);
     expect(
       cleanIndex,
@@ -177,8 +197,20 @@ describe('CI workflow score enforcement and summary gate (.github/workflows/ci.y
       'scores job must run npm run scores:w3c -- --skip-build before npm run scores:pdnc',
     ).toBeLessThan(pdncScoreIndex);
     expect(
+      daisyIndex,
+      'scores job must run npm run scores:daisy -- --skip-build before npm run build:pages',
+    ).toBeLessThan(buildPagesIndex);
+    expect(
       pdncScoreIndex,
-      'scores job must run npm run scores:pdnc before npm run scores',
+      'scores job must run npm run scores:pdnc before npm run build:pages',
+    ).toBeLessThan(buildPagesIndex);
+    expect(
+      buildPagesIndex,
+      'scores job must run npm run build:pages before npm run lighthouse',
+    ).toBeLessThan(lighthouseIndex);
+    expect(
+      lighthouseIndex,
+      'scores job must run npm run lighthouse before npm run scores',
     ).toBeLessThan(mergeScoresIndex);
     expect(
       pdncIndex,

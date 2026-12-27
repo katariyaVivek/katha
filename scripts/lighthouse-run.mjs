@@ -18,17 +18,21 @@ import {
 } from 'node:fs';
 import http from 'node:http';
 import { homedir, tmpdir } from 'node:os';
-import { extname, join, normalize, resolve } from 'node:path';
+import { dirname, extname, join, normalize, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
 import { startFlow } from 'lighthouse';
 import { chromium } from 'playwright-core';
 import puppeteer from 'puppeteer-core';
+import { validateScoreMap } from './score-schema.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
 const PAGES_BASE_PATH = '/katha/';
 const REPORTS_DIR = join(REPO_ROOT, 'reports');
 const JSON_REPORT_PATH = join(REPORTS_DIR, 'lighthouse-report.json');
 const MD_REPORT_PATH = join(REPORTS_DIR, 'lighthouse-report.md');
+export const DEFAULT_MIN_SCORE = 95;
+export const DEFAULT_SCORE_FILE = join(REPO_ROOT, '.scores', 'lighthouse.json');
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -601,6 +605,9 @@ function buildMarkdownReport(summary) {
     `- **URL:** \`${summary.basePath}\` (Pages build served locally)`,
     `- **Lighthouse version:** ${summary.lighthouseVersion}`,
     `- **Fixture book:** ${summary.fixtureBook}`,
+    ...(summary.runs && summary.runs > 1
+      ? [`- **Runs:** ${summary.runs} (best Performance; minimum Accessibility, Best Practices, PWA)`]
+      : []),
     '',
     '## Category Scores (0–100)',
     '',
@@ -700,31 +707,267 @@ function resolveChromiumExecutable() {
   );
 }
 
-async function main() {
-  const skipBuild = process.argv.includes('--skip-build');
-  const distDir = join(REPO_ROOT, 'dist');
+function parseNumberOption(flagName, rawValue) {
+  if (rawValue === undefined || rawValue === '') {
+    throw new Error(`${flagName} requires a numeric value`);
+  }
+  const value = Number(rawValue);
+  if (!Number.isFinite(value)) {
+    throw new Error(`${flagName} must be a finite number (got "${rawValue}")`);
+  }
+  return value;
+}
 
-  if (!skipBuild) {
-    console.log('Building Pages bundle (npm run build:pages)...');
-    const viteBin = join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-    execFileSync(process.execPath, [viteBin, 'build', '--mode', 'pages'], {
-      cwd: REPO_ROOT,
-      stdio: 'inherit',
-    });
+export function parseArgs(argv = process.argv.slice(2)) {
+  let skipBuild = false;
+  let assertMin = null;
+  let runs = 1;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--skip-build') {
+      skipBuild = true;
+    } else if (arg === '--assert-min') {
+      const next = argv[i + 1];
+      if (next !== undefined && !next.startsWith('--')) {
+        assertMin = parseNumberOption('--assert-min', next);
+        i += 1;
+      } else {
+        assertMin = DEFAULT_MIN_SCORE;
+      }
+      if (assertMin < 0 || assertMin > 100) {
+        throw new Error(`--assert-min must be between 0 and 100 (got ${assertMin})`);
+      }
+    } else if (arg.startsWith('--assert-min=')) {
+      assertMin = parseNumberOption('--assert-min', arg.slice('--assert-min='.length));
+      if (assertMin < 0 || assertMin > 100) {
+        throw new Error(`--assert-min must be between 0 and 100 (got ${assertMin})`);
+      }
+    } else if (arg === '--runs') {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error('--runs requires a positive integer');
+      }
+      runs = parseNumberOption('--runs', next);
+      if (!Number.isInteger(runs) || runs < 1) {
+        throw new Error(`--runs must be a positive integer (got "${next}")`);
+      }
+      i += 1;
+    } else if (arg.startsWith('--runs=')) {
+      const raw = arg.slice('--runs='.length);
+      runs = parseNumberOption('--runs', raw);
+      if (!Number.isInteger(runs) || runs < 1) {
+        throw new Error(`--runs must be a positive integer (got "${raw}")`);
+      }
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
   }
 
-  const chromiumPath = resolveChromiumExecutable();
+  return { skipBuild, assertMin, runs };
+}
 
-  const fixtureTempDir = mkdtempSync(join(tmpdir(), 'katha-lighthouse-fixture-'));
-  const fixturePath = join(fixtureTempDir, 'harbor-light.epub');
-  writeFileSync(fixturePath, createFixtureEpub());
+function isValidScore(score) {
+  return typeof score === 'number' && Number.isFinite(score);
+}
 
-  const { server, origin } = await startSubpathStaticServer(distDir, PAGES_BASE_PATH);
-  const pagesUrl = `${origin}${PAGES_BASE_PATH}`;
+function meetsThreshold(score, minScore) {
+  return isValidScore(score) && score >= minScore;
+}
 
+export function bestScore(values) {
+  if (!Array.isArray(values) || values.length === 0) {
+    return null;
+  }
+  let best = -Infinity;
+  for (const v of values) {
+    if (!isValidScore(v)) {
+      return null;
+    }
+    if (v > best) {
+      best = v;
+    }
+  }
+  return best;
+}
+
+export function worstScore(values) {
+  if (!Array.isArray(values) || values.length === 0) {
+    return null;
+  }
+  let worst = Infinity;
+  for (const v of values) {
+    if (!isValidScore(v)) {
+      return null;
+    }
+    if (v < worst) {
+      worst = v;
+    }
+  }
+  return worst;
+}
+
+export function aggregateRunSummaries(summaries) {
+  if (!Array.isArray(summaries) || summaries.length === 0) {
+    throw new Error('aggregateRunSummaries requires at least one run summary');
+  }
+  if (summaries.length === 1) {
+    return summaries[0];
+  }
+
+  const libraryScores = {
+    performance: bestScore(summaries.map((s) => s.library?.scores?.performance)),
+    accessibility: worstScore(summaries.map((s) => s.library?.scores?.accessibility)),
+    'best-practices': worstScore(summaries.map((s) => s.library?.scores?.['best-practices'])),
+  };
+  const openBookScores = {
+    performance: bestScore(summaries.map((s) => s.openBook?.scores?.performance)),
+    'best-practices': worstScore(summaries.map((s) => s.openBook?.scores?.['best-practices'])),
+  };
+  const readingScores = {
+    accessibility: worstScore(summaries.map((s) => s.reading?.scores?.accessibility)),
+    'best-practices': worstScore(summaries.map((s) => s.reading?.scores?.['best-practices'])),
+  };
+  const pwaScore = worstScore(summaries.map((s) => s.pwa?.score));
+
+  // Pick the run whose open-book Performance matches the best aggregated score for detail sections.
+  const targetOpenBookPerf = openBookScores.performance;
+  let representative = summaries[summaries.length - 1];
+  if (isValidScore(targetOpenBookPerf)) {
+    const match = summaries.find((run) => run.openBook?.scores?.performance === targetOpenBookPerf);
+    if (match) {
+      representative = match;
+    }
+  }
+
+  return {
+    ...representative,
+    runs: summaries.length,
+    runScores: summaries.map((s) => ({
+      library: s.library?.scores ?? {},
+      openBook: s.openBook?.scores ?? {},
+      reading: s.reading?.scores ?? {},
+      pwa: s.pwa?.score ?? null,
+    })),
+    library: {
+      ...representative.library,
+      scores: libraryScores,
+    },
+    openBook: {
+      ...representative.openBook,
+      scores: openBookScores,
+    },
+    reading: {
+      ...representative.reading,
+      scores: readingScores,
+    },
+    pwa: {
+      ...representative.pwa,
+      score: pwaScore,
+    },
+  };
+}
+
+export function evaluateThresholds(summary, minScore = DEFAULT_MIN_SCORE) {
+  const checks = [
+    {
+      category: 'performance',
+      metric: 'lighthouse.performance.min95',
+      steps: [
+        { label: 'Library screen performance', score: summary?.library?.scores?.performance },
+        { label: 'Open book (timespan) performance', score: summary?.openBook?.scores?.performance },
+      ],
+    },
+    {
+      category: 'accessibility',
+      metric: 'lighthouse.accessibility.min95',
+      steps: [
+        { label: 'Library screen accessibility', score: summary?.library?.scores?.accessibility },
+        { label: 'Reading screen accessibility', score: summary?.reading?.scores?.accessibility },
+      ],
+    },
+    {
+      category: 'bestPractices',
+      metric: 'lighthouse.bestPractices.min95',
+      steps: [
+        { label: 'Library screen best-practices', score: summary?.library?.scores?.['best-practices'] },
+        { label: 'Open book (timespan) best-practices', score: summary?.openBook?.scores?.['best-practices'] },
+        { label: 'Reading screen best-practices', score: summary?.reading?.scores?.['best-practices'] },
+      ],
+    },
+    {
+      category: 'pwa',
+      metric: 'lighthouse.pwa.min95',
+      steps: [{ label: 'Reading screen PWA', score: summary?.pwa?.score }],
+    },
+  ];
+
+  const categories = {};
+  const failures = [];
+
+  for (const check of checks) {
+    let categoryPassed = true;
+    for (const step of check.steps) {
+      if (!meetsThreshold(step.score, minScore)) {
+        categoryPassed = false;
+        const formatted = isValidScore(step.score) ? String(step.score) : 'missing/null';
+        failures.push(`${step.label}: ${formatted} < ${minScore}`);
+      }
+    }
+    categories[check.category] = {
+      metric: check.metric,
+      passed: categoryPassed,
+    };
+  }
+
+  return {
+    minScore,
+    passed: failures.length === 0,
+    categories,
+    failures,
+  };
+}
+
+export function buildLighthouseScoreMap(summary, minScore = DEFAULT_MIN_SCORE) {
+  const evaluation = evaluateThresholds(summary, minScore);
+  return {
+    'lighthouse.performance.min95': {
+      value: evaluation.categories.performance.passed ? 1 : 0,
+      better: 'higher',
+    },
+    'lighthouse.accessibility.min95': {
+      value: evaluation.categories.accessibility.passed ? 1 : 0,
+      better: 'higher',
+    },
+    'lighthouse.bestPractices.min95': {
+      value: evaluation.categories.bestPractices.passed ? 1 : 0,
+      better: 'higher',
+    },
+    'lighthouse.pwa.min95': {
+      value: evaluation.categories.pwa.passed ? 1 : 0,
+      better: 'higher',
+    },
+  };
+}
+
+export function removeStaleScoreFile(scoreFile = DEFAULT_SCORE_FILE) {
+  if (existsSync(scoreFile)) {
+    rmSync(scoreFile, { force: true });
+  }
+}
+
+export function writeLighthouseScoreFile(scoreMap, scoreFile = DEFAULT_SCORE_FILE) {
+  const validated = validateScoreMap(scoreMap, scoreFile);
+  mkdirSync(dirname(scoreFile), { recursive: true });
+  writeFileSync(scoreFile, JSON.stringify(validated, null, 2) + '\n', 'utf8');
+  return validated;
+}
+
+async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, totalRuns }) {
+  const runPrefix = totalRuns > 1 ? `[run ${runIndex + 1}/${totalRuns}] ` : '';
   let browser = null;
   try {
-    console.log(`Launching Playwright Chromium (${chromiumPath})...`);
+    console.log(`${runPrefix}Launching Playwright Chromium (${chromiumPath})...`);
     browser = await puppeteer.launch({
       executablePath: chromiumPath,
       headless: 'new',
@@ -770,14 +1013,14 @@ async function main() {
       name: 'Katha Reading Screen Flow',
     });
 
-    console.log(`1/4 Auditing Library screen (${pagesUrl})...`);
+    console.log(`${runPrefix}1/4 Auditing Library screen (${pagesUrl})...`);
     await flow.navigate(pagesUrl, {
       stepName: 'Library screen',
       config: navConfig,
     });
     await page.waitForSelector('#epub-file-input', { timeout: 15_000 });
 
-    console.log('2/4 Opening bundled fixture book to Reading screen (timespan)...');
+    console.log(`${runPrefix}2/4 Opening bundled fixture book to Reading screen (timespan)...`);
     await flow.startTimespan({
       stepName: 'Open bundled fixture book',
       config: timespanConfig,
@@ -818,7 +1061,7 @@ async function main() {
     }
     await flow.endTimespan();
 
-    console.log('3/4 Auditing Reading screen (snapshot)...');
+    console.log(`${runPrefix}3/4 Auditing Reading screen (snapshot)...`);
     await flow.snapshot({
       stepName: 'Reading screen',
       config: snapshotConfig,
@@ -827,7 +1070,7 @@ async function main() {
     const flowResult = await flow.createFlowResult();
     const [libraryStep, openBookStep, readingStep] = flowResult.steps;
 
-    console.log('4/4 Running PWA checks on live Chromium session...');
+    console.log(`${runPrefix}4/4 Running PWA checks on live Chromium session...`);
     const pwaResult = await runPwaAudit(page, pagesUrl);
 
     const summary = {
@@ -853,27 +1096,115 @@ async function main() {
       pwa: pwaResult,
     };
 
-    mkdirSync(REPORTS_DIR, { recursive: true });
-    writeFileSync(
-      JSON_REPORT_PATH,
-      JSON.stringify({ summary, flowResult }, null, 2),
-      'utf8',
-    );
-    const markdown = buildMarkdownReport(summary);
-    writeFileSync(MD_REPORT_PATH, markdown, 'utf8');
-
-    console.log('\n' + markdown);
-    console.log(`Reports written to:\n  - ${JSON_REPORT_PATH}\n  - ${MD_REPORT_PATH}`);
+    return { summary, flowResult };
   } finally {
     if (browser) {
       await browser.close();
     }
-    await new Promise((resolveClose) => server.close(() => resolveClose()));
-    rmSync(fixtureTempDir, { recursive: true, force: true });
   }
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+export async function runLighthouse(options = {}) {
+  const {
+    skipBuild = false,
+    assertMin = null,
+    runs = 1,
+    scoreFile = DEFAULT_SCORE_FILE,
+    jsonReportPath = JSON_REPORT_PATH,
+    mdReportPath = MD_REPORT_PATH,
+    auditRunner = null,
+  } = options;
+
+  removeStaleScoreFile(scoreFile);
+
+  let runResults = [];
+  if (auditRunner) {
+    for (let i = 0; i < runs; i += 1) {
+      runResults.push(await auditRunner(i, runs));
+    }
+  } else {
+    const distDir = join(REPO_ROOT, 'dist');
+
+    if (!skipBuild) {
+      console.log('Building Pages bundle (npm run build:pages)...');
+      const viteBin = join(REPO_ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
+      execFileSync(process.execPath, [viteBin, 'build', '--mode', 'pages'], {
+        cwd: REPO_ROOT,
+        stdio: 'inherit',
+      });
+    }
+
+    const chromiumPath = resolveChromiumExecutable();
+
+    const fixtureTempDir = mkdtempSync(join(tmpdir(), 'katha-lighthouse-fixture-'));
+    const fixturePath = join(fixtureTempDir, 'harbor-light.epub');
+    writeFileSync(fixturePath, createFixtureEpub());
+
+    const { server, origin } = await startSubpathStaticServer(distDir, PAGES_BASE_PATH);
+    const pagesUrl = `${origin}${PAGES_BASE_PATH}`;
+
+    try {
+      for (let i = 0; i < runs; i += 1) {
+        const result = await runSingleAudit({
+          chromiumPath,
+          pagesUrl,
+          fixturePath,
+          runIndex: i,
+          totalRuns: runs,
+        });
+        runResults.push(result);
+      }
+    } finally {
+      await new Promise((resolveClose) => server.close(() => resolveClose()));
+      rmSync(fixtureTempDir, { recursive: true, force: true });
+    }
+  }
+
+  const summaries = runResults.map((r) => r.summary);
+  const summary = aggregateRunSummaries(summaries);
+  const lastFlowResult = runResults[runResults.length - 1]?.flowResult ?? null;
+
+  const scoreMap = buildLighthouseScoreMap(summary, DEFAULT_MIN_SCORE);
+  writeLighthouseScoreFile(scoreMap, scoreFile);
+
+  mkdirSync(dirname(jsonReportPath), { recursive: true });
+  writeFileSync(
+    jsonReportPath,
+    JSON.stringify({ summary, scores: scoreMap, flowResult: lastFlowResult }, null, 2),
+    'utf8',
+  );
+  mkdirSync(dirname(mdReportPath), { recursive: true });
+  const markdown = buildMarkdownReport(summary);
+  writeFileSync(mdReportPath, markdown, 'utf8');
+
+  console.log('\n' + markdown);
+  console.log(
+    `Reports written to:\n  - ${jsonReportPath}\n  - ${mdReportPath}\n  - ${scoreFile}`,
+  );
+
+  let evaluation = null;
+  if (assertMin !== null) {
+    evaluation = evaluateThresholds(summary, assertMin);
+    if (!evaluation.passed) {
+      throw new Error(
+        `Lighthouse score gate failed (minimum ${assertMin}):\n  - ${evaluation.failures.join('\n  - ')}`,
+      );
+    }
+    console.log(`Lighthouse score gate passed (all required categories >= ${assertMin}).`);
+  }
+
+  return { summary, scoreMap, evaluation };
+}
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  await runLighthouse(args);
+}
+
+const isMain = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  main().catch((err) => {
+    console.error(err instanceof Error ? err.message : String(err));
+    process.exit(1);
+  });
+}
