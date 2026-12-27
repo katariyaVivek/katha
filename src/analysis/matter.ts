@@ -71,7 +71,7 @@ const TRANSCRIBER_NOTE_HEADING_RE =
 const EDITOR_NOTE_HEADING_RE =
   /^(?:EDITOR(?:'|\u2019)?S\s+NOTES?|EDITORIAL\s+NOTES?|PUBLISHER(?:'|\u2019)?S\s+NOTES?|TEXTUAL\s+NOTES?|BIBLIOGRAPHICAL\s+NOTES?|NOTE\s+ON\s+THE\s+TEXT|TRANSLATOR(?:'|\u2019)?S\s+NOTES?)\s*[:.]?$/i;
 const PREFACE_HEADING_RE =
-  /^(?:(?:CRITICAL|EDITOR(?:'|\u2019)?S|TRANSLATOR(?:'|\u2019)?S|BIOGRAPHICAL|HISTORICAL|GENERAL|PUBLISHER(?:'|\u2019)?S|AUTHOR(?:'|\u2019)?S)\s+)?(?:PREFACE|INTRODUCTION|FOREWORD|INTRODUCTORY\s+NOTE)(?:\s+BY\s+.{2,80})?\.?$/i;
+  /^(?:(?:THE|CRITICAL|EDITOR(?:'|\u2019)?S|TRANSLATOR(?:'|\u2019)?S|BIOGRAPHICAL|HISTORICAL|GENERAL|PUBLISHER(?:'|\u2019)?S|AUTHOR(?:'|\u2019)?S)\s+)?(?:PREFACE|INTRODUCTION|FOREWORD|INTRODUCTORY\s+NOTE)(?:\s+BY\s+.{2,80})?\.?$/i;
 const EXPLICIT_NON_AUTHOR_PREFACE_HEADING_RE =
   /^(?:(?:CRITICAL|EDITOR(?:'|\u2019)?S|TRANSLATOR(?:'|\u2019)?S|BIOGRAPHICAL|PUBLISHER(?:'|\u2019)?S)\s+(?:PREFACE|INTRODUCTION|FOREWORD|INTRODUCTORY\s+NOTE)|(?:PREFACE|INTRODUCTION|FOREWORD)\s+BY\s+(.{2,80}))\.?$/i;
 const AUTHOR_PREFACE_HEADING_RE =
@@ -88,6 +88,11 @@ const TRANSCRIBER_INLINE_RE =
 const EDITOR_INLINE_RE =
   /^\[?\s*(?:Editor(?:'|\u2019)?s\s+Note\s*:|Editorial\s+Note\s*:|Publisher(?:'|\u2019)?s\s+Note\s*:|Translator(?:'|\u2019)?s\s+Note\s*:)/i;
 const BY_AUTHOR_LINE_RE = /^(?:by|written\s+by)\s+([A-Z][A-Za-z.'\u2019 -]{1,80}?)\.?$/i;
+const STANDALONE_BY_LINE_RE = /^(?:by|written\s+by)$/i;
+const AUTHOR_NAME_LINE_RE =
+  /^(?:[A-Z][A-Za-z.'\u2019-]*)(?:\s+[A-Z][A-Za-z.'\u2019-]*){1,4}\.?$/;
+const STANDALONE_ROMAN_CHAPTER_RE =
+  /^(?:I|II|III|IV|V|VI|VII|VIII|IX|X|XI|XII|XIII|XIV|XV|XVI|XVII|XVIII|XIX|XX|XXI|XXII|XXIII|XXIV|XXV|XXX|XL|L)\.?$/;
 const TITLE_PAGE_CREDIT_RE =
   /\b(?:with\s+(?:a\s+)?(?:preface|introduction|foreword|notes?|illustrations?)\s+by|illustrated\s+by|illustrations\s+by|edited\s+by|translated\s+by|introduced\s+by|new\s+edition|first\s+published|first\s+edition|illustrated\s+edition)\b/i;
 const IMPRINT_LINE_RE =
@@ -97,6 +102,67 @@ const CITY_OR_YEAR_LINE_RE =
 const SIGNATURE_NAME_RE =
   /^(?:[\u2014\u2013-]\s*)?(?:[A-Z][a-z.'\u2019-]+(?:\s+[A-Z][a-z.'\u2019-]+){1,3}|[A-Z]{2,}(?:\s+[A-Z]{2,}){1,3}|[A-Z]\.\s*[A-Z]\.(?:\s*[A-Z]\.)?)\.?$/;
 const DIALOGUE_QUOTE_RE = /["\u201C\u201D]/;
+
+function stripEmphasisWrapper(trimmed: string): string {
+  if (trimmed.length >= 3) {
+    const first = trimmed[0];
+    const last = trimmed[trimmed.length - 1];
+    if ((first === '_' && last === '_') || (first === '*' && last === '*')) {
+      return trimmed.slice(1, -1).trim();
+    }
+  }
+  return trimmed;
+}
+
+function matchByAuthorAtLine(
+  nonEmptyLines: readonly LineInfo[],
+  index: number,
+): { readonly author: string; readonly consumedNext: boolean } | null {
+  const current = stripEmphasisWrapper(nonEmptyLines[index]!.trimmed);
+  const inlineMatch = BY_AUTHOR_LINE_RE.exec(current);
+  if (inlineMatch && inlineMatch[1]) {
+    return { author: inlineMatch[1].trim(), consumedNext: false };
+  }
+  if (STANDALONE_BY_LINE_RE.test(current) && index + 1 < nonEmptyLines.length) {
+    const nextText = stripEmphasisWrapper(nonEmptyLines[index + 1]!.trimmed);
+    if (nextText.length <= 80 && !DIALOGUE_QUOTE_RE.test(nextText) && AUTHOR_NAME_LINE_RE.test(nextText)) {
+      return { author: nextText.replace(/\.$/, '').trim(), consumedNext: true };
+    }
+  }
+  return null;
+}
+
+function isStandaloneRomanChapterAt(
+  lines: readonly LineInfo[],
+  index: number,
+  scanLineStart: number,
+  scanLineEnd: number,
+): boolean {
+  const trimmed = lines[index]!.trimmed;
+  if (!STANDALONE_ROMAN_CHAPTER_RE.test(trimmed)) {
+    return false;
+  }
+  // Must be preceded by a blank line (or start of scan range)
+  if (index > scanLineStart && lines[index - 1]!.trimmed.length > 0) {
+    return false;
+  }
+  // Must be followed by a blank line (or a short non-dialogue subtitle then blank line)
+  if (index + 1 >= scanLineEnd) {
+    return false;
+  }
+  if (lines[index + 1]!.trimmed.length === 0) {
+    return true;
+  }
+  const nextTrimmed = lines[index + 1]!.trimmed;
+  if (
+    nextTrimmed.length <= 80
+    && !DIALOGUE_QUOTE_RE.test(nextTrimmed)
+    && (index + 2 >= scanLineEnd || lines[index + 2]!.trimmed.length === 0)
+  ) {
+    return true;
+  }
+  return false;
+}
 
 function splitLinesWithOffsets(text: string): LineInfo[] {
   const lines: LineInfo[] = [];
@@ -252,7 +318,8 @@ function isLikelyTitlePageOrImprintBlock(
 
   const normBookTitle = (bookTitle ?? '').trim().toLowerCase();
 
-  for (const line of nonEmpty) {
+  for (let i = 0; i < nonEmpty.length; i += 1) {
+    const line = nonEmpty[i]!;
     const t = line.trimmed;
     totalChars += t.length;
     if (DIALOGUE_QUOTE_RE.test(t)) {
@@ -262,12 +329,18 @@ function isLikelyTitlePageOrImprintBlock(
     if (t.length > 120 && /[.!?]\s+[A-Z]/.test(t)) {
       narrativeProseLines += 1;
     }
-    const isByAuthor = BY_AUTHOR_LINE_RE.test(t);
+    const byAuthorMatch = matchByAuthorAtLine(nonEmpty, i);
+    const isByAuthor = byAuthorMatch !== null;
     const isCredit = TITLE_PAGE_CREDIT_RE.test(t);
     const isImprint = IMPRINT_LINE_RE.test(t);
     const isCityOrYear = CITY_OR_YEAR_LINE_RE.test(t);
     if (isByAuthor) {
       hasByAuthor = true;
+      if (byAuthorMatch.consumedNext) {
+        i += 1;
+        totalChars += nonEmpty[i]!.trimmed.length;
+        continue;
+      }
     }
     if (isCredit) {
       hasCredit = true;
@@ -488,7 +561,10 @@ export function detectNonStoryMatter(
 
   for (let i = scanLineStart; i < scanLineEnd; i += 1) {
     const trimmed = lines[i]!.trimmed;
-    const lineKind = classifyHeadingLine(trimmed);
+    let lineKind = classifyHeadingLine(trimmed);
+    if (lineKind === 'none' && isStandaloneRomanChapterAt(lines, i, scanLineStart, scanLineEnd)) {
+      lineKind = 'story-chapter';
+    }
     if (lineKind !== 'none') {
       // Inside a Table of Contents block, do not break out on TOC chapter listings
       // (lines with trailing page numbers or consecutive chapter headings with no prose).
@@ -545,12 +621,16 @@ export function detectNonStoryMatter(
 
     // Collect inferred author from `By <Author>` lines before story begins
     if (!seenStoryChapter) {
-      for (const line of segLines) {
-        const byMatch = BY_AUTHOR_LINE_RE.exec(line.trimmed);
-        if (byMatch && byMatch[1]) {
-          const candidate = byMatch[1].trim();
+      const nonEmptySeg = segLines.filter((l) => l.trimmed.length > 0);
+      for (let i = 0; i < nonEmptySeg.length; i += 1) {
+        const byMatch = matchByAuthorAtLine(nonEmptySeg, i);
+        if (byMatch) {
+          const candidate = byMatch.author;
           if (candidate.length >= 2 && !inferredAuthors.includes(candidate)) {
             inferredAuthors.push(candidate);
+          }
+          if (byMatch.consumedNext) {
+            i += 1;
           }
         }
       }

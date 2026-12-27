@@ -528,6 +528,7 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
 
   // Time, calendar, holidays, structural book words
   'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday',
+  'mondays', 'tuesdays', 'wednesdays', 'thursdays', 'fridays', 'saturdays', 'sundays',
   'january', 'february', 'march', 'april', 'june', 'july', 'august', 'september',
   'october', 'november', 'december',
   'spring', 'summer', 'autumn', 'winter',

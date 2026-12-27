@@ -387,4 +387,45 @@ describe('No-spoiler property with front/back matter and in-file chapters', () =
     expect(laterNames.some((n) => n.includes('Michael Hart'))).toBe(false);
     expect(laterNames.some((n) => n.includes('Gregory Newby'))).toBe(false);
   });
+
+  it('excludes multi-line and emphasized title-page bylines before THE PREFACE or standalone Roman chapters', () => {
+    const text = [
+      'THE LANTERN OF SALTMERE',
+      '',
+      'by',
+      '',
+      'Clara Aldridge',
+      '',
+      'I',
+      '',
+      'Maren Halstead checked the beacon on Sundays and Mondays.',
+      '"We open the lighthouse on Sundays and Mondays," said Maren Halstead.',
+      'Corbin Vane agreed that Sundays were busiest at the pier.',
+    ].join('\n');
+
+    const { maskedText, inferredAuthors } = maskNonStoryMatter(text);
+    expect(inferredAuthors).toContain('Clara Aldridge');
+    expect(maskedText).not.toContain('Clara Aldridge');
+    expect(maskedText).toContain('Maren Halstead');
+
+    const emphasized = [
+      'THE LANTERN OF SALTMERE',
+      '',
+      '_BY CLARA ALDRIDGE_',
+      '',
+      'THE PREFACE',
+      '',
+      'A note from the author about Saltmere Harbour.',
+    ].join('\n');
+    const emphResult = maskNonStoryMatter(emphasized);
+    expect(emphResult.inferredAuthors).toContain('CLARA ALDRIDGE');
+    expect(emphResult.maskedText).not.toContain('CLARA ALDRIDGE');
+    expect(emphResult.maskedText).toContain('Saltmere Harbour');
+
+    const analysis = analyzeStory({ text });
+    const names = analysis.characters.map((c) => c.mainName);
+    expect(names.some((n) => n.includes('Maren Halstead'))).toBe(true);
+    expect(names.some((n) => n === 'Sundays' || n === 'Mondays')).toBe(false);
+    expect(names.some((n) => n.includes('Clara Aldridge'))).toBe(false);
+  });
 });
