@@ -238,6 +238,29 @@ describe('src/analysis/characters.ts character discovery', () => {
     expect(characters[0]!.mainName).toBe('Mateo Navarro');
     expect(characters[0]!.mentionCount).toBe(1);
   });
+
+  it('extracts stopword-honorific role phrases like the General while filtering conjunctions, street suffixes, and spatial-heavy bare places', () => {
+    const text = [
+      'The General spoke calmly at the council table.',
+      '"Stand fast," said the General, turning to Clara Vance.',
+      'Lest Clara Vance forget, she walked down Oakridge Drive twice.',
+      'Oakridge Drive was quiet, and travelers in Bridgemoor rested near Bridgemoor.',
+      'They praised Bridgemoor, left Bridgemoor, and remembered Bridgemoor.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const general = characters.find((c) => allNamesOf(c).has('the general'));
+    expect(general).toBeDefined();
+    expect(general!.mentionCount).toBe(2);
+
+    const clara = characters.find((c) => allNamesOf(c).has('clara vance'));
+    expect(clara).toBeDefined();
+    expect(allNamesOf(clara!).has('lest clara vance')).toBe(false);
+
+    expect(characters.some((c) => allNamesOf(c).has('oakridge drive'))).toBe(false);
+    // Bridgemoor has 2 spatial mentions ("in Bridgemoor", "near Bridgemoor") and only 3 non-spatial mentions (2 * 2 >= 3)
+    expect(characters.some((c) => allNamesOf(c).has('bridgemoor'))).toBe(false);
+  });
 });
 
 describe('no-spoiler property for character discovery', () => {
