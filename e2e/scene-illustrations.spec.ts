@@ -874,4 +874,129 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('restores keyboard focus after saving, deleting, or removing saved illustrations without dropping to BODY', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await routeOpenAiSuccess(page);
+    await openSampleBook(page);
+    await enableIllustrationsInSettings(page);
+
+    const illustrateButton = page.locator('#illustrate-scene-button');
+    const dialog = page.locator('#illustration-dialog');
+    const altInput = page.locator('#illustration-alt-input');
+    const saveButton = page.locator('#illustration-save-button');
+    const deleteButton = page.locator('#illustration-delete-button');
+
+    // 1. Saving a brand-new draft returns keyboard focus to #illustrate-scene-button
+    await illustrateButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await altInput.fill('First saved harbor pier illustration.');
+    await saveButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(illustrateButton).toBeFocused();
+
+    // Save a second illustration so we can test focus moving to a remaining item on delete
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await altInput.fill('Second saved harbor skiff illustration.');
+    await saveButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(illustrateButton).toBeFocused();
+    expect(await countStoredIllustrations(page)).toBe(2);
+
+    // Open Who's who › Map tab
+    await page.getByRole('button', { name: "Who's who" }).click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await page.getByRole('tab', { name: 'Map' }).click();
+    await expect(page.locator('#whos-who-illustrations-list')).toBeVisible();
+
+    const viewButtons = page.locator('#whos-who-illustrations-list .whos-who-illustrations-view-button');
+    await expect(viewButtons).toHaveCount(2);
+
+    // 2. Open the second saved illustration via Enter, edit and Save -> focus returns to that same item's View button
+    await viewButtons.nth(1).focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await expect(altInput).toHaveValue('Second saved harbor skiff illustration.');
+    await altInput.fill('Updated second harbor skiff illustration.');
+    await saveButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+
+    const activeAfterSave = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName ?? '',
+      className: document.activeElement?.className ?? '',
+      itemText: document.activeElement?.closest('.whos-who-illustrations-item')?.textContent ?? '',
+    }));
+    expect(activeAfterSave.tag).toBe('BUTTON');
+    expect(activeAfterSave.className).toContain('whos-who-illustrations-view-button');
+    expect(activeAfterSave.itemText).toContain('Updated second harbor skiff illustration.');
+
+    // 3. Reopen the focused illustration via Enter and Delete -> focus moves to the remaining illustration's View button
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await deleteButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(viewButtons).toHaveCount(1);
+
+    const activeAfterFirstDelete = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName ?? '',
+      className: document.activeElement?.className ?? '',
+      itemText: document.activeElement?.closest('.whos-who-illustrations-item')?.textContent ?? '',
+    }));
+    expect(activeAfterFirstDelete.tag).toBe('BUTTON');
+    expect(activeAfterFirstDelete.className).toContain('whos-who-illustrations-view-button');
+    expect(activeAfterFirstDelete.itemText).toContain('First saved harbor pier illustration.');
+
+    // 4. Reopen the final remaining illustration via Enter and Delete -> focus stays in Who's who (never BODY)
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await deleteButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('#whos-who-illustrations-list')).toBeHidden();
+
+    const activeAfterFinalDelete = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName ?? '',
+      id: document.activeElement?.id ?? '',
+      mapHidden: (document.getElementById('whos-who-tabpanel-map') as HTMLElement | null)?.hidden ?? true,
+    }));
+    expect(activeAfterFinalDelete.tag).not.toBe('BODY');
+    expect(activeAfterFinalDelete.id).toBe(
+      activeAfterFinalDelete.mapHidden ? 'whos-who-heading' : 'whos-who-illustrations-heading',
+    );
+
+    // 5. Inline Remove button via keyboard also restores focus inside Who's who when empty (never BODY)
+    await illustrateButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeVisible();
+    await altInput.fill('Third illustration for inline Remove test.');
+    await saveButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(dialog).toBeHidden();
+
+    const removeButton = page.locator('#whos-who-illustrations-list .whos-who-illustrations-remove-button').first();
+    await expect(removeButton).toBeVisible();
+    await removeButton.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#whos-who-illustrations-list')).toBeHidden();
+
+    const activeAfterInlineRemove = await page.evaluate(() => ({
+      tag: document.activeElement?.tagName ?? '',
+      id: document.activeElement?.id ?? '',
+      mapHidden: (document.getElementById('whos-who-tabpanel-map') as HTMLElement | null)?.hidden ?? true,
+    }));
+    expect(activeAfterInlineRemove.tag).not.toBe('BODY');
+    expect(activeAfterInlineRemove.id).toBe(
+      activeAfterInlineRemove.mapHidden ? 'whos-who-heading' : 'whos-who-illustrations-heading',
+    );
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });
