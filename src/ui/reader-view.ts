@@ -879,8 +879,12 @@ export function createReaderView(
   };
 
   const setChromeHidden = (hidden: boolean, announce = true): void => {
-    const nextHidden = hidden && currentSession !== null && isPaginatedNavigation(currentSession);
+    const isPaginated = currentSession !== null && isPaginatedNavigation(currentSession);
+    const nextHidden = hidden && isPaginated;
     if (!nextHidden) {
+      if (isPaginated && isChromeCurrentlyHidden()) {
+        suppressRelocateAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
+      }
       mobileChrome?.showChrome();
     }
     if (chromeHidden === nextHidden) {
@@ -1363,7 +1367,7 @@ export function createReaderView(
       !readAloudControlsBar.hidden,
     isFocusInsideChrome: () => {
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-      return toolbar.containsTarget(activeEl);
+      return activeEl === chromeToggleButton || toolbar.containsTarget(activeEl);
     },
     isFocusInsideFloatingBar: () => {
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
@@ -1391,6 +1395,7 @@ export function createReaderView(
   toolbar.root.addEventListener('focusin', handleChromeFocusIn);
   toolbar.floatingBar.addEventListener('focusin', handleChromeFocusIn);
   toolbar.footer.addEventListener('focusin', handleChromeFocusIn);
+  chromeToggleButton.addEventListener('focusin', handleChromeFocusIn);
 
   const syncVisualViewport = (): void => {
     if (typeof window === 'undefined' || !window.visualViewport) {
@@ -1464,7 +1469,16 @@ export function createReaderView(
     };
 
     const handleRendererScroll = (): void => {
-      mobileChrome.handleScrollOffset(readRendererScrollOffset());
+      const offset = readRendererScrollOffset();
+      if (
+        currentSession !== null &&
+        isPaginatedNavigation(currentSession) &&
+        Date.now() < suppressRelocateAutoHideUntil
+      ) {
+        mobileChrome.setInitialScrollOffset(offset);
+        return;
+      }
+      mobileChrome.handleScrollOffset(offset);
     };
 
     mobileChrome.setInitialScrollOffset(readRendererScrollOffset());

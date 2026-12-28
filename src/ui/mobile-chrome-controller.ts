@@ -153,7 +153,9 @@ export function createMobileChromeController(
 
   const showChrome = (): void => {
     scrollDeltaAccumulator = 0;
-    suppressPaginatedHideUntil = getNow() + POST_REVEAL_HIDE_SUPPRESSION_MS;
+    if (chromeHidden) {
+      suppressPaginatedHideUntil = getNow() + POST_REVEAL_HIDE_SUPPRESSION_MS;
+    }
     setChromeHidden(false);
   };
 

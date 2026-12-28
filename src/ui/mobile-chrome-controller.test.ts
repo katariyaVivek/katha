@@ -166,6 +166,13 @@ describe('createMobileChromeController', () => {
     nowMs += POST_REVEAL_HIDE_SUPPRESSION_MS;
     controller.handlePaginatedAdvance('forward');
     expect(controller.isChromeHidden()).toBe(true);
+
+    // Calling showChrome() when chrome is already visible does not arm the suppression window
+    controller.showChrome();
+    nowMs += POST_REVEAL_HIDE_SUPPRESSION_MS;
+    controller.showChrome();
+    controller.handlePaginatedAdvance('forward');
+    expect(controller.isChromeHidden()).toBe(true);
   });
 
   it('toggles chrome only on middle-band non-interactive taps without active selection or defaultPrevented', () => {
