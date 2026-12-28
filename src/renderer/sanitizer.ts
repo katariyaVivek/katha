@@ -222,6 +222,85 @@ function createMinimalXhtmlFallback(): string {
   return `<html xmlns="${XHTML_NS}"><head><meta http-equiv="Content-Security-Policy" content="${STRICT_EPUB_CSP}"/></head><body/></html>`;
 }
 
+const XML_PREDEFINED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+/**
+ * Decodes XML numeric character references (`&#...;`, `&#x...;`) and predefined entities
+ * (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) in a single non-recursive pass for
+ * `<?xml-stylesheet?>` pseudo-attribute values.
+ *
+ * Fails closed (returns `null`) on bare ampersands, unclosed references, unknown named
+ * entities, invalid numeric syntax, zero code points, UTF-16 surrogates, or out-of-range
+ * Unicode scalar values.
+ */
+function decodeXmlPseudoAttrValue(raw: string): string | null {
+  if (!raw.includes('&')) {
+    return raw;
+  }
+
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const ampIdx = raw.indexOf('&', i);
+    if (ampIdx === -1) {
+      out += raw.slice(i);
+      break;
+    }
+    out += raw.slice(i, ampIdx);
+
+    const semiIdx = raw.indexOf(';', ampIdx + 1);
+    if (semiIdx === -1) {
+      return null;
+    }
+
+    const token = raw.slice(ampIdx + 1, semiIdx);
+    if (token.startsWith('#')) {
+      let cp: number;
+      if (token.startsWith('#x')) {
+        const hex = token.slice(2);
+        if (!/^[0-9a-fA-F]+$/.test(hex)) {
+          return null;
+        }
+        cp = Number.parseInt(hex, 16);
+      } else {
+        const dec = token.slice(1);
+        if (!/^[0-9]+$/.test(dec)) {
+          return null;
+        }
+        cp = Number.parseInt(dec, 10);
+      }
+
+      if (
+        !Number.isSafeInteger(cp) ||
+        cp <= 0 ||
+        cp > 0x10ffff ||
+        (cp >= 0xd800 && cp <= 0xdfff)
+      ) {
+        return null;
+      }
+      out += String.fromCodePoint(cp);
+    } else {
+      const decoded = Object.prototype.hasOwnProperty.call(XML_PREDEFINED_ENTITIES, token)
+        ? XML_PREDEFINED_ENTITIES[token]
+        : undefined;
+      if (decoded === undefined) {
+        return null;
+      }
+      out += decoded;
+    }
+
+    i = semiIdx + 1;
+  }
+
+  return out;
+}
+
 /**
  * Returns true ONLY for safe CSS `<?xml-stylesheet type="text/css" href="..."?>` processing
  * instructions with a non-empty safe URI and well-formed, non-duplicate pseudo-attributes.
@@ -245,7 +324,12 @@ function isSafeCssStylesheetPi(node: ChildNode): boolean {
       return false;
     }
     const name = match[1]!.toLowerCase();
-    const value = (match[2] ?? match[3] ?? '').trim();
+    const rawValue = match[2] ?? match[3] ?? '';
+    const decodedValue = decodeXmlPseudoAttrValue(rawValue);
+    if (decodedValue === null) {
+      return false;
+    }
+    const value = decodedValue.trim();
     if (attrs.has(name)) {
       return false;
     }
@@ -533,6 +617,38 @@ function stripCssComments(cssText: string): string {
       continue;
     }
 
+    // Handle url(...) tokens per CSS Syntax Level 3: strip any leading comments before
+    // checking for a quoted url("...")/url('...'); if unquoted, skip to the first
+    // unescaped ')' without entering quote mode.
+    if (isUrlFunctionAt(cssText, i)) {
+      out += cssText.slice(i, i + 4);
+      let j = i + 4;
+      while (j < len) {
+        if (isCssWhitespace(cssText[j]!)) {
+          out += cssText[j]!;
+          j++;
+        } else if (cssText[j] === '/' && cssText[j + 1] === '*') {
+          out += ' ';
+          j = skipCssComment(cssText, j);
+        } else {
+          break;
+        }
+      }
+      if (j >= len) {
+        i = len;
+        continue;
+      }
+      if (cssText[j] === '"' || cssText[j] === "'") {
+        i = j;
+        continue;
+      }
+      const closeParen = findUnquotedCssUrlCloseParen(cssText, j);
+      const afterClose = closeParen < len ? closeParen + 1 : len;
+      out += cssText.slice(j, afterClose);
+      i = afterClose;
+      continue;
+    }
+
     out += ch;
     i++;
   }
@@ -552,6 +668,7 @@ function decodeCssEscapes(cssText: string): string {
   let i = 0;
   const len = cssText.length;
   let quote: '"' | "'" | null = null;
+  let inUnquotedUrl = false;
 
   while (i < len) {
     const ch = cssText[i]!;
@@ -622,6 +739,15 @@ function decodeCssEscapes(cssText: string): string {
       continue;
     }
 
+    if (inUnquotedUrl) {
+      if (ch === ')') {
+        inUnquotedUrl = false;
+      }
+      out += ch;
+      i++;
+      continue;
+    }
+
     if (quote !== null) {
       if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
         quote = null;
@@ -631,6 +757,15 @@ function decodeCssEscapes(cssText: string): string {
     }
 
     out += ch;
+    if (quote === null && ch === '(' && isUrlFunctionAt(out, out.length - 4)) {
+      let argStart = i + 1;
+      while (argStart < len && isCssWhitespace(cssText[argStart]!)) {
+        argStart++;
+      }
+      if (argStart >= len || (cssText[argStart] !== '"' && cssText[argStart] !== "'")) {
+        inUnquotedUrl = true;
+      }
+    }
     i++;
   }
 
@@ -706,11 +841,16 @@ function findMatchingParen(text: string, openParenIdx: number): number {
       continue;
     }
     if (ch === '\\') {
-      i += 2;
+      const next = text[i + 1];
+      i += next !== undefined && next !== '\n' && next !== '\r' && next !== '\f' ? 2 : 1;
       continue;
     }
     if (ch === '/' && text[i + 1] === '*') {
       i = skipCssComment(text, i);
+      continue;
+    }
+    if (isUrlFunctionAt(text, i)) {
+      i = skipCssUrlToken(text, i);
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -749,6 +889,10 @@ function splitTopLevelCommas(text: string): string[] {
     }
     if (ch === '\\') {
       i++;
+      continue;
+    }
+    if (isUrlFunctionAt(text, i)) {
+      i = skipCssUrlToken(text, i) - 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
@@ -804,44 +948,35 @@ function hasUnsafeCssStringOrUrl(fragment: string): boolean {
       continue;
     }
     if (isUrlFunctionAt(fragment, i)) {
-      let argStart = i + 4;
-      while (argStart < len && isCssWhitespace(fragment[argStart]!)) {
-        argStart++;
-      }
-      if (argStart < len && (fragment[argStart] === '"' || fragment[argStart] === "'")) {
-        const { content, end } = readCssString(fragment, argStart);
-        if (isUnsafeUri(decodeCssValue(content).trim())) {
-          return true;
-        }
-        i = end;
-        continue;
-      }
-      // Unquoted url(...) argument: scan linearly without nested findMatchingParen
-      let argEnd = argStart;
-      while (argEnd < len) {
-        const ach = fragment[argEnd]!;
-        if (ach === '\\' && argEnd + 1 < len) {
-          argEnd += 2;
-          continue;
-        }
-        if (ach === ')' || ach === '(' || ach === '"' || ach === "'") {
-          break;
-        }
-        if (ach === '/' && fragment[argEnd + 1] === '*') {
-          break;
-        }
-        argEnd++;
-      }
-      const target = decodeCssValue(fragment.slice(argStart, argEnd)).trim();
-      if (isUnsafeUri(target)) {
+      const openParenIdx = i + 3;
+      const closeParenIdx = findCssUrlTokenCloseParen(fragment, openParenIdx);
+      const inner = fragment.slice(openParenIdx + 1, closeParenIdx);
+      if (isUnsafeCssUrlInner(inner)) {
         return true;
       }
-      i = argEnd < len && fragment[argEnd] === ')' ? argEnd + 1 : argEnd;
+      i = closeParenIdx < len ? closeParenIdx + 1 : len;
       continue;
     }
     i++;
   }
 
+  return false;
+}
+
+function hasUnescapedBadUrlChar(unquotedUrl: string): boolean {
+  let i = 0;
+  while (i < unquotedUrl.length) {
+    const ch = unquotedUrl[i]!;
+    if (ch === '\\') {
+      const next = unquotedUrl[i + 1];
+      i += next !== undefined && next !== '\n' && next !== '\r' && next !== '\f' ? 2 : 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '(') {
+      return true;
+    }
+    i += 1;
+  }
   return false;
 }
 
@@ -855,6 +990,9 @@ function isUnsafeCssUrlInner(inner: string): boolean {
     }
     const trailing = trimmed.slice(end).trim();
     return trailing.length > 0 && hasUnsafeCssStringOrUrl(trailing);
+  }
+  if (hasUnescapedBadUrlChar(trimmed)) {
+    return true;
   }
   if (isUnsafeUri(decodeCssValue(trimmed).trim())) {
     return true;
@@ -886,6 +1024,12 @@ function sanitizeCssImports(cssText: string): string {
       i = end;
       continue;
     }
+    if (isUrlFunctionAt(cssText, i)) {
+      const end = skipCssUrlToken(cssText, i);
+      out += cssText.slice(i, end);
+      i = end;
+      continue;
+    }
     if (
       ch === '@' &&
       i + 7 <= len &&
@@ -906,6 +1050,10 @@ function sanitizeCssImports(cssText: string): string {
         }
         if (c === '/' && cssText[j + 1] === '*') {
           j = skipCssComment(cssText, j);
+          continue;
+        }
+        if (isUrlFunctionAt(cssText, j)) {
+          j = skipCssUrlToken(cssText, j);
           continue;
         }
         if (c === '(') {
@@ -980,6 +1128,12 @@ function sanitizeCssUrlFunctions(cssText: string): string {
       i = end;
       continue;
     }
+    if (isUrlFunctionAt(cssText, i)) {
+      const end = skipCssUrlToken(cssText, i);
+      out += cssText.slice(i, end);
+      i = end;
+      continue;
+    }
 
     const fnName = matchCssUrlFunctionAt(cssText, i);
     if (fnName !== null) {
@@ -1043,7 +1197,7 @@ function sanitizeCssUrls(cssText: string): string {
     }
     if (isUrlFunctionAt(cssText, i)) {
       const openParenIdx = i + 3;
-      const closeParenIdx = findMatchingParen(cssText, openParenIdx);
+      const closeParenIdx = findCssUrlTokenCloseParen(cssText, openParenIdx);
       const inner = cssText.slice(openParenIdx + 1, closeParenIdx);
       const afterIdx = closeParenIdx < len ? closeParenIdx + 1 : len;
       out += isUnsafeCssUrlInner(inner) ? 'none' : cssText.slice(i, afterIdx);
@@ -1078,6 +1232,12 @@ function sanitizeCssExpressions(cssText: string): string {
     }
     if (ch === '/' && cssText[i + 1] === '*') {
       const end = skipCssComment(cssText, i);
+      out += cssText.slice(i, end);
+      i = end;
+      continue;
+    }
+    if (isUrlFunctionAt(cssText, i)) {
+      const end = skipCssUrlToken(cssText, i);
       out += cssText.slice(i, end);
       i = end;
       continue;
@@ -1158,14 +1318,44 @@ function skipCssComment(css: string, start: number): number {
   return closeIdx === -1 ? css.length : closeIdx + 2;
 }
 
+function findUnquotedCssUrlCloseParen(text: string, start: number): number {
+  let i = start;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === '\\') {
+      const next = text[i + 1];
+      // Per CSS Syntax Level 3 §4.3.8 & §4.3.14, backslash followed by a newline or EOF is an
+      // invalid escape and does not escape the newline (or a following ')').
+      i += next !== undefined && next !== '\n' && next !== '\r' && next !== '\f' ? 2 : 1;
+      continue;
+    }
+    if (ch === ')') {
+      return i;
+    }
+    i += 1;
+  }
+  return text.length;
+}
+
+function findCssUrlTokenCloseParen(text: string, openParenIdx: number): number {
+  let argStart = openParenIdx + 1;
+  while (argStart < text.length && isCssWhitespace(text[argStart]!)) {
+    argStart += 1;
+  }
+  if (argStart < text.length && (text[argStart] === '"' || text[argStart] === "'")) {
+    return findMatchingParen(text, openParenIdx);
+  }
+  return findUnquotedCssUrlCloseParen(text, argStart);
+}
+
 function skipCssUrlToken(css: string, start: number): number {
   const openParen = start + 3;
-  const closeParen = findMatchingParen(css, openParen);
+  const closeParen = findCssUrlTokenCloseParen(css, openParen);
   return closeParen < css.length ? closeParen + 1 : css.length;
 }
 
 function isUrlFunctionAt(css: string, idx: number): boolean {
-  if (idx + 3 >= css.length) return false;
+  if (idx < 0 || idx + 3 >= css.length) return false;
   if (idx > 0 && isCssIdentChar(css[idx - 1]!)) return false;
   return css.slice(idx, idx + 4).toLowerCase() === 'url(';
 }
@@ -1406,6 +1596,12 @@ function stripUnquotedBraces(cssDeclarations: string): string {
       } else if (ch === quote || ch === '\n' || ch === '\r' || ch === '\f') {
         quote = null;
       }
+      continue;
+    }
+    if (isUrlFunctionAt(cssDeclarations, i)) {
+      const end = skipCssUrlToken(cssDeclarations, i);
+      out += cssDeclarations.slice(i, end);
+      i = end - 1;
       continue;
     }
     if (ch === '"' || ch === "'") {

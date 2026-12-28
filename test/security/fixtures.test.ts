@@ -10,8 +10,10 @@ import {
   createCorruptedCrc32Epub,
   createCssEscapedHyphenImageSetEpub,
   createCssQuoteDesyncBypassEpub,
+  createCssUnquotedUrlBadTokenBypassEpub,
   createCyclicOpfRefinesEpub,
   createDuplicateEntryEpub,
+  createEncodedXmlStylesheetPiEpub,
   createExcessiveEntriesEpub,
   createExecutableDataUriEpub,
   createForgedSizeEpub,
@@ -146,6 +148,24 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(quoteDesyncChapter).toContain('url("data:image/svg+xml;base64,');
     expect(quoteDesyncChapter).toContain('content: "src(";');
     expect(quoteDesyncChapter).toContain("image-set('https://evil.example/quote-desync-imgset.png' 1x)");
+
+    const unquotedBadUrlEpub = createCssUnquotedUrlBadTokenBypassEpub();
+    expect(validateZipArchive(unquotedBadUrlEpub).ok).toBe(true);
+    const unquotedBadUrlChapter = readEntryText(unquotedBadUrlEpub, 'OEBPS/chapter1.xhtml');
+    expect(unquotedBadUrlChapter).toContain("url(a'); background-image: url(https://evil.example/unq-badurl-1.png)");
+    expect(unquotedBadUrlChapter).toContain('\\75\\72\\6c(a\')');
+    expect(unquotedBadUrlChapter).toContain('https://evil.example/unq-badurl-inline.png');
+    expect(unquotedBadUrlChapter).toContain('https://evil.example/unq-badurl-svg.svg#g');
+
+    const encodedXmlStylesheetPiEpub = createEncodedXmlStylesheetPiEpub();
+    expect(validateZipArchive(encodedXmlStylesheetPiEpub).ok).toBe(true);
+    const encodedPiChapter = readEntryText(encodedXmlStylesheetPiEpub, 'OEBPS/chapter1.xhtml');
+    expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="&#104;ttps://evil.example/pi-dec-https.css"?>');
+    expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="&#x68;ttp://evil.example/pi-hex-http.css"?>');
+    expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="&#47;&#47;evil.example/pi-dec-proto-rel.css"?>');
+    expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="&#x5c;&#x5c;evil.example/pi-hex-backslash.css"?>');
+    expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="https&#58;//evil.example/pi-dec-colon.css"?>');
+    expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="ht&#x09;tps://evil.example/pi-hex-tab.css"?>');
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {

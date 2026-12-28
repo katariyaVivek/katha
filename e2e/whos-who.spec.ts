@@ -639,6 +639,195 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     });
   }
 
+  test('preserves >= 3:1 focus outline contrast on character names inside active read-aloud highlights', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      let activeUtterance: {
+        text: string;
+        onboundary: ((ev: Event) => void) | null;
+      } | null = null;
+      class StubSpeechSynthesisUtterance {
+        text: string;
+        lang = '';
+        rate = 1;
+        voice = null;
+        onend = null;
+        onerror = null;
+        onboundary: ((ev: Event) => void) | null = null;
+        constructor(text = '') {
+          this.text = text;
+        }
+      }
+      Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+        configurable: true,
+        writable: true,
+        value: StubSpeechSynthesisUtterance,
+      });
+      Object.defineProperty(window, 'speechSynthesis', {
+        configurable: true,
+        writable: true,
+        value: {
+          speak(utterance: StubSpeechSynthesisUtterance) {
+            activeUtterance = utterance;
+          },
+          pause() {},
+          resume() {},
+          cancel() {
+            activeUtterance = null;
+          },
+          getVoices() {
+            return [{ voiceURI: 'voice-en-us', name: 'English US', lang: 'en-US', localService: true, default: true }];
+          },
+          addEventListener() {},
+          removeEventListener() {},
+        },
+      });
+      (window as unknown as Record<string, unknown>).__kathaSpeechStub = {
+        triggerBoundary(charIndex: number, charLength: number) {
+          if (!activeUtterance) return false;
+          const ev = new Event('boundary') as Event & {
+            charIndex: number;
+            charLength: number;
+            name: string;
+          };
+          ev.charIndex = charIndex;
+          ev.charLength = charLength;
+          ev.name = 'word';
+          activeUtterance.onboundary?.(ev);
+          return true;
+        },
+      };
+    });
+
+    const parseRgb = (cssColor: string): [number, number, number] => {
+      const match = cssColor.match(/rgba?\(\s*(\d+),\s*(\d+),\s*(\d+)/);
+      if (!match) {
+        throw new Error(`Unexpected RGB color string: ${cssColor}`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (c: number): number => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const contrastRatio = (c1: [number, number, number], c2: [number, number, number]): number => {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-read-aloud-focus.epub');
+
+    // Switch to High Contrast theme
+    await openReadingSettings(page);
+    await page.locator('#typography-theme').selectOption('high-contrast');
+    await closeReadingSettings(page);
+
+    const frame = getContentFrame(page);
+    const jimButton = frame.locator('[data-katha-character-name="true"]', { hasText: 'Jim Hawkins' }).first();
+    await expect(jimButton).toBeVisible({ timeout: 10_000 });
+
+    // Start Read Aloud and advance to the sentence containing "Jim Hawkins" if needed
+    await page.locator('#read-aloud-toggle').click();
+    await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'true');
+    const highlightedJim = frame.locator('[data-katha-character-name="true"]:has([data-katha-read-aloud="true"])', {
+      hasText: 'Jim Hawkins',
+    }).first();
+    for (let step = 0; step < 3; step += 1) {
+      if ((await highlightedJim.count()) > 0) {
+        break;
+      }
+      await page.locator('#read-aloud-next').click();
+      await page.waitForTimeout(100);
+    }
+    await expect(highlightedJim).toBeVisible();
+
+    // Establish keyboard focus modality so :focus-visible matches when focusing the character button
+    await page.keyboard.press('Tab');
+    await highlightedJim.focus();
+    const ttsFocusStyle = await highlightedJim.evaluate((el) => {
+      const cs = el.ownerDocument.defaultView!.getComputedStyle(el);
+      return {
+        focusVisible: el.matches(':focus-visible'),
+        outlineColor: cs.outlineColor,
+        outlineWidth: cs.outlineWidth,
+        boxShadow: cs.boxShadow,
+      };
+    });
+    expect(ttsFocusStyle.focusVisible).toBe(true);
+    expect(ttsFocusStyle.outlineWidth).toBe('2px');
+    expect(ttsFocusStyle.outlineColor).toBe('rgb(0, 0, 0)');
+    expect(contrastRatio(parseRgb(ttsFocusStyle.outlineColor), [255, 234, 0])).toBeGreaterThanOrEqual(3);
+    expect(ttsFocusStyle.boxShadow).toContain('rgb(255, 255, 255)');
+
+    // Trigger word highlight on "Jim" and verify >= 3:1 focus outline contrast in High Contrast and Dark themes
+    const triggered = await page.evaluate(() => {
+      const stub = (window as unknown as { __kathaSpeechStub?: { triggerBoundary: (i: number, l: number) => boolean } })
+        .__kathaSpeechStub;
+      return stub?.triggerBoundary(0, 3) ?? false;
+    });
+    expect(triggered).toBe(true);
+    await expect(highlightedJim.locator('span[data-katha-read-aloud-word="true"]')).toHaveCount(1);
+
+    await page.keyboard.press('Tab');
+    await highlightedJim.focus();
+    const hcWordOutline = await highlightedJim.evaluate(
+      (el) => el.ownerDocument.defaultView!.getComputedStyle(el).outlineColor,
+    );
+    expect(hcWordOutline).toBe('rgb(0, 0, 0)');
+    expect(contrastRatio(parseRgb(hcWordOutline), [255, 255, 255])).toBeGreaterThanOrEqual(3);
+
+    await openReadingSettings(page);
+    await page.locator('#typography-theme').selectOption('dark');
+    await closeReadingSettings(page);
+    await page.keyboard.press('Tab');
+    await highlightedJim.focus();
+    const darkWordStyle = await highlightedJim.evaluate((el) => {
+      const cs = el.ownerDocument.defaultView!.getComputedStyle(el);
+      return { outlineColor: cs.outlineColor, boxShadow: cs.boxShadow };
+    });
+    expect(darkWordStyle.outlineColor).toBe('rgb(0, 0, 0)');
+    expect(contrastRatio(parseRgb(darkWordStyle.outlineColor), [251, 191, 36])).toBeGreaterThanOrEqual(3);
+    expect(darkWordStyle.boxShadow).toContain('rgb(255, 255, 255)');
+
+    // Stop TTS and verify ancestor-wrapped Media Overlay highlight (.-epub-media-overlay-active) in High Contrast
+    await page.locator('#read-aloud-stop').click();
+    await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'false');
+    await openReadingSettings(page);
+    await page.locator('#typography-theme').selectOption('high-contrast');
+    await closeReadingSettings(page);
+
+    await jimButton.evaluate((el) => {
+      el.closest('p')?.classList.add('-epub-media-overlay-active');
+    });
+    await page.keyboard.press('Tab');
+    await jimButton.focus();
+    const moFocusStyle = await jimButton.evaluate((el) => {
+      const cs = el.ownerDocument.defaultView!.getComputedStyle(el);
+      return {
+        focusVisible: el.matches(':focus-visible'),
+        outlineColor: cs.outlineColor,
+        boxShadow: cs.boxShadow,
+      };
+    });
+    expect(moFocusStyle.focusVisible).toBe(true);
+    expect(moFocusStyle.outlineColor).toBe('rgb(0, 0, 0)');
+    expect(contrastRatio(parseRgb(moFocusStyle.outlineColor), [255, 234, 0])).toBeGreaterThanOrEqual(3);
+    expect(moFocusStyle.boxShadow).toContain('rgb(255, 255, 255)');
+
+    expect(pageErrors).toEqual([]);
+  });
+
   test('derives explicit, talks-to, and appears-with character relations without spoilers, links to passages, and passes axe scans', async ({
     page,
   }, testInfo) => {

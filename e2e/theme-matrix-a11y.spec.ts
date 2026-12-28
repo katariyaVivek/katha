@@ -1,8 +1,8 @@
 import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
-import { runThemeMatrixAxeSweep } from './a11y';
+import { applyThemeMatrixMode, runThemeMatrixAxeSweep, THEME_MATRIX_MODES } from './a11y';
 import { expect, test } from './fixtures';
-import { openReadingSettings, selectReadingLayout } from './toolbar-helpers';
+import { closeReadingSettings, openReadingSettings, selectReadingLayout } from './toolbar-helpers';
 
 const CONTAINER_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -747,5 +747,249 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
         await expect(p.locator('#whos-who-panel')).toBeVisible();
       },
     });
+  });
+
+  test('primary buttons maintain >= 4.5:1 hover contrast across light, sepia, dark, and high-contrast themes', async ({
+    page,
+  }) => {
+    const explicitThemes = THEME_MATRIX_MODES.filter((mode) => mode.theme !== undefined);
+
+    const parseRgb = (cssColor: string): [number, number, number] => {
+      const match = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(cssColor);
+      if (!match) {
+        throw new Error(`Expected rgb()/rgba() color, got "${cssColor}"`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (channel: number): number => {
+        const srgb = channel / 255;
+        return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const contrastRatio = (fgCss: string, bgCss: string): number => {
+      const l1 = relativeLuminance(parseRgb(fgCss));
+      const l2 = relativeLuminance(parseRgb(bgCss));
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const resolveTokenRgb = async (tokenName: string): Promise<string> =>
+      page.evaluate((token) => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(${token})`;
+        document.body.appendChild(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      }, tokenName);
+
+    const assertHoveredContrast = async (
+      selector: string,
+      themeLabel: string,
+      expectedHoverBgToken: string,
+    ): Promise<void> => {
+      const button = page.locator(selector);
+      await expect(button).toBeVisible();
+      await button.hover();
+
+      const expectedHoverBg = await resolveTokenRgb(expectedHoverBgToken);
+      const { color, backgroundColor } = await button.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { color: style.color, backgroundColor: style.backgroundColor };
+      });
+
+      expect(
+        backgroundColor,
+        `expected ${selector} in ${themeLabel} to use ${expectedHoverBgToken} on hover`,
+      ).toBe(expectedHoverBg);
+
+      const ratio = contrastRatio(color, backgroundColor);
+      expect(
+        ratio,
+        `expected ${selector} hover contrast in ${themeLabel} (${color} on ${backgroundColor}) to be >= 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await expect(page.locator('#open-epub-button')).toBeVisible();
+
+    // 1. Verify #open-epub-button hover contrast across all four explicit themes
+    for (const mode of explicitThemes) {
+      await applyThemeMatrixMode(page, mode);
+      await assertHoveredContrast('#open-epub-button', mode.name, '--button-primary-hover-bg');
+    }
+
+    // 2. Verify disabled and aria-disabled="true" primary buttons do not change background on hover
+    await applyThemeMatrixMode(page, explicitThemes[0]!);
+    const defaultPrimaryBg = await resolveTokenRgb('--button-primary-bg');
+    await page.evaluate(() => {
+      const btn = document.querySelector('#open-epub-button');
+      btn?.setAttribute('aria-disabled', 'true');
+    });
+    await page.mouse.move(0, 0);
+    await page.locator('#open-epub-button').hover();
+    const ariaDisabledBg = await page.locator('#open-epub-button').evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(ariaDisabledBg).toBe(defaultPrimaryBg);
+    await page.evaluate(() => {
+      const btn = document.querySelector('#open-epub-button');
+      btn?.removeAttribute('aria-disabled');
+    });
+
+    // 3. Open a book and verify AI settings primary save buttons across all four explicit themes
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'primary-button-hover-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    await openReadingSettings(page);
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await expect(page.locator('#ai-provider-select')).toBeVisible();
+    await expect(page.locator('#ai-save-key')).toBeVisible();
+    await expect(page.locator('#ai-save-key')).toBeEnabled();
+
+    for (const mode of explicitThemes) {
+      await applyThemeMatrixMode(page, mode);
+      await assertHoveredContrast('#ai-save-key', mode.name, '--button-primary-hover-bg');
+    }
+
+    await page.locator('#ai-provider-select').selectOption('custom');
+    await expect(page.locator('#ai-save-custom-url')).toBeVisible();
+    await expect(page.locator('#ai-save-key')).toBeDisabled();
+
+    for (const mode of explicitThemes) {
+      await applyThemeMatrixMode(page, mode);
+      await assertHoveredContrast('#ai-save-custom-url', mode.name, '--button-primary-hover-bg');
+    }
+
+    // Verify native :disabled primary button does not change background on hover
+    await applyThemeMatrixMode(page, explicitThemes[0]!);
+    const disabledSaveKeyDefaultBg = await resolveTokenRgb('--button-primary-bg');
+    await page.mouse.move(0, 0);
+    await page.locator('#ai-save-key').hover({ force: true });
+    const disabledSaveKeyBg = await page.locator('#ai-save-key').evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(disabledSaveKeyBg).toBe(disabledSaveKeyDefaultBg);
+
+    // 4. Return to library and verify .book-actions .primary-button keeps secondary-surface hover styling
+    await closeReadingSettings(page);
+    await page.getByRole('button', { name: 'Back to library' }).click();
+    await expect(page.locator('#book-list .book-actions .primary-button')).toBeVisible();
+
+    for (const mode of explicitThemes) {
+      await applyThemeMatrixMode(page, mode);
+      await assertHoveredContrast('#book-list .book-actions .primary-button', mode.name, '--surface-strong');
+    }
+  });
+
+  test('secondary buttons and select controls maintain >= 3.0:1 border contrast across light, sepia, dark, and high-contrast themes', async ({
+    page,
+  }) => {
+    const explicitThemes = THEME_MATRIX_MODES.filter((mode) => mode.theme !== undefined);
+
+    const parseRgba = (cssColor: string): [number, number, number, number] => {
+      const match = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/.exec(cssColor);
+      if (!match) {
+        throw new Error(`Expected rgb()/rgba() color, got "${cssColor}"`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+    };
+
+    const compositeOver = (
+      [fr, fg, fb, fa]: [number, number, number, number],
+      [br, bg, bb]: [number, number, number, number],
+      opacity = 1,
+    ): [number, number, number] => {
+      const alpha = Math.max(0, Math.min(1, fa * opacity));
+      return [fr * alpha + br * (1 - alpha), fg * alpha + bg * (1 - alpha), fb * alpha + bb * (1 - alpha)];
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (channel: number): number => {
+        const srgb = channel / 255;
+        return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const compositedContrastRatio = (fgCss: string, bgCss: string, opacity = 1): number => {
+      const bg = parseRgba(bgCss);
+      const fg = compositeOver(parseRgba(fgCss), bg, opacity);
+      const l1 = relativeLuminance(fg);
+      const l2 = relativeLuminance([bg[0], bg[1], bg[2]]);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const resolveTokenRgb = async (tokenName: string): Promise<string> =>
+      page.evaluate((token) => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(${token})`;
+        document.body.appendChild(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      }, tokenName);
+
+    const assertBorderContrast = async (selector: string, themeLabel: string): Promise<void> => {
+      const control = page.locator(selector);
+      await expect(control).toBeVisible();
+      const { borderColor, opacity } = await control.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { borderColor: style.borderTopColor, opacity: Number.parseFloat(style.opacity || '1') };
+      });
+      for (const bgToken of ['--bg', '--surface', '--surface-elevated'] as const) {
+        const bgColor = await resolveTokenRgb(bgToken);
+        const ratio = compositedContrastRatio(borderColor, bgColor, opacity);
+        expect(
+          ratio,
+          `expected ${selector} border contrast in ${themeLabel} (${borderColor} on ${bgToken}=${bgColor}) to be >= 3.0:1`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'border-contrast-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    await openReadingSettings(page);
+    await expect(page.locator('#typography-theme')).toBeVisible();
+    await expect(page.locator('#typography-reset')).toBeVisible();
+
+    for (const mode of explicitThemes) {
+      await applyThemeMatrixMode(page, mode);
+      await assertBorderContrast('#typography-reset', mode.name);
+      await assertBorderContrast('#typography-theme', mode.name);
+    }
+
+    // Also verify system dark preference without explicit data-theme attribute
+    await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'none', reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('data-theme');
+    });
+    await assertBorderContrast('#typography-reset', 'prefers-color-scheme: dark (no data-theme)');
+    await assertBorderContrast('#typography-theme', 'prefers-color-scheme: dark (no data-theme)');
+
+    // Verify library card secondary .button and .book-actions .primary-button border contrast across themes
+    await closeReadingSettings(page);
+    await page.getByRole('button', { name: 'Back to library' }).click();
+    await expect(page.locator('#book-list .book-actions .primary-button')).toBeVisible();
+    await expect(page.locator('#book-list .book-actions .button:not(.primary-button)')).toBeVisible();
+
+    for (const mode of explicitThemes) {
+      await applyThemeMatrixMode(page, mode);
+      await assertBorderContrast('#book-list .book-actions .primary-button', mode.name);
+      await assertBorderContrast('#book-list .book-actions .button:not(.primary-button)', mode.name);
+    }
   });
 });
