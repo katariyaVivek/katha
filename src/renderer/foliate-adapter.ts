@@ -787,6 +787,11 @@ export class FoliateBookRenderer implements BookRenderer {
           characterNamesController.setCharacterNames(characters);
         }
       },
+      setActiveCharacterName: (characterId) => {
+        if (!closed) {
+          characterNamesController.setActiveCharacterId(characterId);
+        }
+      },
       async close(): Promise<void> {
         if (closed) return;
         closed = true;

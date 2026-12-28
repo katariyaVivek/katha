@@ -296,6 +296,189 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
     }
   });
 
+  test('constrains padded figures, fixed-width figcaptions, and nowrap tables at 360x780 and 640x360 in paginated and scrolled modes', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const epub = createSyntheticEpub({
+      title: 'The Harbor Atlas',
+      author: 'Mira Solis',
+      language: 'en',
+      chapters: [
+        {
+          id: 'ch1',
+          href: 'ch1.xhtml',
+          title: 'Chapter 1: Charts and Tables',
+          bodyHtml: `
+            <style>
+              figure.padded-plate {
+                width: 100%;
+                margin: 1rem 0;
+                padding: 12px 28px;
+                border: 2px solid #888;
+              }
+              figcaption.fixed-caption {
+                width: 650px;
+                padding: 4px 12px;
+                margin: 0.5rem 0 0;
+              }
+              table.wide-schedule {
+                border-collapse: collapse;
+                margin: 1rem 0;
+              }
+              table.wide-schedule th,
+              table.wide-schedule td {
+                white-space: nowrap;
+                padding: 4px 8px;
+                border: 1px solid #888;
+              }
+              table.narrow-summary {
+                border-collapse: collapse;
+                margin: 1rem 0;
+              }
+              table.narrow-summary th,
+              table.narrow-summary td {
+                padding: 4px 8px;
+                border: 1px solid #888;
+              }
+            </style>
+            <h1>Chapter 1: Charts and Tables</h1>
+            <figure id="padded-figure" class="padded-plate">
+              <p>Diagram of the breakwater lighthouse and tidal basin.</p>
+              <figcaption id="fixed-figcaption" class="fixed-caption">
+                Plate IV — Northern Sounding Chart surveyed for the winter coastal almanac.
+              </figcaption>
+            </figure>
+            <table id="nowrap-table" class="wide-schedule">
+              <caption>Winter Ferry Schedule</caption>
+              <thead>
+                <tr>
+                  <th>Departure Pier</th>
+                  <th>Arrival Harbor</th>
+                  <th>Vessel Class</th>
+                  <th>Seasonal Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td style="white-space: nowrap;">North Granite Breakwater</td>
+                  <td>Outer Lantern Anchorage</td>
+                  <td>Steam Packet</td>
+                  <td>Operates daily when foghorn visibility exceeds two nautical miles</td>
+                </tr>
+              </tbody>
+            </table>
+            <table id="narrow-table" class="narrow-summary">
+              <caption>Key</caption>
+              <thead>
+                <tr><th>Code</th><th>Flag</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>A</td><td>Clear</td></tr>
+              </tbody>
+            </table>
+          `,
+        },
+      ],
+    });
+
+    for (const vp of [
+      { width: 360, height: 780 },
+      { width: 640, height: 360 },
+    ]) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: vp,
+      });
+      const guard = await installOfflineGuard(context);
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'harbor-atlas.epub',
+          mimeType: 'application/epub+zip',
+          buffer: epub,
+        });
+        await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+
+        for (const layout of ['scrolled', 'paginated'] as const) {
+          await selectReadingLayout(page, layout);
+          const frame = await waitForChapterFrameWithText(page, 'Chapter 1: Charts and Tables');
+          await expect(frame.locator('#padded-figure')).toBeVisible();
+          await expect(frame.locator('#fixed-figcaption')).toBeVisible();
+          await expect(frame.locator('#nowrap-table')).toBeVisible();
+
+          // Verify table ARIA semantics remain intact (not stripped by display: block)
+          const scheduleTable = frame.getByRole('table', { name: 'Winter Ferry Schedule' });
+          await expect(scheduleTable).toBeVisible();
+          await expect(scheduleTable.getByRole('columnheader', { name: 'Departure Pier' })).toBeVisible();
+          await expect(scheduleTable.getByRole('cell', { name: 'Steam Packet' })).toBeVisible();
+
+          const metrics = await frame.evaluate((mode) => {
+            const docEl = document.documentElement;
+            const body = document.body;
+            const bodyStyle = getComputedStyle(body);
+            const docStyle = getComputedStyle(docEl);
+            const parsedColWidth = Number.parseFloat(docStyle.columnWidth);
+            const hasMultiColumn = mode === 'paginated' && Number.isFinite(parsedColWidth) && parsedColWidth > 0;
+            const columnWidth = hasMultiColumn ? parsedColWidth : docEl.clientWidth;
+            const maxContentWidth =
+              columnWidth - Number.parseFloat(bodyStyle.paddingLeft) - Number.parseFloat(bodyStyle.paddingRight);
+
+            const maxFragmentWidth = (el: Element): number => {
+              const rects = Array.from(el.getClientRects());
+              if (rects.length === 0) return el.getBoundingClientRect().width;
+              return Math.max(...rects.map((r) => r.width));
+            };
+
+            const fig = document.getElementById('padded-figure')!;
+            const cap = document.getElementById('fixed-figcaption')!;
+            const wideTable = document.getElementById('nowrap-table')!;
+            const narrowTable = document.getElementById('narrow-table')!;
+            const firstWideCell = wideTable.querySelector('tbody td')!;
+
+            return {
+              scrollWidth: docEl.scrollWidth,
+              clientWidth: docEl.clientWidth,
+              maxContentWidth,
+              figWidth: maxFragmentWidth(fig),
+              capWidth: maxFragmentWidth(cap),
+              wideTableWidth: maxFragmentWidth(wideTable),
+              narrowTableWidth: maxFragmentWidth(narrowTable),
+              wideTableDisplay: getComputedStyle(wideTable).display,
+              wideCellWhiteSpace: getComputedStyle(firstWideCell).whiteSpace,
+            };
+          }, layout);
+
+          if (layout === 'scrolled') {
+            expect(metrics.scrollWidth, `${vp.width}x${vp.height} scrolled doc overflow`).toBeLessThanOrEqual(
+              metrics.clientWidth,
+            );
+          }
+          expect(metrics.figWidth, `${vp.width}x${vp.height} ${layout} padded figure width`).toBeLessThanOrEqual(
+            metrics.maxContentWidth + 1,
+          );
+          expect(metrics.capWidth, `${vp.width}x${vp.height} ${layout} fixed figcaption width`).toBeLessThanOrEqual(
+            metrics.maxContentWidth + 1,
+          );
+          expect(metrics.wideTableWidth, `${vp.width}x${vp.height} ${layout} nowrap table width`).toBeLessThanOrEqual(
+            metrics.maxContentWidth + 1,
+          );
+          expect(metrics.wideTableDisplay).toBe('table');
+          expect(metrics.wideCellWhiteSpace).toBe('normal');
+          // Normal narrow table sizes to content rather than stretching to full column width
+          expect(metrics.narrowTableWidth, `${vp.width}x${vp.height} ${layout} narrow table sizes to content`).toBeLessThan(
+            metrics.maxContentWidth - 40,
+          );
+        }
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   test('all side panels open as modal bottom sheets with inert background, expand/close, swipe-down, and focus return', async ({
     browser,
   }, testInfo) => {

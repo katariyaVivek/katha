@@ -5,6 +5,7 @@ import { getTagNameLower, isNonContentElement } from './non-content-tags';
 export const CHARACTER_NAME_ATTR = 'data-katha-character-name';
 export const CHARACTER_ID_ATTR = 'data-katha-character-id';
 export const CHARACTER_NAME_SELECTOR = `[${CHARACTER_NAME_ATTR}="true"]`;
+export const CHARACTER_NAME_DESCRIPTION = "Open Who's who card";
 
 const NODE_TYPE_ELEMENT = 1;
 const NODE_TYPE_TEXT = 3;
@@ -261,6 +262,14 @@ function collectAnnotatableTextNodes(root: Node): Text[] {
   return result;
 }
 
+function normalizeActiveCharacterId(characterId: string | null | undefined): string | null {
+  if (typeof characterId !== 'string') {
+    return null;
+  }
+  const trimmed = characterId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 /**
  * Creates the inline control for one character name. It is a `<span role="button">`
  * rather than a `<button>` because browsers lay a `<button>` out as an atomic
@@ -268,17 +277,45 @@ function collectAnnotatableTextNodes(root: Node): Text[] {
  * of the paragraph's line boxes. A span wraps exactly like
  * the surrounding text; keyboard activation is handled by the controller.
  */
-function createCharacterNameButton(doc: Document, characterId: string, surfaceText: string): HTMLElement {
+function createCharacterNameButton(
+  doc: Document,
+  characterId: string,
+  surfaceText: string,
+  activeCharacterId: string | null = null,
+): HTMLElement {
   const button =
     typeof doc.createElementNS === 'function'
       ? (doc.createElementNS(XHTML_NS, 'span') as HTMLElement)
       : doc.createElement('span');
   button.setAttribute('role', 'button');
   button.setAttribute('tabindex', '0');
+  button.setAttribute('aria-haspopup', 'dialog');
+  button.setAttribute('aria-description', CHARACTER_NAME_DESCRIPTION);
+  button.setAttribute('aria-expanded', activeCharacterId === characterId ? 'true' : 'false');
   button.setAttribute(CHARACTER_NAME_ATTR, 'true');
   button.setAttribute(CHARACTER_ID_ATTR, characterId);
   button.textContent = surfaceText;
   return button;
+}
+
+/**
+ * Synchronizes `aria-expanded` across all annotated character name buttons in `doc`
+ * so buttons matching `activeCharacterId` expose `"true"` and all others expose `"false"`.
+ */
+export function syncActiveCharacterInDocument(doc: Document, activeCharacterId: string | null): void {
+  if (typeof doc.querySelectorAll !== 'function') {
+    return;
+  }
+  const normalized = normalizeActiveCharacterId(activeCharacterId);
+  const buttons = doc.querySelectorAll(CHARACTER_NAME_SELECTOR);
+  for (let i = 0; i < buttons.length; i += 1) {
+    const button = buttons[i];
+    if (!button || typeof button.setAttribute !== 'function') {
+      continue;
+    }
+    const buttonId = button.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '';
+    button.setAttribute('aria-expanded', normalized !== null && buttonId === normalized ? 'true' : 'false');
+  }
 }
 
 /**
@@ -321,7 +358,9 @@ export function unwrapCharacterNamesInDocument(doc: Document): number {
 export function annotateCharacterNamesInDocument(
   doc: Document,
   characters: readonly CharacterNameTarget[],
+  activeCharacterId: string | null = null,
 ): number {
+  const normalizedActiveId = normalizeActiveCharacterId(activeCharacterId);
   let focusedCharacter: { readonly id: string; readonly occurrence: number } | null = null;
   const activeEl = doc.activeElement;
   if (
@@ -397,7 +436,7 @@ export function annotateCharacterNamesInDocument(
       if (m.start > cursor) {
         fragment.appendChild(doc.createTextNode(text.slice(cursor, m.start)));
       }
-      const btn = createCharacterNameButton(doc, m.id, m.surface);
+      const btn = createCharacterNameButton(doc, m.id, m.surface, normalizedActiveId);
       if (focusedCharacter && m.id === focusedCharacter.id) {
         if (seenFocusedIdCount === focusedCharacter.occurrence) {
           buttonToRefocus = btn;
@@ -464,6 +503,7 @@ export interface CharacterNamesControllerOptions {
 export interface CharacterNamesController {
   handleDocumentLoaded(doc: Document, sectionIndex: number | undefined): void;
   setCharacterNames(characters: readonly CharacterNameTarget[]): void;
+  setActiveCharacterId(characterId: string | null): void;
   destroy(): void;
 }
 
@@ -473,6 +513,7 @@ export function createCharacterNamesController(
   const { onCharacterNameActivate, isClosed } = options;
   let currentCharacters: readonly CharacterNameTarget[] = [];
   let currentSignature = '';
+  let activeCharacterId: string | null = null;
 
   const loadedDocs = new Map<number, Document>();
   const docSignatures = new WeakMap<Document, string>();
@@ -606,9 +647,10 @@ export function createCharacterNamesController(
     attachDelegatedListener(doc);
     const previousSignature = docSignatures.get(doc) ?? '';
     if (previousSignature === currentSignature) {
+      syncActiveCharacterInDocument(doc, activeCharacterId);
       return;
     }
-    annotateCharacterNamesInDocument(doc, currentCharacters);
+    annotateCharacterNamesInDocument(doc, currentCharacters, activeCharacterId);
     docSignatures.set(doc, currentSignature);
   };
 
@@ -634,6 +676,20 @@ export function createCharacterNamesController(
     }
   };
 
+  const setActiveCharacterId = (characterId: string | null): void => {
+    if (isClosed()) {
+      return;
+    }
+    activeCharacterId = normalizeActiveCharacterId(characterId);
+    for (const doc of loadedDocs.values()) {
+      try {
+        syncActiveCharacterInDocument(doc, activeCharacterId);
+      } catch {
+        // Ignore updates on detached iframe documents
+      }
+    }
+  };
+
   const destroy = (): void => {
     clearPendingClick();
     for (const doc of loadedDocs.values()) {
@@ -646,11 +702,13 @@ export function createCharacterNamesController(
     loadedDocs.clear();
     currentCharacters = [];
     currentSignature = '';
+    activeCharacterId = null;
   };
 
   return {
     handleDocumentLoaded,
     setCharacterNames,
+    setActiveCharacterId,
     destroy,
   };
 }

@@ -391,6 +391,7 @@ export interface BookSession {
   clearHighlightSelection?(): void;
   setHighlights?(highlights: readonly HighlightAnnotation[]): void;
   setCharacterNames?(characters: readonly CharacterNameTarget[]): void;
+  setActiveCharacterName?(characterId: string | null): void;
   close(): Promise<void>;
 }
 
