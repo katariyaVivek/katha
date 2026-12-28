@@ -604,7 +604,7 @@ function tokenizeClause(
           start,
           end: i,
         });
-      } else if (PERSON_SIGNAL_VERBS.has(lower)) {
+      } else if (PERSON_SIGNAL_VERBS.has(lower) || AUXILIARY_ACTION_VERBS.has(lower)) {
         items.push({ kind: 'actionVerb', verb: lower, start, end: i });
       } else {
         items.push({ kind: 'word', lower, start, end: i });
