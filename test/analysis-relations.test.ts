@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { analyzeStory } from '../src/analysis/index.ts';
+import { analyzeCharactersPass } from '../src/analysis/characters.ts';
+import {
+  analyzeStory,
+  buildTurnBasedTalksToEdges,
+  extractCharacterRelations,
+  extractQuotations,
+} from '../src/analysis/index.ts';
+import { attributeQuotationsWithPairs } from '../src/analysis/quotations.ts';
 import type { CharacterRelation, DiscoveredCharacter } from '../src/analysis/index.ts';
 
 function findCharByName(
@@ -634,5 +641,213 @@ describe('no-spoiler property for character relations', () => {
         }
       }
     }
+  });
+});
+
+describe('turn-based talks-to edge builder and vocative/addressee merge', () => {
+  it('builds weighted edges from consecutive resolved turns in a three-person scene and drops uncorroborated single-turn edges', () => {
+    const text = [
+      'Clara Vance, Julian Novak, Captain Orlov, and Inspector Hale met in the map room.',
+      'Clara Vance unrolled the chart while Julian Novak, Captain Orlov, and Inspector Hale leaned over the table.',
+      '',
+      '"The north channel is clear," said Clara Vance.',
+      '"We should check the buoys first," said Julian Novak.',
+      '"The lantern boat sails at dawn," said Captain Orlov.',
+      '"Then we depart on the morning tide," said Clara Vance.',
+      '"I will bring the tide tables," said Julian Novak.',
+      '"I will signal the harbor watch," said Captain Orlov.',
+      '"Count me in at the quay," said Inspector Hale.',
+    ].join('\n');
+
+    const charPass = analyzeCharactersPass(text);
+    const quotes = extractQuotations(text);
+    const passResult = attributeQuotationsWithPairs(text, quotes, charPass);
+
+    const clara = findCharByName(charPass.characters, 'clara vance');
+    const julian = findCharByName(charPass.characters, 'julian novak');
+    const orlov = findCharByName(charPass.characters, 'captain orlov');
+    const hale = findCharByName(charPass.characters, 'inspector hale');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+    expect(hale).toBeDefined();
+
+    const turnEdges = buildTurnBasedTalksToEdges(
+      passResult.conversationTurns ?? [],
+      charPass.clusters,
+      { firstSpokeOffsets: passResult.firstHighSpokeOffsets },
+    );
+
+    const findTurnEdge = (idA: string, idB: string) => {
+      const [lo, hi] = idA < idB ? [idA, idB] : [idB, idA];
+      return turnEdges.find((e) => e.sourceCharacterId === lo && e.targetCharacterId === hi);
+    };
+
+    // Clara->Julian (2x) and Julian->Orlov (2x) occur twice in consecutive turns -> kept with weight 2
+    expect(findTurnEdge(clara!.id, julian!.id)?.count).toBe(2);
+    expect(findTurnEdge(julian!.id, orlov!.id)?.count).toBe(2);
+    // Orlov->Clara (1x) and Orlov->Hale (1x) occur only once and share no other conversation -> dropped
+    expect(findTurnEdge(orlov!.id, clara!.id)).toBeUndefined();
+    expect(findTurnEdge(orlov!.id, hale!.id)).toBeUndefined();
+  });
+
+  it('rescues a single consecutive turn when the pair shares another conversation elsewhere, without spoilers', () => {
+    const convOne = [
+      'Clara Vance, Julian Novak, and Captain Orlov stood by the pier.',
+      'Clara Vance checked the compass while Julian Novak and Captain Orlov watched the swell.',
+      '',
+      '"The wind is rising," said Clara Vance.',
+      '"Let us double the mooring lines," said Captain Orlov.',
+      '',
+    ].join('\n');
+
+    const convTwo = [
+      'CHAPTER TWO.',
+      '',
+      'Clara Vance, Julian Novak, and Captain Orlov met again at the lighthouse.',
+      '"The barometer is steady now," said Clara Vance.',
+      '"The fog is thinning to the east," said Julian Novak.',
+      '"Then we weigh anchor before noon," said Captain Orlov.',
+    ].join('\n');
+
+    const prefixCharPass = analyzeCharactersPass(convOne);
+    const prefixPass = attributeQuotationsWithPairs(
+      convOne,
+      extractQuotations(convOne),
+      prefixCharPass,
+    );
+    const prefixEdges = buildTurnBasedTalksToEdges(
+      prefixPass.conversationTurns ?? [],
+      prefixCharPass.clusters,
+      { firstSpokeOffsets: prefixPass.firstHighSpokeOffsets },
+    );
+    // In conversation 1 alone, Clara and Orlov have only 1 consecutive turn and 1 conversation -> dropped
+    expect(prefixEdges).toHaveLength(0);
+
+    const fullText = convOne + convTwo;
+    const fullCharPass = analyzeCharactersPass(fullText);
+    const fullPass = attributeQuotationsWithPairs(
+      fullText,
+      extractQuotations(fullText),
+      fullCharPass,
+    );
+    const fullEdges = buildTurnBasedTalksToEdges(
+      fullPass.conversationTurns ?? [],
+      fullCharPass.clusters,
+      { firstSpokeOffsets: fullPass.firstHighSpokeOffsets },
+    );
+
+    const clara = findCharByName(fullCharPass.characters, 'clara vance');
+    const orlov = findCharByName(fullCharPass.characters, 'captain orlov');
+    expect(clara).toBeDefined();
+    expect(orlov).toBeDefined();
+
+    const [lo, hi] = clara!.id < orlov!.id ? [clara!.id, orlov!.id] : [orlov!.id, clara!.id];
+    const rescued = fullEdges.find((e) => e.sourceCharacterId === lo && e.targetCharacterId === hi);
+    expect(rescued).toBeDefined();
+    expect(rescued!.count).toBe(1);
+    // Strict no-spoiler causality: rescued edge's evidenceOffset must lie in Conversation 2, not Conversation 1
+    expect(rescued!.evidenceOffset).toBeGreaterThanOrEqual(convOne.length);
+    expect(rescued!.evidenceOffset).toBeLessThan(fullText.length);
+  });
+
+  it('builds weighted talks-to edges for a confirmed first-person narrator scene', () => {
+    const text = [
+      'My name is Arthur Pendelton, and I waited at the harbor gate with Clara Vance.',
+      'Arthur Pendelton checked his pocket watch while Clara Vance folded the map.',
+      '',
+      '"Are the boats ready?" asked Clara Vance.',
+      '',
+      '"They are moored by the north jetty," said I.',
+      '',
+      '"Then we should board before dusk," said Clara Vance.',
+      '',
+      '"Lead the way," said I.',
+    ].join('\n');
+
+    const charPass = analyzeCharactersPass(text);
+    const passResult = attributeQuotationsWithPairs(text, extractQuotations(text), charPass);
+
+    const arthur = findCharByName(charPass.characters, 'arthur pendelton');
+    const clara = findCharByName(charPass.characters, 'clara vance');
+    expect(arthur).toBeDefined();
+    expect(clara).toBeDefined();
+
+    const turnEdges = buildTurnBasedTalksToEdges(
+      passResult.conversationTurns ?? [],
+      charPass.clusters,
+      { firstSpokeOffsets: passResult.firstHighSpokeOffsets },
+    );
+
+    const [lo, hi] = arthur!.id < clara!.id ? [arthur!.id, clara!.id] : [clara!.id, arthur!.id];
+    const narratorEdge = turnEdges.find(
+      (e) => e.sourceCharacterId === lo && e.targetCharacterId === hi,
+    );
+    expect(narratorEdge).toBeDefined();
+    // 4 alternating turns (Clara -> I -> Clara -> I) produce 3 consecutive transitions
+    expect(narratorEdge!.count).toBe(3);
+
+    const fullResult = analyzeStory({ text });
+    const mergedRel = findRelation(fullResult.relations, arthur!.id, clara!.id, 'talks-to');
+    expect(mergedRel).toBeDefined();
+    expect(mergedRel!.count).toBeGreaterThanOrEqual(3);
+  });
+
+  it('breaks consecutive-turn adjacency on unresolved turns and merges turn-based edges with vocative/addressee signals', () => {
+    const text = [
+      'Clara Vance, Julian Novak, and Captain Orlov met in the cabin.',
+      'Clara Vance opened the logbook while Julian Novak and Captain Orlov waited.',
+      '"Read the entry," said Clara Vance.',
+      '"We already did."',
+      '"Then sign the ledger, Captain Orlov," said Julian Novak.',
+    ].join('\n');
+
+    const charPass = analyzeCharactersPass(text);
+    const clara = findCharByName(charPass.characters, 'clara vance');
+    const julian = findCharByName(charPass.characters, 'julian novak');
+    const orlov = findCharByName(charPass.characters, 'captain orlov');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+
+    const claraIdx = charPass.clusters.findIndex((c) => c.id === clara!.id);
+    const julianIdx = charPass.clusters.findIndex((c) => c.id === julian!.id);
+    const orlovIdx = charPass.clusters.findIndex((c) => c.id === orlov!.id);
+
+    // Synthetic turns with an unresolved gap at turnIndex 1 (so turn 0 and turn 2 are NOT consecutive)
+    const turns = [
+      { conversationId: 1, turnIndex: 0, speakerClusterIndex: claraIdx, evidenceOffset: 120, confidence: 'high' as const },
+      { conversationId: 1, turnIndex: 2, speakerClusterIndex: julianIdx, evidenceOffset: 170, confidence: 'high' as const },
+      { conversationId: 1, turnIndex: 3, speakerClusterIndex: claraIdx, evidenceOffset: 190, confidence: 'high' as const },
+      { conversationId: 1, turnIndex: 4, speakerClusterIndex: julianIdx, evidenceOffset: 210, confidence: 'high' as const },
+    ];
+
+    const turnEdges = buildTurnBasedTalksToEdges(turns, charPass.clusters);
+    expect(turnEdges).toHaveLength(1);
+    // Only (2->3) and (3->4) are consecutive; (0->2) was separated by unresolved turn 1
+    expect(turnEdges[0]!.count).toBe(2);
+
+    // Merge turn-based edge (Clara <-> Julian) with a direct-explicit vocative/addressee pair (Julian -> Orlov)
+    const relations = extractCharacterRelations(
+      text,
+      charPass,
+      [
+        {
+          speakerClusterIndex: julianIdx,
+          addresseeClusterIndex: orlovIdx,
+          evidenceOffset: 200,
+          isDirectExplicit: true,
+        },
+      ],
+      undefined,
+      turns,
+    );
+
+    const claraJulian = findRelation(relations, clara!.id, julian!.id, 'talks-to');
+    const julianOrlov = findRelation(relations, julian!.id, orlov!.id, 'talks-to');
+    expect(claraJulian).toBeDefined();
+    expect(claraJulian!.count).toBe(2);
+    expect(julianOrlov).toBeDefined();
+    expect(julianOrlov!.count).toBe(1);
   });
 });

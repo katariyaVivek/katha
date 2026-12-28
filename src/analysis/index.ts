@@ -36,8 +36,13 @@ export {
   type ChapterSectionInfo,
   type ChapterSpan,
 } from './chapters.ts';
-export { extractQuotations } from './quotations.ts';
-export { extractCharacterRelations } from './relations.ts';
+export { extractQuotations, type ResolvedConversationTurn } from './quotations.ts';
+export {
+  buildTurnBasedTalksToEdges,
+  extractCharacterRelations,
+  type BuildTurnBasedTalksToEdgesOptions,
+  type TurnBasedTalksToEdge,
+} from './relations.ts';
 export {
   buildRelationshipMap,
   type RelationshipMap,
@@ -100,13 +105,14 @@ export function analyzeStoryWithQuotations(
   });
   const characterPass = analyzeCharactersPass(maskedText);
   const inputQuotations = input.quotations ?? extractQuotations(maskedText);
-  const { attributions: quotations, dialoguePairs, firstHighSpokeOffsets } =
+  const { attributions: quotations, dialoguePairs, conversationTurns, firstHighSpokeOffsets } =
     attributeQuotationsWithPairs(maskedText, inputQuotations, characterPass);
   const relations = extractCharacterRelations(
     maskedText,
     characterPass,
     dialoguePairs,
     firstHighSpokeOffsets,
+    conversationTurns,
   );
 
   const speakingCountById = new Map<string, number>();

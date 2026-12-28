@@ -1472,9 +1472,18 @@ export interface DialoguePairEvidence {
   readonly isDirectExplicit?: boolean;
 }
 
+export interface ResolvedConversationTurn {
+  readonly conversationId: number;
+  readonly turnIndex: number;
+  readonly speakerClusterIndex: number;
+  readonly evidenceOffset: number;
+  readonly confidence?: AttributionConfidence;
+}
+
 export interface QuotationAttributionPassResult {
   readonly attributions: QuotationAttribution[];
   readonly dialoguePairs: readonly DialoguePairEvidence[];
+  readonly conversationTurns?: readonly ResolvedConversationTurn[];
   readonly firstSpokeOffsets?: ReadonlyMap<number, number>;
   readonly firstHighSpokeOffsets?: ReadonlyMap<number, number>;
 }
@@ -1516,8 +1525,11 @@ export function attributeQuotationsWithPairs(
 
   const results = new Array<QuotationAttribution>(quotations.length);
   const dialoguePairs: DialoguePairEvidence[] = [];
+  const conversationTurns: ResolvedConversationTurn[] = [];
 
   // Causal conversation state
+  let conversationId = 0;
+  let conversationTurnIndex = 0;
   let lastSpeaker: number | null = null;
   let lastSpeakerWasBootstrap = false;
   let lastAddressee: number | null = null;
@@ -1738,6 +1750,8 @@ export function attributeQuotationsWithPairs(
     const coSpeakSceneBreak = idx === 0 || gapSincePrev > 2500 || hasExplicitSceneBreak;
 
     if (sceneBreak) {
+      conversationId += 1;
+      conversationTurnIndex = 0;
       lastSpeaker = null;
       lastSpeakerWasBootstrap = false;
       lastAddressee = null;
@@ -2515,6 +2529,14 @@ export function attributeQuotationsWithPairs(
         firstHighSpokeOffsets.set(resolvedState.clusterIndex, causalSpeakerOffset);
       }
 
+      conversationTurns.push({
+        conversationId,
+        turnIndex: conversationTurnIndex,
+        speakerClusterIndex: resolvedState.clusterIndex,
+        evidenceOffset: causalSpeakerOffset,
+        ...(attributionConfidence !== undefined ? { confidence: attributionConfidence } : {}),
+      });
+
       for (const addresseeClusterIndex of turnAddressees) {
         const speakerPromotedAt = clusters[resolvedState.clusterIndex]?.promotedAtOffset ?? firstStart;
         const addresseePromotedAt = clusters[addresseeClusterIndex]?.promotedAtOffset ?? firstStart;
@@ -2793,6 +2815,7 @@ export function attributeQuotationsWithPairs(
       }
     }
 
+    conversationTurnIndex += 1;
     lastAddressee = effectiveLastAddressee;
     lastAddresseeIsDirectExplicit = detectedAddresseeIsDirectExplicit;
     lastAddresseeVotedForNarrator = votedAddresseeForNarrator;
@@ -2802,5 +2825,11 @@ export function attributeQuotationsWithPairs(
     lastParagraphIdx = endParaIdx;
   }
 
-  return { attributions: results, dialoguePairs, firstSpokeOffsets, firstHighSpokeOffsets };
+  return {
+    attributions: results,
+    dialoguePairs,
+    conversationTurns,
+    firstSpokeOffsets,
+    firstHighSpokeOffsets,
+  };
 }

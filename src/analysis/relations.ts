@@ -11,7 +11,7 @@ import type {
   ClusterCausalInfo,
   ClusterSnapshot,
 } from './characters.ts';
-import type { DialoguePairEvidence } from './quotations.ts';
+import type { DialoguePairEvidence, ResolvedConversationTurn } from './quotations.ts';
 import type { InferredGender } from './resources.ts';
 import type { CharacterRelation, CharacterRelationKind } from './types.ts';
 
@@ -632,10 +632,239 @@ const ANONYMOUS_DEMOGRAPHIC_ROLE_RE =
 
 const SAINT_PREFIX_RE = /^(?:st\.?|saint)\s+/i;
 
+export interface TurnBasedTalksToEdge {
+  readonly sourceCharacterId: string;
+  readonly targetCharacterId: string;
+  readonly count: number;
+  readonly evidenceOffset: number;
+}
+
+export interface BuildTurnBasedTalksToEdgesOptions {
+  /** Causal first-verified-speaker offset map (when provided, both endpoints must be verified). */
+  readonly firstSpokeOffsets?: ReadonlyMap<number, number> | undefined;
+  /**
+   * When true (default), consecutive turns require non-low turn confidence (`high` or `medium`)
+   * so speculative turn-taking guesses do not introduce false-positive edges.
+   */
+  readonly requireNonLowTurnConfidence?: boolean | undefined;
+}
+
+function isNonDialogicClusterAtOffset(
+  clusters: readonly ClusterCausalInfo[],
+  clusterIndex: number,
+  offset: number,
+): boolean {
+  const cluster = clusters[clusterIndex];
+  if (!cluster || cluster.snapshots.length === 0) return false;
+  const firstSnap = cluster.snapshots[0]!;
+  if (firstSnap.offset > offset) return false;
+  const causalSnap = getCausalSnapshotAtOffset(clusters, clusterIndex, offset);
+  if (!causalSnap) return false;
+  const causalName = causalSnap.speakerName.trim();
+  if (causalName.length <= 2 || SAINT_PREFIX_RE.test(causalName)) {
+    return true;
+  }
+  if (!ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(firstSnap.speakerName)) return false;
+  // Only treat as anonymous demographic role if no named surface has joined the cluster by `offset`
+  return ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(causalSnap.speakerName);
+}
+
+/**
+ * Builds strictly causal `talks-to` edges from consecutive resolved turns within each
+ * conversation (`speaker(n)` to `speaker(n+1)` when they differ and both are resolved),
+ * weighted by consecutive-turn count.
+ *
+ * Drops single-occurrence edges (`count === 1`) when the pair never shares another
+ * conversation elsewhere (`sharedConversations < 2`). Each edge's `evidenceOffset` is
+ * the exact causal offset at which it first became eligible (second consecutive turn or
+ * second shared conversation), preserving bidirectional no-spoiler prefix invariance.
+ */
+export function buildTurnBasedTalksToEdges(
+  conversationTurns: readonly ResolvedConversationTurn[],
+  clusters: readonly ClusterCausalInfo[],
+  options: BuildTurnBasedTalksToEdgesOptions = {},
+): TurnBasedTalksToEdge[] {
+  if (conversationTurns.length < 2 || clusters.length === 0) {
+    return [];
+  }
+
+  const firstSpokeOffsets = options.firstSpokeOffsets;
+  const requireNonLowTurnConfidence = options.requireNonLowTurnConfidence ?? true;
+
+  interface PairTurnState {
+    readonly firstClusterIndex: number;
+    readonly secondClusterIndex: number;
+    consecutiveTurnCount: number;
+    readonly sharedConversations: Set<number>;
+    eligibleOffset: number | null;
+  }
+
+  const pairStates = new Map<string, PairTurnState>();
+  const getOrCreatePair = (a: number, b: number): PairTurnState => {
+    const lo = Math.min(a, b);
+    const hi = Math.max(a, b);
+    const key = `${lo}|${hi}`;
+    let state = pairStates.get(key);
+    if (!state) {
+      state = {
+        firstClusterIndex: lo,
+        secondClusterIndex: hi,
+        consecutiveTurnCount: 0,
+        sharedConversations: new Set<number>(),
+        eligibleOffset: null,
+      };
+      pairStates.set(key, state);
+    }
+    return state;
+  };
+
+  const resolveCausalPairOffset = (
+    clusterA: number,
+    clusterB: number,
+    rawOffset: number,
+  ): number | null => {
+    const infoA = clusters[clusterA];
+    const infoB = clusters[clusterB];
+    if (!infoA?.id || !infoB?.id || infoA.id === infoB.id) {
+      return null;
+    }
+    let effectiveOffset = rawOffset;
+    if (firstSpokeOffsets !== undefined) {
+      const firstA = firstSpokeOffsets.get(clusterA);
+      const firstB = firstSpokeOffsets.get(clusterB);
+      if (firstA === undefined || firstB === undefined) {
+        return null;
+      }
+      effectiveOffset = Math.max(effectiveOffset, firstA, firstB);
+    }
+    if (infoA.promotedAtOffset > effectiveOffset || infoB.promotedAtOffset > effectiveOffset) {
+      return null;
+    }
+    if (
+      isNonDialogicClusterAtOffset(clusters, clusterA, effectiveOffset) ||
+      isNonDialogicClusterAtOffset(clusters, clusterB, effectiveOffset)
+    ) {
+      return null;
+    }
+    return effectiveOffset;
+  };
+
+  let activeConvId = -1;
+  const speakersInCurrentConv = new Map<number, number>();
+  let prevTurn: ResolvedConversationTurn | null = null;
+
+  for (const turn of conversationTurns) {
+    if (turn.conversationId !== activeConvId) {
+      activeConvId = turn.conversationId;
+      speakersInCurrentConv.clear();
+      prevTurn = null;
+    }
+
+    const turnEligibleForConfidence =
+      !requireNonLowTurnConfidence ||
+      turn.confidence === undefined ||
+      turn.confidence === 'high' ||
+      turn.confidence === 'medium';
+
+    // Record shared conversation membership causally with any other resolved speaker already in this conversation
+    if (turnEligibleForConfidence) {
+      for (const [otherCluster, otherOffset] of speakersInCurrentConv) {
+        if (otherCluster === turn.speakerClusterIndex) continue;
+        const effectiveOffset = resolveCausalPairOffset(
+          turn.speakerClusterIndex,
+          otherCluster,
+          Math.max(turn.evidenceOffset, otherOffset),
+        );
+        if (effectiveOffset === null) continue;
+        const pair = getOrCreatePair(turn.speakerClusterIndex, otherCluster);
+        pair.sharedConversations.add(turn.conversationId);
+        if (
+          pair.eligibleOffset === null &&
+          pair.consecutiveTurnCount >= 1 &&
+          pair.sharedConversations.size >= 2
+        ) {
+          pair.eligibleOffset = effectiveOffset;
+        }
+      }
+      if (!speakersInCurrentConv.has(turn.speakerClusterIndex)) {
+        speakersInCurrentConv.set(turn.speakerClusterIndex, turn.evidenceOffset);
+      }
+    }
+
+    // Record consecutive resolved turn transition (turn n -> turn n+1 in the same conversation)
+    if (
+      prevTurn !== null &&
+      prevTurn.conversationId === turn.conversationId &&
+      turn.turnIndex === prevTurn.turnIndex + 1 &&
+      prevTurn.speakerClusterIndex !== turn.speakerClusterIndex
+    ) {
+      const prevEligibleForConfidence =
+        !requireNonLowTurnConfidence ||
+        prevTurn.confidence === undefined ||
+        prevTurn.confidence === 'high' ||
+        prevTurn.confidence === 'medium';
+
+      if (turnEligibleForConfidence && prevEligibleForConfidence) {
+        const effectiveOffset = resolveCausalPairOffset(
+          prevTurn.speakerClusterIndex,
+          turn.speakerClusterIndex,
+          Math.max(prevTurn.evidenceOffset, turn.evidenceOffset),
+        );
+        if (effectiveOffset !== null) {
+          const pair = getOrCreatePair(prevTurn.speakerClusterIndex, turn.speakerClusterIndex);
+          pair.consecutiveTurnCount += 1;
+          pair.sharedConversations.add(turn.conversationId);
+          if (
+            pair.eligibleOffset === null &&
+            (pair.consecutiveTurnCount >= 2 || pair.sharedConversations.size >= 2)
+          ) {
+            pair.eligibleOffset = effectiveOffset;
+          }
+        }
+      }
+    }
+
+    prevTurn = turn;
+  }
+
+  const edges: TurnBasedTalksToEdge[] = [];
+  for (const state of pairStates.values()) {
+    // Drop edges seen only once when the pair never shares a conversation elsewhere
+    if (state.consecutiveTurnCount === 0 || state.eligibleOffset === null) {
+      continue;
+    }
+    if (state.consecutiveTurnCount === 1 && state.sharedConversations.size < 2) {
+      continue;
+    }
+    const idA = clusters[state.firstClusterIndex]?.id;
+    const idB = clusters[state.secondClusterIndex]?.id;
+    if (!idA || !idB || idA === idB) continue;
+    const [sourceCharacterId, targetCharacterId] = idA < idB ? [idA, idB] : [idB, idA];
+    edges.push({
+      sourceCharacterId,
+      targetCharacterId,
+      count: state.consecutiveTurnCount,
+      evidenceOffset: state.eligibleOffset,
+    });
+  }
+
+  edges.sort((a, b) => {
+    if (a.evidenceOffset !== b.evidenceOffset) {
+      return a.evidenceOffset - b.evidenceOffset;
+    }
+    if (a.sourceCharacterId !== b.sourceCharacterId) {
+      return a.sourceCharacterId.localeCompare(b.sourceCharacterId);
+    }
+    return a.targetCharacterId.localeCompare(b.targetCharacterId);
+  });
+
+  return edges;
+}
+
 /**
  * Extracts character relations strictly from the analyzed text prefix:
  * - explicit kinship and role words adjacent to two names
- * - speaker-addressee pairs from attributed quotations and vocatives
+ * - `talks-to` pairs merged from consecutive resolved conversation turns and vocative/addressee signals
  * - paragraph co-mentions between discovered characters
  */
 export function extractCharacterRelations(
@@ -643,6 +872,7 @@ export function extractCharacterRelations(
   characterPass: CharacterAnalysisPass,
   dialoguePairs: readonly DialoguePairEvidence[],
   firstSpokeOffsets?: ReadonlyMap<number, number>,
+  conversationTurns?: readonly ResolvedConversationTurn[],
 ): CharacterRelation[] {
   const { mentions, clusters } = characterPass;
   if (!text || clusters.length === 0) {
@@ -651,25 +881,66 @@ export function extractCharacterRelations(
 
   const accumulators = new Map<string, MutableRelationAccumulator>();
 
-  // Identify non-dialogic endpoints (anonymous demographic role phrases like "the young man",
-  // 1-2 character fragments, and "St./Saint ..." titles) using only the causal snapshot at `offset`.
-  const isNonDialogicClusterAtOffset = (clusterIndex: number, offset: number): boolean => {
-    const cluster = clusters[clusterIndex];
-    if (!cluster || cluster.snapshots.length === 0) return false;
-    const firstSnap = cluster.snapshots[0]!;
-    if (firstSnap.offset > offset) return false;
-    const causalSnap = getCausalSnapshotAtOffset(clusters, clusterIndex, offset);
-    if (!causalSnap) return false;
-    const causalName = causalSnap.speakerName.trim();
-    if (causalName.length <= 2 || SAINT_PREFIX_RE.test(causalName)) {
-      return true;
+  // 1a. Consecutive resolved turns within one conversation (`talks-to`, primary turn-based source)
+  const mergedTalksTo = new Map<
+    string,
+    {
+      readonly sourceCharacterId: string;
+      readonly targetCharacterId: string;
+      turnCount: number;
+      addrCount: number;
+      evidenceOffset: number;
     }
-    if (!ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(firstSnap.speakerName)) return false;
-    // Only treat as anonymous demographic role if no named surface has joined the cluster by `offset`
-    return ANONYMOUS_DEMOGRAPHIC_ROLE_RE.test(causalSnap.speakerName);
+  >();
+
+  const upsertTalksTo = (
+    idA: string,
+    idB: string,
+    sourceKind: 'turn' | 'addr',
+    countDelta: number,
+    evidenceOffset: number,
+  ): void => {
+    if (idA === idB) return;
+    const [firstId, secondId] = idA < idB ? [idA, idB] : [idB, idA];
+    const key = `${firstId}|${secondId}`;
+    const existing = mergedTalksTo.get(key);
+    if (!existing) {
+      mergedTalksTo.set(key, {
+        sourceCharacterId: firstId,
+        targetCharacterId: secondId,
+        turnCount: sourceKind === 'turn' ? countDelta : 0,
+        addrCount: sourceKind === 'addr' ? countDelta : 0,
+        evidenceOffset,
+      });
+    } else {
+      if (sourceKind === 'turn') {
+        existing.turnCount += countDelta;
+      } else {
+        existing.addrCount += countDelta;
+      }
+      if (evidenceOffset < existing.evidenceOffset) {
+        existing.evidenceOffset = evidenceOffset;
+      }
+    }
   };
 
-  // 1. Speaker-addressee dialogue pairs (`talks-to`)
+  if (conversationTurns && conversationTurns.length > 0) {
+    const turnEdges = buildTurnBasedTalksToEdges(conversationTurns, clusters, {
+      firstSpokeOffsets,
+      requireNonLowTurnConfidence: true,
+    });
+    for (const edge of turnEdges) {
+      upsertTalksTo(
+        edge.sourceCharacterId,
+        edge.targetCharacterId,
+        'turn',
+        edge.count,
+        edge.evidenceOffset,
+      );
+    }
+  }
+
+  // 1b. Existing vocative, addressee, and scene dialogue pairs (`talks-to`, second source)
   for (const pair of dialoguePairs) {
     const speakerCluster = clusters[pair.speakerClusterIndex];
     const addresseeCluster = clusters[pair.addresseeClusterIndex];
@@ -694,27 +965,35 @@ export function extractCharacterRelations(
       continue;
     }
     if (
-      isNonDialogicClusterAtOffset(pair.speakerClusterIndex, effectiveOffset) ||
-      isNonDialogicClusterAtOffset(pair.addresseeClusterIndex, effectiveOffset)
+      isNonDialogicClusterAtOffset(clusters, pair.speakerClusterIndex, effectiveOffset) ||
+      isNonDialogicClusterAtOffset(clusters, pair.addresseeClusterIndex, effectiveOffset)
     ) {
       continue;
     }
-    recordRelation(
-      accumulators,
-      speakerCluster.id,
-      addresseeCluster.id,
-      'talks-to',
-      'talks with',
-      effectiveOffset,
-    );
-    recordRelation(
-      accumulators,
-      addresseeCluster.id,
-      speakerCluster.id,
-      'talks-to',
-      'talks with',
-      effectiveOffset,
-    );
+    upsertTalksTo(speakerCluster.id, addresseeCluster.id, 'addr', 1, effectiveOffset);
+  }
+
+  // Emit merged symmetric `talks-to` relations with monotonic weight = max(turnCount, addrCount)
+  for (const entry of mergedTalksTo.values()) {
+    const mergedCount = Math.max(1, entry.turnCount, entry.addrCount);
+    const fwdKey = `${entry.sourceCharacterId}|${entry.targetCharacterId}|talks-to|talks with`;
+    const revKey = `${entry.targetCharacterId}|${entry.sourceCharacterId}|talks-to|talks with`;
+    accumulators.set(fwdKey, {
+      sourceCharacterId: entry.sourceCharacterId,
+      targetCharacterId: entry.targetCharacterId,
+      kind: 'talks-to',
+      label: 'talks with',
+      count: mergedCount,
+      evidenceOffset: entry.evidenceOffset,
+    });
+    accumulators.set(revKey, {
+      sourceCharacterId: entry.targetCharacterId,
+      targetCharacterId: entry.sourceCharacterId,
+      kind: 'talks-to',
+      label: 'talks with',
+      count: mergedCount,
+      evidenceOffset: entry.evidenceOffset,
+    });
   }
 
   // 2. Group mentions by paragraph for co-mentions (`appears-with`) and explicit patterns
