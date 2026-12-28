@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { analyzeStory, discoverCharacters } from '../src/analysis/index.ts';
+import { PERSON_SIGNAL_VERBS } from '../src/analysis/resources.ts';
 import type { DiscoveredCharacter } from '../src/analysis/index.ts';
 
 function allNamesOf(character: DiscoveredCharacter): Set<string> {
@@ -453,5 +454,126 @@ describe('no-spoiler property for character discovery', () => {
         }
       }
     }
+  });
+
+  it('excludes generic auxiliary and copular verbs from PERSON_SIGNAL_VERBS and does not promote nouns on them', () => {
+    for (const aux of ['had', 'was', 'were', 'could', 'would', 'should', 'did']) {
+      expect(PERSON_SIGNAL_VERBS.has(aux)).toBe(false);
+    }
+
+    const text = [
+      'Northmere was quiet under the autumn mist.',
+      'Northmere had stone arches that could weather any gale.',
+      'People believed Northmere would stand forever, and Northmere did remain unbroken.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    expect(characters.some((c) => allNamesOf(c).has('northmere'))).toBe(false);
+  });
+
+  it('gates untitled single-word unknown names on speech, strong person-action, or vocative evidence', () => {
+    const bareOnly = [
+      'The travelers discussed Duskhollow before sunset.',
+      'Every map marked Duskhollow near the western ridge.',
+    ].join(' ');
+    expect(discoverCharacters(bareOnly)).toEqual([]);
+
+    const withSpeechVerb = [
+      'The travelers met Kestrel at the gate.',
+      '"Hold fast," Kestrel replied calmly.',
+    ].join(' ');
+    const speechChars = discoverCharacters(withSpeechVerb);
+    expect(speechChars.some((c) => allNamesOf(c).has('kestrel'))).toBe(true);
+
+    const withActionVerb = [
+      'Everyone trusted Valen with the keys.',
+      'Valen nodded and stepped onto the deck.',
+    ].join(' ');
+    const actionChars = discoverCharacters(withActionVerb);
+    expect(actionChars.some((c) => allNamesOf(c).has('valen'))).toBe(true);
+
+    const withVocative = [
+      'Everyone waited for Orin near the pier.',
+      '"Orin, bring the compass!" shouted the pilot.',
+    ].join(' ');
+    const vocativeChars = discoverCharacters(withVocative);
+    expect(vocativeChars.some((c) => allNamesOf(c).has('orin'))).toBe(true);
+  });
+
+  it('filters vocative lead-ins and hyphenated stopword compounds from forming spurious multi-word names', () => {
+    const text = [
+      'Clara Vance waited by the window while Julian Novak packed the charts.',
+      '"Dearest Clara, please bring the compass!" said Julian Novak.',
+      '"Darling Julian, do not forget the lantern!" replied Clara Vance.',
+      '"Darling, wait a moment!" called Julian Novak.',
+      'Cold-hearted Clara refused to yield, and To-day Novak checked the barometer.',
+      'Anne-Marie Laurent greeted Clara Vance at the pier, and Anne-Marie Laurent smiled.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const allMainAndAliases = characters.flatMap((c) => [c.mainName, ...c.aliases]);
+
+    expect(allMainAndAliases.some((n) => /^dearest\b/i.test(n))).toBe(false);
+    expect(allMainAndAliases.some((n) => /^darling\b/i.test(n))).toBe(false);
+    expect(allMainAndAliases.some((n) => /^cold-hearted\b/i.test(n))).toBe(false);
+    expect(allMainAndAliases.some((n) => /^to-day\b/i.test(n))).toBe(false);
+    expect(characters.some((c) => allNamesOf(c).has('anne-marie laurent'))).toBe(true);
+  });
+
+  it('upgrades bare surname speaker names only once a full name is corroborated without letting rare surfaces override primary speaker names', () => {
+    const uncorroborated = [
+      'Clara waited at the pier while Clara checked the tide.',
+      'Clara smiled and Clara waved to the boat.',
+      'Clara looked across the bay.',
+      '"Wait," said Miss Clara.',
+    ].join(' ');
+    const uncorroboratedAnalysis = analyzeStory({ text: uncorroborated });
+    expect(uncorroboratedAnalysis.characters).toHaveLength(1);
+    expect(uncorroboratedAnalysis.quotations).toHaveLength(1);
+    expect(uncorroboratedAnalysis.quotations[0]!.speaker).toBe('Clara');
+
+    const corroborated = [
+      'Novak studied the barometer. Novak adjusted the lens. Novak checked the compass.',
+      'Novak frowned at the clouds. Novak stepped outside. Novak watched the pier.',
+      'Julian Novak spoke first. Julian Novak lit the lamp. Julian Novak raised the flag.',
+      'Julian Novak signed the log. Julian Novak closed the ledger.',
+      '"The storm is passing," said Novak.',
+    ].join(' ');
+    const analysis = analyzeStory({ text: corroborated });
+    const julian = analysis.characters.find((c) => allNamesOf(c).has('julian novak'));
+    expect(julian).toBeDefined();
+    expect(julian!.mainName).toBe('Julian Novak');
+    const lastQuote = analysis.quotations[analysis.quotations.length - 1];
+    expect(lastQuote?.speaker).toBe('Julian Novak');
+  });
+
+  it('preserves causal prefix invariance when later text corroborates a fuller speaker name', () => {
+    const prefix = [
+      'Novak studied the barometer and Novak nodded.',
+      '"The tide is rising," said Novak.',
+      'Novak checked the compass again.',
+    ].join(' ');
+    const suffix = [
+      ' Julian Novak lit the lamp. Julian Novak raised the flag.',
+      ' Julian Novak signed the log. Julian Novak closed the ledger.',
+      ' Julian Novak stepped outside.',
+      ' "All clear now," said Novak.',
+    ].join('');
+
+    const prefixAnalysis = analyzeStory({ text: prefix });
+    const fullAnalysis = analyzeStory({ text: prefix + suffix });
+
+    expect(prefixAnalysis.characters).toHaveLength(1);
+    const prefixChar = prefixAnalysis.characters[0]!;
+    const fullChar = fullAnalysis.characters.find((c) => c.id === prefixChar.id);
+    expect(fullChar).toBeDefined();
+    expect(fullChar!.firstAppearanceOffset).toBe(prefixChar.firstAppearanceOffset);
+    expect(fullChar!.mainName).toBe('Julian Novak');
+
+    // The earlier quote in the prefix must retain its exact causal speaker from prefix-only analysis
+    expect(prefixAnalysis.quotations).toHaveLength(1);
+    expect(fullAnalysis.quotations).toHaveLength(2);
+    expect(fullAnalysis.quotations[0]!.speaker).toBe(prefixAnalysis.quotations[0]!.speaker);
+    expect(fullAnalysis.quotations[1]!.speaker).toBe('Julian Novak');
   });
 });
