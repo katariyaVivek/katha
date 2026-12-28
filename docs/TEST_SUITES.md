@@ -413,10 +413,12 @@ complete cleanly across all 28 novels (a failure in either phase leaves no parti
   character recall against `character_info.csv` (`Main Name` or any listed alias matched by a discovered character)
   across all 28 novels, the 25 development novels, and the 3 held-out novels.
 - **`pdnc.characterPrecision`**, **`pdnc.characterPrecision.dev`**, **`pdnc.characterPrecision.heldOut`**: micro-averaged
-  cluster-level character precision (valid discovered clusters divided by total discovered clusters) across all 28
+  cluster-level character precision (unique valid discovered clusters divided by total discovered clusters) across all 28
   novels, the 25 development novels, and the 3 held-out novels. A discovered character cluster counts as valid only when
-  its normalized `mainName` and `aliases` resolve to exactly one distinct ground-truth character ID; clusters matching
-  zero characters (noise) or multiple characters (conflation) count as false positives.
+  its normalized `mainName` and `aliases` resolve to exactly one distinct ground-truth character ID, and each canonical
+  ground-truth character ID counts at most once; clusters matching zero characters (noise), multiple characters
+  (conflation), or an already-matched ground-truth character (additional duplicate/split clusters) remain in the
+  denominator and count as false positives.
 - **`pdnc.characterF1`**, **`pdnc.characterF1.dev`**, **`pdnc.characterF1.heldOut`**: harmonic mean of
   `pdnc.characterPrecision` and `pdnc.characterRecall` across overall, development, and held-out splits.
 - **`pdnc.mapEdgeAgreement`**, **`pdnc.mapEdgeAgreement.dev`**, **`pdnc.mapEdgeAgreement.heldOut`**: micro-averaged

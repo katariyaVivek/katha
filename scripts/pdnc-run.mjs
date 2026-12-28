@@ -328,8 +328,8 @@ export function scoreNovel({
 
   const discoveredNames = new Set();
   const discoveredCharIdToCanonicalId = new Map();
+  const validCanonicalIds = new Set();
   let discoveredCharacters = 0;
-  let validCharacterClusters = 0;
   for (const character of analysisResult?.characters ?? []) {
     if (!character) continue;
     discoveredCharacters += 1;
@@ -350,13 +350,16 @@ export function scoreNovel({
     }
 
     if (matchedGroundTruthIds.size === 1) {
-      validCharacterClusters += 1;
       const [canonicalId] = matchedGroundTruthIds;
-      if (typeof character.id === 'string' && canonicalId !== undefined) {
-        discoveredCharIdToCanonicalId.set(character.id, canonicalId);
+      if (canonicalId !== undefined) {
+        validCanonicalIds.add(canonicalId);
+        if (typeof character.id === 'string') {
+          discoveredCharIdToCanonicalId.set(character.id, canonicalId);
+        }
       }
     }
   }
+  const validCharacterClusters = validCanonicalIds.size;
 
   let recalledCharacters = 0;
   for (const character of characters) {

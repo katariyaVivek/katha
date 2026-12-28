@@ -4,8 +4,10 @@ import {
   annotateCharacterNamesInDocument,
   CHARACTER_ID_ATTR,
   CHARACTER_NAME_ATTR,
+  CHARACTER_NAME_DESCRIPTION,
   CHARACTER_NAME_SELECTOR,
   createCharacterNamesController,
+  syncActiveCharacterInDocument,
   unwrapCharacterNamesInDocument,
 } from './foliate-character-names';
 import * as CFI from './vendor/foliate-js/epubcfi.js';
@@ -781,5 +783,142 @@ describe('foliate-character-names', () => {
     expect(updatedJimButtons[0]!.focus).not.toHaveBeenCalled();
     expect(updatedJimButtons[1]!.focus).toHaveBeenCalledTimes(1);
     expect(updatedJimButtons[1]!.focus).toHaveBeenCalledWith({ preventScroll: true });
+  });
+
+  it('sets aria-haspopup, aria-description, and default aria-expanded="false" on generated buttons and cleans up on unwrap', () => {
+    const doc = new MockDocument();
+    const p = doc.createElement('p');
+    p.textContent = 'Jim Hawkins spoke with Billy Bones, and Hawkins nodded.';
+    doc.body.appendChild(p);
+
+    const count = annotateCharacterNamesInDocument(doc as unknown as Document, SAMPLE_CHARACTERS);
+    expect(count).toBe(3);
+
+    const buttons = doc.querySelectorAll(CHARACTER_NAME_SELECTOR);
+    expect(buttons).toHaveLength(3);
+    for (const btn of buttons) {
+      expect(btn.getAttribute('role')).toBe('button');
+      expect(btn.getAttribute('tabindex')).toBe('0');
+      expect(btn.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(btn.getAttribute('aria-description')).toBe(CHARACTER_NAME_DESCRIPTION);
+      expect(btn.getAttribute('aria-expanded')).toBe('false');
+    }
+
+    // Direct sync helper toggles matching occurrences only
+    syncActiveCharacterInDocument(doc as unknown as Document, 'char-jim');
+    expect(buttons.map((b) => [b.textContent, b.getAttribute('aria-expanded')])).toEqual([
+      ['Jim Hawkins', 'true'],
+      ['Billy Bones', 'false'],
+      ['Hawkins', 'true'],
+    ]);
+
+    // Unwrapping removes all buttons and leaves no orphaned ARIA nodes or text changes
+    expect(unwrapCharacterNamesInDocument(doc as unknown as Document)).toBe(3);
+    expect(doc.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(0);
+    expect(doc.body.textContent).toBe('Jim Hawkins spoke with Billy Bones, and Hawkins nodded.');
+    expect(p.childNodes).toHaveLength(1);
+  });
+
+  it('synchronizes aria-expanded across multiple loaded chapter documents and preserves it across re-annotation', () => {
+    const controller = createCharacterNamesController({
+      isClosed: () => false,
+    });
+
+    const doc0 = new MockDocument();
+    const p0 = doc0.createElement('p');
+    p0.textContent = 'Jim Hawkins met Billy Bones, then Hawkins ran.';
+    doc0.body.appendChild(p0);
+
+    const doc1 = new MockDocument();
+    const p1 = doc1.createElement('p');
+    p1.textContent = 'Billy Bones glared at Jim Hawkins.';
+    doc1.body.appendChild(p1);
+
+    controller.handleDocumentLoaded(doc0 as unknown as Document, 0);
+    controller.handleDocumentLoaded(doc1 as unknown as Document, 1);
+    controller.setCharacterNames(SAMPLE_CHARACTERS);
+
+    const getExpandedStates = (d: MockDocument) =>
+      d.querySelectorAll(CHARACTER_NAME_SELECTOR).map((b) => [
+        b.getAttribute(CHARACTER_ID_ATTR),
+        b.getAttribute('aria-expanded'),
+      ]);
+
+    expect(getExpandedStates(doc0)).toEqual([
+      ['char-jim', 'false'],
+      ['char-bones', 'false'],
+      ['char-jim', 'false'],
+    ]);
+    expect(getExpandedStates(doc1)).toEqual([
+      ['char-bones', 'false'],
+      ['char-jim', 'false'],
+    ]);
+
+    // Opening Jim Hawkins expands all occurrences across both documents
+    controller.setActiveCharacterId('char-jim');
+    expect(getExpandedStates(doc0)).toEqual([
+      ['char-jim', 'true'],
+      ['char-bones', 'false'],
+      ['char-jim', 'true'],
+    ]);
+    expect(getExpandedStates(doc1)).toEqual([
+      ['char-bones', 'false'],
+      ['char-jim', 'true'],
+    ]);
+
+    // Newly loaded chapter document inherits the active character expanded state
+    const doc2 = new MockDocument();
+    const p2 = doc2.createElement('p');
+    p2.textContent = 'Jim Hawkins and Dr. Livesey arrived.';
+    doc2.body.appendChild(p2);
+    controller.handleDocumentLoaded(doc2 as unknown as Document, 2);
+    expect(getExpandedStates(doc2)).toEqual([
+      ['char-jim', 'true'],
+      ['char-livesey', 'false'],
+    ]);
+
+    // Switching active character updates all documents
+    controller.setActiveCharacterId('char-bones');
+    expect(getExpandedStates(doc0)).toEqual([
+      ['char-jim', 'false'],
+      ['char-bones', 'true'],
+      ['char-jim', 'false'],
+    ]);
+    expect(getExpandedStates(doc1)).toEqual([
+      ['char-bones', 'true'],
+      ['char-jim', 'false'],
+    ]);
+    expect(getExpandedStates(doc2)).toEqual([
+      ['char-jim', 'false'],
+      ['char-livesey', 'false'],
+    ]);
+
+    // Re-annotating while a character is active preserves aria-expanded
+    controller.setCharacterNames([
+      ...SAMPLE_CHARACTERS,
+      { id: 'char-silver', mainName: 'Long John Silver', aliases: [] },
+    ]);
+    expect(getExpandedStates(doc0)).toEqual([
+      ['char-jim', 'false'],
+      ['char-bones', 'true'],
+      ['char-jim', 'false'],
+    ]);
+
+    // Closing resets all buttons to aria-expanded="false"
+    controller.setActiveCharacterId(null);
+    expect(getExpandedStates(doc0)).toEqual([
+      ['char-jim', 'false'],
+      ['char-bones', 'false'],
+      ['char-jim', 'false'],
+    ]);
+    expect(getExpandedStates(doc1)).toEqual([
+      ['char-bones', 'false'],
+      ['char-jim', 'false'],
+    ]);
+
+    controller.destroy();
+    expect(doc0.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(0);
+    expect(doc1.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(0);
+    expect(doc2.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(0);
   });
 });
