@@ -82,8 +82,8 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 62.9% (`0.628882`) | 66.7% (`0.666938`) | 29.7% (`0.29745`) | 41.1% (`0.411413`) | 43.9% (`0.438609`) |
-| Dev | 25 | 62.1% (`0.621102`) | 67.3% (`0.672962`) | 28.3% (`0.282718`) | 39.8% (`0.398164`) | 44.7% (`0.447384`) |
+| **Overall** | 28 | 63.2% (`0.632275`) | 66.7% (`0.666938`) | 29.8% (`0.298253`) | 41.2% (`0.41218`) | 43.9% (`0.438914`) |
+| Dev | 25 | 62.5% (`0.624805`) | 67.3% (`0.672962`) | 28.4% (`0.283555`) | 39.9% (`0.398993`) | 44.8% (`0.447727`) |
 | Held-out | 3 | 71.4% (`0.714102`) | 64.0% (`0.63964`) | 41.4% (`0.413669`) | 50.2% (`0.502415`) | 35.3% (`0.35272`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
@@ -115,7 +115,7 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 77.8% | `0.777968` |
 | The Sign Of The Four (`TheSignOfTheFour`) | held-out | 62.8% | `0.628125` |
 | The Sport Of The Gods (`TheSportOfTheGods`) | dev | 53.1% | `0.53125` |
-| The Sun Also Rises (`TheSunAlsoRises`) | dev | 47.6% | `0.475862` |
+| The Sun Also Rises (`TheSunAlsoRises`) | dev | 52.4% | `0.524138` |
 | Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 70.8% | `0.708` |
 | Winnie The Pooh (`WinnieThePooh`) | dev | 69.7% | `0.697383` |
 
