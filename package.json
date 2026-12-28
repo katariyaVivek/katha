@@ -17,7 +17,7 @@
     "check": "npm run typecheck && npm run test && npm run deps:licenses && npm run check:pdnc && vite build",
     "check:pdnc": "node scripts/check-pdnc-leakage.mjs",
     "deps:licenses": "node scripts/check-licenses.mjs",
-    "deps:audit": "npm audit --audit-level=moderate",
+    "deps:audit": "npm audit --audit-level=low",
     "e2e": "PW_EXPERIMENTAL_SERVICE_WORKER_NETWORK_EVENTS=1 playwright test",
     "bench:open": "node scripts/bench-open.mjs",
     "lighthouse": "node scripts/lighthouse-run.mjs",
