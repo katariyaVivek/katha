@@ -848,8 +848,11 @@ main#app:focus-visible {
 }
 
 .reader-menu-item[aria-disabled='true'] {
-  opacity: 0.55;
   cursor: not-allowed;
+}
+
+.reader-menu-item[aria-disabled='true']:not([aria-busy='true']) {
+  opacity: 0.55;
 }
 
 .reader-menu-icon {
@@ -5488,6 +5491,13 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     background: ButtonFace;
     border: 1.5px solid transparent;
   }
+  .reader-menu-item[aria-disabled='true'],
+  .reader-menu-item[aria-disabled='true']:not([aria-busy='true']) {
+    opacity: 1;
+  }
+  .reader-menu-item[aria-disabled='true']:not([aria-busy='true']):not(:focus-visible) {
+    color: GrayText;
+  }
   .reader-menu-item:hover:not([aria-disabled='true']),
   .reader-menu-item:focus-visible {
     forced-color-adjust: none;
@@ -5496,9 +5506,9 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     background: rgb(from Highlight r g b / 1);
     border-color: Highlight;
   }
-  .reader-menu-item[aria-disabled='true'] {
-    color: GrayText;
-    opacity: 1;
+  .reader-menu-item:focus-visible {
+    outline: 2px solid HighlightText;
+    outline-offset: -3px;
   }
   .reader-menu-group-label,
   .reader-menu-hint {

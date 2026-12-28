@@ -1353,9 +1353,10 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     try {
       await openSampleBook(page);
 
-      // 1. Default disabled state exposes tooltip + visually hidden aria-describedby hint
+      // 1. Default disabled state exposes tooltip, aria-describedby hint, and visible inline hint
       await openMoreMenu(page);
       const illustrateButton = page.locator('#illustrate-scene-button');
+      const inlineHint = page.locator('#illustrate-scene-disabled-hint');
       await expect(illustrateButton).toHaveAttribute('aria-disabled', 'true');
       await expect(illustrateButton).not.toHaveAttribute('aria-busy', 'true');
       await expect(illustrateButton).toHaveText('Illustrate this scene');
@@ -1367,6 +1368,23 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       await expect(page.locator('#illustrate-scene-hint')).toContainText(
         /Configure an image API key in Reading settings under AI and Illustrations/i,
       );
+      await expect(inlineHint).toBeVisible();
+      await expect(inlineHint).toContainText(
+        /Configure an image API key in Reading settings under AI and Illustrations/i,
+      );
+
+      // Activating disabled illustrate button via click or keyboard announces guidance without closing menu
+      await illustrateButton.click({ force: true });
+      await expect(page.locator('#reader-more-menu')).toBeVisible();
+      await expect(page.locator('#status-region')).toContainText(
+        /Configure an image API key in Reading settings under AI and Illustrations/i,
+      );
+      await illustrateButton.focus();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#reader-more-menu')).toBeVisible();
+      await expect(page.locator('#status-region')).toContainText(
+        /Configure an image API key in Reading settings under AI and Illustrations/i,
+      );
 
       await runAxeScan(page, testInfo, 'More menu with disabled illustrate button hint');
 
@@ -1374,11 +1392,12 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       await page.keyboard.press('Escape');
       await enableIllustrationsInSettings(page);
 
-      // Enabled state clears tooltip and aria-describedby
+      // Enabled state clears tooltip, aria-describedby, and hides inline hint
       await openMoreMenu(page);
       await expect(illustrateButton).not.toHaveAttribute('aria-disabled', 'true');
       await expect(illustrateButton).not.toHaveAttribute('title', /.+/);
       await expect(illustrateButton).not.toHaveAttribute('aria-describedby', /.+/);
+      await expect(inlineHint).toBeHidden();
 
       // 2. Trigger illustration -> announces start, sets aria-busy="true", aria-disabled="true", label "Illustrating…"
       await illustrateButton.click();
@@ -1389,6 +1408,14 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       await expect(illustrateButton).toHaveAttribute('aria-busy', 'true');
       await expect(illustrateButton).toHaveAttribute('aria-disabled', 'true');
       await expect(illustrateButton).toHaveText('Illustrating…');
+      await expect(inlineHint).toBeHidden();
+      // Busy illustrate button keeps full opacity (not dimmed to 0.55) in light and sepia themes
+      const busyOpacityLight = await illustrateButton.evaluate((el) => getComputedStyle(el).opacity);
+      expect(busyOpacityLight).toBe('1');
+      await page.evaluate(() => document.documentElement.setAttribute('data-theme', 'sepia'));
+      const busyOpacitySepia = await illustrateButton.evaluate((el) => getComputedStyle(el).opacity);
+      expect(busyOpacitySepia).toBe('1');
+      await page.evaluate(() => document.documentElement.removeAttribute('data-theme'));
 
       await runAxeScan(page, testInfo, 'More menu with busy illustrate button');
 
@@ -1430,6 +1457,7 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       await expect(illustrateButton).toHaveText('Illustrate this scene');
       await expect(illustrateButton).toHaveAttribute('aria-describedby', 'illustrate-scene-hint');
       await expect(illustrateButton).toHaveAttribute('title', /Reading settings/i);
+      await expect(inlineHint).toBeVisible();
       await expect(dialog).toBeHidden();
 
       offlineGuard.assertNoBlockedRequests();
@@ -1437,5 +1465,64 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       releaseFirstRequest();
       releaseSecondRequest();
     }
+  });
+
+  test('uses high-contrast HighlightText inset focus outline on More menu items in forced-colors mode', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await openSampleBook(page);
+
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+      const moreBtn = page.locator('#more-menu-button');
+      await moreBtn.focus();
+      await page.keyboard.press('ArrowDown');
+
+      const settingsItem = page.locator('#typography-toggle');
+      await expect(settingsItem).toBeFocused();
+
+      const focusStyles = await settingsItem.evaluate((el) => {
+        const style = getComputedStyle(el);
+        const focusRingVar = getComputedStyle(document.documentElement).getPropertyValue('--focus-ring').trim();
+        return {
+          color: style.color,
+          backgroundColor: style.backgroundColor,
+          outlineColor: style.outlineColor,
+          outlineWidth: style.outlineWidth,
+          outlineStyle: style.outlineStyle,
+          outlineOffset: style.outlineOffset,
+          focusRingVar,
+        };
+      });
+
+      expect(focusStyles.outlineWidth).toBe('2px');
+      expect(focusStyles.outlineStyle).toBe('solid');
+      expect(focusStyles.outlineOffset).toBe('-3px');
+      expect(focusStyles.outlineColor).toBe(focusStyles.color);
+      expect(focusStyles.outlineColor).not.toBe(focusStyles.backgroundColor);
+
+      // Disabled item also retains HighlightText inset outline and text color when focused
+      await page.keyboard.press('End');
+      const illustrateItem = page.locator('#illustrate-scene-button');
+      await expect(illustrateItem).toBeFocused();
+      const disabledFocusStyles = await illustrateItem.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          color: style.color,
+          backgroundColor: style.backgroundColor,
+          outlineColor: style.outlineColor,
+          outlineOffset: style.outlineOffset,
+        };
+      });
+      expect(disabledFocusStyles.outlineOffset).toBe('-3px');
+      expect(disabledFocusStyles.outlineColor).toBe(disabledFocusStyles.color);
+      expect(disabledFocusStyles.outlineColor).not.toBe(disabledFocusStyles.backgroundColor);
+
+      await page.keyboard.press('Escape');
+    }
+
+    await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' });
+    offlineGuard.assertNoBlockedRequests();
   });
 });
