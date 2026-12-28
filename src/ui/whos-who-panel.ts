@@ -52,6 +52,7 @@ export interface WhosWhoPanelCallbacks {
     location: CharacterAppearanceLocation,
     characterId?: string | null,
   ) => void;
+  readonly onActiveCharacterChange?: (characterId: string | null) => void;
 }
 
 export interface WhosWhoPanel {
@@ -896,6 +897,14 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     familyPanel.hidden = activeTab !== 'family' || !hasFamilies;
   };
 
+  const updateActiveCharacterId = (nextId: string | null): void => {
+    if (activeCharacterId === nextId) {
+      return;
+    }
+    activeCharacterId = nextId;
+    callbacks.onActiveCharacterChange?.(activeCharacterId);
+  };
+
   const syncActiveRows = (): void => {
     for (const row of renderedRows) {
       const isActive = activeCharacterId !== null && row.id === activeCharacterId;
@@ -1178,7 +1187,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       );
 
       nodeGroup.addEventListener('click', () => {
-        activeCharacterId = node.id;
+        updateActiveCharacterId(node.id);
         syncActiveRows();
       });
 
@@ -1222,7 +1231,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       selectBtn.setAttribute('aria-label', `Highlight ${character.mainName} on relationship map`);
       selectBtn.setAttribute('aria-pressed', String(activeCharacterId === character.id));
       selectBtn.addEventListener('click', () => {
-        activeCharacterId = activeCharacterId === character.id ? null : character.id;
+        updateActiveCharacterId(activeCharacterId === character.id ? null : character.id);
         syncActiveRows();
       });
       nameRow.append(selectBtn);
@@ -2328,7 +2337,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     },
     setCharacters(characters: readonly WhosWhoCharacter[], nextActiveId?: string | null): void {
       if (nextActiveId !== undefined) {
-        activeCharacterId = nextActiveId;
+        updateActiveCharacterId(nextActiveId);
       }
       loadingState.hidden = true;
 
@@ -2547,7 +2556,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       }
     },
     setActiveCharacter(characterId: string | null): void {
-      activeCharacterId = characterId;
+      updateActiveCharacterId(characterId);
       syncActiveRows();
     },
     setIllustrations(illustrations: readonly StoredSceneIllustration[]): void {
@@ -2612,7 +2621,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       if (activeTab !== 'list') {
         setActiveTab('list');
       }
-      activeCharacterId = characterId;
+      updateActiveCharacterId(characterId);
       syncActiveRows();
       if (typeof row.item.scrollIntoView === 'function') {
         row.item.scrollIntoView({ block: 'nearest' });
@@ -2647,7 +2656,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       return true;
     },
     clear(): void {
-      activeCharacterId = null;
+      updateActiveCharacterId(null);
       sortOrder = 'importance';
       sortSelect.value = 'importance';
       showAllMapNodes = false;
