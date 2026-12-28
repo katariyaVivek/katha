@@ -545,4 +545,38 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
       reducedMotion: 'no-preference',
     });
   });
+
+  test('keeps #reader-floating-bar free of stray #illustrate-scene-hint text while resolving aria-describedby on mobile', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openMobileBook(page);
+
+    const floatingBarCheck = await page.evaluate(() => {
+      const bar = document.getElementById('reader-floating-bar')!;
+      const hint = document.getElementById('illustrate-scene-hint');
+      const btn = document.getElementById('illustrate-scene-button')!;
+      const describedBy = btn.getAttribute('aria-describedby');
+      return {
+        barContainsHint: hint ? bar.contains(hint) : false,
+        barVisibleText: (bar.innerText ?? '').trim(),
+        describedBy,
+        resolvedHintText: describedBy ? (document.getElementById(describedBy)?.textContent ?? '') : '',
+      };
+    });
+
+    expect(floatingBarCheck.barContainsHint).toBe(false);
+    expect(floatingBarCheck.barVisibleText).not.toMatch(/API key|Reading settings/i);
+    expect(floatingBarCheck.describedBy).toBe('illustrate-scene-hint');
+    expect(floatingBarCheck.resolvedHintText).toMatch(/Configure an image API key in Reading settings/i);
+
+    // Opening More menu on mobile shows the visible inline disabled hint and tapping disabled item announces it
+    await openMoreMenu(page);
+    await expect(page.locator('#illustrate-scene-disabled-hint')).toBeVisible();
+    await page.locator('#illustrate-scene-button').click({ force: true });
+    await expect(page.locator('#reader-more-menu')).toBeVisible();
+    await expect(page.locator('#status-region')).toContainText(
+      /Configure an image API key in Reading settings under AI and Illustrations/i,
+    );
+  });
 });
