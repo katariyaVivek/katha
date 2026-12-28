@@ -1,8 +1,8 @@
 import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
-import { A11Y_MODES, checkAccessibility } from './a11y';
+import { A11Y_MODES, checkAccessibility, runThemeMatrixAxeSweep } from './a11y';
 import { expect, test } from './fixtures';
-import { openReadingSettings, selectReadingLayout, toggleWhosWho } from './toolbar-helpers';
+import { closeReadingSettings, openReadingSettings, selectReadingLayout, toggleWhosWho } from './toolbar-helpers';
 
 /**
  * Builds an offline public-domain EPUB fixture based on Robert Louis Stevenson's
@@ -2032,5 +2032,165 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       forcedColors: 'active',
       reducedMotion: 'no-preference',
     });
+  });
+
+  test('persists multi-chapter AI notes without spoilers, announces honest offline fallback across all 5 themes and 200% zoom with zero axe violations', async ({
+    page,
+    context,
+    offlineGuard,
+  }, testInfo) => {
+    test.slow();
+    await page.setViewportSize({ width: 1280, height: 720 });
+
+    await page.addInitScript(() => {
+      const capturedRequests: Array<{ requestKey: string; chapterTextUpToPosition: string }> = [];
+      (window as unknown as Record<string, unknown>).__kathaMultiChapterAiRequests = capturedRequests;
+      (window as unknown as Record<string, unknown>).__KATHA_AI_TEST_FIXTURES__ = (
+        request: {
+          chapterTextUpToPosition: string;
+          ruleBasedCharacters: Array<{ id: string; mainName: string }>;
+        },
+        requestKey: string,
+      ) => {
+        capturedRequests.push({
+          requestKey,
+          chapterTextUpToPosition: request.chapterTextUpToPosition,
+        });
+
+        const jim = request.ruleBasedCharacters.find((c) => c.mainName.includes('Jim'));
+        const silver = request.ruleBasedCharacters.find((c) => c.mainName.includes('Silver'));
+
+        if (request.chapterTextUpToPosition.includes('Benbow')) {
+          return [
+            {
+              id: 'ti-ch1-fixture',
+              requestKey,
+              response: {
+                provider: 'fixture',
+                model: 'fixture-v1',
+                source: 'ai',
+                speakerSuggestions: [],
+                characterSuggestions: [
+                  ...(jim
+                    ? [
+                        {
+                          characterId: jim.id,
+                          mainName: jim.mainName,
+                          descriptionSoFar: 'Watches guests at the Benbow Inn with Billy Bones.',
+                        },
+                      ]
+                    : []),
+                  // Spoiler character from Chapter 2 must be filtered out in Chapter 1
+                  {
+                    characterId: 'spoiler-silver',
+                    mainName: 'Long John Silver',
+                    descriptionSoFar: 'Ship cook waiting at the Bristol docks.',
+                  },
+                ],
+              },
+            },
+          ];
+        }
+
+        return [
+          {
+            id: 'ti-ch2-fixture',
+            requestKey,
+            response: {
+              provider: 'fixture',
+              model: 'fixture-v1',
+              source: 'ai',
+              speakerSuggestions: [],
+              characterSuggestions: silver
+                ? [
+                    {
+                      characterId: silver.id,
+                      mainName: silver.mainName,
+                      descriptionSoFar: 'One-legged ship cook hired at the Bristol docks.',
+                    },
+                  ]
+                : [],
+            },
+          },
+        ];
+      };
+    });
+
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-multi-ai.epub');
+
+    // Enable AI with a synthetic placeholder key (intercepted offline by fixture hook)
+    await openReadingSettings(page);
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await page.locator('#ai-api-key-input').fill('example-key-multi-chapter-1234');
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await page.locator('#ai-enabled-toggle').check();
+    await closeReadingSettings(page);
+
+    // Chapter 1: open Who's who -> AI note for Jim Hawkins shown, Chapter 2 spoiler blocked
+    await toggleWhosWho(page);
+    const aiStatus = page.locator('#whos-who-ai-status');
+    await expect(aiStatus).toBeVisible();
+    await expect(aiStatus).toHaveAttribute('role', 'status');
+    await expect(aiStatus).toHaveAttribute('aria-live', 'polite');
+    await expect(aiStatus).toHaveAttribute('aria-atomic', 'true');
+    await expect(aiStatus).toContainText('AI on · 1 request');
+
+    const whosWhoList = page.locator('#whos-who-list');
+    await expect(whosWhoList).toContainText('Watches guests at the Benbow Inn with Billy Bones.');
+    await expect(whosWhoList).not.toContainText('Long John Silver');
+
+    // Go offline and advance to Chapter 2 -> Chapter 1 AI notes are kept & honest offline fallback is announced
+    await context.setOffline(true);
+    try {
+      await page.locator('#next-section').click();
+      await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+      await expect(aiStatus).toHaveAttribute('data-fallback', 'offline');
+      await expect(aiStatus).toContainText('AI offline · Using built-in analysis · 1 request');
+      await expect(aiStatus).toContainText('Earlier chapter AI notes kept.');
+      await expect(whosWhoList).toContainText('Watches guests at the Benbow Inn with Billy Bones.');
+      await expect(whosWhoList).toContainText('John Silver');
+      await expect(page.locator('#error-region')).toHaveText('');
+
+      // Check all 5 themes (light, sepia, dark, high-contrast, forced-colors) with zero axe violations
+      await runThemeMatrixAxeSweep(page, testInfo, "Who's who AI offline fallback");
+
+      // Check 200% zoom (640x360) for zero axe violations and no horizontal overflow on status callout
+      await page.setViewportSize({ width: 640, height: 360 });
+      if (!(await page.locator('#whos-who-panel').isVisible())) {
+        await toggleWhosWho(page);
+      }
+      await expect(aiStatus).toBeVisible();
+      const statusOverflow = await aiStatus.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
+      expect(statusOverflow).toBe(false);
+      await checkAccessibility(page, testInfo, {
+        name: "whos-who AI offline fallback 200% zoom",
+        viewport: { width: 640, height: 360 },
+        colorScheme: 'light',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+    } finally {
+      await context.setOffline(false);
+    }
+
+    // Back online at desktop size: navigate back to Chapter 1 (cached) and forward to Chapter 2 -> Chapter 1 not re-fetched, Chapter 2 fetched once
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.locator('#prev-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+    await expect(whosWhoList).toContainText('Watches guests at the Benbow Inn with Billy Bones.');
+    await expect(whosWhoList).not.toContainText('John Silver');
+
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await expect(aiStatus).toContainText('AI on · 2 requests');
+    await expect(aiStatus).not.toHaveAttribute('data-fallback', 'offline');
+    await expect(whosWhoList).toContainText('Watches guests at the Benbow Inn with Billy Bones.');
+    await expect(whosWhoList).toContainText('One-legged ship cook hired at the Bristol docks.');
+
+    const capturedCount = await page.evaluate(
+      () => ((window as unknown as { __kathaMultiChapterAiRequests?: unknown[] }).__kathaMultiChapterAiRequests ?? []).length,
+    );
+    expect(capturedCount).toBe(2);
+    expect(offlineGuard.blockedUrls).toEqual([]);
   });
 });

@@ -457,6 +457,19 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
       scoreFile: '.scores/pdnc.json',
       fixturesDir: '/tmp/fx2',
     });
+    expect(parsePdncRunArgs(['--provider', 'openai', '--strict-fixtures'])).toEqual({
+      corpusDir: '.suites/pdnc/data',
+      scoreFile: '.scores/pdnc.json',
+      providerId: 'openai',
+      strictFixtures: true,
+    });
+    expect(parsePdncRunArgs(['--provider=google'])).toEqual({
+      corpusDir: '.suites/pdnc/data',
+      scoreFile: '.scores/pdnc.json',
+      providerId: 'google',
+    });
+    expect(() => parsePdncRunArgs(['--provider'])).toThrow(/supported provider ID/);
+    expect(() => parsePdncRunArgs(['--provider=bogus'])).toThrow(/supported provider ID/);
     expect(() => parsePdncRunArgs(['--fixtures-dir'])).toThrow(/requires a directory path/);
 
     expect(parseRecordArgs(['--novels', 'Emma,DaisyMiller', '--max-chapters', '2', '--resume'])).toMatchObject({
@@ -525,31 +538,91 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
     expect(res.stdout).toContain('FAIL pdnc.speakerAccuracy.ai');
   });
 
-  it('configures .github/workflows/pdnc-ai-eval.yml as workflow_dispatch only, persists fixtures on a branch with least privilege, and handles missing key safely', () => {
+  it('configures .github/workflows/pdnc-ai-eval.yml as workflow_dispatch only, supports multi-provider selection, guards partial runs, and verifies secrets safely', () => {
     const workflow = readFileSync(LIVE_WORKFLOW_PATH, 'utf8');
     expect(workflow).toContain('workflow_dispatch:');
     expect(workflow).not.toMatch(/^\s*pull_request:/m);
     expect(workflow).not.toMatch(/^\s*push:/m);
     expect(workflow).toMatch(/^permissions:\s*\{\}/m);
     expect(workflow).toContain('concurrency:');
-    expect(workflow).toContain('ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}');
+    expect(workflow).toContain('persist-credentials: false');
     expect(workflow).toContain('skipped: no key');
-    // Ensure the secret value is never expanded in echo/printf commands
-    expect(workflow).not.toMatch(/echo\s+.*\$\{?ANTHROPIC_API_KEY/);
-    expect(workflow).not.toMatch(/echo\s+.*secrets\.ANTHROPIC_API_KEY/);
+
+    // Provider choice input with all 9 cloud providers and default anthropic; empty model default
+    expect(workflow).toMatch(/^\s*provider:\s*$/m);
+    expect(workflow).toMatch(/^\s*type:\s*choice\s*$/m);
+    expect(workflow).toMatch(/^\s*default:\s*anthropic\s*$/m);
+    for (const provider of [
+      'anthropic',
+      'openai',
+      'google',
+      'openrouter',
+      'groq',
+      'mistral',
+      'deepseek',
+      'xai',
+      'together',
+    ]) {
+      expect(workflow).toMatch(new RegExp(`^\\s*-\\s+${provider}\\s*$`, 'm'));
+    }
+    expect(workflow).toMatch(/model:\s*\n(?:\s+.*\n)*?\s+default:\s*''/);
+
+    // Secret-safe per-provider mapping: all provider secrets wired conditionally and never echoed
+    for (const secretName of [
+      'ANTHROPIC_API_KEY',
+      'OPENAI_API_KEY',
+      'GEMINI_API_KEY',
+      'GOOGLE_API_KEY',
+      'OPENROUTER_API_KEY',
+      'GROQ_API_KEY',
+      'MISTRAL_API_KEY',
+      'DEEPSEEK_API_KEY',
+      'XAI_API_KEY',
+      'TOGETHER_API_KEY',
+    ]) {
+      expect(workflow).toContain(`secrets.${secretName}`);
+      expect(workflow).not.toMatch(new RegExp(`(?:echo|printf)\\s+.*\\$\\{?${secretName}`));
+      expect(workflow).not.toMatch(new RegExp(`(?:echo|printf)\\s+.*secrets\\.${secretName}`));
+    }
+
+    // Provider propagation and optional --model
+    expect(workflow).toContain('args=(--provider "$EVAL_PROVIDER")');
+    expect(workflow).toContain('args+=(--model "$EVAL_MODEL")');
+    expect(workflow).toContain('npm run scores:pdnc -- --strict-fixtures --provider "$EVAL_PROVIDER"');
+    expect(workflow).toContain('npm run scores:pdnc -- --provider "$EVAL_PROVIDER"');
+
+    // Partial-run guard: --apply-replayed-scores runs only when inputs.novels == ''
+    expect(workflow).toContain("if: steps.check-key.outputs.has_key == 'true' && inputs.novels == ''");
+    expect(workflow).toContain("if: steps.check-key.outputs.has_key == 'true' && inputs.novels != ''");
+    expect(workflow).toContain('--apply-replayed-scores');
+    expect(workflow).toContain('--provider "$EVAL_PROVIDER"');
+
+    // Expanded --verify-no-secrets coverage in both live-eval and publish-fixtures
+    expect(workflow.match(/--verify-no-secrets/g) ?? []).toHaveLength(2);
+    expect(workflow.match(/--check-file ROADMAP\.md/g) ?? []).toHaveLength(2);
+    expect(workflow).toContain('--check-file .scores/pdnc-ai-report.md');
+    expect(workflow).toContain('--check-file /tmp/pdnc-ai-artifact/.scores/pdnc-ai-report.md');
+
     // Ensure contents: write is granted only to the final publish job
     const writeMatches = workflow.match(/contents:\s*write/g) ?? [];
     expect(writeMatches).toHaveLength(1);
     expect(workflow).toContain('actions/upload-artifact@');
     expect(workflow).toContain('actions/download-artifact@');
-    expect(workflow).toContain('--verify-no-secrets');
-    expect(workflow).toContain('--apply-replayed-scores');
     expect(workflow).toContain('pdnc-ai-fixtures/${{ github.run_id }}');
     expect(workflow).toContain('timeout-minutes: 180');
     expect(workflow).toMatch(/^\s*resume:\s*$/m);
     expect(workflow).toContain('--resume');
     expect(workflow).not.toContain('gh pr create');
     expect(workflow).not.toContain('create-pull-request');
+  });
+
+  it('passes verifyFilesContainNoSecrets on repository manifest, baseline, SCORES.md, and ROADMAP.md', () => {
+    const manifestPath = join(REPO_ROOT, 'scores', 'fixtures', 'pdnc', 'manifest.json');
+    const baselinePath = join(REPO_ROOT, 'scores', 'baseline.json');
+    const scoresDocPath = join(REPO_ROOT, 'docs', 'SCORES.md');
+    const roadmapPath = join(REPO_ROOT, 'ROADMAP.md');
+    const result = verifyFilesContainNoSecrets([manifestPath, baselinePath, scoresDocPath, roadmapPath]);
+    expect(result.filesChecked).toEqual([manifestPath, baselinePath, scoresDocPath, roadmapPath]);
   });
 
   it('passes explicit maxTokens (8192) and timeoutMs (90_000) overrides to Anthropic provider during recording', async () => {
@@ -1220,6 +1293,123 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
     // Default Anthropic AI score unaffected (rule fallback when root fixturesDir has no Anthropic files)
     expect(replayed.scores['pdnc.speakerAccuracy.ai']?.value).toBe(
       replayed.scores['pdnc.speakerAccuracy']?.value,
+    );
+  });
+
+  it('scopes --strict-fixtures in runPdncScoringWithAi to the target provider', async () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const fixturesDir = join(dir, 'fixtures');
+
+    for (const slug of ['HarborOne', 'HarborTwo']) {
+      const text =
+        `CHAPTER I\n\nClara Vane stood beside Captain Orlov in ${slug}. `.repeat(4) +
+        '\n"Hold the lantern steady."\n"We sail before dawn."\n';
+      const q1Start = text.indexOf('Hold the lantern steady.');
+      const q1End = q1Start + 'Hold the lantern steady.'.length;
+      const q2Start = text.indexOf('We sail before dawn.');
+      const q2End = q2Start + 'We sail before dawn.'.length;
+
+      writeSyntheticNovel(corpusDir, slug, {
+        text,
+        characterRows: [
+          `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+          `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+        ],
+        quotationRows: [
+          `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${q1Start}, ${q1End}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+          `Q1,"We sail before dawn.","['We sail before dawn.']","[[${q2Start}, ${q2End}]]",Clara Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+        ],
+      });
+    }
+
+    const stubProvider = (providerId: 'anthropic' | 'openai'): AiProvider => ({
+      id: providerId,
+      displayName: `Stub ${providerId}`,
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        return {
+          provider: providerId,
+          model: `${providerId}-test`,
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [],
+        };
+      },
+    });
+
+    // 1. Complete Anthropic fixtures + partial OpenAI fixtures (only HarborOne recorded)
+    await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir,
+      providerId: 'anthropic',
+      provider: stubProvider('anthropic'),
+      quiet: true,
+    });
+    await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir: join(fixturesDir, 'openai'),
+      providerId: 'openai',
+      novels: ['HarborOne'],
+      provider: stubProvider('openai'),
+      quiet: true,
+    });
+
+    // Strict replay for default provider ('anthropic') succeeds despite partial openai/ fixtures
+    const strictAnthropic = await runPdncScoringWithAi({
+      corpusDir,
+      fixturesDir,
+      scoreFile: join(dir, 'anthropic-strict.json'),
+      strictFixtures: true,
+      quiet: true,
+    });
+    expect(strictAnthropic.scores['pdnc.speakerAccuracy.ai']).toBeDefined();
+    expect(strictAnthropic.scores['pdnc.speakerAccuracy.ai.openai']).toBeDefined();
+
+    // Strict replay for 'openai' fails clearly because HarborTwo is missing in openai/
+    await expect(
+      runPdncScoringWithAi({
+        corpusDir,
+        fixturesDir,
+        scoreFile: join(dir, 'openai-partial-strict.json'),
+        strictFixtures: true,
+        providerId: 'openai',
+        quiet: true,
+      }),
+    ).rejects.toThrow(/Missing recorded AI fixture/);
+
+    // Strict replay for 'google' fails clearly because fixturesDir/google does not exist
+    await expect(
+      runPdncScoringWithAi({
+        corpusDir,
+        fixturesDir,
+        scoreFile: join(dir, 'google-missing-strict.json'),
+        strictFixtures: true,
+        providerId: 'google',
+        quiet: true,
+      }),
+    ).rejects.toThrow(/Missing recorded AI fixtures for provider "google"/);
+
+    // 2. Complete OpenAI fixtures with NO Anthropic fixtures at all
+    const openAiOnlyFixturesDir = join(dir, 'openai-only-fixtures');
+    await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir: join(openAiOnlyFixturesDir, 'openai'),
+      providerId: 'openai',
+      provider: stubProvider('openai'),
+      quiet: true,
+    });
+
+    const strictOpenAi = await runPdncScoringWithAi({
+      corpusDir,
+      fixturesDir: openAiOnlyFixturesDir,
+      scoreFile: join(dir, 'openai-complete-strict.json'),
+      strictFixtures: true,
+      providerId: 'openai',
+      quiet: true,
+    });
+    expect(strictOpenAi.scores['pdnc.speakerAccuracy.ai.openai']).toBeDefined();
+    expect(strictOpenAi.scores['pdnc.speakerAccuracy.ai']?.value).toBe(
+      strictOpenAi.scores['pdnc.speakerAccuracy']?.value,
     );
   });
 });

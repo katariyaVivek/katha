@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WhosWhoCharacter } from '../analysis/whos-who';
-import { createWhosWhoPanel, formatWhosWhoCount } from './whos-who-panel';
+import { createWhosWhoPanel, formatWhosWhoAiStatus, formatWhosWhoCount } from './whos-who-panel';
 
 interface StubNode {
   readonly nodeType: 1 | 3;
@@ -1622,5 +1622,60 @@ describe("Who's who panel", () => {
     const imgEl = imgs[0] as unknown as { src?: string; alt?: string };
     expect(imgEl.src).toBe('blob:gallery-1');
     expect(imgEl.alt).toBe('Valid PNG harbor pier.');
+  });
+
+  it('announces AI offline and error fallback states via polite live region on #whos-who-ai-status without innerHTML', () => {
+    const dom = installStubDom();
+
+    expect(formatWhosWhoAiStatus({ enabled: true, requestCount: 1 })).toBe('AI on · 1 request');
+    expect(formatWhosWhoAiStatus({ enabled: false, requestCount: 2 })).toBe('AI off · 2 requests');
+    expect(formatWhosWhoAiStatus({ enabled: true, requestCount: 2, fallback: 'offline' })).toBe(
+      'AI offline · Using built-in analysis · 2 requests',
+    );
+    expect(formatWhosWhoAiStatus({ enabled: true, requestCount: 1, fallback: 'error' })).toBe(
+      'AI unavailable · Using built-in analysis · 1 request',
+    );
+
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const root = panel.root as unknown as StubElement;
+    const statusEl = findElementsByTag(root, 'P').find((el) => el.id === 'whos-who-ai-status');
+    expect(statusEl).toBeDefined();
+    expect(statusEl!.attributes['role']).toBe('status');
+    expect(statusEl!.attributes['aria-live']).toBe('polite');
+    expect(statusEl!.attributes['aria-atomic']).toBe('true');
+
+    // Offline fallback with preserved earlier chapter notes
+    panel.setAiStatus?.({
+      enabled: true,
+      requestCount: 2,
+      fallback: 'offline',
+      hasEarlierAiNotes: true,
+    });
+    expect(statusEl!.hidden).toBe(false);
+    expect(statusEl!.attributes['data-fallback']).toBe('offline');
+    expect(collectText(statusEl!)).toContain('AI offline · Using built-in analysis · 2 requests');
+    expect(collectText(statusEl!)).toContain('Earlier chapter AI notes kept.');
+
+    // Provider error fallback without earlier notes
+    panel.setAiStatus?.({
+      enabled: true,
+      requestCount: 0,
+      fallback: 'error',
+      hasEarlierAiNotes: false,
+    });
+    expect(statusEl!.hidden).toBe(false);
+    expect(statusEl!.attributes['data-fallback']).toBe('error');
+    expect(collectText(statusEl!)).toBe('AI unavailable · Using built-in analysis · 0 requests');
+
+    // Returning to active state clears data-fallback and restores compact status text
+    panel.setAiStatus?.({
+      enabled: true,
+      requestCount: 3,
+      fallback: 'none',
+    });
+    expect(statusEl!.attributes['data-fallback']).toBeUndefined();
+    expect(collectText(statusEl!)).toBe('AI on · 3 requests');
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
   });
 });

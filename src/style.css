@@ -570,7 +570,7 @@ main#app:focus-visible {
   border-color: var(--button-primary-bg);
 }
 
-.primary-button:hover:not(:disabled) {
+.button.primary-button:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--button-primary-hover-bg);
   border-color: var(--button-primary-hover-bg);
 }
@@ -581,7 +581,7 @@ main#app:focus-visible {
   border-color: var(--button-border);
 }
 
-.book-actions .primary-button:hover:not(:disabled) {
+.book-actions .primary-button:hover:not(:disabled):not([aria-disabled='true']) {
   background: var(--surface-strong);
   border-color: var(--border);
 }
@@ -2564,6 +2564,46 @@ main#app:focus-visible {
   font-size: var(--type-micro);
   line-height: 1.4;
   color: var(--muted);
+  overflow-wrap: break-word;
+}
+
+.whos-who-ai-status[data-fallback] {
+  margin: 0.45rem 0 0;
+  padding: 0.55rem 0.7rem;
+  background: var(--surface-elevated);
+  border: var(--border-width) solid var(--divider);
+  border-inline-start: 3px solid var(--accent);
+  border-radius: var(--radius);
+  color: var(--fg);
+}
+
+.whos-who-ai-status-primary {
+  display: block;
+  font-weight: 500;
+  color: var(--fg);
+}
+
+.whos-who-ai-status-detail {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--text-secondary);
+}
+
+:root[data-theme='high-contrast'] .whos-who-ai-status[data-fallback] {
+  border-color: var(--border);
+  border-inline-start-color: var(--accent);
+}
+
+@media (max-height: 450px) {
+  .whos-who-ai-status[data-fallback] {
+    margin-top: 0.25rem;
+    padding: 0.3rem 0.5rem;
+    line-height: 1.3;
+  }
+
+  .whos-who-ai-status-detail {
+    margin-top: 0.1rem;
+  }
 }
 
 .whos-who-ai-status[hidden] {
@@ -3987,6 +4027,20 @@ foliate-fxl.katha-foliate-view {
     line-height: 1.25;
   }
 
+  .bottom-sheet-content .whos-who-ai-status[data-fallback] {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.05rem 0.45rem;
+    margin-top: 0.08rem;
+    padding: 0.1rem 0.45rem;
+    font-size: 0.75rem;
+    line-height: 1.15;
+  }
+
+  .bottom-sheet-content .whos-who-ai-status-detail {
+    margin-top: 0;
+  }
+
   .bottom-sheet-content .whos-who-tabpanel {
     gap: 0.2rem;
   }
@@ -5393,6 +5447,16 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     background: Canvas;
     color: CanvasText;
     border: 2px solid CanvasText;
+  }
+  .whos-who-ai-status[data-fallback] {
+    background: Canvas;
+    color: CanvasText;
+    border: 2px solid CanvasText;
+    border-inline-start: 4px solid Highlight;
+  }
+  .whos-who-ai-status-primary,
+  .whos-who-ai-status-detail {
+    color: CanvasText;
   }
   .reader-floating-bar {
     box-shadow: none;
