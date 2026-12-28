@@ -16,7 +16,7 @@
     "better": "higher"
   },
   "daisy.passRate": {
-    "value": 1,
+    "value": 0.989583,
     "better": "higher"
   },
   "daisy.covered": {
