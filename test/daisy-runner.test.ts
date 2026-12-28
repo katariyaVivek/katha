@@ -242,7 +242,8 @@ describe('scripts/daisy-run.mjs', () => {
       DAISY_CHECKS: Array<{ id: string; book: string }>;
     };
 
-    writeSyntheticDaisySuite(dir, checksMod.DAISY_CHECKS, { uncoveredCriteria: 23 });
+    const uncoveredCriteria = 120 - checksMod.DAISY_CHECKS.length;
+    writeSyntheticDaisySuite(dir, checksMod.DAISY_CHECKS, { uncoveredCriteria });
     const scorePath = writeStaleDaisyScoreFile(dir);
 
     const res = spawnSync(process.execPath, [RUN_SCRIPT, '--skip-build'], {
@@ -259,9 +260,10 @@ describe('scripts/daisy-run.mjs', () => {
     const checksMod = (await import(CHECKS_MODULE)) as {
       DAISY_CHECKS: Array<{ id: string; book: string }>;
     };
+    const uncoveredCriteria = 120 - checksMod.DAISY_CHECKS.length;
 
     const missingBookDir = createTempDir();
-    writeSyntheticDaisySuite(missingBookDir, checksMod.DAISY_CHECKS, { omitBooks: 1, uncoveredCriteria: 23 });
+    writeSyntheticDaisySuite(missingBookDir, checksMod.DAISY_CHECKS, { omitBooks: 1, uncoveredCriteria });
     const missingBookScore = writeStaleDaisyScoreFile(missingBookDir);
     const missingBookRes = spawnSync(process.execPath, [RUN_SCRIPT, '--skip-build'], {
       cwd: missingBookDir,
@@ -279,7 +281,7 @@ describe('scripts/daisy-run.mjs', () => {
       encoding: 'utf8',
     });
     expect(missingCriteriaRes.status).not.toBe(0);
-    expect(missingCriteriaRes.stderr).toContain('expected 120 criteria, found 97');
+    expect(missingCriteriaRes.stderr).toContain(`expected 120 criteria, found ${checksMod.DAISY_CHECKS.length}`);
     expect(existsSync(missingCriteriaScore)).toBe(false);
   });
 
