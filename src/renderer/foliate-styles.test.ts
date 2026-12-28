@@ -4,6 +4,7 @@ import { markJustifiedElements } from './foliate-lifecycle';
 import {
   buildReaderContentStyles,
   createReaderStylesManager,
+  FIXED_LAYOUT_CONTENT_STYLES,
   getPaginatorMarginAttributes,
   normalizeTypography,
 } from './foliate-styles';
@@ -337,6 +338,54 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
         expect(prefersContrastSection).toContain('text-decoration-line: none !important;');
       }
     }
+  });
+
+  it('overrides character name focus outlines inside active read-aloud highlights for high-contrast, prefers-contrast: more dark, and word highlights', () => {
+    const hcCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, 'high-contrast');
+    const hcForcedIdx = hcCss.indexOf('@media (forced-colors: active)');
+    expect(hcForcedIdx).toBeGreaterThan(-1);
+    const hcExplicit = hcCss.slice(0, hcForcedIdx);
+
+    // High Contrast overrides character-name :focus-visible inside/containing active read-aloud highlights
+    // with #000000 outline + #ffffff halo so it contrasts against both #ffea00 highlight and #000000 page bg.
+    expect(hcExplicit).toMatch(
+      /:is\([^)]*\.-epub-media-overlay-active\)\s*\[data-katha-character-name="true"\]:focus-visible,\s*\[data-katha-character-name="true"\]:has\([^)]*\.-epub-media-overlay-active\):focus-visible\s*\{\s*outline:\s*2px solid #000000\s*!important;\s*outline-offset:\s*2px;\s*text-decoration-color:\s*#000000\s*!important;\s*box-shadow:\s*0 0 0 2px #ffffff\s*!important;\s*\}/,
+    );
+
+    // High Contrast with readAloudHighlightStyle='none' does not emit the active-highlight focus override
+    const hcNoneCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, 'high-contrast', 'none');
+    expect(hcNoneCss).not.toContain('outline: 2px solid #000000 !important;');
+
+    // Unthemed prefers-contrast: more dark mode also emits the #000000 + #ffffff focus override
+    const unthemedCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+    const darkContrastIdx = unthemedCss.indexOf('@media (prefers-contrast: more) and (prefers-color-scheme: dark)');
+    const unthemedForcedIdx = unthemedCss.indexOf('@media (forced-colors: active)');
+    expect(darkContrastIdx).toBeGreaterThan(-1);
+    expect(unthemedForcedIdx).toBeGreaterThan(darkContrastIdx);
+    const darkContrastSection = unthemedCss.slice(darkContrastIdx, unthemedForcedIdx);
+    expect(darkContrastSection).toMatch(
+      /:is\([^)]*\.-epub-media-overlay-active\)\s*\[data-katha-character-name="true"\]:focus-visible,\s*\[data-katha-character-name="true"\]:has\([^)]*\.-epub-media-overlay-active\):focus-visible\s*\{\s*outline:\s*2px solid #000000\s*!important;\s*outline-offset:\s*2px;\s*text-decoration-color:\s*#000000\s*!important;\s*box-shadow:\s*0 0 0 2px #ffffff\s*!important;\s*\}/,
+    );
+
+    // Light, sepia, dark, and high-contrast themes emit a high-contrast #000000 focus override for word highlights
+    for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, theme);
+      const forcedIdx = css.indexOf('@media (forced-colors: active)');
+      const explicitSection = css.slice(0, forcedIdx);
+      expect(explicitSection).toMatch(
+        /:is\([^)]*span\[data-katha-read-aloud-word="true"\][^)]*\)\s*\[data-katha-character-name="true"\]:focus-visible,\s*\[data-katha-character-name="true"\]:has\([^)]*span\[data-katha-read-aloud-word="true"\][^)]*\):focus-visible\s*\{\s*outline:\s*2px solid #000000\s*!important;/,
+      );
+    }
+  });
+
+  it('includes forced-colors character name rules in FIXED_LAYOUT_CONTENT_STYLES', () => {
+    const forcedIdx = FIXED_LAYOUT_CONTENT_STYLES.indexOf('@media (forced-colors: active)');
+    expect(forcedIdx).toBeGreaterThan(-1);
+    const forcedSection = FIXED_LAYOUT_CONTENT_STYLES.slice(forcedIdx);
+    expect(forcedSection).toContain('[data-katha-character-name="true"] {');
+    expect(forcedSection).toContain('text-decoration-color: LinkText !important;');
+    expect(forcedSection).toContain('[data-katha-character-name="true"]:focus-visible {');
+    expect(forcedSection).toContain('outline: 2px solid Highlight !important;');
   });
 
   it('uses compact paginator margins on narrow screens and switches justified text to left-aligned + hyphens unless keepJustified is enabled', () => {
