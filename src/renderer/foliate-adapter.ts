@@ -339,7 +339,10 @@ export class FoliateBookRenderer implements BookRenderer {
     let activeReadAloudPosition: BookPosition | null = null;
 
     const handleRelocate = (detail: RelocateDetail | undefined): void => {
-      if (detail?.reason === 'anchor' && activeReadAloudPosition !== null) {
+      if (
+        (detail?.reason === 'anchor' || detail?.reason === 'read-aloud') &&
+        activeReadAloudPosition !== null
+      ) {
         const current = positions.getPosition();
         if (
           detail.index === activeReadAloudPosition.sectionIndex &&
@@ -347,7 +350,11 @@ export class FoliateBookRenderer implements BookRenderer {
           current.characterOffset === activeReadAloudPosition.characterOffset &&
           current.cfi === activeReadAloudPosition.cfi
         ) {
-          positions.refreshBoundaries();
+          const refreshed = positions.refreshBoundaries();
+          if (typeof detail.fraction === 'number' && Number.isFinite(detail.fraction)) {
+            const sectionFraction = Math.min(1, Math.max(0, detail.fraction));
+            positions.setPosition({ ...refreshed, sectionFraction }, false);
+          }
           return;
         }
       }

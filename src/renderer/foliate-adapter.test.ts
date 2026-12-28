@@ -1958,3 +1958,324 @@ describe('FoliateBookRenderer rendition:flow and rendition:layout=roll', () => {
     expect(rollEl.destroyCalls).toBe(1);
   });
 });
+
+describe('FoliateBookRenderer read-aloud relocate preservation', () => {
+  function makeHighlightableDoc(text: string): Document {
+    const makeText = (val: string) => {
+      const node: {
+        nodeType: number;
+        nodeName: string;
+        nodeValue: string;
+        parentNode: unknown;
+        ownerDocument: unknown;
+        childNodes: unknown[];
+        splitText(offset: number): unknown;
+      } = {
+        nodeType: 3,
+        nodeName: '#text',
+        nodeValue: val,
+        parentNode: null,
+        ownerDocument: null,
+        childNodes: [],
+        splitText(offset: number) {
+          const tail = makeText(this.nodeValue.slice(offset));
+          tail.ownerDocument = this.ownerDocument;
+          this.nodeValue = this.nodeValue.slice(0, offset);
+          const parent = this.parentNode as { childNodes: unknown[] } | null;
+          if (parent) {
+            const idx = parent.childNodes.indexOf(this);
+            parent.childNodes.splice(idx + 1, 0, tail);
+            tail.parentNode = parent;
+          }
+          return tail;
+        },
+      };
+      return node;
+    };
+    const textNode = makeText(text);
+    const p: {
+      nodeType: number;
+      nodeName: string;
+      localName: string;
+      childNodes: unknown[];
+      parentNode: unknown;
+      ownerDocument: unknown;
+      insertBefore(node: unknown, ref: unknown): unknown;
+      appendChild(node: unknown): unknown;
+      removeChild(node: unknown): unknown;
+      readonly firstChild: unknown;
+      normalize(): void;
+      getAttribute(): string | null;
+    } = {
+      nodeType: 1,
+      nodeName: 'P',
+      localName: 'p',
+      childNodes: [textNode],
+      parentNode: null,
+      ownerDocument: null,
+      insertBefore(node, ref) {
+        const child = node as { parentNode: { removeChild(n: unknown): unknown } | null };
+        if (child.parentNode) child.parentNode.removeChild(node);
+        const idx = ref ? this.childNodes.indexOf(ref) : -1;
+        if (idx === -1) this.childNodes.push(node);
+        else this.childNodes.splice(idx, 0, node);
+        child.parentNode = this;
+        return node;
+      },
+      appendChild(node) {
+        const child = node as { parentNode: { removeChild(n: unknown): unknown } | null };
+        if (child.parentNode) child.parentNode.removeChild(node);
+        this.childNodes.push(node);
+        child.parentNode = this;
+        return node;
+      },
+      removeChild(node) {
+        const idx = this.childNodes.indexOf(node);
+        if (idx >= 0) this.childNodes.splice(idx, 1);
+        (node as { parentNode: unknown }).parentNode = null;
+        return node;
+      },
+      get firstChild() {
+        return this.childNodes[0] ?? null;
+      },
+      normalize() {},
+      getAttribute: () => null,
+    };
+    const body = {
+      nodeType: 1,
+      nodeName: 'BODY',
+      localName: 'body',
+      childNodes: [p],
+      parentNode: null as unknown,
+      ownerDocument: null as unknown,
+      getAttribute: () => null,
+      get textContent() {
+        const collect = (node: { nodeType: number; nodeValue?: string; childNodes?: unknown[] }): string =>
+          node.nodeType === 3
+            ? (node.nodeValue ?? '')
+            : (node.childNodes ?? []).map((c) => collect(c as typeof node)).join('');
+        return collect(this);
+      },
+    };
+    p.parentNode = body;
+    textNode.parentNode = p;
+
+    const createEl = (tag: string) => {
+      const attrs = new Map<string, string>();
+      return {
+        nodeType: 1,
+        nodeName: tag.toUpperCase(),
+        localName: tag.toLowerCase(),
+        childNodes: [] as unknown[],
+        parentNode: null as unknown,
+        ownerDocument: doc as unknown,
+        get firstChild() {
+          return this.childNodes[0] ?? null;
+        },
+        setAttribute(name: string, value: string) {
+          attrs.set(name, value);
+        },
+        getAttribute(name: string) {
+          return attrs.get(name) ?? null;
+        },
+        appendChild(node: unknown) {
+          const child = node as { parentNode: { removeChild(n: unknown): unknown } | null };
+          if (child.parentNode) child.parentNode.removeChild(node);
+          this.childNodes.push(node);
+          child.parentNode = this;
+          return node;
+        },
+        removeChild(node: unknown) {
+          const idx = this.childNodes.indexOf(node);
+          if (idx >= 0) this.childNodes.splice(idx, 1);
+          (node as { parentNode: unknown }).parentNode = null;
+          return node;
+        },
+      };
+    };
+
+    const doc = {
+      documentElement: { nodeType: 1, nodeName: 'HTML', localName: 'html', childNodes: [body], getAttribute: () => null },
+      body,
+      createElement: (tag: string) => createEl(tag),
+      createElementNS: (_ns: string, tag: string) => createEl(tag),
+      createRange() {
+        return {
+          startContainer: body as unknown,
+          startOffset: 0,
+          endContainer: body as unknown,
+          endOffset: 0,
+          get collapsed() {
+            return this.startContainer === this.endContainer && this.startOffset === this.endOffset;
+          },
+          get commonAncestorContainer() {
+            return this.startContainer === this.endContainer ? this.startContainer : body;
+          },
+          setStart(node: unknown, offset: number) {
+            this.startContainer = node;
+            this.startOffset = offset;
+          },
+          setEnd(node: unknown, offset: number) {
+            this.endContainer = node;
+            this.endOffset = offset;
+          },
+          setStartBefore() {},
+          setEndAfter() {},
+          collapse(toStart = false) {
+            if (toStart) {
+              this.endContainer = this.startContainer;
+              this.endOffset = this.startOffset;
+            } else {
+              this.startContainer = this.endContainer;
+              this.startOffset = this.endOffset;
+            }
+          },
+        };
+      },
+    };
+    body.ownerDocument = doc;
+    p.ownerDocument = doc;
+    textNode.ownerDocument = doc;
+    return doc as unknown as Document;
+  }
+
+  it('preserves activeReadAloudPosition on reason="read-aloud" while refreshing boundaries and sectionFraction, and clears it on reason="scroll"', async () => {
+    const createdElements: Array<
+      FakeRendererElement & {
+        getContents?: () => Array<{ index: number; doc: Document }>;
+        scrollRangeIntoView?: (range: Range) => Promise<boolean>;
+      }
+    > = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const onPositionChange = vi.fn();
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container, onPositionChange });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'scrolled' });
+
+    const paginator = createdElements[0]!;
+    const doc = makeHighlightableDoc('First sentence on the pier. Second sentence by the lighthouse.');
+    paginator.getContents = () => [{ index: 0, doc }];
+    paginator.scrollRangeIntoView = vi.fn(async () => true);
+
+    // Highlight second sentence (offset 28)
+    await session.highlightReadAloudSentence?.({
+      sectionIndex: 0,
+      startOffset: 28,
+      endOffset: 62,
+      text: 'Second sentence by the lighthouse.',
+    });
+
+    const spokenPos = session.currentPosition();
+    expect(spokenPos.sectionIndex).toBe(0);
+    expect(spokenPos.characterOffset).toBe(28);
+    expect(spokenPos.cfi).toBeTruthy();
+
+    const changeCallsAfterHighlight = onPositionChange.mock.calls.length;
+
+    // Delayed programmatic 'read-aloud' relocate with updated boundaries and finite fraction
+    // preserves sectionIndex, characterOffset, and cfi while refreshing atStart/atEnd and sectionFraction
+    paginator.atStart = false;
+    paginator.atEnd = true;
+    paginator.dispatchEvent(
+      new CustomEvent('relocate', {
+        detail: { index: 0, fraction: 0.62, reason: 'read-aloud', range: null },
+      }),
+    );
+
+    const afterReadAloudRelocate = session.currentPosition();
+    expect(afterReadAloudRelocate.sectionIndex).toBe(0);
+    expect(afterReadAloudRelocate.characterOffset).toBe(28);
+    expect(afterReadAloudRelocate.cfi).toBe(spokenPos.cfi);
+    expect(afterReadAloudRelocate.atStart).toBe(false);
+    expect(afterReadAloudRelocate.atEnd).toBe(true);
+    expect(afterReadAloudRelocate.sectionFraction).toBe(0.62);
+    expect(onPositionChange).toHaveBeenCalledTimes(changeCallsAfterHighlight);
+
+    // Manual 'scroll' relocate clears activeReadAloudPosition and updates position to viewport top (offset 0)
+    paginator.atStart = true;
+    paginator.atEnd = false;
+    paginator.dispatchEvent(
+      new CustomEvent('relocate', {
+        detail: { index: 0, fraction: 0.1, reason: 'scroll', range: null },
+      }),
+    );
+
+    const afterManualScroll = session.currentPosition();
+    expect(afterManualScroll.characterOffset).toBe(0);
+    expect(afterManualScroll.sectionFraction).toBe(0.1);
+    expect(afterManualScroll.atStart).toBe(true);
+    expect(onPositionChange).toHaveBeenCalledTimes(changeCallsAfterHighlight + 1);
+
+    await session.close();
+  });
+
+  it('updates sectionFraction and boundaries when paginated read-aloud emits relocate before onSentencePosition runs', async () => {
+    const createdElements: Array<
+      FakeRendererElement & {
+        getContents?: () => Array<{ index: number; doc: Document }>;
+        scrollRangeIntoView?: (range: Range) => Promise<boolean>;
+      }
+    > = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+    const renderer = new FoliateBookRenderer({ container });
+    const session = await renderer.open(createValidEpubBytes(), { layout: 'paginated' });
+
+    const paginator = createdElements[0]!;
+    const doc = makeHighlightableDoc('Page one sentence. Page two sentence.');
+    paginator.getContents = () => [{ index: 0, doc }];
+    paginator.atStart = true;
+    paginator.atEnd = false;
+    paginator.scrollRangeIntoView = vi.fn(async () => false);
+
+    // Highlight first sentence on page 1
+    await session.highlightReadAloudSentence?.({
+      sectionIndex: 0,
+      startOffset: 0,
+      endOffset: 18,
+      text: 'Page one sentence.',
+    });
+
+    // Next sentence turns to page 2: scrollRangeIntoView emits 'read-aloud' BEFORE onSentencePosition runs
+    paginator.scrollRangeIntoView = vi.fn(async () => {
+      paginator.atStart = false;
+      paginator.atEnd = true;
+      paginator.dispatchEvent(
+        new CustomEvent('relocate', {
+          detail: { index: 0, fraction: 0.5, reason: 'read-aloud', range: null },
+        }),
+      );
+      return true;
+    });
+
+    await session.highlightReadAloudSentence?.({
+      sectionIndex: 0,
+      startOffset: 19,
+      endOffset: 37,
+      text: 'Page two sentence.',
+    });
+
+    const pos = session.currentPosition();
+    expect(pos.sectionIndex).toBe(0);
+    expect(pos.characterOffset).toBe(19);
+    expect(pos.sectionFraction).toBe(0.5);
+    expect(pos.atStart).toBe(false);
+    expect(pos.atEnd).toBe(true);
+
+    await session.close();
+  });
+});

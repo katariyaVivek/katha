@@ -469,6 +469,7 @@ export class FoliateRoll extends BaseHTMLElement {
   #intersectionObserver: IntersectionObserver | null = null;
   #containerResizeObserver: ResizeObserver | null = null;
   #scrollTimer: ReturnType<typeof setTimeout> | null = null;
+  #pendingReadAloudScroll: { readonly sectionIndex: number; readonly targetTop: number } | null = null;
   #onContainerScroll: () => void;
 
   constructor() {
@@ -925,6 +926,25 @@ export class FoliateRoll extends BaseHTMLElement {
   }
 
   #handleScrollSettled(): void {
+    const pendingReadAloud = this.#pendingReadAloudScroll;
+    this.#pendingReadAloudScroll = null;
+
+    if (
+      pendingReadAloud !== null &&
+      Math.abs(this.#container.scrollTop - pendingReadAloud.targetTop) <= 2
+    ) {
+      const slot = this.#slotBySectionIndex.get(pendingReadAloud.sectionIndex);
+      if (slot) {
+        const offsetInSlot = Math.max(0, this.#container.scrollTop - slot.element.offsetTop);
+        const fraction = Math.min(1, Math.max(0, offsetInSlot / Math.max(1, slot.measuredHeight)));
+        this.#activeSlotPos = slot.position;
+        this.#preloadNeighbors(slot.position);
+        this.#unloadDistantSlots();
+        this.#emitRelocate(slot, fraction, 'read-aloud');
+        return;
+      }
+    }
+
     const resolved = this.#resolveActiveSlot();
     if (!resolved) return;
     this.#activeSlotPos = resolved.slot.position;
@@ -944,6 +964,7 @@ export class FoliateRoll extends BaseHTMLElement {
 
   async goTo(target: { index: number; anchor?: unknown } | Promise<{ index: number; anchor?: unknown }>): Promise<void> {
     if (this.#destroyed) return;
+    this.#pendingReadAloudScroll = null;
     const resolved = await target;
     if (this.#destroyed || !resolved || typeof resolved.index !== 'number') return;
 
@@ -972,6 +993,7 @@ export class FoliateRoll extends BaseHTMLElement {
     }
 
     const targetTop = Math.max(0, slot.element.offsetTop + anchorOffset);
+    this.#pendingReadAloudScroll = null;
     this.#container.scrollTop = targetTop;
     const fraction = Math.min(1, Math.max(0, anchorOffset / Math.max(1, slot.measuredHeight)));
     this.#activeSlotPos = slot.position;
@@ -1020,6 +1042,7 @@ export class FoliateRoll extends BaseHTMLElement {
       target = Math.max(0, Math.min(maxScroll, element.scrollTop + step));
     }
 
+    this.#pendingReadAloudScroll = null;
     if (typeof element.scrollTo === 'function') {
       element.scrollTo({ top: target, behavior });
     } else {
@@ -1073,6 +1096,9 @@ export class FoliateRoll extends BaseHTMLElement {
     const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     const behavior: ScrollBehavior = options?.instant || reducedMotion ? 'instant' : 'smooth';
 
+    this.#pendingReadAloudScroll =
+      targetTop !== element.scrollTop ? { sectionIndex, targetTop } : null;
+
     if (typeof element.scrollTo === 'function') {
       element.scrollTo({ top: targetTop, behavior });
     } else {
@@ -1114,6 +1140,7 @@ export class FoliateRoll extends BaseHTMLElement {
   }
 
   #clearSlots(): void {
+    this.#pendingReadAloudScroll = null;
     if (this.#scrollTimer !== null) {
       clearTimeout(this.#scrollTimer);
       this.#scrollTimer = null;
@@ -1134,6 +1161,7 @@ export class FoliateRoll extends BaseHTMLElement {
   destroy(): void {
     if (this.#destroyed) return;
     this.#destroyed = true;
+    this.#pendingReadAloudScroll = null;
     this.#container.removeEventListener('scroll', this.#onContainerScroll);
     this.#clearSlots();
   }
