@@ -4,7 +4,7 @@
     "better": "lower"
   },
   "axe.scans": {
-    "value": 506,
+    "value": 507,
     "better": "higher"
   },
   "w3c.passRate": {
@@ -20,7 +20,7 @@
     "better": "higher"
   },
   "daisy.covered": {
-    "value": 0.808333,
+    "value": 0.8,
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
@@ -60,27 +60,27 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.350326,
+    "value": 0.295269,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.33777,
+    "value": 0.281781,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
-    "value": 0.450549,
+    "value": 0.40293,
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.459168,
+    "value": 0.409168,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.449786,
+    "value": 0.397233,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
-    "value": 0.527151,
+    "value": 0.493062,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {

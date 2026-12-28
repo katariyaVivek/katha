@@ -379,6 +379,271 @@ describe('scripts/pdnc-run.mjs CSV parsing and alias-aware scoring', () => {
     expect(result.characterF1).toBe(expectedF1);
   });
 
+  it('penalizes splitting 2 characters into 5 clusters beside 10 noise clusters instead of inflating precision and F1', () => {
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov', 'Skipper Orlov'}",M,major`,
+        `1,Clara Vane,"['Clara Vane', 'Miss Vane']",F,major`,
+      ].join('\n'),
+    );
+
+    const noiseClusters = Array.from({ length: 10 }, (_, i) => ({
+      id: `noise-${i}`,
+      mainName: `NoiseCandidate_${i}`,
+      aliases: [],
+      firstAppearanceOffset: 100 + i,
+      lastAppearanceOffset: 101 + i,
+      mentionCount: 1,
+    }));
+
+    const mergedResult = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'A split harbor.',
+      characters,
+      aliasToCanonicalId,
+      quotations: [],
+      analyze: () => ({
+        characters: [
+          {
+            id: 'c0',
+            mainName: 'Captain Orlov',
+            aliases: ['Orlov', 'Skipper Orlov'],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 5,
+            mentionCount: 3,
+          },
+          {
+            id: 'c1',
+            mainName: 'Clara Vane',
+            aliases: ['Miss Vane'],
+            firstAppearanceOffset: 6,
+            lastAppearanceOffset: 10,
+            mentionCount: 2,
+          },
+          ...noiseClusters,
+        ],
+        quotations: [],
+      }),
+    });
+
+    const splitResult = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'A split harbor.',
+      characters,
+      aliasToCanonicalId,
+      quotations: [],
+      analyze: () => ({
+        characters: [
+          {
+            id: 'c0-a',
+            mainName: 'Captain Orlov',
+            aliases: [],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 2,
+            mentionCount: 1,
+          },
+          {
+            id: 'c0-b',
+            mainName: 'Orlov',
+            aliases: [],
+            firstAppearanceOffset: 3,
+            lastAppearanceOffset: 4,
+            mentionCount: 1,
+          },
+          {
+            id: 'c0-c',
+            mainName: 'Skipper Orlov',
+            aliases: [],
+            firstAppearanceOffset: 5,
+            lastAppearanceOffset: 6,
+            mentionCount: 1,
+          },
+          {
+            id: 'c1-a',
+            mainName: 'Clara Vane',
+            aliases: [],
+            firstAppearanceOffset: 7,
+            lastAppearanceOffset: 8,
+            mentionCount: 1,
+          },
+          {
+            id: 'c1-b',
+            mainName: 'Miss Vane',
+            aliases: [],
+            firstAppearanceOffset: 9,
+            lastAppearanceOffset: 10,
+            mentionCount: 1,
+          },
+          ...noiseClusters,
+        ],
+        quotations: [],
+      }),
+    });
+
+    expect(mergedResult.validCharacterClusters).toBe(2);
+    expect(mergedResult.discoveredCharacters).toBe(12);
+    expect(mergedResult.characterPrecision).toBe(roundScore(2, 12));
+    expect(mergedResult.characterF1).toBe(computeF1(roundScore(2, 12), 1));
+
+    expect(splitResult.recalledCharacters).toBe(2);
+    expect(splitResult.characterRecall).toBe(1);
+    expect(splitResult.validCharacterClusters).toBe(2);
+    expect(splitResult.discoveredCharacters).toBe(15);
+    expect(splitResult.characterPrecision).toBe(roundScore(2, 15));
+    expect(splitResult.characterF1).toBe(computeF1(roundScore(2, 15), 1));
+    expect(splitResult.characterPrecision).toBeLessThan(mergedResult.characterPrecision);
+    expect(splitResult.characterF1).toBeLessThan(mergedResult.characterF1);
+  });
+
+  it('bounds validCharacterClusters to 1 when 20 duplicate clusters match the same character beside 10 noise clusters', () => {
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"['Clara Vane', 'Miss Vane']",F,major`,
+      ].join('\n'),
+    );
+
+    const noiseClusters = Array.from({ length: 10 }, (_, i) => ({
+      id: `noise-${i}`,
+      mainName: `NoiseCandidate_${i}`,
+      aliases: [],
+      firstAppearanceOffset: 100 + i,
+      lastAppearanceOffset: 101 + i,
+      mentionCount: 1,
+    }));
+
+    const duplicateOrlovClusters = Array.from({ length: 20 }, (_, i) => ({
+      id: `orlov-${i}`,
+      mainName: i % 2 === 0 ? 'Captain Orlov' : 'Orlov',
+      aliases: [],
+      firstAppearanceOffset: i,
+      lastAppearanceOffset: i + 1,
+      mentionCount: 1,
+    }));
+
+    const singleResult = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'A duplicated harbor.',
+      characters,
+      aliasToCanonicalId,
+      quotations: [],
+      analyze: () => ({
+        characters: [
+          {
+            id: 'orlov-0',
+            mainName: 'Captain Orlov',
+            aliases: ['Orlov'],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 5,
+            mentionCount: 20,
+          },
+          ...noiseClusters,
+        ],
+        quotations: [],
+      }),
+    });
+
+    const duplicatedResult = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'A duplicated harbor.',
+      characters,
+      aliasToCanonicalId,
+      quotations: [],
+      analyze: () => ({
+        characters: [...duplicateOrlovClusters, ...noiseClusters],
+        quotations: [],
+      }),
+    });
+
+    const expectedRecall = roundScore(1, 2);
+    const expectedPrecision = roundScore(1, 30);
+    const expectedF1 = computeF1(expectedPrecision, expectedRecall);
+
+    expect(duplicatedResult.recalledCharacters).toBe(1);
+    expect(duplicatedResult.characterRecall).toBe(expectedRecall);
+    expect(duplicatedResult.validCharacterClusters).toBe(1);
+    expect(duplicatedResult.discoveredCharacters).toBe(30);
+    expect(duplicatedResult.characterPrecision).toBe(expectedPrecision);
+    expect(duplicatedResult.characterF1).toBe(expectedF1);
+    expect(duplicatedResult.characterPrecision).toBeLessThan(singleResult.characterPrecision);
+    expect(duplicatedResult.characterF1).toBeLessThan(singleResult.characterF1);
+  });
+
+  it('still resolves mapEdgeAgreement edges from split clusters after deduplicating validCharacterClusters', () => {
+    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"['Clara Vane', 'Miss Vane']",F,major`,
+      ].join('\n'),
+    );
+
+    const quotations = parseQuotationInfoCsv(
+      [
+        'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+        `Q0,"Ready.","['Ready.']","[[0, 6]]",Captain Orlov,"['Clara Vane']",Explicit,said Orlov,[[]],[[]],[[]]`,
+      ].join('\n'),
+      aliasToCanonicalId,
+    );
+
+    const result = scoreNovel({
+      slug: 'ClockworkHarbor',
+      novelText: 'Ready.',
+      characters,
+      aliasToCanonicalId,
+      quotations,
+      analyze: () => ({
+        characters: [
+          {
+            id: 'c0-primary',
+            mainName: 'Captain Orlov',
+            aliases: [],
+            firstAppearanceOffset: 0,
+            lastAppearanceOffset: 3,
+            mentionCount: 1,
+          },
+          {
+            id: 'c0-split',
+            mainName: 'Orlov',
+            aliases: [],
+            firstAppearanceOffset: 4,
+            lastAppearanceOffset: 6,
+            mentionCount: 1,
+          },
+          {
+            id: 'c1',
+            mainName: 'Clara Vane',
+            aliases: [],
+            firstAppearanceOffset: 7,
+            lastAppearanceOffset: 10,
+            mentionCount: 1,
+          },
+        ],
+        quotations: [],
+        relations: [
+          {
+            sourceCharacterId: 'c0-split',
+            targetCharacterId: 'c1',
+            kind: 'talks-to',
+            label: 'talks with',
+            evidenceOffset: 0,
+            count: 1,
+          },
+        ],
+      }),
+    });
+
+    expect(result.validCharacterClusters).toBe(2);
+    expect(result.discoveredCharacters).toBe(3);
+    expect(result.characterPrecision).toBe(roundScore(2, 3));
+    expect(result.agreeingMapEdges).toBe(1);
+    expect(result.totalMapEdges).toBe(1);
+    expect(result.totalGtAddresseePairs).toBe(1);
+    expect(result.mapEdgeAgreement).toBe(1);
+  });
+
   it('scores relationship map edge agreement against PDNC speaker-addressee pairs', () => {
     const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
       [

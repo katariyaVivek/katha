@@ -277,13 +277,12 @@ criterion not listed below (including OS/hardware-level checks, external screen-
 Experimental books not yet supported) is recorded as `not_covered` and never counted as passed.
 
 **Web Speech stub disclosure (`installDeterministicSpeechStub`):** Headless Chromium ships without OS speech engines or
-system voices, so **25** of the **97** automated checks below (24 Read Aloud checks plus `reading-1510`) attach
+system voices, so **25** of the **96** automated checks below (24 Read Aloud checks plus `reading-1510`) attach
 `installDeterministicSpeechStub` (`scripts/daisy-checks.mjs`) via `page.addInitScript`, replacing
 `window.speechSynthesis` and `window.SpeechSynthesisUtterance` with synthetic voices (`DEFAULT_STUB_VOICES` or
 per-check voice arrays) and `window.__daisySpeechStub.finishCurrent()` for deterministic utterance advancement. Voice
 selection checks therefore verify Katha's voice-matching and utterance-configuration logic against stub-injected voices
-rather than OS speech engines. (`reading-1510` attaches `initPage: installDeterministicSpeechStub`, but verifies only
-rendered DOM `[lang]` attributes and does not invoke Read Aloud playback.)
+rather than OS speech engines.
 
 | DAISY Criterion ID | Book | Automated Check Verifies |
 |---|---|---|
@@ -293,30 +292,29 @@ rendered DOM `[lang]` attributes and does not invoke Read Aloud playback.)
 | `nav-005` | `epub30-test-0301` | Verifies `#toc-list` renders the nested content hierarchy matching the book's TOC structure. |
 | `nav-010` | `epub30-test-0301` | Verifies selecting `"Navigation Test"` under `"Supplemental Content"` in `#toc-list` navigates to `#link-target-1` and returns via its backlink to `#link-target-1a`. |
 | `nav-110` | `epub30-test-0301` | Verifies the `Pages` tab (`#page-list`) lists all 10 hard-coded EPUB `page-list` entries and Go-to-Page (`#page-jump-input`) jumps to page 5. |
-| `nav-210` | `epub30-test-0301` | Verifies navigating forward and backward through reflowed content in paginated mode updates position and returns. |
-| `nav-310` | `epub30-test-0301` | Verifies Katha exposes current book title (`#page-heading`), section position (`#section-indicator`), and live navigation status (`#status-region`). |
+| `nav-210` | `epub30-test-0301` | Verifies clicking `#next-section` in paginated mode advances `#section-indicator` and clicking `#prev-section` returns to the initial position. |
+| `nav-310` | `epub30-test-0301` | Verifies `#nav-310` loads in the chapter frame and Katha exposes current book title (`#page-heading`), section position (`#section-indicator`), and non-empty live navigation status (`#status-region`). |
 | `nav-410` | `epub30-test-0301` | Verifies searching `"Taj Mahal"` in `#search-panel` returns 2 results, jumps to the 2nd match (`#link-target-2`), and returns via its backlink (`#link-target-2a`). |
 | `nav-510` | `epub30-test-0301` | Verifies moving across the chapter boundary from `Basic-functionality-tests.xhtml` into `supplement.xhtml` without using the TOC. |
 | `anno-010` | `epub30-test-0301` | Verifies adding a bookmark at `Highlights, Notes and Bookmarks` toggles `#bookmark-toggle` to `aria-pressed="true"`. |
 | `anno-110` | `epub30-test-0301` | Verifies reviewing `#bookmarks-list`, closing and reopening `#bookmarks-panel`, and selecting a saved bookmark to return to its chapter. |
 | `anno-210` | `epub30-test-0301` | Verifies adding a multi-line note on a selected passage via `#highlights-panel` saves and displays it in `#highlights-list`. |
 | `anno-310` | `epub30-test-0301` | Verifies reviewing saved notes in `#highlights-list`, closing/reopening `#highlights-panel`, and navigating back to the annotated section. |
-| `reading-210` | `epub30-test-0302` | Verifies DOM reading order in `#reading-210` preserves Paragraph 1 before Paragraph 2 despite CSS float visual reordering. |
-| `reading-310` | `epub30-test-0302` | Verifies image `#img267` preserves its full alternate text in the DOM with non-zero decoded dimensions. |
+| `reading-210` | `epub30-test-0302` | Verifies logical reading order in the Chromium AXTree (`getChapterAXNodes`) places Paragraph 1 before Paragraph 2 in `#reading-210` despite CSS float visual reordering. |
+| `reading-310` | `epub30-test-0302` | Verifies image `#img267` decodes (`complete === true`, `naturalWidth > 0`) and exposes its full alternate text in both the DOM and Chromium AXTree (`getChapterAXNodes`). |
 | `reading-420` | `epub30-test-0302` | Verifies activating the `epub:type="noteref"` footnote link in `#reading-420` opens `#footnote-dialog` with note content and closes cleanly via `Escape`. |
-| `reading-610` | `epub30-test-0302` | Verifies the sample table in `#table-example` preserves semantic `<caption>`, `<thead>`/`<th scope="col">`, and `<tbody>` cells. |
-| `reading-710` | `epub30-test-0302` | Verifies clicking the internal hyperlink in `#reading-710` navigates to `supplement.xhtml#link-target-1` and returns to `#link-target-1a`. |
-| `reading-1210` | `epub30-test-0302` | Verifies the `Headings` tab (`#headings-list`) and next/previous heading controls navigate document headings without using the TOC. |
+| `reading-710` | `epub30-test-0302` | Verifies clicking the internal hyperlink in `#reading-710` navigates to `supplement.xhtml#link-target-1` and activating Katha's `#history-back` go-back control returns to `#link-target-1a`. |
+| `reading-1210` | `epub30-test-0302` | Verifies the `Headings` tab (`#headings-list`) and `#next-heading-button`/`#prev-heading-button` advance and return active heading state without using the TOC. |
 | `reading-1310` | `epub30-test-0302` | Verifies the `Begin`..`End` passage in `#reading-1310` is selectable (`user-select` not `none`) and yields the expected text via `window.getSelection()`. |
-| `reading-1510` | `epub30-test-0302` | Verifies inline `lang`/`xml:lang` attributes (`de`, `fr`, `it`) in `#reading-1510` are preserved in the rendered chapter DOM for automatic TTS language switching (attaches `initPage: installDeterministicSpeechStub`, but verifies only DOM `[lang]` attributes without invoking Read Aloud). |
+| `reading-1510` | `epub30-test-0302` | Verifies inline `lang`/`xml:lang` attributes (`de`, `fr`, `it`) in `#reading-1510` are preserved and Read Aloud switches utterance language and voice across `de`, `fr`, `it`, and back to `en-US` against stub-injected synthetic voices (`installDeterministicSpeechStub`). |
 | `visual-010` | `epub30-test-0303` | Verifies increasing and decreasing font size via `#typography-panel` scales headings, paragraphs, and list items uniformly in `#sample-text`. |
 | `visual-110` | `epub30-test-0303` | Verifies switching `#typography-theme` (`light` to `dark`) updates both foreground and background colors in reader content. |
-| `visual-310` | `epub30-test-0303` | Verifies selecting the `high-contrast` theme applies high-contrast colors to UI and book content while leaving images un-inverted (`filter: none`). |
-| `visual-410` | `epub30-test-0303` | Verifies magnifying root UI font size (`200%`) scales toolbar controls uniformly without horizontal overflow. |
+| `visual-310` | `epub30-test-0303` | Verifies selecting the `high-contrast` theme applies distinct high-contrast computed foreground and background colors to UI and book content while keeping `#visual-710 img` present and un-inverted (`filter: none`). |
+| `visual-410` | `epub30-test-0303` | Verifies magnifying root UI font size (`200%`) scales multiple toolbar and panel controls uniformly with zero horizontal overflow. |
 | `visual-510` | `epub30-test-0303` | Verifies switching `#typography-font` between `serif` and `sans-serif` updates computed `fontFamily` on chapter body content. |
 | `visual-550` | `epub30-test-0303` | Verifies block and inline MathML in `#visual-550` render, scale in height with font size changes, and adopt dark theme colors. |
 | `ReadAloud-010` | `epub30-test-0304` | Verifies activating `#read-aloud-toggle` initiates text-to-speech playback and speaks book content. |
-| `ReadAloud-110` | `epub30-test-0304` | Verifies pausing and resuming Read Aloud via `#read-aloud-toggle` continues at the same utterance without losing position. |
+| `ReadAloud-110` | `epub30-test-0304` | Verifies pausing and resuming Read Aloud via `#read-aloud-toggle` stays at the same utterance text, index, and highlight without restarting or skipping, then advances sequentially. |
 | `ReadAloud-210` | `epub30-test-0304` | Verifies Read Aloud advances continuously across multiple sequential utterances until explicitly stopped via `#read-aloud-stop`. |
 | `ReadAloud-310` | `epub30-test-0304` | Verifies Read Aloud speaks Paragraph 1 before Paragraph 2 in `#ReadAloud-310` despite CSS float visual order. |
 | `ReadAloud-350` | `epub30-test-0304` | Verifies whether Read Aloud announces the image `alt` text for `#img267` in `#ReadAloud-350`. |
@@ -326,8 +324,8 @@ rendered DOM `[lang]` attributes and does not invoke Read Aloud playback.)
 | `ReadAloud-610` | `epub30-test-0304` | Verifies Read Aloud visually highlights spoken text (`[data-katha-read-aloud="true"]`) and moves the highlight as playback advances. |
 | `extdescription-010` | `epub30-test-0350` | Verifies `<details>`/`<summary>` below the image starts collapsed, expands on activation to reveal the extended description, and collapses again. |
 | `extdescription-020` | `epub30-test-0350` | Verifies activating `"Follow for extended description"` opens the separate XHTML description file and its backlink returns to `#extdescription-020`. |
-| `mathml-010` | `epub30-test-0360` | Verifies block MathML in `#mathml-010` renders with non-zero dimensions and intact `<mfrac>` structure. |
-| `mathml-020` | `epub30-test-0360` | Verifies inline MathML in `#mathml-020` renders inline with non-zero dimensions. |
+| `mathml-010` | `epub30-test-0360` | Verifies block MathML in `#mathml-010` renders as a block with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout (`inspectMathMLFractionGeometry`). |
+| `mathml-020` | `epub30-test-0360` | Verifies inline MathML in `#mathml-020` renders inline with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout (`inspectMathMLFractionGeometry`). |
 | `math-image-030` | `epub30-test-0360` | Verifies the block math image in `#math-image-030` loads with `alt` text followed by a collapsed `<details>`/`<summary>` that reveals native MathML on expansion. |
 | `math-image-040` | `epub30-test-0360` | Verifies the inline math image in `#math-image-040` loads with `alt` text while commented-out MathML remains hidden. |
 | `reading-010` | `epub30-test-0302` | Verifies Read Aloud starts at `#reading-010` when initiated from the navigated section position ("read from here"), not the top of the chapter. |
@@ -385,7 +383,7 @@ rendered DOM `[lang]` attributes and does not invoke Read Aloud playback.)
 | `extdesc-220` | `epub30-test-0340` | Verifies cross-document extended description link jumps directly to `#image3-extended-desc` and its backlink returns to `#extdesc-220`. |
 | `extdesc-230` | `epub30-test-0340` | Verifies cross-document extended description link jumps directly to `#image3-extended-desc` and its backlink returns to `#extdesc-230`. |
 
-The remaining **23** criteria stay `not_covered` because they require an external screen reader/assistive technology, OS/store installer, or untrusted EPUB scripting that Katha intentionally blocks: `file-010` (app-store / OS download), `reading-810`..`reading-1110` (external screen-reader cursor navigation by character/word/line/paragraph), `reading-1410` (external AT MathML speech and sub-expression navigation), `visual-210` (OS high-contrast/display-brightness setting), `Exp02-0050`..`Exp02-0060` (SSML/PLS speech-engine lexicons unsupported by Web Speech API), `math-020` / `math-030` / `math-040` / `math-050` / `math-100` / `math-110` / `math-120` / `math-130` / `math-140` (external AT MathML speech, sub-expression navigation, highlighting, and braille/screen-reader modes that cannot be honestly verified in headless Chromium), and `extdesc-130`..`extdesc-140` / `extdesc-190`..`extdesc-210` (AT-only hidden description browsing and scripted progressive enhancement blocked by Katha's no-script CSP).
+The remaining **24** criteria stay `not_covered` because they require an external screen reader/assistive technology, OS/store installer, or untrusted EPUB scripting that Katha intentionally blocks: `file-010` (app-store / OS download), `reading-610` (external screen-reader table cell/row/column navigation), `reading-810`..`reading-1110` (external screen-reader cursor navigation by character/word/line/paragraph), `reading-1410` (external AT MathML speech and sub-expression navigation), `visual-210` (OS high-contrast/display-brightness setting), `Exp02-0050`..`Exp02-0060` (SSML/PLS speech-engine lexicons unsupported by Web Speech API), `math-020` / `math-030` / `math-040` / `math-050` / `math-100` / `math-110` / `math-120` / `math-130` / `math-140` (external AT MathML speech, sub-expression navigation, highlighting, and braille/screen-reader modes that cannot be honestly verified in headless Chromium), and `extdesc-130`..`extdesc-140` / `extdesc-190`..`extdesc-210` (AT-only hidden description browsing and scripted progressive enhancement blocked by Katha's no-script CSP).
 
 ## Project Dialogism Novel Corpus (PDNC) runner (`scripts/pdnc-run.mjs`)
 
@@ -410,10 +408,12 @@ begins, and the file is written only if all 28 novels complete cleanly.
   character recall against `character_info.csv` (`Main Name` or any listed alias matched by a discovered character)
   across all 28 novels, the 25 development novels, and the 3 held-out novels.
 - **`pdnc.characterPrecision`**, **`pdnc.characterPrecision.dev`**, **`pdnc.characterPrecision.heldOut`**: micro-averaged
-  cluster-level character precision (valid discovered clusters divided by total discovered clusters) across all 28
+  cluster-level character precision (unique valid discovered clusters divided by total discovered clusters) across all 28
   novels, the 25 development novels, and the 3 held-out novels. A discovered character cluster counts as valid only when
-  its normalized `mainName` and `aliases` resolve to exactly one distinct ground-truth character ID; clusters matching
-  zero characters (noise) or multiple characters (conflation) count as false positives.
+  its normalized `mainName` and `aliases` resolve to exactly one distinct ground-truth character ID, and each canonical
+  ground-truth character ID counts at most once; clusters matching zero characters (noise), multiple characters
+  (conflation), or an already-matched ground-truth character (additional duplicate/split clusters) remain in the
+  denominator and count as false positives.
 - **`pdnc.characterF1`**, **`pdnc.characterF1.dev`**, **`pdnc.characterF1.heldOut`**: harmonic mean of
   `pdnc.characterPrecision` and `pdnc.characterRecall` across overall, development, and held-out splits.
 - **`pdnc.mapEdgeAgreement`**, **`pdnc.mapEdgeAgreement.dev`**, **`pdnc.mapEdgeAgreement.heldOut`**: micro-averaged

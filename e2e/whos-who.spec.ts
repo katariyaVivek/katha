@@ -596,6 +596,89 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     expect(pageErrors).toEqual([]);
   });
 
+  test('inline character buttons expose aria-haspopup, accessible description, and aria-expanded in chapter ARIA snapshot', async ({
+    page,
+  }, testInfo) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-aria.epub');
+
+    const whosWhoPanel = page.locator('#whos-who-panel');
+    await expect(whosWhoPanel).toBeHidden();
+
+    const frame = getContentFrame(page);
+    const jimButtons = frame.locator('[data-katha-character-name="true"]', {
+      hasText: 'Jim Hawkins',
+    });
+    const bonesButtons = frame.locator('[data-katha-character-name="true"]', {
+      hasText: 'Billy Bones',
+    });
+
+    await expect(jimButtons.first()).toBeVisible({ timeout: 10_000 });
+    await expect(bonesButtons.first()).toBeVisible();
+
+    // Default closed state: popup semantics, contextual description, aria-expanded="false"
+    await expect(jimButtons.first()).toHaveAttribute('aria-haspopup', 'dialog');
+    await expect(jimButtons.first()).toHaveAttribute('aria-expanded', 'false');
+    await expect(jimButtons.first()).toHaveAccessibleDescription("Open Who's who card");
+    await expect(bonesButtons.first()).toHaveAttribute('aria-haspopup', 'dialog');
+    await expect(bonesButtons.first()).toHaveAttribute('aria-expanded', 'false');
+    await expect(bonesButtons.first()).toHaveAccessibleDescription("Open Who's who card");
+
+    const closedSnapshot = await frame.locator('body').ariaSnapshot();
+    expect(closedSnapshot).toContain('button "Jim Hawkins"');
+    expect(closedSnapshot).not.toContain('button "Jim Hawkins" [expanded]');
+    expect(closedSnapshot).not.toContain('button "Billy Bones" [expanded]');
+
+    // Open Who's who for Jim Hawkins: all Jim Hawkins instances become expanded, Billy Bones stays collapsed
+    await jimButtons.first().click();
+    await expect(whosWhoPanel).toBeVisible();
+    const jimCount = await jimButtons.count();
+    for (let i = 0; i < jimCount; i += 1) {
+      await expect(jimButtons.nth(i)).toHaveAttribute('aria-expanded', 'true');
+    }
+    await expect(bonesButtons.first()).toHaveAttribute('aria-expanded', 'false');
+
+    const jimOpenSnapshot = await frame.locator('body').ariaSnapshot();
+    expect(jimOpenSnapshot).toContain('button "Jim Hawkins" [expanded]');
+    expect(jimOpenSnapshot).not.toContain('button "Billy Bones" [expanded]');
+
+    // Switching to Billy Bones updates expanded state to Billy Bones and collapses Jim Hawkins
+    await bonesButtons.first().click();
+    await expect(page.locator('#whos-who-list li.is-active')).toContainText('Billy Bones');
+    await expect(bonesButtons.first()).toHaveAttribute('aria-expanded', 'true');
+    for (let i = 0; i < jimCount; i += 1) {
+      await expect(jimButtons.nth(i)).toHaveAttribute('aria-expanded', 'false');
+    }
+
+    const bonesOpenSnapshot = await frame.locator('body').ariaSnapshot();
+    expect(bonesOpenSnapshot).toContain('button "Billy Bones" [expanded]');
+    expect(bonesOpenSnapshot).not.toContain('button "Jim Hawkins" [expanded]');
+
+    await checkAccessibility(page, testInfo, {
+      name: 'whos-who inline character buttons aria expanded',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    // Closing Who's who resets all inline character buttons back to aria-expanded="false"
+    await page.keyboard.press('Escape');
+    await expect(whosWhoPanel).toBeHidden();
+    await expect(bonesButtons.first()).toHaveAttribute('aria-expanded', 'false');
+    for (let i = 0; i < jimCount; i += 1) {
+      await expect(jimButtons.nth(i)).toHaveAttribute('aria-expanded', 'false');
+    }
+
+    const afterCloseSnapshot = await frame.locator('body').ariaSnapshot();
+    expect(afterCloseSnapshot).not.toContain('[expanded]');
+
+    expect(pageErrors).toEqual([]);
+  });
+
   for (const viewport of [
     { width: 390, height: 844 },
     { width: 1280, height: 900 },
