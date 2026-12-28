@@ -730,4 +730,184 @@ describe('no-spoiler property for character discovery', () => {
       }
     }
   });
+
+  it('merges first-name-only and full-name clusters when unambiguous', () => {
+    const text = [
+      'Julian stood near the doorway and checked his watch.',
+      'Julian laughed softly as he opened the notebook.',
+      'Later at the station, Mr. Novak signed the manifest.',
+      'Mr. Novak handed the receipt to the clerk.',
+      'Everyone knew Julian Novak had arranged the shipment.',
+      'Julian Novak boarded the evening train.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const julianClusters = characters.filter((c) => {
+      const names = allNamesOf(c);
+      return names.has('julian') || names.has('julian novak') || names.has('mr. novak');
+    });
+
+    expect(julianClusters).toHaveLength(1);
+    const merged = julianClusters[0]!;
+    const names = allNamesOf(merged);
+    expect(names.has('julian')).toBe(true);
+    expect(names.has('julian novak')).toBe(true);
+    expect(names.has('mr. novak')).toBe(true);
+  });
+
+  it('merges title + surname with corroborated full name while preserving shared-surname family guards', () => {
+    // Unambiguous single surname holder with corroborated full name merges
+    const singleHolderText = [
+      'Lady Sterling arrived before dusk and greeted the steward.',
+      'Lady Sterling inspected the ledger in silence.',
+      'By morning, Elena Sterling had finished the inventory.',
+      'Elena Sterling sealed the letter and left the room.',
+    ].join(' ');
+
+    const singleHolderChars = discoverCharacters(singleHolderText);
+    const sterlingClusters = singleHolderChars.filter((c) => {
+      const names = allNamesOf(c);
+      return names.has('lady sterling') || names.has('elena sterling');
+    });
+    expect(sterlingClusters).toHaveLength(1);
+    expect(allNamesOf(sterlingClusters[0]!).has('lady sterling')).toBe(true);
+    expect(allNamesOf(sterlingClusters[0]!).has('elena sterling')).toBe(true);
+
+    // Shared-surname family guard: when Mr. Vance, Mrs. Vance, and Miss Vance all exist,
+    // Clara Vance must not merge ambiguously into Mrs. Vance or Miss Vance.
+    const familyText = [
+      'Mr. Vance opened the parlor door while Mrs. Vance arranged the cups.',
+      'Mr. Vance nodded calmly and Mrs. Vance smiled.',
+      'Near the hearth, Miss Vance folded her shawl and Miss Vance sighed.',
+      'Soon Clara Vance entered from the garden.',
+      'Clara Vance placed her basket on the table.',
+    ].join(' ');
+
+    const familyChars = discoverCharacters(familyText);
+    const mrVance = familyChars.find((c) => allNamesOf(c).has('mr. vance'));
+    const mrsVance = familyChars.find((c) => allNamesOf(c).has('mrs. vance'));
+    const missVance = familyChars.find((c) => allNamesOf(c).has('miss vance'));
+    const claraVance = familyChars.find((c) => allNamesOf(c).has('clara vance'));
+    expect(mrVance).toBeDefined();
+    expect(mrsVance).toBeDefined();
+    expect(missVance).toBeDefined();
+    expect(claraVance).toBeDefined();
+    expect(new Set([mrVance!.id, mrsVance!.id, missVance!.id, claraVance!.id]).size).toBe(4);
+  });
+
+  it('merges common diminutives and nicknames from the built-in table', () => {
+    const text = [
+      'Thomas Mercer walked along the pier at dawn.',
+      'Tom adjusted his scarf and waved to the boatman.',
+      'Later, Tom Mercer signed the harbor logbook.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    expect(characters).toHaveLength(1);
+    const names = allNamesOf(characters[0]!);
+    expect(names.has('thomas mercer')).toBe(true);
+    expect(names.has('tom')).toBe(true);
+    expect(names.has('tom mercer')).toBe(true);
+  });
+
+  it('merges explicit aliases introduced in text and links previously promoted alias clusters', () => {
+    const text = [
+      'Sparks waited by the telegraph office every morning.',
+      'Sparks tapped out the weather report before breakfast.',
+      'The chief clerk was Arthur Hale, whom everyone called Sparks.',
+      'Arthur Hale smiled when the bell rang.',
+      'Across the hall sat Elena Reyes, known as Kestrel.',
+      'Elena Reyes checked the ledger while Kestrel locked the cabinet.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const arthurClusters = characters.filter((c) => {
+      const names = allNamesOf(c);
+      return names.has('arthur hale') || names.has('sparks');
+    });
+    expect(arthurClusters).toHaveLength(1);
+    expect(allNamesOf(arthurClusters[0]!).has('arthur hale')).toBe(true);
+    expect(allNamesOf(arthurClusters[0]!).has('sparks')).toBe(true);
+
+    const elenaClusters = characters.filter((c) => {
+      const names = allNamesOf(c);
+      return names.has('elena reyes') || names.has('kestrel');
+    });
+    expect(elenaClusters).toHaveLength(1);
+    expect(allNamesOf(elenaClusters[0]!).has('elena reyes')).toBe(true);
+    expect(allNamesOf(elenaClusters[0]!).has('kestrel')).toBe(true);
+  });
+
+  it('merges definite-article titled cluster with its bare titled cluster', () => {
+    const text = [
+      'In the courtyard, the Countess Mercer stepped onto the balcony.',
+      'Everyone bowed as the Countess Mercer looked over the garden.',
+      'Later, Countess Mercer greeted the envoy.',
+      'Countess Mercer signed the charter.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const countessClusters = characters.filter((c) => {
+      const names = allNamesOf(c);
+      return names.has('the countess mercer') || names.has('countess mercer');
+    });
+    expect(countessClusters).toHaveLength(1);
+    expect(allNamesOf(countessClusters[0]!).has('countess mercer')).toBe(true);
+    expect(allNamesOf(countessClusters[0]!).has('the countess mercer')).toBe(true);
+  });
+
+  it('never merges across a gender conflict or when two candidates speak to each other in the same scene', () => {
+    // Gender conflict guard: Miss Hale vs Arthur Hale
+    const genderConflictText = [
+      'Miss Hale waited near the library doors.',
+      'Miss Hale opened her parasol.',
+      'Arthur Hale arrived on horseback.',
+      'Arthur Hale greeted the porter.',
+    ].join(' ');
+
+    const genderChars = discoverCharacters(genderConflictText);
+    const missHale = genderChars.find((c) => allNamesOf(c).has('miss hale'));
+    const arthurHale = genderChars.find((c) => allNamesOf(c).has('arthur hale'));
+    expect(missHale).toBeDefined();
+    expect(arthurHale).toBeDefined();
+    expect(missHale!.id).not.toBe(arthurHale!.id);
+
+    // Same-scene dialogue guard: Arthur (Arthur Hale) and Mr. Hale speaking directly to each other
+    const dialogueGuardText = [
+      'Arthur waited by the fireplace and Arthur checked the clock.\n\n',
+      'Mr. Hale paused at the doorway.\n\n',
+      '"We should leave at once," said Mr. Hale.\n\n',
+      '"Wait a moment, Mr. Hale," replied Arthur Hale.\n\n',
+      'Arthur Hale picked up his lantern and nodded to Mr. Hale.',
+    ].join('');
+
+    const dialogueChars = discoverCharacters(dialogueGuardText);
+    const mrHale = dialogueChars.find((c) => allNamesOf(c).has('mr. hale'));
+    const arthurHale2 = dialogueChars.find((c) => allNamesOf(c).has('arthur hale'));
+    expect(mrHale).toBeDefined();
+    expect(arthurHale2).toBeDefined();
+    expect(mrHale!.id).not.toBe(arthurHale2!.id);
+  });
+
+  it('uses only text up to the reader position and never leaks future aliases into earlier prefixes', () => {
+    const beforeAlias = [
+      'Sparks waited by the telegraph office every morning.',
+      'Sparks tapped out the weather report before breakfast.',
+    ].join(' ');
+    const fullText = [
+      beforeAlias,
+      'The chief clerk was Arthur Hale, whom everyone called Sparks.',
+      'Arthur Hale smiled when the bell rang.',
+    ].join(' ');
+
+    const prefixChars = discoverCharacters(beforeAlias);
+    expect(prefixChars).toHaveLength(1);
+    expect(allNamesOf(prefixChars[0]!).has('sparks')).toBe(true);
+    expect(allNamesOf(prefixChars[0]!).has('arthur hale')).toBe(false);
+
+    const fullChars = discoverCharacters(fullText);
+    const merged = fullChars.find((c) => allNamesOf(c).has('sparks'));
+    expect(merged).toBeDefined();
+    expect(allNamesOf(merged!).has('arthur hale')).toBe(true);
+  });
 });
