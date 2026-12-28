@@ -6960,17 +6960,14 @@ async function checkMolTimingSyncSvg(ctx, { expectFxl = false } = {}) {
     return { pass: false, detail: 'SVG Media Overlay target must not carry data-katha-read-aloud="true"' };
   }
 
-  // Wait for audio readiness and advance past #first clipEnd (44.783s) to verify synchronization to #second
-  const audioReady = await pollUntil(async () => {
-    const info = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
-    if (info && info.src.startsWith('blob:') && info.readyState >= 2 && info.error === null) {
-      return info;
-    }
-    return null;
-  }, 6000);
-  if (!audioReady) {
+  // Verify live, unpaused audio progression before seeking past #first clipEnd (44.783s) to verify synchronization to #second
+  const audio = await waitForMolAudioProgression(ctx.page, { timeoutMs: 6000 });
+  if (!audio) {
     const latest = await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.getLatest() ?? null);
-    return { pass: false, detail: `SVG Media Overlay audio did not become ready: ${JSON.stringify(latest)}` };
+    return {
+      pass: false,
+      detail: `SVG Media Overlay audio did not progress in real time: ${JSON.stringify(latest)}`,
+    };
   }
 
   await ctx.page.evaluate(() => window.__kathaMolAudioTracker?.seekLatest(44.9, true));
@@ -7003,7 +7000,7 @@ async function checkMolTimingSyncSvg(ctx, { expectFxl = false } = {}) {
 
   return {
     pass: true,
-    detail: `${expectFxl ? '<foliate-fxl> ' : ''}SVG Media Overlay loaded @import style.css, applied rendered-with-mo (font-weight ${first.textFontWeight}) and active-item (${first.bg}), advanced #first -> #second, and cleared classes on stop`,
+    detail: `${expectFxl ? '<foliate-fxl> ' : ''}SVG Media Overlay loaded @import style.css, applied rendered-with-mo (font-weight ${first.textFontWeight}) and active-item (${first.bg}), progressed audio (${audio.startTime.toFixed(2)}s -> ${audio.currentTime.toFixed(2)}s), advanced #first -> #second, and cleared classes on stop`,
   };
 }
 
@@ -7156,13 +7153,12 @@ async function checkMolTimingSyncXhtml(ctx, { expectFxl = false, activeClass = n
     return { pass: false, detail: `Media Overlay audio did not progress in real time: ${JSON.stringify(latest)}` };
   }
 
-  let next = await waitForMolActiveStateMatching(ctx.page, (info) => Boolean(info.id && info.id !== first.id), 4000);
+  const next = await waitForMolActiveStateMatching(ctx.page, (info) => Boolean(info.id && info.id !== first.id), 4000);
   if (!next) {
-    await ctx.page.locator('#read-aloud-next').click();
-    next = await waitForMolActiveStateMatching(ctx.page, (info) => Boolean(info.id && info.id !== first.id), 5000);
-  }
-  if (!next) {
-    return { pass: false, detail: `Media Overlay highlight did not transition away from #${first.id}` };
+    return {
+      pass: false,
+      detail: `Media Overlay highlight did not automatically transition away from #${first.id}`,
+    };
   }
   const nextClassError = validateMolOverlayClasses(next, activeClass, playbackClass);
   if (nextClassError) return { pass: false, detail: nextClassError };
