@@ -669,6 +669,196 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
     }
   });
 
+  test('library unsticks dropzone on short 640x360 viewport so focused book actions are never obscured', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 640, height: 360 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      // Load 3 books so the library scrolls well past the 360px viewport height
+      for (const [idx, title] of ['The Lantern Harbor', 'The Northern Chronicles', 'Sea Glass Almanac'].entries()) {
+        const epub = createSyntheticEpub({
+          title,
+          author: `Author ${idx + 1}`,
+          language: 'en',
+          chapters: [{ id: 'c1', href: 'c1.xhtml', title: 'Chapter 1', bodyHtml: `<p>${title} opening text.</p>` }],
+        });
+        await page.locator('#epub-file-input').setInputFiles({
+          name: `short-vp-book-${idx + 1}.epub`,
+          mimeType: 'application/epub+zip',
+          buffer: epub,
+        });
+        await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+        await page.locator('#back-to-library').click();
+        await expect(page.locator('#library-view')).toBeVisible();
+      }
+
+      await expect(page.locator('.book-item')).toHaveCount(3);
+
+      // On short/zoomed viewports (max-height: 30rem), dropzone must not be sticky
+      const dropzonePos = await page.evaluate(() => getComputedStyle(document.getElementById('epub-dropzone')!).position);
+      expect(dropzonePos).toBe('static');
+
+      // Drag-and-drop highlight still works when dropzone is static
+      const dragOverStates = await page.evaluate(() => {
+        const dropzone = document.getElementById('epub-dropzone')!;
+        dropzone.dispatchEvent(new Event('dragenter', { bubbles: true, cancelable: true }));
+        const duringDrag = dropzone.classList.contains('is-dragover');
+        dropzone.dispatchEvent(new Event('dragleave', { bubbles: true, cancelable: true }));
+        const afterLeave = dropzone.classList.contains('is-dragover');
+        return { duringDrag, afterLeave };
+      });
+      expect(dragOverStates.duringDrag).toBe(true);
+      expect(dragOverStates.afterLeave).toBe(false);
+
+      const assertFocusedButtonUnobscured = async (expectedLabel: string): Promise<void> => {
+        const metrics = await page.evaluate(() => {
+          const active = document.activeElement as HTMLElement | null;
+          const dropzone = document.getElementById('epub-dropzone')!;
+          if (!active) return null;
+          const activeRect = active.getBoundingClientRect();
+          const dropzoneRect = dropzone.getBoundingClientRect();
+          const overlapsDropzone =
+            dropzoneRect.bottom > 0 &&
+            dropzoneRect.top < window.innerHeight &&
+            activeRect.top < dropzoneRect.bottom &&
+            activeRect.bottom > dropzoneRect.top;
+          return {
+            action: active.dataset.action ?? '',
+            top: activeRect.top,
+            bottom: activeRect.bottom,
+            viewportHeight: window.innerHeight,
+            overlapsDropzone,
+          };
+        });
+        expect(metrics, expectedLabel).not.toBeNull();
+        expect(metrics!.top, `${expectedLabel}: top inside viewport`).toBeGreaterThanOrEqual(0);
+        expect(metrics!.bottom, `${expectedLabel}: bottom inside viewport`).toBeLessThanOrEqual(metrics!.viewportHeight);
+        expect(metrics!.overlapsDropzone, `${expectedLabel}: not overlapped by #epub-dropzone`).toBe(false);
+      };
+
+      // Scroll to the bottom of the library, then focus each Read and Remove button
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      const actionButtons = page.locator('#book-list button[data-action="read"], #book-list button[data-action="remove"]');
+      const count = await actionButtons.count();
+      expect(count).toBe(6);
+
+      for (let i = count - 1; i >= 0; i--) {
+        await actionButtons.nth(i).focus();
+        await assertFocusedButtonUnobscured(`direct focus button #${i}`);
+      }
+
+      // Exercise forward Tab from the first Read button through all 6 book action buttons
+      await actionButtons.first().focus();
+      await assertFocusedButtonUnobscured('Tab start');
+      for (let i = 1; i < count; i++) {
+        await page.keyboard.press('Tab');
+        await assertFocusedButtonUnobscured(`Tab step ${i}`);
+      }
+
+      // Exercise backward Shift+Tab from the bottom back up through all book action buttons
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await actionButtons.last().focus();
+      await assertFocusedButtonUnobscured('Shift+Tab start');
+      for (let i = count - 2; i >= 0; i--) {
+        await page.keyboard.press('Shift+Tab');
+        await assertFocusedButtonUnobscured(`Shift+Tab step ${i}`);
+      }
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('library keeps focused book actions clear of sticky dropzone during Shift+Tab on 390x844', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 390, height: 844 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      // Load 4 books so scrolling to the bottom moves early cards above the sticky dropzone
+      for (const [idx, title] of [
+        'The Lantern Harbor',
+        'The Northern Chronicles',
+        'Sea Glass Almanac',
+        'Windward Passage',
+      ].entries()) {
+        const epub = createSyntheticEpub({
+          title,
+          author: `Author ${idx + 1}`,
+          language: 'en',
+          chapters: [{ id: 'c1', href: 'c1.xhtml', title: 'Chapter 1', bodyHtml: `<p>${title} opening text.</p>` }],
+        });
+        await page.locator('#epub-file-input').setInputFiles({
+          name: `tall-vp-book-${idx + 1}.epub`,
+          mimeType: 'application/epub+zip',
+          buffer: epub,
+        });
+        await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+        await page.locator('#back-to-library').click();
+        await expect(page.locator('#library-view')).toBeVisible();
+      }
+
+      const dropzonePos = await page.evaluate(() => getComputedStyle(document.getElementById('epub-dropzone')!).position);
+      expect(dropzonePos).toBe('sticky');
+
+      const actionButtons = page.locator('#book-list button[data-action="read"], #book-list button[data-action="remove"]');
+      const count = await actionButtons.count();
+      expect(count).toBe(8);
+
+      // Scroll to bottom, focus last Remove button, and reverse-tab through every book action
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await actionButtons.last().focus();
+
+      for (let step = 0; step < count; step++) {
+        if (step > 0) {
+          await page.keyboard.press('Shift+Tab');
+        }
+        const metrics = await page.evaluate(() => {
+          const active = document.activeElement as HTMLElement | null;
+          const dropzone = document.getElementById('epub-dropzone')!;
+          if (!active) return null;
+          const activeRect = active.getBoundingClientRect();
+          const dropzoneRect = dropzone.getBoundingClientRect();
+          return {
+            top: activeRect.top,
+            bottom: activeRect.bottom,
+            dropzoneBottom: dropzoneRect.bottom,
+            viewportHeight: window.innerHeight,
+          };
+        });
+        expect(metrics, `Shift+Tab step ${step}`).not.toBeNull();
+        expect(metrics!.top, `Shift+Tab step ${step}: clears sticky dropzone`).toBeGreaterThanOrEqual(
+          metrics!.dropzoneBottom - 1,
+        );
+        expect(metrics!.bottom, `Shift+Tab step ${step}: inside viewport`).toBeLessThanOrEqual(
+          metrics!.viewportHeight,
+        );
+      }
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   for (const vp of [
     { width: 390, height: 844, name: 'phone-390' },
     { width: 320, height: 640, name: 'phone-320' },
