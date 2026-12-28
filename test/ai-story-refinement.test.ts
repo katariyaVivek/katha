@@ -733,3 +733,392 @@ describe('AI addressee validation and talks-to relation merging', () => {
     expect(claraOrlovRel?.source).toBe('ai');
   });
 });
+
+describe('sequential multi-chapter merge preservation', () => {
+  const makeTwoChapterRuleResult = () => ({
+    characters: [
+      {
+        id: 'char-clara',
+        mainName: 'Clara Vance',
+        aliases: ['Clara'],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 120,
+        mentionCount: 6,
+      },
+      {
+        id: 'char-rowan',
+        mainName: 'Captain Rowan',
+        aliases: ['Rowan'],
+        firstAppearanceOffset: 20,
+        lastAppearanceOffset: 140,
+        mentionCount: 5,
+      },
+      {
+        id: 'char-julian',
+        mainName: 'Julian Novak',
+        aliases: ['Julian'],
+        firstAppearanceOffset: 40,
+        lastAppearanceOffset: 160,
+        mentionCount: 4,
+      },
+    ],
+    quotations: [
+      // Chapter 1 quotes
+      {
+        quoteId: 'ch1-q1',
+        speaker: 'Clara Vance',
+        characterId: 'char-clara',
+        confidence: 'high' as const,
+      },
+      {
+        quoteId: 'ch1-q2',
+        speaker: null,
+        characterId: null,
+      },
+      {
+        quoteId: 'ch1-q3',
+        speaker: null,
+        characterId: null,
+      },
+      // Chapter 2 quotes
+      {
+        quoteId: 'ch2-q1',
+        speaker: 'Julian Novak',
+        characterId: 'char-julian',
+        confidence: 'high' as const,
+      },
+      {
+        quoteId: 'ch2-q2',
+        speaker: null,
+        characterId: null,
+      },
+    ],
+  });
+
+  const makeTwoChapterQuotations = () => [
+    { id: 'ch1-q1', text: 'Check the lantern.', spans: [{ start: 10, end: 28 }] },
+    { id: 'ch1-q2', text: 'The fog is lifting.', spans: [{ start: 35, end: 54 }] },
+    { id: 'ch1-q3', text: 'Keep watch on the tide.', spans: [{ start: 60, end: 83 }] },
+    { id: 'ch2-q1', text: 'Bring the chart.', spans: [{ start: 100, end: 116 }] },
+    { id: 'ch2-q2', text: 'Course is set.', spans: [{ start: 125, end: 139 }] },
+  ];
+
+  const prefixText =
+    'Clara Vance, Captain Rowan, and Julian Novak spoke at the pier before sailing across the harbor.';
+
+  it('refreshes AI descriptions in later chapters, preserves AI speaker labels, and counts talks-to relations once', () => {
+    const ruleResult = makeTwoChapterRuleResult();
+    const quotations = makeTwoChapterQuotations();
+
+    const ch1Ai = makeAiResponse({
+      speakerSuggestions: [
+        // High-confidence AI speaker (adjacent to ch1-q1 Clara -> derives Clara<->Rowan talks-to once)
+        {
+          quoteId: 'ch1-q2',
+          speaker: 'Captain Rowan',
+          characterId: 'char-rowan',
+          confidence: 'high',
+        },
+        // Medium-confidence AI speaker with explicit addressee (derives Julian<->Clara talks-to once)
+        {
+          quoteId: 'ch1-q3',
+          speaker: 'Julian Novak',
+          characterId: 'char-julian',
+          confidence: 'medium',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [
+        {
+          characterId: 'char-clara',
+          mainName: 'Clara Vance',
+          descriptionSoFar: 'Checks the lantern at the pier.',
+        },
+        {
+          characterId: 'char-rowan',
+          mainName: 'Captain Rowan',
+          descriptionSoFar: 'Watches the fog from the harbor.',
+        },
+      ],
+    });
+
+    const ch2Ai = makeAiResponse({
+      speakerSuggestions: [
+        // Chapter 2 AI speaker (adjacent to ch2-q1 Clara -> adds 1 more Clara<->Rowan talks-to)
+        {
+          quoteId: 'ch2-q2',
+          speaker: 'Captain Rowan',
+          characterId: 'char-rowan',
+          confidence: 'medium',
+        },
+      ],
+      characterSuggestions: [
+        {
+          characterId: 'char-clara',
+          mainName: 'Clara Vance',
+          descriptionSoFar: 'Checks the lantern and prepares the harbor chart.',
+        },
+      ],
+    });
+
+    const afterCh1 = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    const afterCh2 = mergeAiAnalysisWithRules(afterCh1, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    // Chapter 2 updates Clara's AI description; Rowan keeps Chapter 1's AI description
+    const clara = afterCh2.characters.find((c) => c.id === 'char-clara')!;
+    expect(clara.descriptionSoFar).toBe('Checks the lantern and prepares the harbor chart.');
+    expect(clara.descriptionSource).toBe('ai');
+
+    const rowan = afterCh2.characters.find((c) => c.id === 'char-rowan')!;
+    expect(rowan.descriptionSoFar).toBe('Watches the fog from the harbor.');
+    expect(rowan.descriptionSource).toBe('ai');
+
+    // Chapter 1 AI speaker labels (both high and medium confidence) survive Chapter 2 merge
+    const ch1Q1 = afterCh2.quotations.find((q) => q.quoteId === 'ch1-q1')!;
+    const ch1Q2 = afterCh2.quotations.find((q) => q.quoteId === 'ch1-q2')!;
+    const ch1Q3 = afterCh2.quotations.find((q) => q.quoteId === 'ch1-q3')!;
+    const ch2Q1 = afterCh2.quotations.find((q) => q.quoteId === 'ch2-q1')!;
+    const ch2Q2 = afterCh2.quotations.find((q) => q.quoteId === 'ch2-q2')!;
+
+    expect(ch1Q1.source).toBe('rules');
+    expect(ch1Q2.source).toBe('ai');
+    expect(ch1Q3.source).toBe('ai');
+    expect(ch2Q1.source).toBe('rules');
+    expect(ch2Q2.source).toBe('ai');
+
+    // Prior-chapter AI relations are NOT double-counted:
+    // Julian<->Clara came only from ch1-q3 explicit addressee => count 1
+    const julianToClara = (afterCh2.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        r.sourceCharacterId === 'char-julian' &&
+        r.targetCharacterId === 'char-clara',
+    );
+    expect(julianToClara?.count).toBe(1);
+    expect(julianToClara?.source).toBe('ai');
+
+    // Rowan<->Clara came only from ch1-q2 adjacent to ch1-q1 => count 1 (not double-counted in ch2)
+    const rowanToClara = (afterCh2.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        r.sourceCharacterId === 'char-rowan' &&
+        r.targetCharacterId === 'char-clara',
+    );
+    expect(rowanToClara?.count).toBe(1);
+    expect(rowanToClara?.source).toBe('ai');
+
+    // Rowan<->Julian came from ch2-q2 adjacent to ch2-q1 => count 1
+    const rowanToJulian = (afterCh2.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        r.sourceCharacterId === 'char-rowan' &&
+        r.targetCharacterId === 'char-julian',
+    );
+    expect(rowanToJulian?.count).toBe(1);
+    expect(rowanToJulian?.source).toBe('ai');
+  });
+
+  it('preserves reader description edits and removals across sequential chapter merges', () => {
+    const ruleResult = makeTwoChapterRuleResult();
+    const quotations = makeTwoChapterQuotations();
+
+    const ch1Ai = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-clara',
+          mainName: 'Clara Vance',
+          descriptionSoFar: 'Chapter 1 AI note for Clara.',
+        },
+        {
+          characterId: 'char-rowan',
+          mainName: 'Captain Rowan',
+          descriptionSoFar: 'Chapter 1 AI note for Rowan.',
+        },
+      ],
+    });
+
+    const ch2Ai = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-clara',
+          mainName: 'Clara Vance',
+          descriptionSoFar: 'Chapter 2 AI note for Clara.',
+        },
+        {
+          characterId: 'char-rowan',
+          mainName: 'Captain Rowan',
+          descriptionSoFar: 'Chapter 2 AI note for Rowan.',
+        },
+      ],
+    });
+
+    const corrections: AiBookCorrections = {
+      ...EMPTY_AI_BOOK_CORRECTIONS,
+      descriptions: {
+        'char-clara': { action: 'edit', text: 'Reader custom note for Clara.' },
+        'char-rowan': { action: 'remove' },
+      },
+    };
+
+    const afterCh1 = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections,
+    });
+    const afterCh2 = mergeAiAnalysisWithRules(afterCh1, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections,
+    });
+
+    const clara = afterCh2.characters.find((c) => c.id === 'char-clara')!;
+    expect(clara.descriptionSoFar).toBe('Reader custom note for Clara.');
+    expect(clara.descriptionSource).toBe('user');
+
+    const rowan = afterCh2.characters.find((c) => c.id === 'char-rowan')!;
+    expect(rowan.descriptionSoFar).toBeUndefined();
+    expect(rowan.descriptionSource).toBeUndefined();
+  });
+
+  it('remaps earlier quote speakers on later-chapter character merge without duplicating untouched AI relations', () => {
+    const ruleResult = {
+      characters: [
+        {
+          id: 'char-clara',
+          mainName: 'Clara Vance',
+          aliases: ['Clara'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: 100,
+          mentionCount: 4,
+        },
+        {
+          id: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 20,
+          lastAppearanceOffset: 100,
+          mentionCount: 3,
+        },
+        {
+          id: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: [],
+          firstAppearanceOffset: 40,
+          lastAppearanceOffset: 100,
+          mentionCount: 2,
+        },
+        {
+          id: 'char-julian',
+          mainName: 'Julian Novak',
+          aliases: ['Julian'],
+          firstAppearanceOffset: 60,
+          lastAppearanceOffset: 100,
+          mentionCount: 2,
+        },
+      ],
+      quotations: [
+        {
+          quoteId: 'q1',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'high' as const,
+        },
+        {
+          quoteId: 'q2',
+          speaker: null,
+          characterId: null,
+        },
+        {
+          quoteId: 'q3',
+          speaker: 'The Mariner',
+          characterId: 'char-mariner',
+          confidence: 'high' as const,
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'high' as const,
+        },
+      ],
+    };
+
+    const quotations = [
+      { id: 'q1', text: 'Hello.', spans: [{ start: 0, end: 6 }] },
+      { id: 'q2', text: 'Good evening.', spans: [{ start: 10, end: 23 }] },
+      { id: 'q3', text: 'Set sail.', spans: [{ start: 30, end: 39 }] },
+    ];
+
+    // Chapter 1: AI attributes q2 to Julian with addressee Clara
+    const ch1Ai = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'q2',
+          speaker: 'Julian Novak',
+          characterId: 'char-julian',
+          confidence: 'medium',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [],
+    });
+
+    // Chapter 2: AI merges "The Mariner" into "Captain Rowan"
+    const ch2Ai = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          mergeWithCharacterId: 'char-rowan',
+        },
+      ],
+    });
+
+    const afterCh1 = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    const afterCh2 = mergeAiAnalysisWithRules(afterCh1, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    // Untouched q2 keeps source: 'ai' and its Julian<->Clara relation stays at count 1
+    const q2 = afterCh2.quotations.find((q) => q.quoteId === 'q2')!;
+    expect(q2.source).toBe('ai');
+    const julianToClara = (afterCh2.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        r.sourceCharacterId === 'char-julian' &&
+        r.targetCharacterId === 'char-clara',
+    );
+    expect(julianToClara?.count).toBe(1);
+
+    // Remapped q3 now points to Captain Rowan with source: 'ai' and derives Rowan<->Clara relation
+    const q3 = afterCh2.quotations.find((q) => q.quoteId === 'q3')!;
+    expect(q3.characterId).toBe('char-rowan');
+    expect(q3.source).toBe('ai');
+    const rowanToClara = (afterCh2.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        r.sourceCharacterId === 'char-rowan' &&
+        r.targetCharacterId === 'char-clara',
+    );
+    expect(rowanToClara?.count).toBe(1);
+    expect(rowanToClara?.source).toBe('ai');
+  });
+});
