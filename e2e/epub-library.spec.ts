@@ -385,6 +385,7 @@ test.describe('EPUB reader and IndexedDB library', () => {
 
     await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
+    await expect(page.getByRole('status')).toContainText('Opened "The Lantern Harbor" and saved to your library.');
 
     // Reload while reading restores the active book directly in the reader
     await page.reload();
