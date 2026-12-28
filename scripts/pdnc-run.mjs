@@ -15,6 +15,7 @@ import {
   DEFAULT_PDNC_FIXTURES_DIR,
   createPdncFixtureProviderForNovel,
   evaluateNovelWithAi,
+  hasRecordedPdncFixtures,
 } from './pdnc-ai.mjs';
 import { validateScoreMap } from './score-schema.mjs';
 
@@ -57,6 +58,7 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
   let scoreFile = DEFAULT_SCORE_FILE;
   let fixturesDir;
   let strictFixtures = false;
+  let allowFixtureFallback = false;
   let providerId;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -115,9 +117,15 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
       providerId = value;
     } else if (arg === '--strict-fixtures') {
       strictFixtures = true;
+    } else if (arg === '--allow-fixture-fallback') {
+      allowFixtureFallback = true;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
+  }
+
+  if (strictFixtures && allowFixtureFallback) {
+    throw new Error('Cannot combine --strict-fixtures and --allow-fixture-fallback.');
   }
 
   return {
@@ -125,6 +133,7 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
     scoreFile,
     ...(fixturesDir !== undefined ? { fixturesDir } : {}),
     ...(strictFixtures ? { strictFixtures } : {}),
+    ...(allowFixtureFallback ? { allowFixtureFallback } : {}),
     ...(providerId !== undefined ? { providerId } : {}),
   };
 }
@@ -445,6 +454,7 @@ export function runPdncScoring(options = {}) {
   const scoreFile = options.scoreFile ?? DEFAULT_SCORE_FILE;
   const analyze = options.analyze ?? analyzeStory;
   const quiet = options.quiet ?? false;
+  const writeScoreFile = options.writeScoreFile ?? true;
 
   removeStaleScoreFile(scoreFile);
 
@@ -632,8 +642,10 @@ export function runPdncScoring(options = {}) {
   }
 
   validateScoreMap(scores, scoreFile);
-  mkdirSync(dirname(scoreFile), { recursive: true });
-  writeFileSync(scoreFile, JSON.stringify(scores, null, 2) + '\n');
+  if (writeScoreFile) {
+    mkdirSync(dirname(scoreFile), { recursive: true });
+    writeFileSync(scoreFile, JSON.stringify(scores, null, 2) + '\n');
+  }
 
   if (!quiet) {
     console.log(
@@ -654,7 +666,9 @@ export function runPdncScoring(options = {}) {
         `characterPrecision=${scores['pdnc.characterPrecision.heldOut'].value}, characterF1=${scores['pdnc.characterF1.heldOut'].value}, ` +
         `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.heldOut'].value}`,
     );
-    console.log(`Wrote ${scoreFile} (${Object.keys(scores).length} metrics)`);
+    if (writeScoreFile) {
+      console.log(`Wrote ${scoreFile} (${Object.keys(scores).length} metrics)`);
+    }
   }
 
   return { scores, novelResults, totals };
@@ -674,40 +688,58 @@ function discoverAdditionalProviderFixtureDirs(fixturesDir) {
       continue;
     }
     const subDir = join(fixturesDir, entry.name);
-    const hasFixtures = readdirSync(subDir).some(
-      (fileName) => fileName.endsWith('.json') && fileName !== 'manifest.json',
-    );
-    if (hasFixtures) {
+    if (hasRecordedPdncFixtures(subDir)) {
       discovered.push({ providerId: entry.name, dir: subDir });
     }
   }
   return discovered;
 }
 
+function hasCompleteRecordedAiReplay(totals) {
+  return totals.overall.chaptersWithAi > 0 && totals.overall.chaptersFallback === 0;
+}
+
 export async function runPdncScoringWithAi(options = {}) {
   const corpusDir = options.corpusDir ?? DEFAULT_CORPUS_DIR;
   const scoreFile = options.scoreFile ?? DEFAULT_SCORE_FILE;
   const fixturesDir = options.fixturesDir ?? DEFAULT_PDNC_FIXTURES_DIR;
-  const strictFixtures = options.strictFixtures === true;
+  const explicitStrictFixtures = options.strictFixtures === true;
+  const allowFixtureFallback = options.allowFixtureFallback === true;
+
+  removeStaleScoreFile(scoreFile);
+
+  if (explicitStrictFixtures && allowFixtureFallback) {
+    throw new Error('Cannot combine strictFixtures and allowFixtureFallback.');
+  }
+
   const targetProviderId = options.providerId ?? DEFAULT_TEXT_AI_PROVIDER;
   if (typeof targetProviderId !== 'string' || !isSelectableAiProviderId(targetProviderId)) {
     throw new Error(
       `providerId must be a supported provider ID (got "${String(options.providerId)}")`,
     );
   }
-  const strictAnthropicFixtures = strictFixtures && targetProviderId === DEFAULT_TEXT_AI_PROVIDER;
+
+  const defaultHasFixtures = options.providerForNovel ? true : hasRecordedPdncFixtures(fixturesDir);
+  const strictAnthropicFixtures =
+    !allowFixtureFallback &&
+    (defaultHasFixtures || (explicitStrictFixtures && targetProviderId === DEFAULT_TEXT_AI_PROVIDER));
+  const shouldEvaluateDefaultAi =
+    defaultHasFixtures || strictAnthropicFixtures || Boolean(options.providerForNovel);
+
   const analyze = options.analyze ?? analyzeStory;
   const providerForNovel =
     options.providerForNovel ??
     ((slug) => createPdncFixtureProviderForNovel(fixturesDir, slug));
   const quiet = options.quiet ?? false;
 
-  // Run rule-based scoring first (also cleans stale scoreFile and validates corpus).
+  // Run rule-based scoring first without writing scoreFile so `.scores/pdnc.json`
+  // is written once at the end only when both rule-based and AI phases succeed.
   const ruleRun = runPdncScoring({
     corpusDir,
     scoreFile,
     analyze,
     quiet: true,
+    writeScoreFile: false,
   });
 
   const slugs = listPdncNovels(corpusDir);
@@ -745,93 +777,98 @@ export async function runPdncScoringWithAi(options = {}) {
   };
   const aiNovelResults = [];
 
-  for (const slug of slugs) {
-    const novelDir = join(corpusDir, slug);
-    const novelTextPath = join(novelDir, 'novel_text.txt');
-    const characterInfoPath = join(novelDir, 'character_info.csv');
-    const quotationInfoPath = join(novelDir, 'quotation_info.csv');
+  if (shouldEvaluateDefaultAi) {
+    for (const slug of slugs) {
+      const novelDir = join(corpusDir, slug);
+      const novelTextPath = join(novelDir, 'novel_text.txt');
+      const characterInfoPath = join(novelDir, 'character_info.csv');
+      const quotationInfoPath = join(novelDir, 'quotation_info.csv');
 
-    const novelText = readFileSync(novelTextPath, 'utf8');
-    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
-      readFileSync(characterInfoPath, 'utf8'),
-      characterInfoPath,
-    );
-    const quotations = parseQuotationInfoCsv(
-      readFileSync(quotationInfoPath, 'utf8'),
-      aliasToCanonicalId,
-      quotationInfoPath,
-    );
+      const novelText = readFileSync(novelTextPath, 'utf8');
+      const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+        readFileSync(characterInfoPath, 'utf8'),
+        characterInfoPath,
+      );
+      const quotations = parseQuotationInfoCsv(
+        readFileSync(quotationInfoPath, 'utf8'),
+        aliasToCanonicalId,
+        quotationInfoPath,
+      );
 
-    const provider = providerForNovel(slug);
-    const aiResult = await evaluateNovelWithAi({
-      slug,
-      novelText,
-      characters,
-      aliasToCanonicalId,
-      quotations,
-      provider,
-      analyze,
-      strictFixtures: strictAnthropicFixtures,
-      ...(options.maxChapterChars !== undefined ? { maxChapterChars: options.maxChapterChars } : {}),
-    });
-    aiNovelResults.push(aiResult);
+      const provider = providerForNovel(slug);
+      const aiResult = await evaluateNovelWithAi({
+        slug,
+        novelText,
+        characters,
+        aliasToCanonicalId,
+        quotations,
+        provider,
+        analyze,
+        strictFixtures: strictAnthropicFixtures,
+        ...(options.maxChapterChars !== undefined ? { maxChapterChars: options.maxChapterChars } : {}),
+      });
+      aiNovelResults.push(aiResult);
 
-    for (const bucket of [aiTotals.overall, aiTotals[aiResult.split]]) {
-      bucket.novels += 1;
-      bucket.correctSpeakers += aiResult.correctSpeakers;
-      bucket.totalQuotations += aiResult.totalQuotations;
-      bucket.agreeingMapEdges += aiResult.agreeingMapEdges;
-      bucket.totalMapEdges += aiResult.totalMapEdges;
-      bucket.totalGtAddresseePairs += aiResult.totalGtAddresseePairs;
-      bucket.chaptersWithAi += aiResult.chaptersWithAi;
-      bucket.chaptersFallback += aiResult.chaptersFallback;
+      for (const bucket of [aiTotals.overall, aiTotals[aiResult.split]]) {
+        bucket.novels += 1;
+        bucket.correctSpeakers += aiResult.correctSpeakers;
+        bucket.totalQuotations += aiResult.totalQuotations;
+        bucket.agreeingMapEdges += aiResult.agreeingMapEdges;
+        bucket.totalMapEdges += aiResult.totalMapEdges;
+        bucket.totalGtAddresseePairs += aiResult.totalGtAddresseePairs;
+        bucket.chaptersWithAi += aiResult.chaptersWithAi;
+        bucket.chaptersFallback += aiResult.chaptersFallback;
+      }
     }
   }
 
   const scores = {
     ...ruleRun.scores,
-    'pdnc.speakerAccuracy.ai': {
+  };
+
+  if (hasCompleteRecordedAiReplay(aiTotals)) {
+    scores['pdnc.speakerAccuracy.ai'] = {
       value: roundScore(aiTotals.overall.correctSpeakers, aiTotals.overall.totalQuotations),
       better: 'higher',
-    },
-    'pdnc.speakerAccuracy.ai.dev': {
+    };
+    scores['pdnc.speakerAccuracy.ai.dev'] = {
       value: roundScore(aiTotals.dev.correctSpeakers, aiTotals.dev.totalQuotations),
       better: 'higher',
-    },
-    'pdnc.speakerAccuracy.ai.heldOut': {
+    };
+    scores['pdnc.speakerAccuracy.ai.heldOut'] = {
       value: roundScore(aiTotals.heldOut.correctSpeakers, aiTotals.heldOut.totalQuotations),
       better: 'higher',
-    },
-    'pdnc.mapEdgeAgreement.ai': {
+    };
+    scores['pdnc.mapEdgeAgreement.ai'] = {
       value: roundScore(
         2 * aiTotals.overall.agreeingMapEdges,
         aiTotals.overall.totalMapEdges + aiTotals.overall.totalGtAddresseePairs,
       ),
       better: 'higher',
-    },
-    'pdnc.mapEdgeAgreement.ai.dev': {
+    };
+    scores['pdnc.mapEdgeAgreement.ai.dev'] = {
       value: roundScore(
         2 * aiTotals.dev.agreeingMapEdges,
         aiTotals.dev.totalMapEdges + aiTotals.dev.totalGtAddresseePairs,
       ),
       better: 'higher',
-    },
-    'pdnc.mapEdgeAgreement.ai.heldOut': {
+    };
+    scores['pdnc.mapEdgeAgreement.ai.heldOut'] = {
       value: roundScore(
         2 * aiTotals.heldOut.agreeingMapEdges,
         aiTotals.heldOut.totalMapEdges + aiTotals.heldOut.totalGtAddresseePairs,
       ),
       better: 'higher',
-    },
-  };
+    };
+  }
 
   // Replay any additional per-provider fixture subdirectories under `fixturesDir/<provider>/`
-  // without altering the rule-based or default Anthropic metrics.
+  // with the same strict-when-present and complete-fixture gating rules.
   const additionalProviderDirs = options.providerForNovel
     ? []
     : discoverAdditionalProviderFixtureDirs(fixturesDir);
   if (
-    strictFixtures &&
+    explicitStrictFixtures &&
     targetProviderId !== DEFAULT_TEXT_AI_PROVIDER &&
     !options.providerForNovel &&
     !additionalProviderDirs.some((entry) => entry.providerId === targetProviderId)
@@ -841,7 +878,7 @@ export async function runPdncScoringWithAi(options = {}) {
     );
   }
   for (const { providerId, dir } of additionalProviderDirs) {
-    const strictForProvider = strictFixtures && providerId === targetProviderId;
+    const strictForProvider = !allowFixtureFallback;
     const providerTotals = {
       overall: {
         correctSpeakers: 0,
@@ -849,6 +886,8 @@ export async function runPdncScoringWithAi(options = {}) {
         agreeingMapEdges: 0,
         totalMapEdges: 0,
         totalGtAddresseePairs: 0,
+        chaptersWithAi: 0,
+        chaptersFallback: 0,
       },
       dev: {
         correctSpeakers: 0,
@@ -856,6 +895,8 @@ export async function runPdncScoringWithAi(options = {}) {
         agreeingMapEdges: 0,
         totalMapEdges: 0,
         totalGtAddresseePairs: 0,
+        chaptersWithAi: 0,
+        chaptersFallback: 0,
       },
       heldOut: {
         correctSpeakers: 0,
@@ -863,6 +904,8 @@ export async function runPdncScoringWithAi(options = {}) {
         agreeingMapEdges: 0,
         totalMapEdges: 0,
         totalGtAddresseePairs: 0,
+        chaptersWithAi: 0,
+        chaptersFallback: 0,
       },
     };
     for (const slug of slugs) {
@@ -898,41 +941,45 @@ export async function runPdncScoringWithAi(options = {}) {
         bucket.agreeingMapEdges += result.agreeingMapEdges;
         bucket.totalMapEdges += result.totalMapEdges;
         bucket.totalGtAddresseePairs += result.totalGtAddresseePairs;
+        bucket.chaptersWithAi += result.chaptersWithAi;
+        bucket.chaptersFallback += result.chaptersFallback;
       }
     }
-    scores[`pdnc.speakerAccuracy.ai.${providerId}`] = {
-      value: roundScore(providerTotals.overall.correctSpeakers, providerTotals.overall.totalQuotations),
-      better: 'higher',
-    };
-    scores[`pdnc.speakerAccuracy.ai.${providerId}.dev`] = {
-      value: roundScore(providerTotals.dev.correctSpeakers, providerTotals.dev.totalQuotations),
-      better: 'higher',
-    };
-    scores[`pdnc.speakerAccuracy.ai.${providerId}.heldOut`] = {
-      value: roundScore(providerTotals.heldOut.correctSpeakers, providerTotals.heldOut.totalQuotations),
-      better: 'higher',
-    };
-    scores[`pdnc.mapEdgeAgreement.ai.${providerId}`] = {
-      value: roundScore(
-        2 * providerTotals.overall.agreeingMapEdges,
-        providerTotals.overall.totalMapEdges + providerTotals.overall.totalGtAddresseePairs,
-      ),
-      better: 'higher',
-    };
-    scores[`pdnc.mapEdgeAgreement.ai.${providerId}.dev`] = {
-      value: roundScore(
-        2 * providerTotals.dev.agreeingMapEdges,
-        providerTotals.dev.totalMapEdges + providerTotals.dev.totalGtAddresseePairs,
-      ),
-      better: 'higher',
-    };
-    scores[`pdnc.mapEdgeAgreement.ai.${providerId}.heldOut`] = {
-      value: roundScore(
-        2 * providerTotals.heldOut.agreeingMapEdges,
-        providerTotals.heldOut.totalMapEdges + providerTotals.heldOut.totalGtAddresseePairs,
-      ),
-      better: 'higher',
-    };
+    if (hasCompleteRecordedAiReplay(providerTotals)) {
+      scores[`pdnc.speakerAccuracy.ai.${providerId}`] = {
+        value: roundScore(providerTotals.overall.correctSpeakers, providerTotals.overall.totalQuotations),
+        better: 'higher',
+      };
+      scores[`pdnc.speakerAccuracy.ai.${providerId}.dev`] = {
+        value: roundScore(providerTotals.dev.correctSpeakers, providerTotals.dev.totalQuotations),
+        better: 'higher',
+      };
+      scores[`pdnc.speakerAccuracy.ai.${providerId}.heldOut`] = {
+        value: roundScore(providerTotals.heldOut.correctSpeakers, providerTotals.heldOut.totalQuotations),
+        better: 'higher',
+      };
+      scores[`pdnc.mapEdgeAgreement.ai.${providerId}`] = {
+        value: roundScore(
+          2 * providerTotals.overall.agreeingMapEdges,
+          providerTotals.overall.totalMapEdges + providerTotals.overall.totalGtAddresseePairs,
+        ),
+        better: 'higher',
+      };
+      scores[`pdnc.mapEdgeAgreement.ai.${providerId}.dev`] = {
+        value: roundScore(
+          2 * providerTotals.dev.agreeingMapEdges,
+          providerTotals.dev.totalMapEdges + providerTotals.dev.totalGtAddresseePairs,
+        ),
+        better: 'higher',
+      };
+      scores[`pdnc.mapEdgeAgreement.ai.${providerId}.heldOut`] = {
+        value: roundScore(
+          2 * providerTotals.heldOut.agreeingMapEdges,
+          providerTotals.heldOut.totalMapEdges + providerTotals.heldOut.totalGtAddresseePairs,
+        ),
+        better: 'higher',
+      };
+    }
   }
 
   validateScoreMap(scores, scoreFile);
@@ -941,30 +988,35 @@ export async function runPdncScoringWithAi(options = {}) {
 
   if (!quiet) {
     const { totals } = ruleRun;
+    const formatAiSuffix = (key) => (scores[key] ? `, ${key.replace(/^pdnc\./, '')}=${scores[key].value}` : '');
     console.log(
       `PDNC overall (${totals.overall.novels} novels, ${totals.overall.totalQuotations} quotes, ${totals.overall.totalCharacters} characters): ` +
-        `speakerAccuracy=${scores['pdnc.speakerAccuracy'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai'].value}, ` +
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy'].value}${formatAiSuffix('pdnc.speakerAccuracy.ai')}, ` +
         `characterRecall=${scores['pdnc.characterRecall'].value}, ` +
         `characterPrecision=${scores['pdnc.characterPrecision'].value}, characterF1=${scores['pdnc.characterF1'].value}, ` +
-        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement'].value}, mapEdgeAgreement.ai=${scores['pdnc.mapEdgeAgreement.ai'].value}`,
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement'].value}${formatAiSuffix('pdnc.mapEdgeAgreement.ai')}`,
     );
     console.log(
       `PDNC dev     (${totals.dev.novels} novels, ${totals.dev.totalQuotations} quotes, ${totals.dev.totalCharacters} characters): ` +
-        `speakerAccuracy=${scores['pdnc.speakerAccuracy.dev'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai.dev'].value}, ` +
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy.dev'].value}${formatAiSuffix('pdnc.speakerAccuracy.ai.dev')}, ` +
         `characterRecall=${scores['pdnc.characterRecall.dev'].value}, ` +
         `characterPrecision=${scores['pdnc.characterPrecision.dev'].value}, characterF1=${scores['pdnc.characterF1.dev'].value}, ` +
-        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.dev'].value}, mapEdgeAgreement.ai=${scores['pdnc.mapEdgeAgreement.ai.dev'].value}`,
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.dev'].value}${formatAiSuffix('pdnc.mapEdgeAgreement.ai.dev')}`,
     );
     console.log(
       `PDNC heldOut (${totals.heldOut.novels} novels, ${totals.heldOut.totalQuotations} quotes, ${totals.heldOut.totalCharacters} characters): ` +
-        `speakerAccuracy=${scores['pdnc.speakerAccuracy.heldOut'].value}, speakerAccuracy.ai=${scores['pdnc.speakerAccuracy.ai.heldOut'].value}, ` +
+        `speakerAccuracy=${scores['pdnc.speakerAccuracy.heldOut'].value}${formatAiSuffix('pdnc.speakerAccuracy.ai.heldOut')}, ` +
         `characterRecall=${scores['pdnc.characterRecall.heldOut'].value}, ` +
         `characterPrecision=${scores['pdnc.characterPrecision.heldOut'].value}, characterF1=${scores['pdnc.characterF1.heldOut'].value}, ` +
-        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.heldOut'].value}, mapEdgeAgreement.ai=${scores['pdnc.mapEdgeAgreement.ai.heldOut'].value}`,
+        `mapEdgeAgreement=${scores['pdnc.mapEdgeAgreement.heldOut'].value}${formatAiSuffix('pdnc.mapEdgeAgreement.ai.heldOut')}`,
     );
-    console.log(
-      `PDNC AI replay: ${aiTotals.overall.chaptersWithAi} chapter(s) replayed from fixtures, ${aiTotals.overall.chaptersFallback} chapter(s) rule fallback`,
-    );
+    if (shouldEvaluateDefaultAi) {
+      console.log(
+        `PDNC AI replay: ${aiTotals.overall.chaptersWithAi} chapter(s) replayed from fixtures, ${aiTotals.overall.chaptersFallback} chapter(s) rule fallback`,
+      );
+    } else {
+      console.log('PDNC AI replay: unrecorded (zero recorded fixtures in default provider directory)');
+    }
     console.log(`Wrote ${scoreFile} (${Object.keys(scores).length} metrics)`);
   }
 
@@ -984,6 +1036,7 @@ async function main() {
     scoreFile: args.scoreFile,
     ...(args.fixturesDir !== undefined ? { fixturesDir: args.fixturesDir } : {}),
     ...(args.strictFixtures ? { strictFixtures: args.strictFixtures } : {}),
+    ...(args.allowFixtureFallback ? { allowFixtureFallback: args.allowFixtureFallback } : {}),
     ...(args.providerId !== undefined ? { providerId: args.providerId } : {}),
   });
 }

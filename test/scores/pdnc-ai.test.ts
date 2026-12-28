@@ -468,6 +468,15 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
       scoreFile: '.scores/pdnc.json',
       providerId: 'google',
     });
+    expect(parsePdncRunArgs(['--allow-fixture-fallback', '--provider', 'openai'])).toEqual({
+      corpusDir: '.suites/pdnc/data',
+      scoreFile: '.scores/pdnc.json',
+      allowFixtureFallback: true,
+      providerId: 'openai',
+    });
+    expect(() => parsePdncRunArgs(['--strict-fixtures', '--allow-fixture-fallback'])).toThrow(
+      /Cannot combine --strict-fixtures and --allow-fixture-fallback/,
+    );
     expect(() => parsePdncRunArgs(['--provider'])).toThrow(/supported provider ID/);
     expect(() => parsePdncRunArgs(['--provider=bogus'])).toThrow(/supported provider ID/);
     expect(() => parsePdncRunArgs(['--fixtures-dir'])).toThrow(/requires a directory path/);
@@ -589,7 +598,9 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
     expect(workflow).toContain('args=(--provider "$EVAL_PROVIDER")');
     expect(workflow).toContain('args+=(--model "$EVAL_MODEL")');
     expect(workflow).toContain('npm run scores:pdnc -- --strict-fixtures --provider "$EVAL_PROVIDER"');
-    expect(workflow).toContain('npm run scores:pdnc -- --provider "$EVAL_PROVIDER"');
+    expect(workflow).toContain(
+      'npm run scores:pdnc -- --allow-fixture-fallback --provider "$EVAL_PROVIDER"',
+    );
 
     // Partial-run guard: --apply-replayed-scores runs only when inputs.novels == ''
     expect(workflow).toContain("if: steps.check-key.outputs.has_key == 'true' && inputs.novels == ''");
@@ -1280,7 +1291,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
     expect(recorded.skipped).toBe(false);
     expect(recorded.chaptersRecorded).toBeGreaterThan(0);
 
-    // Replay corpus: emits per-provider metrics alongside rule-based & default AI metrics
+    // Replay corpus: emits per-provider metrics alongside rule-based metrics, omitting unbacked default AI metrics
     const replayed = await runPdncScoringWithAi({
       corpusDir,
       fixturesDir,
@@ -1290,13 +1301,16 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
     expect(replayed.scores['pdnc.speakerAccuracy.ai.openai']?.value).toBe(1);
     expect(replayed.scores['pdnc.speakerAccuracy.ai.openai.dev']?.value).toBe(1);
     expect(replayed.scores['pdnc.mapEdgeAgreement.ai.openai']?.value).toBeGreaterThan(0);
-    // Default Anthropic AI score unaffected (rule fallback when root fixturesDir has no Anthropic files)
-    expect(replayed.scores['pdnc.speakerAccuracy.ai']?.value).toBe(
-      replayed.scores['pdnc.speakerAccuracy']?.value,
-    );
+    // Default Anthropic AI metrics are omitted when root fixturesDir has zero recorded Anthropic fixtures
+    expect(replayed.scores['pdnc.speakerAccuracy.ai']).toBeUndefined();
+    expect(replayed.scores['pdnc.speakerAccuracy.ai.dev']).toBeUndefined();
+    expect(replayed.scores['pdnc.speakerAccuracy.ai.heldOut']).toBeUndefined();
+    expect(replayed.scores['pdnc.mapEdgeAgreement.ai']).toBeUndefined();
+    expect(replayed.scores['pdnc.mapEdgeAgreement.ai.dev']).toBeUndefined();
+    expect(replayed.scores['pdnc.mapEdgeAgreement.ai.heldOut']).toBeUndefined();
   });
 
-  it('scopes --strict-fixtures in runPdncScoringWithAi to the target provider', async () => {
+  it('enforces strict replay by default for every recorded provider, supports --allow-fixture-fallback, and writes .scores/pdnc.json atomically', async () => {
     const dir = createTempDir();
     const corpusDir = join(dir, 'corpus');
     const fixturesDir = join(dir, 'fixtures');
@@ -1337,6 +1351,29 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       },
     });
 
+    // 0. Empty manifest (zero fixtures): omits all AI metrics and succeeds cleanly
+    const emptyFixturesDir = join(dir, 'zero-fixtures');
+    mkdirSync(emptyFixturesDir, { recursive: true });
+    writeFileSync(
+      join(emptyFixturesDir, 'manifest.json'),
+      JSON.stringify({ schemaVersion: 1, provider: 'anthropic', model: null, recordedAt: null, novels: {} }, null, 2) + '\n',
+    );
+    const zeroScoreFile = join(dir, 'zero-fixtures-scores.json');
+    const zeroRun = await runPdncScoringWithAi({
+      corpusDir,
+      fixturesDir: emptyFixturesDir,
+      scoreFile: zeroScoreFile,
+      quiet: true,
+    });
+    expect(existsSync(zeroScoreFile)).toBe(true);
+    expect(zeroRun.scores['pdnc.speakerAccuracy']).toBeDefined();
+    expect(zeroRun.scores['pdnc.speakerAccuracy.ai']).toBeUndefined();
+    expect(zeroRun.scores['pdnc.speakerAccuracy.ai.dev']).toBeUndefined();
+    expect(zeroRun.scores['pdnc.speakerAccuracy.ai.heldOut']).toBeUndefined();
+    expect(zeroRun.scores['pdnc.mapEdgeAgreement.ai']).toBeUndefined();
+    expect(zeroRun.scores['pdnc.mapEdgeAgreement.ai.dev']).toBeUndefined();
+    expect(zeroRun.scores['pdnc.mapEdgeAgreement.ai.heldOut']).toBeUndefined();
+
     // 1. Complete Anthropic fixtures + partial OpenAI fixtures (only HarborOne recorded)
     await recordPdncAiFixtures({
       corpusDir,
@@ -1354,42 +1391,80 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       quiet: true,
     });
 
-    // Strict replay for default provider ('anthropic') succeeds despite partial openai/ fixtures
-    const strictAnthropic = await runPdncScoringWithAi({
-      corpusDir,
-      fixturesDir,
-      scoreFile: join(dir, 'anthropic-strict.json'),
-      strictFixtures: true,
-      quiet: true,
-    });
-    expect(strictAnthropic.scores['pdnc.speakerAccuracy.ai']).toBeDefined();
-    expect(strictAnthropic.scores['pdnc.speakerAccuracy.ai.openai']).toBeDefined();
-
-    // Strict replay for 'openai' fails clearly because HarborTwo is missing in openai/
+    // Default replay fails strictly because recorded openai/ provider is missing HarborTwo,
+    // and leaves NO partial or stale scoreFile on disk.
+    const defaultFailScoreFile = join(dir, 'default-fail.json');
+    writeFileSync(defaultFailScoreFile, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
     await expect(
       runPdncScoringWithAi({
         corpusDir,
         fixturesDir,
-        scoreFile: join(dir, 'openai-partial-strict.json'),
-        strictFixtures: true,
-        providerId: 'openai',
+        scoreFile: defaultFailScoreFile,
         quiet: true,
       }),
-    ).rejects.toThrow(/Missing recorded AI fixture/);
+    ).rejects.toThrow(/Missing recorded AI fixture for novel "HarborTwo" chapter 1/);
+    expect(existsSync(defaultFailScoreFile)).toBe(false);
 
-    // Strict replay for 'google' fails clearly because fixturesDir/google does not exist
+    // Explicit allowFixtureFallback allows partial openai/ replay, emits complete Anthropic AI metrics,
+    // and omits incomplete OpenAI AI metrics.
+    const fallbackScoreFile = join(dir, 'fallback-ok.json');
+    const withFallback = await runPdncScoringWithAi({
+      corpusDir,
+      fixturesDir,
+      scoreFile: fallbackScoreFile,
+      allowFixtureFallback: true,
+      quiet: true,
+    });
+    expect(existsSync(fallbackScoreFile)).toBe(true);
+    expect(withFallback.scores['pdnc.speakerAccuracy.ai']).toBeDefined();
+    expect(withFallback.scores['pdnc.mapEdgeAgreement.ai']).toBeDefined();
+    expect(withFallback.scores['pdnc.speakerAccuracy.ai.openai']).toBeUndefined();
+    expect(withFallback.scores['pdnc.mapEdgeAgreement.ai.openai']).toBeUndefined();
+
+    // Strict replay for 'google' fails clearly because fixturesDir/google does not exist, leaving no score file
+    const googleFailScoreFile = join(dir, 'google-missing-strict.json');
     await expect(
       runPdncScoringWithAi({
         corpusDir,
         fixturesDir,
-        scoreFile: join(dir, 'google-missing-strict.json'),
+        scoreFile: googleFailScoreFile,
         strictFixtures: true,
         providerId: 'google',
         quiet: true,
       }),
     ).rejects.toThrow(/Missing recorded AI fixtures for provider "google"/);
+    expect(existsSync(googleFailScoreFile)).toBe(false);
 
-    // 2. Complete OpenAI fixtures with NO Anthropic fixtures at all
+    // 2. Stale/mismatched requestKey in default provider fails by default with novel, chapter, and requestKey,
+    // and leaves no scoreFile on disk.
+    const staleFixturesDir = join(dir, 'stale-default-fixtures');
+    await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir: staleFixturesDir,
+      providerId: 'anthropic',
+      provider: stubProvider('anthropic'),
+      quiet: true,
+    });
+    const harborOnePath = join(staleFixturesDir, 'HarborOne.json');
+    const harborOneJson = JSON.parse(readFileSync(harborOnePath, 'utf8')) as {
+      chapters: Array<{ requestKey: string }>;
+    };
+    harborOneJson.chapters[0]!.requestKey = 'req-stale0000000000';
+    writeFileSync(harborOnePath, JSON.stringify(harborOneJson, null, 2) + '\n');
+
+    const staleScoreFile = join(dir, 'stale-fail.json');
+    writeFileSync(staleScoreFile, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+    await expect(
+      runPdncScoringWithAi({
+        corpusDir,
+        fixturesDir: staleFixturesDir,
+        scoreFile: staleScoreFile,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/HarborOne.*chapter 1.*req-[0-9a-f]{16}/);
+    expect(existsSync(staleScoreFile)).toBe(false);
+
+    // 3. Complete OpenAI fixtures with NO Anthropic fixtures at all
     const openAiOnlyFixturesDir = join(dir, 'openai-only-fixtures');
     await recordPdncAiFixtures({
       corpusDir,
@@ -1408,8 +1483,8 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       quiet: true,
     });
     expect(strictOpenAi.scores['pdnc.speakerAccuracy.ai.openai']).toBeDefined();
-    expect(strictOpenAi.scores['pdnc.speakerAccuracy.ai']?.value).toBe(
-      strictOpenAi.scores['pdnc.speakerAccuracy']?.value,
-    );
+    expect(strictOpenAi.scores['pdnc.mapEdgeAgreement.ai.openai']).toBeDefined();
+    expect(strictOpenAi.scores['pdnc.speakerAccuracy.ai']).toBeUndefined();
+    expect(strictOpenAi.scores['pdnc.mapEdgeAgreement.ai']).toBeUndefined();
   });
 });
