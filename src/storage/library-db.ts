@@ -22,6 +22,7 @@ import type {
   AiRelationCorrection,
 } from '../ai/story-refinement';
 import {
+  MAX_TEXT_AI_MODEL_LENGTH,
   SELECTABLE_TEXT_AI_PROVIDER_IDS,
   normalizeLocalAiHost,
   normalizeLocalAiPort,
@@ -179,6 +180,13 @@ export const ILLUSTRATION_LIMITS = {
   maxPassageLength: 2000,
   maxPromptLength: 2000,
   maxModelLength: 128,
+} as const;
+
+export const AI_SETTINGS_LIMITS = {
+  maxApiKeyLength: 512,
+  maxModelLength: MAX_TEXT_AI_MODEL_LENGTH,
+  maxCustomApiKeys: 32,
+  maxCustomAcknowledgedOrigins: 32,
 } as const;
 
 /** Maximum allowed length (in UTF-16 code units) for persisted reading-position CFI strings. */
@@ -480,7 +488,10 @@ function normalizeAiApiKey(apiKey: unknown): string | null {
     return null;
   }
   const trimmed = apiKey.trim();
-  return trimmed.length > 0 ? trimmed : null;
+  if (trimmed.length === 0 || trimmed.length > AI_SETTINGS_LIMITS.maxApiKeyLength) {
+    return null;
+  }
+  return trimmed;
 }
 
 function normalizeTextAiApiKeys(raw: unknown): Partial<Record<SelectableAiProviderId, string>> {
@@ -512,6 +523,7 @@ function normalizeCustomApiKeys(raw: unknown): Record<string, string> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     return {};
   }
+  let count = 0;
   for (const [originKey, rawValue] of Object.entries(raw as Record<string, unknown>)) {
     const validated = validateAndNormalizeCustomBaseUrl(originKey);
     if (!validated.ok || validated.origin !== originKey) {
@@ -519,6 +531,12 @@ function normalizeCustomApiKeys(raw: unknown): Record<string, string> {
     }
     const normalizedKey = normalizeAiApiKey(rawValue);
     if (normalizedKey !== null) {
+      if (!Object.prototype.hasOwnProperty.call(result, validated.origin)) {
+        if (count >= AI_SETTINGS_LIMITS.maxCustomApiKeys) {
+          break;
+        }
+        count += 1;
+      }
       result[validated.origin] = normalizedKey;
     }
   }
@@ -532,6 +550,9 @@ function normalizeCustomAcknowledgedOrigins(raw: unknown): string[] {
   const seen = new Set<string>();
   const result: string[] = [];
   for (const item of raw) {
+    if (result.length >= AI_SETTINGS_LIMITS.maxCustomAcknowledgedOrigins) {
+      break;
+    }
     if (typeof item !== 'string') {
       continue;
     }
@@ -626,7 +647,10 @@ function normalizeAiModel(model: unknown): string | undefined {
     return undefined;
   }
   const trimmed = model.trim();
-  return trimmed.length > 0 ? trimmed : undefined;
+  if (trimmed.length === 0 || trimmed.length > AI_SETTINGS_LIMITS.maxModelLength) {
+    return undefined;
+  }
+  return trimmed;
 }
 
 export class LibraryStorageError extends Error {
@@ -1549,18 +1573,21 @@ function normalizeAndValidateAiCorrections(
   bookId: string,
   updatedAt: number,
 ): StoredAiBookCorrections {
-  const descriptions: Record<string, AiDescriptionCorrection> = {};
+  const descriptions: Record<string, AiDescriptionCorrection> = Object.create(null) as Record<
+    string,
+    AiDescriptionCorrection
+  >;
   let descriptionCount = 0;
   if (input.descriptions && typeof input.descriptions === 'object') {
     for (const [rawKey, rawValue] of Object.entries(input.descriptions)) {
       const key = clampMetadataString(rawKey, AI_CORRECTIONS_LIMITS.maxIdLength);
-      if (key.length === 0 || !rawValue || typeof rawValue !== 'object') {
+      if (key.length === 0 || key === '__proto__' || !rawValue || typeof rawValue !== 'object') {
         continue;
       }
       if (rawValue.action !== 'edit' && rawValue.action !== 'remove') {
         continue;
       }
-      if (!(key in descriptions)) {
+      if (!Object.prototype.hasOwnProperty.call(descriptions, key)) {
         descriptionCount += 1;
         if (descriptionCount > AI_CORRECTIONS_LIMITS.maxDescriptionsPerBook) {
           throw new LibraryStorageError(
@@ -1603,7 +1630,7 @@ function normalizeAndValidateAiCorrections(
     }
   }
 
-  const renamedCharacters: Record<string, string> = {};
+  const renamedCharacters: Record<string, string> = Object.create(null) as Record<string, string>;
   let renamedCount = 0;
   if (input.renamedCharacters && typeof input.renamedCharacters === 'object') {
     for (const [rawKey, rawName] of Object.entries(input.renamedCharacters)) {
@@ -1612,10 +1639,10 @@ function normalizeAndValidateAiCorrections(
       }
       const key = clampMetadataString(rawKey, AI_CORRECTIONS_LIMITS.maxIdLength);
       const name = clampMetadataString(rawName, AI_CORRECTIONS_LIMITS.maxCharacterNameLength);
-      if (key.length === 0 || name.length === 0) {
+      if (key.length === 0 || key === '__proto__' || name.length === 0) {
         continue;
       }
-      if (!(key in renamedCharacters)) {
+      if (!Object.prototype.hasOwnProperty.call(renamedCharacters, key)) {
         renamedCount += 1;
         if (renamedCount > AI_CORRECTIONS_LIMITS.maxRenamedCharactersPerBook) {
           throw new LibraryStorageError(
@@ -1650,18 +1677,21 @@ function normalizeAndValidateAiCorrections(
     }
   }
 
-  const relations: Record<string, AiRelationCorrection> = {};
+  const relations: Record<string, AiRelationCorrection> = Object.create(null) as Record<
+    string,
+    AiRelationCorrection
+  >;
   let relationCount = 0;
   if (input.relations && typeof input.relations === 'object') {
     for (const [rawKey, rawValue] of Object.entries(input.relations)) {
       const key = clampMetadataString(rawKey, AI_CORRECTIONS_LIMITS.maxRelationKeyLength);
-      if (key.length === 0 || !rawValue || typeof rawValue !== 'object') {
+      if (key.length === 0 || key === '__proto__' || !rawValue || typeof rawValue !== 'object') {
         continue;
       }
       if (rawValue.action !== 'edit' && rawValue.action !== 'remove') {
         continue;
       }
-      if (!(key in relations)) {
+      if (!Object.prototype.hasOwnProperty.call(relations, key)) {
         relationCount += 1;
         if (relationCount > AI_CORRECTIONS_LIMITS.maxRelationsPerBook) {
           throw new LibraryStorageError(
@@ -2013,6 +2043,18 @@ export function createIndexedDbLibraryStore(
 
     async saveBook(input: SaveBookInput): Promise<StoredBookMetadata> {
       try {
+        let normalizedBookId: string | undefined;
+        if (input.id !== undefined) {
+          const trimmedId = typeof input.id === 'string' ? input.id.trim() : '';
+          if (trimmedId.length === 0) {
+            throw new LibraryStorageError('STORAGE_ERROR', 'Could not save book: invalid book identifier.');
+          }
+          if (trimmedId.length > MAX_STORAGE_ID_LENGTH) {
+            throw new LibraryStorageError('STORAGE_ERROR', 'Could not save book: book identifier is too long.');
+          }
+          normalizedBookId = trimmedId;
+        }
+
         const db = await openDb();
         const buffer = toArrayBuffer(input.data);
         const contentHash = await computeContentHash(buffer);
@@ -2026,7 +2068,7 @@ export function createIndexedDbLibraryStore(
           const now = Date.now();
 
           const existingById =
-            input.id !== undefined ? existingBooks.find((book) => book.id === input.id) : undefined;
+            normalizedBookId !== undefined ? existingBooks.find((book) => book.id === normalizedBookId) : undefined;
           const existingByHash =
             contentHash !== undefined
               ? existingBooks.find(
@@ -2080,7 +2122,7 @@ export function createIndexedDbLibraryStore(
               : -Infinity;
 
           const metadata: StoredBookMetadata = {
-            id: existing ? existing.id : (input.id ?? createBookId()),
+            id: existing ? existing.id : (normalizedBookId ?? createBookId()),
             title: clamped.title,
             ...(clamped.titleDir !== undefined ? { titleDir: clamped.titleDir } : {}),
             authors: clamped.authors,
@@ -3021,6 +3063,15 @@ export function createIndexedDbLibraryStore(
             const validatedCustom = validateAndNormalizeCustomBaseUrl(customBaseUrl);
             if (validatedCustom.ok) {
               if (normalizedKey !== null) {
+                if (!Object.prototype.hasOwnProperty.call(customApiKeys, validatedCustom.origin)) {
+                  const existingOrigins = Object.keys(customApiKeys);
+                  while (existingOrigins.length >= AI_SETTINGS_LIMITS.maxCustomApiKeys) {
+                    const oldestOrigin = existingOrigins.shift();
+                    if (oldestOrigin !== undefined) {
+                      delete customApiKeys[oldestOrigin];
+                    }
+                  }
+                }
                 customApiKeys[validatedCustom.origin] = normalizedKey;
               } else {
                 delete customApiKeys[validatedCustom.origin];
@@ -3354,6 +3405,7 @@ export function createIndexedDbLibraryStore(
         const tx = db.transaction(
           [
             STORE_BOOKS,
+            STORE_BLOBS,
             STORE_POSITIONS,
             STORE_BOOKMARKS,
             STORE_HIGHLIGHTS,
@@ -3364,6 +3416,7 @@ export function createIndexedDbLibraryStore(
         );
         const done = transactionComplete(tx);
         const booksStore = tx.objectStore(STORE_BOOKS);
+        const blobsStore = tx.objectStore(STORE_BLOBS);
         const positionsStore = tx.objectStore(STORE_POSITIONS);
         const bookmarksStore = tx.objectStore(STORE_BOOKMARKS);
         const highlightsStore = tx.objectStore(STORE_HIGHLIGHTS);
@@ -3372,6 +3425,13 @@ export function createIndexedDbLibraryStore(
 
         const books = await requestToPromise<StoredBookMetadata[]>(booksStore.getAll());
         const validBookIds = new Set(books.map((book) => book.id));
+
+        const blobKeys = await requestToPromise<IDBValidKey[]>(blobsStore.getAllKeys());
+        for (const key of blobKeys) {
+          if (key !== null && key !== undefined && (typeof key !== 'string' || !validBookIds.has(key))) {
+            blobsStore.delete(key);
+          }
+        }
 
         const positions = await requestToPromise<StoredReadingPosition[]>(positionsStore.getAll());
         for (const pos of positions) {

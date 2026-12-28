@@ -88,6 +88,7 @@ import {
   loadExplicitLayoutPreference,
   loadReadingPreferences,
   maskApiKey,
+  MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK,
   saveReadingPreferences,
   type LibraryStore,
   type ReadingPositionStore,
@@ -295,6 +296,20 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let aiHasEarlierNotes = false;
   let aiAnalysisAbortController: AbortController | null = null;
   const aiChapterMemoryCache = new Map<string, { requestKey: string; response: AiStoryAnalysisResponse }>();
+  const setAiChapterMemoryCacheEntry = (
+    cacheKey: string,
+    entry: { requestKey: string; response: AiStoryAnalysisResponse },
+  ): void => {
+    if (aiChapterMemoryCache.has(cacheKey)) {
+      aiChapterMemoryCache.delete(cacheKey);
+    } else if (aiChapterMemoryCache.size >= MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK) {
+      const oldestKey = aiChapterMemoryCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        aiChapterMemoryCache.delete(oldestKey);
+      }
+    }
+    aiChapterMemoryCache.set(cacheKey, entry);
+  };
   let currentBookCorrectionsBookId: string | null = null;
   let currentBookCorrections: AiBookCorrections = EMPTY_AI_BOOK_CORRECTIONS;
   let lastWhosWhoRuleResult: StoryAnalysisResult | null = null;
@@ -1842,7 +1857,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
                         prefixText: prefix.text,
                       },
                     );
-                    aiChapterMemoryCache.set(cacheKey, {
+                    setAiChapterMemoryCacheEntry(cacheKey, {
                       requestKey: dbCached.requestKey,
                       response: chapterValidatedResponse,
                     });
@@ -1878,7 +1893,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
                         },
                       );
                       chapterValidatedResponse = filteredResponse;
-                      aiChapterMemoryCache.set(cacheKey, { requestKey, response: filteredResponse });
+                      setAiChapterMemoryCacheEntry(cacheKey, { requestKey, response: filteredResponse });
                       if (bookId && typeof store.saveAiChapterCache === 'function') {
                         void store
                           .saveAiChapterCache({
@@ -2652,6 +2667,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     lastWhosWhoMatterOptions = undefined;
     lastWhosWhoQuotations = [];
     analysisResultCache.clear();
+    aiChapterMemoryCache.clear();
     readerView.whosWhoPanel?.clear();
     readerView.setHighlightSelection?.(null);
     readerView.closeIllustration?.();
