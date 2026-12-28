@@ -1525,4 +1525,126 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await page.emulateMedia({ colorScheme: 'light', forcedColors: 'none' });
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('hides future saved illustrations and cancels in-flight generation on backward navigation without losing stored records', async ({
+    page,
+    offlineGuard,
+  }, testInfo) => {
+    let holdRequests = false;
+    let releaseHeldRequest!: () => void;
+    let heldRequestPromise = new Promise<void>((resolve) => {
+      releaseHeldRequest = resolve;
+    });
+    let heldRequestSeen = false;
+
+    await page.route('https://api.openai.com/v1/images/generations', async (route) => {
+      if (holdRequests) {
+        heldRequestSeen = true;
+        await heldRequestPromise;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          created: 1700000000,
+          data: [{ b64_json: RECORDED_PNG_BASE64 }],
+        }),
+      });
+    });
+
+    try {
+      await openSampleBook(page);
+      await enableIllustrationsInSettings(page);
+
+      const dialog = page.locator('#illustration-dialog');
+      const altInput = page.locator('#illustration-alt-input');
+      const list = page.locator('#whos-who-illustrations-list');
+
+      // 1. Generate and save a Chapter 1 illustration
+      await clickIllustrateScene(page);
+      await expect(dialog).toBeVisible();
+      const ch1Alt = 'Chapter 1 foggy pier scene.';
+      await altInput.fill(ch1Alt);
+      await dialog.getByRole('button', { name: 'Save' }).click();
+      await expect(dialog).toBeHidden();
+
+      // 2. Navigate to Chapter 2, generate and save a Chapter 2 illustration
+      await page.getByRole('button', { name: 'Next section' }).click();
+      await waitForChapterFrameWithText(page, CHAPTER_2_SPOILER);
+
+      await clickIllustrateScene(page);
+      await expect(dialog).toBeVisible();
+      const ch2Alt = 'Chapter 2 distant mountain scene.';
+      await altInput.fill(ch2Alt);
+      await dialog.getByRole('button', { name: 'Save' }).click();
+      await expect(dialog).toBeHidden();
+      expect(await countStoredIllustrations(page)).toBe(2);
+
+      // Both Chapter 1 and Chapter 2 illustrations are visible in Chapter 2
+      await page.getByRole('button', { name: "Who's who" }).click();
+      await expect(page.locator('#whos-who-panel')).toBeVisible();
+      await page.getByRole('tab', { name: 'Map' }).click();
+      await expect(list).toContainText(ch1Alt);
+      await expect(list).toContainText(ch2Alt);
+
+      // Open the Chapter 2 illustration dialog, then navigate back to Chapter 1 -> dialog closes with valid focus restoration
+      await list
+        .locator('.whos-who-illustrations-item', { hasText: ch2Alt })
+        .getByRole('button', { name: 'View' })
+        .click();
+      await expect(dialog).toBeVisible();
+
+      // 3. Navigate back to Chapter 1 -> future dialog closes, Chapter 2 illustration is hidden, Chapter 1 remains visible, IndexedDB intact
+      await page.getByRole('button', { name: 'Previous section' }).click();
+      await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
+
+      await expect(dialog).toBeHidden();
+      await expect(page.locator('#status-region')).toContainText(/closed scene illustration/i);
+      const activeTagAfterClose = await page.evaluate(() => document.activeElement?.tagName ?? '');
+      expect(activeTagAfterClose).not.toBe('BODY');
+      await expect(list).toContainText(ch1Alt);
+      await expect(list).not.toContainText(ch2Alt);
+      await expect(list).not.toContainText(CHAPTER_2_SPOILER);
+      expect(await countStoredIllustrations(page)).toBe(2);
+
+      await runAxeScan(page, testInfo, 'Who’s who Map tab with Chapter 2 illustration filtered out in Chapter 1');
+
+      // 4. Reloading at Chapter 1 still hides the Chapter 2 illustration
+      await page.reload();
+      await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
+      await page.getByRole('button', { name: "Who's who" }).click();
+      await page.getByRole('tab', { name: 'Map' }).click();
+      await expect(list).toContainText(ch1Alt);
+      await expect(list).not.toContainText(ch2Alt);
+
+      // 5. Returning to Chapter 2 reveals the saved Chapter 2 illustration again
+      await page.getByRole('button', { name: 'Next section' }).click();
+      await waitForChapterFrameWithText(page, CHAPTER_2_SPOILER);
+      await expect(list).toContainText(ch1Alt);
+      await expect(list).toContainText(ch2Alt);
+      await page.getByRole('button', { name: "Who's who" }).click();
+
+      // 6. Start an in-flight generation in Chapter 2, jump back to Chapter 1 -> cancels request and never opens stale dialog
+      holdRequests = true;
+      await clickIllustrateScene(page);
+      await expect.poll(() => heldRequestSeen).toBe(true);
+
+      await page.getByRole('button', { name: 'Previous section' }).click();
+      await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
+
+      await expect(page.locator('#status-region')).toContainText(/canceled scene illustration/i);
+      await openMoreMenu(page);
+      await expect(page.locator('#illustrate-scene-button')).not.toHaveAttribute('aria-busy', 'true');
+      await page.keyboard.press('Escape');
+
+      releaseHeldRequest();
+      await page.waitForTimeout(200);
+      await expect(dialog).toBeHidden();
+
+      offlineGuard.assertNoBlockedRequests();
+    } finally {
+      releaseHeldRequest();
+    }
+  });
 });

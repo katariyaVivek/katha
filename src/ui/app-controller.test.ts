@@ -4252,4 +4252,485 @@ describe('initKathaApp search coordination', () => {
       expect(suggestStoryAnalysis).toHaveBeenCalledTimes(totalChapters + 2);
     });
   });
+
+  it('filters saved illustrations by reading position on open and navigation without deleting stored records', async () => {
+    setupControllerDom();
+    setSavedIllustrationsMock.mockReset();
+
+    const makeIllustration = (
+      id: string,
+      sectionIndex: number,
+      sectionTitle: string,
+      characterOffset: number,
+    ) => ({
+      id,
+      bookId: 'ill-pos-book',
+      sectionIndex,
+      sectionTitle,
+      characterOffset,
+      altText: `Illustration ${id}`,
+      passage: `Passage for ${id}`,
+      promptUsed: `Prompt for ${id}`,
+      provider: 'openai' as const,
+      model: 'gpt-image-1',
+      source: 'ai' as const,
+      mimeType: 'image/png' as const,
+      imageData: new Uint8Array([1, 2, 3, 4]).buffer,
+      createdAt: 1000,
+    });
+
+    const ch1Early = makeIllustration('ill-ch1-early', 0, 'Chapter 1', 40);
+    const ch1Late = makeIllustration('ill-ch1-late', 0, 'Chapter 1', 180);
+    const ch2Scene = makeIllustration('ill-ch2-scene', 1, 'Chapter 2', 10);
+    const allIllustrations = [ch1Early, ch1Late, ch2Scene];
+
+    let currentPosition: BookPosition = {
+      sectionIndex: 0,
+      characterOffset: 50,
+      visibleEndOffset: 100,
+    };
+
+    const session = {
+      metadata: { title: 'Harbor Watch', authors: ['Mira Solis'], language: 'en' },
+      sections: [
+        { index: 0, href: 'ch1.xhtml', title: 'Chapter 1' },
+        { index: 1, href: 'ch2.xhtml', title: 'Chapter 2' },
+      ],
+      toc: [
+        { label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] },
+        { label: 'Chapter 2', href: 'ch2.xhtml', subitems: [] },
+      ],
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      currentPosition: () => currentPosition,
+      readPrefixText: vi.fn(async () => ({ position: currentPosition, sections: [], text: 'Harbor text.' })),
+      goToSection: vi.fn(async () => {}),
+      goToHref: vi.fn(async () => {}),
+      next: vi.fn(async () => {}),
+      prev: vi.fn(async () => {}),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      setTheme: vi.fn(),
+      search: vi.fn(async () => []),
+      clearSearchHighlights: vi.fn(),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    const deleteIllustration = vi.fn(async () => {});
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'ill-pos-book',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(async () => ({
+        id: 'ill-pos-book',
+        title: 'Harbor Watch',
+        authors: ['Mira Solis'],
+        fileName: 'harbor.epub',
+        byteSize: 100,
+        addedAt: 1,
+        lastOpenedAt: 1,
+      })),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => allIllustrations),
+      deleteIllustration,
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    await vi.waitFor(() => {
+      expect(capturedLibraryHandlers).toBeDefined();
+    });
+
+    // 1. Opening stored book at Chapter 1 (cutoff 100) shows only ch1Early
+    capturedLibraryHandlers!.onReadBook('ill-pos-book');
+    await vi.waitFor(() => {
+      expect(setSavedIllustrationsMock).toHaveBeenCalledWith([ch1Early]);
+    });
+
+    // 2. Advancing within Chapter 1 to visibleEndOffset 200 reveals ch1Late while keeping ch2Scene hidden
+    setSavedIllustrationsMock.mockClear();
+    currentPosition = { sectionIndex: 0, characterOffset: 120, visibleEndOffset: 200 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+    expect(setSavedIllustrationsMock).toHaveBeenLastCalledWith([ch1Early, ch1Late]);
+
+    // 3. Advancing to Chapter 2 reveals ch2Scene
+    setSavedIllustrationsMock.mockClear();
+    currentPosition = { sectionIndex: 1, characterOffset: 25 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+    expect(setSavedIllustrationsMock).toHaveBeenLastCalledWith([ch1Early, ch1Late, ch2Scene]);
+
+    // 4. Moving backward to Chapter 1 (cutoff 90) hides ch1Late and ch2Scene without deleting them from storage
+    setSavedIllustrationsMock.mockClear();
+    currentPosition = { sectionIndex: 0, characterOffset: 45, visibleEndOffset: 90 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+    expect(setSavedIllustrationsMock).toHaveBeenLastCalledWith([ch1Early]);
+    expect(deleteIllustration).not.toHaveBeenCalled();
+
+    // 5. Opening via file picker also filters loaded saved illustrations by current position
+    setSavedIllustrationsMock.mockClear();
+    currentPosition = { sectionIndex: 0, characterOffset: 50, visibleEndOffset: 100 };
+    const fakeFile = {
+      name: 'harbor.epub',
+      arrayBuffer: vi.fn(async () => new ArrayBuffer(8)),
+    } as unknown as File;
+    capturedLibraryHandlers!.onFileSelected(fakeFile);
+    await vi.waitFor(() => {
+      expect(setSavedIllustrationsMock).toHaveBeenLastCalledWith([ch1Early]);
+    });
+  });
+
+  it('closes open future illustration dialogs on backward navigation after re-filtering and restores focus politely', async () => {
+    setupControllerDom();
+    const callOrder: string[] = [];
+    statusCalls.length = 0;
+    closeIllustrationMock.mockReset().mockImplementation((opts?: { restoreFocus?: boolean }) => {
+      callOrder.push(`close:${String(opts?.restoreFocus)}`);
+    });
+    setSavedIllustrationsMock.mockReset().mockImplementation((items: readonly { id: string }[]) => {
+      callOrder.push(`setSaved:${items.map((item) => item.id).join(',')}`);
+    });
+
+    const ch1Illustration = {
+      id: 'ill-ch1',
+      bookId: 'ill-dialog-book',
+      sectionIndex: 0,
+      sectionTitle: 'Chapter 1',
+      characterOffset: 20,
+      altText: 'Chapter 1 pier scene',
+      passage: 'A lantern glowed at the pier.',
+      promptUsed: 'prompt 1',
+      provider: 'openai' as const,
+      model: 'gpt-image-1',
+      source: 'ai' as const,
+      mimeType: 'image/png' as const,
+      imageData: new Uint8Array([1, 2, 3, 4]).buffer,
+      createdAt: 1000,
+    };
+    const ch2Illustration = {
+      ...ch1Illustration,
+      id: 'ill-ch2',
+      sectionIndex: 1,
+      sectionTitle: 'Chapter 2',
+      characterOffset: 15,
+      altText: 'Chapter 2 mountain scene',
+      passage: 'A volcano erupted inland.',
+      createdAt: 2000,
+    };
+
+    let currentPosition: BookPosition = { sectionIndex: 1, characterOffset: 50 };
+    const session = {
+      metadata: { title: 'Harbor Watch', authors: ['Mira Solis'], language: 'en' },
+      sections: [
+        { index: 0, href: 'ch1.xhtml', title: 'Chapter 1' },
+        { index: 1, href: 'ch2.xhtml', title: 'Chapter 2' },
+      ],
+      toc: [
+        { label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] },
+        { label: 'Chapter 2', href: 'ch2.xhtml', subitems: [] },
+      ],
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      currentPosition: () => currentPosition,
+      readPrefixText: vi.fn(async () => ({ position: currentPosition, sections: [], text: 'Harbor text.' })),
+      goToSection: vi.fn(async () => {}),
+      goToHref: vi.fn(async () => {}),
+      next: vi.fn(async () => {}),
+      prev: vi.fn(async () => {}),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      setTheme: vi.fn(),
+      search: vi.fn(async () => []),
+      clearSearchHighlights: vi.fn(),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    const saveIllustration = vi.fn(async () => ch2Illustration);
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'ill-dialog-book',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => [ch1Illustration, ch2Illustration]),
+      saveIllustration,
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    await vi.waitFor(() => {
+      expect(capturedLibraryHandlers).toBeDefined();
+    });
+
+    capturedLibraryHandlers!.onReadBook('ill-dialog-book');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBeGreaterThan(0);
+    });
+
+    // Open Chapter 2 illustration, then move backward to Chapter 1
+    capturedReaderHandlers!.onSelectSavedIllustration?.(ch2Illustration);
+    callOrder.length = 0;
+    statusCalls.length = 0;
+    currentPosition = { sectionIndex: 0, characterOffset: 40 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+
+    // Must re-filter saved illustrations BEFORE closing with restoreFocus: true
+    expect(callOrder).toEqual(['setSaved:ill-ch1', 'close:true']);
+    expect(statusCalls.some((msg) => /closed scene illustration/i.test(msg))).toBe(true);
+
+    // activeIllustrationDraft was cleared, so a stale save call does nothing
+    capturedReaderHandlers!.onSaveIllustration?.('Should not save');
+    expect(saveIllustration).not.toHaveBeenCalled();
+
+    // Navigating backward while viewing an earlier-chapter illustration keeps it open
+    currentPosition = { sectionIndex: 1, characterOffset: 50 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+    capturedReaderHandlers!.onSelectSavedIllustration?.(ch1Illustration);
+    callOrder.length = 0;
+    currentPosition = { sectionIndex: 0, characterOffset: 40 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+    expect(callOrder).toEqual(['setSaved:ill-ch1']);
+  });
+
+  it('aborts in-flight scene illustration on backward navigation and guards against late provider responses', async () => {
+    setupControllerDom();
+    statusCalls.length = 0;
+    errorCalls.length = 0;
+    showIllustrationMock.mockReset();
+    setIllustrateSceneBusyMock.mockReset();
+    setIllustrateSceneEnabledMock.mockReset();
+
+    let currentPosition: BookPosition = { sectionIndex: 1, characterOffset: 60 };
+    const readPrefixText = vi.fn(async () => ({
+      position: currentPosition,
+      sections: [],
+      text: 'Far inland, a volcano lit up the midnight clouds.',
+    }));
+
+    const session = {
+      metadata: { title: 'Harbor Watch', authors: ['Mira Solis'], language: 'en' },
+      sections: [
+        { index: 0, href: 'ch1.xhtml', title: 'Chapter 1' },
+        { index: 1, href: 'ch2.xhtml', title: 'Chapter 2' },
+      ],
+      toc: [
+        { label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] },
+        { label: 'Chapter 2', href: 'ch2.xhtml', subitems: [] },
+      ],
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      currentPosition: () => currentPosition,
+      readPrefixText,
+      goToSection: vi.fn(async () => {}),
+      goToHref: vi.fn(async () => {}),
+      next: vi.fn(async () => {}),
+      prev: vi.fn(async () => {}),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      setTheme: vi.fn(),
+      search: vi.fn(async () => []),
+      clearSearchHighlights: vi.fn(),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'ill-abort-book',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getIllustrationSettings: vi.fn(async () => ({
+        provider: 'openai' as const,
+        model: 'gpt-image-1',
+        enabled: true,
+        apiKeys: { openai: 'img-test-key-9999' },
+        updatedAt: 1000,
+      })),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    let capturedSignal: AbortSignal | undefined;
+    let resolveGeneration:
+      | ((value: {
+          imageBytes: Uint8Array;
+          mimeType: 'image/png';
+          promptUsed: string;
+          provider: 'openai';
+          model: string;
+          source: 'ai';
+        }) => void)
+      | undefined;
+
+    const imageProvider = {
+      id: 'openai' as const,
+      displayName: 'Mock OpenAI',
+      generateSceneIllustration: vi.fn(
+        (_req: unknown, opts?: { signal?: AbortSignal }) =>
+          new Promise<{
+            imageBytes: Uint8Array;
+            mimeType: 'image/png';
+            promptUsed: string;
+            provider: 'openai';
+            model: string;
+            source: 'ai';
+          }>((resolve) => {
+            capturedSignal = opts?.signal;
+            resolveGeneration = resolve;
+          }),
+      ),
+    };
+
+    initKathaApp({ store, positionStore, imageProvider });
+    await vi.waitFor(() => {
+      expect(capturedLibraryHandlers).toBeDefined();
+    });
+
+    capturedLibraryHandlers!.onReadBook('ill-abort-book');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBeGreaterThan(0);
+      expect(setIllustrateSceneEnabledMock).toHaveBeenLastCalledWith(true);
+    });
+
+    // 1. Start generation in Chapter 2
+    statusCalls.length = 0;
+    setIllustrateSceneBusyMock.mockClear();
+    capturedReaderHandlers!.onIllustrateScene?.();
+    await vi.waitFor(() => {
+      expect(imageProvider.generateSceneIllustration).toHaveBeenCalledTimes(1);
+    });
+    const firstSignal = capturedSignal!;
+    expect(firstSignal.aborted).toBe(false);
+
+    // 2. Advancing forward within Chapter 2 does NOT cancel the in-flight request
+    currentPosition = { sectionIndex: 1, characterOffset: 90 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+    expect(firstSignal.aborted).toBe(false);
+
+    // 3. Moving backward to Chapter 1 aborts the request, clears busy state, and announces cancellation
+    statusCalls.length = 0;
+    currentPosition = { sectionIndex: 0, characterOffset: 30 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+    expect(firstSignal.aborted).toBe(true);
+    expect(setIllustrateSceneBusyMock).toHaveBeenLastCalledWith(false);
+    expect(statusCalls.some((msg) => /canceled scene illustration/i.test(msg))).toBe(true);
+
+    // 4. Even if the mocked provider ignores AbortSignal and resolves late, showIllustration is never called
+    resolveGeneration!({
+      imageBytes: new Uint8Array([9, 8, 7, 6]),
+      mimeType: 'image/png',
+      promptUsed: 'Chapter 2 volcano',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      source: 'ai',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(showIllustrationMock).not.toHaveBeenCalled();
+
+    // 5. Final position guard silently discards stale responses even if currentPosition moved earlier without onPositionChange
+    currentPosition = { sectionIndex: 1, characterOffset: 60 };
+    capturedRendererOptions?.onPositionChange?.(currentPosition);
+    statusCalls.length = 0;
+    capturedReaderHandlers!.onIllustrateScene?.();
+    await vi.waitFor(() => {
+      expect(imageProvider.generateSceneIllustration).toHaveBeenCalledTimes(2);
+    });
+    currentPosition = { sectionIndex: 0, characterOffset: 20 };
+    resolveGeneration!({
+      imageBytes: new Uint8Array([5, 4, 3, 2]),
+      mimeType: 'image/png',
+      promptUsed: 'Chapter 2 volcano again',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      source: 'ai',
+    });
+    await vi.waitFor(() => {
+      expect(setIllustrateSceneBusyMock).toHaveBeenLastCalledWith(false);
+    });
+    expect(showIllustrationMock).not.toHaveBeenCalled();
+    expect(statusCalls.some((msg) => /generated ai-made scene illustration/i.test(msg))).toBe(false);
+  });
 });
