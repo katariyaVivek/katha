@@ -692,6 +692,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       onIllustrateScene: () => {
         void handleIllustrateScene();
       },
+      onIllustrateSceneDisabled: (message) => {
+        announceStatus(message, { userAction: true });
+      },
       onSaveIllustration: (altText) => {
         void handleSaveIllustration(altText);
       },
