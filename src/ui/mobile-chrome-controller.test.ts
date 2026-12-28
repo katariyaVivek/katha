@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createMobileChromeController,
   isInteractiveTapTarget,
+  POST_REVEAL_HIDE_SUPPRESSION_MS,
   SCROLL_TOGGLE_THRESHOLD_PX,
   VIRTUAL_KEYBOARD_THRESHOLD_PX,
 } from './mobile-chrome-controller';
@@ -121,6 +122,57 @@ describe('createMobileChromeController', () => {
     controller.handlePaginatedAdvance('forward');
     expect(controller.isChromeHidden()).toBe(true);
     expect(onChromeHiddenChange).toHaveBeenCalledWith(true);
+  });
+
+  it('suppresses paginated forward auto-hide briefly after showChrome() and resumes after window expires', () => {
+    let nowMs = 1_000;
+    const onChromeHiddenChange = vi.fn();
+    const controller = createMobileChromeController({
+      isMobileMode: () => true,
+      isReaderHidden: () => false,
+      hasOpenOverlay: () => false,
+      isFocusInsideChrome: () => false,
+      onChromeHiddenChange,
+      now: () => nowMs,
+    });
+
+    // Initial forward page turn hides chrome
+    controller.handlePaginatedAdvance('forward');
+    expect(controller.isChromeHidden()).toBe(true);
+
+    // Explicit reveal starts the post-reveal suppression window
+    controller.showChrome();
+    expect(controller.isChromeHidden()).toBe(false);
+
+    // Layout-induced relocate firing 35ms after reveal is ignored
+    nowMs += 35;
+    controller.handlePaginatedAdvance('forward');
+    expect(controller.isChromeHidden()).toBe(false);
+
+    // Still suppressed just before window expires
+    nowMs = 1_000 + POST_REVEAL_HIDE_SUPPRESSION_MS - 1;
+    controller.handlePaginatedAdvance('forward');
+    expect(controller.isChromeHidden()).toBe(false);
+
+    // Explicit user toggle/hide still works immediately even inside the suppression window
+    controller.showChrome();
+    expect(controller.toggleChrome()).toBe(true);
+    expect(controller.isChromeHidden()).toBe(true);
+
+    // Reveal again, then advance past the suppression window -> intentional page turn hides chrome
+    nowMs += 50;
+    controller.showChrome();
+    expect(controller.isChromeHidden()).toBe(false);
+    nowMs += POST_REVEAL_HIDE_SUPPRESSION_MS;
+    controller.handlePaginatedAdvance('forward');
+    expect(controller.isChromeHidden()).toBe(true);
+
+    // Calling showChrome() when chrome is already visible does not arm the suppression window
+    controller.showChrome();
+    nowMs += POST_REVEAL_HIDE_SUPPRESSION_MS;
+    controller.showChrome();
+    controller.handlePaginatedAdvance('forward');
+    expect(controller.isChromeHidden()).toBe(true);
   });
 
   it('toggles chrome only on middle-band non-interactive taps without active selection or defaultPrevented', () => {

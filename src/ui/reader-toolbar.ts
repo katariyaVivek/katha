@@ -921,7 +921,7 @@ export function createReaderToolbar(
 
   // Menu item activation handlers
   menuSearchItem.addEventListener('click', () => {
-    closeMoreMenu();
+    closeMoreMenu({ restoreFocus: true });
     callbacks.onToggleSearch?.();
   });
   menuReadAloudItem.addEventListener('click', () => {
@@ -933,18 +933,18 @@ export function createReaderToolbar(
     callbacks.onToggleReadAloudControls?.();
   });
   menuWhosWhoItem.addEventListener('click', () => {
-    closeMoreMenu();
+    closeMoreMenu({ restoreFocus: true });
     callbacks.onToggleWhosWho?.();
   });
   menuNotesItem.addEventListener('click', () => {
-    closeMoreMenu();
+    closeMoreMenu({ restoreFocus: true });
     handleToggleNotes();
   });
   settingsToggleButton.addEventListener('click', () => {
     if (settingsToggleButton.getAttribute('aria-disabled') === 'true') {
       return;
     }
-    closeMoreMenu();
+    closeMoreMenu({ restoreFocus: true });
     callbacks.onToggleSettings?.();
   });
   layoutScrolledItem.addEventListener('click', () => {

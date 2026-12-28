@@ -39,6 +39,7 @@ interface StubElement {
     toggle(cls: string, force?: boolean): boolean;
   };
   setAttribute(name: string, value: string): void;
+  getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
   append(...nodes: StubElement[]): void;
   replaceChildren(...nodes: StubElement[]): void;
@@ -127,6 +128,9 @@ function installStubDom(viewport: { width?: number; height?: number } = {}): {
       },
       setAttribute(name: string, value: string) {
         el.attributes[name] = value;
+      },
+      getAttribute(name: string) {
+        return name in el.attributes ? (el.attributes[name] ?? null) : null;
       },
       removeAttribute(name: string) {
         delete el.attributes[name];
@@ -1309,6 +1313,73 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(altShiftWClose.isDefaultPrevented()).toBe(true);
     expect(readerView.isWhosWhoOpen()).toBe(false);
     expect(dom.getActiveElement()).toBe(whosWhoToggle);
+  });
+
+  it("focuses Who's who heading on non-mobile open and restores focus on toolbar toggle close", async () => {
+    const dom = installStubDom({ width: 1280, height: 800 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('scrolled');
+    readerView.showSession(session);
+
+    const moreBtn = dom.elementsById.get('more-menu-button')!;
+    const settingsItem = dom.elementsById.get('typography-toggle')!;
+    const whosWhoToggle = dom.elementsById.get('whos-who-toggle')!;
+    const notesToggle = dom.elementsById.get('notes-toggle')!;
+    const searchToggle = dom.elementsById.get('search-toggle')!;
+
+    // 1. Opening Who's who via toolbar toggle focuses #whos-who-heading once loaded
+    whosWhoToggle.listeners.click?.[0]?.({});
+    expect(readerView.isWhosWhoOpen()).toBe(true);
+    await vi.waitFor(() => {
+      expect((readerView.whosWhoPanel.heading as unknown as StubElement).id).toBe('whos-who-heading');
+    });
+    expect(dom.getActiveElement()).toBe(readerView.whosWhoPanel.heading as unknown as StubElement);
+
+    // Closing Who's who via toolbar toggle restores focus to #whos-who-toggle
+    whosWhoToggle.listeners.click?.[0]?.({});
+    expect(readerView.isWhosWhoOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(whosWhoToggle);
+
+    // 2. Inline character returnFocus still takes priority over toolbar toggle on close
+    const inlineReturnFocus = vi.fn(() => true);
+    readerView.setWhosWhoOpen(true, { returnFocus: inlineReturnFocus });
+    expect(readerView.isWhosWhoOpen()).toBe(true);
+    whosWhoToggle.listeners.click?.[0]?.({});
+    expect(readerView.isWhosWhoOpen()).toBe(false);
+    expect(inlineReturnFocus).toHaveBeenCalledTimes(1);
+
+    // 3. Opening and closing Reading settings via More menu restores focus to #more-menu-button
+    moreBtn.listeners.click?.[0]?.({});
+    settingsItem.listeners.click?.[0]?.({});
+    expect(readerView.isSettingsOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('typography-heading'));
+
+    moreBtn.listeners.click?.[0]?.({});
+    settingsItem.listeners.click?.[0]?.({});
+    expect(readerView.isSettingsOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+
+    // 4. Toggling Notes and Search closed via toolbar restores focus to their visible triggers
+    notesToggle.listeners.click?.[0]?.({});
+    expect(readerView.isNotesOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('notes-heading'));
+    notesToggle.listeners.click?.[0]?.({});
+    expect(readerView.isNotesOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(notesToggle);
+
+    searchToggle.listeners.click?.[0]?.({});
+    expect(readerView.isSearchOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('search-input'));
+    searchToggle.listeners.click?.[0]?.({});
+    expect(readerView.isSearchOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(searchToggle);
   });
 });
 
