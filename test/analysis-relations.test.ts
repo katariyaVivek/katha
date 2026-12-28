@@ -404,6 +404,29 @@ describe('src/analysis/relations.ts character relation extraction', () => {
     expect(findRelation(result.relations, clara!.id, hale!.id, 'talks-to')).toBeDefined();
   });
 
+  it('filters anonymous demonyms and adjective-modified anonymous lords from talks-to edges without spoilers', () => {
+    const prefix = [
+      'Clara Vance met the young lord and the Englishman in the station hall.',
+      'The young lord checked his watch while the Englishman folded his paper.',
+      '"Is the northern train delayed?" asked Clara Vance.',
+      '"By half an hour," replied the Englishman.',
+      '"We can wait in the lounge," said the young lord.',
+    ].join('\n');
+
+    const result = analyzeStory({ text: prefix });
+    const clara = findCharByName(result.characters, 'clara vance');
+    expect(clara).toBeDefined();
+
+    const englishman = findCharByName(result.characters, 'the englishman');
+    const youngLord = findCharByName(result.characters, 'the young lord');
+    if (englishman) {
+      expect(findRelation(result.relations, clara!.id, englishman.id, 'talks-to')).toBeUndefined();
+    }
+    if (youngLord) {
+      expect(findRelation(result.relations, clara!.id, youngLord.id, 'talks-to')).toBeUndefined();
+    }
+  });
+
   it('is strictly deterministic across repeated invocations', () => {
     const text = [
       "Mr. Vance's daughter Clara Vance met Julian Novak at the harbor.",
