@@ -10,6 +10,7 @@ import {
   createCorruptedCrc32Epub,
   createCssEscapedHyphenImageSetEpub,
   createCssQuoteDesyncBypassEpub,
+  createCssUnquotedUrlBadTokenBypassEpub,
   createCyclicOpfRefinesEpub,
   createDuplicateEntryEpub,
   createExcessiveEntriesEpub,
@@ -146,6 +147,14 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(quoteDesyncChapter).toContain('url("data:image/svg+xml;base64,');
     expect(quoteDesyncChapter).toContain('content: "src(";');
     expect(quoteDesyncChapter).toContain("image-set('https://evil.example/quote-desync-imgset.png' 1x)");
+
+    const unquotedBadUrlEpub = createCssUnquotedUrlBadTokenBypassEpub();
+    expect(validateZipArchive(unquotedBadUrlEpub).ok).toBe(true);
+    const unquotedBadUrlChapter = readEntryText(unquotedBadUrlEpub, 'OEBPS/chapter1.xhtml');
+    expect(unquotedBadUrlChapter).toContain("url(a'); background-image: url(https://evil.example/unq-badurl-1.png)");
+    expect(unquotedBadUrlChapter).toContain('\\75\\72\\6c(a\')');
+    expect(unquotedBadUrlChapter).toContain('https://evil.example/unq-badurl-inline.png');
+    expect(unquotedBadUrlChapter).toContain('https://evil.example/unq-badurl-svg.svg#g');
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {

@@ -848,6 +848,206 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(sanitizeCss(validCss)).toBe(validCss);
   });
 
+  it('terminates unquoted CSS url(...) and bad-url tokens at the first unescaped ) per CSS Syntax Level 3', () => {
+    const vectors: ReadonlyArray<{ name: string; input: string; expected: string }> = [
+      {
+        name: 'unquoted single-quote url(a\') before remote url()',
+        input: ".a { background: url(a'); background-image: url(https://evil.example/unq-1.png); }",
+        expected: '.a { background: none; background-image: none; }',
+      },
+      {
+        name: 'unquoted double-quote url(a") before quoted remote url()',
+        input: '.a { background: url(a"); background-image: url("https://evil.example/unq-2.png"); }',
+        expected: '.a { background: none; background-image: none; }',
+      },
+      {
+        name: 'unquoted nested-paren url(a(b) before remote url()',
+        input: '.a { background: url(a(b); background-image: url(https://evil.example/unq-3.png); }',
+        expected: '.a { background: none; background-image: none; }',
+      },
+      {
+        name: 'unquoted url(a\') before data:image/svg+xml url()',
+        input: ".a { background: url(a'); background-image: url(\"data:image/svg+xml;base64,PHN2Zz4=\"); }",
+        expected: '.a { background: none; background-image: none; }',
+      },
+      {
+        name: 'unquoted url(a\') before image-set()',
+        input: ".a { background: url(a'); } .b { background: image-set(\"https://evil.example/is.png\" 1x); }",
+        expected: '.a { background: none; } .b { background: none; }',
+      },
+      {
+        name: 'unquoted url(a\') before -webkit-image-set()',
+        input: ".a { background: url(a'); } .b { background: -webkit-image-set('https://evil.example/wis.png' 1x); }",
+        expected: '.a { background: none; } .b { background: none; }',
+      },
+      {
+        name: 'unquoted url(a\') before src()',
+        input: ".a { background: url(a'); } .b { background: src(\"https://evil.example/src.png\"); }",
+        expected: '.a { background: none; } .b { background: none; }',
+      },
+      {
+        name: 'unquoted url(a\') before @import',
+        input: ".a { background: url(a'); } @import \"https://evil.example/imp.css\";",
+        expected: '.a { background: none; } /* stripped */',
+      },
+      {
+        name: 'unquoted url(a\') inside @import before following rule',
+        input: "@import url(a'); .b { background: url(https://evil.example/after-imp.png); }",
+        expected: '/* stripped */ .b { background: none; }',
+      },
+      {
+        name: 'unquoted url(a\') before expression()',
+        input: ".a { background: url(a'); width: expression(alert(1)); }",
+        expected: '.a { background: none; width: none; }',
+      },
+      {
+        name: 'hex-escaped \\75\\72\\6c(a\') before remote url() and comment',
+        input: ".a { background: \\75\\72\\6c(a'); background-image: url(/*c*/\"https://evil.example/hex.png\"); }",
+        expected: '.a { background: none; background-image: none; }',
+      },
+      {
+        name: 'nested image-set(url(a\') 1x, remote 2x)',
+        input: ".a { background: image-set(url(a') 1x, \"https://evil.example/nested.png\" 2x); }",
+        expected: '.a { background: none; }',
+      },
+      {
+        name: 'nested image-set(url(a\') 1x, local 2x) drops bad-url and preserves safe option',
+        input: ".a { background: image-set(url(a') 1x, \"images/local.png\" 2x); }",
+        expected: '.a { background: image-set("images/local.png" 2x); }',
+      },
+      {
+        name: 'backslash-LF before ) in unquoted url(a\'\\\\\\n) does not swallow closing )',
+        input: ".a { background: url(a'\\\n); background-image: url(https://evil.example/bs-lf.png); }",
+        expected: '.a { background: none; background-image: none; }',
+      },
+      {
+        name: 'backslash-CRLF before ) in unquoted url(a\'\\\\\\r\\n) does not swallow closing )',
+        input: ".a { background: url(a'\\\r\n); background-image: url(https://evil.example/bs-crlf.png); }",
+        expected: '.a { background: none; background-image: none; }',
+      },
+      {
+        name: 'leading comment inside url(/*comment*/"https://evil.example/a.png")',
+        input: '.a { background: url(/*comment*/"https://evil.example/a.png"); }',
+        expected: '.a { background: none; }',
+      },
+      {
+        name: 'leading comment before unquoted bad-url url(/*comment*/a\')',
+        input: ".a { background: url(/*comment*/a'); background-image: url(https://evil.example/c-bad.png); }",
+        expected: '.a { background: none; background-image: none; }',
+      },
+      {
+        name: 'unclosed unquoted url(a\' at EOF terminates cleanly without infinite loop',
+        input: ".a { background: url(a'",
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unclosed unquoted url(a\'\\ with trailing backslash at EOF terminates cleanly',
+        input: ".a { background: url(a'\\",
+        expected: '.a { background: none',
+      },
+      {
+        name: 'unquoted url(a\') before -epub-* property still normalizes the following property',
+        input: ".a { background: url(a'); -epub-writing-mode: vertical-rl; }",
+        expected: '.a { background: none; writing-mode: vertical-rl; }',
+      },
+    ];
+
+    for (const v of vectors) {
+      const cleaned = sanitizeCss(v.input);
+      expect(cleaned, v.name).toBe(v.expected);
+      expect(cleaned, v.name).not.toMatch(/evil\.example|image\/svg\+xml|expression\s*\(/i);
+    }
+
+    // Valid unquoted URLs, escaped parens, quoted URLs, raster data:, blob:, literal comments, and -epub-* remain intact
+    const validCss =
+      '.a { background-image: url(images/cover.png); } ' +
+      '.b { background-image: url(images/cover\\(1\\).png); } ' +
+      '.c { background-image: url("images/cover.png"); } ' +
+      '.d { background-image: url("blob:http://localhost:4173/safe"); } ' +
+      '.e { background-image: url("data:image/png;base64,iVBORw0KGgo="); } ' +
+      '.f::before { content: "/* literal */"; } ' +
+      '.g { -epub-hyphens: auto; }';
+    expect(sanitizeCss(validCss)).toBe(
+      '.a { background-image: url(images/cover.png); } ' +
+        '.b { background-image: url(images/cover\\(1\\).png); } ' +
+        '.c { background-image: url("images/cover.png"); } ' +
+        '.d { background-image: url("blob:http://localhost:4173/safe"); } ' +
+        '.e { background-image: url("data:image/png;base64,iVBORw0KGgo="); } ' +
+        '.f::before { content: "/* literal */"; } ' +
+        '.g { hyphens: auto; }',
+    );
+  });
+
+  it('sanitizes unquoted url(...) bad-token bypasses in inline style attributes and SVG presentation attributes', async () => {
+    const p = new FakeElement('p', {
+      style: "background: url(a'); background-image: url(https://evil.example/inline.png); color: red",
+    });
+    const braceBreakout = new FakeElement('div', {
+      style: "background: url(a') } .evil { background: url(https://evil.example/brace.png)",
+    });
+    const svg = new FakeElement('svg', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
+    const rect = new FakeElement(
+      'rect',
+      {
+        fill: "url(a') url(https://evil.example/svg-fill.svg#g)",
+        filter: 'url(a") url("data:image/svg+xml;base64,PHN2Zz4=")',
+      },
+      { namespaceURI: 'http://www.w3.org/2000/svg' },
+    );
+    svg.appendChild(rect);
+
+    const head = new FakeElement('head');
+    const body = new FakeElement('body');
+    body.appendChild(p);
+    body.appendChild(braceBreakout);
+    body.appendChild(svg);
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const fakeDoc = new FakeDocument(root, head);
+
+    const createdCssBlobs: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) {
+        void obj.text().then((txt) => createdCssBlobs.push(txt));
+      }
+      return `blob:unquoted-url-test-${createdCssBlobs.length}`;
+    });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          return fakeDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+
+    // Allow blob.text() microtasks to resolve
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(result.content).not.toMatch(/evil\.example|image\/svg\+xml/i);
+    expect(rect.getAttribute('fill')).toBe('none none');
+    expect(rect.getAttribute('filter')).toBe('none none');
+    expect(createdCssBlobs.length).toBeGreaterThan(0);
+    const extractedCss = createdCssBlobs.join('\n');
+    expect(extractedCss).not.toMatch(/evil\.example|image\/svg\+xml/i);
+    expect(extractedCss).toContain('color: red');
+    expect(extractedCss).not.toContain('} .evil {');
+
+    createSpy.mockRestore();
+  });
+
   it('sanitizes SVG presentation attributes that accept CSS url() values while preserving local fragment references', () => {
     const svg = new FakeElement('svg', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
     const hostileRect = new FakeElement(
