@@ -1361,6 +1361,117 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(inlineCss).not.toMatch(/\}\s*body\s*\{/);
   });
 
+  it('strips all spoofed data-katha-* attributes (including mixed-case and namespaced) while preserving unrelated data-* and fresh data-katha-style', () => {
+    const head = new FakeElement('head');
+    const spoofedLink = new FakeElement('link', {
+      rel: 'stylesheet',
+      href: 'blob:book.css',
+      media: 'print',
+      'data-katha-reader-styles': 'true',
+      'DATA-KATHA-CUSTOM': 'upper',
+      'x:data-katha-prefixed': 'ns',
+      'data-katha-ns:attr': 'ns-prefix',
+      'data-footnote': 'keep-link',
+    });
+    head.appendChild(spoofedLink);
+
+    const body = new FakeElement('body');
+    const charBtn = new FakeElement('button', {
+      'data-katha-character-name': 'true',
+      'data-katha-character-id': 'spoofed-id',
+      'DATA-KATHA-CHARACTER-NAME': 'true',
+      'x:data-katha-character-id': 'ns-id',
+      'data-footnote': 'note-1',
+      'data-katha': 'no-hyphen-preserved',
+      style: 'color: teal;',
+    });
+    const img = new FakeElement('img', {
+      src: 'blob:fig.png',
+      alt: 'Figure',
+      'data-katha-aria-details-bound': 'true',
+      'DATA-KATHA-ARIA-DETAILS-BOUND': 'true',
+    });
+    const readAloudSpan = new FakeElement('span', {
+      'data-katha-read-aloud': 'true',
+      'data-katha-read-aloud-word': 'true',
+      'x:data-katha-read-aloud': 'true',
+      'data-katha-style': 'spoofed-without-style',
+      'data-epub-type': 'gloss',
+    });
+    body.appendChild(charBtn);
+    body.appendChild(img);
+    body.appendChild(readAloudSpan);
+
+    const root = new FakeElement('html', {
+      xmlns: 'http://www.w3.org/1999/xhtml',
+      'xmlns:x': 'https://example.invalid/x',
+      'data-katha-hash-focus-bound': 'true',
+      'DATA-KATHA-HASH-FOCUS-BOUND': 'true',
+      'x:data-katha-hash-focus-bound': 'true',
+      'data-katha': 'root-keep',
+    });
+    root.appendChild(head);
+    root.appendChild(body);
+    const fakeDoc = new FakeDocument(root, head);
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, _type: string): FakeDocument {
+          return fakeDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.documentElement.outerHTML;
+        }
+      },
+    );
+
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:inline-katha-test');
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    createObjectUrlSpy.mockRestore();
+
+    // All spoofed data-katha-* attributes are stripped across <link>, <html>, <body> children, and <img>
+    expect(spoofedLink.getAttribute('data-katha-reader-styles')).toBeNull();
+    expect(spoofedLink.getAttribute('DATA-KATHA-CUSTOM')).toBeNull();
+    expect(spoofedLink.getAttribute('x:data-katha-prefixed')).toBeNull();
+    expect(spoofedLink.getAttribute('data-katha-ns:attr')).toBeNull();
+    expect(spoofedLink.getAttribute('href')).toBe('blob:book.css');
+    expect(spoofedLink.getAttribute('data-footnote')).toBe('keep-link');
+
+    expect(root.getAttribute('data-katha-hash-focus-bound')).toBeNull();
+    expect(root.getAttribute('DATA-KATHA-HASH-FOCUS-BOUND')).toBeNull();
+    expect(root.getAttribute('x:data-katha-hash-focus-bound')).toBeNull();
+    expect(root.getAttribute('xmlns')).toBe('http://www.w3.org/1999/xhtml');
+    expect(root.getAttribute('xmlns:x')).toBe('https://example.invalid/x');
+    expect(root.getAttribute('data-katha')).toBe('root-keep');
+
+    expect(charBtn.getAttribute('data-katha-character-name')).toBeNull();
+    expect(charBtn.getAttribute('data-katha-character-id')).toBeNull();
+    expect(charBtn.getAttribute('DATA-KATHA-CHARACTER-NAME')).toBeNull();
+    expect(charBtn.getAttribute('x:data-katha-character-id')).toBeNull();
+    expect(charBtn.getAttribute('data-footnote')).toBe('note-1');
+    expect(charBtn.getAttribute('data-katha')).toBe('no-hyphen-preserved');
+    // Freshly generated data-katha-style marker still applies after stripping
+    expect(charBtn.getAttribute('style')).toBeNull();
+    expect(charBtn.getAttribute('data-katha-style')).toBe('s0');
+
+    expect(img.getAttribute('data-katha-aria-details-bound')).toBeNull();
+    expect(img.getAttribute('DATA-KATHA-ARIA-DETAILS-BOUND')).toBeNull();
+
+    expect(readAloudSpan.getAttribute('data-katha-read-aloud')).toBeNull();
+    expect(readAloudSpan.getAttribute('data-katha-read-aloud-word')).toBeNull();
+    expect(readAloudSpan.getAttribute('x:data-katha-read-aloud')).toBeNull();
+    expect(readAloudSpan.getAttribute('data-katha-style')).toBeNull();
+    expect(readAloudSpan.getAttribute('data-epub-type')).toBe('gloss');
+
+    expect(result.createdBlobUrls).toEqual(['blob:inline-katha-test']);
+  });
+
   it('keeps sanitized <style> and extracted inline styles inline in non-spine SVG documents without creating blob URLs', async () => {
     const createdUrls: string[] = [];
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {

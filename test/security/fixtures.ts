@@ -2206,6 +2206,59 @@ export function createEncodedXmlStylesheetPiEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-01 fixture: structurally valid EPUB containing spoofed internal `data-katha-*`
+ * attributes (`data-katha-reader-styles` on `<link rel="stylesheet">`, `data-katha-character-name`
+ * and `data-katha-character-id` on body elements, `data-katha-aria-details-bound` on `<img>`,
+ * `data-katha-hash-focus-bound` on `<html>`, and `data-katha-read-aloud` / `data-katha-read-aloud-word`
+ * on `<span>`) to verify the DOM sanitizer strips the entire `data-katha-` namespace while
+ * preserving unrelated `data-*` attributes and fresh `data-katha-style` inline style markers.
+ */
+export function createSpoofedDataKathaAttrsEpub(): Buffer {
+  const opfWithLocalCss = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css1" href="local.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const tinyPngBase64 =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:x="https://example.invalid/x" lang="en" data-katha-hash-focus-bound="true" x:data-katha-hash-focus-bound="true" data-katha="root-keep">
+  <head>
+    <title>Chapter 1</title>
+    <link id="spoofed-reader-styles" rel="stylesheet" href="local.css" media="print" data-katha-reader-styles="true" data-footnote="keep-link" />
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p id="spoofed-character-el" data-katha-character-name="true" data-katha-character-id="spoofed-char" x:data-katha-character-id="ns-char" data-footnote="keep-note" style="font-weight: 700;">Spoofed character element.</p>
+    <p><img id="spoofed-img" src="data:image/png;base64,${tinyPngBase64}" alt="Spoofed figure" data-katha-aria-details-bound="true" /></p>
+    <p><span id="spoofed-read-aloud" data-katha-read-aloud="true" data-katha-read-aloud-word="true" data-katha-style="spoofed">Spoofed read aloud text.</span></p>
+  </body>
+</html>
+`;
+  return buildZipBuffer(
+    buildMinimalEpubEntries(chapter, {
+      contentOpf: opfWithLocalCss,
+      extraEntries: [
+        { name: 'OEBPS/local.css', data: 'h1 { letter-spacing: 0.01em; }', method: ZIP_METHOD_DEFLATE },
+      ],
+    }),
+  );
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2700,5 +2753,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'XML character-reference-encoded remote <?xml-stylesheet type="text/css"?> processing instructions in chapter prolog',
     expectArchiveValid: true,
     build: createEncodedXmlStylesheetPiEpub,
+  },
+  {
+    id: 'spoofed-data-katha-attrs',
+    invariantId: 'SEC-01',
+    threatCategory: 'Spoofed internal data-katha-* attributes targeting reader stylesheets, character controls, accessibility bindings, and read-aloud state',
+    expectArchiveValid: true,
+    build: createSpoofedDataKathaAttrsEpub,
   },
 ];
