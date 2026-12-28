@@ -1042,10 +1042,14 @@ export class Paginator extends HTMLElement {
 
         if (!this.scrolled) {
             if (!this.size || this.pages <= 2) return false
-            const rawPage = Math.floor(mappedStart / this.size) + (this.#rtl ? -1 : 1)
-            const targetPage = Math.max(1, Math.min(this.pages - 2, rawPage))
-            if (targetPage === this.page) return false
-            await this.#scrollToPage(targetPage, 'read-aloud')
+            const rawStartPage = Math.floor(mappedStart / this.size) + (this.#rtl ? -1 : 1)
+            const rawEndPage = Math.floor(Math.max(mappedStart, mappedEnd - 1) / this.size) + (this.#rtl ? -1 : 1)
+            const startPage = Math.max(1, Math.min(this.pages - 2, rawStartPage))
+            const endPage = Math.max(1, Math.min(this.pages - 2, rawEndPage))
+            const minPage = Math.min(startPage, endPage)
+            const maxPage = Math.max(startPage, endPage)
+            if (this.page >= minPage && this.page <= maxPage) return false
+            await this.#scrollToPage(startPage, 'read-aloud')
             return true
         }
 

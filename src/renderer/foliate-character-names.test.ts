@@ -921,4 +921,130 @@ describe('foliate-character-names', () => {
     expect(doc1.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(0);
     expect(doc2.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(0);
   });
+
+  it('evicts disconnected chapter documents from loadedDocs and performs zero DOM mutations on them', () => {
+    const controller = createCharacterNamesController({
+      isClosed: () => false,
+    });
+
+    const doc0 = new MockDocument();
+    const p0 = doc0.createElement('p');
+    p0.textContent = 'Jim Hawkins walked down the quay.';
+    doc0.body.appendChild(p0);
+    const frame0 = { isConnected: true };
+    (doc0.defaultView as { Element: typeof MockElement; frameElement?: { isConnected: boolean } }).frameElement =
+      frame0;
+
+    const doc1 = new MockDocument();
+    const p1 = doc1.createElement('p');
+    p1.textContent = 'Billy Bones met Long John Silver at the inn.';
+    doc1.body.appendChild(p1);
+    const frame1 = { isConnected: true };
+    (doc1.defaultView as { Element: typeof MockElement; frameElement?: { isConnected: boolean } }).frameElement =
+      frame1;
+
+    controller.handleDocumentLoaded(doc0 as unknown as Document, 0);
+    controller.handleDocumentLoaded(doc1 as unknown as Document, 1);
+    controller.setCharacterNames(SAMPLE_CHARACTERS);
+
+    expect(doc0.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(1);
+    expect(doc1.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(1);
+
+    // Simulate renderer unloading doc0's iframe
+    frame0.isConnected = false;
+
+    const doc0QuerySpy = vi.spyOn(doc0, 'querySelectorAll');
+    const doc0CreateElementSpy = vi.spyOn(doc0, 'createElement');
+    const doc0CreateElementNsSpy = vi.spyOn(doc0, 'createElementNS');
+
+    // Updating cast must evict doc0 without touching its DOM, while still updating doc1
+    controller.setCharacterNames([
+      ...SAMPLE_CHARACTERS,
+      { id: 'char-silver', mainName: 'Long John Silver', aliases: [] },
+    ]);
+
+    expect(doc0QuerySpy).not.toHaveBeenCalled();
+    expect(doc0CreateElementSpy).not.toHaveBeenCalled();
+    expect(doc0CreateElementNsSpy).not.toHaveBeenCalled();
+    expect(doc1.querySelectorAll(CHARACTER_NAME_SELECTOR)).toHaveLength(2);
+
+    // Simulate doc1's body becoming disconnected before a new chapter loads
+    doc1.body.remove();
+    const doc1QuerySpy = vi.spyOn(doc1, 'querySelectorAll');
+
+    const doc2 = new MockDocument();
+    const p2 = doc2.createElement('p');
+    p2.textContent = 'Long John Silver smiled.';
+    doc2.body.appendChild(p2);
+    controller.handleDocumentLoaded(doc2 as unknown as Document, 2);
+    controller.setActiveCharacterId('char-silver');
+
+    expect(doc1QuerySpy).not.toHaveBeenCalled();
+    expect(doc2.querySelectorAll(CHARACTER_NAME_SELECTOR)[0]?.getAttribute('aria-expanded')).toBe('true');
+
+    controller.destroy();
+  });
+
+  it('restores keyboard focus to the matching replacement inline button after re-annotation detaches the original', () => {
+    const activations: CharacterNameActivation[] = [];
+    const controller = createCharacterNamesController({
+      onCharacterNameActivate: (act) => activations.push(act),
+      isClosed: () => false,
+    });
+
+    const doc = new MockDocument();
+    const p = doc.createElement('p');
+    p.textContent = 'Jim Hawkins met Billy Bones, and then Jim Hawkins watched Long John Silver.';
+    doc.body.appendChild(p);
+    const frame = { isConnected: true };
+    (doc.defaultView as { Element: typeof MockElement; frameElement?: { isConnected: boolean } }).frameElement =
+      frame;
+
+    controller.handleDocumentLoaded(doc as unknown as Document, 0);
+    controller.setCharacterNames(SAMPLE_CHARACTERS);
+
+    const initialJimButtons = doc
+      .querySelectorAll(CHARACTER_NAME_SELECTOR)
+      .filter((b) => b.getAttribute(CHARACTER_ID_ATTR) === 'char-jim');
+    expect(initialJimButtons).toHaveLength(2);
+    const secondJimOriginal = initialJimButtons[1]!;
+
+    // Activate the second occurrence of Jim Hawkins via Enter
+    doc.dispatchKeydown(secondJimOriginal, 'Enter');
+    expect(activations).toHaveLength(1);
+    const activation = activations[0]!;
+
+    // Trigger re-annotation with a new cast signature (unwraps and recreates all name spans)
+    controller.setCharacterNames([
+      ...SAMPLE_CHARACTERS,
+      { id: 'char-silver', mainName: 'Long John Silver', aliases: [] },
+    ]);
+
+    expect(secondJimOriginal.isConnected).toBe(false);
+
+    const replacementJimButtons = doc
+      .querySelectorAll(CHARACTER_NAME_SELECTOR)
+      .filter((b) => b.getAttribute(CHARACTER_ID_ATTR) === 'char-jim');
+    expect(replacementJimButtons).toHaveLength(2);
+    expect(replacementJimButtons[1]).not.toBe(secondJimOriginal);
+
+    // Pressing Escape invokes activation.restoreFocus() -> focuses the second replacement button
+    expect(activation.restoreFocus()).toBe(true);
+    expect(secondJimOriginal.focus).not.toHaveBeenCalled();
+    expect(replacementJimButtons[0]!.focus).not.toHaveBeenCalled();
+    expect(replacementJimButtons[1]!.focus).toHaveBeenCalledTimes(1);
+    expect(replacementJimButtons[1]!.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+    // If occurrences shrink, restoreFocus falls back to the nearest remaining occurrence
+    replacementJimButtons[1]!.remove();
+    expect(activation.restoreFocus()).toBe(true);
+    expect(replacementJimButtons[0]!.focus).toHaveBeenCalledTimes(1);
+    expect(replacementJimButtons[0]!.focus).toHaveBeenCalledWith({ preventScroll: true });
+
+    // If the host iframe detaches, restoreFocus returns false
+    frame.isConnected = false;
+    expect(activation.restoreFocus()).toBe(false);
+
+    controller.destroy();
+  });
 });

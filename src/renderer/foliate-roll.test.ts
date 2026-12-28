@@ -41,7 +41,7 @@ vi.hoisted(() => {
   }
 });
 
-import { FoliateRoll, getRollDocumentViewport } from './foliate-roll';
+import { findVisibleRange, FoliateRoll, getRollDocumentViewport } from './foliate-roll';
 import type { EPUB } from './vendor/foliate-js/epub.js';
 
 function makeElement(
@@ -654,5 +654,401 @@ describe('FoliateRoll iframe inert gating, early load dispatch, and lazy image h
     expect(slotsBySection.get(0)?.style.height).toBe('950px');
 
     roll.destroy();
+  });
+});
+
+interface LayoutTextNode {
+  readonly nodeType: 3;
+  readonly nodeValue: string;
+  parentNode: LayoutElement | null;
+  readonly ownerDocument: LayoutDocument;
+  readonly lines: ReadonlyArray<{ readonly start: number; readonly end: number; readonly top: number; readonly bottom: number }>;
+}
+
+interface LayoutElement {
+  readonly nodeType: 1;
+  readonly localName: string;
+  readonly tagName: string;
+  readonly childNodes: Array<LayoutElement | LayoutTextNode>;
+  parentNode: LayoutElement | null;
+  readonly ownerDocument: LayoutDocument;
+}
+
+interface LayoutRange {
+  startContainer: LayoutElement | LayoutTextNode;
+  startOffset: number;
+  endContainer: LayoutElement | LayoutTextNode;
+  endOffset: number;
+  readonly collapsed: boolean;
+  setStart(node: LayoutElement | LayoutTextNode, offset: number): void;
+  setEnd(node: LayoutElement | LayoutTextNode, offset: number): void;
+  selectNodeContents(node: LayoutElement | LayoutTextNode): void;
+  collapse(toStart?: boolean): void;
+  getBoundingClientRect?: () => { top: number; bottom: number; width: number; height: number };
+}
+
+interface LayoutDocument {
+  readonly title: string;
+  readonly documentElement: {
+    localName: string;
+    style: { setProperty: () => void };
+    scrollHeight: number;
+    getBoundingClientRect: () => { height: number };
+  };
+  readonly body: LayoutElement & {
+    children: unknown[];
+    firstElementChild: unknown;
+    scrollHeight: number;
+    getBoundingClientRect: () => { height: number };
+  };
+  querySelector: () => null;
+  querySelectorAll: () => [];
+  createRange: () => LayoutRange;
+}
+
+function makeLayoutChapterDoc(
+  paragraphs: ReadonlyArray<{
+    readonly text: string;
+    readonly lines: ReadonlyArray<{ readonly start: number; readonly end: number; readonly top: number; readonly bottom: number }>;
+  }>,
+  options: {
+    readonly docHeight?: number;
+    readonly omitRects?: boolean;
+    readonly zeroRects?: boolean;
+  } = {},
+): { readonly doc: Document; readonly textNodes: readonly LayoutTextNode[] } {
+  const docHeight = options.docHeight ?? 1200;
+  const textNodes: LayoutTextNode[] = [];
+
+  const doc: LayoutDocument = {
+    title: 'Laid-out chapter',
+    documentElement: {
+      localName: 'html',
+      style: { setProperty: () => {} },
+      scrollHeight: docHeight,
+      getBoundingClientRect: () => ({ height: docHeight }),
+    },
+    body: null as unknown as LayoutDocument['body'],
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    createRange() {
+      const range: LayoutRange = {
+        startContainer: doc.body,
+        startOffset: 0,
+        endContainer: doc.body,
+        endOffset: 0,
+        get collapsed(): boolean {
+          return range.startContainer === range.endContainer && range.startOffset === range.endOffset;
+        },
+        setStart(node, offset) {
+          range.startContainer = node;
+          range.startOffset = offset;
+        },
+        setEnd(node, offset) {
+          range.endContainer = node;
+          range.endOffset = offset;
+        },
+        selectNodeContents(node) {
+          range.startContainer = node;
+          range.startOffset = 0;
+          range.endContainer = node;
+          range.endOffset = node.nodeType === 1 ? node.childNodes.length : node.nodeValue.length;
+        },
+        collapse(toStart = false) {
+          if (toStart) {
+            range.endContainer = range.startContainer;
+            range.endOffset = range.startOffset;
+          } else {
+            range.startContainer = range.endContainer;
+            range.startOffset = range.endOffset;
+          }
+        },
+      };
+      if (!options.omitRects) {
+        range.getBoundingClientRect = () => {
+          if (options.zeroRects || range.startContainer.nodeType !== 3) {
+            return { top: 0, bottom: 0, width: 0, height: 0 };
+          }
+          const node = range.startContainer;
+          const start = range.startOffset;
+          const end = range.endContainer === node ? range.endOffset : node.nodeValue.length;
+          let top = Infinity;
+          let bottom = -Infinity;
+          for (const line of node.lines) {
+            if (line.end > start && line.start < end) {
+              top = Math.min(top, line.top);
+              bottom = Math.max(bottom, line.bottom);
+            }
+          }
+          if (!Number.isFinite(top) || !Number.isFinite(bottom)) {
+            return { top: 0, bottom: 0, width: 0, height: 0 };
+          }
+          return { top, bottom, width: 500, height: Math.max(0, bottom - top) };
+        };
+      }
+      return range;
+    },
+  };
+
+  const body: LayoutDocument['body'] = {
+    nodeType: 1,
+    localName: 'body',
+    tagName: 'BODY',
+    childNodes: [],
+    parentNode: null,
+    ownerDocument: doc,
+    children: [],
+    firstElementChild: null,
+    scrollHeight: docHeight,
+    getBoundingClientRect: () => ({ height: docHeight }),
+  };
+  (doc as { body: LayoutDocument['body'] }).body = body;
+
+  for (const para of paragraphs) {
+    const p: LayoutElement = {
+      nodeType: 1,
+      localName: 'p',
+      tagName: 'P',
+      childNodes: [],
+      parentNode: body,
+      ownerDocument: doc,
+    };
+    const textNode: LayoutTextNode = {
+      nodeType: 3,
+      nodeValue: para.text,
+      parentNode: p,
+      ownerDocument: doc,
+      lines: para.lines,
+    };
+    p.childNodes.push(textNode);
+    body.childNodes.push(p);
+    textNodes.push(textNode);
+  }
+
+  return { doc: doc as unknown as Document, textNodes };
+}
+
+describe('FoliateRoll viewport-aware relocate range', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  it('advances the relocate Range end with viewport bottom and stops strictly before off-screen text', async () => {
+    vi.useFakeTimers();
+    const docsBySrc = new Map<string, Document>();
+    const { slotsBySection } = installRollTestDom(docsBySrc);
+
+    // Override createElement to capture scroll listener on #container
+    const baseCreateElement = document.createElement.bind(document);
+    let containerDiv: FakeDiv | null = null;
+    const containerScrollListeners: Array<() => void> = [];
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const el = baseCreateElement(tag);
+      if (tag === 'div' && !containerDiv) {
+        containerDiv = el as unknown as FakeDiv;
+        containerDiv.addEventListener = (type: string, listener: () => void) => {
+          if (type === 'scroll') {
+            containerScrollListeners.push(listener);
+          }
+        };
+      }
+      return el;
+    });
+
+    // Paragraph 0: y=0..250 (fully visible at scrollTop=0, clientHeight=600)
+    // Paragraph 1: multi-line straddling y=500..800:
+    //   line 1: chars 0..24 at y=500..590 (inside viewport bottom 600)
+    //   line 2: chars 24..54 at y=610..700 (below viewport bottom 600 -> spoiler!)
+    //   line 3: chars 54..80 at y=710..800 (below viewport bottom 600 -> spoiler!)
+    // Paragraph 2: y=850..1100 (completely off-screen at scrollTop=0)
+    const p0Text = 'Jim Hawkins opened the door.';
+    const p1Text = 'Billy Bones entered now. Long John Silver waited. Secret ending hidden ahead.';
+    const p2Text = 'Captain Smollett revealed the final twist.';
+    const { doc, textNodes } = makeLayoutChapterDoc(
+      [
+        {
+          text: p0Text,
+          lines: [{ start: 0, end: p0Text.length, top: 0, bottom: 250 }],
+        },
+        {
+          text: p1Text,
+          lines: [
+            { start: 0, end: 24, top: 500, bottom: 590 },
+            { start: 24, end: 50, top: 610, bottom: 700 },
+            { start: 50, end: p1Text.length, top: 710, bottom: 800 },
+          ],
+        },
+        {
+          text: p2Text,
+          lines: [{ start: 0, end: p2Text.length, top: 850, bottom: 1100 }],
+        },
+      ],
+      { docHeight: 1200 },
+    );
+
+    docsBySrc.set('blob:ch0', doc);
+    const book = {
+      sections: [
+        {
+          id: 'ch0.xhtml',
+          linear: 'yes',
+          load: async () => 'blob:ch0',
+          unload: () => {},
+        },
+      ],
+    } as unknown as EPUB;
+
+    const roll = new FoliateRoll();
+    roll.setAttribute('mode', 'continuous');
+    const relocates: Array<{ index: number; range: Range | null; reason: string }> = [];
+    roll.addEventListener('relocate', (ev) => {
+      const detail = (ev as CustomEvent<{ index: number; range: Range | null; reason: string }>).detail;
+      relocates.push(detail);
+    });
+
+    roll.open(book);
+    expect(containerDiv).not.toBeNull();
+    containerDiv!.clientHeight = 600;
+    containerDiv!.scrollHeight = 1200;
+
+    await roll.goTo({ index: 0 });
+    expect(relocates).toHaveLength(1);
+    const initialRange = relocates[0]!.range!;
+    expect(initialRange).not.toBeNull();
+    // Starts at p0 offset 0 and stops at p1 offset 24 (before "Long John Silver" at y=610)
+    expect(initialRange.startContainer).toBe(textNodes[0]);
+    expect(initialRange.startOffset).toBe(0);
+    expect(initialRange.endContainer).toBe(textNodes[1]);
+    expect(initialRange.endOffset).toBe(24);
+
+    // Scroll down to scrollTop = 200 -> visible band [200, 800]
+    containerDiv!.scrollTop = 200;
+    for (const listener of containerScrollListeners) {
+      listener();
+    }
+    vi.advanceTimersByTime(100);
+
+    expect(relocates).toHaveLength(2);
+    const midRange = relocates[1]!.range!;
+    expect(midRange.startContainer).toBe(textNodes[0]);
+    expect(midRange.endContainer).toBe(textNodes[1]);
+    expect(midRange.endOffset).toBe(p1Text.length);
+
+    // Scroll down to scrollTop = 600 -> visible band [600, 1200]
+    containerDiv!.scrollTop = 600;
+    for (const listener of containerScrollListeners) {
+      listener();
+    }
+    vi.advanceTimersByTime(100);
+
+    expect(relocates).toHaveLength(3);
+    const bottomRange = relocates[2]!.range!;
+    // Starts at line 2 of p1 (offset 24, y=610..700) and ends at end of p2 (y=850..1100)
+    expect(bottomRange.startContainer).toBe(textNodes[1]);
+    expect(bottomRange.startOffset).toBe(24);
+    expect(bottomRange.endContainer).toBe(textNodes[2]);
+    expect(bottomRange.endOffset).toBe(p2Text.length);
+
+    expect(slotsBySection.get(0)?.style.height).toBe('1200px');
+    roll.destroy();
+  });
+
+  it('subtracts slot.element.offsetTop when computing visible band for later slots', async () => {
+    const docsBySrc = new Map<string, Document>();
+    const { slotsBySection } = installRollTestDom(docsBySrc);
+
+    const ch0 = makeLayoutChapterDoc(
+      [{ text: 'Chapter zero text.', lines: [{ start: 0, end: 18, top: 0, bottom: 200 }] }],
+      { docHeight: 800 },
+    );
+    const ch1TextA = 'First visible line of chapter one.';
+    const ch1TextB = 'Offscreen spoiler in chapter one.';
+    const ch1 = makeLayoutChapterDoc(
+      [
+        { text: ch1TextA, lines: [{ start: 0, end: ch1TextA.length, top: 20, bottom: 220 }] },
+        { text: ch1TextB, lines: [{ start: 0, end: ch1TextB.length, top: 700, bottom: 900 }] },
+      ],
+      { docHeight: 1000 },
+    );
+
+    docsBySrc.set('blob:slot0', ch0.doc);
+    docsBySrc.set('blob:slot1', ch1.doc);
+
+    const book = {
+      sections: [
+        { id: 'ch0', linear: 'yes', load: async () => 'blob:slot0', unload: () => {} },
+        { id: 'ch1', linear: 'yes', load: async () => 'blob:slot1', unload: () => {} },
+      ],
+    } as unknown as EPUB;
+
+    const roll = new FoliateRoll();
+    roll.setAttribute('mode', 'continuous');
+    const relocates: Array<{ index: number; range: Range | null }> = [];
+    roll.addEventListener('relocate', (ev) => {
+      relocates.push((ev as CustomEvent<{ index: number; range: Range | null }>).detail);
+    });
+
+    roll.open(book);
+    // Position slot 1 at offsetTop = 800
+    slotsBySection.get(1)!.offsetTop = 800;
+
+    await roll.goTo({ index: 1 });
+    expect(relocates).toHaveLength(1);
+    const range = relocates[0]!.range!;
+    // Container scrollTop is 800, clientHeight is 600 -> local visible band is [0, 600]
+    expect(range.startContainer).toBe(ch1.textNodes[0]);
+    expect(range.startOffset).toBe(0);
+    expect(range.endContainer).toBe(ch1.textNodes[0]);
+    expect(range.endOffset).toBe(ch1TextA.length);
+
+    roll.destroy();
+  });
+
+  it('returns safe non-spoiler ranges when text is below viewport, above viewport, or layout rects are unavailable', () => {
+    // 1. All text starts below visibleBottom (e.g. tall illustration at top of chapter)
+    const belowDoc = makeLayoutChapterDoc([
+      { text: 'Spoiler below illustration.', lines: [{ start: 0, end: 27, top: 700, bottom: 760 }] },
+    ]);
+    const belowRange = findVisibleRange(belowDoc.doc, 0, 600)!;
+    expect(belowRange.collapsed).toBe(true);
+    expect(belowRange.startContainer).toBe(belowDoc.doc.body);
+    expect(belowRange.endOffset).toBe(0);
+
+    // 2. All text is above visibleTop (scrolled into trailing whitespace/image)
+    const aboveDoc = makeLayoutChapterDoc([
+      { text: 'Earlier text in chapter.', lines: [{ start: 0, end: 24, top: 0, bottom: 200 }] },
+    ]);
+    const aboveRange = findVisibleRange(aboveDoc.doc, 400, 1000)!;
+    expect(aboveRange.startContainer).toBe(aboveDoc.textNodes[0]);
+    expect(aboveRange.startOffset).toBe(24);
+    expect(aboveRange.endContainer).toBe(aboveDoc.textNodes[0]);
+    expect(aboveRange.endOffset).toBe(24);
+
+    // 3. Headless fallback when getBoundingClientRect is missing
+    const noRectsDoc = makeLayoutChapterDoc(
+      [{ text: 'Headless chapter prose.', lines: [] }],
+      { omitRects: true },
+    );
+    const noRectsRange = findVisibleRange(noRectsDoc.doc, 0, 600)!;
+    expect(noRectsRange.startContainer).toBe(noRectsDoc.textNodes[0]);
+    expect(noRectsRange.startOffset).toBe(0);
+    expect(noRectsRange.endContainer).toBe(noRectsDoc.textNodes[0]);
+    expect(noRectsRange.endOffset).toBe(1);
+
+    // 4. Headless fallback when getBoundingClientRect returns all zeros
+    const zeroRectsDoc = makeLayoutChapterDoc(
+      [{ text: 'Zero-rect chapter prose.', lines: [] }],
+      { zeroRects: true },
+    );
+    const zeroRectsRange = findVisibleRange(zeroRectsDoc.doc, 0, 600)!;
+    expect(zeroRectsRange.startContainer).toBe(zeroRectsDoc.textNodes[0]);
+    expect(zeroRectsRange.startOffset).toBe(0);
+    expect(zeroRectsRange.endOffset).toBe(1);
+
+    // 5. Clamped empty viewport (visibleBottom <= visibleTop) never advances past offset 0
+    const emptyBandRange = findVisibleRange(belowDoc.doc, 0, 0)!;
+    expect(emptyBandRange.startOffset).toBe(0);
+    expect(emptyBandRange.endOffset).toBe(0);
   });
 });

@@ -96,6 +96,8 @@ let capturedReaderHandlers:
       onRemoveAiKey?: () => Promise<void> | void;
       onSaveCustomAiUrl?: (baseUrl: string) => Promise<void> | void;
       onAcknowledgeCustomAiOrigin?: (origin: string, acknowledged: boolean) => Promise<void> | void;
+      onNavigatePrevious?: () => void;
+      onNavigateNext?: () => void;
     }
   | undefined;
 let capturedRendererOptions:
@@ -2160,6 +2162,45 @@ describe('initKathaApp search coordination', () => {
       pageList.length = 0;
       capturedReaderHandlers!.onOpenPageJumpShortcut?.();
       expect(statusCalls).toContain('This book does not have a print page list.');
+
+      // 5. Next/Previous page turns pause Media Overlay instead of stopping to idle mid-turn
+      let moState: 'idle' | 'playing' | 'paused' = 'playing';
+      const mo = session.mediaOverlay!;
+      session.currentLayout = () => 'paginated';
+      session.nextPage = vi.fn(async () => ({ sectionIndex: 0, characterOffset: 120 }));
+      session.previousPage = vi.fn(async () => ({ sectionIndex: 0, characterOffset: 40 }));
+      mo.getSnapshot = vi.fn(() => ({
+        state: moState,
+        sectionIndex: 0,
+        activeHref: 'chapter1.xhtml#s1',
+        rate: 1,
+      }));
+      mo.pause = vi.fn(() => {
+        moState = 'paused';
+        return true;
+      });
+      mo.stop = vi.fn(() => {
+        moState = 'idle';
+      });
+      mo.start = vi.fn(async () => {
+        moState = 'playing';
+        return true;
+      });
+
+      capturedReaderHandlers!.onNavigateNext?.();
+      await vi.waitFor(() => {
+        expect(mo.start).toHaveBeenCalledTimes(1);
+      });
+      expect(mo.pause).toHaveBeenCalledTimes(1);
+      expect(mo.stop).not.toHaveBeenCalled();
+      expect(mo.start).toHaveBeenLastCalledWith(0);
+
+      capturedReaderHandlers!.onNavigatePrevious?.();
+      await vi.waitFor(() => {
+        expect(mo.start).toHaveBeenCalledTimes(2);
+      });
+      expect(mo.pause).toHaveBeenCalledTimes(2);
+      expect(mo.stop).not.toHaveBeenCalled();
     } finally {
       URL.createObjectURL = originalCreateObjectURL;
       URL.revokeObjectURL = originalRevokeObjectURL;

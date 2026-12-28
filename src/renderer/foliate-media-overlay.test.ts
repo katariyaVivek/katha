@@ -1383,3 +1383,164 @@ describe('SMIL audio-free and mixed TTS fallback', () => {
     expect(unsupportedController.getState()).toBe('idle');
   });
 });
+
+describe('paginated Media Overlay page-turn fragment selection (MOA-NAV-050 / MOA-NAV-060)', () => {
+  it('selects the first fragment on the visible paginated page instead of an earlier page whose frame-relative right exceeds 0', async () => {
+    const smilItems: FoliateMediaOverlayItem[] = [
+      { text: 'EPUB/nav.xhtml#page3-frag', begin: 0, end: 2 },
+      { text: 'EPUB/nav.xhtml#page4-frag', begin: 2, end: 4 },
+      { text: 'EPUB/nav.xhtml#page5-first', begin: 4, end: 6 },
+      { text: 'EPUB/nav.xhtml#page5-second', begin: 6, end: 8 },
+    ];
+    let matchedText: string | null = null;
+    class FilteringOverlay extends FakeOverlay {
+      override async start(
+        sectionIndex: number,
+        filter?: (item: FoliateMediaOverlayItem) => boolean,
+      ): Promise<void> {
+        this.startCalls.push({ sectionIndex });
+        for (const item of smilItems) {
+          if (!filter || filter(item)) {
+            matchedText = item.text;
+            this.emitHighlight(item);
+            return;
+          }
+        }
+      }
+    }
+
+    const overlay = new FilteringOverlay();
+    const sec = createFakeSectionDoc(['page3-frag', 'page4-frag', 'page5-first', 'page5-second']);
+
+    // Simulate foliate-paginator on page 5 (size=700, start=3500, end=4200, iframe page 5 = [2800, 3500])
+    // with centered #container at left=300 in a 1280px window, so frameRect.left = 300 - 2800 = -2500.
+    // Page 4 fragment has iframe-local [2200, 2700], so frameRect.left + right = +200 (> 0!).
+    const rectsById: Record<string, Array<{ left: number; right: number; top: number; bottom: number; width: number; height: number }>> = {
+      'page3-frag': [{ left: 1500, right: 2050, top: 40, bottom: 80, width: 550, height: 40 }],
+      'page4-frag': [{ left: 2200, right: 2700, top: 40, bottom: 80, width: 500, height: 40 }],
+      'page5-first': [{ left: 2850, right: 3450, top: 20, bottom: 60, width: 600, height: 40 }],
+      'page5-second': [{ left: 2850, right: 3450, top: 80, bottom: 120, width: 600, height: 40 }],
+    };
+    for (const [id, rects] of Object.entries(rectsById)) {
+      const el = sec.elements.get(id)! as unknown as Record<string, unknown>;
+      el.getClientRects = () => rects;
+      el.getBoundingClientRect = () => rects[0];
+    }
+    (sec.doc as unknown as Record<string, unknown>).defaultView = {
+      innerWidth: 700,
+      innerHeight: 600,
+      top: { innerWidth: 1280, innerHeight: 800 },
+      frameElement: {
+        getBoundingClientRect: () => ({ left: -2500, right: 4500, top: 80, bottom: 680, width: 7000, height: 600 }),
+      },
+    };
+
+    const scrollRangeIntoView = vi.fn(async () => false);
+    const paginator = {
+      scrolled: false,
+      page: 5,
+      pages: 10,
+      size: 700,
+      start: 3500,
+      end: 4200,
+      getContents: () => [{ index: 0, doc: sec.doc }],
+      scrollRangeIntoView,
+    };
+
+    const book = {
+      sections: [{ id: 'EPUB/nav.xhtml', mediaOverlay: { href: 'EPUB/nav.smil' } }],
+      getMediaOverlay: () => overlay,
+    } as unknown as EPUB;
+
+    const controller = createMediaOverlayController({
+      book,
+      getRendererEl: () => paginator as never,
+      getCurrentEngine: () => 'paginator',
+      goToSection: vi.fn(async () => undefined),
+      isClosed: () => false,
+    })!;
+
+    await controller.start(0);
+    await Promise.resolve();
+
+    expect(matchedText).toBe('EPUB/nav.xhtml#page5-first');
+    expect(sec.elements.get('page5-first')!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(true);
+    expect(sec.elements.get('page4-frag')!.classList.contains(DEFAULT_MEDIA_OVERLAY_ACTIVE_CLASS)).toBe(false);
+    controller.destroy();
+  });
+
+  it('prefers fragments starting on the destination page over a fragment wrapping from the previous page, and falls back to a wrapping fragment when none starts on the page', async () => {
+    const runScenario = async (includeStartingFragment: boolean): Promise<string | null> => {
+      const smilItems: FoliateMediaOverlayItem[] = includeStartingFragment
+        ? [
+            { text: 'EPUB/nav.xhtml#wrapping', begin: 0, end: 3 },
+            { text: 'EPUB/nav.xhtml#starts-here', begin: 3, end: 6 },
+          ]
+        : [{ text: 'EPUB/nav.xhtml#wrapping', begin: 0, end: 6 }];
+
+      let matchedHref: string | null = null;
+      class FilteringOverlay extends FakeOverlay {
+        override async start(
+          sectionIndex: number,
+          filter?: (item: FoliateMediaOverlayItem) => boolean,
+        ): Promise<void> {
+          this.startCalls.push({ sectionIndex });
+          for (const item of smilItems) {
+            if (!filter || filter(item)) {
+              matchedHref = item.text;
+              this.emitHighlight(item);
+              return;
+            }
+          }
+        }
+      }
+
+      const overlay = new FilteringOverlay();
+      const sec = createFakeSectionDoc(['wrapping', 'starts-here']);
+      const wrappingEl = sec.elements.get('wrapping')! as unknown as Record<string, unknown>;
+      wrappingEl.getClientRects = () => [
+        { left: 2200, right: 2750, top: 520, bottom: 580, width: 550, height: 60 },
+        { left: 2850, right: 3400, top: 10, bottom: 50, width: 550, height: 40 },
+      ];
+      const startsHereEl = sec.elements.get('starts-here')! as unknown as Record<string, unknown>;
+      startsHereEl.getClientRects = () => [
+        { left: 2850, right: 3400, top: 80, bottom: 120, width: 550, height: 40 },
+      ];
+      (sec.doc as unknown as Record<string, unknown>).defaultView = {
+        innerWidth: 700,
+        innerHeight: 600,
+        top: { innerWidth: 1280, innerHeight: 800 },
+      };
+
+      const paginator = {
+        scrolled: false,
+        page: 5,
+        pages: 10,
+        size: 700,
+        start: 3500,
+        end: 4200,
+        getContents: () => [{ index: 0, doc: sec.doc }],
+      };
+
+      const book = {
+        sections: [{ id: 'EPUB/nav.xhtml', mediaOverlay: { href: 'EPUB/nav.smil' } }],
+        getMediaOverlay: () => overlay,
+      } as unknown as EPUB;
+
+      const controller = createMediaOverlayController({
+        book,
+        getRendererEl: () => paginator as never,
+        getCurrentEngine: () => 'paginator',
+        goToSection: vi.fn(async () => undefined),
+        isClosed: () => false,
+      })!;
+
+      await controller.start(0);
+      controller.destroy();
+      return matchedHref;
+    };
+
+    expect(await runScenario(true)).toBe('EPUB/nav.xhtml#starts-here');
+    expect(await runScenario(false)).toBe('EPUB/nav.xhtml#wrapping');
+  });
+});
