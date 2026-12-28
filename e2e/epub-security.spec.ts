@@ -10,6 +10,7 @@ import {
   createCssEscapedHyphenImageSetEpub,
   createCssHexEscapeCommentEpub,
   createCssQuoteDesyncBypassEpub,
+  createCssUnquotedUrlBadTokenBypassEpub,
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
   createExternalOpfUriEpub,
@@ -280,6 +281,11 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       name: 'createSrcsetTrailingCommaSmugglingEpub (trailing-comma data: URI smuggling in img srcset, source srcset, and link imagesrcset)',
       fileName: 'srcset-trailing-comma-smuggling.epub',
       build: createSrcsetTrailingCommaSmugglingEpub,
+    },
+    {
+      name: 'createCssUnquotedUrlBadTokenBypassEpub (unquoted CSS url() bad-url-token quotes before remote url(), image-set(), src(), @import, expression(), inline styles, and SVG attributes)',
+      fileName: 'css-unquoted-url-bad-token-bypass.epub',
+      build: createCssUnquotedUrlBadTokenBypassEpub,
     },
   ];
 

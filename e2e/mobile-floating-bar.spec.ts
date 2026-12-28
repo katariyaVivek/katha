@@ -364,4 +364,61 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
     await expect(page.locator('.reader-toolbar #notes-toggle')).toBeVisible();
     await expect(page.locator('.reader-toolbar #more-menu-button')).toBeVisible();
   });
+
+  test('reveals auto-hidden mobile chrome on a single middle tap or Escape at 360x640 without post-reveal re-hide', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openMobileBook(page);
+
+    const readerView = page.locator('#reader-view');
+    const mainEl = page.locator('main#app');
+
+    // 1. Scrolled mode: forward scroll auto-hides chrome; Escape reveals it and focuses toolbar
+    await scrollPaginatorBy(page, 180);
+    await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+    await page.locator('#reader-viewport').focus();
+    await page.keyboard.press('Escape');
+    await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(page.locator('#toc-toggle')).toBeFocused();
+
+    // 2. Paginated mode: paging forward auto-hides chrome; a SINGLE middle tap reveals it and keeps it visible after 250ms
+    await selectReadingLayout(page, 'paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+    await page.locator('#reader-viewport').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(mainEl).not.toHaveClass(/\bis-chrome-hidden\b/);
+
+    const vpBox = (await page.locator('#reader-viewport').boundingBox())!;
+    await page.mouse.click(vpBox.x + vpBox.width * 0.5, vpBox.y + vpBox.height * 0.5);
+    await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(mainEl).not.toHaveClass(/\bis-chrome-hidden\b/);
+
+    // Chrome must stay visible after layout settle / relocate window (> 200ms)
+    await page.waitForTimeout(250);
+    await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+
+    // 3. Explicit middle tap hides chrome (adding main.is-chrome-hidden), then middle tap reveals it and keeps it visible
+    await page.mouse.click(vpBox.x + vpBox.width * 0.5, vpBox.y + vpBox.height * 0.5);
+    await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(mainEl).toHaveClass(/\bis-chrome-hidden\b/);
+
+    await page.mouse.click(vpBox.x + vpBox.width * 0.5, vpBox.y + vpBox.height * 0.5);
+    await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(mainEl).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await page.waitForTimeout(250);
+    await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+
+    // 4. After suppression window expires (~300ms), intentional forward page turn auto-hides chrome again;
+    //    Escape reveals auto-hidden chrome and focuses #reader-chrome-toggle
+    await page.waitForTimeout(100);
+    await page.locator('#reader-viewport').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+
+    await page.keyboard.press('Escape');
+    await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(page.locator('#reader-chrome-toggle')).toBeFocused();
+  });
 });

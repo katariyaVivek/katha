@@ -4355,6 +4355,10 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 }
 
 @media (max-width: 699.98px) {
+  html {
+    scroll-padding-top: calc(9rem + env(safe-area-inset-top, 0px));
+  }
+
   .status-banner {
     margin: 0 0 0.75rem;
     padding: 0.45rem 0;
@@ -4895,6 +4899,14 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   :root {
     --reader-floating-bar-offset: 0.15rem;
     --reader-floating-bar-reserve: 2.55rem;
+  }
+
+  html {
+    scroll-padding-top: 1.5rem;
+  }
+
+  .dropzone {
+    position: static;
   }
 
   .reader-floating-bar {
