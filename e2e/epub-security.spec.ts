@@ -31,6 +31,7 @@ import {
   createRemoteResourceEpub,
   createRollLazyImageExternalLinkEpub,
   createScriptedSvgSpineFallbackHostileEpub,
+  createSpoofedDataKathaAttrsEpub,
   createSrcsetTrailingCommaSmugglingEpub,
   createStandaloneSvgSpineHostileEpub,
   createStyleImportMxssHtmlCharsetEpub,
@@ -965,6 +966,73 @@ test.describe('chapter iframe external link blocking', () => {
     expect(page.url()).toBe(pageUrlBefore);
     expect(chapter2Frame.url()).toBe(frameUrlBefore);
     expect(popups).toEqual([]);
+    offlineGuard.assertNoBlockedRequests();
+  });
+});
+
+test.describe('internal data-katha-* attribute isolation (SEC-01)', () => {
+  test('strips spoofed data-katha-* attributes so crafted EPUBs cannot block reader styles or spoof internal state', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'spoofed-data-katha-attrs.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createSpoofedDataKathaAttrsEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
+    const chapterFrame = await waitForBlobChapterFrame(page, '#spoofed-character-el');
+
+    const inspected = await chapterFrame.evaluate(() => {
+      const spoofedLink = document.querySelector('#spoofed-reader-styles');
+      const readerStylesLinks = Array.from(document.head.querySelectorAll('link[data-katha-reader-styles]'));
+      const charEl = document.querySelector('#spoofed-character-el');
+      const img = document.querySelector('#spoofed-img');
+      const readAloudSpan = document.querySelector('#spoofed-read-aloud');
+      return {
+        spoofedLinkHasReaderStyles: spoofedLink?.hasAttribute('data-katha-reader-styles') ?? null,
+        spoofedLinkDataFootnote: spoofedLink?.getAttribute('data-footnote') ?? null,
+        readerStylesCount: readerStylesLinks.length,
+        readerStylesHasPrintMedia: readerStylesLinks.some((link) => link.getAttribute('media') === 'print'),
+        rootDataKatha: document.documentElement.getAttribute('data-katha'),
+        rootNsHashBound: document.documentElement.getAttribute('x:data-katha-hash-focus-bound'),
+        charNameAttr: charEl?.getAttribute('data-katha-character-name') ?? null,
+        charIdAttr: charEl?.getAttribute('data-katha-character-id') ?? null,
+        charNsIdAttr: charEl?.getAttribute('x:data-katha-character-id') ?? null,
+        charDataFootnote: charEl?.getAttribute('data-footnote') ?? null,
+        charInlineStyleMarker: charEl?.getAttribute('data-katha-style') ?? null,
+        imgAriaDetailsBound: img?.getAttribute('data-katha-aria-details-bound') ?? null,
+        readAloudAttr: readAloudSpan?.getAttribute('data-katha-read-aloud') ?? null,
+        readAloudWordAttr: readAloudSpan?.getAttribute('data-katha-read-aloud-word') ?? null,
+        readAloudStyleAttr: readAloudSpan?.getAttribute('data-katha-style') ?? null,
+      };
+    });
+
+    // Spoofed <link rel="stylesheet" media="print"> lost data-katha-reader-styles, and Katha injected its own reader stylesheet
+    expect(inspected.spoofedLinkHasReaderStyles).toBe(false);
+    expect(inspected.spoofedLinkDataFootnote).toBe('keep-link');
+    expect(inspected.readerStylesCount).toBe(1);
+    expect(inspected.readerStylesHasPrintMedia).toBe(false);
+
+    // Non-Katha data-* and data-katha (no trailing hyphen) are preserved
+    expect(inspected.rootDataKatha).toBe('root-keep');
+    expect(inspected.rootNsHashBound).toBeNull();
+    expect(inspected.charDataFootnote).toBe('keep-note');
+
+    // All spoofed data-katha-* attributes on body elements, <img>, and <span> are stripped
+    expect(inspected.charNameAttr).toBeNull();
+    expect(inspected.charIdAttr).toBeNull();
+    expect(inspected.charNsIdAttr).toBeNull();
+    expect(inspected.imgAriaDetailsBound).toBeNull();
+    expect(inspected.readAloudAttr).toBeNull();
+    expect(inspected.readAloudWordAttr).toBeNull();
+    expect(inspected.readAloudStyleAttr).toBeNull();
+
+    // Fresh inline style marker still applies to element with style="font-weight: 700;"
+    expect(inspected.charInlineStyleMarker).toMatch(/^s\d+$/);
+
     offlineGuard.assertNoBlockedRequests();
   });
 });
