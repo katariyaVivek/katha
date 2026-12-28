@@ -14,6 +14,7 @@ export interface PdncRunArgs {
   fixturesDir?: string;
   strictFixtures?: boolean;
   allowFixtureFallback?: boolean;
+  allowPartialCorpus?: boolean;
   providerId?: SelectableAiProviderId;
 }
 
@@ -91,6 +92,7 @@ export interface RunPdncScoringOptions {
   analyze?: (input: AnalyzeStoryInput) => StoryAnalysisResult;
   quiet?: boolean;
   writeScoreFile?: boolean;
+  allowPartialCorpus?: boolean;
 }
 
 export interface RunPdncScoringResult {
@@ -105,6 +107,8 @@ export interface RunPdncScoringResult {
 
 export declare const DEFAULT_CORPUS_DIR: string;
 export declare const DEFAULT_SCORE_FILE: string;
+export declare const EXPECTED_PDNC_DEV_NOVEL_SLUGS: readonly string[];
+export declare const EXPECTED_PDNC_NOVEL_SLUGS: readonly string[];
 
 export declare function normalizeEntityName(name: string | null | undefined): string;
 export declare function isHeldOutNovel(slug: string): boolean;
@@ -123,6 +127,10 @@ export declare function parseQuotationInfoCsv(
 ): PdncQuotationRecord[];
 export declare function scoreNovel(input: ScoreNovelInput): NovelScoreResult;
 export declare function listPdncNovels(corpusDir?: string): string[];
+export declare function validatePdncCorpusSlugs(
+  slugs: readonly string[],
+  corpusDir?: string,
+): void;
 export interface RunPdncScoringWithAiOptions extends RunPdncScoringOptions {
   fixturesDir?: string;
   strictFixtures?: boolean;

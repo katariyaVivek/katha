@@ -8,6 +8,8 @@ import { HELD_OUT_NOVEL_SLUGS } from '../../scripts/check-pdnc-leakage.mjs';
 import {
   DEFAULT_CORPUS_DIR,
   DEFAULT_SCORE_FILE,
+  EXPECTED_PDNC_DEV_NOVEL_SLUGS,
+  EXPECTED_PDNC_NOVEL_SLUGS,
   computeF1,
   isHeldOutNovel,
   normalizeEntityName,
@@ -22,6 +24,7 @@ import {
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const RUN_SCRIPT = join(REPO_ROOT, 'scripts', 'pdnc-run.mjs');
+const PRELOAD_SCRIPT = join(REPO_ROOT, 'scripts', 'pdnc-offline-preload.mjs');
 
 const tempDirs: string[] = [];
 
@@ -111,6 +114,11 @@ describe('scripts/pdnc-run.mjs argument parsing and split classification', () =>
     ).toEqual({
       corpusDir: '/tmp/corpus-a',
       scoreFile: '/tmp/out-a.json',
+    });
+    expect(parsePdncRunArgs(['--allow-partial-corpus'])).toEqual({
+      corpusDir: DEFAULT_CORPUS_DIR,
+      scoreFile: DEFAULT_SCORE_FILE,
+      allowPartialCorpus: true,
     });
 
     expect(() => parsePdncRunArgs(['--corpus-dir'])).toThrow(/requires a directory path/);
@@ -810,9 +818,9 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
     mkdirSync(join(corpusDir, 'BrokenNovel'), { recursive: true });
     writeFileSync(join(corpusDir, 'BrokenNovel', 'novel_text.txt'), 'Hello.');
 
-    expect(() => runPdncScoring({ corpusDir, scoreFile, quiet: true })).toThrow(
-      /Missing required PDNC file/,
-    );
+    expect(() =>
+      runPdncScoring({ corpusDir, scoreFile, quiet: true, allowPartialCorpus: true }),
+    ).toThrow(/Missing required PDNC file/);
     expect(existsSync(scoreFile)).toBe(false);
   });
 
@@ -846,6 +854,7 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
       corpusDir,
       scoreFile,
       quiet: true,
+      allowPartialCorpus: true,
       analyze: ({ quotations }) => {
         const isHeldOut = (quotations?.length ?? 0) === 1;
         if (isHeldOut) {
@@ -935,12 +944,30 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
 
     const runA = spawnSync(
       process.execPath,
-      [RUN_SCRIPT, '--corpus-dir', corpusDir, '--score-file', scoreFileA],
+      [
+        '--import',
+        PRELOAD_SCRIPT,
+        RUN_SCRIPT,
+        '--corpus-dir',
+        corpusDir,
+        '--score-file',
+        scoreFileA,
+        '--allow-partial-corpus',
+      ],
       { cwd: dir, encoding: 'utf8' },
     );
     const runB = spawnSync(
       process.execPath,
-      [RUN_SCRIPT, '--corpus-dir', corpusDir, '--score-file', scoreFileB],
+      [
+        '--import',
+        PRELOAD_SCRIPT,
+        RUN_SCRIPT,
+        '--corpus-dir',
+        corpusDir,
+        '--score-file',
+        scoreFileB,
+        '--allow-partial-corpus',
+      ],
       { cwd: dir, encoding: 'utf8' },
     );
 
@@ -973,5 +1000,372 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
     expect(parsed['pdnc.mapEdgeAgreement.heldOut']).toEqual({ value: 0, better: 'higher' });
     expect(parsed['pdnc.speakerAccuracy.ai']).toBeUndefined();
     expect(parsed['pdnc.mapEdgeAgreement.ai']).toBeUndefined();
+  });
+});
+
+function writeFullSynthetic28NovelCorpus(
+  corpusDir: string,
+  options?: { omitHeldOutAddressees?: boolean },
+): void {
+  for (const slug of EXPECTED_PDNC_NOVEL_SLUGS) {
+    const addressees =
+      options?.omitHeldOutAddressees && isHeldOutNovel(slug) ? '[]' : "['Clara Vane']";
+    writeSyntheticNovel(corpusDir, slug, {
+      text: '"Set sail," said Captain Orlov. "Aye," replied Clara Vane.',
+      characterRows: [
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+      ],
+      quotationRows: [
+        `Q0,"Set sail,","['Set sail,']","[[1, 10]]",Captain Orlov,"${addressees}",Explicit,said Captain Orlov,[[]],[[]],[[]]`,
+      ],
+    });
+  }
+}
+
+describe('scripts/pdnc-offline-preload.mjs and strict PDNC corpus completeness', () => {
+  it('configures package.json scores:pdnc to preload scripts/pdnc-offline-preload.mjs via node --import', () => {
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as {
+      scripts?: Record<string, string>;
+    };
+    expect(pkg.scripts?.['scores:pdnc']).toBe(
+      'node --import ./scripts/pdnc-offline-preload.mjs scripts/pdnc-run.mjs',
+    );
+  });
+
+  it('blocks outbound fetch, WebSocket, http/https/http2, net, tls, dgram, dns, dns/promises, and worker_threads via --import preload', () => {
+    const probeScript = `
+      import dgram from 'node:dgram';
+      import dns, { lookup as namedDnsLookup } from 'node:dns';
+      import dnsPromises, { lookup as namedDnsPromisesLookup } from 'node:dns/promises';
+      import http, { request as namedHttpRequest, get as namedHttpGet } from 'node:http';
+      import http2, { connect as namedHttp2Connect } from 'node:http2';
+      import https, { request as namedHttpsRequest, get as namedHttpsGet } from 'node:https';
+      import net, { connect as namedNetConnect, createConnection as namedNetCreateConnection } from 'node:net';
+      import tls, { connect as namedTlsConnect } from 'node:tls';
+      import workerThreads, { Worker as NamedWorker } from 'node:worker_threads';
+
+      const checks = [
+        ['fetch', () => globalThis.fetch('https://example.com')],
+        ['WebSocket', () => new globalThis.WebSocket('wss://example.com')],
+        ['http.request', () => http.request('http://example.com')],
+        ['http.request (named)', () => namedHttpRequest('http://example.com')],
+        ['http.get', () => http.get('http://example.com')],
+        ['http.get (named)', () => namedHttpGet('http://example.com')],
+        ['https.request', () => https.request('https://example.com')],
+        ['https.request (named)', () => namedHttpsRequest('https://example.com')],
+        ['https.get', () => https.get('https://example.com')],
+        ['https.get (named)', () => namedHttpsGet('https://example.com')],
+        ['http2.connect', () => http2.connect('https://example.com')],
+        ['http2.connect (named)', () => namedHttp2Connect('https://example.com')],
+        ['net.connect', () => net.connect(443, 'example.com')],
+        ['net.connect (named)', () => namedNetConnect(443, 'example.com')],
+        ['net.createConnection', () => net.createConnection({ port: 443, host: 'example.com' })],
+        ['net.createConnection (named)', () => namedNetCreateConnection({ port: 443, host: 'example.com' })],
+        ['net.Socket.prototype.connect', () => new net.Socket().connect(443, 'example.com')],
+        ['tls.connect', () => tls.connect(443, 'example.com')],
+        ['tls.connect (named)', () => namedTlsConnect(443, 'example.com')],
+        ['dgram.createSocket', () => dgram.createSocket('udp4')],
+        ['dgram.Socket', () => new dgram.Socket('udp4')],
+        ['dns.lookup', () => dns.lookup('example.com', () => {})],
+        ['dns.lookup (named)', () => namedDnsLookup('example.com', () => {})],
+        ['dns.resolve4', () => dns.resolve4('example.com', () => {})],
+        ['dns.lookupService', () => dns.lookupService('1.1.1.1', 53, () => {})],
+        ['dns.Resolver.resolve4', () => new dns.Resolver().resolve4('example.com', () => {})],
+        ['dns/promises.lookup', () => dnsPromises.lookup('example.com')],
+        ['dns/promises.lookup (named)', () => namedDnsPromisesLookup('example.com')],
+        ['dns/promises.lookupService', () => dnsPromises.lookupService('1.1.1.1', 53)],
+        ['dns/promises.Resolver.resolve4', () => new dnsPromises.Resolver().resolve4('example.com')],
+        ['worker_threads.Worker', () => new workerThreads.Worker(new URL('file:///tmp/noop.mjs'))],
+        ['worker_threads.Worker (named)', () => new NamedWorker(new URL('file:///tmp/noop.mjs'))],
+      ];
+
+      for (const [label, fn] of checks) {
+        let blocked = false;
+        try {
+          await fn();
+        } catch (err) {
+          blocked = err instanceof Error && err.message.includes('PDNC offline guard blocked');
+        }
+        if (!blocked) {
+          console.error('NOT BLOCKED:', label);
+          process.exit(1);
+        }
+      }
+      console.log('ALL_BLOCKED:' + checks.length);
+    `;
+
+    const res = spawnSync(
+      process.execPath,
+      ['--import', PRELOAD_SCRIPT, '--input-type=module', '-e', probeScript],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('ALL_BLOCKED:32');
+  });
+
+  it('fails pdnc-run.mjs and leaves no .scores/pdnc.json when an outbound network call is attempted', () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const scoreFile = join(dir, '.scores', 'pdnc.json');
+    mkdirSync(join(dir, '.scores'), { recursive: true });
+    writeFileSync(scoreFile, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+
+    writeFullSynthetic28NovelCorpus(corpusDir);
+
+    // Programmatic runPdncScoring blocks outbound network calls inside analyze and deletes stale scoreFile.
+    expect(() =>
+      runPdncScoring({
+        corpusDir,
+        scoreFile,
+        quiet: true,
+        analyze: () => {
+          void new WebSocket('wss://example.com');
+          return { characters: [], quotations: [] };
+        },
+      }),
+    ).toThrow(/offline/i);
+    expect(existsSync(scoreFile)).toBe(false);
+
+    // Preloaded CLI run fails immediately if any module attempts fetch before/during scoring, leaving no scoreFile.
+    writeFileSync(scoreFile, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+    const networkTriggerScript = join(dir, 'trigger-network.mjs');
+    writeFileSync(
+      networkTriggerScript,
+      `
+        import { runPdncScoring } from ${JSON.stringify(RUN_SCRIPT)};
+        import http from 'node:http';
+        runPdncScoring({
+          corpusDir: ${JSON.stringify(corpusDir)},
+          scoreFile: ${JSON.stringify(scoreFile)},
+          quiet: true,
+          analyze: () => {
+            http.get('http://example.com');
+            return { characters: [], quotations: [] };
+          },
+        });
+      `,
+    );
+
+    const cliRes = spawnSync(
+      process.execPath,
+      ['--import', PRELOAD_SCRIPT, networkTriggerScript],
+      { cwd: dir, encoding: 'utf8' },
+    );
+
+    expect(cliRes.status).not.toBe(0);
+    expect(cliRes.stderr).toContain('PDNC offline guard blocked outbound network request via node:http.get');
+    expect(existsSync(scoreFile)).toBe(false);
+
+    // Direct invocation WITHOUT --import still installs the offline guard inside runPdncScoring and deletes stale scoreFile.
+    writeFileSync(scoreFile, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+    const directRes = spawnSync(process.execPath, [networkTriggerScript], {
+      cwd: dir,
+      encoding: 'utf8',
+    });
+
+    expect(directRes.status).not.toBe(0);
+    expect(directRes.stderr).toContain(
+      'PDNC offline guard blocked outbound network request via node:http.get',
+    );
+    expect(existsSync(scoreFile)).toBe(false);
+  });
+
+  it('rejects partial corpora, missing held-out novels, and unexpected directories by default and deletes stale .scores/pdnc.json', () => {
+    expect(EXPECTED_PDNC_DEV_NOVEL_SLUGS).toHaveLength(25);
+    expect(EXPECTED_PDNC_NOVEL_SLUGS).toHaveLength(28);
+
+    // 1. Single-novel synthetic corpus rejected by default CLI run (without --allow-partial-corpus)
+    const partialDir = createTempDir();
+    const partialCorpus = join(partialDir, 'corpus');
+    const partialScore = join(partialDir, '.scores', 'pdnc.json');
+    mkdirSync(join(partialDir, '.scores'), { recursive: true });
+    writeFileSync(partialScore, JSON.stringify({ stale: { value: 0.99, better: 'higher' } }));
+    writeSyntheticNovel(partialCorpus, 'ClockworkHarbor', {
+      text: '"Set sail," said Captain Orlov.',
+      characterRows: [`0,Captain Orlov,"{'Captain Orlov'}",M,major`],
+      quotationRows: [
+        `Q0,"Set sail,","['Set sail,']","[[1, 10]]",Captain Orlov,"[]",Explicit,said Orlov,[[]],[[]],[[]]`,
+      ],
+    });
+
+    const partialRes = spawnSync(
+      process.execPath,
+      ['--import', PRELOAD_SCRIPT, RUN_SCRIPT, '--corpus-dir', partialCorpus, '--score-file', partialScore],
+      { cwd: partialDir, encoding: 'utf8' },
+    );
+    expect(partialRes.status).not.toBe(0);
+    expect(partialRes.stderr).toContain('Incomplete PDNC corpus');
+    expect(partialRes.stderr).toContain('missing 3 held-out novel(s)');
+    expect(existsSync(partialScore)).toBe(false);
+
+    // 2. All 25 dev novels present, but held-out split missing
+    const noHeldOutDir = createTempDir();
+    const noHeldOutCorpus = join(noHeldOutDir, 'corpus');
+    const noHeldOutScore = join(noHeldOutDir, '.scores', 'pdnc.json');
+    mkdirSync(join(noHeldOutDir, '.scores'), { recursive: true });
+    writeFileSync(noHeldOutScore, JSON.stringify({ stale: { value: 0.99, better: 'higher' } }));
+    for (const devSlug of EXPECTED_PDNC_DEV_NOVEL_SLUGS) {
+      writeSyntheticNovel(noHeldOutCorpus, devSlug, {
+        text: '"Set sail," said Captain Orlov.',
+        characterRows: [
+          `0,Captain Orlov,"{'Captain Orlov'}",M,major`,
+          `1,Clara Vane,"{'Clara Vane'}",F,major`,
+        ],
+        quotationRows: [
+          `Q0,"Set sail,","['Set sail,']","[[1, 10]]",Captain Orlov,"['Clara Vane']",Explicit,said Orlov,[[]],[[]],[[]]`,
+        ],
+      });
+    }
+
+    expect(() =>
+      runPdncScoring({ corpusDir: noHeldOutCorpus, scoreFile: noHeldOutScore, quiet: true }),
+    ).toThrow(/missing 3 held-out novel\(s\)/);
+    expect(existsSync(noHeldOutScore)).toBe(false);
+
+    // 3. All 28 expected novels plus an unexpected extra directory
+    const extraDir = createTempDir();
+    const extraCorpus = join(extraDir, 'corpus');
+    const extraScore = join(extraDir, '.scores', 'pdnc.json');
+    mkdirSync(join(extraDir, '.scores'), { recursive: true });
+    writeFileSync(extraScore, JSON.stringify({ stale: { value: 0.99, better: 'higher' } }));
+    writeFullSynthetic28NovelCorpus(extraCorpus);
+    writeSyntheticNovel(extraCorpus, 'UnexpectedExtraNovel', {
+      text: '"Extra."',
+      characterRows: [`0,Captain Orlov,"{'Captain Orlov'}",M,major`],
+      quotationRows: [
+        `Q0,"Extra.","['Extra.']","[[1, 7]]",Captain Orlov,"[]",Explicit,said Orlov,[[]],[[]],[[]]`,
+      ],
+    });
+
+    expect(() =>
+      runPdncScoring({ corpusDir: extraCorpus, scoreFile: extraScore, quiet: true }),
+    ).toThrow(/unexpected novel directory\(ies\): UnexpectedExtraNovel/);
+    expect(existsSync(extraScore)).toBe(false);
+  });
+
+  it('rejects empty novel_text.txt, header-only CSVs, and zero split denominators while deleting stale .scores/pdnc.json', () => {
+    // Direct CSV parser checks
+    expect(() =>
+      parseCharacterInfoCsv('Character ID,Main Name,Aliases,Gender,Category\n'),
+    ).toThrow(/no character rows/);
+    expect(() =>
+      parseQuotationInfoCsv(
+        'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees\n',
+        new Map(),
+      ),
+    ).toThrow(/no quotation rows/);
+
+    // 1. Empty novel_text.txt
+    const emptyTextDir = createTempDir();
+    const emptyTextCorpus = join(emptyTextDir, 'corpus');
+    const emptyTextScore = join(emptyTextDir, '.scores', 'pdnc.json');
+    mkdirSync(join(emptyTextDir, '.scores'), { recursive: true });
+    writeFileSync(emptyTextScore, JSON.stringify({ stale: { value: 0.99, better: 'higher' } }));
+    writeSyntheticNovel(emptyTextCorpus, 'ClockworkHarbor', {
+      text: '   \n\t  ',
+      characterRows: [`0,Captain Orlov,"{'Captain Orlov'}",M,major`],
+      quotationRows: [
+        `Q0,"Set sail.","['Set sail.']","[[1, 10]]",Captain Orlov,"[]",Explicit,said Orlov,[[]],[[]],[[]]`,
+      ],
+    });
+    expect(() =>
+      runPdncScoring({
+        corpusDir: emptyTextCorpus,
+        scoreFile: emptyTextScore,
+        quiet: true,
+        allowPartialCorpus: true,
+      }),
+    ).toThrow(/novel_text\.txt is empty/);
+    expect(existsSync(emptyTextScore)).toBe(false);
+
+    // 2. Header-only character_info.csv
+    const headerCharDir = createTempDir();
+    const headerCharCorpus = join(headerCharDir, 'corpus');
+    const headerCharScore = join(headerCharDir, '.scores', 'pdnc.json');
+    mkdirSync(join(headerCharDir, '.scores'), { recursive: true });
+    writeFileSync(headerCharScore, JSON.stringify({ stale: { value: 0.99, better: 'higher' } }));
+    writeSyntheticNovel(headerCharCorpus, 'ClockworkHarbor', {
+      text: '"Set sail."',
+      characterRows: [],
+      quotationRows: [
+        `Q0,"Set sail.","['Set sail.']","[[1, 10]]",Captain Orlov,"[]",Explicit,said Orlov,[[]],[[]],[[]]`,
+      ],
+    });
+    expect(() =>
+      runPdncScoring({
+        corpusDir: headerCharCorpus,
+        scoreFile: headerCharScore,
+        quiet: true,
+        allowPartialCorpus: true,
+      }),
+    ).toThrow(/no character rows/);
+    expect(existsSync(headerCharScore)).toBe(false);
+
+    // 3. Header-only quotation_info.csv
+    const headerQuoteDir = createTempDir();
+    const headerQuoteCorpus = join(headerQuoteDir, 'corpus');
+    const headerQuoteScore = join(headerQuoteDir, '.scores', 'pdnc.json');
+    mkdirSync(join(headerQuoteDir, '.scores'), { recursive: true });
+    writeFileSync(headerQuoteScore, JSON.stringify({ stale: { value: 0.99, better: 'higher' } }));
+    writeSyntheticNovel(headerQuoteCorpus, 'ClockworkHarbor', {
+      text: '"Set sail."',
+      characterRows: [`0,Captain Orlov,"{'Captain Orlov'}",M,major`],
+      quotationRows: [],
+    });
+    expect(() =>
+      runPdncScoring({
+        corpusDir: headerQuoteCorpus,
+        scoreFile: headerQuoteScore,
+        quiet: true,
+        allowPartialCorpus: true,
+      }),
+    ).toThrow(/no quotation rows/);
+    expect(existsSync(headerQuoteScore)).toBe(false);
+
+    // 4. Zero denominator in held-out split mapEdgeAgreement (all 28 novels present, held-out has 0 addressees & 0 map edges)
+    const zeroDenomDir = createTempDir();
+    const zeroDenomCorpus = join(zeroDenomDir, 'corpus');
+    const zeroDenomScore = join(zeroDenomDir, '.scores', 'pdnc.json');
+    mkdirSync(join(zeroDenomDir, '.scores'), { recursive: true });
+    writeFileSync(zeroDenomScore, JSON.stringify({ stale: { value: 0.99, better: 'higher' } }));
+    writeFullSynthetic28NovelCorpus(zeroDenomCorpus, { omitHeldOutAddressees: true });
+
+    expect(() =>
+      runPdncScoring({
+        corpusDir: zeroDenomCorpus,
+        scoreFile: zeroDenomScore,
+        quiet: true,
+        analyze: () => ({ characters: [], quotations: [] }),
+      }),
+    ).toThrow(/Invalid zero denominator for pdnc\.mapEdgeAgreement\.heldOut/);
+    expect(existsSync(zeroDenomScore)).toBe(false);
+  });
+
+  it('completes cleanly in default strict mode on a complete 28-novel corpus via --import preload CLI', () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const scoreFile = join(dir, '.scores', 'pdnc.json');
+    writeFullSynthetic28NovelCorpus(corpusDir);
+
+    const res = spawnSync(
+      process.execPath,
+      ['--import', PRELOAD_SCRIPT, RUN_SCRIPT, '--corpus-dir', corpusDir, '--score-file', scoreFile],
+      { cwd: dir, encoding: 'utf8' },
+    );
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(existsSync(scoreFile)).toBe(true);
+    const parsed = JSON.parse(readFileSync(scoreFile, 'utf8')) as Record<
+      string,
+      { value: number; better: string }
+    >;
+    expect(parsed['pdnc.speakerAccuracy']).toBeDefined();
+    expect(parsed['pdnc.speakerAccuracy.dev']).toBeDefined();
+    expect(parsed['pdnc.speakerAccuracy.heldOut']).toBeDefined();
+    for (const slug of EXPECTED_PDNC_NOVEL_SLUGS) {
+      expect(parsed[`pdnc.speakerAccuracy.${slug}`]).toBeDefined();
+    }
   });
 });
