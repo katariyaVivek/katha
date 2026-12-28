@@ -378,3 +378,128 @@ describe('foliate-position non-content element filtering', () => {
     expect(names.some((n) => n.includes('frontispiece'))).toBe(false);
   });
 });
+
+describe('foliate-position handleRelocate visibleEndOffset for roll and standard modes', () => {
+  it('computes an increasing visibleEndOffset as a roll chapter scrolls without exposing off-screen text', async () => {
+    const p1Text = 'Jim Hawkins stood by the inn door. ';
+    const p2Text = 'Billy Bones slammed his sea-chest onto the floor. ';
+    const p3Text = 'Long John Silver whispered a secret plan in the dark.';
+
+    const p1TextNode = makeText(p1Text);
+    const p2TextNode = makeText(p2Text);
+    const p3TextNode = makeText(p3Text);
+    const doc = makeDoc([makeEl('p', [p1TextNode]), makeEl('p', [p2TextNode]), makeEl('p', [p3TextNode])]);
+
+    const makeRange = (
+      startContainer: TestNode,
+      startOffset: number,
+      endContainer: TestNode,
+      endOffset: number,
+    ): Range =>
+      ({
+        startContainer,
+        startOffset,
+        endContainer,
+        endOffset,
+      }) as unknown as Range;
+
+    const attachOwnerDoc = (node: TestNode): void => {
+      (node as unknown as { ownerDocument: Document }).ownerDocument = doc;
+      for (const child of node.childNodes) {
+        attachOwnerDoc(child);
+      }
+    };
+    attachOwnerDoc((doc as unknown as TestDocument).documentElement!);
+
+    (doc as unknown as { createRange: () => unknown }).createRange = () => {
+      const range = {
+        startContainer: doc.body as unknown as TestNode,
+        startOffset: 0,
+        endContainer: doc.body as unknown as TestNode,
+        endOffset: 0,
+        setStart(node: TestNode, offset: number) {
+          range.startContainer = node;
+          range.startOffset = offset;
+        },
+        setEnd(node: TestNode, offset: number) {
+          range.endContainer = node;
+          range.endOffset = offset;
+        },
+        collapse(toStart = false) {
+          if (toStart) {
+            range.endContainer = range.startContainer;
+            range.endOffset = range.startOffset;
+          } else {
+            range.startContainer = range.endContainer;
+            range.startOffset = range.endOffset;
+          }
+        },
+      };
+      return range;
+    };
+
+    const positions: BookPosition[] = [];
+    const tracker = createPositionTracker({
+      book: {
+        sections: [
+          {
+            id: 'ch1',
+            cfi: 'epubcfi(/6/2[ch1])',
+            linear: 'yes',
+            createDocument: async () => doc,
+          },
+        ],
+      } as unknown as EPUB,
+      sections: [{ index: 0, id: 'ch1', title: 'Chapter 1', href: 'ch1.xhtml', linear: true }],
+      metadata: { title: 'Treasure Island', authors: ['R. L. Stevenson'], language: 'en' },
+      initialPosition: { sectionIndex: 0, characterOffset: 0 },
+      onPositionChange: (pos) => positions.push(pos),
+      isClosed: () => false,
+      assertOpen: () => {},
+    });
+
+    // Viewport [0, 400]: only p1 is visible
+    tracker.handleRelocate({
+      index: 0,
+      fraction: 0,
+      range: makeRange(p1TextNode, 0, p1TextNode, p1Text.length),
+    });
+    const posTop = positions[positions.length - 1]!;
+    expect(posTop.visibleEndOffset).toBe(p1Text.length);
+
+    const prefixTop = await tracker.readPrefixText({
+      sectionIndex: 0,
+      characterOffset: posTop.visibleEndOffset!,
+    });
+    expect(prefixTop.text).toContain('Jim Hawkins');
+    expect(prefixTop.text).not.toContain('Billy Bones');
+    expect(prefixTop.text).not.toContain('Long John Silver');
+
+    // Viewport [250, 700]: p2 enters viewport, p3 still off-screen
+    tracker.handleRelocate({
+      index: 0,
+      fraction: 0.4,
+      range: makeRange(p1TextNode, 12, p2TextNode, p2Text.length),
+    });
+    const posMid = positions[positions.length - 1]!;
+    expect(posMid.visibleEndOffset).toBe((p1Text + p2Text).length);
+    expect(posMid.visibleEndOffset!).toBeGreaterThan(posTop.visibleEndOffset!);
+
+    const prefixMid = await tracker.readPrefixText({
+      sectionIndex: 0,
+      characterOffset: posMid.visibleEndOffset!,
+    });
+    expect(prefixMid.text).toContain('Billy Bones');
+    expect(prefixMid.text).not.toContain('Long John Silver');
+
+    // Viewport [600, 1200]: p3 enters viewport
+    tracker.handleRelocate({
+      index: 0,
+      fraction: 0.8,
+      range: makeRange(p2TextNode, 0, p3TextNode, p3Text.length),
+    });
+    const posBottom = positions[positions.length - 1]!;
+    expect(posBottom.visibleEndOffset).toBe((p1Text + p2Text + p3Text).length);
+    expect(posBottom.visibleEndOffset!).toBeGreaterThan(posMid.visibleEndOffset!);
+  });
+});
