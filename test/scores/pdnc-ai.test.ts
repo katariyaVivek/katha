@@ -554,7 +554,20 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
     expect(workflow).not.toMatch(/^\s*push:/m);
     expect(workflow).toMatch(/^permissions:\s*\{\}/m);
     expect(workflow).toContain('concurrency:');
-    expect(workflow).toContain('persist-credentials: false');
+    expect(workflow).not.toContain('persist-credentials: true');
+    const checkoutSteps = workflow.match(/uses:\s*actions\/checkout@/g) ?? [];
+    expect(checkoutSteps.length).toBeGreaterThanOrEqual(2);
+    const persistFalseMatches = workflow.match(/persist-credentials:\s*false/g) ?? [];
+    expect(persistFalseMatches).toHaveLength(checkoutSteps.length);
+    for (const block of workflow.split(/(?=- uses:\s*actions\/checkout@)/).slice(1)) {
+      const nextStep = block.slice(1).search(/\n\s*-\s+(?:name|uses):/);
+      const checkoutStep = nextStep === -1 ? block : block.slice(0, nextStep + 1);
+      expect(checkoutStep).toMatch(/persist-credentials:\s*false/);
+    }
+    expect(workflow).toContain('GITHUB_TOKEN: ${{ github.token }}');
+    expect(workflow).not.toMatch(/(?:echo|printf)\s+.*\$\{?GITHUB_TOKEN/);
+    expect(workflow).not.toMatch(/(?:echo|printf)\s+.*github\.token/);
+    expect(workflow).toContain('git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" push origin');
     expect(workflow).toContain('skipped: no key');
 
     // Provider choice input with all 9 cloud providers and default anthropic; empty model default
@@ -611,6 +624,10 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
     // Expanded --verify-no-secrets coverage in both live-eval and publish-fixtures
     expect(workflow.match(/--verify-no-secrets/g) ?? []).toHaveLength(2);
     expect(workflow.match(/--check-file ROADMAP\.md/g) ?? []).toHaveLength(2);
+    expect(workflow).toContain('if [ -f .scores/pdnc.json ]; then');
+    expect(workflow).toContain('--check-file .scores/pdnc.json');
+    expect(workflow).toContain('if [ -f /tmp/pdnc-ai-artifact/.scores/pdnc.json ]; then');
+    expect(workflow).toContain('--check-file /tmp/pdnc-ai-artifact/.scores/pdnc.json');
     expect(workflow).toContain('--check-file .scores/pdnc-ai-report.md');
     expect(workflow).toContain('--check-file /tmp/pdnc-ai-artifact/.scores/pdnc-ai-report.md');
 
