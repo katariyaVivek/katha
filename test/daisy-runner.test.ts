@@ -405,6 +405,88 @@ describe('DAISY automated check inventory consistency', () => {
       doc,
       'docs/TEST_SUITES.md must disclose installDeterministicSpeechStub for DAISY Read Aloud checks',
     ).toContain('installDeterministicSpeechStub');
+    expect(
+      doc,
+      'docs/TEST_SUITES.md must disclose installMediaOverlayPlaybackRateHook for MOA-NAV-100',
+    ).toContain('installMediaOverlayPlaybackRateHook');
+  });
+
+  it('validates paginated page direction and destination viewport helpers for MOA-NAV checks', async () => {
+    const mod = (await import(CHECKS_MODULE)) as {
+      DAISY_CHECKS: Array<{ id: string; initPage?: unknown; run: (...args: unknown[]) => unknown }>;
+      parseSectionIndicator: (text: string) => { current: number; total: number } | null;
+      didPaginatedPositionAdvance: (
+        before: { sec: string; sectionIndex: number | null; pageNum: number },
+        after: { sec: string; sectionIndex: number | null; pageNum: number },
+        direction: 'forward' | 'backward',
+      ) => boolean;
+      isHighlightInVisiblePageViewport: (
+        highlight: {
+          viewportHeight: number;
+          rects: Array<{ left: number; right: number; top: number; bottom: number; width: number; height: number }>;
+        },
+        pageState: { start: number; end: number; size: number },
+      ) => boolean;
+    };
+
+    expect(mod.parseSectionIndicator('Section 3 of 4')).toEqual({ current: 3, total: 4 });
+    expect(mod.parseSectionIndicator('unknown')).toBeNull();
+
+    const p4 = { sec: 'Section 3 of 4', sectionIndex: 3, pageNum: 4 };
+    const p5 = { sec: 'Section 3 of 4', sectionIndex: 3, pageNum: 5 };
+    const p3 = { sec: 'Section 3 of 4', sectionIndex: 3, pageNum: 3 };
+    const nextSec = { sec: 'Section 4 of 4', sectionIndex: 4, pageNum: 1 };
+    const prevSec = { sec: 'Section 2 of 4', sectionIndex: 2, pageNum: 6 };
+
+    expect(mod.didPaginatedPositionAdvance(p4, p5, 'forward')).toBe(true);
+    expect(mod.didPaginatedPositionAdvance(p4, nextSec, 'forward')).toBe(true);
+    expect(mod.didPaginatedPositionAdvance(p4, p4, 'forward')).toBe(false);
+    expect(mod.didPaginatedPositionAdvance(p4, p3, 'forward')).toBe(false);
+
+    expect(mod.didPaginatedPositionAdvance(p4, p3, 'backward')).toBe(true);
+    expect(mod.didPaginatedPositionAdvance(p4, prevSec, 'backward')).toBe(true);
+    expect(mod.didPaginatedPositionAdvance(p4, p4, 'backward')).toBe(false);
+    expect(mod.didPaginatedPositionAdvance(p4, p5, 'backward')).toBe(false);
+
+    // Page 2 in foliate-paginator: start=1400, end=2100, size=700 -> visible iframe x in [700, 1400].
+    const page2 = { start: 1400, end: 2100, size: 700 };
+    expect(
+      mod.isHighlightInVisiblePageViewport(
+        {
+          viewportHeight: 500,
+          rects: [{ left: 740, right: 1200, top: 40, bottom: 80, width: 460, height: 40 }],
+        },
+        page2,
+      ),
+    ).toBe(true);
+    // Highlight still on previous page (page 1: x in [0, 700]) must fail.
+    expect(
+      mod.isHighlightInVisiblePageViewport(
+        {
+          viewportHeight: 500,
+          rects: [{ left: 40, right: 640, top: 40, bottom: 80, width: 600, height: 40 }],
+        },
+        page2,
+      ),
+    ).toBe(false);
+    // Highlight on next page (page 3: x in [1400, 2100]) must fail.
+    expect(
+      mod.isHighlightInVisiblePageViewport(
+        {
+          viewportHeight: 500,
+          rects: [{ left: 1440, right: 1900, top: 40, bottom: 80, width: 460, height: 40 }],
+        },
+        page2,
+      ),
+    ).toBe(false);
+
+    // MOA-NAV-100 must use initPage audio acceleration and never click #read-aloud-next or invoke overlay.next().
+    const moa100 = mod.DAISY_CHECKS.find((c) => c.id === 'MOA-NAV-100');
+    expect(moa100).toBeDefined();
+    expect(typeof moa100?.initPage).toBe('function');
+    const runSource = String(moa100?.run);
+    expect(runSource).not.toContain('#read-aloud-next');
+    expect(runSource).not.toContain('overlay.next');
   });
 
   it('matches every registered DAISY check ID and book against the pinned suite when fetched', async () => {

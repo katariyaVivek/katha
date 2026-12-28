@@ -431,9 +431,15 @@ export function createTypographyPanel(
   aiDisclosure.id = 'ai-disclosure-summary';
   aiDisclosure.className = 'ai-disclosure';
 
+  const getAiDisclosureTitle = (provider: SelectableAiProviderId): string =>
+    providerRequiresApiKey(provider) ? 'Before you save a key:' : 'Before you connect:';
+
+  const getAiTestButtonLabel = (provider: SelectableAiProviderId, hasKey: boolean): string =>
+    (provider === 'local' || provider === 'custom') && !hasKey ? 'Test connection' : 'Test key';
+
   const aiDisclosureTitle = document.createElement('p');
   aiDisclosureTitle.className = 'ai-disclosure-title';
-  aiDisclosureTitle.textContent = 'Before you save a key:';
+  aiDisclosureTitle.textContent = getAiDisclosureTitle(aiState.provider);
 
   const aiDisclosureList = document.createElement('ul');
   aiDisclosureList.className = 'ai-disclosure-list';
@@ -850,7 +856,7 @@ export function createTypographyPanel(
   aiTestButton.id = 'ai-test-key';
   aiTestButton.type = 'button';
   aiTestButton.className = 'button ai-test-button';
-  aiTestButton.textContent = 'Test key';
+  aiTestButton.textContent = getAiTestButtonLabel(aiState.provider, aiState.hasKey);
   aiTestButton.setAttribute('aria-describedby', aiTestKeyNote.id);
   aiTestButton.disabled = true;
 
@@ -1358,6 +1364,7 @@ export function createTypographyPanel(
       port: aiState.localPort,
       customBaseUrl: aiState.customBaseUrl,
     });
+    aiDisclosureTitle.textContent = getAiDisclosureTitle(aiState.provider);
     aiDisclosureRecipient.textContent = `Directly from this browser to ${hostLabel}. Katha has no server.`;
     aiDisclosureCost.textContent = isLocal
       ? 'Runs on your own machine using your local model server (no cloud API billing).'
@@ -1384,6 +1391,7 @@ export function createTypographyPanel(
           : 'Save a valid custom base URL and acknowledge the notice above before testing.'
         : `Stored only in this browser. Testing sends one small request to ${providerName} and bills your account.`;
 
+    const testButtonLabel = getAiTestButtonLabel(aiState.provider, aiState.hasKey);
     const canTest = isCustom ? customReady : aiState.hasKey || !requiresKey;
     if (!canTest) {
       aiStatus.textContent = isCustom
@@ -1398,7 +1406,7 @@ export function createTypographyPanel(
           : '';
       aiRemoveButton.hidden = !(isCustom && aiState.hasKey && hasValidCustomUrl);
       aiTestButton.disabled = true;
-      aiTestButton.textContent = 'Test key';
+      aiTestButton.textContent = testButtonLabel;
       aiTestButton.removeAttribute('aria-disabled');
       aiTestButton.removeAttribute('aria-busy');
       aiTestStatus.textContent = '';
@@ -1445,7 +1453,7 @@ export function createTypographyPanel(
         aiTestStatus.hidden = false;
       } else if (status === 'success') {
         aiTestButton.disabled = false;
-        aiTestButton.textContent = 'Test key';
+        aiTestButton.textContent = testButtonLabel;
         aiTestButton.removeAttribute('aria-disabled');
         aiTestButton.removeAttribute('aria-busy');
         aiTestError.textContent = '';
@@ -1454,7 +1462,7 @@ export function createTypographyPanel(
         aiTestStatus.hidden = message.length === 0;
       } else if (status === 'error') {
         aiTestButton.disabled = false;
-        aiTestButton.textContent = 'Test key';
+        aiTestButton.textContent = testButtonLabel;
         aiTestButton.removeAttribute('aria-disabled');
         aiTestButton.removeAttribute('aria-busy');
         aiTestStatus.textContent = '';
@@ -1463,7 +1471,7 @@ export function createTypographyPanel(
         aiTestError.hidden = message.length === 0;
       } else {
         aiTestButton.disabled = false;
-        aiTestButton.textContent = 'Test key';
+        aiTestButton.textContent = testButtonLabel;
         aiTestButton.removeAttribute('aria-disabled');
         aiTestButton.removeAttribute('aria-busy');
         aiTestStatus.textContent = '';

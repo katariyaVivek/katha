@@ -175,7 +175,7 @@ jobs:
           EVAL_NOVELS: ${{ inputs.novels }}
         run: |
           if [ -n "${EVAL_NOVELS:-}" ]; then
-            npm run scores:pdnc -- --provider "$EVAL_PROVIDER"
+            npm run scores:pdnc -- --allow-fixture-fallback --provider "$EVAL_PROVIDER"
           else
             npm run scores:pdnc -- --strict-fixtures --provider "$EVAL_PROVIDER"
           fi

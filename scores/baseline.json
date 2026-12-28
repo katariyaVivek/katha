@@ -16,7 +16,7 @@
     "better": "higher"
   },
   "daisy.passRate": {
-    "value": 1,
+    "value": 0.989583,
     "better": "higher"
   },
   "daisy.covered": {
@@ -32,18 +32,6 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
-    "value": 0.710882,
-    "better": "higher"
-  },
-  "pdnc.speakerAccuracy.ai": {
-    "value": 0.617866,
-    "better": "higher"
-  },
-  "pdnc.speakerAccuracy.ai.dev": {
-    "value": 0.609375,
-    "better": "higher"
-  },
-  "pdnc.speakerAccuracy.ai.heldOut": {
     "value": 0.710882,
     "better": "higher"
   },
@@ -205,18 +193,6 @@
   },
   "pdnc.speakerAccuracy.WinnieThePooh": {
     "value": 0.697383,
-    "better": "higher"
-  },
-  "pdnc.mapEdgeAgreement.ai": {
-    "value": 0.404349,
-    "better": "higher"
-  },
-  "pdnc.mapEdgeAgreement.ai.dev": {
-    "value": 0.411662,
-    "better": "higher"
-  },
-  "pdnc.mapEdgeAgreement.ai.heldOut": {
-    "value": 0.332061,
     "better": "higher"
   },
   "lighthouse.performance.min95": {

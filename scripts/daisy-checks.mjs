@@ -337,6 +337,179 @@ async function waitForMediaOverlayHighlightChange(page, previousId, previousText
   }, timeoutMs);
 }
 
+export function parseSectionIndicator(text) {
+  const match = String(text ?? '').match(/Section\s+(\d+)\s+of\s+(\d+)/i);
+  if (!match) return null;
+  return {
+    current: Number.parseInt(match[1], 10),
+    total: Number.parseInt(match[2], 10),
+  };
+}
+
+export function didPaginatedPositionAdvance(before, after, direction) {
+  if (!before || !after) return false;
+  if (direction === 'forward') {
+    if (
+      typeof before.sectionIndex === 'number' &&
+      typeof after.sectionIndex === 'number' &&
+      after.sectionIndex !== before.sectionIndex
+    ) {
+      return after.sectionIndex > before.sectionIndex;
+    }
+    return after.sec === before.sec && after.pageNum > before.pageNum;
+  }
+  if (direction === 'backward') {
+    if (
+      typeof before.sectionIndex === 'number' &&
+      typeof after.sectionIndex === 'number' &&
+      after.sectionIndex !== before.sectionIndex
+    ) {
+      return after.sectionIndex < before.sectionIndex;
+    }
+    return after.sec === before.sec && after.pageNum < before.pageNum;
+  }
+  return false;
+}
+
+export function isHighlightInVisiblePageViewport(highlight, pageState) {
+  if (!highlight || !pageState) return false;
+  const { start, end, size } = pageState;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(size) || size <= 0) {
+    return false;
+  }
+  const viewportHeight = highlight.viewportHeight;
+  if (!Number.isFinite(viewportHeight) || viewportHeight <= 0) {
+    return false;
+  }
+  const rects = Array.isArray(highlight.rects) ? highlight.rects : [];
+  if (rects.length === 0) return false;
+
+  // foliate-paginator places a leading spacer page at index 0, so content page `p`
+  // displays iframe-local horizontal coordinates `[start - size, end - size]`.
+  const pageStart = start - size;
+  const pageEnd = end - size;
+
+  return rects.some(
+    (rect) =>
+      rect &&
+      Number.isFinite(rect.left) &&
+      Number.isFinite(rect.right) &&
+      Number.isFinite(rect.top) &&
+      Number.isFinite(rect.bottom) &&
+      rect.width > 0 &&
+      rect.height > 0 &&
+      rect.right > pageStart + 1 &&
+      rect.left < pageEnd - 1 &&
+      rect.bottom > 1 &&
+      rect.top < viewportHeight - 1,
+  );
+}
+
+async function getPaginatedPageState(page) {
+  return page.evaluate(() => {
+    const paginator = document.querySelector('foliate-paginator');
+    const pageNum = typeof paginator?.page === 'number' ? paginator.page : 0;
+    const totalPages = typeof paginator?.pages === 'number' ? paginator.pages : 0;
+    const size = typeof paginator?.size === 'number' ? paginator.size : 0;
+    const start = typeof paginator?.start === 'number' ? paginator.start : 0;
+    const end = typeof paginator?.end === 'number' ? paginator.end : 0;
+    const sec = (document.querySelector('#section-indicator')?.textContent ?? '').trim();
+    const match = sec.match(/Section\s+(\d+)\s+of\s+(\d+)/i);
+    return {
+      sec,
+      sectionIndex: match ? Number.parseInt(match[1], 10) : null,
+      sectionTotal: match ? Number.parseInt(match[2], 10) : null,
+      pageNum,
+      totalPages,
+      size,
+      start,
+      end,
+    };
+  });
+}
+
+async function getMediaOverlayHighlightWithGeometry(page) {
+  for (const frame of page.frames()) {
+    if (!frame.url().startsWith('blob:')) continue;
+    try {
+      const hit = await frame.evaluate(() => {
+        const el = document.querySelector('.-epub-media-overlay-active, [data-katha-read-aloud="true"]');
+        if (!el) return null;
+        const rawRects = Array.from(el.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+        const fallbackRect = el.getBoundingClientRect();
+        const rectList =
+          rawRects.length > 0
+            ? rawRects
+            : fallbackRect.width > 0 || fallbackRect.height > 0
+              ? [fallbackRect]
+              : [];
+        return {
+          id: el.id || null,
+          text: (el.textContent ?? '').replace(/\s+/g, ' ').trim(),
+          hasMoClass: el.classList.contains('-epub-media-overlay-active'),
+          viewportHeight: window.innerHeight,
+          rects: rectList.map((r) => ({
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+            width: r.width,
+            height: r.height,
+          })),
+        };
+      });
+      if (hit) return { ...hit, frame };
+    } catch {
+      // Frame may still be navigating.
+    }
+  }
+  return null;
+}
+
+async function installMediaOverlayPlaybackRateHook(page, targetRate = 16) {
+  await page.addInitScript((rate) => {
+    let timeupdates = 0;
+    let playCalls = 0;
+    let lastCurrentTime = 0;
+    let lastPlaybackRate = rate;
+    const hooked = new WeakSet();
+    const rateDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'playbackRate');
+    if (rateDesc?.get && rateDesc?.set) {
+      Object.defineProperty(HTMLMediaElement.prototype, 'playbackRate', {
+        configurable: true,
+        get() {
+          return rateDesc.get.call(this);
+        },
+        set() {
+          lastPlaybackRate = rate;
+          return rateDesc.set.call(this, rate);
+        },
+      });
+    }
+    const origPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function (...args) {
+      playCalls += 1;
+      if (rateDesc?.set) {
+        rateDesc.set.call(this, rate);
+      }
+      if (!hooked.has(this)) {
+        hooked.add(this);
+        this.addEventListener('timeupdate', () => {
+          timeupdates += 1;
+          lastCurrentTime = this.currentTime;
+        });
+      }
+      return origPlay.apply(this, args);
+    };
+    window.__daisyAudioProbe = () => ({
+      timeupdates,
+      playCalls,
+      lastCurrentTime,
+      lastPlaybackRate,
+    });
+  }, targetRate);
+}
+
 async function collectAllSpeechUtterances(page, maxSteps = 80) {
   for (let i = 0; i < maxSteps; i += 1) {
     const advanced = await page.evaluate(() => window.__daisySpeechStub?.finishCurrent() ?? false);
@@ -3549,7 +3722,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-050',
     book: 'epub30-test-0320',
     description:
-      'Verifies moving to the next reflowed page in paginated mode during Media Overlay playback advances the page and moves MO playback to the new page.',
+      'Verifies moving to the next reflowed page in paginated mode during Media Overlay playback advances foliate-paginator.page (or section) and highlights content inside the visible destination viewport.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3562,17 +3735,40 @@ export const DAISY_CHECKS = [
       const before = await waitForMediaOverlayHighlight(page, 8000);
       if (!before) return { pass: false, detail: 'Media Overlay did not start in paginated mode' };
 
+      // Allow foliate-paginator's 100ms post-relocate lock to clear before clicking next page.
+      await page.waitForTimeout(150);
+      const beforePage = await getPaginatedPageState(page);
       await page.locator('#next-section').click();
-      const after = await waitForMediaOverlayHighlightChange(page, before.id, before.text, 6000);
-      if (!after || after.id === before.id) {
+
+      const matched = await pollUntil(async () => {
+        const nowPage = await getPaginatedPageState(page);
+        if (!didPaginatedPositionAdvance(beforePage, nowPage, 'forward')) return null;
+        const hit = await getMediaOverlayHighlightWithGeometry(page);
+        if (!hit) return null;
+        const changed = (hit.id && hit.id !== before.id) || (hit.text && hit.text !== before.text);
+        if (!changed) return null;
+        if (!isHighlightInVisiblePageViewport(hit, nowPage)) return null;
+        return { hit, nowPage };
+      }, 6000);
+
+      if (!matched) {
+        const finalPage = await getPaginatedPageState(page);
+        const finalHit = await getMediaOverlayHighlightWithGeometry(page);
+        const inViewport = finalHit ? isHighlightInVisiblePageViewport(finalHit, finalPage) : false;
         return {
           pass: false,
-          detail: `Media Overlay did not advance onto the next page (stayed at #${before.id})`,
+          detail:
+            `Next page in paginated mode did not advance page and sync Media Overlay highlight to destination viewport ` +
+            `(beforePage=${JSON.stringify({ sec: beforePage.sec, pageNum: beforePage.pageNum, totalPages: beforePage.totalPages })}, ` +
+            `finalPage=${JSON.stringify({ sec: finalPage.sec, pageNum: finalPage.pageNum, totalPages: finalPage.totalPages })}, ` +
+            `before=#${before.id ?? 'none'}, final=#${finalHit?.id ?? 'none'}, inViewport=${inViewport})`,
         };
       }
       return {
         pass: true,
-        detail: `Next page in paginated mode moved Media Overlay highlight (#${before.id} -> #${after.id})`,
+        detail:
+          `Next page in paginated mode advanced page (${beforePage.sec} p.${beforePage.pageNum} -> ${matched.nowPage.sec} p.${matched.nowPage.pageNum}) ` +
+          `and moved Media Overlay highlight into destination viewport (#${before.id} -> #${matched.hit.id})`,
       };
     },
   },
@@ -3580,7 +3776,7 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-060',
     book: 'epub30-test-0320',
     description:
-      'Verifies moving to the previous reflowed page in paginated mode during Media Overlay playback turns back and moves MO playback to the previous page.',
+      'Verifies moving to the previous reflowed page in paginated mode during Media Overlay playback decreases foliate-paginator.page (or section) and highlights content inside the visible destination viewport.',
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3593,17 +3789,40 @@ export const DAISY_CHECKS = [
       const before = await waitForMediaOverlayHighlight(page, 8000);
       if (!before) return { pass: false, detail: 'Media Overlay did not start in paginated mode' };
 
+      // Allow foliate-paginator's 100ms post-relocate lock to clear before clicking previous page.
+      await page.waitForTimeout(150);
+      const beforePage = await getPaginatedPageState(page);
       await page.locator('#prev-section').click();
-      const after = await waitForMediaOverlayHighlightChange(page, before.id, before.text, 6000);
-      if (!after || after.id === before.id) {
+
+      const matched = await pollUntil(async () => {
+        const nowPage = await getPaginatedPageState(page);
+        if (!didPaginatedPositionAdvance(beforePage, nowPage, 'backward')) return null;
+        const hit = await getMediaOverlayHighlightWithGeometry(page);
+        if (!hit) return null;
+        const changed = (hit.id && hit.id !== before.id) || (hit.text && hit.text !== before.text);
+        if (!changed) return null;
+        if (!isHighlightInVisiblePageViewport(hit, nowPage)) return null;
+        return { hit, nowPage };
+      }, 6000);
+
+      if (!matched) {
+        const finalPage = await getPaginatedPageState(page);
+        const finalHit = await getMediaOverlayHighlightWithGeometry(page);
+        const inViewport = finalHit ? isHighlightInVisiblePageViewport(finalHit, finalPage) : false;
         return {
           pass: false,
-          detail: `Media Overlay did not move onto the previous page (stayed at #${before.id})`,
+          detail:
+            `Previous page in paginated mode did not move backward and sync Media Overlay highlight to destination viewport ` +
+            `(beforePage=${JSON.stringify({ sec: beforePage.sec, pageNum: beforePage.pageNum, totalPages: beforePage.totalPages })}, ` +
+            `finalPage=${JSON.stringify({ sec: finalPage.sec, pageNum: finalPage.pageNum, totalPages: finalPage.totalPages })}, ` +
+            `before=#${before.id ?? 'none'}, final=#${finalHit?.id ?? 'none'}, inViewport=${inViewport})`,
         };
       }
       return {
         pass: true,
-        detail: `Previous page in paginated mode moved Media Overlay highlight (#${before.id} -> #${after.id})`,
+        detail:
+          `Previous page in paginated mode moved backward (${beforePage.sec} p.${beforePage.pageNum} -> ${matched.nowPage.sec} p.${matched.nowPage.pageNum}) ` +
+          `and moved Media Overlay highlight into destination viewport (#${before.id} -> #${matched.hit.id})`,
       };
     },
   },
@@ -3755,7 +3974,10 @@ export const DAISY_CHECKS = [
     id: 'MOA-NAV-100',
     book: 'epub30-test-0320',
     description:
-      'Verifies continuous Media Overlay playback in paginated mode automatically turns pages as playback progresses through #mobyexcerpt.',
+      'Verifies unattended continuous Media Overlay playback in paginated mode automatically turns pages via natural HTMLAudioElement timeupdate events (accelerated via installMediaOverlayPlaybackRateHook, without manual phrase stepping) while staying active.',
+    async initPage(page) {
+      await installMediaOverlayPlaybackRateHook(page, 16);
+    },
     async run({ page }) {
       const settled = await waitForReaderSettled(page);
       if (!settled || settled.kind !== 'frame') {
@@ -3768,42 +3990,51 @@ export const DAISY_CHECKS = [
       const first = await waitForMediaOverlayHighlight(page, 8000);
       if (!first) return { pass: false, detail: 'Media Overlay did not start on #MOA-NAV-100' };
 
-      const getPageShift = async () =>
-        page.evaluate(() => {
-          const paginator = document.querySelector('foliate-paginator');
-          const pageNum = typeof paginator?.page === 'number' ? paginator.page : 0;
-          const totalPages = typeof paginator?.pages === 'number' ? paginator.pages : 0;
-          const sec = (document.querySelector('#section-indicator')?.textContent ?? '').trim();
-          return { sec, pageNum, totalPages };
-        });
+      const initialPage = await getPaginatedPageState(page);
+      const initialProbe = await page.evaluate(
+        () => window.__daisyAudioProbe?.() ?? { timeupdates: 0, playCalls: 0, lastCurrentTime: 0, lastPlaybackRate: 0 },
+      );
 
-      const initialPage = await getPageShift();
-      let current = first;
-      let pageTurned = false;
-      for (let i = 0; i < 25; i += 1) {
-        const nextBtn = page.locator('#read-aloud-next');
-        if (!(await nextBtn.isVisible().catch(() => false))) break;
-        await nextBtn.click({ timeout: 4000 }).catch(() => {});
-        const next = await waitForMediaOverlayHighlightChange(page, current.id, current.text, 3000);
-        if (!next) break;
-        current = next;
-        const nowPage = await getPageShift();
-        if (nowPage.pageNum > initialPage.pageNum || nowPage.sec !== initialPage.sec) {
-          pageTurned = true;
-          break;
-        }
-      }
-      const pressed = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
-      if (!pageTurned || pressed !== 'true') {
-        const finalPage = await getPageShift();
+      const autoTurn = await pollUntil(async () => {
+        const nowPage = await getPaginatedPageState(page);
+        if (!didPaginatedPositionAdvance(initialPage, nowPage, 'forward')) return null;
+        const hit = await getMediaOverlayHighlightWithGeometry(page);
+        if (!hit) return null;
+        const changed = (hit.id && hit.id !== first.id) || (hit.text && hit.text !== first.text);
+        if (!changed) return null;
+        if (!isHighlightInVisiblePageViewport(hit, nowPage)) return null;
+        const pressed = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
+        if (pressed !== 'true') return null;
+        const probe = await page.evaluate(
+          () => window.__daisyAudioProbe?.() ?? { timeupdates: 0, playCalls: 0, lastCurrentTime: 0, lastPlaybackRate: 0 },
+        );
+        if (probe.timeupdates <= initialProbe.timeupdates) return null;
+        return { nowPage, hit, pressed, probe };
+      }, 15000);
+
+      if (!autoTurn) {
+        const finalPage = await getPaginatedPageState(page);
+        const finalHit = await getMediaOverlayHighlightWithGeometry(page);
+        const inViewport = finalHit ? isHighlightInVisiblePageViewport(finalHit, finalPage) : false;
+        const pressed = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
+        const finalProbe = await page.evaluate(
+          () => window.__daisyAudioProbe?.() ?? { timeupdates: 0, playCalls: 0, lastCurrentTime: 0, lastPlaybackRate: 0 },
+        );
         return {
           pass: false,
-          detail: `Continuous playback did not trigger a paginated page turn (initial=${JSON.stringify(initialPage)}, final=${JSON.stringify(finalPage)}, last=#${current.id}, pressed=${pressed})`,
+          detail:
+            `Unattended continuous playback did not trigger a timeupdate-driven paginated page turn ` +
+            `(initialPage=${JSON.stringify({ sec: initialPage.sec, pageNum: initialPage.pageNum, totalPages: initialPage.totalPages })}, ` +
+            `finalPage=${JSON.stringify({ sec: finalPage.sec, pageNum: finalPage.pageNum, totalPages: finalPage.totalPages })}, ` +
+            `first=#${first.id ?? 'none'}, final=#${finalHit?.id ?? 'none'}, inViewport=${inViewport}, pressed=${pressed}, ` +
+            `timeupdates=${initialProbe.timeupdates}->${finalProbe.timeupdates})`,
         };
       }
       return {
         pass: true,
-        detail: `Continuous Media Overlay playback turned paginated page automatically while active (last=#${current.id})`,
+        detail:
+          `Unattended Media Overlay playback auto-turned paginated page (${initialPage.sec} p.${initialPage.pageNum} -> ${autoTurn.nowPage.sec} p.${autoTurn.nowPage.pageNum}) ` +
+          `via natural timeupdate events (${initialProbe.timeupdates}->${autoTurn.probe.timeupdates}) while active (#${first.id} -> #${autoTurn.hit.id})`,
       };
     },
   },

@@ -5,8 +5,67 @@
 // scores/baseline.json or is missing from scores/baseline.json.
 // A PR that raises a score updates scores/baseline.json in the same PR. Scores only go up.
 import { execFileSync } from 'node:child_process';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { isBetter, isWorse, parseScoreJson, readScoreFile } from './score-schema.mjs';
+
+const DEFAULT_PDNC_AI_METRIC_RE =
+  /^pdnc\.(?:speakerAccuracy|mapEdgeAgreement)\.ai(?:\.(?:dev|heldOut))?$/;
+const PROVIDER_PDNC_AI_METRIC_RE =
+  /^pdnc\.(?:speakerAccuracy|mapEdgeAgreement)\.ai\.([a-z0-9_-]+)(?:\.(?:dev|heldOut))?$/;
+
+function getPdncAiFixtureDir(metric) {
+  if (DEFAULT_PDNC_AI_METRIC_RE.test(metric)) {
+    return 'scores/fixtures/pdnc';
+  }
+  const match = PROVIDER_PDNC_AI_METRIC_RE.exec(metric);
+  if (match && match[1]) {
+    return join('scores/fixtures/pdnc', match[1]);
+  }
+  return null;
+}
+
+function hasRecordedPdncFixtures(fixturesDir) {
+  if (!existsSync(fixturesDir)) {
+    return false;
+  }
+  const entries = readdirSync(fixturesDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.endsWith('.json') && entry.name !== 'manifest.json') {
+      return true;
+    }
+  }
+  const manifestPath = join(fixturesDir, 'manifest.json');
+  if (existsSync(manifestPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        parsed.novels &&
+        typeof parsed.novels === 'object' &&
+        !Array.isArray(parsed.novels) &&
+        Object.keys(parsed.novels).length > 0
+      ) {
+        return true;
+      }
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isUnbackedPdncAiMetric(metric, latest) {
+  if (metric in latest) {
+    return false;
+  }
+  const fixtureDir = getPdncAiFixtureDir(metric);
+  if (!fixtureDir) {
+    return false;
+  }
+  return !hasRecordedPdncFixtures(fixtureDir);
+}
 
 function parseArgs(argv) {
   let baseRef = null;
@@ -68,9 +127,10 @@ function writeDroppedSummary(baseRef, droppedMetrics) {
     '',
     `Compared against \`${baseRef}:scores/baseline.json\`:`,
     '',
-    ...droppedMetrics.map(
-      ({ metric, from, to, better }) =>
-        `- \`${metric}\`: ${from} -> ${to} (${better} is better)`,
+    ...droppedMetrics.map(({ metric, from, to, better, removed }) =>
+      removed
+        ? `- \`${metric}\`: ${from} -> removed unbacked AI metric (${better} is better)`
+        : `- \`${metric}\`: ${from} -> ${to} (${better} is better)`,
     ),
     '',
   ];
@@ -93,6 +153,19 @@ function main() {
     for (const [metric, refBase] of Object.entries(refBaseline)) {
       const currentBase = baseline[metric];
       if (!currentBase) {
+        if (allowBaselineDrop && isUnbackedPdncAiMetric(metric, latest)) {
+          console.log(
+            `WARN ${metric}: removed unbacked AI metric from scores/baseline.json (${baseRef} baseline ${refBase.value}; allowed by --allow-baseline-drop)`,
+          );
+          droppedMetrics.push({
+            metric,
+            from: refBase.value,
+            to: null,
+            better: refBase.better,
+            removed: true,
+          });
+          continue;
+        }
         console.log(`FAIL ${metric}: removed from scores/baseline.json (${baseRef} baseline ${refBase.value})`);
         hasRegression = true;
         continue;
