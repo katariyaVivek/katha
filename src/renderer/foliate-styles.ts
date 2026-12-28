@@ -244,6 +244,25 @@ const FORCED_COLORS_CHARACTER_NAME_RULE = `  ${CHARACTER_NAME_BUTTON_SELECTOR} {
     outline-offset: 2px;
   }`;
 
+function buildCharacterNameHighlightFocusSelector(
+  highlightSelector: string = READ_ALOUD_HIGHLIGHT_SELECTOR,
+): string {
+  return `:is(${highlightSelector}) ${CHARACTER_NAME_BUTTON_SELECTOR}:focus-visible, ${CHARACTER_NAME_BUTTON_SELECTOR}:has(${highlightSelector}):focus-visible`;
+}
+
+function buildCharacterNameHighlightFocusRule(
+  outlineColor: string,
+  haloColor?: string,
+  highlightSelector: string = READ_ALOUD_HIGHLIGHT_SELECTOR,
+): string {
+  const haloRule = haloColor ? `\n  box-shadow: 0 0 0 2px ${haloColor} !important;` : '';
+  return `${buildCharacterNameHighlightFocusSelector(highlightSelector)} {
+  outline: 2px solid ${outlineColor} !important;
+  outline-offset: 2px;
+  text-decoration-color: ${outlineColor} !important;${haloRule}
+}`;
+}
+
 function buildReadAloudWordHighlightRule(
   bg: string,
   color: string,
@@ -346,6 +365,18 @@ const FORCED_COLORS_READ_ALOUD_RULE = `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
     text-decoration-line: underline !important;
     text-decoration-style: double !important;
     text-decoration-thickness: 2px !important;
+    text-decoration-color: CanvasText !important;
+  }
+  ${buildCharacterNameHighlightFocusSelector()} {
+    forced-color-adjust: none;
+    outline: 2px solid HighlightText !important;
+    outline-offset: 2px;
+    text-decoration-color: HighlightText !important;
+  }
+  ${buildCharacterNameHighlightFocusSelector(READ_ALOUD_WORD_HIGHLIGHT_SELECTOR)} {
+    forced-color-adjust: none;
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
     text-decoration-color: CanvasText !important;
   }`;
 
@@ -616,11 +647,20 @@ ${buildDefaultMediaOverlayHighlightRule(
           chosen.highlightOutline,
           chosen.highlightUnderline,
         );
-    return `${highlightRules}
+    const characterNameHighlightFocusRule =
+      chosen.highlightBg === '#ffea00'
+        ? `\n${buildCharacterNameHighlightFocusRule('#000000', '#ffffff')}`
+        : '';
+    return `${highlightRules}${characterNameHighlightFocusRule}
 ${buildReadAloudWordHighlightRule(
   chosen.wordHighlightBg,
   chosen.wordHighlightColor,
   chosen.wordHighlightOutline,
+)}
+${buildCharacterNameHighlightFocusRule(
+  chosen.wordHighlightColor,
+  isDark ? '#ffffff' : undefined,
+  READ_ALOUD_WORD_HIGHLIGHT_SELECTOR,
 )}`;
   };
 
@@ -681,7 +721,9 @@ ${buildReadAloudWordHighlightRule(
     color: #000000 !important;
     outline-color: #000000 !important;
     text-decoration-color: #000000 !important;
-  }`;
+  }
+${indentCssBlock(buildCharacterNameHighlightFocusRule('#000000', '#ffffff'), '  ')}
+${indentCssBlock(buildCharacterNameHighlightFocusRule('#000000', '#ffffff', READ_ALOUD_WORD_HIGHLIGHT_SELECTOR), '  ')}`;
 
   const forcedColorsHighlightRules =
     readAloudHighlightStyle === 'none'
@@ -888,6 +930,7 @@ ${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
     outline: 2px solid Highlight;
     outline-offset: 2px;
   }
+${FORCED_COLORS_CHARACTER_NAME_RULE}
 ${FORCED_COLORS_READ_ALOUD_RULE}
 }
 @media (prefers-reduced-motion: reduce) {
