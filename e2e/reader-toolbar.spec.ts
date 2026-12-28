@@ -429,4 +429,83 @@ test.describe('Compact reader toolbar, More menu, Notes panel, and narrow layout
       },
     });
   });
+
+  test("focuses panel headings (including Who's who) on open and restores focus to #more-menu-button on toggle close at 1280x800", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openLanternHarbor(page);
+
+    const moreBtn = page.locator('#more-menu-button');
+
+    // Reading settings via More menu: open focuses heading, toggle close returns focus to #more-menu-button
+    await openMoreMenu(page);
+    await page.locator('#typography-toggle').click();
+    await expect(page.locator('#typography-panel')).toBeVisible();
+    await expect(page.locator('#typography-heading')).toBeFocused();
+
+    await openMoreMenu(page);
+    await page.locator('#typography-toggle').click();
+    await expect(page.locator('#typography-panel')).toBeHidden();
+    await expect(moreBtn).toBeFocused();
+
+    // Direct toolbar triggers at desktop width: Who's who focuses heading on open and returns focus to #whos-who-toggle on close
+    const whosWhoBtn = page.locator('#whos-who-toggle');
+    await whosWhoBtn.click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await expect(page.locator('#whos-who-heading')).toBeFocused();
+
+    await whosWhoBtn.click();
+    await expect(page.locator('#whos-who-panel')).toBeHidden();
+    await expect(whosWhoBtn).toBeFocused();
+  });
+
+  test("moves focus into panels and restores focus to #more-menu-button when toggling panels closed at 800x700", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 800, height: 700 });
+    await openLanternHarbor(page);
+
+    const moreBtn = page.locator('#more-menu-button');
+    const cases = [
+      {
+        name: 'Reading settings',
+        menuItemSelector: '#typography-toggle',
+        panelSelector: '#typography-panel',
+        focusTargetSelector: '#typography-heading',
+      },
+      {
+        name: 'Notes',
+        menuItemSelector: '#menu-notes-toggle',
+        panelSelector: '#notes-panel',
+        focusTargetSelector: '#notes-heading',
+      },
+      {
+        name: 'Search',
+        menuItemSelector: '#menu-search-toggle',
+        panelSelector: '#search-panel',
+        focusTargetSelector: '#search-input',
+      },
+      {
+        name: "Who's who",
+        menuItemSelector: '#menu-whos-who-toggle',
+        panelSelector: '#whos-who-panel',
+        focusTargetSelector: '#whos-who-heading',
+      },
+    ];
+
+    for (const item of cases) {
+      // Open via More menu -> focus moves into the panel
+      await openMoreMenu(page);
+      await page.locator(item.menuItemSelector).click();
+      await expect(page.locator(item.panelSelector)).toBeVisible();
+      await expect(page.locator(item.focusTargetSelector)).toBeFocused();
+
+      // Toggle closed via More menu -> focus returns to #more-menu-button (not document.body)
+      await openMoreMenu(page);
+      await page.locator(item.menuItemSelector).click();
+      await expect(page.locator(item.panelSelector)).toBeHidden();
+      await expect(moreBtn).toBeFocused();
+    }
+  });
 });
