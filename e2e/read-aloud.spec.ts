@@ -653,7 +653,10 @@ test.describe('On-device read-aloud controller', () => {
   });
 });
 
-function createMultiPageReflowEpub(flow?: 'scrolled-continuous'): Buffer {
+function createMultiPageReflowEpub(
+  flow?: 'scrolled-continuous',
+  options?: { readonly id?: string; readonly ch2Body?: string },
+): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
   <rootfiles>
@@ -661,11 +664,13 @@ function createMultiPageReflowEpub(flow?: 'scrolled-continuous'): Buffer {
   </rootfiles>
 </container>`;
 
+  const bookId = options?.id ?? 'urn:uuid:88888888-2222-4333-8444-555555555555';
+  const ch2Body = options?.ch2Body ?? '<p>Final chapter sentence at harbor dusk.</p>';
   const flowMeta = flow ? `\n    <meta property="rendition:flow">${flow}</meta>` : '';
   const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
 <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="bookid">urn:uuid:88888888-2222-4333-8444-555555555555</dc:identifier>
+    <dc:identifier id="bookid">${bookId}</dc:identifier>
     <dc:title>The Long Tide</dc:title>
     <dc:creator>Mira Solis</dc:creator>
     <dc:language>en</dc:language>
@@ -713,7 +718,7 @@ ${paragraphs}
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
   <head><title>Chapter 2: Harbor Dusk</title></head>
   <body>
-    <p>Final chapter sentence at harbor dusk.</p>
+    ${ch2Body}
   </body>
 </html>`;
 
@@ -1131,6 +1136,164 @@ test.describe('Read-aloud sentence highlight and follow', () => {
     }
   });
 
+  test('preserves spoken sentence position across reload after debounced scrolled-mode follow', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 900, height: 500 },
+      reducedMotion: 'reduce',
+    });
+    const guard = await installOfflineGuard(context);
+    try {
+      const page = await context.newPage();
+      await installDeterministicSpeechStub(page);
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'long-tide-scrolled-persist.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createMultiPageReflowEpub(undefined, {
+          id: 'urn:uuid:88888888-2222-4333-8444-666666666661',
+        }),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+      await expect(page.locator('#status-region')).toContainText('saved to your library.');
+      await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'scrolled');
+
+      // Record relocate events emitted by foliate-paginator so we can await the 250ms debounced settle
+      await page.evaluate(() => {
+        const events: Array<{ reason: string | undefined; index: number | undefined }> = [];
+        const paginator = document.querySelector('foliate-paginator');
+        paginator?.addEventListener('relocate', (ev) => {
+          const detail = (ev as CustomEvent<{ reason?: string; index?: number }>).detail;
+          events.push({ reason: detail?.reason, index: detail?.index });
+        });
+        (window as unknown as Record<string, unknown>).__kathaRelocates = events;
+      });
+
+      await toggleReadAloud(page);
+      await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'true');
+
+      // Advance to Paragraph 15 so scrollRangeIntoView scrolls the container
+      for (let step = 0; step < 14; step += 1) {
+        expect(await finishCurrentUtterance(page)).toBe(true);
+      }
+
+      await expect.poll(async () => (await inspectActiveHighlight(page)).text).toContain('Paragraph 15 describes');
+
+      // Wait for the debounced scroll listener to fire and emit reason='read-aloud'
+      await expect
+        .poll(async () =>
+          page.evaluate(() => {
+            const events =
+              (window as unknown as { __kathaRelocates?: Array<{ reason?: string }> }).__kathaRelocates ?? [];
+            return events.some((ev) => ev.reason === 'read-aloud');
+          }),
+        )
+        .toBe(true);
+
+      // Pause, reload, and restart read-aloud: persisted position must resume at Paragraph 15, not viewport top
+      await toggleReadAloud(page);
+      await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'mixed');
+
+      await page.reload();
+      await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+      await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'scrolled');
+
+      await toggleReadAloud(page);
+      await expect(page.locator('#read-aloud-toggle')).toHaveAttribute('aria-pressed', 'true');
+      await expect
+        .poll(async () => (await getSpeechStubSnapshot(page)).spoken[0]?.text ?? '')
+        .toContain('Paragraph 15 describes');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('keeps continuous-mode read-aloud active at chapter top on viewports taller than 400px', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 900, height: 720 },
+      reducedMotion: 'reduce',
+    });
+    const guard = await installOfflineGuard(context);
+    try {
+      const page = await context.newPage();
+      await installDeterministicSpeechStub(page);
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'long-tide-continuous-tall.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createMultiPageReflowEpub('scrolled-continuous', {
+          id: 'urn:uuid:88888888-2222-4333-8444-666666666662',
+          ch2Body:
+            '<p>First chapter two sentence at harbor dusk. Second chapter two sentence by the pier.</p>',
+        }),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+      await expect(page.locator('foliate-roll')).toHaveAttribute('mode', 'continuous');
+
+      await page.evaluate(() => {
+        const events: Array<{ reason: string | undefined; index: number | undefined }> = [];
+        const roll = document.querySelector('foliate-roll');
+        roll?.addEventListener('relocate', (ev) => {
+          const detail = (ev as CustomEvent<{ reason?: string; index?: number }>).detail;
+          events.push({ reason: detail?.reason, index: detail?.index });
+        });
+        (window as unknown as Record<string, unknown>).__kathaRollRelocates = events;
+      });
+
+      const readAloudBtn = page.locator('#read-aloud-toggle');
+      const sectionIndicator = page.locator('#section-indicator');
+
+      await toggleReadAloud(page);
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+      // Advance through all 24 paragraphs of chapter 1 into chapter 2
+      for (let step = 0; step < 24; step += 1) {
+        expect(await finishCurrentUtterance(page)).toBe(true);
+      }
+
+      await expect(sectionIndicator).toHaveText('Section 2 of 2');
+      await expect
+        .poll(async () => (await inspectActiveHighlight(page)).text)
+        .toBe('First chapter two sentence at harbor dusk.');
+
+      // Wait for the 100ms scroll settle relocate to fire for chapter 2
+      await expect
+        .poll(async () =>
+          page.evaluate(() => {
+            const events =
+              (window as unknown as { __kathaRollRelocates?: Array<{ reason?: string; index?: number }> })
+                .__kathaRollRelocates ?? [];
+            return events.some((ev) => ev.reason === 'read-aloud' && ev.index === 1);
+          }),
+        )
+        .toBe(true);
+
+      // Playback must still be active on chapter 2 (not stopped by a previous-chapter probe)
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+      await expect(sectionIndicator).toHaveText('Section 2 of 2');
+
+      // Advancing continues smoothly to the second sentence of chapter 2
+      expect(await finishCurrentUtterance(page)).toBe(true);
+      await expect
+        .poll(async () => (await inspectActiveHighlight(page)).text)
+        .toBe('Second chapter two sentence by the pier.');
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('highlights spoken sentence in a fixed-layout book across themes and forced-colors and passes axe', async ({
     browser,
   }, testInfo) => {
@@ -1478,6 +1641,71 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     await expect(controlsBar).toBeVisible();
     await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
     expect(await page.evaluate(() => document.activeElement?.id)).toBe('read-aloud-settings-toggle');
+  });
+
+  test('collapses read-aloud controls via toggle and Escape, stays collapsed across pause/resume, and auto-opens on fresh session', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    const settingsBtn = page.locator('#read-aloud-settings-toggle');
+    const controlsBar = page.locator('#read-aloud-controls');
+    const stopBtn = page.locator('#read-aloud-stop');
+    const rateSelect = page.locator('#read-aloud-rate');
+
+    // Start read-aloud -> controls bar opens automatically
+    await readAloudBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await expect(settingsBtn).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Collapse via #read-aloud-settings-toggle
+    await settingsBtn.click();
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // Pause and resume -> controls bar stays collapsed
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // Reopen via #read-aloud-settings-toggle
+    await settingsBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Collapse via Escape inside controls -> stays collapsed across pause and resume
+    await rateSelect.focus();
+    await page.keyboard.press('Escape');
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+    await expect(controlsBar).toBeHidden();
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(controlsBar).toBeHidden();
+
+    // Reopen, stop playback (returns to idle), then start a fresh session -> auto-opens
+    await settingsBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await stopBtn.click();
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toBeHidden();
+
+    await readAloudBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
   });
 
   test('styles paused read-aloud button (aria-pressed="mixed") distinctly from idle and playing across themes and forced-colors mode', async ({

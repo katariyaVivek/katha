@@ -1956,7 +1956,6 @@ export const DAISY_CHECKS = [
       }
 
       // Stop explicitly and confirm playback halts.
-      await page.locator('#read-aloud-settings-toggle').click();
       await page.locator('#read-aloud-stop').waitFor({ state: 'visible', timeout: 4000 });
       await page.locator('#read-aloud-stop').click();
       const pressed = await page.locator('#read-aloud-toggle').getAttribute('aria-pressed');
@@ -2080,8 +2079,6 @@ export const DAISY_CHECKS = [
       if (!initialSnap) {
         return { pass: false, detail: 'Read Aloud did not start' };
       }
-      await page.locator('#read-aloud-settings-toggle').waitFor({ state: 'visible', timeout: 5000 });
-      await page.locator('#read-aloud-settings-toggle').click();
       await page.locator('#read-aloud-voice').waitFor({ state: 'visible', timeout: 5000 });
       await page.locator('#read-aloud-voice').selectOption('voice-fr-fr');
 
@@ -2119,8 +2116,6 @@ export const DAISY_CHECKS = [
       if (!initialSnap) {
         return { pass: false, detail: 'Read Aloud did not start' };
       }
-      await page.locator('#read-aloud-settings-toggle').waitFor({ state: 'visible', timeout: 5000 });
-      await page.locator('#read-aloud-settings-toggle').click();
       await page.locator('#read-aloud-rate').waitFor({ state: 'visible', timeout: 5000 });
 
       await page.locator('#read-aloud-rate').selectOption('1.5');

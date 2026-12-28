@@ -659,7 +659,7 @@ export function createReaderView(
   let orientationHintDismissed = false;
   let orientationLockRequested: 'landscape' | 'portrait' | null = null;
   let readAloudState: ReadAloudState = 'idle';
-  let readAloudControlsPinned = false;
+  let readAloudControlsDismissed = false;
   let readAloudRateValue: number = DEFAULT_READ_ALOUD_RATE;
   let readAloudSelectedVoiceURI: string | undefined;
   let historyBackVisible = false;
@@ -1364,8 +1364,7 @@ export function createReaderView(
       if (root.hidden) {
         return;
       }
-      const nextOpen = readAloudControlsBar.hidden;
-      readAloudControlsPinned = nextOpen;
+      readAloudControlsDismissed = !readAloudControlsBar.hidden;
       syncReadAloudControlsVisibility(false);
     },
     onLayoutChange: callbacks.onLayoutChange,
@@ -2032,7 +2031,7 @@ export function createReaderView(
     typeof Node !== 'undefined' && target instanceof Node && readAloudControlsBar.contains(target);
 
   const syncReadAloudControlsVisibility = (restoreFocusIfHidingFocused: boolean): void => {
-    const shouldShow = !root.hidden && (readAloudControlsPinned || readAloudState !== 'idle');
+    const shouldShow = !root.hidden && readAloudState !== 'idle' && !readAloudControlsDismissed;
     const wasVisible = !readAloudControlsBar.hidden;
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const focusWasInside = activeEl !== null && isTargetInsideReadAloudBar(activeEl);
@@ -2369,7 +2368,7 @@ export function createReaderView(
     toolbar.setZoomValue(activeIsFixedLayout ? session.getZoom() : DEFAULT_FIXED_LAYOUT_ZOOM);
     toolbar.setSettingsDisabled(false);
     readAloudState = 'idle';
-    readAloudControlsPinned = false;
+    readAloudControlsDismissed = false;
     toolbar.setReadAloudState('idle');
     syncReadAloudControlsVisibility(false);
     syncOrientationHint();
@@ -2420,7 +2419,7 @@ export function createReaderView(
     toolbar.setZoomValue(DEFAULT_FIXED_LAYOUT_ZOOM);
     tocPanel.clear();
     readAloudState = 'idle';
-    readAloudControlsPinned = false;
+    readAloudControlsDismissed = false;
     toolbar.setReadAloudState('idle');
     readAloudControlsBar.hidden = true;
     toolbar.setReadAloudControlsExpanded?.(false);
@@ -2516,7 +2515,7 @@ export function createReaderView(
     }
     if (!readAloudControlsBar.hidden && event.key === 'Escape' && isTargetInsideReadAloudBar(event.target)) {
       event.preventDefault();
-      readAloudControlsPinned = false;
+      readAloudControlsDismissed = true;
       readAloudControlsBar.hidden = true;
       toolbar.setReadAloudControlsExpanded?.(false);
       toolbar.focusReadAloudControlsToggle?.();
@@ -2762,6 +2761,9 @@ export function createReaderView(
     },
     setReadAloudState(state: ReadAloudState): void {
       readAloudState = state;
+      if (state === 'idle') {
+        readAloudControlsDismissed = false;
+      }
       toolbar.setReadAloudState(state);
       syncReadAloudControlsVisibility(true);
     },
