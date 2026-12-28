@@ -84,11 +84,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.401877,
+    "value": 0.40335,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.408874,
+    "value": 0.410522,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -208,11 +208,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai": {
-    "value": 0.401877,
+    "value": 0.40335,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai.dev": {
-    "value": 0.408874,
+    "value": 0.410522,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.ai.heldOut": {
