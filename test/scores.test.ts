@@ -449,6 +449,61 @@ describe('scripts/check-scores.mjs', () => {
       expect(resAllow.stdout).toContain('removed from scores/baseline.json');
     });
 
+    it('allows removing unbacked PDNC AI metrics only with --allow-baseline-drop when zero fixtures exist', () => {
+      const dir = createTempDir();
+      const summaryFile = join(dir, 'step-summary.md');
+      initGitRepoWithBaseline(dir, {
+        'pdnc.speakerAccuracy': { value: 0.6, better: 'higher' },
+        'pdnc.speakerAccuracy.ai': { value: 0.6, better: 'higher' },
+        'pdnc.mapEdgeAgreement.ai': { value: 0.4, better: 'higher' },
+      });
+      writeJson(dir, 'scores/fixtures/pdnc/manifest.json', {
+        schemaVersion: 1,
+        provider: 'anthropic',
+        model: null,
+        recordedAt: null,
+        novels: {},
+      });
+      writeJson(dir, 'scores/baseline.json', {
+        'pdnc.speakerAccuracy': { value: 0.6, better: 'higher' },
+      });
+      writeJson(dir, 'scores/latest.json', {
+        'pdnc.speakerAccuracy': { value: 0.6, better: 'higher' },
+      });
+
+      // Without --allow-baseline-drop, removing even unbacked AI metrics still fails.
+      const resNoFlag = runNode(CHECK_SCORES_SCRIPT, dir, ['--base-ref', 'origin/main']);
+      expect(resNoFlag.status).not.toBe(0);
+      expect(resNoFlag.stdout).toContain('FAIL pdnc.speakerAccuracy.ai: removed from scores/baseline.json');
+
+      // With --allow-baseline-drop and zero recorded fixtures, removal is permitted and summarized.
+      const resAllow = runNode(
+        CHECK_SCORES_SCRIPT,
+        dir,
+        ['--base-ref', 'origin/main', '--allow-baseline-drop'],
+        { GITHUB_STEP_SUMMARY: summaryFile },
+      );
+      expect(resAllow.status, resAllow.stderr).toBe(0);
+      expect(resAllow.stdout).toContain('WARN pdnc.speakerAccuracy.ai: removed unbacked AI metric');
+      expect(resAllow.stdout).toContain('WARN pdnc.mapEdgeAgreement.ai: removed unbacked AI metric');
+      const summary = readFileSync(summaryFile, 'utf8');
+      expect(summary).toContain('removed unbacked AI metric');
+
+      // Once a recorded fixture exists, removing the AI metric fails even with --allow-baseline-drop.
+      writeJson(dir, 'scores/fixtures/pdnc/Emma.json', {
+        schemaVersion: 1,
+        novel: 'Emma',
+        chapters: [],
+      });
+      const resWithFixture = runNode(CHECK_SCORES_SCRIPT, dir, [
+        '--base-ref',
+        'origin/main',
+        '--allow-baseline-drop',
+      ]);
+      expect(resWithFixture.status).not.toBe(0);
+      expect(resWithFixture.stdout).toContain('FAIL pdnc.speakerAccuracy.ai: removed from scores/baseline.json');
+    });
+
     it('fails when PR flips better direction in baseline.json (even with --allow-baseline-drop)', () => {
       const dir = createTempDir();
       initGitRepoWithBaseline(dir, { 'w3c.passRate': { value: 0.8, better: 'higher' } });

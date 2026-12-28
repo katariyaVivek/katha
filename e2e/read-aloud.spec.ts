@@ -2064,4 +2064,216 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     }));
     expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
   });
+
+  test('audio-free single-fragment and multi-fragment SMIL fall back to speech synthesis with author highlight classes and idle cleanup', async ({
+    page,
+  }) => {
+    const createAudioFreeSmilEpub = (options: {
+      readonly id: string;
+      readonly title: string;
+      readonly bodyHtml: string;
+      readonly parFragments: readonly string[];
+    }): Buffer => {
+      const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+      const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">${options.id}</dc:identifier>
+    <dc:title>${options.title}</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="media:active-class">active-item</meta>
+    <meta property="media:playback-active-class">rendered-with-mo</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml" media-overlay="smil1"/>
+    <item id="smil1" href="chapter1.smil" media-type="application/smil+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+      const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+      const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Chapter 1</title>
+    <style>
+      .active-item { background-color: rgb(13, 146, 95); color: rgb(241, 241, 220); }
+    </style>
+  </head>
+  <body>
+    ${options.bodyHtml}
+  </body>
+</html>`;
+
+      const parXml = options.parFragments
+        .map(
+          (fragmentId, idx) => `    <par id="par${idx + 1}">
+      <text src="chapter1.xhtml#${fragmentId}"/>
+    </par>`,
+        )
+        .join('\n');
+
+      const smil1 = `<?xml version="1.0" encoding="UTF-8"?>
+<smil xmlns="http://www.w3.org/ns/SMIL" xmlns:epub="http://www.idpf.org/2007/ops" version="3.0">
+  <body>
+${parXml}
+  </body>
+</smil>`;
+
+      return buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chapter1.smil', data: smil1, method: ZIP_METHOD_DEFLATE },
+      ]);
+    };
+
+    const inspectSmilState = async () => {
+      for (const frame of page.frames()) {
+        if (!frame.url().startsWith('blob:')) continue;
+        try {
+          const state = await frame.evaluate(() => {
+            const activeEls = Array.from(document.querySelectorAll<HTMLElement>('.-epub-media-overlay-active'));
+            const active = activeEls[0] ?? null;
+            const cs = active ? getComputedStyle(active) : null;
+            return {
+              activeIds: activeEls.map((el) => el.id),
+              activeClasses: active ? Array.from(active.classList) : [],
+              htmlClasses: Array.from(document.documentElement.classList),
+              hasReadAloudAttr: active?.getAttribute('data-katha-read-aloud') === 'true',
+              bg: cs?.backgroundColor ?? '',
+              color: cs?.color ?? '',
+            };
+          });
+          if (state) return state;
+        } catch {
+          // Frame may be navigating
+        }
+      }
+      return null;
+    };
+
+    // 1. Single-fragment audio-free SMIL
+    await installDeterministicSpeechStub(page);
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'smil-tts-single.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createAudioFreeSmilEpub({
+        id: 'urn:uuid:77777777-dddd-4222-8333-444444444444',
+        title: 'SMIL Single Fragment TTS',
+        bodyHtml:
+          '<p id="excerpt">The harbor lantern glowed steadily above the stone pier until dawn.</p>',
+        parFragments: ['excerpt'],
+      }),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'SMIL Single Fragment TTS' })).toBeVisible();
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await expect.poll(async () => (await inspectSmilState())?.activeIds ?? []).toEqual(['excerpt']);
+    const singleActive = (await inspectSmilState())!;
+    expect(singleActive.htmlClasses).toContain('rendered-with-mo');
+    expect(singleActive.activeClasses).toContain('active-item');
+    expect(singleActive.activeClasses).toContain('-epub-media-overlay-active');
+    expect(singleActive.hasReadAloudAttr).toBe(false);
+    expect(singleActive.bg).toBe('rgb(13, 146, 95)');
+    expect(singleActive.color).toBe('rgb(241, 241, 220)');
+
+    await expect
+      .poll(async () => (await getSpeechStubSnapshot(page)).utterances.map((u) => u.text))
+      .toEqual(['The harbor lantern glowed steadily above the stone pier until dawn.']);
+
+    expect(await finishCurrentUtterance(page)).toBe(true);
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(async () => {
+        const s = await inspectSmilState();
+        return s ? s.activeIds.length === 0 && !s.htmlClasses.includes('rendered-with-mo') : false;
+      })
+      .toBe(true);
+
+    // 2. Multi-fragment audio-free SMIL
+    await page.locator('#back-to-library').click();
+    await expect(page.locator('#library-view')).toBeVisible();
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'smil-tts-multi.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createAudioFreeSmilEpub({
+        id: 'urn:uuid:77777777-eeee-4222-8333-444444444444',
+        title: 'SMIL Multi Fragment TTS',
+        bodyHtml: [
+          '<p><span id="first">First watch begins at twilight.</span> ',
+          '<span id="second">Second watch checks the compass.</span> ',
+          '<span id="third">Third watch trims the lantern wick.</span> ',
+          '<span id="fourth">Fourth watch greets the morning tide.</span></p>',
+        ].join(''),
+        parFragments: ['first', 'second', 'third', 'fourth'],
+      }),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'SMIL Multi Fragment TTS' })).toBeVisible();
+
+    const beforeMultiCount = (await getSpeechStubSnapshot(page)).utterances.length;
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+    const expectedFragments = [
+      { id: 'first', text: 'First watch begins at twilight.' },
+      { id: 'second', text: 'Second watch checks the compass.' },
+      { id: 'third', text: 'Third watch trims the lantern wick.' },
+      { id: 'fourth', text: 'Fourth watch greets the morning tide.' },
+    ];
+
+    for (let i = 0; i < expectedFragments.length; i += 1) {
+      const expected = expectedFragments[i]!;
+      await expect.poll(async () => (await inspectSmilState())?.activeIds ?? []).toEqual([expected.id]);
+      const stepState = (await inspectSmilState())!;
+      expect(stepState.htmlClasses).toContain('rendered-with-mo');
+      expect(stepState.activeClasses).toContain('active-item');
+      expect(stepState.hasReadAloudAttr).toBe(false);
+
+      await expect
+        .poll(async () => (await getSpeechStubSnapshot(page)).utterances.slice(beforeMultiCount).length)
+        .toBe(i + 1);
+      const snap = await getSpeechStubSnapshot(page);
+      expect(snap.utterances[beforeMultiCount + i]?.text).toBe(expected.text);
+
+      expect(await finishCurrentUtterance(page)).toBe(true);
+    }
+
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(async () => {
+        const s = await inspectSmilState();
+        return s ? s.activeIds.length === 0 && !s.htmlClasses.includes('rendered-with-mo') : false;
+      })
+      .toBe(true);
+  });
 });

@@ -2974,15 +2974,24 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       { id: 'mol-timing-synchronization_svg', expectFxl: false },
       { id: 'mol-timing-synchronization_svg-fxl', expectFxl: true },
     ] as const) {
-      it(`${id} passes on full SVG media overlay lifecycle and fails when SVG styling, root class, or engine is missing`, async () => {
+      it(`${id} passes on full SVG media overlay lifecycle with live audio progression and fails when SVG styling, audio progression, root class, or engine is missing`, async () => {
         const check = await getCheck(id);
 
         const makePage = (
-          mode: 'pass' | 'missing-import-css' | 'missing-svg-pb-class' | 'missing-fxl' | 'stale-stop',
+          mode:
+            | 'pass'
+            | 'paused-audio'
+            | 'stalled-audio'
+            | 'missing-import-css'
+            | 'missing-svg-pb-class'
+            | 'missing-fxl'
+            | 'stale-stop',
         ) => {
           let onSvgSection = false;
           let playing = false;
           let activeId: 'first' | 'second' | null = null;
+          let pollCount = 0;
+          let seekCalls = 0;
 
           const introFrame = createMockFrame(() => false, 'blob:http://127.0.0.1/content_001.xhtml');
           const svgFrame = createMockFrame((fnSource: string, arg?: unknown) => {
@@ -3019,7 +3028,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
             return null;
           }, 'blob:http://127.0.0.1/mobydick.svg');
 
-          return createMockPage({
+          const page = createMockPage({
             hasFxl: expectFxl && mode !== 'missing-fxl',
             getFrames: () => (onSvgSection ? [svgFrame] : [introFrame]),
             onNextSection: () => {
@@ -3034,30 +3043,62 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
               playing = false;
               activeId = null;
             },
-            getMolAudioLatest: () => ({
-              count: 1,
-              src: 'blob:http://127.0.0.1/mobydick.mp3',
-              readyState: 4,
-              duration: 87.85,
-              currentTime: 30,
-              paused: false,
-              ended: false,
-              decodedBytes: 4096,
-              error: null,
-            }),
+            getMolAudioLatest: () => {
+              pollCount += 1;
+              return {
+                count: 1,
+                src: 'blob:http://127.0.0.1/mobydick.mp3',
+                readyState: 4,
+                duration: 87.85,
+                currentTime: mode === 'stalled-audio' ? 30 : 30 + pollCount * 0.1,
+                paused: mode === 'paused-audio',
+                ended: false,
+                decodedBytes: 4096,
+                error: null,
+              };
+            },
             onMolAudioSeek: () => {
+              seekCalls += 1;
               activeId = 'second';
               return true;
             },
           });
+
+          return { page, getSeekCalls: () => seekCalls };
         };
 
-        expect((await check.run(createCtx(makePage('pass')))).pass).toBe(true);
-        expect((await check.run(createCtx(makePage('missing-import-css')))).pass).toBe(false);
-        expect((await check.run(createCtx(makePage('missing-svg-pb-class')))).pass).toBe(false);
-        expect((await check.run(createCtx(makePage('stale-stop')))).pass).toBe(false);
-        if (expectFxl) {
-          expect((await check.run(createCtx(makePage('missing-fxl')))).pass).toBe(false);
+        const passCase = makePage('pass');
+        const pausedCase = makePage('paused-audio');
+        const stalledCase = makePage('stalled-audio');
+        const missingCssCase = makePage('missing-import-css');
+        const missingPbCase = makePage('missing-svg-pb-class');
+        const staleStopCase = makePage('stale-stop');
+        const missingFxlCase = expectFxl ? makePage('missing-fxl') : null;
+
+        const [passRes, pausedRes, stalledRes, missingCssRes, missingPbRes, staleStopRes, missingFxlRes] =
+          await Promise.all([
+            check.run(createCtx(passCase.page)),
+            check.run(createCtx(pausedCase.page)),
+            check.run(createCtx(stalledCase.page)),
+            check.run(createCtx(missingCssCase.page)),
+            check.run(createCtx(missingPbCase.page)),
+            check.run(createCtx(staleStopCase.page)),
+            missingFxlCase ? check.run(createCtx(missingFxlCase.page)) : Promise.resolve(null),
+          ]);
+
+        expect(passRes.pass).toBe(true);
+        expect(passCase.getSeekCalls()).toBe(1);
+        expect(pausedRes.pass).toBe(false);
+        expect(pausedRes.detail).toContain('"paused":true');
+        expect(pausedCase.getSeekCalls()).toBe(0);
+        expect(stalledRes.pass).toBe(false);
+        expect(stalledRes.detail).toContain('"currentTime":30');
+        expect(stalledCase.getSeekCalls()).toBe(0);
+        expect(missingCssRes.pass).toBe(false);
+        expect(missingPbRes.pass).toBe(false);
+        expect(staleStopRes.pass).toBe(false);
+        if (missingFxlRes) {
+          expect(missingFxlRes.pass).toBe(false);
         }
       }, 15_000);
     }
@@ -3091,14 +3132,17 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       { id: 'mol-support_xhtml', expectFxl: false, activeClass: 'active-item', playbackClass: 'rendered-with-mo' },
       { id: 'mol-support_xhtml-fxl', expectFxl: true, activeClass: 'active-item', playbackClass: 'rendered-with-mo' },
     ] as const) {
-      it(`${id} passes on real audio progression + highlight transition + clean stop, and fails on stalled audio or missing class/engine`, async () => {
+      it(`${id} passes on real audio progression + automatic highlight transition + clean stop, and fails on stalled audio, manual-only transition, or missing class/engine`, async () => {
         const check = await getCheck(id);
 
-        const makePage = (mode: 'pass' | 'stalled-audio' | 'no-transition' | 'missing-fxl' | 'missing-class') => {
+        const makePage = (
+          mode: 'pass' | 'stalled-audio' | 'no-transition' | 'manual-only' | 'missing-fxl' | 'missing-class',
+        ) => {
           let onExcerpt = false;
           let playing = false;
           let activeId: string | null = null;
           let pollCount = 0;
+          let readAloudNextClicks = 0;
 
           const introFrame = createMockFrame(() => false, 'blob:http://127.0.0.1/content_001.xhtml');
           const excerptFrame = createMockFrame((fnSource: string) => {
@@ -3123,7 +3167,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
             return null;
           }, 'blob:http://127.0.0.1/mobydick.xhtml');
 
-          return createMockPage({
+          const page = createMockPage({
             hasFxl: expectFxl && mode !== 'missing-fxl',
             getFrames: () => (onExcerpt ? [excerptFrame] : [introFrame]),
             onNextSection: () => {
@@ -3135,6 +3179,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
               activeId = 'c01w00001';
             },
             onReadAloudNext: () => {
+              readAloudNextClicks += 1;
               if (mode !== 'no-transition') {
                 activeId = 'c01w00002';
               }
@@ -3145,7 +3190,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
             },
             getMolAudioLatest: () => {
               pollCount += 1;
-              if (pollCount >= 3 && mode !== 'no-transition') {
+              if (pollCount >= 2 && mode !== 'no-transition' && mode !== 'manual-only') {
                 activeId = 'c01w00002';
               }
               return {
@@ -3161,19 +3206,32 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
               };
             },
           });
+
+          return { page, getReadAloudNextClicks: () => readAloudNextClicks };
         };
 
-        const [passRes, stalledRes, noTransRes, missingClassRes, missingFxlRes] = await Promise.all([
-          check.run(createCtx(makePage('pass'))),
-          check.run(createCtx(makePage('stalled-audio'))),
-          check.run(createCtx(makePage('no-transition'))),
-          activeClass ? check.run(createCtx(makePage('missing-class'))) : Promise.resolve(null),
-          expectFxl ? check.run(createCtx(makePage('missing-fxl'))) : Promise.resolve(null),
+        const passCase = makePage('pass');
+        const stalledCase = makePage('stalled-audio');
+        const noTransCase = makePage('no-transition');
+        const manualOnlyCase = makePage('manual-only');
+        const missingClassCase = activeClass ? makePage('missing-class') : null;
+        const missingFxlCase = expectFxl ? makePage('missing-fxl') : null;
+
+        const [passRes, stalledRes, noTransRes, manualOnlyRes, missingClassRes, missingFxlRes] = await Promise.all([
+          check.run(createCtx(passCase.page)),
+          check.run(createCtx(stalledCase.page)),
+          check.run(createCtx(noTransCase.page)),
+          check.run(createCtx(manualOnlyCase.page)),
+          missingClassCase ? check.run(createCtx(missingClassCase.page)) : Promise.resolve(null),
+          missingFxlCase ? check.run(createCtx(missingFxlCase.page)) : Promise.resolve(null),
         ]);
 
         expect(passRes.pass).toBe(true);
         expect(stalledRes.pass).toBe(false);
         expect(noTransRes.pass).toBe(false);
+        expect(manualOnlyRes.pass).toBe(false);
+        expect(manualOnlyRes.detail).toContain('automatically transition');
+        expect(manualOnlyCase.getReadAloudNextClicks()).toBe(0);
         if (missingClassRes) expect(missingClassRes.pass).toBe(false);
         if (missingFxlRes) expect(missingFxlRes.pass).toBe(false);
       }, 20_000);

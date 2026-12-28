@@ -1390,6 +1390,8 @@ main#app:focus-visible {
 
 .ai-settings .typography-label,
 .ai-enable-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: var(--surface);
 }
 
@@ -1424,8 +1426,10 @@ main#app:focus-visible {
 }
 
 .ai-enable-label {
+  min-width: 0;
   font-size: 0.9rem;
   font-weight: 600;
+  overflow-wrap: anywhere;
   cursor: pointer;
 }
 
@@ -1435,12 +1439,14 @@ main#app:focus-visible {
 }
 
 .ai-disclosure {
+  min-width: 0;
   padding: 0.55rem 0.7rem;
   background: var(--bg);
   border: var(--border-width) solid var(--divider);
   border-radius: var(--radius);
   font-size: var(--type-micro);
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
 .ai-disclosure-title {
@@ -1481,10 +1487,12 @@ main#app:focus-visible {
 }
 
 .ai-test-key-note {
+  min-width: 0;
   margin: 0 0 0.3rem;
   color: var(--muted);
   font-size: 0.76rem;
   line-height: 1.28;
+  overflow-wrap: anywhere;
 }
 
 .ai-test-actions {
@@ -1692,7 +1700,7 @@ main#app:focus-visible {
   margin: 0;
   font-size: 0.78rem;
   line-height: 1.35;
-  color: var(--text);
+  color: var(--fg);
   background: var(--surface);
   overflow-wrap: anywhere;
 }
@@ -1712,10 +1720,11 @@ main#app:focus-visible {
 }
 
 .ai-custom-notice-text {
+  min-width: 0;
   margin: 0;
   font-size: 0.8rem;
   line-height: 1.35;
-  color: var(--text);
+  color: var(--fg);
   background: var(--surface);
   overflow-wrap: anywhere;
 }
