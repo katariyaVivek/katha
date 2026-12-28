@@ -357,16 +357,28 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     await page.locator('#ai-provider-select').selectOption('custom');
     await expect(page.locator('#ai-custom-config')).toBeVisible();
 
-    // Rejects remote http://, credentials, and fragments
+    // Origin preview must not carry aria-live="polite"
+    await expect(page.locator('#ai-custom-origin-preview')).not.toHaveAttribute('aria-live', 'polite');
+
+    // Typing partial text "h" must not trigger premature error or aria-invalid
+    await page.locator('#ai-custom-url-input').pressSequentially('h');
+    await expect(page.locator('#ai-custom-url-error')).toBeHidden();
+    await expect(page.locator('#ai-custom-url-input')).not.toHaveAttribute('aria-invalid', 'true');
+
+    // Rejects remote http://, credentials, and fragments on change
     await page.locator('#ai-custom-url-input').fill('http://custom-a.example.test/v1');
+    await page.locator('#ai-custom-url-input').dispatchEvent('change');
     await expect(page.locator('#ai-custom-url-error')).toContainText('HTTPS is required');
     await page.locator('#ai-custom-url-input').fill('https://user:pass@custom-a.example.test/v1');
+    await page.locator('#ai-custom-url-input').dispatchEvent('change');
     await expect(page.locator('#ai-custom-url-error')).toContainText('credentials');
     await page.locator('#ai-custom-url-input').fill('https://custom-a.example.test/v1#frag');
+    await page.locator('#ai-custom-url-input').dispatchEvent('change');
     await expect(page.locator('#ai-custom-url-error')).toContainText('fragment');
 
-    // Shows normalized final origin BEFORE saving
+    // Shows normalized final origin BEFORE saving on change
     await page.locator('#ai-custom-url-input').fill('HTTPS://Custom-A.Example.Test/v1/');
+    await page.locator('#ai-custom-url-input').dispatchEvent('change');
     await expect(page.locator('#ai-custom-origin-preview')).toContainText(
       'Final origin: https://custom-a.example.test',
     );
@@ -432,6 +444,93 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
         await expect(p.locator('#ai-custom-first-request-notice')).toBeVisible();
       },
     });
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('defers custom URL validation to change/submit, clears local port error on input, and clears stale errors on provider switch', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSampleBookAndAiTab(page);
+
+    // Switch to Custom provider
+    await page.locator('#ai-provider-select').selectOption('custom');
+    await expect(page.locator('#ai-custom-config')).toBeVisible();
+
+    const customUrlInput = page.locator('#ai-custom-url-input');
+    const customUrlError = page.locator('#ai-custom-url-error');
+    const customOriginPreview = page.locator('#ai-custom-origin-preview');
+
+    // Origin preview does not carry aria-live="polite"
+    await expect(customOriginPreview).not.toHaveAttribute('aria-live', 'polite');
+
+    // Typing "h" does not trigger premature error alert or aria-invalid
+    await customUrlInput.pressSequentially('h');
+    await expect(customUrlError).toBeHidden();
+    await expect(customUrlInput).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(customOriginPreview).toBeHidden();
+
+    // Submitting empty custom URL shows error, sets aria-invalid="true", and focuses input
+    await customUrlInput.fill('');
+    await page.locator('#ai-save-custom-url').click();
+    await expect(customUrlError).toBeVisible();
+    await expect(customUrlInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(customUrlInput).toBeFocused();
+
+    // Typing into custom URL input clears the error without prematurely validating
+    await customUrlInput.pressSequentially('h');
+    await expect(customUrlError).toBeHidden();
+    await expect(customUrlInput).not.toHaveAttribute('aria-invalid', 'true');
+
+    // Trigger custom URL error on change, then switch to Local model -> clears custom URL error
+    await customUrlInput.dispatchEvent('change');
+    await expect(customUrlError).toBeVisible();
+    await expect(customUrlInput).toHaveAttribute('aria-invalid', 'true');
+
+    await page.locator('#ai-provider-select').selectOption('local');
+    await expect(page.locator('#ai-local-config')).toBeVisible();
+    await expect(customUrlError).toBeHidden();
+    await expect(customUrlInput).not.toHaveAttribute('aria-invalid', 'true');
+
+    // Trigger local port error on change, then type a valid port -> input clears error immediately
+    const localPortInput = page.locator('#ai-local-port');
+    const localPortError = page.locator('#ai-local-port-error');
+    await localPortInput.fill('99999');
+    await localPortInput.dispatchEvent('change');
+    await expect(localPortError).toBeVisible();
+    await expect(localPortInput).toHaveAttribute('aria-invalid', 'true');
+
+    await localPortInput.fill('11434');
+    await expect(localPortError).toBeHidden();
+    await expect(localPortInput).not.toHaveAttribute('aria-invalid', 'true');
+
+    // Trigger local port error again, switch away to Anthropic and back to Local -> error is cleared
+    await localPortInput.fill('0');
+    await localPortInput.dispatchEvent('change');
+    await expect(localPortError).toBeVisible();
+    await expect(localPortInput).toHaveAttribute('aria-invalid', 'true');
+
+    await page.locator('#ai-provider-select').selectOption('anthropic');
+    await page.locator('#ai-provider-select').selectOption('local');
+    await expect(localPortError).toBeHidden();
+    await expect(localPortInput).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(localPortInput).toHaveValue('11434');
+
+    // Save a valid custom URL, switch away, and switch back -> origin preview is displayed cleanly
+    await page.locator('#ai-provider-select').selectOption('custom');
+    await customUrlInput.fill('https://saved-origin.example.test/v1');
+    await page.locator('#ai-save-custom-url').click();
+    await expect(customOriginPreview).toBeVisible();
+    await expect(customOriginPreview).toContainText('Final origin: https://saved-origin.example.test');
+    await expect(customOriginPreview).not.toHaveAttribute('aria-live', 'polite');
+
+    await page.locator('#ai-provider-select').selectOption('anthropic');
+    await page.locator('#ai-provider-select').selectOption('custom');
+    await expect(customUrlError).toBeHidden();
+    await expect(customOriginPreview).toBeVisible();
+    await expect(customOriginPreview).toContainText('Final origin: https://saved-origin.example.test');
 
     offlineGuard.assertNoBlockedRequests();
   });

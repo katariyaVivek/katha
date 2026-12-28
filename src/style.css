@@ -4898,7 +4898,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 @media (max-height: 30rem) {
   :root {
     --reader-floating-bar-offset: 0.15rem;
-    --reader-floating-bar-reserve: 2.55rem;
+    --reader-floating-bar-reserve: 3.4rem;
   }
 
   html {
@@ -4932,10 +4932,11 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
 
   main.is-reading {
-    height: calc(100vh - 0.2rem);
-    height: calc(100dvh - 0.2rem);
-    min-height: calc(100vh - 0.2rem);
-    min-height: calc(100dvh - 0.2rem);
+    height: calc(var(--visual-viewport-height, 100vh) - 0.2rem);
+    height: calc(var(--visual-viewport-height, 100dvh) - 0.2rem);
+    min-height: 0;
+    max-height: calc(var(--visual-viewport-height, 100vh) - 0.2rem);
+    max-height: calc(var(--visual-viewport-height, 100dvh) - 0.2rem);
     margin: 0.1rem auto;
   }
 
