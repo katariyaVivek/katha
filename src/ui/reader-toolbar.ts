@@ -22,6 +22,7 @@ export interface ReaderToolbarCallbacks {
   readonly onToggleHighlights?: () => void;
   readonly onToggleWhosWho?: () => void;
   readonly onIllustrateScene?: () => void;
+  readonly onIllustrateSceneDisabled?: (message: string) => void;
   readonly onToggleReadAloud?: () => void;
   readonly onToggleReadAloudControls?: () => void;
   readonly onLayoutChange: (layout: ReadingLayout) => void;
@@ -379,6 +380,11 @@ export function createReaderToolbar(
   illustrateSeparator.className = 'reader-menu-separator';
   illustrateSeparator.setAttribute('role', 'separator');
 
+  const illustrateGroup = document.createElement('div');
+  illustrateGroup.className = 'reader-menu-group';
+  illustrateGroup.setAttribute('role', 'group');
+  illustrateGroup.setAttribute('aria-label', 'Scene illustration');
+
   const { button: illustrateSceneButton, labelEl: illustrateSceneLabel } = createMenuItemButton({
     id: 'illustrate-scene-button',
     role: 'menuitem',
@@ -391,6 +397,14 @@ export function createReaderToolbar(
   illustrateSceneHint.className = 'visually-hidden';
   illustrateSceneHint.textContent = ILLUSTRATE_DISABLED_HINT;
 
+  const illustrateInlineHint = document.createElement('span');
+  illustrateInlineHint.id = 'illustrate-scene-disabled-hint';
+  illustrateInlineHint.className = 'reader-menu-hint';
+  illustrateInlineHint.setAttribute('aria-hidden', 'true');
+  illustrateInlineHint.textContent = ILLUSTRATE_DISABLED_HINT;
+
+  illustrateGroup.append(illustrateSceneButton, illustrateInlineHint);
+
   const syncIllustrateSceneButton = (): void => {
     if (illustrateBusy) {
       illustrateSceneButton.setAttribute('aria-busy', 'true');
@@ -398,6 +412,7 @@ export function createReaderToolbar(
       illustrateSceneButton.removeAttribute('title');
       illustrateSceneButton.removeAttribute('aria-describedby');
       illustrateSceneHint.hidden = true;
+      illustrateInlineHint.hidden = true;
       illustrateSceneLabel.textContent = ILLUSTRATE_BUSY_LABEL;
       return;
     }
@@ -410,11 +425,13 @@ export function createReaderToolbar(
       illustrateSceneButton.removeAttribute('title');
       illustrateSceneButton.removeAttribute('aria-describedby');
       illustrateSceneHint.hidden = true;
+      illustrateInlineHint.hidden = true;
     } else {
       illustrateSceneButton.setAttribute('aria-disabled', 'true');
       illustrateSceneButton.setAttribute('title', ILLUSTRATE_DISABLED_HINT);
       illustrateSceneButton.setAttribute('aria-describedby', illustrateSceneHint.id);
       illustrateSceneHint.hidden = false;
+      illustrateInlineHint.hidden = false;
     }
   };
   syncIllustrateSceneButton();
@@ -430,9 +447,9 @@ export function createReaderToolbar(
     layoutSeparator,
     layoutGroup,
     illustrateSeparator,
-    illustrateSceneButton,
+    illustrateGroup,
   );
-  moreContainer.append(moreMenuButton, moreMenu, illustrateSceneHint);
+  moreContainer.append(moreMenuButton, moreMenu);
 
   actionsGroup.append(
     tocToggleButton,
@@ -444,7 +461,7 @@ export function createReaderToolbar(
     moreContainer,
   );
 
-  root.append(leftGroup, actionsGroup);
+  root.append(leftGroup, actionsGroup, illustrateSceneHint);
 
   // Floating bottom action bar for narrow phones (< 700px) and short landscape (<= 480px)
   const floatingBar = document.createElement('div');
@@ -954,7 +971,11 @@ export function createReaderToolbar(
     selectLayout('paginated');
   });
   illustrateSceneButton.addEventListener('click', () => {
-    if (!illustrateEnabled || illustrateBusy) {
+    if (illustrateBusy) {
+      return;
+    }
+    if (!illustrateEnabled) {
+      callbacks.onIllustrateSceneDisabled?.(ILLUSTRATE_DISABLED_HINT);
       return;
     }
     closeMoreMenu({ restoreFocus: true });
@@ -1011,6 +1032,8 @@ export function createReaderToolbar(
         event.preventDefault();
         if (focusedItem.getAttribute('aria-disabled') !== 'true') {
           focusedItem.click();
+        } else if (focusedItem === illustrateSceneButton && !illustrateEnabled && !illustrateBusy) {
+          callbacks.onIllustrateSceneDisabled?.(ILLUSTRATE_DISABLED_HINT);
         }
       }
       return;
