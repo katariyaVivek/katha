@@ -2,19 +2,27 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_MIN_SCORE,
+  HOST_RESOLVER_RULES_ARG,
   aggregateRunSummaries,
+  assertLoopbackUrl,
   bestScore,
   buildLighthouseScoreMap,
   evaluateThresholds,
+  installPuppeteerOfflineGuard,
+  isAllowedRequestUrl,
+  isAllowedWebSocketUrl,
   parseArgs,
   removeStaleScoreFile,
   runLighthouse,
+  runPwaAudit,
   worstScore,
   writeLighthouseScoreFile,
   type LighthouseSummary,
+  type PuppeteerCdpSessionLike,
+  type PuppeteerPageLike,
 } from '../scripts/lighthouse-run.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
@@ -339,6 +347,278 @@ describe('scripts/lighthouse-run.mjs', () => {
       });
       expect(res.status).toBe(1);
       expect(res.stderr).toMatch(/between 0 and 100/);
+    });
+  });
+
+  describe('loopback offline guards and PWA manifest validation', () => {
+    const allowedOrigin = 'http://127.0.0.1:4173';
+    const pagesUrl = `${allowedOrigin}/katha/`;
+
+    it('filters HTTP, local-protocol, WebSocket, and Node loopback URLs', () => {
+      expect(HOST_RESOLVER_RULES_ARG).toBe(
+        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE [::1]',
+      );
+
+      expect(isAllowedRequestUrl(`${pagesUrl}index.html`, pagesUrl)).toBe(true);
+      expect(isAllowedRequestUrl('about:blank', allowedOrigin)).toBe(true);
+      expect(isAllowedRequestUrl('blob:http://127.0.0.1:4173/chapter-1', allowedOrigin)).toBe(true);
+      expect(isAllowedRequestUrl('data:image/png;base64,AAAA', allowedOrigin)).toBe(true);
+      expect(isAllowedRequestUrl('https://example.com/tracker.js', allowedOrigin)).toBe(false);
+      expect(isAllowedRequestUrl('http://127.0.0.1:9999/other', allowedOrigin)).toBe(false);
+      expect(isAllowedRequestUrl('not-a-url', allowedOrigin)).toBe(false);
+
+      expect(isAllowedWebSocketUrl('ws://127.0.0.1:4173/hmr', pagesUrl)).toBe(true);
+      expect(isAllowedWebSocketUrl('wss://127.0.0.1:4173/hmr', pagesUrl)).toBe(false);
+      expect(isAllowedWebSocketUrl('ws://example.com/socket', pagesUrl)).toBe(false);
+      expect(isAllowedWebSocketUrl('wss://example.com/socket', pagesUrl)).toBe(false);
+      expect(isAllowedWebSocketUrl('not-a-url', pagesUrl)).toBe(false);
+
+      expect(assertLoopbackUrl(`${pagesUrl}manifest.webmanifest`, pagesUrl)).toBe(
+        `${pagesUrl}manifest.webmanifest`,
+      );
+      expect(() => assertLoopbackUrl('https://example.com/manifest.webmanifest', pagesUrl)).toThrow(
+        /Blocked non-loopback URL/,
+      );
+      expect(() => assertLoopbackUrl('http://127.0.0.1:9999/manifest.webmanifest', pagesUrl)).toThrow(
+        /Blocked non-loopback URL/,
+      );
+      expect(() => assertLoopbackUrl('data:application/json,{}', pagesUrl)).toThrow(
+        /Blocked non-loopback URL/,
+      );
+      expect(() => assertLoopbackUrl('not-a-url', pagesUrl)).toThrow(/Blocked non-loopback URL/);
+    });
+
+    it('blocks non-loopback HTTP requests via CDP Fetch and records external WebSockets', async () => {
+      const listeners = new Map<string, (payload: Record<string, unknown>) => void>();
+      const sent: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
+      let detached = false;
+
+      const cdp: PuppeteerCdpSessionLike = {
+        on(event, handler) {
+          listeners.set(event, handler);
+        },
+        async send(method, params) {
+          sent.push({ method, params });
+          return {};
+        },
+        async detach() {
+          detached = true;
+        },
+      };
+
+      const guard = await installPuppeteerOfflineGuard(
+        { createCDPSession: async () => cdp },
+        pagesUrl,
+      );
+
+      expect(sent).toContainEqual({ method: 'Network.enable', params: undefined });
+      expect(sent).toContainEqual({
+        method: 'Fetch.enable',
+        params: { patterns: [{ urlPattern: '*', requestStage: 'Request' }] },
+      });
+
+      const onPaused = listeners.get('Fetch.requestPaused');
+      const onWs = listeners.get('Network.webSocketCreated');
+      expect(onPaused).toBeTypeOf('function');
+      expect(onWs).toBeTypeOf('function');
+
+      onPaused?.({ requestId: 'req-1', request: { url: `${pagesUrl}app.js` } });
+      onPaused?.({ requestId: 'req-2', request: { url: 'blob:http://127.0.0.1:4173/doc' } });
+      onPaused?.({ requestId: 'req-3', request: { url: 'https://cdn.example.com/script.js' } });
+      onWs?.({ url: 'ws://127.0.0.1:4173/local' });
+      onWs?.({ url: 'wss://telemetry.example.com/ws' });
+
+      expect(sent).toContainEqual({
+        method: 'Fetch.continueRequest',
+        params: { requestId: 'req-1' },
+      });
+      expect(sent).toContainEqual({
+        method: 'Fetch.continueRequest',
+        params: { requestId: 'req-2' },
+      });
+      expect(sent).toContainEqual({
+        method: 'Fetch.failRequest',
+        params: { requestId: 'req-3', errorReason: 'BlockedByClient' },
+      });
+
+      expect(guard.blockedUrls).toEqual([
+        'https://cdn.example.com/script.js',
+        'wss://telemetry.example.com/ws',
+      ]);
+      expect(() => guard.assertNoBlockedRequests()).toThrow(
+        /https:\/\/cdn\.example\.com\/script\.js.*wss:\/\/telemetry\.example\.com\/ws/,
+      );
+
+      await guard.dispose();
+      expect(sent).toContainEqual({ method: 'Fetch.disable', params: undefined });
+      expect(detached).toBe(true);
+    });
+
+    function createMockPwaPage(overrides: {
+      manifestHref?: string;
+      appleTouchIcon?: string;
+      getAppManifest?: () => Promise<Record<string, unknown>>;
+    } = {}) {
+      let detached = false;
+      const cdp: PuppeteerCdpSessionLike = {
+        on() {
+          return this;
+        },
+        async send(method) {
+          if (method === 'Page.getAppManifest') {
+            if (overrides.getAppManifest) {
+              return overrides.getAppManifest();
+            }
+            return { errors: [] };
+          }
+          return {};
+        },
+        async detach() {
+          detached = true;
+        },
+      };
+
+      let evaluateCount = 0;
+      const page: PuppeteerPageLike = {
+        async createCDPSession() {
+          return cdp;
+        },
+        async evaluate() {
+          evaluateCount += 1;
+          if (evaluateCount === 1) {
+            return {
+              supported: true,
+              scope: pagesUrl,
+              scriptURL: `${pagesUrl}sw.js`,
+              state: 'activated',
+              controlled: true,
+            } as never;
+          }
+          if (evaluateCount === 2) {
+            return {
+              viewport: 'width=device-width, initial-scale=1',
+              themeColor: '#ffffff',
+              manifestHref: overrides.manifestHref ?? 'manifest.webmanifest',
+              appleTouchIcon: overrides.appleTouchIcon ?? 'icons/apple-touch-icon.png',
+            } as never;
+          }
+          return {
+            cacheNames: ['katha-v1'],
+            totalEntries: 2,
+            outsideBase: 0,
+            missingCacheControl: 0,
+            hashedAssetsCount: 1,
+            hashedImmutableCount: 1,
+          } as never;
+        },
+        async goto() {
+          return undefined;
+        },
+        async $eval() {
+          return 'Katha' as never;
+        },
+      };
+
+      return { page, isDetached: () => detached };
+    }
+
+    function createManifestResponse(icons = [
+      { src: 'icons/icon-192.png', sizes: '192x192', purpose: 'any' },
+      { src: 'icons/icon-512.png', sizes: '512x512', purpose: 'any maskable' },
+    ]) {
+      return new Response(
+        JSON.stringify({
+          name: 'Katha',
+          short_name: 'Katha',
+          display: 'standalone',
+          start_url: '/katha/',
+          scope: '/katha/',
+          background_color: '#ffffff',
+          theme_color: '#ffffff',
+          icons,
+        }),
+        { status: 200, headers: { 'content-type': 'application/manifest+json' } },
+      );
+    }
+
+    it('rejects non-loopback manifest, icon, and apple-touch-icon URLs before calling fetch', async () => {
+      const manifestFetch = vi.fn<typeof fetch>();
+      const manifestMock = createMockPwaPage({
+        manifestHref: 'https://example.com/manifest.webmanifest',
+      });
+      await expect(
+        runPwaAudit(manifestMock.page, pagesUrl, { fetchImpl: manifestFetch }),
+      ).rejects.toThrow(/Blocked non-loopback URL.*https:\/\/example\.com\/manifest\.webmanifest/);
+      expect(manifestFetch).not.toHaveBeenCalled();
+      expect(manifestMock.isDetached()).toBe(true);
+
+      const iconFetch = vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url.endsWith('manifest.webmanifest')) {
+          return createManifestResponse([
+            { src: 'https://cdn.example.com/icon-192.png', sizes: '192x192', purpose: 'any' },
+          ]);
+        }
+        return new Response('ok', { status: 200 });
+      });
+      const iconMock = createMockPwaPage();
+      await expect(runPwaAudit(iconMock.page, pagesUrl, { fetchImpl: iconFetch })).rejects.toThrow(
+        /Blocked non-loopback URL.*https:\/\/cdn\.example\.com\/icon-192\.png/,
+      );
+      expect(iconFetch).toHaveBeenCalledTimes(1);
+      expect(iconMock.isDetached()).toBe(true);
+
+      const appleFetch = vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url.endsWith('manifest.webmanifest')) {
+          return createManifestResponse();
+        }
+        return new Response('ok', { status: 200 });
+      });
+      const appleMock = createMockPwaPage({
+        appleTouchIcon: 'https://cdn.example.com/apple-touch-icon.png',
+      });
+      await expect(
+        runPwaAudit(appleMock.page, pagesUrl, { fetchImpl: appleFetch }),
+      ).rejects.toThrow(
+        /Blocked non-loopback URL.*https:\/\/cdn\.example\.com\/apple-touch-icon\.png/,
+      );
+      expect(appleFetch).toHaveBeenCalledTimes(3);
+      expect(appleMock.isDetached()).toBe(true);
+    });
+
+    it('fails installable-manifest and surfaces the error when Page.getAppManifest rejects', async () => {
+      const fetchImpl = vi.fn<typeof fetch>(async (input) => {
+        const url = String(input);
+        if (url.endsWith('manifest.webmanifest')) {
+          return createManifestResponse();
+        }
+        return new Response('ok', { status: 200 });
+      });
+
+      const failingMock = createMockPwaPage({
+        getAppManifest: async () => {
+          throw new Error('Protocol error (Page.getAppManifest): manifest parse failed');
+        },
+      });
+
+      const result = await runPwaAudit(failingMock.page, pagesUrl, { fetchImpl });
+      const manifestCheck = result.checks.find((check) => check.id === 'installable-manifest');
+      expect(manifestCheck).toBeDefined();
+      expect(manifestCheck?.passed).toBe(false);
+      expect(manifestCheck?.score).toBe(0);
+      expect(manifestCheck?.detail).toContain('cdpErrors=1');
+      expect(manifestCheck?.detail).toContain(
+        'Page.getAppManifest failed: Protocol error (Page.getAppManifest): manifest parse failed',
+      );
+      expect(result.score).toBeLessThan(100);
+      expect(failingMock.isDetached()).toBe(true);
+
+      const passingMock = createMockPwaPage();
+      const passingResult = await runPwaAudit(passingMock.page, pagesUrl, { fetchImpl });
+      const passingCheck = passingResult.checks.find((check) => check.id === 'installable-manifest');
+      expect(passingCheck?.passed).toBe(true);
+      expect(passingResult.score).toBe(100);
     });
   });
 });

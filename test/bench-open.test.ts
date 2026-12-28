@@ -2,17 +2,26 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_MAX_MS,
   DEFAULT_RUNS,
+  HOST_RESOLVER_RULES_ARG,
   buildBenchOpenScoreMap,
   evaluateOpenThresholds,
+  installPlaywrightOfflineGuard,
+  installPuppeteerOfflineGuard,
+  isAllowedRequestUrl,
+  isAllowedWebSocketUrl,
   parseBenchOpenArgs,
   removeStaleScoreFile,
   runBenchOpen,
   writeBenchOpenScoreFile,
   type MetricStats,
+  type PlaywrightContextLike,
+  type PlaywrightRouteLike,
+  type PlaywrightWebSocketRouteLike,
+  type PuppeteerCdpSessionLike,
 } from '../scripts/bench-open.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
@@ -303,6 +312,169 @@ describe('scripts/bench-open.mjs', () => {
       });
       expect(res.status).toBe(1);
       expect(res.stderr).toMatch(/greater than 0/);
+    });
+  });
+
+  describe('offline network guards', () => {
+    const allowedOrigin = 'http://127.0.0.1:4173';
+    const pagesUrl = `${allowedOrigin}/katha/`;
+
+    it('filters loopback HTTP, local-protocol, and WebSocket URLs', () => {
+      expect(HOST_RESOLVER_RULES_ARG).toBe(
+        '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE [::1]',
+      );
+
+      expect(isAllowedRequestUrl(`${pagesUrl}assets/index.js`, pagesUrl)).toBe(true);
+      expect(isAllowedRequestUrl('about:blank', pagesUrl)).toBe(true);
+      expect(isAllowedRequestUrl('blob:http://127.0.0.1:4173/chapter', pagesUrl)).toBe(true);
+      expect(isAllowedRequestUrl('data:text/plain,hello', pagesUrl)).toBe(true);
+      expect(isAllowedRequestUrl('https://example.com/analytics.js', pagesUrl)).toBe(false);
+      expect(isAllowedRequestUrl('http://127.0.0.1:9999/other', pagesUrl)).toBe(false);
+      expect(isAllowedRequestUrl('invalid', pagesUrl)).toBe(false);
+
+      expect(isAllowedWebSocketUrl('ws://127.0.0.1:4173/socket', pagesUrl)).toBe(true);
+      expect(isAllowedWebSocketUrl('wss://127.0.0.1:4173/socket', pagesUrl)).toBe(false);
+      expect(isAllowedWebSocketUrl('ws://example.com/socket', pagesUrl)).toBe(false);
+      expect(isAllowedWebSocketUrl('wss://example.com/socket', pagesUrl)).toBe(false);
+    });
+
+    it('blocks non-loopback Playwright HTTP and WebSocket routes and reports blocked URLs', async () => {
+      let routeHandler: ((route: PlaywrightRouteLike) => Promise<void> | void) | null = null;
+      let wsHandler: ((ws: PlaywrightWebSocketRouteLike) => void) | null = null;
+
+      const context: PlaywrightContextLike = {
+        async route(pattern, handler) {
+          expect(pattern).toBe('**/*');
+          routeHandler = handler;
+        },
+        async routeWebSocket(pattern, handler) {
+          expect(pattern).toBe('**/*');
+          wsHandler = handler;
+        },
+      };
+
+      const guard = await installPlaywrightOfflineGuard(context, pagesUrl);
+      expect(routeHandler).toBeTypeOf('function');
+      expect(wsHandler).toBeTypeOf('function');
+
+      const makeRoute = (url: string) => {
+        const cont = vi.fn(async () => {});
+        const abort = vi.fn(async () => {});
+        const route: PlaywrightRouteLike = {
+          request: () => ({ url: () => url }),
+          continue: cont,
+          abort,
+        };
+        return { route, cont, abort };
+      };
+
+      const allowedReq = makeRoute(`${pagesUrl}index.html`);
+      const blobReq = makeRoute('blob:http://127.0.0.1:4173/ch1');
+      const blockedReq = makeRoute('https://external.example.com/font.woff2');
+
+      await routeHandler!(allowedReq.route);
+      await routeHandler!(blobReq.route);
+      await routeHandler!(blockedReq.route);
+
+      expect(allowedReq.cont).toHaveBeenCalledTimes(1);
+      expect(allowedReq.abort).not.toHaveBeenCalled();
+      expect(blobReq.cont).toHaveBeenCalledTimes(1);
+      expect(blockedReq.cont).not.toHaveBeenCalled();
+      expect(blockedReq.abort).toHaveBeenCalledWith('blockedbyclient');
+
+      const allowedWsConnect = vi.fn();
+      const allowedWsClose = vi.fn();
+      wsHandler!({
+        url: () => 'ws://127.0.0.1:4173/dev',
+        connectToServer: allowedWsConnect,
+        close: allowedWsClose,
+      });
+      expect(allowedWsConnect).toHaveBeenCalledTimes(1);
+      expect(allowedWsClose).not.toHaveBeenCalled();
+
+      const blockedWsConnect = vi.fn();
+      const blockedWsClose = vi.fn();
+      wsHandler!({
+        url: () => 'wss://external.example.com/live',
+        connectToServer: blockedWsConnect,
+        close: blockedWsClose,
+      });
+      expect(blockedWsConnect).not.toHaveBeenCalled();
+      expect(blockedWsClose).toHaveBeenCalledWith({
+        code: 1008,
+        reason: 'Blocked by bench-open offline guard',
+      });
+
+      expect(guard.blockedUrls).toEqual([
+        'https://external.example.com/font.woff2',
+        'wss://external.example.com/live',
+      ]);
+      expect(() => guard.assertNoBlockedRequests()).toThrow(
+        /https:\/\/external\.example\.com\/font\.woff2.*wss:\/\/external\.example\.com\/live/,
+      );
+    });
+
+    it('blocks non-loopback Puppeteer CDP requests and reports failures', async () => {
+      const listeners = new Map<string, (payload: Record<string, unknown>) => void>();
+      const sent: Array<{ method: string; params: Record<string, unknown> | undefined }> = [];
+      let detached = false;
+
+      const cdp: PuppeteerCdpSessionLike = {
+        on(event, handler) {
+          listeners.set(event, handler);
+        },
+        async send(method, params) {
+          sent.push({ method, params });
+          return {};
+        },
+        async detach() {
+          detached = true;
+        },
+      };
+
+      const guard = await installPuppeteerOfflineGuard(
+        { createCDPSession: async () => cdp },
+        pagesUrl,
+      );
+
+      expect(sent).toContainEqual({ method: 'Network.enable', params: undefined });
+      expect(sent).toContainEqual({
+        method: 'Fetch.enable',
+        params: { patterns: [{ urlPattern: '*', requestStage: 'Request' }] },
+      });
+
+      listeners.get('Fetch.requestPaused')?.({
+        requestId: 'r-ok',
+        request: { url: `${pagesUrl}sw.js` },
+      });
+      listeners.get('Fetch.requestPaused')?.({
+        requestId: 'r-bad',
+        request: { url: 'https://beacon.example.com/ping' },
+      });
+      listeners.get('Network.webSocketCreated')?.({
+        url: 'wss://beacon.example.com/ws',
+      });
+
+      expect(sent).toContainEqual({
+        method: 'Fetch.continueRequest',
+        params: { requestId: 'r-ok' },
+      });
+      expect(sent).toContainEqual({
+        method: 'Fetch.failRequest',
+        params: { requestId: 'r-bad', errorReason: 'BlockedByClient' },
+      });
+
+      expect(guard.blockedUrls).toEqual([
+        'https://beacon.example.com/ping',
+        'wss://beacon.example.com/ws',
+      ]);
+      expect(() => guard.assertNoBlockedRequests()).toThrow(
+        /https:\/\/beacon\.example\.com\/ping.*wss:\/\/beacon\.example\.com\/ws/,
+      );
+
+      await guard.dispose();
+      expect(sent).toContainEqual({ method: 'Fetch.disable', params: undefined });
+      expect(detached).toBe(true);
     });
   });
 });

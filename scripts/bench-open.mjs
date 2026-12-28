@@ -38,6 +38,117 @@ const JSON_REPORT_PATH = join(REPORTS_DIR, 'bench-open.json');
 export const DEFAULT_RUNS = 5;
 export const DEFAULT_MAX_MS = 1000;
 export const DEFAULT_SCORE_FILE = join(REPO_ROOT, '.scores', 'bench-open.json');
+export const HOST_RESOLVER_RULES_ARG =
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE [::1]';
+
+const ALLOWED_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
+
+export function isAllowedRequestUrl(rawUrl, allowedOrigin) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (ALLOWED_PROTOCOLS.has(parsed.protocol)) return true;
+    const expectedOrigin = new URL(allowedOrigin).origin;
+    return parsed.origin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedWebSocketUrl(rawUrl, allowedOrigin) {
+  try {
+    const parsed = new URL(rawUrl);
+    const allowed = new URL(allowedOrigin);
+    return parsed.protocol === 'ws:' && parsed.host === allowed.host;
+  } catch {
+    return false;
+  }
+}
+
+export async function installPlaywrightOfflineGuard(context, allowedOrigin) {
+  const blockedUrls = [];
+
+  await context.route('**/*', async (route) => {
+    const reqUrl = route.request().url();
+    if (isAllowedRequestUrl(reqUrl, allowedOrigin)) {
+      await route.continue();
+      return;
+    }
+    blockedUrls.push(reqUrl);
+    await route.abort('blockedbyclient');
+  });
+
+  await context.routeWebSocket('**/*', (ws) => {
+    const wsUrl = ws.url();
+    if (isAllowedWebSocketUrl(wsUrl, allowedOrigin)) {
+      ws.connectToServer();
+      return;
+    }
+    blockedUrls.push(wsUrl);
+    void ws.close({ code: 1008, reason: 'Blocked by bench-open offline guard' });
+  });
+
+  return {
+    blockedUrls,
+    assertNoBlockedRequests() {
+      if (blockedUrls.length > 0) {
+        throw new Error(`Blocked outbound network request(s): ${blockedUrls.join(', ')}`);
+      }
+    },
+  };
+}
+
+export async function installPuppeteerOfflineGuard(page, allowedOrigin) {
+  const cdp = await page.createCDPSession();
+  const blockedUrls = [];
+
+  cdp.on('Fetch.requestPaused', (event) => {
+    const reqUrl = event.request?.url ?? '';
+    if (isAllowedRequestUrl(reqUrl, allowedOrigin)) {
+      void cdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
+      return;
+    }
+    blockedUrls.push(reqUrl);
+    void cdp
+      .send('Fetch.failRequest', {
+        requestId: event.requestId,
+        errorReason: 'BlockedByClient',
+      })
+      .catch(() => {});
+  });
+
+  cdp.on('Network.webSocketCreated', (event) => {
+    const wsUrl = event.url ?? '';
+    if (!isAllowedWebSocketUrl(wsUrl, allowedOrigin)) {
+      blockedUrls.push(wsUrl);
+    }
+  });
+
+  await cdp.send('Network.enable');
+  await cdp.send('Fetch.enable', {
+    patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+  });
+
+  return {
+    blockedUrls,
+    assertNoBlockedRequests() {
+      if (blockedUrls.length > 0) {
+        throw new Error(`Blocked outbound network request(s): ${blockedUrls.join(', ')}`);
+      }
+    },
+    async dispose() {
+      try {
+        await cdp.send('Fetch.disable');
+      } catch {
+        // Ignore if CDP session is already closed
+      }
+      try {
+        await cdp.detach();
+      } catch {
+        // Ignore if CDP session is already closed
+      }
+    },
+  };
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -590,6 +701,7 @@ async function benchmarkColdAndReopen(chromiumPath, pagesUrl, epubPath, runs) {
       '--disable-setuid-sandbox',
       '--disable-dev-shm-usage',
       '--disable-gpu',
+      HOST_RESOLVER_RULES_ARG,
     ],
   });
 
@@ -597,49 +709,54 @@ async function benchmarkColdAndReopen(chromiumPath, pagesUrl, epubPath, runs) {
     for (let i = 0; i < runs; i++) {
       // Fresh context per run so IndexedDB and caches start clean for cold import
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-      const page = await context.newPage();
-      await page.goto(pagesUrl, { waitUntil: 'load' });
-      await page.waitForSelector('#epub-file-input', { state: 'attached', timeout: 15_000 });
+      try {
+        const offlineGuard = await installPlaywrightOfflineGuard(context, pagesUrl);
+        const page = await context.newPage();
+        await page.goto(pagesUrl, { waitUntil: 'load' });
+        await page.waitForSelector('#epub-file-input', { state: 'attached', timeout: 15_000 });
 
-      // 1) Cold import of 1 MB EPUB
-      await page.setInputFiles('#epub-file-input', epubPath);
-      const coldMs = await waitForFirstPageMarkAndReadable(
-        page,
-        BENCH_BOOK_TITLE,
-        BENCH_FIRST_PAGE_SNIPPET,
-      );
-      coldRuns.push(coldMs);
+        // 1) Cold import of 1 MB EPUB
+        await page.setInputFiles('#epub-file-input', epubPath);
+        const coldMs = await waitForFirstPageMarkAndReadable(
+          page,
+          BENCH_BOOK_TITLE,
+          BENCH_FIRST_PAGE_SNIPPET,
+        );
+        coldRuns.push(coldMs);
 
-      // Ensure the book is persisted in IndexedDB before returning to the library for reopen
-      await page.waitForFunction(
-        () => {
-          const status = document.getElementById('status-region');
-          return Boolean(status?.textContent?.includes('saved to your library'));
-        },
-        null,
-        { timeout: 15_000 },
-      );
+        // Ensure the book is persisted in IndexedDB before returning to the library for reopen
+        await page.waitForFunction(
+          () => {
+            const status = document.getElementById('status-region');
+            return Boolean(status?.textContent?.includes('saved to your library'));
+          },
+          null,
+          { timeout: 15_000 },
+        );
 
-      // Return to library view
-      await page.click('#back-to-library');
-      const openBookBtn = page
-        .locator(`#book-list button[data-action="read"][aria-label="Read ${BENCH_BOOK_TITLE}"]`)
-        .first();
-      await openBookBtn.waitFor({ state: 'visible', timeout: 15_000 });
+        // Return to library view
+        await page.click('#back-to-library');
+        const openBookBtn = page
+          .locator(`#book-list button[data-action="read"][aria-label="Read ${BENCH_BOOK_TITLE}"]`)
+          .first();
+        await openBookBtn.waitFor({ state: 'visible', timeout: 15_000 });
 
-      // 2) Reopen 1 MB EPUB from IndexedDB library
-      await openBookBtn.click();
-      const reopenMs = await waitForFirstPageMarkAndReadable(
-        page,
-        BENCH_BOOK_TITLE,
-        BENCH_FIRST_PAGE_SNIPPET,
-      );
-      reopenRuns.push(reopenMs);
+        // 2) Reopen 1 MB EPUB from IndexedDB library
+        await openBookBtn.click();
+        const reopenMs = await waitForFirstPageMarkAndReadable(
+          page,
+          BENCH_BOOK_TITLE,
+          BENCH_FIRST_PAGE_SNIPPET,
+        );
+        reopenRuns.push(reopenMs);
 
-      await context.close();
-      console.log(
-        `  Run ${i + 1}/${runs}: cold=${coldMs.toFixed(1)} ms, reopen=${reopenMs.toFixed(1)} ms`,
-      );
+        offlineGuard.assertNoBlockedRequests();
+        console.log(
+          `  Run ${i + 1}/${runs}: cold=${coldMs.toFixed(1)} ms, reopen=${reopenMs.toFixed(1)} ms`,
+        );
+      } finally {
+        await context.close();
+      }
     }
   } finally {
     await browser.close();
@@ -665,10 +782,13 @@ async function benchmarkLighthouseOpenBook(chromiumPath, pagesUrl, epubPath, run
         '--disable-setuid-sandbox',
         '--disable-dev-shm-usage',
         '--disable-gpu',
+        HOST_RESOLVER_RULES_ARG,
       ],
     });
+    let offlineGuard = null;
     try {
       const page = await browser.newPage();
+      offlineGuard = await installPuppeteerOfflineGuard(page, pagesUrl);
       await page.goto(pagesUrl, { waitUntil: 'load' });
       await page.waitForSelector('#epub-file-input', { timeout: 15_000 });
 
@@ -704,6 +824,7 @@ async function benchmarkLighthouseOpenBook(chromiumPath, pagesUrl, epubPath, run
       await flow.endTimespan();
 
       const flowResult = await flow.createFlowResult();
+      offlineGuard.assertNoBlockedRequests();
       const lhr = flowResult.steps[0].lhr;
       const perfScore = Math.round((lhr.categories.performance.score ?? 0) * 100);
       const tbtMs = lhr.audits['total-blocking-time']?.numericValue ?? 0;
@@ -717,6 +838,9 @@ async function benchmarkLighthouseOpenBook(chromiumPath, pagesUrl, epubPath, run
         `  Lighthouse timespan ${i + 1}/${runs}: perf=${perfScore}, TBT=${tbtMs.toFixed(0)} ms, CLS=${cls.toFixed(3)}`,
       );
     } finally {
+      if (offlineGuard) {
+        await offlineGuard.dispose();
+      }
       await browser.close();
     }
   }
