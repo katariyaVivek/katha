@@ -11,6 +11,7 @@ import {
   createCssHexEscapeCommentEpub,
   createCssQuoteDesyncBypassEpub,
   createCssUnquotedUrlBadTokenBypassEpub,
+  createEncodedXmlStylesheetPiEpub,
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
   createExternalOpfUriEpub,
@@ -287,6 +288,11 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       fileName: 'css-unquoted-url-bad-token-bypass.epub',
       build: createCssUnquotedUrlBadTokenBypassEpub,
     },
+    {
+      name: 'createEncodedXmlStylesheetPiEpub (XML character-reference-encoded remote <?xml-stylesheet type="text/css"?> prolog directives)',
+      fileName: 'encoded-xml-stylesheet-pi.epub',
+      build: createEncodedXmlStylesheetPiEpub,
+    },
   ];
 
   for (const fixture of hostileFixtures) {
@@ -455,7 +461,13 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
         while (topNode) {
           if (topNode.nodeType === Node.PROCESSING_INSTRUCTION_NODE) {
             const val = topNode.nodeValue ?? '';
-            if (topNode.nodeName !== 'xml-stylesheet' || /text\/xsl/i.test(val) || !/type\s*=\s*["']text\/css["']/i.test(val)) {
+            if (
+              topNode.nodeName !== 'xml-stylesheet' ||
+              /text\/xsl/i.test(val) ||
+              !/type\s*=\s*["']text\/css["']/i.test(val) ||
+              /evil\.example/i.test(val) ||
+              /&#/.test(val)
+            ) {
               xsltProcessingInstructions.push(`${topNode.nodeName}:${val}`);
             }
           }

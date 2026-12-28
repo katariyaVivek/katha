@@ -2179,6 +2179,33 @@ export function createCssUnquotedUrlBadTokenBypassEpub(): Buffer {
   return buildZipBuffer(buildMinimalEpubEntries(chapter));
 }
 
+/**
+ * SEC-02 fixture: structurally valid EPUB containing `<?xml-stylesheet type="text/css"?>`
+ * processing instructions in the chapter XML prolog whose remote `href` values use XML
+ * numeric character references (decimal/hex `https:`, `http:`, `//`, `\\`, encoded colon,
+ * and encoded control characters) to bypass raw-string URI scheme checks ahead of `<head>` CSP.
+ */
+export function createEncodedXmlStylesheetPiEpub(): Buffer {
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet type="text/css" href="&#104;ttps://evil.example/pi-dec-https.css"?>
+<?xml-stylesheet type="text/css" href="&#x68;ttp://evil.example/pi-hex-http.css"?>
+<?xml-stylesheet type="text/css" href="&#47;&#47;evil.example/pi-dec-proto-rel.css"?>
+<?xml-stylesheet type="text/css" href="&#x5c;&#x5c;evil.example/pi-hex-backslash.css"?>
+<?xml-stylesheet type="text/css" href="https&#58;//evil.example/pi-dec-colon.css"?>
+<?xml-stylesheet type="text/css" href="ht&#x09;tps://evil.example/pi-hex-tab.css"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Chapter 1</title>
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p>Encoded xml-stylesheet processing instruction bypass fixture.</p>
+  </body>
+</html>
+`;
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2666,5 +2693,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Unquoted CSS url(...) bad-url-token quotes desynchronizing same-line remote url(), image-set(), src(), @import, expression(), inline styles, and SVG attributes',
     expectArchiveValid: true,
     build: createCssUnquotedUrlBadTokenBypassEpub,
+  },
+  {
+    id: 'encoded-xml-stylesheet-pi',
+    invariantId: 'SEC-02',
+    threatCategory: 'XML character-reference-encoded remote <?xml-stylesheet type="text/css"?> processing instructions in chapter prolog',
+    expectArchiveValid: true,
+    build: createEncodedXmlStylesheetPiEpub,
   },
 ];

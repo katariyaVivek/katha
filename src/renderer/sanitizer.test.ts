@@ -1766,6 +1766,93 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(result.content).not.toContain('custom-pi');
   });
 
+  it('decodes XML character references and predefined entities in xml-stylesheet PIs and fails closed on malformed or unsafe references', () => {
+    const head = new FakeElement('head');
+    const body = new FakeElement('body');
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+
+    const pis = [
+      // Decimal & hex character references encoding remote/protocol-relative schemes
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#104;ttps://evil.example/dec-https.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#x68;ttps://evil.example/hex-https.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#104;ttp://evil.example/dec-http.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#x68;ttp://evil.example/hex-http.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#47;&#47;evil.example/dec-proto-rel.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#x2f;&#x2f;evil.example/hex-proto-rel.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#92;&#92;evil.example/dec-backslash.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#x5c;&#x5c;evil.example/hex-backslash.css"'),
+      // Encoded colon and encoded control/whitespace characters
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="https&#58;//evil.example/dec-colon.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="https&#x3a;//evil.example/hex-colon.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#x09;https://evil.example/leading-tab.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="ht&#x09;tps://evil.example/mid-tab.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="ht&#10;tps://evil.example/mid-lf.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="ht&#13;tps://evil.example/mid-cr.css"'),
+      // Encoded unsafe type attribute
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/&#x78;sl" href="local-xsl.css"'),
+      // Malformed / unknown entities, bare ampersands, unclosed references, invalid code points
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="https&colon;//evil.example/unknown-ent.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="local.css?a=1&b=2"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="local.css?a=1&amp"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="local&#104"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#0;zero-dec.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#x0;zero-hex.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#xd800;surrogate-low.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#xdfff;surrogate-high.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#x110000;out-of-range-hex.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#1114112;out-of-range-dec.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&toString;proto.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" title="&unknown;" href="bad-title-attr.css"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#x20;&#x09;"'),
+      // Safe local and blob: stylesheet URIs (including &amp; and single-pass non-recursive decoding)
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="styles/book.css?v=1&amp;theme=day"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="blob:http://localhost:4173/safe.css?a=1&amp;b=2"'),
+      new FakeProcessingInstruction('xml-stylesheet', 'type="text/css" href="&#38;#104;relative-literal.css"'),
+    ];
+    const fakeDoc = new FakeDocument(root, head, { processingInstructions: pis });
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          return fakeDoc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    expect(result.content).toContain('<?xml-stylesheet type="text/css" href="styles/book.css?v=1&amp;theme=day"?>');
+    expect(result.content).toContain(
+      '<?xml-stylesheet type="text/css" href="blob:http://localhost:4173/safe.css?a=1&amp;b=2"?>',
+    );
+    expect(result.content).toContain('<?xml-stylesheet type="text/css" href="&#38;#104;relative-literal.css"?>');
+
+    expect(result.content).not.toContain('evil.example');
+    expect(result.content).not.toContain('local-xsl.css');
+    expect(result.content).not.toContain('a=1&b=2');
+    expect(result.content).not.toContain('a=1&amp"');
+    expect(result.content).not.toContain('local&#104');
+    expect(result.content).not.toContain('zero-dec.css');
+    expect(result.content).not.toContain('zero-hex.css');
+    expect(result.content).not.toContain('surrogate-low.css');
+    expect(result.content).not.toContain('surrogate-high.css');
+    expect(result.content).not.toContain('out-of-range-hex.css');
+    expect(result.content).not.toContain('out-of-range-dec.css');
+    expect(result.content).not.toContain('proto.css');
+    expect(result.content).not.toContain('bad-title-attr.css');
+    expect(result.content).not.toContain('&#x20;&#x09;');
+  });
+
   it('wraps standalone image/svg+xml spine items in XHTML with <head> CSP and reset CSS while keeping subresource SVGs as image/svg+xml', async () => {
     const createdBlobs: Array<{ url: string; blob: Blob }> = [];
     const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
