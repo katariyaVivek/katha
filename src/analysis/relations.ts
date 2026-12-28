@@ -628,7 +628,7 @@ const KIND_ORDER: Record<CharacterRelationKind, number> = {
 };
 
 const ANONYMOUS_DEMOGRAPHIC_ROLE_RE =
-  /^the\s+(?:(?:old|young|little|big|small|tall|short|fat|thin|elder|elderly|blind|deaf|poor|dark|fair|strange|new|other|first|second|third)\s+)?(?:man|woman|girl|boy|lady|gentleman|child|baby|youth|fellow|visitor|guest|traveller|traveler|passenger)$/i;
+  /^the\s+(?:(?:old|young|little|big|small|tall|short|fat|thin|elder|elderly|blind|deaf|poor|dark|fair|strange|new|other|first|second|third)\s+(?:man|woman|girl|boy|lady|gentleman|lord|child|baby|youth|fellow|visitor|guest|traveller|traveler|passenger)|(?:man|woman|girl|boy|lady|gentleman|child|baby|youth|fellow|visitor|guest|traveller|traveler|passenger|englishman|englishwoman|frenchman|frenchwoman|irishman|scotsman|german|russian|italian|spaniard|american|indian|pole|turk|greek|dutchman|swiss|dane|swede))$/i;
 
 const SAINT_PREFIX_RE = /^(?:st\.?|saint)\s+/i;
 
