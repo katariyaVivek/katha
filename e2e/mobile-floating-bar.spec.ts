@@ -421,4 +421,128 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
     await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
     await expect(page.locator('#reader-chrome-toggle')).toBeFocused();
   });
+
+  test('keeps floating bar clear of footer controls and responds to --visual-viewport-height at 640x360', async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width: 640, height: 360 });
+    await openMobileBook(page);
+
+    const floatingBar = page.getByRole('toolbar', { name: 'Reader actions' });
+    const footer = page.getByRole('navigation', { name: 'Reading navigation' });
+    await expect(floatingBar).toBeVisible();
+    await expect(footer).toBeVisible();
+
+    // 1. Floating bar clears .reader-nav-group and .reader-viewport with zero overlap
+    const geometry = await page.evaluate(() => {
+      const bar = document.getElementById('reader-floating-bar')!;
+      const navGroup = document.querySelector('.reader-nav-group')!;
+      const viewport = document.getElementById('reader-viewport')!;
+      const main = document.querySelector('main.is-reading')!;
+      const barRect = bar.getBoundingClientRect();
+      const navRect = navGroup.getBoundingClientRect();
+      const vpRect = viewport.getBoundingClientRect();
+      const mainStyle = getComputedStyle(main);
+      return {
+        docScrollWidth: document.documentElement.scrollWidth,
+        barTop: barRect.top,
+        barBottom: barRect.bottom,
+        navBottom: navRect.bottom,
+        vpBottom: vpRect.bottom,
+        mainHeight: Number.parseFloat(mainStyle.height),
+      };
+    });
+
+    expect(geometry.docScrollWidth).toBeLessThanOrEqual(640);
+    expect(geometry.barBottom).toBeLessThanOrEqual(360);
+    expect(geometry.barTop).toBeGreaterThanOrEqual(geometry.navBottom);
+    expect(geometry.barTop).toBeGreaterThanOrEqual(geometry.vpBottom);
+
+    // 2. Safe-area bottom inset stays additive in .reader-footer and shifts floating bar upward
+    const beforeSafeArea = await page.evaluate(() => ({
+      barTop: document.getElementById('reader-floating-bar')!.getBoundingClientRect().top,
+      navBottom: document.querySelector('.reader-nav-group')!.getBoundingClientRect().bottom,
+      footerPaddingBottom: Number.parseFloat(getComputedStyle(document.querySelector('.reader-footer')!).paddingBottom),
+    }));
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--reader-safe-area-bottom', '24px');
+    });
+    const afterSafeArea = await page.evaluate(() => ({
+      barTop: document.getElementById('reader-floating-bar')!.getBoundingClientRect().top,
+      navBottom: document.querySelector('.reader-nav-group')!.getBoundingClientRect().bottom,
+      footerPaddingBottom: Number.parseFloat(getComputedStyle(document.querySelector('.reader-footer')!).paddingBottom),
+    }));
+    expect(afterSafeArea.footerPaddingBottom - beforeSafeArea.footerPaddingBottom).toBeGreaterThanOrEqual(20);
+    expect(afterSafeArea.barTop).toBeGreaterThanOrEqual(afterSafeArea.navBottom);
+    await page.evaluate(() => {
+      document.documentElement.style.removeProperty('--reader-safe-area-bottom');
+    });
+
+    // 3. Paginated .reader-chrome-toggle stays inside 360px height and clear of .reader-footer and .reader-floating-bar
+    await selectReadingLayout(page, 'paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+    const chromeToggle = page.locator('#reader-chrome-toggle');
+    await expect(chromeToggle).toBeVisible();
+    const toggleGeometry = await page.evaluate(() => {
+      const toggleRect = document.getElementById('reader-chrome-toggle')!.getBoundingClientRect();
+      const footerRect = document.querySelector('.reader-footer')!.getBoundingClientRect();
+      const barRect = document.getElementById('reader-floating-bar')!.getBoundingClientRect();
+      return {
+        toggleTop: toggleRect.top,
+        toggleBottom: toggleRect.bottom,
+        footerTop: footerRect.top,
+        barTop: barRect.top,
+      };
+    });
+    expect(toggleGeometry.toggleTop).toBeGreaterThanOrEqual(0);
+    expect(toggleGeometry.toggleBottom).toBeLessThanOrEqual(toggleGeometry.footerTop + 1);
+    expect(toggleGeometry.toggleBottom).toBeLessThanOrEqual(toggleGeometry.barTop);
+
+    // 4. .reader-more-menu fits inside 360px height without clipping or overlapping .reader-floating-bar
+    await openMoreMenu(page);
+    const moreMenu = page.locator('#reader-more-menu');
+    await expect(moreMenu).toBeVisible();
+    const menuGeometry = await page.evaluate(() => {
+      const menuRect = document.getElementById('reader-more-menu')!.getBoundingClientRect();
+      const barRect = document.getElementById('reader-floating-bar')!.getBoundingClientRect();
+      return {
+        menuTop: menuRect.top,
+        menuBottom: menuRect.bottom,
+        barTop: barRect.top,
+      };
+    });
+    expect(menuGeometry.menuTop).toBeGreaterThanOrEqual(0);
+    expect(menuGeometry.menuBottom).toBeLessThanOrEqual(menuGeometry.barTop);
+    await page.keyboard.press('Escape');
+    await expect(moreMenu).toBeHidden();
+
+    // 5. Updating --visual-viewport-height (virtual keyboard resize) shrinks main.is-reading computed height
+    const initialMainHeight = await page.evaluate(() =>
+      Number.parseFloat(getComputedStyle(document.querySelector('main.is-reading')!).height),
+    );
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--visual-viewport-height', '220px');
+    });
+    const shrunkMainHeight = await page.evaluate(() =>
+      Number.parseFloat(getComputedStyle(document.querySelector('main.is-reading')!).height),
+    );
+    expect(shrunkMainHeight).toBeLessThan(initialMainHeight - 100);
+    expect(shrunkMainHeight).toBeLessThanOrEqual(220);
+    expect(shrunkMainHeight).toBeGreaterThanOrEqual(210);
+    await page.evaluate(() => {
+      document.documentElement.style.removeProperty('--visual-viewport-height');
+    });
+
+    // 6. Accessibility check at 640x360
+    await selectReadingLayout(page, 'scrolled');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'scrolled');
+    await page.mouse.click(0, 0);
+    await checkAccessibility(page, testInfo, {
+      name: 'mobile floating bar short viewport (640x360)',
+      viewport: { width: 640, height: 360 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+  });
 });

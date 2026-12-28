@@ -1,5 +1,20 @@
-import { analyzeStory } from './index';
+import { splitPrefixIntoChapters } from './chapters';
+import { analyzeStoryWithQuotations } from './index';
+import type { DetectMatterOptions } from './matter';
+import { buildStoryTimeline, type StoryTimeline } from './timeline';
 import type { StoryAnalysisResult, TextSpan } from './types';
+import {
+  buildWhosWhoCharacters,
+  buildWhosWhoFamilyTree,
+  computeSectionPrefixStarts,
+  type WhosWhoCharacter,
+  type WhosWhoFamilyTree,
+} from './whos-who';
+
+export interface AnalysisWorkerSectionInfo {
+  readonly index: number;
+  readonly title?: string | undefined;
+}
 
 export interface AnalysisWorkerRequest {
   readonly requestId: number;
@@ -7,11 +22,16 @@ export interface AnalysisWorkerRequest {
   readonly authors?: readonly string[] | undefined;
   readonly bookTitle?: string | undefined;
   readonly excludedRanges?: readonly TextSpan[] | undefined;
+  readonly prefixSections?: readonly string[] | undefined;
+  readonly sectionInfos?: readonly AnalysisWorkerSectionInfo[] | undefined;
 }
 
 export interface AnalysisWorkerResponse {
   readonly requestId: number;
   readonly result?: StoryAnalysisResult;
+  readonly characters?: readonly WhosWhoCharacter[];
+  readonly familyTree?: WhosWhoFamilyTree;
+  readonly timeline?: StoryTimeline;
   readonly error?: string;
 }
 
@@ -31,12 +51,57 @@ workerScope.addEventListener('message', (event) => {
     return;
   }
   try {
-    const result = analyzeStory({
-      text: payload.text,
+    const matterOptions: DetectMatterOptions = {
       ...(payload.authors !== undefined ? { authors: payload.authors } : {}),
       ...(payload.bookTitle !== undefined ? { bookTitle: payload.bookTitle } : {}),
       ...(payload.excludedRanges !== undefined ? { excludedRanges: payload.excludedRanges } : {}),
+    };
+    const { result, extractedQuotations } = analyzeStoryWithQuotations({
+      text: payload.text,
+      ...matterOptions,
     });
+
+    if (payload.prefixSections !== undefined && payload.sectionInfos !== undefined) {
+      const chapterSpans = splitPrefixIntoChapters(
+        payload.prefixSections,
+        payload.sectionInfos,
+        matterOptions,
+      );
+      const sectionPrefixStarts = computeSectionPrefixStarts(payload.prefixSections);
+      const precomputed = { chapterSpans, sectionPrefixStarts };
+      const characters = buildWhosWhoCharacters(
+        result,
+        payload.prefixSections,
+        payload.sectionInfos,
+        matterOptions,
+        precomputed,
+      );
+      const familyTree = buildWhosWhoFamilyTree(
+        result,
+        payload.prefixSections,
+        payload.sectionInfos,
+        matterOptions,
+        precomputed,
+      );
+      const timeline = buildStoryTimeline({
+        prefixSections: payload.prefixSections,
+        sectionInfos: payload.sectionInfos,
+        analysisResult: result,
+        ...matterOptions,
+        chapterSpans,
+        sectionPrefixStarts,
+        extractedQuotations,
+      });
+      workerScope.postMessage({
+        requestId: payload.requestId,
+        result,
+        characters,
+        familyTree,
+        timeline,
+      });
+      return;
+    }
+
     workerScope.postMessage({ requestId: payload.requestId, result });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Story analysis failed.';

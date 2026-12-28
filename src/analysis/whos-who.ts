@@ -1,4 +1,3 @@
-import type { SectionInfo } from '../renderer/contract';
 import { splitPrefixIntoChapters, type ChapterSpan } from './chapters';
 import {
   buildFamilyTree,
@@ -121,8 +120,13 @@ function clampSectionTitle(value: string, maxLength: number): string {
   return trimmed.slice(0, end).trimEnd();
 }
 
+export interface WhosWhoSectionInfo {
+  readonly index: number;
+  readonly title?: string | undefined;
+}
+
 function resolveSectionTitle(
-  sections: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  sections: readonly WhosWhoSectionInfo[],
   sectionIndex: number,
 ): string {
   const rawTitle = sections[sectionIndex]?.title;
@@ -135,7 +139,12 @@ function resolveSectionTitle(
   return `Section ${sectionIndex + 1}`;
 }
 
-function computeSectionPrefixStarts(prefixSections: readonly string[]): number[] {
+export interface PrecomputedChapterLayout {
+  readonly chapterSpans?: readonly ChapterSpan[] | undefined;
+  readonly sectionPrefixStarts?: readonly number[] | undefined;
+}
+
+export function computeSectionPrefixStarts(prefixSections: readonly string[]): number[] {
   const starts: number[] = [];
   let cursor = 0;
   for (let i = 0; i < prefixSections.length; i += 1) {
@@ -149,7 +158,7 @@ function mapPrefixOffsetWithChapters(
   chapterSpans: readonly ChapterSpan[],
   sectionPrefixStarts: readonly number[],
   prefixSections: readonly string[],
-  sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  sectionInfos: readonly WhosWhoSectionInfo[],
   offset: number,
 ): CharacterAppearanceLocation {
   if (prefixSections.length === 0) {
@@ -222,7 +231,7 @@ function mapPrefixOffsetWithChapters(
  */
 export function mapPrefixOffsetToLocation(
   prefixSections: readonly string[],
-  sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  sectionInfos: readonly WhosWhoSectionInfo[],
   offset: number,
   matterOptions?: DetectMatterOptions,
 ): CharacterAppearanceLocation {
@@ -358,11 +367,15 @@ function curateRelationsForCharacter(
 export function buildWhosWhoCharacters(
   result: StoryAnalysisResult,
   prefixSections: readonly string[],
-  sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  sectionInfos: readonly WhosWhoSectionInfo[],
   matterOptions?: DetectMatterOptions,
+  precomputed?: PrecomputedChapterLayout,
 ): WhosWhoCharacter[] {
-  const chapterSpans = splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
-  const sectionPrefixStarts = computeSectionPrefixStarts(prefixSections);
+  const chapterSpans =
+    precomputed?.chapterSpans ??
+    splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
+  const sectionPrefixStarts =
+    precomputed?.sectionPrefixStarts ?? computeSectionPrefixStarts(prefixSections);
   const resolveOffset = (offset: number): CharacterAppearanceLocation =>
     mapPrefixOffsetWithChapters(
       chapterSpans,
@@ -452,11 +465,15 @@ function attachFamilyPassages(
 export function buildWhosWhoFamilyTree(
   result: StoryAnalysisResult,
   prefixSections: readonly string[],
-  sectionInfos: readonly Pick<SectionInfo, 'index' | 'title'>[],
+  sectionInfos: readonly WhosWhoSectionInfo[],
   matterOptions?: DetectMatterOptions,
+  precomputed?: PrecomputedChapterLayout,
 ): WhosWhoFamilyTree {
-  const chapterSpans = splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
-  const sectionPrefixStarts = computeSectionPrefixStarts(prefixSections);
+  const chapterSpans =
+    precomputed?.chapterSpans ??
+    splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
+  const sectionPrefixStarts =
+    precomputed?.sectionPrefixStarts ?? computeSectionPrefixStarts(prefixSections);
   const tree = buildFamilyTree(result);
   return attachFamilyPassages(tree, (link) =>
     mapPrefixOffsetWithChapters(

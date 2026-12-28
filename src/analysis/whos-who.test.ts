@@ -2,10 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { EMPTY_AI_BOOK_CORRECTIONS } from '../ai/corrections-types';
 import { mergeAiAnalysisWithRules } from '../ai/story-refinement';
 import { createStoryAnalysisRunner } from './analysis-runner';
-import { analyzeStory } from './index';
+import {
+  analyzeStory,
+  analyzeStoryWithQuotations,
+  buildStoryTimeline,
+  splitPrefixIntoChapters,
+} from './index';
 import {
   buildWhosWhoCharacters,
+  buildWhosWhoFamilyTree,
   computeCharacterImportance,
+  computeSectionPrefixStarts,
   findCharacterBySelectedName,
   mapPrefixOffsetToLocation,
   normalizeNameQuery,
@@ -358,5 +365,73 @@ describe("Who's who analysis helpers", () => {
     const jimUser = mergedUser.characters.find((c) => c.id === jimRule.id)!;
     expect(jimUser.descriptionSource).toBe('user');
     expect(jimUser.descriptionSoFar).toBe('The young narrator at the Admiral Benbow inn.');
+  });
+
+  it('produces identical characters, family tree, and timeline when reusing precomputed chapterSpans, sectionPrefixStarts, and extractedQuotations', () => {
+    const ch1 = [
+      'Jim Hawkins watched Billy Bones pace the inn.',
+      'Jim Hawkins greeted his mother Sarah Hawkins by the hearth.',
+      '"Bring rum, Jim," said Billy Bones.',
+      '"Right away," replied Jim Hawkins while Dr. Livesey arrived.',
+    ].join('\n');
+    const ch2 = [
+      'Later, Dr. Livesey met Squire Trelawney at the harbor.',
+      '"Welcome aboard, Jim Hawkins," said Long John Silver.',
+      'Squire Trelawney departed with Jim Hawkins at dawn.',
+    ].join('\n');
+
+    const prefixSections = [ch1, ch2];
+    const bookSections = [
+      { index: 0, id: 'ch1', title: 'Chapter 1: At the Benbow Inn' },
+      { index: 1, id: 'ch2', title: 'Chapter 2: At the Bristol Docks' },
+    ];
+    const matterOptions = { authors: ['Robert Louis Stevenson'], bookTitle: 'Treasure Island' };
+    const combined = prefixSections.join('\n');
+
+    const { result, extractedQuotations } = analyzeStoryWithQuotations({
+      text: combined,
+      ...matterOptions,
+    });
+    const chapterSpans = splitPrefixIntoChapters(prefixSections, bookSections, matterOptions);
+    const sectionPrefixStarts = computeSectionPrefixStarts(prefixSections);
+    const precomputed = { chapterSpans, sectionPrefixStarts };
+
+    const charsDefault = buildWhosWhoCharacters(result, prefixSections, bookSections, matterOptions);
+    const charsPrecomputed = buildWhosWhoCharacters(
+      result,
+      prefixSections,
+      bookSections,
+      matterOptions,
+      precomputed,
+    );
+    expect(charsPrecomputed).toEqual(charsDefault);
+
+    const familyDefault = buildWhosWhoFamilyTree(result, prefixSections, bookSections, matterOptions);
+    const familyPrecomputed = buildWhosWhoFamilyTree(
+      result,
+      prefixSections,
+      bookSections,
+      matterOptions,
+      precomputed,
+    );
+    expect(familyPrecomputed).toEqual(familyDefault);
+
+    const timelineDefault = buildStoryTimeline({
+      prefixSections,
+      sectionInfos: bookSections,
+      analysisResult: result,
+      ...matterOptions,
+    });
+    const timelinePrecomputed = buildStoryTimeline({
+      prefixSections,
+      sectionInfos: bookSections,
+      analysisResult: result,
+      ...matterOptions,
+      chapterSpans,
+      sectionPrefixStarts,
+      extractedQuotations,
+    });
+    expect(timelinePrecomputed).toEqual(timelineDefault);
+    expect(timelinePrecomputed.chapters).toHaveLength(2);
   });
 });
