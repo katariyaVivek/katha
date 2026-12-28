@@ -222,6 +222,85 @@ function createMinimalXhtmlFallback(): string {
   return `<html xmlns="${XHTML_NS}"><head><meta http-equiv="Content-Security-Policy" content="${STRICT_EPUB_CSP}"/></head><body/></html>`;
 }
 
+const XML_PREDEFINED_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+};
+
+/**
+ * Decodes XML numeric character references (`&#...;`, `&#x...;`) and predefined entities
+ * (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&apos;`) in a single non-recursive pass for
+ * `<?xml-stylesheet?>` pseudo-attribute values.
+ *
+ * Fails closed (returns `null`) on bare ampersands, unclosed references, unknown named
+ * entities, invalid numeric syntax, zero code points, UTF-16 surrogates, or out-of-range
+ * Unicode scalar values.
+ */
+function decodeXmlPseudoAttrValue(raw: string): string | null {
+  if (!raw.includes('&')) {
+    return raw;
+  }
+
+  let out = '';
+  let i = 0;
+  while (i < raw.length) {
+    const ampIdx = raw.indexOf('&', i);
+    if (ampIdx === -1) {
+      out += raw.slice(i);
+      break;
+    }
+    out += raw.slice(i, ampIdx);
+
+    const semiIdx = raw.indexOf(';', ampIdx + 1);
+    if (semiIdx === -1) {
+      return null;
+    }
+
+    const token = raw.slice(ampIdx + 1, semiIdx);
+    if (token.startsWith('#')) {
+      let cp: number;
+      if (token.startsWith('#x')) {
+        const hex = token.slice(2);
+        if (!/^[0-9a-fA-F]+$/.test(hex)) {
+          return null;
+        }
+        cp = Number.parseInt(hex, 16);
+      } else {
+        const dec = token.slice(1);
+        if (!/^[0-9]+$/.test(dec)) {
+          return null;
+        }
+        cp = Number.parseInt(dec, 10);
+      }
+
+      if (
+        !Number.isSafeInteger(cp) ||
+        cp <= 0 ||
+        cp > 0x10ffff ||
+        (cp >= 0xd800 && cp <= 0xdfff)
+      ) {
+        return null;
+      }
+      out += String.fromCodePoint(cp);
+    } else {
+      const decoded = Object.prototype.hasOwnProperty.call(XML_PREDEFINED_ENTITIES, token)
+        ? XML_PREDEFINED_ENTITIES[token]
+        : undefined;
+      if (decoded === undefined) {
+        return null;
+      }
+      out += decoded;
+    }
+
+    i = semiIdx + 1;
+  }
+
+  return out;
+}
+
 /**
  * Returns true ONLY for safe CSS `<?xml-stylesheet type="text/css" href="..."?>` processing
  * instructions with a non-empty safe URI and well-formed, non-duplicate pseudo-attributes.
@@ -245,7 +324,12 @@ function isSafeCssStylesheetPi(node: ChildNode): boolean {
       return false;
     }
     const name = match[1]!.toLowerCase();
-    const value = (match[2] ?? match[3] ?? '').trim();
+    const rawValue = match[2] ?? match[3] ?? '';
+    const decodedValue = decodeXmlPseudoAttrValue(rawValue);
+    if (decodedValue === null) {
+      return false;
+    }
+    const value = decodedValue.trim();
     if (attrs.has(name)) {
       return false;
     }
