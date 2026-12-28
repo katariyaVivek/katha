@@ -5482,7 +5482,8 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     background: ButtonFace;
     border: 1.5px solid transparent;
   }
-  .reader-menu-item[aria-disabled='true'] {
+  .reader-menu-item[aria-disabled='true'],
+  .reader-menu-item[aria-disabled='true']:not([aria-busy='true']) {
     opacity: 1;
   }
   .reader-menu-item[aria-disabled='true']:not([aria-busy='true']):not(:focus-visible) {
