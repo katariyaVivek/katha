@@ -8,7 +8,11 @@ import {
 import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
 import type { AiStoryAnalysisRequest } from '../ai/types';
-import { AI_CORRECTIONS_LIMITS, LibraryStorageError } from '../storage/library-db';
+import {
+  AI_CORRECTIONS_LIMITS,
+  ANALYSIS_CACHE_VERSION,
+  LibraryStorageError,
+} from '../storage/library-db';
 import type { LibraryStore, ReadingPositionStore, StoredAiSettings, StoredBookRecord } from '../storage';
 
 const { createBookRendererMock } = vi.hoisted(() => ({
@@ -3110,6 +3114,218 @@ describe('initKathaApp search coordination', () => {
       } else {
         delete (globalThis as { navigator?: unknown }).navigator;
       }
+    }
+  });
+
+  it('honors IndexedDB Who’s who cache hits without re-running worker analysis and terminates the worker on non-persisted pagehide', async () => {
+    setupControllerDom();
+    const originalWorker = globalThis.Worker;
+    const workerPostMessage = vi.fn();
+    const workerTerminate = vi.fn();
+    class FakeWorker {
+      addEventListener = vi.fn();
+      postMessage = workerPostMessage;
+      terminate = workerTerminate;
+    }
+    globalThis.Worker = FakeWorker as unknown as typeof Worker;
+
+    try {
+      const ch0Text = 'Mira Solis greeted her brother Rowan Solis at the harbor pier.';
+      const cachedCharacters = [
+        {
+          id: 'char-mira',
+          mainName: 'Mira Solis',
+          aliases: ['Mira'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: 10,
+          mentionCount: 2,
+          speakingLineCount: 1,
+          totalRelationCount: 1,
+          firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+          lastAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+          relations: [
+            {
+              targetCharacterId: 'char-rowan',
+              targetName: 'Rowan Solis',
+              kind: 'explicit' as const,
+              label: 'brother',
+              count: 1,
+              evidenceOffset: 24,
+              passage: { sectionIndex: 0, characterOffset: 24, sectionTitle: 'Chapter 1' },
+              source: 'rules' as const,
+            },
+          ],
+        },
+        {
+          id: 'char-rowan',
+          mainName: 'Rowan Solis',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 24,
+          lastAppearanceOffset: 35,
+          mentionCount: 1,
+          speakingLineCount: 0,
+          totalRelationCount: 1,
+          firstAppearance: { sectionIndex: 0, characterOffset: 24, sectionTitle: 'Chapter 1' },
+          lastAppearance: { sectionIndex: 0, characterOffset: 35, sectionTitle: 'Chapter 1' },
+        },
+      ];
+      const cachedTimeline = {
+        chapters: [
+          {
+            sectionIndex: 0,
+            sectionTitle: 'Chapter 1',
+            firstAppearances: [
+              {
+                characterId: 'char-mira',
+                name: 'Mira Solis',
+                passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+              },
+            ],
+            mainSpeakers: [],
+            events: [
+              {
+                text: ch0Text,
+                passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+              },
+            ],
+          },
+        ],
+      };
+
+      const session = {
+        metadata: { title: 'Harbor Watch', authors: ['Mira Solis'] },
+        sections: [{ index: 0, title: 'Chapter 1', href: 'ch1.xhtml' }],
+        toc: [],
+        sectionCount: 1,
+        supportsLayoutSwitching: true,
+        currentLayout: () => 'paginated' as const,
+        typography: DEFAULT_READING_TYPOGRAPHY,
+        currentPosition: () => ({
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          characterOffset: ch0Text.length,
+          sectionFraction: 1,
+          atStart: false,
+          atEnd: true,
+        }),
+        goToSection: vi.fn(async () => ({
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          characterOffset: ch0Text.length,
+          sectionFraction: 1,
+          atStart: false,
+          atEnd: true,
+        })),
+        goToHref: vi.fn(async () => null),
+        nextSection: vi.fn(async () => null),
+        prevSection: vi.fn(async () => null),
+        nextPage: vi.fn(async () => null),
+        prevPage: vi.fn(async () => null),
+        setLayout: vi.fn(async () => {}),
+        setTypography: vi.fn(),
+        clearSearchHighlights: vi.fn(),
+        setCharacterNames: vi.fn(),
+        onPositionChange: vi.fn(() => () => {}),
+        onContentKeydown: vi.fn(() => () => {}),
+        readPrefixText: vi.fn(async () => ({ text: ch0Text, sections: [ch0Text] })),
+        close: vi.fn(async () => {}),
+      } as unknown as BookSession;
+
+      const renderer: BookRenderer = {
+        engineName: 'foliate-js',
+        open: vi.fn(async (_blob: Blob, _opts: unknown) => session),
+      };
+      createBookRendererMock.mockReturnValue(renderer);
+
+      const getStoryAnalysis = vi.fn(async () => ({
+        key: `book-cached:0:${ch0Text.length}`,
+        bookId: 'book-cached',
+        sectionIndex: 0,
+        characterOffset: ch0Text.length,
+        textLength: ch0Text.length,
+        analysisVersion: ANALYSIS_CACHE_VERSION,
+        characters: cachedCharacters,
+        timeline: cachedTimeline,
+        updatedAt: 1000,
+      }));
+
+      const bookMetadata = {
+        id: 'book-cached',
+        title: 'Harbor Watch',
+        authors: ['Mira Solis'],
+        fileName: 'harbor.epub',
+        byteSize: 1024,
+        addedAt: 1000,
+        lastOpenedAt: 1000,
+      };
+      const store = {
+        listBooks: vi.fn(async () => [bookMetadata]),
+        getBook: vi.fn(async () => ({
+          metadata: bookMetadata,
+          data: new ArrayBuffer(16),
+        })),
+        saveBook: vi.fn(),
+        deleteBook: vi.fn(),
+        touchBook: vi.fn(async () => {}),
+        listBookmarks: vi.fn(async () => []),
+        listHighlights: vi.fn(async () => []),
+        listIllustrations: vi.fn(async () => []),
+        getStoryAnalysis,
+        saveStoryAnalysis: vi.fn(),
+      } as unknown as LibraryStore;
+
+      const positionStore = {
+        reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+        getPosition: vi.fn(async () => ({
+          bookId: 'book-cached',
+          sectionIndex: 0,
+          characterOffset: ch0Text.length,
+          updatedAt: 1000,
+        })),
+        savePosition: vi.fn(async () => {}),
+        setActiveBook: vi.fn(async () => {}),
+        removeBookPosition: vi.fn(async () => {}),
+      } as unknown as ReadingPositionStore;
+
+      const { initKathaApp } = await import('./app-controller');
+      initKathaApp({ store, positionStore });
+      await vi.waitFor(() => {
+        expect(capturedLibraryHandlers).toBeDefined();
+      });
+
+      capturedLibraryHandlers!.onReadBook('book-cached');
+      await vi.waitFor(() => {
+        expect(shownSessions.length).toBeGreaterThan(0);
+      });
+
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+
+      await vi.waitFor(() => {
+        expect(whosWhoPanelMock.setCharacters).toHaveBeenCalledWith(cachedCharacters);
+        expect(whosWhoPanelMock.setTimeline).toHaveBeenCalledWith(cachedTimeline);
+        expect(whosWhoPanelMock.setFamilyTree).toHaveBeenCalled();
+      });
+
+      // Cache hit must NOT post any analysis job to the Web Worker
+      expect(getStoryAnalysis).toHaveBeenCalledTimes(1);
+      expect(workerPostMessage).not.toHaveBeenCalled();
+
+      // Verify pagehide respects event.persisted (bfcache) before terminating the worker
+      const addEventListenerMock = window.addEventListener as unknown as ReturnType<typeof vi.fn>;
+      const pagehideCall = addEventListenerMock.mock.calls.find(
+        (call: unknown[]) => call[0] === 'pagehide',
+      );
+      expect(pagehideCall).toBeDefined();
+      const pagehideHandler = pagehideCall![1] as (event: { persisted: boolean }) => void;
+
+      pagehideHandler({ persisted: true });
+      expect(workerTerminate).not.toHaveBeenCalled();
+
+      pagehideHandler({ persisted: false });
+      expect(workerTerminate).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.Worker = originalWorker;
     }
   });
 });

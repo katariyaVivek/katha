@@ -5,10 +5,15 @@
 // - main speakers in each chapter (from rule-based quotation attribution)
 // - short verbatim sentences from the book itself (never generated text) that name events,
 //   each linking back to its exact passage offset.
-import { splitPrefixIntoChapters } from './chapters.ts';
+import { splitPrefixIntoChapters, type ChapterSpan } from './chapters.ts';
 import { maskNonStoryMatter, type DetectMatterOptions } from './matter.ts';
 import { extractQuotations } from './quotations.ts';
-import type { DiscoveredCharacter, StoryAnalysisResult, TextSpan } from './types.ts';
+import type {
+  AnalysisQuotationInput,
+  DiscoveredCharacter,
+  StoryAnalysisResult,
+  TextSpan,
+} from './types.ts';
 
 export interface TimelinePassageLocation {
   readonly sectionIndex: number;
@@ -59,6 +64,9 @@ export interface BuildStoryTimelineInput {
   readonly authors?: readonly string[] | undefined;
   readonly bookTitle?: string | undefined;
   readonly excludedRanges?: readonly TextSpan[] | undefined;
+  readonly chapterSpans?: readonly ChapterSpan[] | undefined;
+  readonly sectionPrefixStarts?: readonly number[] | undefined;
+  readonly extractedQuotations?: readonly AnalysisQuotationInput[] | undefined;
 }
 
 const MAX_SPEAKERS_PER_CHAPTER = 5;
@@ -306,18 +314,25 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
     ...(excludedRanges !== undefined ? { excludedRanges } : {}),
   };
 
-  const allSpans = splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
+  const allSpans =
+    input.chapterSpans ?? splitPrefixIntoChapters(prefixSections, sectionInfos, matterOptions);
   const storySpans = allSpans.filter((span) => span.hasStoryText);
   if (storySpans.length === 0) {
     return { chapters: [] };
   }
 
   // Track exact start offset of each spine section in the `\n`-joined prefix text
-  const sectionPrefixStarts: number[] = [];
-  let sectionCursor = 0;
-  for (let i = 0; i < prefixSections.length; i += 1) {
-    sectionPrefixStarts.push(sectionCursor);
-    sectionCursor += (prefixSections[i]?.length ?? 0) + 1;
+  let sectionPrefixStarts: readonly number[];
+  if (input.sectionPrefixStarts !== undefined) {
+    sectionPrefixStarts = input.sectionPrefixStarts;
+  } else {
+    const computedStarts: number[] = [];
+    let sectionCursor = 0;
+    for (let i = 0; i < prefixSections.length; i += 1) {
+      computedStarts.push(sectionCursor);
+      sectionCursor += (prefixSections[i]?.length ?? 0) + 1;
+    }
+    sectionPrefixStarts = computedStarts;
   }
 
   const charById = new Map<string, DiscoveredCharacter>();
@@ -326,8 +341,13 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
   }
 
   // Map attributed quotations to their start offset in the masked prefix text
-  const { maskedText: maskedJoined } = maskNonStoryMatter(prefixSections.join('\n'), matterOptions);
-  const extractedQuotes = extractQuotations(maskedJoined);
+  let extractedQuotes: readonly AnalysisQuotationInput[];
+  if (input.extractedQuotations !== undefined) {
+    extractedQuotes = input.extractedQuotations;
+  } else {
+    const { maskedText: maskedJoined } = maskNonStoryMatter(prefixSections.join('\n'), matterOptions);
+    extractedQuotes = extractQuotations(maskedJoined);
+  }
   const quoteStartById = new Map<string, number>();
   for (const q of extractedQuotes) {
     const start = q.spans[0]?.start;
