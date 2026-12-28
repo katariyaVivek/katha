@@ -1,5 +1,25 @@
 export const DEFAULT_MIN_SCORE: number;
 export const DEFAULT_SCORE_FILE: string;
+export const HOST_RESOLVER_RULES_ARG: string;
+
+export interface PuppeteerCdpSessionLike {
+  on(event: string, handler: (payload: Record<string, unknown>) => void): unknown;
+  send(method: string, params?: Record<string, unknown>): Promise<Record<string, unknown> | void>;
+  detach(): Promise<void>;
+}
+
+export interface PuppeteerPageLike {
+  createCDPSession(): Promise<PuppeteerCdpSessionLike>;
+  evaluate<T>(fn: (...args: never[]) => T, ...args: unknown[]): Promise<T>;
+  goto(url: string, options?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
+  $eval<T>(selector: string, fn: (el: Element) => T): Promise<T>;
+}
+
+export interface PuppeteerOfflineGuard {
+  blockedUrls: string[];
+  assertNoBlockedRequests(): void;
+  dispose(): Promise<void>;
+}
 
 export interface LighthouseCliArgs {
   skipBuild: boolean;
@@ -80,6 +100,18 @@ export type LighthouseScoreMap = Record<
   ScoreEntry
 >;
 
+export function isAllowedRequestUrl(rawUrl: string, allowedOrigin: string): boolean;
+export function isAllowedWebSocketUrl(rawUrl: string, allowedOrigin: string): boolean;
+export function assertLoopbackUrl(rawUrl: string, allowedOrigin: string): string;
+export function installPuppeteerOfflineGuard(
+  page: Pick<PuppeteerPageLike, 'createCDPSession'>,
+  allowedOrigin: string,
+): Promise<PuppeteerOfflineGuard>;
+export function runPwaAudit(
+  page: PuppeteerPageLike,
+  pagesUrl: string,
+  options?: { fetchImpl?: typeof fetch },
+): Promise<Required<LighthousePwaSummary>>;
 export function parseArgs(argv?: string[]): LighthouseCliArgs;
 export function bestScore(values: Array<number | null | undefined>): number | null;
 export function worstScore(values: Array<number | null | undefined>): number | null;

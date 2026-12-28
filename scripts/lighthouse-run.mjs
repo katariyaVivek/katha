@@ -33,6 +33,104 @@ const JSON_REPORT_PATH = join(REPORTS_DIR, 'lighthouse-report.json');
 const MD_REPORT_PATH = join(REPORTS_DIR, 'lighthouse-report.md');
 export const DEFAULT_MIN_SCORE = 95;
 export const DEFAULT_SCORE_FILE = join(REPO_ROOT, '.scores', 'lighthouse.json');
+export const HOST_RESOLVER_RULES_ARG =
+  '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE [::1]';
+
+const ALLOWED_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+
+export function isAllowedRequestUrl(rawUrl, allowedOrigin) {
+  try {
+    const parsed = new URL(rawUrl);
+    if (ALLOWED_PROTOCOLS.has(parsed.protocol)) return true;
+    const expectedOrigin = new URL(allowedOrigin).origin;
+    return parsed.origin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedWebSocketUrl(rawUrl, allowedOrigin) {
+  try {
+    const parsed = new URL(rawUrl);
+    const allowed = new URL(allowedOrigin);
+    return parsed.protocol === 'ws:' && parsed.host === allowed.host;
+  } catch {
+    return false;
+  }
+}
+
+export function assertLoopbackUrl(rawUrl, allowedOrigin) {
+  let parsed;
+  let allowed;
+  try {
+    parsed = new URL(rawUrl);
+    allowed = new URL(allowedOrigin);
+  } catch {
+    throw new Error(`Blocked non-loopback URL: ${String(rawUrl)}`);
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+    !LOOPBACK_HOSTS.has(parsed.hostname) ||
+    parsed.origin !== allowed.origin
+  ) {
+    throw new Error(`Blocked non-loopback URL (expected ${allowed.origin}): ${parsed.href}`);
+  }
+  return parsed.href;
+}
+
+export async function installPuppeteerOfflineGuard(page, allowedOrigin) {
+  const cdp = await page.createCDPSession();
+  const blockedUrls = [];
+
+  cdp.on('Fetch.requestPaused', (event) => {
+    const reqUrl = event.request?.url ?? '';
+    if (isAllowedRequestUrl(reqUrl, allowedOrigin)) {
+      void cdp.send('Fetch.continueRequest', { requestId: event.requestId }).catch(() => {});
+      return;
+    }
+    blockedUrls.push(reqUrl);
+    void cdp
+      .send('Fetch.failRequest', {
+        requestId: event.requestId,
+        errorReason: 'BlockedByClient',
+      })
+      .catch(() => {});
+  });
+
+  cdp.on('Network.webSocketCreated', (event) => {
+    const wsUrl = event.url ?? '';
+    if (!isAllowedWebSocketUrl(wsUrl, allowedOrigin)) {
+      blockedUrls.push(wsUrl);
+    }
+  });
+
+  await cdp.send('Network.enable');
+  await cdp.send('Fetch.enable', {
+    patterns: [{ urlPattern: '*', requestStage: 'Request' }],
+  });
+
+  return {
+    blockedUrls,
+    assertNoBlockedRequests() {
+      if (blockedUrls.length > 0) {
+        throw new Error(`Blocked outbound network request(s): ${blockedUrls.join(', ')}`);
+      }
+    },
+    async dispose() {
+      try {
+        await cdp.send('Fetch.disable');
+      } catch {
+        // Ignore if CDP session is already closed
+      }
+      try {
+        await cdp.detach();
+      } catch {
+        // Ignore if CDP session is already closed
+      }
+    },
+  };
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -270,7 +368,8 @@ function startSubpathStaticServer(rootDir, basePath) {
 
 // --- Lighthouse-equivalent PWA audit (Lighthouse 12+ removed the built-in pwa category) ---
 
-async function runPwaAudit(page, pagesUrl) {
+export async function runPwaAudit(page, pagesUrl, options = {}) {
+  const fetchImpl = options.fetchImpl ?? fetch;
   const cdp = await page.createCDPSession();
   const checks = [];
 
@@ -278,257 +377,275 @@ async function runPwaAudit(page, pagesUrl) {
     checks.push({ id, title, score: passed ? 1 : 0, passed, detail });
   }
 
-  // Ensure service worker is active and controlling
-  const swInfo = await page.evaluate(async () => {
-    if (!('serviceWorker' in navigator)) {
-      return { supported: false };
+  try {
+    // Ensure service worker is active and controlling
+    const swInfo = await page.evaluate(async () => {
+      if (!('serviceWorker' in navigator)) {
+        return { supported: false };
+      }
+      const reg = await navigator.serviceWorker.ready;
+      if (!navigator.serviceWorker.controller) {
+        await new Promise((resolveReady) => {
+          const timer = setTimeout(resolveReady, 3000);
+          navigator.serviceWorker.addEventListener(
+            'controllerchange',
+            () => {
+              clearTimeout(timer);
+              resolveReady();
+            },
+            { once: true },
+          );
+        });
+      }
+      return {
+        supported: true,
+        scope: reg.scope,
+        scriptURL: reg.active?.scriptURL ?? null,
+        state: reg.active?.state ?? null,
+        controlled: navigator.serviceWorker.controller !== null,
+      };
+    });
+
+    record(
+      'service-worker',
+      'Registers a service worker that controls page and start_url',
+      Boolean(
+        swInfo.supported &&
+          swInfo.scope === pagesUrl &&
+          swInfo.scriptURL === `${pagesUrl}sw.js` &&
+          swInfo.state === 'activated' &&
+          swInfo.controlled,
+      ),
+      swInfo.supported
+        ? `scope=${swInfo.scope}, script=${swInfo.scriptURL}, state=${swInfo.state}, controlled=${swInfo.controlled}`
+        : 'Service worker API unavailable',
+    );
+
+    // Inspect document meta/links
+    const domMeta = await page.evaluate(() => {
+      const viewport = document.querySelector('meta[name="viewport"]')?.getAttribute('content') ?? '';
+      const themeColor = document.querySelector('meta[name="theme-color"]')?.getAttribute('content') ?? '';
+      const manifestHref = document.querySelector('link[rel="manifest"]')?.getAttribute('href') ?? '';
+      const appleTouchIcon =
+        document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href') ?? '';
+      return { viewport, themeColor, manifestHref, appleTouchIcon };
+    });
+
+    record(
+      'viewport',
+      'Has a <meta name="viewport"> tag with width or initial-scale',
+      /width\s*=\s*device-width/i.test(domMeta.viewport),
+      domMeta.viewport || 'missing',
+    );
+
+    // Fetch and inspect manifest
+    const manifestUrl = domMeta.manifestHref ? new URL(domMeta.manifestHref, pagesUrl).href : null;
+    let manifest = null;
+    let manifestStatus = 0;
+    let manifestErrors = [];
+
+    if (manifestUrl) {
+      assertLoopbackUrl(manifestUrl, pagesUrl);
+      const res = await fetchImpl(manifestUrl);
+      manifestStatus = res.status;
+      if (res.ok) {
+        manifest = await res.json();
+      }
+      try {
+        const cdpManifest = await cdp.send('Page.getAppManifest');
+        manifestErrors = Array.isArray(cdpManifest?.errors) ? cdpManifest.errors : [];
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        manifestErrors = [{ message: `Page.getAppManifest failed: ${message}` }];
+      }
     }
-    const reg = await navigator.serviceWorker.ready;
-    if (!navigator.serviceWorker.controller) {
-      await new Promise((resolveReady) => {
-        const timer = setTimeout(resolveReady, 3000);
-        navigator.serviceWorker.addEventListener(
-          'controllerchange',
-          () => {
-            clearTimeout(timer);
-            resolveReady();
-          },
-          { once: true },
-        );
-      });
+
+    const icons = Array.isArray(manifest?.icons) ? manifest.icons : [];
+    let has192 = false;
+    let has512 = false;
+    let hasMaskable = false;
+    let allIconsOk = icons.length > 0;
+
+    for (const icon of icons) {
+      const iconUrl = assertLoopbackUrl(new URL(icon.src, manifestUrl ?? pagesUrl).href, pagesUrl);
+      const iconRes = await fetchImpl(iconUrl);
+      if (!iconRes.ok) {
+        allIconsOk = false;
+      }
+      const sizes = String(icon.sizes ?? '');
+      const purpose = String(icon.purpose ?? 'any');
+      if (sizes.includes('192x192') && iconRes.ok) has192 = true;
+      if (sizes.includes('512x512') && iconRes.ok) has512 = true;
+      if (purpose.split(/\s+/).includes('maskable') && iconRes.ok) hasMaskable = true;
     }
-    return {
-      supported: true,
-      scope: reg.scope,
-      scriptURL: reg.active?.scriptURL ?? null,
-      state: reg.active?.state ?? null,
-      controlled: navigator.serviceWorker.controller !== null,
-    };
-  });
 
-  record(
-    'service-worker',
-    'Registers a service worker that controls page and start_url',
-    Boolean(
-      swInfo.supported &&
-        swInfo.scope === pagesUrl &&
-        swInfo.scriptURL === `${pagesUrl}sw.js` &&
-        swInfo.state === 'activated' &&
-        swInfo.controlled,
-    ),
-    swInfo.supported
-      ? `scope=${swInfo.scope}, script=${swInfo.scriptURL}, state=${swInfo.state}, controlled=${swInfo.controlled}`
-      : 'Service worker API unavailable',
-  );
+    const startUrlResolved = manifest?.start_url
+      ? new URL(manifest.start_url, manifestUrl ?? pagesUrl).href
+      : '';
+    const scopeResolved = manifest?.scope
+      ? new URL(manifest.scope, manifestUrl ?? pagesUrl).href
+      : '';
+    const validDisplay = ['standalone', 'fullscreen', 'minimal-ui'].includes(manifest?.display);
+    const manifestErrorSummary = manifestErrors
+      .map((entry) => (typeof entry === 'string' ? entry : (entry?.message ?? String(entry))))
+      .filter(Boolean)
+      .join('; ');
 
-  // Inspect document meta/links
-  const domMeta = await page.evaluate(() => {
-    const viewport = document.querySelector('meta[name="viewport"]')?.getAttribute('content') ?? '';
-    const themeColor = document.querySelector('meta[name="theme-color"]')?.getAttribute('content') ?? '';
-    const manifestHref = document.querySelector('link[rel="manifest"]')?.getAttribute('href') ?? '';
-    const appleTouchIcon =
-      document.querySelector('link[rel="apple-touch-icon"]')?.getAttribute('href') ?? '';
-    return { viewport, themeColor, manifestHref, appleTouchIcon };
-  });
+    record(
+      'installable-manifest',
+      'Web app manifest meets installability requirements',
+      Boolean(
+        manifestStatus === 200 &&
+          manifest &&
+          manifest.name &&
+          manifest.short_name &&
+          validDisplay &&
+          startUrlResolved === pagesUrl &&
+          scopeResolved === pagesUrl &&
+          has192 &&
+          has512 &&
+          allIconsOk &&
+          manifestErrors.length === 0,
+      ),
+      manifest
+        ? `status=${manifestStatus}, display=${manifest.display}, start_url=${startUrlResolved}, 192=${has192}, 512=${has512}, cdpErrors=${manifestErrors.length}${manifestErrorSummary ? ` (${manifestErrorSummary})` : ''}`
+        : `status=${manifestStatus}${manifestErrorSummary ? `, cdpErrors=${manifestErrors.length} (${manifestErrorSummary})` : ''}`,
+    );
 
-  record(
-    'viewport',
-    'Has a <meta name="viewport"> tag with width or initial-scale',
-    /width\s*=\s*device-width/i.test(domMeta.viewport),
-    domMeta.viewport || 'missing',
-  );
+    record(
+      'maskable-icon',
+      'Manifest has a maskable icon',
+      hasMaskable,
+      hasMaskable ? 'maskable icon present and reachable' : 'no reachable maskable icon',
+    );
 
-  // Fetch and inspect manifest
-  const manifestUrl = domMeta.manifestHref ? new URL(domMeta.manifestHref, pagesUrl).href : null;
-  let manifest = null;
-  let manifestStatus = 0;
-  let manifestErrors = [];
+    record(
+      'splash-screen',
+      'Configured for a custom splash screen',
+      Boolean(manifest?.name && manifest?.background_color && manifest?.theme_color && has512),
+      `name=${Boolean(manifest?.name)}, bg=${manifest?.background_color ?? 'missing'}, theme=${manifest?.theme_color ?? 'missing'}, 512=${has512}`,
+    );
 
-  if (manifestUrl) {
-    const res = await fetch(manifestUrl);
-    manifestStatus = res.status;
-    if (res.ok) {
-      manifest = await res.json();
+    record(
+      'themed-omnibox',
+      'Sets a theme color for the address bar',
+      Boolean(domMeta.themeColor && manifest?.theme_color),
+      `meta=${domMeta.themeColor || 'missing'}, manifest=${manifest?.theme_color ?? 'missing'}`,
+    );
+
+    let appleIconOk = false;
+    if (domMeta.appleTouchIcon) {
+      const appleIconUrl = assertLoopbackUrl(new URL(domMeta.appleTouchIcon, pagesUrl).href, pagesUrl);
+      const res = await fetchImpl(appleIconUrl);
+      appleIconOk = res.ok;
     }
-    try {
-      const cdpManifest = await cdp.send('Page.getAppManifest');
-      manifestErrors = cdpManifest.errors ?? [];
-    } catch {
-      // Ignore if CDP method unavailable
-    }
-  }
+    record(
+      'apple-touch-icon',
+      'Provides a valid apple-touch-icon',
+      appleIconOk,
+      domMeta.appleTouchIcon || 'missing',
+    );
 
-  const icons = Array.isArray(manifest?.icons) ? manifest.icons : [];
-  let has192 = false;
-  let has512 = false;
-  let hasMaskable = false;
-  let allIconsOk = icons.length > 0;
+    // Check SW cache contents and Cache-Control headers delivered by the controlling SW
+    const swCacheCheck = await page.evaluate(async (expectedBase) => {
+      const names = await caches.keys();
+      let totalEntries = 0;
+      let outsideBase = 0;
+      let missingCacheControl = 0;
+      let hashedAssetsCount = 0;
+      let hashedImmutableCount = 0;
 
-  for (const icon of icons) {
-    const iconUrl = new URL(icon.src, manifestUrl ?? pagesUrl).href;
-    const iconRes = await fetch(iconUrl);
-    if (!iconRes.ok) {
-      allIconsOk = false;
-    }
-    const sizes = String(icon.sizes ?? '');
-    const purpose = String(icon.purpose ?? 'any');
-    if (sizes.includes('192x192') && iconRes.ok) has192 = true;
-    if (sizes.includes('512x512') && iconRes.ok) has512 = true;
-    if (purpose.split(/\s+/).includes('maskable') && iconRes.ok) hasMaskable = true;
-  }
-
-  const startUrlResolved = manifest?.start_url
-    ? new URL(manifest.start_url, manifestUrl ?? pagesUrl).href
-    : '';
-  const scopeResolved = manifest?.scope
-    ? new URL(manifest.scope, manifestUrl ?? pagesUrl).href
-    : '';
-  const validDisplay = ['standalone', 'fullscreen', 'minimal-ui'].includes(manifest?.display);
-
-  record(
-    'installable-manifest',
-    'Web app manifest meets installability requirements',
-    Boolean(
-      manifestStatus === 200 &&
-        manifest &&
-        manifest.name &&
-        manifest.short_name &&
-        validDisplay &&
-        startUrlResolved === pagesUrl &&
-        scopeResolved === pagesUrl &&
-        has192 &&
-        has512 &&
-        allIconsOk &&
-        manifestErrors.length === 0,
-    ),
-    manifest
-      ? `status=${manifestStatus}, display=${manifest.display}, start_url=${startUrlResolved}, 192=${has192}, 512=${has512}, cdpErrors=${manifestErrors.length}`
-      : `status=${manifestStatus}`,
-  );
-
-  record(
-    'maskable-icon',
-    'Manifest has a maskable icon',
-    hasMaskable,
-    hasMaskable ? 'maskable icon present and reachable' : 'no reachable maskable icon',
-  );
-
-  record(
-    'splash-screen',
-    'Configured for a custom splash screen',
-    Boolean(manifest?.name && manifest?.background_color && manifest?.theme_color && has512),
-    `name=${Boolean(manifest?.name)}, bg=${manifest?.background_color ?? 'missing'}, theme=${manifest?.theme_color ?? 'missing'}, 512=${has512}`,
-  );
-
-  record(
-    'themed-omnibox',
-    'Sets a theme color for the address bar',
-    Boolean(domMeta.themeColor && manifest?.theme_color),
-    `meta=${domMeta.themeColor || 'missing'}, manifest=${manifest?.theme_color ?? 'missing'}`,
-  );
-
-  let appleIconOk = false;
-  if (domMeta.appleTouchIcon) {
-    const res = await fetch(new URL(domMeta.appleTouchIcon, pagesUrl).href);
-    appleIconOk = res.ok;
-  }
-  record(
-    'apple-touch-icon',
-    'Provides a valid apple-touch-icon',
-    appleIconOk,
-    domMeta.appleTouchIcon || 'missing',
-  );
-
-  // Check SW cache contents and Cache-Control headers delivered by the controlling SW
-  const swCacheCheck = await page.evaluate(async (expectedBase) => {
-    const names = await caches.keys();
-    let totalEntries = 0;
-    let outsideBase = 0;
-    let missingCacheControl = 0;
-    let hashedAssetsCount = 0;
-    let hashedImmutableCount = 0;
-
-    for (const name of names) {
-      const cache = await caches.open(name);
-      const keys = await cache.keys();
-      for (const req of keys) {
-        totalEntries += 1;
-        if (!req.url.startsWith(expectedBase)) {
-          outsideBase += 1;
-          continue;
-        }
-        const resp = await fetch(req.url);
-        const cc = resp.headers.get('cache-control') ?? '';
-        if (!cc) {
-          missingCacheControl += 1;
-        }
-        if (/\/assets\/.+-[A-Za-z0-9_-]{8}\.(js|css)$/.test(req.url)) {
-          hashedAssetsCount += 1;
-          if (/immutable|max-age=31536000/i.test(cc)) {
-            hashedImmutableCount += 1;
+      for (const name of names) {
+        const cache = await caches.open(name);
+        const keys = await cache.keys();
+        for (const req of keys) {
+          totalEntries += 1;
+          if (!req.url.startsWith(expectedBase)) {
+            outsideBase += 1;
+            continue;
+          }
+          const resp = await fetch(req.url);
+          const cc = resp.headers.get('cache-control') ?? '';
+          if (!cc) {
+            missingCacheControl += 1;
+          }
+          if (/\/assets\/.+-[A-Za-z0-9_-]{8}\.(js|css)$/.test(req.url)) {
+            hashedAssetsCount += 1;
+            if (/immutable|max-age=31536000/i.test(cc)) {
+              hashedImmutableCount += 1;
+            }
           }
         }
       }
+      return {
+        cacheNames: names,
+        totalEntries,
+        outsideBase,
+        missingCacheControl,
+        hashedAssetsCount,
+        hashedImmutableCount,
+      };
+    }, pagesUrl);
+
+    record(
+      'sw-cache-headers',
+      'Service worker caches scoped shell assets with explicit Cache-Control headers',
+      swCacheCheck.totalEntries > 0 &&
+        swCacheCheck.outsideBase === 0 &&
+        swCacheCheck.missingCacheControl === 0 &&
+        (swCacheCheck.hashedAssetsCount === 0 ||
+          swCacheCheck.hashedImmutableCount === swCacheCheck.hashedAssetsCount),
+      `entries=${swCacheCheck.totalEntries}, outsideBase=${swCacheCheck.outsideBase}, missingCC=${swCacheCheck.missingCacheControl}, immutableAssets=${swCacheCheck.hashedImmutableCount}/${swCacheCheck.hashedAssetsCount}`,
+    );
+
+    // Offline start_url check using CDP network emulation
+    let offlineOk = false;
+    let offlineDetail = '';
+    try {
+      await cdp.send('Network.enable');
+      await cdp.send('Network.emulateNetworkConditions', {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+      });
+      await page.goto(pagesUrl, { waitUntil: 'load', timeout: 15_000 });
+      const headingText = await page.$eval('h1', (el) => el.textContent?.trim() ?? '');
+      offlineOk = headingText === 'Katha';
+      offlineDetail = `offline heading="${headingText}"`;
+    } catch (err) {
+      offlineOk = false;
+      offlineDetail = err instanceof Error ? err.message : String(err);
+    } finally {
+      try {
+        await cdp.send('Network.emulateNetworkConditions', {
+          offline: false,
+          latency: 0,
+          downloadThroughput: -1,
+          uploadThroughput: -1,
+        });
+      } catch {
+        // Ignore if CDP session is already closed
+      }
     }
-    return {
-      cacheNames: names,
-      totalEntries,
-      outsideBase,
-      missingCacheControl,
-      hashedAssetsCount,
-      hashedImmutableCount,
-    };
-  }, pagesUrl);
 
-  record(
-    'sw-cache-headers',
-    'Service worker caches scoped shell assets with explicit Cache-Control headers',
-    swCacheCheck.totalEntries > 0 &&
-      swCacheCheck.outsideBase === 0 &&
-      swCacheCheck.missingCacheControl === 0 &&
-      (swCacheCheck.hashedAssetsCount === 0 ||
-        swCacheCheck.hashedImmutableCount === swCacheCheck.hashedAssetsCount),
-    `entries=${swCacheCheck.totalEntries}, outsideBase=${swCacheCheck.outsideBase}, missingCC=${swCacheCheck.missingCacheControl}, immutableAssets=${swCacheCheck.hashedImmutableCount}/${swCacheCheck.hashedAssetsCount}`,
-  );
+    record(
+      'offline-start-url',
+      'Current page responds with a 200 and renders when offline',
+      offlineOk,
+      offlineDetail,
+    );
 
-  // Offline start_url check using CDP network emulation
-  let offlineOk = false;
-  let offlineDetail = '';
-  try {
-    await cdp.send('Network.enable');
-    await cdp.send('Network.emulateNetworkConditions', {
-      offline: true,
-      latency: 0,
-      downloadThroughput: 0,
-      uploadThroughput: 0,
-    });
-    await page.goto(pagesUrl, { waitUntil: 'load', timeout: 15_000 });
-    const headingText = await page.$eval('h1', (el) => el.textContent?.trim() ?? '');
-    offlineOk = headingText === 'Katha';
-    offlineDetail = `offline heading="${headingText}"`;
-  } catch (err) {
-    offlineOk = false;
-    offlineDetail = err instanceof Error ? err.message : String(err);
+    const passedCount = checks.filter((c) => c.passed).length;
+    const score = Math.round((passedCount / checks.length) * 100);
+    return { score, passedCount, totalCount: checks.length, checks };
   } finally {
-    await cdp.send('Network.emulateNetworkConditions', {
-      offline: false,
-      latency: 0,
-      downloadThroughput: -1,
-      uploadThroughput: -1,
-    });
-    await cdp.detach();
+    try {
+      await cdp.detach();
+    } catch {
+      // Ignore if CDP session is already closed
+    }
   }
-
-  record(
-    'offline-start-url',
-    'Current page responds with a 200 and renders when offline',
-    offlineOk,
-    offlineDetail,
-  );
-
-  const passedCount = checks.filter((c) => c.passed).length;
-  const score = Math.round((passedCount / checks.length) * 100);
-  return { score, passedCount, totalCount: checks.length, checks };
 }
 
 // --- Helpers to summarize Lighthouse LHR ---
@@ -966,6 +1083,7 @@ export function writeLighthouseScoreFile(scoreMap, scoreFile = DEFAULT_SCORE_FIL
 async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, totalRuns }) {
   const runPrefix = totalRuns > 1 ? `[run ${runIndex + 1}/${totalRuns}] ` : '';
   let browser = null;
+  let offlineGuard = null;
   try {
     console.log(`${runPrefix}Launching Playwright Chromium (${chromiumPath})...`);
     browser = await puppeteer.launch({
@@ -976,10 +1094,12 @@ async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, t
         '--disable-setuid-sandbox',
         '--disable-dev-shm-usage',
         '--disable-gpu',
+        HOST_RESOLVER_RULES_ARG,
       ],
     });
 
     const page = await browser.newPage();
+    offlineGuard = await installPuppeteerOfflineGuard(page, pagesUrl);
 
     const baseSettings = {
       throttlingMethod: 'simulate',
@@ -1072,6 +1192,7 @@ async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, t
 
     console.log(`${runPrefix}4/4 Running PWA checks on live Chromium session...`);
     const pwaResult = await runPwaAudit(page, pagesUrl);
+    offlineGuard.assertNoBlockedRequests();
 
     const summary = {
       timestamp: new Date().toISOString(),
@@ -1098,6 +1219,9 @@ async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, t
 
     return { summary, flowResult };
   } finally {
+    if (offlineGuard) {
+      await offlineGuard.dispose();
+    }
     if (browser) {
       await browser.close();
     }
