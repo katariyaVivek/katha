@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   AI_CHAPTER_CACHE_LIMITS,
   AI_CORRECTIONS_LIMITS,
+  AI_SETTINGS_LIMITS,
   ANALYSIS_CACHE_VERSION,
   buildAiChapterCacheKey,
   createIndexedDbLibraryStore,
@@ -11,6 +12,7 @@ import {
   LibraryStorageError,
   maskApiKey,
   MAX_CFI_LENGTH,
+  MAX_STORAGE_ID_LENGTH,
 } from './library-db';
 
 interface MockStoreState {
@@ -82,6 +84,8 @@ function createMockIdbFactory(options?: {
   failPutWithQuota?: boolean;
   onBlobPut?: () => void;
   onBlobsAccess?: () => void;
+  onBlobsGetAll?: () => void;
+  onBlobDelete?: (key: unknown) => void;
   onBooksGetAll?: () => void;
   seedV1Db?: { name: string; books: Array<Record<string, unknown>>; blobs: Array<Record<string, unknown>> };
   seedV2Db?: {
@@ -349,8 +353,12 @@ function createMockIdbFactory(options?: {
                     if (storeName === 'books') {
                       options?.onBooksGetAll?.();
                     }
+                    if (storeName === 'blobs') {
+                      options?.onBlobsGetAll?.();
+                    }
                     return Array.from(storeState.records.values());
                   }),
+                getAllKeys: () => makeRequest(() => Array.from(storeState.records.keys())),
                 get: (key: string) => makeRequest(() => storeState.records.get(key)),
                 put: (value: Record<string, unknown>) =>
                   makeRequest(() => {
@@ -372,6 +380,9 @@ function createMockIdbFactory(options?: {
                   makeRequest(() => {
                     if (txError) {
                       return undefined;
+                    }
+                    if (storeName === 'blobs') {
+                      options?.onBlobDelete?.(key);
                     }
                     storeState.records.delete(key);
                     return undefined;
@@ -1326,11 +1337,15 @@ describe('IndexedDB library storage', () => {
     expect(await tabA.getStoryAnalysis(book.id, 0, 25)).toBeNull();
   });
 
-  it('pruneOrphanedRecords deletes orphaned secondary rows across stores without touching valid books or blobs', async () => {
-    let blobsAccessed = false;
+  it('pruneOrphanedRecords deletes orphaned secondary rows and blobs via getAllKeys without reading blob bytes', async () => {
+    let blobsGetAllCalled = false;
+    const deletedBlobKeys: unknown[] = [];
     const factory = createMockIdbFactory({
-      onBlobsAccess: () => {
-        blobsAccessed = true;
+      onBlobsGetAll: () => {
+        blobsGetAllCalled = true;
+      },
+      onBlobDelete: (key) => {
+        deletedBlobKeys.push(key);
       },
       seedV5Db: {
         name: 'katha-prune-orphans-db',
@@ -1429,8 +1444,9 @@ describe('IndexedDB library storage', () => {
     const store = createIndexedDbLibraryStore('katha-prune-orphans-db', factory);
     await store.pruneOrphanedRecords();
 
-    // STORE_BLOBS must never be opened or scanned during orphan pruning
-    expect(blobsAccessed).toBe(false);
+    // STORE_BLOBS must be pruned via getAllKeys() without ever calling getAll()
+    expect(blobsGetAllCalled).toBe(false);
+    expect(deletedBlobKeys).toEqual(['orphan-book']);
 
     // Orphaned secondary records are removed
     expect(await store.getReadingPosition('orphan-book')).toBeNull();
@@ -1438,7 +1454,10 @@ describe('IndexedDB library storage', () => {
     expect(await store.listHighlights('orphan-book')).toEqual([]);
     expect(await store.getStoryAnalysis('orphan-book', 0, 50)).toBeNull();
 
-    // Valid book records are preserved
+    // Valid book, blob bytes, and secondary records are preserved
+    const keptBook = await store.getBook('kept-book');
+    expect(keptBook).not.toBeNull();
+    expect(Array.from(new Uint8Array(keptBook!.data))).toEqual([1, 2, 3, 4]);
     expect((await store.getReadingPosition('kept-book'))?.characterOffset).toBe(10);
     expect((await store.listBookmarks('kept-book')).map((b) => b.id)).toEqual(['bm-kept']);
     expect((await store.listHighlights('kept-book')).map((h) => h.id)).toEqual(['hl-kept']);
@@ -3239,5 +3258,211 @@ describe('IndexedDB library storage', () => {
 
     // Uncached endpoint tag returns null
     expect(await store.getAiChapterCache(book.id, 0, 'local:localhost:9999:other')).toBeNull();
+  });
+
+  it('enforces AI_SETTINGS_LIMITS on API keys, model names, customApiKeys, and customAcknowledgedOrigins', async () => {
+    const factory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-ai-settings-limits', factory);
+
+    const oversizedKey = 'k'.repeat(AI_SETTINGS_LIMITS.maxApiKeyLength + 1);
+    const maxLenKey = 'k'.repeat(AI_SETTINGS_LIMITS.maxApiKeyLength);
+    const oversizedModel = 'm'.repeat(AI_SETTINGS_LIMITS.maxModelLength + 1);
+    const maxLenModel = 'm'.repeat(AI_SETTINGS_LIMITS.maxModelLength);
+
+    // Oversized API key and model name are rejected (not silently truncated)
+    const rejected = await store.saveAiSettings({
+      provider: 'anthropic',
+      enabled: true,
+      apiKey: oversizedKey,
+      model: oversizedModel,
+      updatedAt: 100,
+    });
+    expect(rejected.apiKey).toBeNull();
+    expect(rejected.enabled).toBe(false);
+    expect(rejected.model).toBeUndefined();
+
+    // Illustration settings also reject oversized API keys without truncating
+    const rejectedIllus = await store.saveIllustrationSettings({
+      provider: 'openai',
+      enabled: true,
+      apiKey: oversizedKey,
+      updatedAt: 101,
+    });
+    expect(rejectedIllus.apiKey).toBeNull();
+    expect(rejectedIllus.enabled).toBe(false);
+
+    // Valid boundary-length key and model are preserved
+    const valid = await store.saveAiSettings({
+      provider: 'anthropic',
+      enabled: true,
+      apiKey: maxLenKey,
+      model: maxLenModel,
+      updatedAt: 102,
+    });
+    expect(valid.apiKey).toBe(maxLenKey);
+    expect(valid.enabled).toBe(true);
+    expect(valid.model).toBe(maxLenModel);
+
+    // customApiKeys and customAcknowledgedOrigins are capped at their configured limits
+    const manyCustomKeys: Record<string, string> = {};
+    const manyOrigins: string[] = [];
+    const overflowCount =
+      Math.max(AI_SETTINGS_LIMITS.maxCustomApiKeys, AI_SETTINGS_LIMITS.maxCustomAcknowledgedOrigins) + 5;
+    for (let i = 0; i < overflowCount; i += 1) {
+      const origin = `https://provider-${i}.example`;
+      manyCustomKeys[origin] = `secret-key-${i}`;
+      manyOrigins.push(origin);
+    }
+
+    const capped = await store.saveAiSettings({
+      provider: 'custom',
+      enabled: true,
+      customBaseUrl: 'https://provider-0.example/v1',
+      customApiKeys: manyCustomKeys,
+      customAcknowledgedOrigins: manyOrigins,
+      updatedAt: 103,
+    });
+    expect(Object.keys(capped.customApiKeys ?? {})).toHaveLength(AI_SETTINGS_LIMITS.maxCustomApiKeys);
+    expect(capped.customAcknowledgedOrigins ?? []).toHaveLength(
+      AI_SETTINGS_LIMITS.maxCustomAcknowledgedOrigins,
+    );
+
+    // Adding a brand-new custom origin key via input.apiKey keeps customApiKeys within the cap
+    const afterIncremental = await store.saveAiSettings({
+      provider: 'custom',
+      enabled: false,
+      customBaseUrl: 'https://new-origin.example/v1',
+      apiKey: 'fresh-origin-key',
+      updatedAt: 104,
+    });
+    expect(Object.keys(afterIncremental.customApiKeys ?? {})).toHaveLength(
+      AI_SETTINGS_LIMITS.maxCustomApiKeys,
+    );
+    expect(afterIncremental.customApiKeys?.['https://new-origin.example']).toBe('fresh-origin-key');
+  });
+
+  it('saveBook rejects empty or oversized caller-supplied book IDs', async () => {
+    const factory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-book-id-bounds', factory);
+
+    const oversizedId = 'b'.repeat(MAX_STORAGE_ID_LENGTH + 1);
+    await expect(
+      store.saveBook({
+        id: oversizedId,
+        title: 'Oversized ID Book',
+        authors: ['Author'],
+        fileName: 'oversized.epub',
+        data: new Uint8Array([1, 2, 3]),
+      }),
+    ).rejects.toMatchObject({
+      name: 'LibraryStorageError',
+      code: 'STORAGE_ERROR',
+    });
+
+    await expect(
+      store.saveBook({
+        id: '   ',
+        title: 'Empty ID Book',
+        authors: ['Author'],
+        fileName: 'empty.epub',
+        data: new Uint8Array([4, 5, 6]),
+      }),
+    ).rejects.toMatchObject({
+      name: 'LibraryStorageError',
+      code: 'STORAGE_ERROR',
+    });
+
+    const maxId = 'b'.repeat(MAX_STORAGE_ID_LENGTH);
+    const saved = await store.saveBook({
+      id: maxId,
+      title: 'Max ID Book',
+      authors: ['Author'],
+      fileName: 'max.epub',
+      data: new Uint8Array([7, 8, 9]),
+    });
+    expect(saved.id).toBe(maxId);
+  });
+
+  it('saveAiCorrections rejects __proto__, counts prototype keys toward quotas, and survives structuredClone', async () => {
+    const factory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-ai-corrections-proto', factory);
+    const book = await store.saveBook({
+      title: 'Prototype Safety Book',
+      authors: ['Author'],
+      fileName: 'proto.epub',
+      data: new Uint8Array([10, 20, 30]),
+    });
+
+    // Build inputs with own enumerable __proto__ and Object.prototype-named keys
+    const descriptionsWithProto: Record<string, { action: 'edit'; text: string }> = {};
+    Object.defineProperty(descriptionsWithProto, '__proto__', {
+      value: { action: 'edit', text: 'Polluted' },
+      enumerable: true,
+    });
+    descriptionsWithProto['toString'] = { action: 'edit', text: 'Valid character named toString' };
+
+    const renamedWithProto: Record<string, string> = {};
+    Object.defineProperty(renamedWithProto, '__proto__', {
+      value: 'PollutedName',
+      enumerable: true,
+    });
+    renamedWithProto['constructor'] = 'Builder';
+
+    const relationsWithProto: Record<string, { action: 'edit'; label: string }> = {};
+    Object.defineProperty(relationsWithProto, '__proto__', {
+      value: { action: 'edit', label: 'polluted' },
+      enumerable: true,
+    });
+    relationsWithProto['valueOf'] = { action: 'edit', label: 'ally' };
+
+    const saved = await store.saveAiCorrections({
+      bookId: book.id,
+      descriptions: descriptionsWithProto,
+      removedCharacterIds: [],
+      renamedCharacters: renamedWithProto,
+      undoneMergeIds: [],
+      relations: relationsWithProto,
+      updatedAt: 500,
+    });
+
+    // __proto__ must be rejected and Object.prototype must remain clean
+    expect(Object.prototype.hasOwnProperty.call(saved.descriptions, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(saved.renamedCharacters, '__proto__')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(saved.relations, '__proto__')).toBe(false);
+    expect(Object.getPrototypeOf(saved.descriptions)).toBeNull();
+    expect(Object.getPrototypeOf(saved.renamedCharacters)).toBeNull();
+    expect(Object.getPrototypeOf(saved.relations)).toBeNull();
+    expect(({} as Record<string, unknown>).text).toBeUndefined();
+
+    // Structured clone (as performed by IndexedDB) succeeds cleanly
+    const cloned = structuredClone(saved);
+    expect(cloned.descriptions['toString']).toEqual({
+      action: 'edit',
+      text: 'Valid character named toString',
+    });
+    expect(cloned.renamedCharacters['constructor']).toBe('Builder');
+    expect(cloned.relations['valueOf']).toEqual({ action: 'edit', label: 'ally' });
+
+    // Prototype-named keys must count toward per-book quotas (cannot bypass maxDescriptionsPerBook)
+    const overflowDescriptions: Record<string, { action: 'remove' }> = {};
+    for (let i = 0; i < AI_CORRECTIONS_LIMITS.maxDescriptionsPerBook; i += 1) {
+      overflowDescriptions[`char-${i}`] = { action: 'remove' };
+    }
+    overflowDescriptions['toString'] = { action: 'remove' };
+
+    await expect(
+      store.saveAiCorrections({
+        bookId: book.id,
+        descriptions: overflowDescriptions,
+        removedCharacterIds: [],
+        renamedCharacters: {},
+        undoneMergeIds: [],
+        relations: {},
+        updatedAt: 501,
+      }),
+    ).rejects.toMatchObject({
+      name: 'LibraryStorageError',
+      code: 'QUOTA_EXCEEDED',
+    });
   });
 });

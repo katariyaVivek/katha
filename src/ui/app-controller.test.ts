@@ -4062,4 +4062,194 @@ describe('initKathaApp search coordination', () => {
       }
     }
   });
+
+  it('clears aiChapterMemoryCache on closeActiveSession and evicts oldest entries beyond MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK', async () => {
+    setupControllerDom();
+    whosWhoOpenState = true;
+    whosWhoPanelMock.setCharacters.mockClear();
+    whosWhoPanelMock.setAiStatus.mockClear();
+
+    const totalChapters = 25;
+    let currentSectionIndex = 0;
+    const chapterTexts = Array.from(
+      { length: totalChapters },
+      (_, idx) => `Chapter ${idx + 1}. Clara Vance walked along Pier ${idx + 1} with Captain Hale.`,
+    );
+
+    const getPositionForSection = (sectionIndex: number): BookPosition => ({
+      sectionIndex,
+      characterOffset: chapterTexts[sectionIndex]!.length,
+    });
+
+    const session = {
+      metadata: {
+        title: 'Long Voyage',
+        authors: ['Author'],
+      },
+      sections: chapterTexts.map((_, idx) => ({
+        index: idx,
+        title: `Chapter ${idx + 1}`,
+        href: `ch${idx + 1}.xhtml`,
+      })),
+      toc: [],
+      sectionCount: totalChapters,
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      typography: DEFAULT_READING_TYPOGRAPHY,
+      currentPosition: () => getPositionForSection(currentSectionIndex),
+      goToSection: vi.fn(async (idx: number) => {
+        currentSectionIndex = idx;
+        return getPositionForSection(idx);
+      }),
+      goToHref: vi.fn(async () => null),
+      nextSection: vi.fn(async () => null),
+      prevSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      prevPage: vi.fn(async () => null),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      clearSearchHighlights: vi.fn(),
+      setCharacterNames: vi.fn(),
+      onPositionChange: vi.fn(() => () => {}),
+      onContentKeydown: vi.fn(() => () => {}),
+      readPrefixText: vi.fn(async (pos: { sectionIndex: number }) => ({
+        text: chapterTexts[pos.sectionIndex]!,
+        sections: Array.from({ length: pos.sectionIndex + 1 }, (_, i) =>
+          i === pos.sectionIndex ? chapterTexts[i]! : '',
+        ),
+      })),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    const bookMeta = {
+      id: 'book-cache-cap',
+      title: 'Long Voyage',
+      authors: ['Author'],
+      byteSize: 16,
+      fileName: 'voyage.epub',
+      addedAt: 1,
+      lastOpenedAt: 1,
+    };
+
+    const store = {
+      listBooks: vi.fn(async () => [bookMeta]),
+      getBook: vi.fn(async () => ({
+        metadata: bookMeta,
+        data: new ArrayBuffer(16),
+      })),
+      touchBook: vi.fn(async () => {}),
+      saveBook: vi.fn(async () => bookMeta),
+      deleteBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => ({
+        key: 'ai' as const,
+        enabled: true,
+        provider: 'anthropic' as const,
+        apiKey: 'test-key-cap',
+        model: 'claude-3-5-haiku-latest',
+        updatedAt: 1,
+      })),
+      // Return null from IDB cache so hits can only come from aiChapterMemoryCache
+      getAiChapterCache: vi.fn(async () => null),
+      saveAiChapterCache: vi.fn(async (input) => ({
+        key: `ai-chapter:${input.bookId}:${input.sectionIndex}:${input.configTag ?? ''}`,
+        recordKind: 'ai-chapter' as const,
+        ...input,
+        updatedAt: 1,
+      })),
+      getAiCorrections: vi.fn(async () => null),
+      saveAiCorrections: vi.fn(async (input) => ({
+        key: `ai-corrections:${input.bookId}`,
+        recordKind: 'ai-corrections' as const,
+        ...input,
+        updatedAt: 2,
+      })),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    const suggestStoryAnalysis = vi.fn(async () => ({
+      provider: 'anthropic' as const,
+      model: 'claude-3-5-haiku-latest',
+      source: 'ai' as const,
+      speakerSuggestions: [],
+      characterSuggestions: [],
+    }));
+
+    initKathaApp({
+      store,
+      positionStore,
+      aiProviderFactory: () => ({
+        id: 'anthropic',
+        displayName: 'Mock Anthropic',
+        suggestStoryAnalysis,
+      }),
+    });
+    await vi.waitFor(() => {
+      expect(capturedLibraryHandlers).toBeDefined();
+    });
+
+    capturedLibraryHandlers!.onReadBook('book-cache-cap');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBe(1);
+    });
+    capturedReaderHandlers!.onWhosWhoOpen?.();
+
+    // Populate 25 distinct chapters (0..24), exceeding MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK (24)
+    for (let idx = 0; idx < totalChapters; idx += 1) {
+      if (idx > 0) {
+        currentSectionIndex = idx;
+        capturedRendererOptions?.onPositionChange?.({
+          sectionIndex: idx,
+          characterOffset: chapterTexts[idx]!.length,
+        });
+      }
+      await vi.waitFor(() => {
+        expect(suggestStoryAnalysis).toHaveBeenCalledTimes(idx + 1);
+      });
+    }
+
+    // Chapter 0 was evicted as the oldest entry when chapter 24 was inserted -> re-visiting chapter 0 calls AI again
+    currentSectionIndex = 0;
+    capturedRendererOptions?.onPositionChange?.({
+      sectionIndex: 0,
+      characterOffset: chapterTexts[0]!.length,
+    });
+    await vi.waitFor(() => {
+      expect(suggestStoryAnalysis).toHaveBeenCalledTimes(totalChapters + 1);
+    });
+
+    // Returning to library calls closeActiveSession(), clearing aiChapterMemoryCache
+    capturedReaderHandlers!.onBackToLibrary();
+    await vi.waitFor(() => {
+      expect(session.close).toHaveBeenCalledTimes(1);
+    });
+
+    // Re-opening the same book at chapter 0 must not hit stale aiChapterMemoryCache
+    currentSectionIndex = 0;
+    capturedLibraryHandlers!.onReadBook('book-cache-cap');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBe(2);
+    });
+    capturedReaderHandlers!.onWhosWhoOpen?.();
+    await vi.waitFor(() => {
+      expect(suggestStoryAnalysis).toHaveBeenCalledTimes(totalChapters + 2);
+    });
+  });
 });
