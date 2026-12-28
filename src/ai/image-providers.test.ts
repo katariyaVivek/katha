@@ -837,4 +837,186 @@ describe('browser image providers (OpenAI, Google Imagen, Stability AI)', () => 
       expect(webpRes.mimeType).toBe('image/webp');
     });
   });
+
+  describe('bounded HTTP transport guards (redirect blocking, streaming size caps, stalled-body timeout)', () => {
+    it('enforces redirect:error and rejects redirects and origin mismatches with REDIRECT_BLOCKED across all image providers', async () => {
+      const apiKey = ['test', 'key', 'image', 'redir', '5555'].join('-');
+
+      for (const providerId of ['openai', 'google', 'stability'] as const) {
+        let capturedRedirect: RequestRedirect | undefined;
+        const originMismatchFetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+          capturedRedirect = init?.redirect;
+          return {
+            ok: true,
+            status: 200,
+            redirected: false,
+            type: 'cors',
+            url: 'https://evil-image-redirect.example.test/steal',
+            headers: new Headers(),
+            text: async () => '{}',
+          } as Response;
+        });
+
+        await expect(
+          testImageProviderApiKey({
+            provider: providerId,
+            apiKey,
+            fetch: originMismatchFetch,
+          }),
+        ).rejects.toMatchObject({
+          name: 'ImageProviderError',
+          code: 'REDIRECT_BLOCKED',
+          provider: providerId,
+        });
+        expect(capturedRedirect).toBe('error');
+
+        const redirectErrorFetch = vi.fn<typeof globalThis.fetch>(async () => {
+          throw new TypeError('Failed to fetch: redirect mode is error');
+        });
+        const imageProvider = createBrowserImageProvider({
+          provider: providerId,
+          enabled: true,
+          apiKey,
+          fetch: redirectErrorFetch,
+        });
+        await expect(
+          imageProvider.generateSceneIllustration({
+            sceneDescription: 'Lantern light along the quiet stone pier.',
+            size: '1024x1024',
+          }),
+        ).rejects.toMatchObject({
+          name: 'ImageProviderError',
+          code: 'REDIRECT_BLOCKED',
+          provider: providerId,
+        });
+      }
+    });
+
+    it('cancels oversized chunked ReadableStream early (1 MiB for key test, 16 MiB for image generation)', async () => {
+      const apiKey = ['test', 'key', 'image', 'stream', '6666'].join('-');
+
+      // Key test enforces 1 MiB cap
+      let keyChunksPulled = 0;
+      let keyStreamCanceled = false;
+      const oversizedKeyTestFetch = vi.fn<typeof globalThis.fetch>(async () => {
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              keyChunksPulled += 1;
+              if (keyChunksPulled > 100) {
+                controller.close();
+                return;
+              }
+              controller.enqueue(new Uint8Array(600 * 1024).fill(0x61));
+            },
+            cancel() {
+              keyStreamCanceled = true;
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      await expect(
+        testImageProviderApiKey({
+          provider: 'openai',
+          apiKey,
+          fetch: oversizedKeyTestFetch,
+        }),
+      ).rejects.toMatchObject({
+        name: 'ImageProviderError',
+        code: 'INVALID_RESPONSE',
+        provider: 'openai',
+      });
+      expect(keyStreamCanceled).toBe(true);
+      expect(keyChunksPulled).toBe(2);
+
+      // Image generation enforces 16 MiB cap (cancels on 4th 4 MiB + 1 byte chunk)
+      let imageChunksPulled = 0;
+      let imageStreamCanceled = false;
+      const oversizedImageFetch = vi.fn<typeof globalThis.fetch>(async () => {
+        const stream = new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              imageChunksPulled += 1;
+              if (imageChunksPulled > 100) {
+                controller.close();
+                return;
+              }
+              controller.enqueue(new Uint8Array(4 * 1024 * 1024 + 1).fill(0x61));
+            },
+            cancel() {
+              imageStreamCanceled = true;
+            },
+          },
+          { highWaterMark: 0 },
+        );
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const provider = createOpenAiImageProvider({
+        enabled: true,
+        apiKey,
+        fetch: oversizedImageFetch,
+      });
+      await expect(
+        provider.generateSceneIllustration({
+          sceneDescription: 'Lantern light along the quiet stone pier.',
+          size: '1024x1024',
+        }),
+      ).rejects.toMatchObject({
+        name: 'ImageProviderError',
+        code: 'INVALID_RESPONSE',
+        provider: 'openai',
+      });
+      expect(imageStreamCanceled).toBe(true);
+      expect(imageChunksPulled).toBe(4);
+    });
+
+    it('triggers TIMEOUT when an image provider response body stalls after headers arrive', async () => {
+      const apiKey = ['test', 'key', 'image', 'stall', '7777'].join('-');
+      let streamCanceled = false;
+
+      const stalledFetch = vi.fn<typeof globalThis.fetch>(async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          pull() {
+            return new Promise<void>(() => {});
+          },
+          cancel() {
+            streamCanceled = true;
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const provider = createGoogleImagenProvider({
+        enabled: true,
+        apiKey,
+        timeoutMs: 25,
+        fetch: stalledFetch,
+      });
+
+      await expect(
+        provider.generateSceneIllustration({
+          sceneDescription: 'Lantern light along the quiet stone pier.',
+          size: '1024x1024',
+        }),
+      ).rejects.toMatchObject({
+        name: 'ImageProviderError',
+        code: 'TIMEOUT',
+        provider: 'google',
+      });
+      expect(streamCanceled).toBe(true);
+    });
+  });
 });

@@ -7,6 +7,12 @@ import {
   type AnthropicModelOption,
 } from './anthropic-models.ts';
 import {
+  AiHttpTransportError,
+  MAX_TEXT_AI_RESPONSE_BYTES,
+  fetchBoundedJson,
+  sanitizeAiModelName,
+} from './http-transport.ts';
+import {
   TextAiProviderError,
   buildStoryAnalysisPrompt,
   normalizePositiveInt,
@@ -169,10 +175,7 @@ function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null):
     );
   }
 
-  const model =
-    typeof record.model === 'string' && record.model.trim().length > 0
-      ? record.model.trim()
-      : '';
+  const model = sanitizeAiModelName(record.model, apiKey);
 
   return { text: combined, model, stopReason };
 }
@@ -254,85 +257,82 @@ async function postAnthropicMessages(params: {
   readonly apiKey: string;
   readonly body: Record<string, unknown>;
   readonly timeoutMs: number;
+  readonly maxResponseBytes?: number;
   readonly signal?: AbortSignal | undefined;
   readonly fetchImpl: typeof globalThis.fetch;
 }): Promise<unknown> {
   const { apiKey, body, timeoutMs, signal, fetchImpl } = params;
+  const maxResponseBytes = normalizePositiveInt(
+    params.maxResponseBytes,
+    MAX_TEXT_AI_RESPONSE_BYTES,
+    4 * 1_048_576,
+  );
 
-  if (signal?.aborted) {
-    throw new AnthropicProviderError('ABORTED', 'The Anthropic request was canceled.', { apiKey });
-  }
-
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const onExternalAbort = (): void => {
-    controller.abort();
-  };
-
-  if (signal) {
-    signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  let response: Response;
   try {
-    response = await fetchImpl(ANTHROPIC_MESSAGES_URL, {
+    const result = await fetchBoundedJson({
+      url: ANTHROPIC_MESSAGES_URL,
       method: 'POST',
       headers: buildAnthropicHeaders(apiKey),
       body: JSON.stringify(body),
-      signal: controller.signal,
+      timeoutMs,
+      maxResponseBytes,
+      signal,
+      fetchImpl,
     });
+    if (!result.ok) {
+      throw classifyHttpError(result.status, result.bodyText, apiKey);
+    }
+    return result.data;
   } catch (err) {
-    if (timedOut) {
+    if (err instanceof AnthropicProviderError) {
+      throw err;
+    }
+    if (err instanceof AiHttpTransportError) {
+      if (err.code === 'TIMEOUT') {
+        throw new AnthropicProviderError(
+          'TIMEOUT',
+          'The request to Anthropic timed out. Check your connection and try again.',
+          { apiKey },
+        );
+      }
+      if (err.code === 'ABORTED') {
+        throw new AnthropicProviderError('ABORTED', 'The Anthropic request was canceled.', { apiKey });
+      }
+      if (err.code === 'REDIRECT_BLOCKED') {
+        throw new AnthropicProviderError(
+          'REDIRECT_BLOCKED',
+          'Blocked a redirect from Anthropic so your API key and book text are never sent to another server.',
+          { status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'RESPONSE_TOO_LARGE') {
+        throw new AnthropicProviderError(
+          'INVALID_RESPONSE',
+          "Anthropic returned a response larger than Katha's size limit.",
+          { status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'BODY_READ_ERROR') {
+        throw new AnthropicProviderError(
+          'INVALID_RESPONSE',
+          'Could not read the response from Anthropic.',
+          { status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'INVALID_JSON') {
+        throw new AnthropicProviderError(
+          'INVALID_RESPONSE',
+          'Anthropic returned an invalid answer (response was not valid JSON).',
+          { status: err.status, apiKey },
+        );
+      }
       throw new AnthropicProviderError(
-        'TIMEOUT',
-        'The request to Anthropic timed out. Check your connection and try again.',
+        'OFFLINE',
+        'Could not reach Anthropic because you appear to be offline or the network request failed. Check your connection and try again.',
         { apiKey },
       );
     }
-    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-      throw new AnthropicProviderError('ABORTED', 'The Anthropic request was canceled.', { apiKey });
-    }
-    throw new AnthropicProviderError(
-      'OFFLINE',
-      'Could not reach Anthropic because you appear to be offline or the network request failed. Check your connection and try again.',
-      { apiKey },
-    );
-  } finally {
-    clearTimeout(timer);
-    if (signal) {
-      signal.removeEventListener('abort', onExternalAbort);
-    }
-  }
-
-  let responseText: string;
-  try {
-    responseText = await response.text();
-  } catch {
-    throw new AnthropicProviderError(
-      'INVALID_RESPONSE',
-      'Could not read the response from Anthropic.',
-      { status: response.status, apiKey },
-    );
-  }
-
-  if (!response.ok) {
-    throw classifyHttpError(response.status, responseText, apiKey);
-  }
-
-  try {
-    return JSON.parse(responseText) as unknown;
-  } catch {
-    throw new AnthropicProviderError(
-      'INVALID_RESPONSE',
-      'Anthropic returned an invalid answer (response was not valid JSON).',
-      { status: response.status, apiKey },
-    );
+    throw err;
   }
 }
 
@@ -434,6 +434,6 @@ export async function testAnthropicApiKey(
   const { model: responseModel } = extractAnthropicTextContent(envelope, apiKey);
   return {
     ok: true,
-    model: responseModel || model,
+    model: sanitizeAiModelName(responseModel || model, apiKey),
   };
 }

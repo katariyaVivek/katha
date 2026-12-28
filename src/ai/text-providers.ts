@@ -9,6 +9,7 @@ import {
   createAnthropicAiProvider,
   testAnthropicApiKey,
 } from './anthropic-provider.ts';
+import { sanitizeAiModelName } from './http-transport.ts';
 import {
   STORY_ANALYSIS_GEMINI_RESPONSE_SCHEMA,
   STORY_ANALYSIS_OPENAI_JSON_SCHEMA,
@@ -192,8 +193,7 @@ function extractOpenAiChatTextContent(
     );
   }
 
-  const model =
-    typeof record.model === 'string' && record.model.trim().length > 0 ? record.model.trim() : '';
+  const model = sanitizeAiModelName(record.model, apiKey);
 
   return { text: combined, model, finishReason };
 }
@@ -271,10 +271,7 @@ function extractGeminiTextContent(
     );
   }
 
-  const model =
-    typeof record.modelVersion === 'string' && record.modelVersion.trim().length > 0
-      ? record.modelVersion.trim()
-      : '';
+  const model = sanitizeAiModelName(record.modelVersion, apiKey);
 
   return { text: combined, model, finishReason };
 }
@@ -691,7 +688,7 @@ export async function testTextAiProviderConnection(
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
       ...(options.fetch !== undefined ? { fetch: options.fetch } : {}),
     });
-    return { ok: true, provider: 'anthropic', model: res.model };
+    return { ok: true, provider: 'anthropic', model: sanitizeAiModelName(res.model || model, options.apiKey) };
   }
 
   const apiKey = typeof options.apiKey === 'string' ? options.apiKey.trim() : '';
@@ -725,7 +722,7 @@ export async function testTextAiProviderConnection(
       fetchImpl,
     });
     const { model: responseModel } = extractGeminiTextContent(envelope, apiKey);
-    return { ok: true, provider: 'google', model: responseModel || model };
+    return { ok: true, provider: 'google', model: sanitizeAiModelName(responseModel || model, apiKey) };
   }
 
   let url: string;
@@ -784,6 +781,6 @@ export async function testTextAiProviderConnection(
   return {
     ok: true,
     provider,
-    model: responseModel || model,
+    model: sanitizeAiModelName(responseModel || model, apiKey.length > 0 ? apiKey : null),
   };
 }
