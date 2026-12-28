@@ -699,9 +699,8 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
         await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
         await page.locator('#back-to-library').click();
         await expect(page.locator('#library-view')).toBeVisible();
+        await expect(page.locator('.book-item')).toHaveCount(idx + 1);
       }
-
-      await expect(page.locator('.book-item')).toHaveCount(3);
 
       // On short/zoomed viewports (max-height: 30rem), dropzone must not be sticky
       const dropzonePos = await page.evaluate(() => getComputedStyle(document.getElementById('epub-dropzone')!).position);
@@ -748,8 +747,8 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       // Scroll to the bottom of the library, then focus each Read and Remove button
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
       const actionButtons = page.locator('#book-list button[data-action="read"], #book-list button[data-action="remove"]');
-      const count = await actionButtons.count();
-      expect(count).toBe(6);
+      await expect(actionButtons).toHaveCount(6);
+      const count = 6;
 
       for (let i = count - 1; i >= 0; i--) {
         await actionButtons.nth(i).focus();
@@ -814,14 +813,15 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
         await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
         await page.locator('#back-to-library').click();
         await expect(page.locator('#library-view')).toBeVisible();
+        await expect(page.locator('.book-item')).toHaveCount(idx + 1);
       }
 
       const dropzonePos = await page.evaluate(() => getComputedStyle(document.getElementById('epub-dropzone')!).position);
       expect(dropzonePos).toBe('sticky');
 
       const actionButtons = page.locator('#book-list button[data-action="read"], #book-list button[data-action="remove"]');
-      const count = await actionButtons.count();
-      expect(count).toBe(8);
+      await expect(actionButtons).toHaveCount(8);
+      const count = 8;
 
       // Scroll to bottom, focus last Remove button, and reverse-tab through every book action
       await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
