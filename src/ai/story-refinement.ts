@@ -701,10 +701,7 @@ export function mergeAiAnalysisWithRules(
         }
       }
     }
-    if (
-      sug.descriptionSoFar !== undefined &&
-      (target.descriptionSoFar === undefined || target.descriptionSource === 'rules')
-    ) {
+    if (sug.descriptionSoFar !== undefined && target.descriptionSource !== 'user') {
       target.descriptionSoFar = sug.descriptionSoFar;
       target.descriptionSource = 'ai';
     }
@@ -742,6 +739,7 @@ export function mergeAiAnalysisWithRules(
   }
 
   const aiAddresseeQuoteIds = new Set<string>();
+  const newlyAiAttributedQuoteIds = new Set<string>();
   const mergedQuotations: QuotationAttribution[] = ruleResult.quotations.map((ruleAttr) => {
     const aiSug = aiSpeakerByQuoteId.get(ruleAttr.quoteId);
 
@@ -759,7 +757,11 @@ export function mergeAiAnalysisWithRules(
       finalSpeaker = char?.mainName ?? ruleAttr.speaker;
       finalCharId = char ? canonicalId : ruleAttr.characterId;
       finalConfidence = ruleAttr.confidence;
-      finalSource = canonicalId !== ruleAttr.characterId ? 'ai' : 'rules';
+      const wasRemapped = canonicalId !== ruleAttr.characterId;
+      finalSource = wasRemapped ? 'ai' : (ruleAttr.source ?? 'rules');
+      if (wasRemapped) {
+        newlyAiAttributedQuoteIds.add(ruleAttr.quoteId);
+      }
     } else if (aiSug && aiSug.characterId !== null) {
       const canonicalId = findRoot(aiSug.characterId);
       const char = mergedById.get(canonicalId);
@@ -768,6 +770,7 @@ export function mergeAiAnalysisWithRules(
         finalCharId = canonicalId;
         finalConfidence = aiSug.confidence ?? 'medium';
         finalSource = 'ai';
+        newlyAiAttributedQuoteIds.add(ruleAttr.quoteId);
       }
     }
 
@@ -777,7 +780,11 @@ export function mergeAiAnalysisWithRules(
       finalSpeaker = char?.mainName ?? ruleAttr.speaker;
       finalCharId = char ? canonicalId : ruleAttr.characterId;
       finalConfidence = ruleAttr.confidence;
-      finalSource = canonicalId !== ruleAttr.characterId ? 'ai' : 'rules';
+      const wasRemapped = canonicalId !== ruleAttr.characterId;
+      finalSource = wasRemapped ? 'ai' : (ruleAttr.source ?? 'rules');
+      if (wasRemapped) {
+        newlyAiAttributedQuoteIds.add(ruleAttr.quoteId);
+      }
     }
 
     // Merge addressee (NEVER override high-confidence rule addressee)
@@ -896,7 +903,7 @@ export function mergeAiAnalysisWithRules(
       typeof curr.addresseeCharacterId === 'string' &&
       curr.addresseeCharacterId.length > 0 &&
       curr.characterId !== curr.addresseeCharacterId &&
-      (curr.source === 'ai' || aiAddresseeQuoteIds.has(curr.quoteId))
+      (newlyAiAttributedQuoteIds.has(curr.quoteId) || aiAddresseeQuoteIds.has(curr.quoteId))
     ) {
       const evidenceOffset =
         quoteOffsetById.get(curr.quoteId) ??
@@ -929,7 +936,7 @@ export function mergeAiAnalysisWithRules(
       prev.characterId !== null &&
       curr.characterId !== null &&
       prev.characterId !== curr.characterId &&
-      (prev.source === 'ai' || curr.source === 'ai')
+      (newlyAiAttributedQuoteIds.has(prev.quoteId) || newlyAiAttributedQuoteIds.has(curr.quoteId))
     ) {
       const evidenceOffset =
         quoteOffsetById.get(curr.quoteId) ??
