@@ -496,4 +496,124 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('invalidates activePair in a three-party window when a vocative addressee conflicts with activePair, and preserves prefix invariance', () => {
+    const segments = [
+      'Clara Vance, Julian Novak, and Captain Orlov met on the quay.\n',
+      'Clara Vance checked the lantern while Julian Novak coiled the line and Captain Orlov watched the fog.\n\n',
+      '"The tide is turning," said Clara Vance.\n\n',
+      '"We should leave before dusk," replied Julian Novak.\n\n',
+      '"Clara, check the barometer," said Captain Orlov.\n\n',
+      '"Clara, bring the chart too!"\n\n',
+      '"I have it right here," answered Clara Vance.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    // After three distinct speakers (Clara -> Julian -> Orlov) with Orlov addressing Clara outside
+    // activePair [Julian, Orlov], the untagged turn addressing Clara must not blindly alternate back
+    // to Julian Novak or bootstrap a wrong speaker.
+    expect(fullResult.quotations[3]!.characterId).toBeNull();
+    // Subsequent explicit tag re-anchors cleanly to Clara Vance
+    expect(allNamesOf(fullById.get(fullResult.quotations[4]!.characterId!)!).has('clara vance')).toBe(true);
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
+
+  it('prevents low-confidence scene bootstrap from locking activePair across multi-party turns', () => {
+    const story = [
+      'Clara Vance, Julian Novak, and Captain Orlov stood on the pier.\n',
+      'Clara Vance checked the mooring while Julian Novak coiled the line and Captain Orlov watched the fog.\n\n',
+      '"Check the bow line," said Clara Vance.\n\n',
+      '"It is secure," replied Julian Novak.\n\n',
+      '"Clara, watch the fog," said Captain Orlov.\n\n',
+      '"Clara, stay back!"\n\n',
+      '"The channel is clear," said Captain Orlov.\n\n',
+      '"Understood."\n',
+    ].join('');
+
+    const result = analyzeStory({ text: story });
+    const byId = new Map(result.characters.map((c) => [c.id, c]));
+
+    // Turn 4 (after Clara -> Julian -> Orlov with Orlov addressing Clara outside [Julian, Orlov])
+    // invalidates activePair and suppresses bootstrap rather than locking onto a wrong pair
+    expect(result.quotations[3]!.characterId).toBeNull();
+    // Turn 5 re-anchors explicitly to Captain Orlov
+    expect(allNamesOf(byId.get(result.quotations[4]!.characterId!)!).has('captain orlov')).toBe(true);
+    // Turn 6 does not resurrect the invalidated stale pair
+    expect(result.quotations[5]!.characterId).toBeNull();
+  });
+
+  it('guards same-paragraph continuation when an intervening non-auxiliary action beat introduces a conflicting pronoun cue', () => {
+    const story = [
+      'Clara Vance stood by the harbor lantern. Clara Vance checked the chart.\n\n',
+      '"Stay close to the quay," said Clara Vance. He shook his head. "Not tonight."\n',
+    ].join('');
+
+    const result = analyzeStory({ text: story });
+    const byId = new Map(result.characters.map((c) => [c.id, c]));
+
+    expect(allNamesOf(byId.get(result.quotations[0]!.characterId!)!).has('clara vance')).toBe(true);
+    // Intervening "He shook his head." conflicts with Clara's female gender, so same-paragraph
+    // continuation must abstain rather than misattributing the second quote to Clara Vance.
+    expect(result.quotations[1]!.characterId).toBeNull();
+  });
+
+  it('causally re-evaluates first-person narrator when a self-introduction overtakes an earlier noisy vocative vote, without mutating earlier turns', () => {
+    const segments = [
+      'Chapter One.\n\n',
+      'Julian Novak and Victor Hale stood by the railing. Julian Novak lit a match while Victor Hale watched the pier.\n\n',
+      '"Look at the signal, Victor," Julian Novak said to me.\n\n',
+      '"Are you ready, Victor?" asked Julian Novak.\n\n',
+      '"Almost ready," I replied.\n\n',
+      'Chapter Two.\n\n',
+      'My name is Clara Vance, and Clara Vance had navigated this harbor for years.\n\n',
+      '"The wind is rising," I said.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    // Before Chapter Two, two noisy vocative votes temporarily resolved "I" to Victor Hale
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('victor hale')).toBe(true);
+    // Once Clara Vance explicitly self-introduces in Chapter Two, subsequent "I" turns causally
+    // re-evaluate to Clara Vance while the earlier turn remains untouched
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('clara vance')).toBe(true);
+
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
+
+  it('excludes explicit third-person speakers from indirect vocative narrator votes', () => {
+    const story = [
+      'Julian Novak and Victor Hale stood by the cabin door. Julian Novak checked the lock while Victor Hale waited.\n\n',
+      '"The lantern is lit," said Victor Hale.\n\n',
+      '"Watch the tide, Victor," Julian Novak said to me.\n\n',
+      '"Stay alert, Victor," asked Julian Novak.\n\n',
+      '"I will," I replied.\n',
+    ].join('');
+
+    const result = analyzeStory({ text: story });
+    // Victor Hale already spoke via an explicit third-person tag, so noisy vocatives must not
+    // resolve "I" to Victor Hale.
+    expect(result.quotations[3]!.characterId).toBeNull();
+  });
 });
