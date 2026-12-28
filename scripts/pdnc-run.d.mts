@@ -13,6 +13,7 @@ export interface PdncRunArgs {
   scoreFile: string;
   fixturesDir?: string;
   strictFixtures?: boolean;
+  allowFixtureFallback?: boolean;
   providerId?: SelectableAiProviderId;
 }
 
@@ -89,6 +90,7 @@ export interface RunPdncScoringOptions {
   scoreFile?: string;
   analyze?: (input: AnalyzeStoryInput) => StoryAnalysisResult;
   quiet?: boolean;
+  writeScoreFile?: boolean;
 }
 
 export interface RunPdncScoringResult {
@@ -124,6 +126,7 @@ export declare function listPdncNovels(corpusDir?: string): string[];
 export interface RunPdncScoringWithAiOptions extends RunPdncScoringOptions {
   fixturesDir?: string;
   strictFixtures?: boolean;
+  allowFixtureFallback?: boolean;
   providerId?: SelectableAiProviderId;
   maxChapterChars?: number;
   providerForNovel?: (slug: string) => AiProvider | null;

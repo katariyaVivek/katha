@@ -534,4 +534,115 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
 
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('wraps long custom AI URLs without sidebar overflow and shows connection-oriented labels for keyless providers', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSampleBookAndAiTab(page);
+
+    const disclosureTitle = page.locator('#ai-disclosure-summary .ai-disclosure-title');
+    const testButton = page.locator('#ai-test-key');
+
+    // Cloud provider (Anthropic) keeps key-oriented copy
+    await expect(disclosureTitle).toHaveText('Before you save a key:');
+    await expect(testButton).toHaveText('Test key');
+
+    // Local model without an API key uses connection-oriented copy and preserves "Testing…" while in flight
+    let releaseLocalTest: (() => void) | null = null;
+    let notifyLocalRequestReceived: (() => void) | null = null;
+    const localRequestReceived = new Promise<void>((resolve) => {
+      notifyLocalRequestReceived = resolve;
+    });
+    await page.route('http://localhost:11434/v1/chat/completions', async (route) => {
+      await new Promise<void>((resolve) => {
+        releaseLocalTest = resolve;
+        notifyLocalRequestReceived?.();
+        notifyLocalRequestReceived = null;
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          model: 'llama3.2',
+          choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+        }),
+      });
+    });
+
+    await page.locator('#ai-provider-select').selectOption('local');
+    await expect(disclosureTitle).toHaveText('Before you connect:');
+    await expect(testButton).toHaveText('Test connection');
+
+    await testButton.click();
+    await expect(testButton).toHaveText('Testing…');
+    await expect(testButton).toHaveAttribute('aria-busy', 'true');
+    await localRequestReceived;
+    releaseLocalTest!();
+    releaseLocalTest = null;
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    await expect(testButton).toHaveText('Test connection');
+
+    // Saving an optional key on Local transitions button label to "Test key", removing returns to "Test connection"
+    await page.locator('#ai-api-key-input').fill('local-optional-key-1234');
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(testButton).toHaveText('Test key');
+    await page.getByRole('button', { name: 'Remove key' }).click();
+    await expect(testButton).toHaveText('Test connection');
+
+    // Custom provider with a very long URL wraps cleanly without overflowing notice or .ai-settings
+    const longCustomUrl =
+      'https://very-long-custom-openai-compatible-gateway-subdomain.internal.example.test/v1';
+    await page.locator('#ai-provider-select').selectOption('custom');
+    await expect(disclosureTitle).toHaveText('Before you connect:');
+    await expect(testButton).toHaveText('Test connection');
+
+    await page.locator('#ai-custom-url-input').fill(longCustomUrl);
+    await page.locator('#ai-save-custom-url').click();
+    await expect(page.locator('#ai-custom-first-request-notice')).toBeVisible();
+    await expect(page.locator('#ai-custom-origin-preview')).toBeVisible();
+    await expect(testButton).toHaveText('Test connection');
+
+    const overflow = await page.evaluate(() => {
+      const notice = document.querySelector('#ai-custom-first-request-notice') as HTMLElement | null;
+      const settings = document.querySelector('.ai-settings') as HTMLElement | null;
+      const preview = document.querySelector('#ai-custom-origin-preview') as HTMLElement | null;
+      const noticeText = document.querySelector('#ai-custom-notice-text') as HTMLElement | null;
+      return {
+        noticeScrollWidth: notice?.scrollWidth ?? -1,
+        noticeClientWidth: notice?.clientWidth ?? -1,
+        settingsScrollWidth: settings?.scrollWidth ?? -1,
+        settingsClientWidth: settings?.clientWidth ?? -1,
+        previewColor: preview ? getComputedStyle(preview).color : '',
+        noticeTextColor: noticeText ? getComputedStyle(noticeText).color : '',
+        bodyFgColor: getComputedStyle(document.body).color,
+      };
+    });
+
+    expect(overflow.noticeScrollWidth).toBeLessThanOrEqual(overflow.noticeClientWidth);
+    expect(overflow.settingsScrollWidth).toBeLessThanOrEqual(overflow.settingsClientWidth);
+    expect(overflow.previewColor).toBe(overflow.bodyFgColor);
+    expect(overflow.noticeTextColor).toBe(overflow.bodyFgColor);
+
+    await page.locator('#ai-custom-consent-checkbox').check();
+    await expect(testButton).toBeEnabled();
+    await expect(testButton).toHaveText('Test connection');
+
+    await page.screenshot({ path: '/tmp/ai-settings-long-custom-url.png' });
+
+    // Saving an optional key on Custom transitions button label to "Test key", removing returns to "Test connection"
+    await page.locator('#ai-api-key-input').fill('custom-optional-key-5678');
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(testButton).toHaveText('Test key');
+    await page.getByRole('button', { name: 'Remove key' }).click();
+    await expect(testButton).toHaveText('Test connection');
+
+    // Switching back to Anthropic restores key-oriented disclosure and button labels
+    await page.locator('#ai-provider-select').selectOption('anthropic');
+    await expect(disclosureTitle).toHaveText('Before you save a key:');
+    await expect(testButton).toHaveText('Test key');
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });
