@@ -432,4 +432,100 @@ describe('IndexedDB v5 story analysis cache', () => {
     expect(await store.getAiChapterCache('book-ai', 1)).toBeNull();
     expect(await store.getAiCorrections('book-ai')).toBeNull();
   });
+
+  it('persists and reloads cached timeline and character relations for offline cache hits', async () => {
+    const dbName = 'katha-test-timeline-cache';
+    const factory = createMockIdbFactoryV4({
+      name: dbName,
+      books: [
+        {
+          id: 'book-timeline',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteLength: 4,
+          addedAt: 1000,
+          lastOpenedAt: 1000,
+        },
+      ],
+      blobs: [{ id: 'book-timeline', data: new Uint8Array([1, 2, 3, 4]).buffer }],
+    });
+
+    const store = createIndexedDbLibraryStore(dbName, factory);
+    const charactersWithRelations: readonly WhosWhoCharacter[] = [
+      {
+        id: 'char-mira',
+        mainName: 'Mira Solis',
+        aliases: ['Mira'],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 150,
+        mentionCount: 5,
+        speakingLineCount: 2,
+        totalRelationCount: 1,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 150, sectionTitle: 'Chapter 1' },
+        relations: [
+          {
+            targetCharacterId: 'char-rowan',
+            targetName: 'Rowan Solis',
+            kind: 'explicit',
+            label: 'brother',
+            count: 2,
+            evidenceOffset: 40,
+            passage: { sectionIndex: 0, characterOffset: 40, sectionTitle: 'Chapter 1' },
+            source: 'rules',
+          },
+        ],
+      },
+    ];
+    const timeline = {
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          firstAppearances: [
+            {
+              characterId: 'char-mira',
+              name: 'Mira Solis',
+              passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+            },
+          ],
+          mainSpeakers: [
+            {
+              characterId: 'char-mira',
+              name: 'Mira Solis',
+              quoteCount: 2,
+              passage: { sectionIndex: 0, characterOffset: 24, sectionTitle: 'Chapter 1' },
+            },
+          ],
+          events: [
+            {
+              text: 'Mira Solis arrived at the harbor pier at dawn.',
+              passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const saved = await store.saveStoryAnalysis({
+      bookId: 'book-timeline',
+      sectionIndex: 0,
+      characterOffset: 200,
+      textLength: 200,
+      characters: charactersWithRelations,
+      timeline,
+      updatedAt: 5000,
+    });
+
+    expect(saved.characters[0]?.relations).toEqual(charactersWithRelations[0]!.relations);
+    expect(saved.timeline).toEqual(timeline);
+
+    // Simulate reload with a fresh store instance against the same IndexedDB factory
+    const reloadedStore = createIndexedDbLibraryStore(dbName, factory);
+    const loaded = await reloadedStore.getStoryAnalysis('book-timeline', 0, 200);
+    expect(loaded).not.toBeNull();
+    expect(loaded?.characters).toEqual(charactersWithRelations);
+    expect(loaded?.timeline).toEqual(timeline);
+  });
 });

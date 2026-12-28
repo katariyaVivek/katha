@@ -39,7 +39,14 @@ import type {
   AiSuggestionConfidence,
   SelectableAiProviderId,
 } from '../ai/types';
-import type { WhosWhoCharacter } from '../analysis/whos-who';
+import type {
+  StoryTimeline,
+  TimelineChapter,
+  TimelineCharacterAppearance,
+  TimelineEvent,
+  TimelineSpeaker,
+} from '../analysis/timeline';
+import type { WhosWhoCharacter, WhosWhoCharacterRelation } from '../analysis/whos-who';
 import type { TextDirection } from '../renderer/contract';
 
 export interface StoredBookMetadata {
@@ -75,7 +82,7 @@ export interface LibraryStorageLimits {
   readonly maxTotalIllustrationBytes: number;
 }
 
-export const ANALYSIS_CACHE_VERSION = 4;
+export const ANALYSIS_CACHE_VERSION = 5;
 export const MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK = 24;
 
 /** Maximum allowed length (in UTF-16 code units) for persisted record and book identifiers. */
@@ -269,6 +276,7 @@ export interface StoredStoryAnalysisEntry {
   readonly textLength: number;
   readonly analysisVersion: number;
   readonly characters: readonly WhosWhoCharacter[];
+  readonly timeline?: StoryTimeline;
   readonly updatedAt: number;
 }
 
@@ -279,6 +287,7 @@ export interface SaveStoryAnalysisInput {
   readonly textLength: number;
   readonly analysisVersion?: number;
   readonly characters: readonly WhosWhoCharacter[];
+  readonly timeline?: StoryTimeline;
   readonly updatedAt?: number;
 }
 
@@ -1040,6 +1049,51 @@ function normalizeAnalysisCharacter(character: WhosWhoCharacter, index: number):
       ? character.descriptionSource
       : undefined;
 
+  const relations: WhosWhoCharacterRelation[] = [];
+  if (Array.isArray(character.relations)) {
+    for (const rawRel of character.relations) {
+      if (relations.length >= 5) {
+        break;
+      }
+      if (!rawRel || typeof rawRel !== 'object') {
+        continue;
+      }
+      const targetCharacterId =
+        typeof rawRel.targetCharacterId === 'string'
+          ? clampMetadataString(rawRel.targetCharacterId, ANALYSIS_CACHE_LIMITS.maxIdLength)
+          : '';
+      const targetName =
+        typeof rawRel.targetName === 'string'
+          ? clampMetadataString(rawRel.targetName, ANALYSIS_CACHE_LIMITS.maxMainNameLength)
+          : '';
+      const label =
+        typeof rawRel.label === 'string'
+          ? clampMetadataString(rawRel.label, ANALYSIS_CACHE_LIMITS.maxAliasLength)
+          : '';
+      const kind =
+        rawRel.kind === 'explicit' || rawRel.kind === 'talks-to' || rawRel.kind === 'appears-with'
+          ? rawRel.kind
+          : null;
+      if (targetCharacterId.length === 0 || targetName.length === 0 || label.length === 0 || !kind) {
+        continue;
+      }
+      const relSource =
+        rawRel.source === 'rules' || rawRel.source === 'ai' || rawRel.source === 'user'
+          ? rawRel.source
+          : undefined;
+      relations.push({
+        targetCharacterId,
+        targetName,
+        kind,
+        label,
+        count: Math.max(1, normalizeNonNegativeInt(rawRel.count)),
+        evidenceOffset: normalizeNonNegativeInt(rawRel.evidenceOffset),
+        passage: normalizeAnalysisLocation(rawRel.passage),
+        ...(relSource !== undefined ? { source: relSource } : {}),
+      });
+    }
+  }
+
   return {
     id,
     mainName,
@@ -1055,6 +1109,7 @@ function normalizeAnalysisCharacter(character: WhosWhoCharacter, index: number):
       : {}),
     firstAppearance: normalizeAnalysisLocation(character.firstAppearance),
     lastAppearance: normalizeAnalysisLocation(character.lastAppearance),
+    ...(relations.length > 0 ? { relations } : {}),
     ...(rawDescription.length > 0 ? { descriptionSoFar: rawDescription } : {}),
     ...(rawDescription.length > 0 && descriptionSource !== undefined
       ? { descriptionSource }
@@ -1062,21 +1117,134 @@ function normalizeAnalysisCharacter(character: WhosWhoCharacter, index: number):
   };
 }
 
+function normalizeAnalysisTimeline(raw: StoryTimeline | undefined): StoryTimeline | undefined {
+  if (!raw || typeof raw !== 'object' || !Array.isArray(raw.chapters)) {
+    return undefined;
+  }
+  const chapters: TimelineChapter[] = [];
+  for (const rawChapter of raw.chapters.slice(0, 200)) {
+    if (!rawChapter || typeof rawChapter !== 'object') {
+      continue;
+    }
+    const sectionIndex = normalizeNonNegativeInt(rawChapter.sectionIndex);
+    const clampedTitle =
+      typeof rawChapter.sectionTitle === 'string'
+        ? clampMetadataString(rawChapter.sectionTitle, ANALYSIS_CACHE_LIMITS.maxSectionTitleLength)
+        : '';
+    const sectionTitle = clampedTitle.length > 0 ? clampedTitle : `Section ${sectionIndex + 1}`;
+
+    const firstAppearances: TimelineCharacterAppearance[] = [];
+    if (Array.isArray(rawChapter.firstAppearances)) {
+      for (const app of rawChapter.firstAppearances.slice(0, 50)) {
+        if (!app || typeof app !== 'object') {
+          continue;
+        }
+        const characterId =
+          typeof app.characterId === 'string'
+            ? clampMetadataString(app.characterId, ANALYSIS_CACHE_LIMITS.maxIdLength)
+            : '';
+        const name =
+          typeof app.name === 'string'
+            ? clampMetadataString(app.name, ANALYSIS_CACHE_LIMITS.maxMainNameLength)
+            : '';
+        if (characterId.length === 0 || name.length === 0) {
+          continue;
+        }
+        firstAppearances.push({
+          characterId,
+          name,
+          passage: normalizeAnalysisLocation(app.passage),
+        });
+      }
+    }
+
+    const mainSpeakers: TimelineSpeaker[] = [];
+    if (Array.isArray(rawChapter.mainSpeakers)) {
+      for (const speaker of rawChapter.mainSpeakers.slice(0, 10)) {
+        if (!speaker || typeof speaker !== 'object') {
+          continue;
+        }
+        const characterId =
+          typeof speaker.characterId === 'string'
+            ? clampMetadataString(speaker.characterId, ANALYSIS_CACHE_LIMITS.maxIdLength)
+            : '';
+        const name =
+          typeof speaker.name === 'string'
+            ? clampMetadataString(speaker.name, ANALYSIS_CACHE_LIMITS.maxMainNameLength)
+            : '';
+        if (characterId.length === 0 || name.length === 0) {
+          continue;
+        }
+        mainSpeakers.push({
+          characterId,
+          name,
+          quoteCount: Math.max(1, normalizeNonNegativeInt(speaker.quoteCount)),
+          passage: normalizeAnalysisLocation(speaker.passage),
+        });
+      }
+    }
+
+    const events: TimelineEvent[] = [];
+    if (Array.isArray(rawChapter.events)) {
+      for (const ev of rawChapter.events.slice(0, 5)) {
+        if (!ev || typeof ev !== 'object') {
+          continue;
+        }
+        const text =
+          typeof ev.text === 'string'
+            ? clampMetadataString(ev.text, ANALYSIS_CACHE_LIMITS.maxDescriptionLength)
+            : '';
+        if (text.length === 0) {
+          continue;
+        }
+        events.push({
+          text,
+          passage: normalizeAnalysisLocation(ev.passage),
+        });
+      }
+    }
+
+    chapters.push({
+      sectionIndex,
+      sectionTitle,
+      firstAppearances,
+      mainSpeakers,
+      events,
+    });
+  }
+  return { chapters };
+}
+
 function buildBoundedStoryAnalysisRecord(
-  base: Omit<StoredStoryAnalysisEntry, 'characters'>,
+  base: Omit<StoredStoryAnalysisEntry, 'characters' | 'timeline'>,
   rawCharacters: readonly WhosWhoCharacter[],
   maxEntryBytes: number,
+  rawTimeline?: StoryTimeline,
 ): StoredStoryAnalysisEntry {
   const capped = rawCharacters
     .slice(0, ANALYSIS_CACHE_LIMITS.maxCharactersPerEntry)
     .map((character, index) => normalizeAnalysisCharacter(character, index));
+  const normalizedTimeline = normalizeAnalysisTimeline(rawTimeline);
 
   const fullRecord: StoredStoryAnalysisEntry = {
     ...base,
     characters: capped,
+    ...(normalizedTimeline !== undefined ? { timeline: normalizedTimeline } : {}),
   };
   if (estimateSerializedBytes(fullRecord) <= maxEntryBytes) {
     return fullRecord;
+  }
+
+  // If adding the timeline pushed the record over the byte limit, try fitting
+  // all characters without the timeline before trimming characters.
+  if (normalizedTimeline !== undefined) {
+    const withoutTimeline: StoredStoryAnalysisEntry = {
+      ...base,
+      characters: capped,
+    };
+    if (estimateSerializedBytes(withoutTimeline) <= maxEntryBytes) {
+      return withoutTimeline;
+    }
   }
 
   let low = 0;
@@ -2441,6 +2609,7 @@ export function createIndexedDbLibraryStore(
           },
           Array.isArray(input.characters) ? input.characters : [],
           maxEntryBytes,
+          input.timeline,
         );
 
         const db = await openDb();

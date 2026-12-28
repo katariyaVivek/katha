@@ -7,6 +7,7 @@ import { maskNonStoryMatter } from './matter.ts';
 import { attributeQuotationsWithPairs, extractQuotations } from './quotations.ts';
 import { extractCharacterRelations } from './relations.ts';
 import type {
+  AnalysisQuotationInput,
   AnalyzeStoryInput,
   StoryAnalysisResult,
 } from './types.ts';
@@ -79,12 +80,19 @@ export type {
   TextSpan,
 } from './types.ts';
 
+export interface StoryAnalysisWithQuotations {
+  readonly result: StoryAnalysisResult;
+  readonly extractedQuotations: readonly AnalysisQuotationInput[];
+}
+
 /**
- * Analyzes plain text up to the reader's current position and attributes
- * quotations (provided or extracted from `text`) and character relations
- * to discovered characters.
+ * Analyzes plain text up to the reader's current position and returns both the
+ * `StoryAnalysisResult` and the extracted quotation spans from the single
+ * masking/quotation pass so downstream builders (e.g. timeline) do not repeat it.
  */
-export function analyzeStory(input: AnalyzeStoryInput): StoryAnalysisResult {
+export function analyzeStoryWithQuotations(
+  input: AnalyzeStoryInput,
+): StoryAnalysisWithQuotations {
   const { maskedText } = maskNonStoryMatter(input.text, {
     ...(input.authors !== undefined ? { authors: input.authors } : {}),
     ...(input.bookTitle !== undefined ? { bookTitle: input.bookTitle } : {}),
@@ -116,16 +124,29 @@ export function analyzeStory(input: AnalyzeStoryInput): StoryAnalysisResult {
     relations,
   );
 
-  if (relations.length === 0) {
-    return {
-      characters,
-      quotations,
-    };
-  }
+  const result: StoryAnalysisResult =
+    relations.length === 0
+      ? {
+          characters,
+          quotations,
+        }
+      : {
+          characters,
+          quotations,
+          relations,
+        };
 
   return {
-    characters,
-    quotations,
-    relations,
+    result,
+    extractedQuotations: inputQuotations,
   };
+}
+
+/**
+ * Analyzes plain text up to the reader's current position and attributes
+ * quotations (provided or extracted from `text`) and character relations
+ * to discovered characters.
+ */
+export function analyzeStory(input: AnalyzeStoryInput): StoryAnalysisResult {
+  return analyzeStoryWithQuotations(input).result;
 }
