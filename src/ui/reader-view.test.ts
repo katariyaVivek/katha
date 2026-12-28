@@ -30,6 +30,7 @@ interface StubElement {
   };
   readonly dataset: Record<string, string>;
   readonly children: StubElement[];
+  parentNode: StubElement | null;
   readonly attributes: Record<string, string>;
   readonly listeners: Record<string, Array<(...args: unknown[]) => void>>;
   readonly classes: Set<string>;
@@ -42,6 +43,8 @@ interface StubElement {
   getAttribute(name: string): string | null;
   removeAttribute(name: string): void;
   append(...nodes: StubElement[]): void;
+  insertBefore(node: StubElement, ref: StubElement | null): StubElement;
+  remove(): void;
   replaceChildren(...nodes: StubElement[]): void;
   addEventListener(event: string, listener: (...args: unknown[]) => void): void;
   querySelectorAll(): StubElement[];
@@ -99,6 +102,7 @@ function installStubDom(viewport: { width?: number; height?: number } = {}): {
       },
       dataset: {},
       children: [],
+      parentNode: null,
       attributes: {},
       listeners: {},
       classes,
@@ -136,11 +140,54 @@ function installStubDom(viewport: { width?: number; height?: number } = {}): {
         delete el.attributes[name];
       },
       append(...nodes: StubElement[]) {
-        el.children.push(...nodes);
+        for (const node of nodes) {
+          if (node && typeof node === 'object' && 'parentNode' in node) {
+            if (node.parentNode && node.parentNode !== el) {
+              const prevIdx = node.parentNode.children.indexOf(node);
+              if (prevIdx >= 0) {
+                node.parentNode.children.splice(prevIdx, 1);
+              }
+            }
+            node.parentNode = el;
+          }
+          el.children.push(node);
+        }
+      },
+      insertBefore(node: StubElement, ref: StubElement | null) {
+        if (node && typeof node === 'object' && 'parentNode' in node) {
+          if (node.parentNode) {
+            const prevIdx = node.parentNode.children.indexOf(node);
+            if (prevIdx >= 0) {
+              node.parentNode.children.splice(prevIdx, 1);
+            }
+          }
+          node.parentNode = el;
+        }
+        const refIdx = ref ? el.children.indexOf(ref) : -1;
+        if (refIdx >= 0) {
+          el.children.splice(refIdx, 0, node);
+        } else {
+          el.children.push(node);
+        }
+        return node;
+      },
+      remove() {
+        if (el.parentNode) {
+          const idx = el.parentNode.children.indexOf(el);
+          if (idx >= 0) {
+            el.parentNode.children.splice(idx, 1);
+          }
+          el.parentNode = null;
+        }
       },
       replaceChildren(...nodes: StubElement[]) {
+        for (const existing of el.children) {
+          if (existing && typeof existing === 'object' && 'parentNode' in existing) {
+            existing.parentNode = null;
+          }
+        }
         el.children.length = 0;
-        el.children.push(...nodes);
+        el.append(...nodes);
       },
       addEventListener(event: string, listener: (...args: unknown[]) => void) {
         (el.listeners[event] ??= []).push(listener);
@@ -1380,6 +1427,126 @@ describe('ReaderView.handleContentKeydown', () => {
     searchToggle.listeners.click?.[0]?.({});
     expect(readerView.isSearchOpen()).toBe(false);
     expect(dom.getActiveElement()).toBe(searchToggle);
+  });
+
+  it('collapses and reopens #read-aloud-controls via desktop and menu toggles with matching aria-expanded', () => {
+    const dom = installStubDom({ width: 1280, height: 800 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.showSession(session);
+
+    const controlsBar = dom.elementsById.get('read-aloud-controls')!;
+    const settingsToggle = dom.elementsById.get('read-aloud-settings-toggle')!;
+    const menuSettingsToggle = dom.elementsById.get('menu-read-aloud-settings-toggle')!;
+
+    // Initially hidden while idle; toggling while idle keeps it hidden
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+    settingsToggle.listeners.click?.[0]?.({});
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    // Starting read-aloud opens #read-aloud-controls with aria-expanded="true"
+    readerView.setReadAloudState('playing');
+    expect(controlsBar.hidden).toBe(false);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Clicking desktop #read-aloud-settings-toggle collapses and reopens the bar
+    settingsToggle.listeners.click?.[0]?.({});
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    settingsToggle.listeners.click?.[0]?.({});
+    expect(controlsBar.hidden).toBe(false);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // Clicking narrow/mobile #menu-read-aloud-settings-toggle also collapses and reopens the bar
+    menuSettingsToggle.listeners.click?.[0]?.({});
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    menuSettingsToggle.listeners.click?.[0]?.({});
+    expect(controlsBar.hidden).toBe(false);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('keeps #read-aloud-controls collapsed across pause/resume after toggle or Escape and resets on idle', () => {
+    const dom = installStubDom({ width: 1280, height: 800 });
+    vi.stubGlobal('Node', {
+      [Symbol.hasInstance](value: unknown): boolean {
+        return typeof value === 'object' && value !== null && 'nodeType' in value;
+      },
+    });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    const controlsBar = dom.elementsById.get('read-aloud-controls')!;
+    const settingsToggle = dom.elementsById.get('read-aloud-settings-toggle')!;
+    const rateSelect = dom.elementsById.get('read-aloud-rate')!;
+
+    // 1. Collapse via toggle -> stays collapsed across playing <-> paused
+    readerView.setReadAloudState('playing');
+    expect(controlsBar.hidden).toBe(false);
+
+    settingsToggle.listeners.click?.[0]?.({});
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    readerView.setReadAloudState('paused');
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    readerView.setReadAloudState('playing');
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    // Returning to idle resets dismissed state so the next session auto-opens the bar
+    readerView.setReadAloudState('idle');
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    readerView.setReadAloudState('playing');
+    expect(controlsBar.hidden).toBe(false);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('true');
+
+    // 2. Collapse via Escape inside #read-aloud-controls -> restores focus and persists across pause/resume
+    rateSelect.focus();
+    const escapeEvt = makeKeyEvent({ key: 'Escape', target: rateSelect });
+    readerView.handleContentKeydown(escapeEvt.event);
+    expect(escapeEvt.isDefaultPrevented()).toBe(true);
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(dom.getActiveElement()).toBe(settingsToggle);
+
+    readerView.setReadAloudState('paused');
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    readerView.setReadAloudState('playing');
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+
+    // Idle resets dismissed state again
+    readerView.setReadAloudState('idle');
+    readerView.setReadAloudState('playing');
+    expect(controlsBar.hidden).toBe(false);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('true');
   });
 });
 
