@@ -354,12 +354,12 @@ rather than OS speech engines.
 | `MOA-NAV-020` | `epub30-test-0320` | Verifies moving to the previous section (`Alt+[`) from `#MOA-NAV-020` moves Media Overlay playback into `#MOA-NAV-010`. |
 | `MOA-NAV-030` | `epub30-test-0320` | Verifies moving to the next section (`Alt+]`) from `#MOA-NAV-030` moves Media Overlay playback into `#MOA-NAV-040`. |
 | `MOA-NAV-040` | `epub30-test-0320` | Verifies jumping to page 3 via the print page-list during Media Overlay playback synchronizes MO at `#page3`. |
-| `MOA-NAV-050` | `epub30-test-0320` | Verifies moving to the next reflowed page in paginated mode during Media Overlay playback advances the page and moves MO to the new page. |
-| `MOA-NAV-060` | `epub30-test-0320` | Verifies moving to the previous reflowed page in paginated mode during Media Overlay playback turns back and moves MO to the previous page. |
+| `MOA-NAV-050` | `epub30-test-0320` | Verifies clicking `#next-section` in paginated mode during Media Overlay playback advances `foliate-paginator.page` (or section) and moves the active MO highlight into the visible destination viewport. |
+| `MOA-NAV-060` | `epub30-test-0320` | Verifies clicking `#prev-section` in paginated mode during Media Overlay playback decreases `foliate-paginator.page` (or section) and moves the active MO highlight into the visible destination viewport. |
 | `MOA-NAV-070` | `epub30-test-0320` | Verifies moving from `#MOA-NAV-070` to `#MOA-NAV-080` during Media Overlay playback synchronizes the visible highlight inside `#MOA-NAV-080`. |
 | `MOA-NAV-080` | `epub30-test-0320` | Verifies setting a bookmark during Media Overlay playback on `#MOA-NAV-080`, navigating away to `Basic Tests`, and returning via Bookmarks resumes MO inside `#MOA-NAV-080`. |
 | `MOA-NAV-090` | `epub30-test-0320` | Verifies jumping via TOC to `Section Navigation, Part 2` during Media Overlay playback starts synchronized MO inside the destination chapter. |
-| `MOA-NAV-100` | `epub30-test-0320` | Verifies continuous Media Overlay playback turns paginated pages automatically while staying active. |
+| `MOA-NAV-100` | `epub30-test-0320` | Verifies unattended continuous Media Overlay playback in paginated mode automatically increments `foliate-paginator.page` and moves the highlight onto the new page via natural `HTMLAudioElement` `timeupdate` events (accelerated via test-only `installMediaOverlayPlaybackRateHook`, without clicking `#read-aloud-next`) while `#read-aloud-toggle` remains `aria-pressed="true"`. |
 | `math-010` | `epub30-test-0330` | Verifies the MathML fallback image in `#math-010` renders visibly and is exposed in the Chromium AXTree with its full descriptive `alt` text. |
 | `math-060` | `epub30-test-0330` | Verifies inline MathML in `#math-060` renders inline with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout. |
 | `math-070` | `epub30-test-0330` | Verifies block MathML in `#math-070` renders with stacked `<mfrac>` geometry and lowered `<msub>` subscript layout. |
