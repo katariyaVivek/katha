@@ -476,4 +476,26 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     expect(mVerticalP.getAttribute('data-katha-was-justified')).toBeNull();
     expect(mVerticalP.getAttribute('data-katha-non-horizontal')).toBe('true');
   });
+
+  it('constrains figcaption, border-box sizing, and wide tables in horizontal-tb columns without altering fixed-layout styles', () => {
+    const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+
+    expect(css).toMatch(
+      /body\[data-katha-horizontal-tb="true"\]\s*:is\([^)]*figure[^)]*figcaption[^)]*table[^)]*\):not\(\[data-katha-non-horizontal="true"\]\)\s*\{\s*max-width:\s*100%;\s*box-sizing:\s*border-box;\s*\}/,
+    );
+
+    expect(css).toMatch(
+      /body\[data-katha-horizontal-tb="true"\]\s*table:not\(\[data-katha-non-horizontal="true"\]\)\s*\{\s*max-width:\s*100%;\s*box-sizing:\s*border-box;\s*white-space:\s*normal !important;\s*overflow-wrap:\s*anywhere;\s*\}/,
+    );
+
+    expect(css).toMatch(
+      /body\[data-katha-horizontal-tb="true"\]\s*table:not\(\[data-katha-non-horizontal="true"\]\)\s*:is\(th,\s*td,\s*caption\):not\(\[data-katha-non-horizontal="true"\]\)\s*\{\s*white-space:\s*normal !important;\s*overflow-wrap:\s*anywhere;\s*box-sizing:\s*border-box;\s*\}/,
+    );
+
+    // Keep table display semantics intact (no display: block override on tables)
+    expect(css).not.toMatch(/table[^{]*\{[^}]*display:\s*block/);
+
+    // Fixed-layout content styles remain untouched
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('data-katha-horizontal-tb');
+  });
 });
