@@ -27,6 +27,7 @@ import {
   createPathTraversalEpub,
   createRemoteResourceEpub,
   createRemoteSrcsetEpub,
+  createSpoofedDataKathaAttrsEpub,
   createUnquotedAttributeThreatEpub,
   createValidEpub,
   createZipBombEpub,
@@ -166,6 +167,17 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="&#x5c;&#x5c;evil.example/pi-hex-backslash.css"?>');
     expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="https&#58;//evil.example/pi-dec-colon.css"?>');
     expect(encodedPiChapter).toContain('<?xml-stylesheet type="text/css" href="ht&#x09;tps://evil.example/pi-hex-tab.css"?>');
+
+    const spoofedKathaAttrsEpub = createSpoofedDataKathaAttrsEpub();
+    expect(validateZipArchive(spoofedKathaAttrsEpub).ok).toBe(true);
+    const spoofedKathaChapter = readEntryText(spoofedKathaAttrsEpub, 'OEBPS/chapter1.xhtml');
+    expect(spoofedKathaChapter).toContain('data-katha-reader-styles="true"');
+    expect(spoofedKathaChapter).toContain('data-katha-character-name="true"');
+    expect(spoofedKathaChapter).toContain('data-katha-character-id="spoofed-char"');
+    expect(spoofedKathaChapter).toContain('data-katha-aria-details-bound="true"');
+    expect(spoofedKathaChapter).toContain('data-katha-hash-focus-bound="true"');
+    expect(spoofedKathaChapter).toContain('data-katha-read-aloud="true"');
+    expect(spoofedKathaChapter).toContain('data-katha-read-aloud-word="true"');
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {
