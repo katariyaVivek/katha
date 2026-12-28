@@ -1678,4 +1678,157 @@ describe("Who's who panel", () => {
 
     expect(dom.wasInnerHtmlAssigned()).toBe(false);
   });
+
+  it('formats and renders bad_key and rate_limit fallback states with optional earlier notes', () => {
+    const dom = installStubDom();
+
+    expect(formatWhosWhoAiStatus({ enabled: true, requestCount: 1, fallback: 'bad_key' })).toBe(
+      'AI key rejected · Using built-in analysis · 1 request',
+    );
+    expect(formatWhosWhoAiStatus({ enabled: true, requestCount: 2, fallback: 'rate_limit' })).toBe(
+      'AI rate limited · Using built-in analysis · 2 requests',
+    );
+
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const root = panel.root as unknown as StubElement;
+    const statusEl = findElementsByTag(root, 'P').find((el) => el.id === 'whos-who-ai-status');
+    expect(statusEl).toBeDefined();
+
+    panel.setAiStatus?.({
+      enabled: true,
+      requestCount: 1,
+      fallback: 'bad_key',
+      hasEarlierAiNotes: true,
+    });
+    expect(statusEl!.hidden).toBe(false);
+    expect(statusEl!.attributes['data-fallback']).toBe('bad_key');
+    expect(collectText(statusEl!)).toContain('AI key rejected · Using built-in analysis · 1 request');
+    expect(collectText(statusEl!)).toContain('Earlier chapter AI notes kept.');
+
+    panel.setAiStatus?.({
+      enabled: true,
+      requestCount: 2,
+      fallback: 'rate_limit',
+      hasEarlierAiNotes: true,
+    });
+    expect(statusEl!.hidden).toBe(false);
+    expect(statusEl!.attributes['data-fallback']).toBe('rate_limit');
+    expect(collectText(statusEl!)).toContain('AI rate limited · Using built-in analysis · 2 requests');
+    expect(collectText(statusEl!)).toContain('Earlier chapter AI notes kept.');
+
+    panel.setAiStatus?.({
+      enabled: true,
+      requestCount: 0,
+      fallback: 'rate_limit',
+      hasEarlierAiNotes: false,
+    });
+    expect(statusEl!.attributes['data-fallback']).toBe('rate_limit');
+    expect(collectText(statusEl!)).toBe('AI rate limited · Using built-in analysis · 0 requests');
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
+  });
+
+  it('keeps Edit name and Remove controls for renamed AI characters (source: user) without showing the AI badge unless aiMergedFrom is non-empty', () => {
+    const dom = installStubDom();
+    const onRenameAiCharacter = vi.fn();
+    const onRemoveAiCharacter = vi.fn();
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+      onRenameAiCharacter,
+      onRemoveAiCharacter,
+    });
+
+    panel.setCharacters([
+      {
+        id: 'ai-char-1',
+        mainName: 'Clara V.',
+        aliases: ['Clara Vance'],
+        mentionCount: 4,
+        source: 'user',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 50,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 50, sectionTitle: 'Chapter 1' },
+      },
+      {
+        id: 'ai-char-2',
+        mainName: 'Captain R.',
+        aliases: ['Captain Rowan'],
+        mentionCount: 3,
+        source: 'user',
+        aiMergedFrom: ['Rowan'],
+        firstAppearanceOffset: 60,
+        lastAppearanceOffset: 100,
+        firstAppearance: { sectionIndex: 0, characterOffset: 60, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 100, sectionTitle: 'Chapter 1' },
+      },
+    ]);
+
+    const listEl = panel.list as unknown as StubElement;
+    const listItems = findElementsByTag(listEl, 'LI').filter((li) => li.className === 'whos-who-item');
+    expect(listItems).toHaveLength(2);
+
+    const renamedOnlyItem = listItems.find((li) => li.dataset.characterId === 'ai-char-1')!;
+    const renamedMergedItem = listItems.find((li) => li.dataset.characterId === 'ai-char-2')!;
+
+    // Renamed AI character without aiMergedFrom: no AI badge, but Edit name & Remove remain
+    const renamedOnlyBadges = findElementsByTag(renamedOnlyItem, 'SPAN').filter(
+      (s) => s.className === 'ai-badge',
+    );
+    expect(renamedOnlyBadges).toHaveLength(0);
+    expect(renamedOnlyItem.dataset.aiSource).toBeUndefined();
+
+    const editNameBtn = findElementsByTag(renamedOnlyItem, 'BUTTON').find(
+      (b) => b.attributes['aria-label'] === 'Edit AI character name Clara V.',
+    );
+    const removeBtn = findElementsByTag(renamedOnlyItem, 'BUTTON').find(
+      (b) => b.attributes['aria-label'] === 'Remove AI character Clara V.',
+    );
+    expect(editNameBtn).toBeDefined();
+    expect(removeBtn).toBeDefined();
+
+    // Can rename again and remove
+    editNameBtn!.listeners.click?.[0]?.({});
+    const renameForm = findElementsByTag(renamedOnlyItem, 'FORM')[0]!;
+    const renameInput = findElementsByTag(renameForm, 'INPUT')[0]! as StubElement & { value: string };
+    renameInput.value = 'Clara Vance-Hale';
+    renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onRenameAiCharacter).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ai-char-1', mainName: 'Clara V.' }),
+      'Clara Vance-Hale',
+    );
+
+    removeBtn!.listeners.click?.[0]?.({});
+    expect(onRemoveAiCharacter).toHaveBeenCalledWith(
+      expect.objectContaining({ id: 'ai-char-1', mainName: 'Clara V.' }),
+    );
+
+    // Renamed AI character WITH aiMergedFrom: keeps AI merge badge AND Edit name / Remove
+    const renamedMergedBadges = findElementsByTag(renamedMergedItem, 'SPAN').filter(
+      (s) => s.className === 'ai-badge',
+    );
+    expect(renamedMergedBadges).toHaveLength(1);
+    expect(collectText(renamedMergedBadges[0]!)).toContain('AI-generated character merge');
+    expect(
+      findElementsByTag(renamedMergedItem, 'BUTTON').find(
+        (b) => b.attributes['aria-label'] === 'Edit AI character name Captain R.',
+      ),
+    ).toBeDefined();
+    expect(
+      findElementsByTag(renamedMergedItem, 'BUTTON').find(
+        (b) => b.attributes['aria-label'] === 'Remove AI character Captain R.',
+      ),
+    ).toBeDefined();
+
+    // Map view also keeps Remove button for renamed AI character
+    panel.setActiveTab('map');
+    const mapListEl = panel.mapList as unknown as StubElement;
+    expect(
+      findElementsByTag(mapListEl, 'BUTTON').find(
+        (b) => b.attributes['aria-label'] === 'Remove AI character Clara V. from map',
+      ),
+    ).toBeDefined();
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
+  });
 });

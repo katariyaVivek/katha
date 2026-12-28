@@ -1607,7 +1607,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       readerView.whosWhoPanel?.setLoading(true);
     }
 
-    const run = (async (): Promise<readonly WhosWhoCharacter[]> => {
+    let run: Promise<readonly WhosWhoCharacter[]> | null = null;
+    run = (async (): Promise<readonly WhosWhoCharacter[]> => {
       if (typeof session.readPrefixText !== 'function') {
         return [];
       }
@@ -1740,7 +1741,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
             const lastSectionIndex = Math.min(position.sectionIndex, prefix.sections.length - 1);
             if (lastSectionIndex >= 0) {
-              const [, fixtureMod, refinementMod, quotationsMod] = await loadAiStoryModules();
+              const [textProvidersMod, fixtureMod, refinementMod, quotationsMod] = await loadAiStoryModules();
               if (activeSession !== session || token !== whosWhoRequestToken) {
                 return currentWhosWhoCharacters;
               }
@@ -1889,18 +1890,39 @@ export function initKathaApp(options?: AppControllerOptions): void {
                           })
                           .catch(() => {});
                       }
-                    } catch {
+                    } catch (err) {
                       if (aiAnalysisAbortController === controller) {
                         aiAnalysisAbortController = null;
                       }
-                      if (
+                      const isProviderError = err instanceof textProvidersMod.TextAiProviderError;
+                      const isAbortError =
                         controller.signal.aborted ||
+                        (isProviderError && err.code === 'ABORTED') ||
+                        (err instanceof Error && err.name === 'AbortError') ||
+                        (typeof err === 'object' &&
+                          err !== null &&
+                          'name' in err &&
+                          (err as { name?: unknown }).name === 'AbortError');
+                      if (
+                        isAbortError ||
                         activeSession !== session ||
                         token !== whosWhoRequestToken
                       ) {
                         return currentWhosWhoCharacters;
                       }
-                      nextFallbackReason = 'error';
+                      if (isProviderError) {
+                        if (err.code === 'OFFLINE') {
+                          nextFallbackReason = 'offline';
+                        } else if (err.code === 'BAD_KEY') {
+                          nextFallbackReason = 'bad_key';
+                        } else if (err.code === 'RATE_LIMIT') {
+                          nextFallbackReason = 'rate_limit';
+                        } else {
+                          nextFallbackReason = 'error';
+                        }
+                      } else {
+                        nextFallbackReason = 'error';
+                      }
                       chapterValidatedResponse = null;
                     }
                   }
@@ -1998,7 +2020,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         }
         return currentWhosWhoCharacters;
       } finally {
-        if (inFlightWhosWhoKey === positionKey) {
+        if (inFlightWhosWhoPromise === run) {
           inFlightWhosWhoPromise = null;
           inFlightWhosWhoKey = null;
         }
@@ -4147,6 +4169,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
     }
 
+    aiFallbackReason = 'none';
+    aiHasEarlierNotes = false;
     syncAiSettingsView();
     if (activeSession) {
       lastWhosWhoPositionKey = null;
@@ -4189,6 +4213,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         customBaseUrl: validated.normalizedBaseUrl,
       });
       selectedCustomAiBaseUrl = currentAiSettings.customBaseUrl ?? validated.normalizedBaseUrl;
+      aiFallbackReason = 'none';
+      aiHasEarlierNotes = false;
       syncAiSettingsView();
       if (activeSession) {
         lastWhosWhoPositionKey = null;
@@ -4325,6 +4351,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       syncAiSettingsView();
       return;
     }
+    if (!enabled) {
+      cancelInFlightAiAnalysis();
+      whosWhoRequestToken += 1;
+      inFlightWhosWhoPromise = null;
+      inFlightWhosWhoKey = null;
+    }
     try {
       currentAiSettings = await store.saveAiSettings({
         enabled,
@@ -4335,6 +4367,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
         localPort: selectedLocalAiPort,
         ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
       });
+      if (!currentAiSettings.enabled) {
+        cancelInFlightAiAnalysis();
+        whosWhoRequestToken += 1;
+        inFlightWhosWhoPromise = null;
+        inFlightWhosWhoKey = null;
+      }
+      aiFallbackReason = 'none';
+      aiHasEarlierNotes = false;
       syncAiSettingsView();
       if (activeSession) {
         lastWhosWhoPositionKey = null;
@@ -4379,6 +4419,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         localPort: selectedLocalAiPort,
       });
       selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
+      aiFallbackReason = 'none';
+      aiHasEarlierNotes = false;
       syncAiSettingsView();
       if (activeSession && isAiAssistanceActive()) {
         lastWhosWhoPositionKey = null;
@@ -4422,6 +4464,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
         // Keep in-memory local host/port selection.
       }
     }
+    aiFallbackReason = 'none';
+    aiHasEarlierNotes = false;
     syncAiSettingsView();
     if (activeSession && isAiAssistanceActive() && selectedAiProvider === 'local') {
       lastWhosWhoPositionKey = null;
@@ -4567,9 +4611,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
     if (!shouldPreserveOtherProviders && typeof store.clearAiSettings !== 'function') {
       currentAiSettings = null;
+      cancelInFlightAiAnalysis();
+      whosWhoRequestToken += 1;
+      inFlightWhosWhoPromise = null;
+      inFlightWhosWhoKey = null;
+      aiFallbackReason = 'none';
+      aiHasEarlierNotes = false;
       syncAiSettingsView();
       return;
     }
+    cancelInFlightAiAnalysis();
+    whosWhoRequestToken += 1;
+    inFlightWhosWhoPromise = null;
+    inFlightWhosWhoKey = null;
     try {
       if (shouldPreserveOtherProviders) {
         currentAiSettings = await store.saveAiSettings!({
@@ -4585,6 +4639,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
         currentAiSettings = null;
       }
       cancelInFlightAiAnalysis();
+      whosWhoRequestToken += 1;
+      inFlightWhosWhoPromise = null;
+      inFlightWhosWhoKey = null;
+      aiFallbackReason = 'none';
+      aiHasEarlierNotes = false;
       syncAiSettingsView();
       if (activeSession) {
         lastWhosWhoPositionKey = null;
