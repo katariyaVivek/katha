@@ -1,5 +1,4 @@
 import type { CharacterNameActivateHandler, CharacterNameTarget } from './contract';
-import { createRestoreFocus } from './foliate-footnotes';
 import { getTagNameLower, isNonContentElement } from './non-content-tags';
 
 export const CHARACTER_NAME_ATTR = 'data-katha-character-name';
@@ -350,6 +349,88 @@ export function unwrapCharacterNamesInDocument(doc: Document): number {
   return buttons.length;
 }
 
+function isDocumentConnected(doc: Document): boolean {
+  try {
+    if (doc.body?.isConnected === false) {
+      return false;
+    }
+    if (doc.defaultView?.frameElement?.isConnected === false) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function findCharacterButtonOccurrenceIndex(
+  doc: Document,
+  targetButton: Element,
+  characterId: string,
+): number {
+  if (typeof doc.querySelectorAll !== 'function') {
+    return 0;
+  }
+  const existing = Array.from(doc.querySelectorAll(CHARACTER_NAME_SELECTOR));
+  let occurrence = 0;
+  for (const btn of existing) {
+    if (btn === targetButton) {
+      return occurrence;
+    }
+    if ((btn.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '') === characterId) {
+      occurrence += 1;
+    }
+  }
+  return 0;
+}
+
+function focusElementWithoutScroll(element: Element): boolean {
+  const focusable = element as Element & { focus?: (options?: FocusOptions) => void };
+  if (typeof focusable.focus !== 'function') {
+    return false;
+  }
+  try {
+    focusable.focus({ preventScroll: true });
+    return true;
+  } catch {
+    try {
+      focusable.focus();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function createCharacterRestoreFocus(
+  doc: Document,
+  button: Element,
+  characterId: string,
+): () => boolean {
+  const occurrenceIndex = findCharacterButtonOccurrenceIndex(doc, button, characterId);
+  return (): boolean => {
+    if (!isDocumentConnected(doc)) {
+      return false;
+    }
+    if (button.isConnected) {
+      return focusElementWithoutScroll(button);
+    }
+    if (typeof doc.querySelectorAll !== 'function') {
+      return false;
+    }
+    const candidates = Array.from(doc.querySelectorAll(CHARACTER_NAME_SELECTOR)).filter(
+      (el) =>
+        el.isConnected !== false &&
+        (el.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '') === characterId,
+    );
+    if (candidates.length === 0) {
+      return false;
+    }
+    const target = candidates[Math.min(occurrenceIndex, candidates.length - 1)]!;
+    return focusElementWithoutScroll(target);
+  };
+}
+
 /**
  * Annotates matched character names in `doc` as inline `<span role="button">`
  * controls strictly for characters in `characters`, skipping links, headings,
@@ -371,15 +452,11 @@ export function annotateCharacterNamesInDocument(
     const activeId = activeEl.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '';
     if (activeId.length > 0 && typeof doc.querySelectorAll === 'function') {
       const existing = Array.from(doc.querySelectorAll(CHARACTER_NAME_SELECTOR));
-      let occurrence = 0;
-      for (const btn of existing) {
-        if (btn === activeEl) {
-          focusedCharacter = { id: activeId, occurrence };
-          break;
-        }
-        if ((btn.getAttribute(CHARACTER_ID_ATTR)?.trim() ?? '') === activeId) {
-          occurrence += 1;
-        }
+      if (existing.includes(activeEl)) {
+        focusedCharacter = {
+          id: activeId,
+          occurrence: findCharacterButtonOccurrenceIndex(doc, activeEl, activeId),
+        };
       }
     }
   }
@@ -573,6 +650,7 @@ export function createCharacterNamesController(
       event.preventDefault();
       event.stopPropagation();
 
+      const restoreFocus = createCharacterRestoreFocus(doc, button, characterId);
       const activate = (): void => {
         if (isClosed() || hasActiveNonCollapsedSelection(doc)) {
           return;
@@ -580,7 +658,7 @@ export function createCharacterNamesController(
         onCharacterNameActivate({
           characterId,
           surfaceText,
-          restoreFocus: createRestoreFocus(button),
+          restoreFocus,
         });
       };
 
@@ -633,15 +711,23 @@ export function createCharacterNamesController(
         onCharacterNameActivate({
           characterId,
           surfaceText,
-          restoreFocus: createRestoreFocus(button),
+          restoreFocus: createCharacterRestoreFocus(doc, button, characterId),
         });
       },
       true,
     );
   };
 
+  const pruneDisconnectedDocs = (): void => {
+    for (const [sectionIndex, doc] of loadedDocs.entries()) {
+      if (!isDocumentConnected(doc)) {
+        loadedDocs.delete(sectionIndex);
+      }
+    }
+  };
+
   const syncDocument = (doc: Document): void => {
-    if (isClosed()) {
+    if (isClosed() || !isDocumentConnected(doc)) {
       return;
     }
     attachDelegatedListener(doc);
@@ -658,6 +744,10 @@ export function createCharacterNamesController(
     if (isClosed()) {
       return;
     }
+    pruneDisconnectedDocs();
+    if (!isDocumentConnected(doc)) {
+      return;
+    }
     if (sectionIndex !== undefined && Number.isInteger(sectionIndex)) {
       loadedDocs.set(sectionIndex, doc);
     }
@@ -671,6 +761,7 @@ export function createCharacterNamesController(
     const nextSignature = buildCharactersSignature(characters);
     currentCharacters = characters;
     currentSignature = nextSignature;
+    pruneDisconnectedDocs();
     for (const doc of loadedDocs.values()) {
       syncDocument(doc);
     }
@@ -681,6 +772,7 @@ export function createCharacterNamesController(
       return;
     }
     activeCharacterId = normalizeActiveCharacterId(characterId);
+    pruneDisconnectedDocs();
     for (const doc of loadedDocs.values()) {
       try {
         syncActiveCharacterInDocument(doc, activeCharacterId);

@@ -470,6 +470,7 @@ export interface ReaderViewCallbacks {
   readonly onSelectIllustrationModel?: (model: string) => void;
   readonly onTestIllustrationKey?: () => void;
   readonly onIllustrateScene?: () => void;
+  readonly onIllustrateSceneDisabled?: (message: string) => void;
   readonly onSaveIllustration?: (altText: string) => void;
   readonly onDiscardIllustration?: () => void;
   readonly onDeleteIllustration?: () => void;
@@ -1346,6 +1347,12 @@ export function createReaderView(
         return;
       }
       callbacks.onIllustrateScene?.();
+    },
+    onIllustrateSceneDisabled: (message) => {
+      if (root.hidden) {
+        return;
+      }
+      callbacks.onIllustrateSceneDisabled?.(message);
     },
     onToggleReadAloud: () => {
       if (root.hidden) {
