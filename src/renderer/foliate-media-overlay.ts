@@ -809,39 +809,195 @@ export function createMediaOverlayController(
       const viewHeight = topWin?.innerHeight ?? 800;
       const viewWidth = topWin?.innerWidth ?? view?.innerWidth ?? 1200;
 
+      interface RectLike {
+        readonly left: number;
+        readonly right: number;
+        readonly top: number;
+        readonly bottom: number;
+        readonly width: number;
+        readonly height: number;
+      }
+
+      const getElementRects = (el: Element): RectLike[] => {
+        if (typeof el.getClientRects === 'function') {
+          const raw = el.getClientRects();
+          const nonZero: RectLike[] = [];
+          for (let i = 0; i < raw.length; i += 1) {
+            const r = raw[i];
+            if (
+              r &&
+              Number.isFinite(r.left) &&
+              Number.isFinite(r.right) &&
+              Number.isFinite(r.top) &&
+              Number.isFinite(r.bottom) &&
+              r.width > 0 &&
+              r.height > 0
+            ) {
+              nonZero.push(r);
+            }
+          }
+          if (nonZero.length > 0) {
+            return nonZero;
+          }
+        }
+        if (typeof el.getBoundingClientRect === 'function') {
+          const r = el.getBoundingClientRect();
+          if (
+            r &&
+            Number.isFinite(r.left) &&
+            Number.isFinite(r.right) &&
+            Number.isFinite(r.top) &&
+            Number.isFinite(r.bottom) &&
+            (r.width > 0 || r.height > 0)
+          ) {
+            return [r];
+          }
+        }
+        return [];
+      };
+
+      const engine = getCurrentEngine();
+      const paginator = engine === 'paginator' && rendererEl ? (rendererEl as Paginator) : null;
+      const usePaginatedBounds = Boolean(
+        paginator &&
+          paginator.scrolled === false &&
+          typeof paginator.size === 'number' &&
+          Number.isFinite(paginator.size) &&
+          paginator.size > 0 &&
+          typeof paginator.start === 'number' &&
+          Number.isFinite(paginator.start) &&
+          typeof paginator.end === 'number' &&
+          Number.isFinite(paginator.end),
+      );
+
+      let isRectVisible: (rect: RectLike) => boolean;
+      if (usePaginatedBounds && paginator) {
+        const size = paginator.size!;
+        const start = paginator.start!;
+        const end = paginator.end!;
+        const pages = typeof paginator.pages === 'number' && paginator.pages > 0 ? paginator.pages : 0;
+        const bodyStyle =
+          typeof view?.getComputedStyle === 'function' && loadedDoc.body
+            ? view.getComputedStyle(loadedDoc.body)
+            : null;
+        const rootStyle =
+          typeof view?.getComputedStyle === 'function' && loadedDoc.documentElement
+            ? view.getComputedStyle(loadedDoc.documentElement)
+            : null;
+        const writingMode = bodyStyle?.writingMode || rootStyle?.writingMode || '';
+        const isVertical = writingMode.startsWith('vertical');
+        const isRtl =
+          !isVertical &&
+          (book.dir === 'rtl' ||
+            bodyStyle?.direction === 'rtl' ||
+            rootStyle?.direction === 'rtl' ||
+            loadedDoc.documentElement?.getAttribute?.('dir') === 'rtl');
+        const frameViewportHeight =
+          typeof view?.innerHeight === 'number' && view.innerHeight > 0 ? view.innerHeight : 0;
+        const frameViewportWidth =
+          typeof view?.innerWidth === 'number' && view.innerWidth > 0 ? view.innerWidth : 0;
+
+        if (isVertical) {
+          const pageStart = start - size;
+          const pageEnd = end - size;
+          isRectVisible = (r) =>
+            r.bottom > pageStart + 1 &&
+            r.top < pageEnd - 1 &&
+            (frameViewportWidth <= 0 || (r.right > 1 && r.left < frameViewportWidth - 1));
+        } else if (isRtl && pages > 0) {
+          const pxSize = pages * size;
+          const pageStart = start + size;
+          const pageEnd = end + size;
+          isRectVisible = (r) => {
+            const mappedLeft = pxSize - r.right;
+            const mappedRight = pxSize - r.left;
+            return (
+              mappedRight > pageStart + 1 &&
+              mappedLeft < pageEnd - 1 &&
+              (frameViewportHeight <= 0 || (r.bottom > 1 && r.top < frameViewportHeight - 1))
+            );
+          };
+        } else {
+          const pageStart = start - size;
+          const pageEnd = end - size;
+          isRectVisible = (r) =>
+            r.right > pageStart + 1 &&
+            r.left < pageEnd - 1 &&
+            (frameViewportHeight <= 0 || (r.bottom > 1 && r.top < frameViewportHeight - 1));
+        }
+      } else if (frameRect) {
+        let clipLeft = 0;
+        let clipRight = viewWidth;
+        let clipTop = 64;
+        let clipBottom = viewHeight;
+        if (rendererEl && typeof rendererEl.getBoundingClientRect === 'function') {
+          const rendererRect = rendererEl.getBoundingClientRect();
+          if (
+            rendererRect &&
+            Number.isFinite(rendererRect.left) &&
+            Number.isFinite(rendererRect.right) &&
+            Number.isFinite(rendererRect.top) &&
+            Number.isFinite(rendererRect.bottom) &&
+            rendererRect.width > 0 &&
+            rendererRect.height > 0
+          ) {
+            clipLeft = Math.max(clipLeft, rendererRect.left);
+            clipRight = Math.min(clipRight, rendererRect.right);
+            clipTop = Math.max(clipTop, rendererRect.top);
+            clipBottom = Math.min(clipBottom, rendererRect.bottom);
+          }
+        }
+        isRectVisible = (r) => {
+          const absLeft = frameRect.left + r.left;
+          const absRight = frameRect.left + r.right;
+          const absTop = frameRect.top + r.top;
+          const absBottom = frameRect.top + r.bottom;
+          return (
+            absRight > clipLeft + 1 &&
+            absLeft < clipRight - 1 &&
+            absBottom > clipTop + 1 &&
+            absTop < clipBottom - 1
+          );
+        };
+      } else {
+        isRectVisible = (r) => r.right > 0 && r.left < viewWidth && r.bottom > 0 && r.top < viewHeight;
+      }
+
       let matched = false;
+      let firstIntersectingFragment: string | null = null;
       await overlay.start(targetSection, (item) => {
         const { fragment } = splitHrefFragment(item.text);
         if (!fragment) {
           return false;
         }
         const itemEl = loadedDoc.getElementById?.(fragment);
-        if (!itemEl || typeof itemEl.getBoundingClientRect !== 'function') {
+        if (!itemEl) {
           return false;
         }
-        const rect = itemEl.getBoundingClientRect();
-        if (rect.width <= 0 && rect.height <= 0) {
+        const rects = getElementRects(itemEl);
+        if (rects.length === 0) {
           return false;
         }
-        if (frameRect) {
-          const absLeft = frameRect.left + rect.left;
-          const absRight = frameRect.left + rect.right;
-          const absTop = frameRect.top + rect.top;
-          const absBottom = frameRect.top + rect.bottom;
-          if (absRight > 0 && absLeft < viewWidth && absBottom > 64 && absTop < viewHeight) {
-            matched = true;
-            return true;
-          }
-        } else {
-          const visibleHoriz = rect.right > 0 && rect.left < viewWidth;
-          const visibleVert = rect.bottom > 0 && rect.top < viewHeight;
-          if (visibleHoriz && visibleVert) {
-            matched = true;
-            return true;
-          }
+        if (isRectVisible(rects[0]!)) {
+          matched = true;
+          return true;
+        }
+        if (!firstIntersectingFragment && rects.some((r) => isRectVisible(r))) {
+          firstIntersectingFragment = fragment;
         }
         return false;
       });
+      if (!matched && firstIntersectingFragment && !isClosed() && state === 'playing') {
+        const fallbackFragment = firstIntersectingFragment;
+        await overlay.start(targetSection, (item) => {
+          const { fragment } = splitHrefFragment(item.text);
+          if (fragment === fallbackFragment) {
+            matched = true;
+            return true;
+          }
+          return false;
+        });
+      }
       if (!matched && !isClosed() && state === 'playing') {
         await overlay.start(targetSection);
       }

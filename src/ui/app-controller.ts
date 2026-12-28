@@ -3925,20 +3925,38 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) return;
     const session = activeSession;
     const wasMoPlaying = isMediaOverlayPlaying(session);
-    stopReadAloud();
+    if (wasMoPlaying && isMediaOverlaySession(session)) {
+      session.mediaOverlay!.pause();
+    } else {
+      stopReadAloud();
+    }
     isSequentialNavigation = true;
     const action = isPaginatedNavigation(session) ? session.previousPage() : session.previousSection();
     void action
       .then((pos) => {
         if (pos && activeSession === session) {
           updateSectionControls(session, pos);
-          if (wasMoPlaying && isMediaOverlaySession(session)) {
+          if (
+            wasMoPlaying &&
+            isMediaOverlaySession(session) &&
+            session.mediaOverlay!.getSnapshot().state === 'paused'
+          ) {
             void session.mediaOverlay!.start(pos.sectionIndex);
           }
+        } else if (
+          wasMoPlaying &&
+          activeSession === session &&
+          isMediaOverlaySession(session) &&
+          session.mediaOverlay!.getSnapshot().state === 'paused'
+        ) {
+          session.mediaOverlay!.resume();
         }
       })
       .catch((err: unknown) => {
         if (activeSession === session) {
+          if (wasMoPlaying && isMediaOverlaySession(session)) {
+            stopReadAloud();
+          }
           announceError(describeError(err));
         }
       })
@@ -3951,20 +3969,38 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!activeSession) return;
     const session = activeSession;
     const wasMoPlaying = isMediaOverlayPlaying(session);
-    stopReadAloud();
+    if (wasMoPlaying && isMediaOverlaySession(session)) {
+      session.mediaOverlay!.pause();
+    } else {
+      stopReadAloud();
+    }
     isSequentialNavigation = true;
     const action = isPaginatedNavigation(session) ? session.nextPage() : session.nextSection();
     void action
       .then((pos) => {
         if (pos && activeSession === session) {
           updateSectionControls(session, pos);
-          if (wasMoPlaying && isMediaOverlaySession(session)) {
+          if (
+            wasMoPlaying &&
+            isMediaOverlaySession(session) &&
+            session.mediaOverlay!.getSnapshot().state === 'paused'
+          ) {
             void session.mediaOverlay!.start(pos.sectionIndex);
           }
+        } else if (
+          wasMoPlaying &&
+          activeSession === session &&
+          isMediaOverlaySession(session) &&
+          session.mediaOverlay!.getSnapshot().state === 'paused'
+        ) {
+          session.mediaOverlay!.resume();
         }
       })
       .catch((err: unknown) => {
         if (activeSession === session) {
+          if (wasMoPlaying && isMediaOverlaySession(session)) {
+            stopReadAloud();
+          }
           announceError(describeError(err));
         }
       })

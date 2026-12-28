@@ -11,6 +11,7 @@ export class Paginator extends HTMLElement {
   readonly page?: number;
   readonly pages?: number;
   readonly scrolled?: boolean;
+  readonly size?: number;
   readonly start?: number;
   readonly end?: number;
   readonly viewSize?: number;
