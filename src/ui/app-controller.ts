@@ -277,6 +277,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const analysisRunner = createStoryAnalysisRunner();
   const analysisResultCache = new Map<string, StoryAnalysisResult>();
   let currentWhosWhoCharacters: WhosWhoCharacter[] = [];
+  let activeWhosWhoCharacterId: string | null = null;
   let lastWhosWhoPositionKey: string | null = null;
   let whosWhoRequestToken = 0;
   let whosWhoIdleCancel: (() => void) | null = null;
@@ -781,6 +782,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onWhosWhoOpen: () => {
         handleWhosWhoOpen();
+      },
+      onWhosWhoClose: () => {
+        handleWhosWhoClose();
+      },
+      onWhosWhoActiveCharacterChange: (characterId) => {
+        activeWhosWhoCharacterId = characterId;
+        syncActiveCharacterName();
       },
       onSelectCharacterAppearance: (character, kind, location) => {
         void handleSelectCharacterAppearance(character, kind, location);
@@ -2153,11 +2161,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const syncActiveCharacterName = (): void => {
+    const effectiveId = readerView.isWhosWhoOpen?.() ? activeWhosWhoCharacterId : null;
+    activeSession?.setActiveCharacterName?.(effectiveId);
+  };
+
   const handleWhosWhoOpen = (): void => {
     if (!activeSession) {
       return;
     }
+    syncActiveCharacterName();
     scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+  };
+
+  const handleWhosWhoClose = (): void => {
+    syncActiveCharacterName();
   };
 
   const handleSelectCharacterAppearance = async (
@@ -2334,8 +2352,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!matched) {
       return;
     }
+    activeWhosWhoCharacterId = matched.id;
     readerView.setWhosWhoOpen?.(true, { returnFocus: activation.restoreFocus });
     readerView.whosWhoPanel?.focusCharacter(matched.id);
+    syncActiveCharacterName();
     announceStatus(`Opened Who's who for ${matched.mainName}.`);
   };
 
@@ -2359,8 +2379,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (!matched) {
       return;
     }
+    activeWhosWhoCharacterId = matched.id;
     readerView.setWhosWhoOpen?.(true);
     readerView.whosWhoPanel?.focusCharacter(matched.id);
+    syncActiveCharacterName();
     announceStatus(`Opened Who's who for ${matched.mainName}.`);
   };
 
@@ -2506,6 +2528,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     inFlightWhosWhoPromise = null;
     inFlightWhosWhoKey = null;
     currentWhosWhoCharacters = [];
+    activeWhosWhoCharacterId = null;
     lastWhosWhoPositionKey = null;
     currentIllustrations = [];
     activeIllustrationDraft = null;
