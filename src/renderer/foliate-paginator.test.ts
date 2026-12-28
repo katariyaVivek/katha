@@ -9,6 +9,7 @@ const {
   mediaListeners,
   rafCallbacks,
   createdIframes,
+  createdContainers,
 } = vi.hoisted(() => {
   class FakeStyle {
     private readonly props = new Map<string, string>();
@@ -44,6 +45,10 @@ const {
     src = '';
     scrollLeft = 0;
     scrollTop = 0;
+    clientWidth = 640;
+    clientHeight = 480;
+    scrollWidth = 640;
+    scrollHeight = 480;
 
     constructor(tagName: string) {
       this.tagName = tagName.toLowerCase();
@@ -94,6 +99,7 @@ const {
   const mediaCbs: Listener[] = [];
   const rafCbs: Array<() => void> = [];
   const iframes: FakeElementImpl[] = [];
+  const containers: FakeElementImpl[] = [];
 
   class FakeResizeObserver {
     constructor(cb: () => void) {
@@ -113,11 +119,13 @@ const {
       innerHTML: string;
       getElementById: (id: string) => FakeElementImpl;
     } {
+      const containerEl = new FakeElementImpl('div');
+      containers.push(containerEl);
       const els = new Map<string, FakeElementImpl>([
         ['top', new FakeElementImpl('div')],
         ['background', new FakeElementImpl('div')],
         ['header', new FakeElementImpl('div')],
-        ['container', new FakeElementImpl('div')],
+        ['container', containerEl],
         ['footer', new FakeElementImpl('div')],
       ]);
       return {
@@ -216,6 +224,7 @@ const {
     mediaListeners: mediaCbs,
     rafCallbacks: rafCbs,
     createdIframes: iframes,
+    createdContainers: containers,
   };
 });
 
@@ -223,10 +232,12 @@ import { Paginator } from './vendor/foliate-js/paginator.js';
 
 describe('Paginator mid-load and post-teardown render guards', () => {
   afterEach(() => {
+    vi.useRealTimers();
     resizeCallbacks.length = 0;
     mediaListeners.length = 0;
     rafCallbacks.length = 0;
     createdIframes.length = 0;
+    createdContainers.length = 0;
   });
 
   it('does not throw when ResizeObserver or media queries fire while a chapter iframe has null body mid-load', async () => {
@@ -327,5 +338,178 @@ describe('Paginator mid-load and post-teardown render guards', () => {
 
     resolveFonts();
     await Promise.resolve();
+  });
+});
+
+describe('Paginator scrolled read-aloud relocate tagging', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    resizeCallbacks.length = 0;
+    mediaListeners.length = 0;
+    rafCallbacks.length = 0;
+    createdIframes.length = 0;
+    createdContainers.length = 0;
+  });
+
+  async function createLoadedScrolledPaginator() {
+    const paginator = new Paginator();
+    paginator.setAttribute('flow', 'scrolled');
+    paginator.open({
+      dir: 'ltr',
+      sections: [
+        {
+          load: async () => 'blob:https://example.test/chapter1',
+          unload: () => {},
+        },
+      ],
+    });
+
+    const goToPromise = paginator.goTo({ index: 0, anchor: 0 });
+    for (let i = 0; i < 6 && createdIframes.length === 0; i += 1) {
+      await Promise.resolve();
+    }
+
+    const iframe = createdIframes.at(-1)!;
+    const docElement = new FakeElement('html');
+    const bodyEl = new FakeElement('body');
+    const doc = {
+      documentElement: docElement,
+      body: bodyEl,
+      adoptedStyleSheets: [] as unknown[],
+      defaultView: {
+        getComputedStyle: () => ({
+          writingMode: 'horizontal-tb',
+          direction: 'ltr',
+          backgroundColor: 'rgb(255, 255, 255)',
+          backgroundImage: 'none',
+          background: 'rgb(255, 255, 255)',
+        }),
+        focus: () => {},
+        CSSStyleSheet: FakeCSSStyleSheet,
+      },
+      fonts: { ready: Promise.resolve() },
+      hasFocus: () => false,
+      addEventListener: () => {},
+      createRange: () => ({
+        selectNodeContents: () => {},
+        selectNode: () => {},
+        setStart: () => {},
+        setEnd: () => {},
+        setStartBefore: () => {},
+        setEndAfter: () => {},
+        getBoundingClientRect: () => ({ width: 640, height: 2400, left: 0, right: 640, top: 0, bottom: 2400 }),
+        collapse: () => {},
+      }),
+      createTreeWalker: () => ({
+        nextNode: () => null,
+      }),
+      getSelection: () => ({
+        rangeCount: 0,
+        removeAllRanges: () => {},
+        addRange: () => {},
+      }),
+    };
+    iframe.contentDocument = doc;
+    iframe.dispatch('load');
+    await goToPromise;
+
+    const container = createdContainers.at(-1)!;
+    container.clientHeight = 480;
+    container.scrollHeight = 2400;
+    container.scrollTop = 0;
+
+    const relocates: Array<{ reason: string; index: number; fraction?: number }> = [];
+    paginator.addEventListener('relocate', (ev) => {
+      relocates.push((ev as CustomEvent<{ reason: string; index: number; fraction?: number }>).detail);
+    });
+
+    return { paginator, container, relocates };
+  }
+
+  function makeFakeRange(top: number, bottom: number): Range {
+    return {
+      collapsed: false,
+      getClientRects: () => [{ left: 0, right: 400, top, bottom, width: 400, height: bottom - top }],
+    } as unknown as Range;
+  }
+
+  it('emits reason="read-aloud" when scrollRangeIntoView settles within 2px and reason="scroll" on manual scroll override', async () => {
+    vi.useFakeTimers();
+    const { paginator, container, relocates } = await createLoadedScrolledPaginator();
+
+    // Sentence at top=900 (mappedStart = 900 + 48 = 948, desiredOffset = 948 - 120 = 828)
+    const scrolled = await paginator.scrollRangeIntoView?.(makeFakeRange(900, 930), { instant: true });
+    expect(scrolled).toBe(true);
+    expect(container.scrollTop).toBe(828);
+
+    // Subpixel settle within 2px emits 'read-aloud'
+    container.scrollTop = 829.5;
+    container.dispatch('scroll');
+    vi.advanceTimersByTime(250);
+
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.reason).toBe('read-aloud');
+
+    // A subsequent manual scroll emits 'scroll' (pending read-aloud target was consumed)
+    container.scrollTop = 1000;
+    container.dispatch('scroll');
+    vi.advanceTimersByTime(250);
+
+    expect(relocates).toHaveLength(2);
+    expect(relocates[1]?.reason).toBe('scroll');
+
+    // Manual scroll moving away from programmatic target (> 2px) overrides to 'scroll'
+    expect(await paginator.scrollRangeIntoView?.(makeFakeRange(1500, 1530), { instant: true })).toBe(true);
+    container.scrollTop = 1100;
+    container.dispatch('scroll');
+    vi.advanceTimersByTime(250);
+
+    expect(relocates).toHaveLength(3);
+    expect(relocates[2]?.reason).toBe('scroll');
+
+    paginator.destroy();
+  });
+
+  it('does not arm pending read-aloud state when scrollRangeIntoView does not change scroll offset, and clears it in scrollContent and scrollToAnchor', async () => {
+    vi.useFakeTimers();
+    const { paginator, container, relocates } = await createLoadedScrolledPaginator();
+
+    // Sentence near top: mappedStart = 0 + 48 = 48 (pad=48 -> make top=-10 so alreadyInView is false, desiredOffset = 0 === container.scrollTop)
+    container.scrollTop = 0;
+    expect(await paginator.scrollRangeIntoView?.(makeFakeRange(-10, 20), { instant: true })).toBe(true);
+    expect(container.scrollTop).toBe(0);
+
+    // Later user scroll near 0 must emit 'scroll', not 'read-aloud'
+    container.scrollTop = 1;
+    container.dispatch('scroll');
+    vi.advanceTimersByTime(250);
+    expect(relocates.at(-1)?.reason).toBe('scroll');
+
+    // scrollContent clears pending read-aloud scroll target
+    expect(await paginator.scrollRangeIntoView?.(makeFakeRange(900, 930), { instant: true })).toBe(true);
+    expect(container.scrollTop).toBe(828);
+    expect(paginator.scrollContent({ delta: 100, instant: true })).toBe(true);
+    container.dispatch('scroll');
+    vi.advanceTimersByTime(250);
+    expect(relocates.at(-1)?.reason).toBe('scroll');
+
+    // scrollToAnchor clears pending read-aloud scroll target
+    expect(await paginator.scrollRangeIntoView?.(makeFakeRange(1400, 1430), { instant: true })).toBe(true);
+    await (paginator as unknown as { scrollToAnchor(anchor: number, select: boolean): Promise<void> }).scrollToAnchor(
+      0,
+      false,
+    );
+    const countBeforeScroll = relocates.length;
+    container.scrollTop = 0;
+    container.dispatch('scroll');
+    vi.advanceTimersByTime(250);
+    // scrollToAnchor sets #justAnchored = true on scroll; next user scroll emits 'scroll'
+    container.scrollTop = 50;
+    container.dispatch('scroll');
+    vi.advanceTimersByTime(250);
+    expect(relocates.length).toBeGreaterThan(countBeforeScroll);
+    expect(relocates.at(-1)?.reason).toBe('scroll');
+
+    paginator.destroy();
   });
 });

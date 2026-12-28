@@ -1052,3 +1052,153 @@ describe('FoliateRoll viewport-aware relocate range', () => {
     expect(emptyBandRange.endOffset).toBe(0);
   });
 });
+
+describe('FoliateRoll programmatic read-aloud scroll relocates', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function setupTwoChapterRoll(clientHeight = 600) {
+    const docsBySrc = new Map<string, Document>();
+    const { slotsBySection } = installRollTestDom(docsBySrc);
+
+    const baseCreateElement = document.createElement.bind(document);
+    let containerDiv: FakeDiv | null = null;
+    const containerScrollListeners: Array<() => void> = [];
+    vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+      const el = baseCreateElement(tag);
+      if (tag === 'div' && !containerDiv) {
+        containerDiv = el as unknown as FakeDiv;
+        containerDiv.addEventListener = (type: string, listener: () => void) => {
+          if (type === 'scroll') {
+            containerScrollListeners.push(listener);
+          }
+        };
+      }
+      return el;
+    });
+
+    const ch0 = makeLayoutChapterDoc(
+      [{ text: 'Chapter zero prose.', lines: [{ start: 0, end: 19, top: 0, bottom: 200 }] }],
+      { docHeight: 800 },
+    );
+    const ch1 = makeLayoutChapterDoc(
+      [{ text: 'Chapter one opening sentence.', lines: [{ start: 0, end: 29, top: 10, bottom: 40 }] }],
+      { docHeight: 1000 },
+    );
+
+    docsBySrc.set('blob:ra-slot0', ch0.doc);
+    docsBySrc.set('blob:ra-slot1', ch1.doc);
+
+    const book = {
+      sections: [
+        { id: 'ch0', linear: 'yes', load: async () => 'blob:ra-slot0', unload: () => {} },
+        { id: 'ch1', linear: 'yes', load: async () => 'blob:ra-slot1', unload: () => {} },
+      ],
+    } as unknown as EPUB;
+
+    const roll = new FoliateRoll();
+    roll.setAttribute('mode', 'continuous');
+    const relocates: Array<{ index: number; fraction: number; reason: string }> = [];
+    roll.addEventListener('relocate', (ev) => {
+      relocates.push((ev as CustomEvent<{ index: number; fraction: number; reason: string }>).detail);
+    });
+
+    roll.open(book);
+    expect(containerDiv).not.toBeNull();
+    containerDiv!.clientHeight = clientHeight;
+    containerDiv!.scrollHeight = 1800;
+    slotsBySection.get(0)!.offsetTop = 0;
+    slotsBySection.get(1)!.offsetTop = 800;
+
+    await roll.goTo({ index: 0 });
+    await roll.goTo({ index: 1 });
+    relocates.length = 0;
+
+    const fireScrollAndSettle = () => {
+      for (const listener of containerScrollListeners) {
+        listener();
+      }
+      vi.advanceTimersByTime(100);
+    };
+
+    return { roll, container: containerDiv!, relocates, fireScrollAndSettle };
+  }
+
+  function makeRangeAt(top: number, bottom: number): Range {
+    return {
+      getBoundingClientRect: () => ({ top, bottom, left: 0, right: 400, width: 400, height: bottom - top }),
+    } as unknown as Range;
+  }
+
+  it('resolves chapter-top scrollRangeIntoView on viewports taller than 400px to the target section with reason="read-aloud"', async () => {
+    vi.useFakeTimers();
+    const { roll, container, relocates, fireScrollAndSettle } = await setupTwoChapterRoll(600);
+
+    // Start scrolled above chapter 1 (view band [200, 800]); sentence is near chapter 1 top (rectTop = 800 + 10 = 810).
+    // targetTop = 810 - Math.round(600 * 0.25) = 660.
+    // A naive probe at 660 + Math.min(150, 100) = 760 would land in chapter 0 (< 800).
+    container.scrollTop = 200;
+    expect(roll.scrollRangeIntoView(1, makeRangeAt(10, 40), { instant: true })).toBe(true);
+    expect(container.scrollTop).toBe(660);
+
+    // Settle within 2px tolerance -> emits 'read-aloud' for section 1 (not 'scroll' for section 0)
+    container.scrollTop = 661.5;
+    fireScrollAndSettle();
+
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.index).toBe(1);
+    expect(relocates[0]?.reason).toBe('read-aloud');
+
+    // Subsequent manual scroll at the same band uses #resolveActiveSlot() and emits 'scroll'
+    container.scrollTop = 650;
+    fireScrollAndSettle();
+
+    expect(relocates).toHaveLength(2);
+    expect(relocates[1]?.index).toBe(0);
+    expect(relocates[1]?.reason).toBe('scroll');
+
+    roll.destroy();
+  });
+
+  it('falls back to #resolveActiveSlot() with reason="scroll" when manual scrolling overrides targetTop, and clears pending state in goTo/scrollContent', async () => {
+    vi.useFakeTimers();
+    const { roll, container, relocates, fireScrollAndSettle } = await setupTwoChapterRoll(600);
+
+    // 1. User manually scrolls away (> 2px) before settle -> emits 'scroll' for resolved slot
+    container.scrollTop = 200;
+    expect(roll.scrollRangeIntoView(1, makeRangeAt(10, 40), { instant: true })).toBe(true);
+    expect(container.scrollTop).toBe(660);
+    container.scrollTop = 100;
+    fireScrollAndSettle();
+
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.index).toBe(0);
+    expect(relocates[0]?.reason).toBe('scroll');
+
+    // 2. No-op scrollRangeIntoView (targetTop === scrollTop) does not arm pending read-aloud state
+    container.scrollTop = 0;
+    expect(roll.scrollRangeIntoView(0, makeRangeAt(10, 40), { instant: true })).toBe(true);
+    expect(container.scrollTop).toBe(0);
+    container.scrollTop = 1;
+    fireScrollAndSettle();
+    expect(relocates.at(-1)?.reason).toBe('scroll');
+
+    // 3. scrollContent clears pending read-aloud state
+    container.scrollTop = 200;
+    expect(roll.scrollRangeIntoView(1, makeRangeAt(10, 40), { instant: true })).toBe(true);
+    expect(roll.scrollContent({ delta: 50, instant: true })).toBe(true);
+    fireScrollAndSettle();
+    expect(relocates.at(-1)?.reason).toBe('scroll');
+
+    // 4. goTo clears pending read-aloud state
+    container.scrollTop = 200;
+    expect(roll.scrollRangeIntoView(1, makeRangeAt(10, 40), { instant: true })).toBe(true);
+    await roll.goTo({ index: 0 });
+    fireScrollAndSettle();
+    expect(relocates.at(-1)?.reason).toBe('scroll');
+
+    roll.destroy();
+  });
+});
