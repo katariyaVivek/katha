@@ -576,4 +576,158 @@ describe('no-spoiler property for character discovery', () => {
     expect(fullAnalysis.quotations[0]!.speaker).toBe(prefixAnalysis.quotations[0]!.speaker);
     expect(fullAnalysis.quotations[1]!.speaker).toBe('Julian Novak');
   });
+
+  it('keeps opposite-gender titled clusters separate from untitled full names across Mr., Mrs., Miss, Lady, and Ms.', () => {
+    const text = [
+      'Mr. Vance waited on the porch while Clara Vance read by the lamp.',
+      'Mr. Vance spoke softly, and Clara Vance replied.',
+      'Across the hall, Miss Mercer greeted Freddy Mercer near the stairs.',
+      'Miss Mercer nodded while Freddy Mercer opened the door.',
+      'In the garden, Mrs. Sterling walked beside Julian Sterling.',
+      'Mrs. Sterling smiled as Julian Sterling handed her a letter.',
+      'Meanwhile, Lady Novak welcomed Thomas Novak to the study.',
+      'Lady Novak listened while Thomas Novak explained the plan.',
+      'Finally, Ms. Laurent met Arthur Laurent at the station.',
+      'Ms. Laurent waved as Arthur Laurent boarded the train.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+
+    const pairs: Array<[string, string]> = [
+      ['mr. vance', 'clara vance'],
+      ['miss mercer', 'freddy mercer'],
+      ['mrs. sterling', 'julian sterling'],
+      ['lady novak', 'thomas novak'],
+      ['ms. laurent', 'arthur laurent'],
+    ];
+
+    for (const [titled, full] of pairs) {
+      const titledChar = characters.find((c) => allNamesOf(c).has(titled));
+      const fullChar = characters.find((c) => allNamesOf(c).has(full));
+      expect(titledChar, `expected cluster for ${titled}`).toBeDefined();
+      expect(fullChar, `expected cluster for ${full}`).toBeDefined();
+      expect(titledChar!.id).not.toBe(fullChar!.id);
+      expect(allNamesOf(titledChar!).has(full)).toBe(false);
+      expect(allNamesOf(fullChar!).has(titled)).toBe(false);
+    }
+  });
+
+  it('guards generic role phrases when multiple compatible titled clusters exist while preserving single-character merges', () => {
+    const ambiguousText = [
+      'Captain Orlov met Captain Hale on the pier at dawn.',
+      'Captain Orlov checked the compass while Captain Hale studied the map.',
+      '"Steady," said the Captain, pointing toward the lighthouse.',
+      'Soon the Captain stepped onto the gangplank.',
+    ].join(' ');
+
+    const ambiguousChars = discoverCharacters(ambiguousText);
+    const orlov = ambiguousChars.find((c) => allNamesOf(c).has('captain orlov'));
+    const hale = ambiguousChars.find((c) => allNamesOf(c).has('captain hale'));
+    const theCaptain = ambiguousChars.find((c) => allNamesOf(c).has('the captain'));
+
+    expect(orlov).toBeDefined();
+    expect(hale).toBeDefined();
+    expect(theCaptain).toBeDefined();
+    expect(new Set([orlov!.id, hale!.id, theCaptain!.id]).size).toBe(3);
+    expect(allNamesOf(orlov!).has('the captain')).toBe(false);
+    expect(allNamesOf(hale!).has('the captain')).toBe(false);
+
+    // Single-character role-phrase merge remains intact when only one compatible titled cluster exists
+    const singleText = [
+      'Captain Orlov stood on the bridge.',
+      '"Hold course," said the Captain.',
+    ].join(' ');
+    const singleChars = discoverCharacters(singleText);
+    expect(singleChars).toHaveLength(1);
+    expect(allNamesOf(singleChars[0]!).has('captain orlov')).toBe(true);
+    expect(allNamesOf(singleChars[0]!).has('the captain')).toBe(true);
+  });
+
+  it('guards same-gender family surname ambiguity in full-name and titled-surname resolution while preferring given-name matches', () => {
+    // Step 4a: two same-gender siblings with the same surname keep an incoming titled surname separate
+    const familyText = [
+      'Julian Vance greeted Thomas Vance at the library door.',
+      'Julian Vance opened the ledger while Thomas Vance lit the lantern.',
+      'Later, Mr. Vance entered the parlor and spoke quietly.',
+      'Everyone turned as Mr. Vance set down his hat.',
+    ].join(' ');
+
+    const familyChars = discoverCharacters(familyText);
+    const julian = familyChars.find((c) => allNamesOf(c).has('julian vance'));
+    const thomas = familyChars.find((c) => allNamesOf(c).has('thomas vance'));
+    const mrVance = familyChars.find((c) => allNamesOf(c).has('mr. vance'));
+
+    expect(julian).toBeDefined();
+    expect(thomas).toBeDefined();
+    expect(mrVance).toBeDefined();
+    expect(new Set([julian!.id, thomas!.id, mrVance!.id]).size).toBe(3);
+
+    // Step 3: full name prefers an established given-name match over a surname-only titled cluster
+    const givenPriorityText = [
+      'Clara waited by the window while Clara folded the letter.',
+      'Outside, Miss Vance spoke with the gardener and Miss Vance smiled.',
+      'Soon Clara Vance stepped onto the terrace.',
+    ].join(' ');
+
+    const givenPriorityChars = discoverCharacters(givenPriorityText);
+    const clara = givenPriorityChars.find((c) => allNamesOf(c).has('clara'));
+    const missVance = givenPriorityChars.find((c) => allNamesOf(c).has('miss vance'));
+    expect(clara).toBeDefined();
+    expect(missVance).toBeDefined();
+    expect(clara!.id).not.toBe(missVance!.id);
+    expect(allNamesOf(clara!).has('clara vance')).toBe(true);
+    expect(allNamesOf(missVance!).has('clara vance')).toBe(false);
+
+    // Step 3: full name does not merge into an arbitrary cluster when multiple compatible surname clusters exist
+    const ambiguousSurnameText = [
+      'Miss Mercer waited in the parlor while Mrs. Mercer poured tea.',
+      'Miss Mercer smiled and Mrs. Mercer nodded.',
+      'Soon Abigail Mercer arrived at the doorway.',
+      'Abigail Mercer greeted everyone warmly.',
+    ].join(' ');
+
+    const ambiguousSurnameChars = discoverCharacters(ambiguousSurnameText);
+    const missMercer = ambiguousSurnameChars.find((c) => allNamesOf(c).has('miss mercer'));
+    const mrsMercer = ambiguousSurnameChars.find((c) => allNamesOf(c).has('mrs. mercer'));
+    const abigailMercer = ambiguousSurnameChars.find((c) => allNamesOf(c).has('abigail mercer'));
+    expect(missMercer).toBeDefined();
+    expect(mrsMercer).toBeDefined();
+    expect(abigailMercer).toBeDefined();
+    expect(new Set([missMercer!.id, mrsMercer!.id, abigailMercer!.id]).size).toBe(3);
+  });
+
+  it('preserves strict causal prefix monotonicity across gender, role-phrase, and surname-ambiguity guards', () => {
+    const segments = [
+      'Miss Mercer waited near the gate while Freddy Mercer read his map. ',
+      'Miss Mercer nodded and Freddy Mercer walked inside. ',
+      'At the dock, Captain Orlov briefed the crew and the Captain checked the barometer. ',
+      'Later, Captain Hale arrived from the harbor and Captain Hale spoke to the Captain. ',
+      'In the hall, Julian Vance met Thomas Vance before Mr. Vance entered. ',
+      'Julian Vance, Thomas Vance, and Mr. Vance sat down together.',
+    ];
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefix = fullText.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+
+      for (const prefixChar of prefixResult.characters) {
+        expect(prefixChar.firstAppearanceOffset).toBeLessThan(prefix.length);
+        expect(prefixChar.lastAppearanceOffset).toBeLessThan(prefix.length);
+
+        const fullChar = fullById.get(prefixChar.id);
+        expect(fullChar, `missing ${prefixChar.id} (${prefixChar.mainName}) in full result`).toBeDefined();
+        expect(fullChar!.firstAppearanceOffset).toBe(prefixChar.firstAppearanceOffset);
+        expect(fullChar!.lastAppearanceOffset).toBeGreaterThanOrEqual(prefixChar.lastAppearanceOffset);
+        expect(fullChar!.mentionCount).toBeGreaterThanOrEqual(prefixChar.mentionCount);
+        for (const name of allNamesOf(prefixChar)) {
+          expect(allNamesOf(fullChar!).has(name)).toBe(true);
+        }
+      }
+    }
+  });
 });

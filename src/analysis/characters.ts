@@ -576,10 +576,24 @@ function isClusterCompatibleWithMention(
     }
   }
 
+  // Prevent a surname-only "Mrs. X" from merging into an already-promoted untitled cluster
+  // that was introduced by bare first name alone (e.g., "Clara" + "Clara Vance" vs "Mrs. Vance").
+  if (
+    cluster.promoted &&
+    cluster.titleGroup === null &&
+    cluster.titles.size === 0 &&
+    cluster.givens.size > 0 &&
+    mention.given === null &&
+    !(cluster.surfaceCounts.values().next().value?.hasFullName) &&
+    mention.title === 'mrs'
+  ) {
+    return false;
+  }
+
   // Enforce causal gender compatibility when:
-  // 1. An untitled cluster with an explicit given name meets an incoming opposite-gender title, OR
-  // 2. A gendered-title cluster ("Mr. X", "Mrs. X", "Miss X") meets an incoming untitled full name
-  //    with an opposite-gender given name (e.g. "Miss Vance" vs "Freddy Vance"), OR
+  // 1. An untitled or neutral-titled cluster with an explicit given name meets an incoming opposite-gender title, OR
+  // 2. A gendered-title cluster ("Mr. X", "Mrs. X", "Miss X", "Lady X", "Ms. X") meets an incoming
+  //    non-gendered-title full name with an opposite-gender given name (e.g. "Miss Vance" vs "Freddy Vance"), OR
   // 3. Two explicit given names have opposite known genders.
   const hasGenderedTitle = (group: TitleGroup | null): boolean =>
     group === 'male' ||
@@ -587,8 +601,9 @@ function isClusterCompatibleWithMention(
     group === 'female-unmarried' ||
     group === 'female-any';
   const shouldCheckGender =
-    (cluster.titleGroup === null && cluster.givens.size > 0 && hasGenderedTitle(mention.titleGroup)) ||
-    (cluster.titleGroup === 'female-married' && mention.titleGroup === null && mention.given !== null);
+    (!hasGenderedTitle(cluster.titleGroup) && cluster.givens.size > 0 && hasGenderedTitle(mention.titleGroup)) ||
+    (hasGenderedTitle(cluster.titleGroup) && !hasGenderedTitle(mention.titleGroup) && mention.given !== null) ||
+    (cluster.givens.size > 0 && mention.given !== null);
   if (shouldCheckGender) {
     const clusterGender = getEffectiveClusterGender(cluster);
     const mentionGender = inferGenderFromNameWords(
@@ -1081,12 +1096,23 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
 
     // 2. Role phrase matching ("the Captain" -> "Captain Orlov" or existing "the Captain")
     if (matched === null && mention.isRolePhrase && mention.title !== null) {
-      const roleMatches = clusters.filter(
+      const exactRoleMatches = clusters.filter(
         (c) =>
-          (c.rolePhrases.has(mention.normalizedKey) || c.titles.has(mention.title!)) &&
+          c.rolePhrases.has(mention.normalizedKey) &&
           isClusterCompatibleWithMention(c, mention),
       );
-      matched = pickBestCluster(roleMatches);
+      if (exactRoleMatches.length > 0) {
+        matched = pickBestCluster(exactRoleMatches);
+      } else {
+        const titleRoleMatches = clusters.filter(
+          (c) =>
+            c.titles.has(mention.title!) &&
+            isClusterCompatibleWithMention(c, mention),
+        );
+        if (titleRoleMatches.length === 1) {
+          matched = titleRoleMatches[0]!;
+        }
+      }
     }
 
     // 3. Full name (given + surname): match existing full name, titled surname, or given-only cluster
@@ -1112,14 +1138,33 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             (c.surnames.has(mention.surname!) ||
               (c.singleWords.has(mention.surname!) && c.givens.size === 0)),
         );
-        const partialMatches = Array.from(new Set([...givenPartialMatches, ...surnamePartialMatches]));
-        matched = pickBestCluster(partialMatches);
+        const primaryGivenPartialMatches = givenPartialMatches.filter(
+          (c) =>
+            c.givens.has(mention.given!) ||
+            (c.singleWords.has(mention.given!) &&
+              c.surnames.size === 0 &&
+              chooseClusterMainName(c).toLowerCase() === mention.given!),
+        );
+        if (primaryGivenPartialMatches.length > 0) {
+          matched = pickBestCluster(primaryGivenPartialMatches);
+        } else if (surnamePartialMatches.length === 1) {
+          matched = surnamePartialMatches[0]!;
+        } else if (surnamePartialMatches.length === 0 && givenPartialMatches.length > 0) {
+          matched = pickBestCluster(givenPartialMatches);
+        }
+
+        const absorbCandidates = Array.from(
+          new Set([
+            ...givenPartialMatches,
+            ...(surnamePartialMatches.length === 1 ? surnamePartialMatches : []),
+          ]),
+        );
 
         // If the matched cluster is unpromoted, also merge any other mutually compatible unpromoted partial matches
         // (e.g., 1 mention of "Clara" + 1 mention of "Miss Vance" when "Miss Clara Vance" arrives).
         // Never absorb into an already-promoted cluster to keep firstAppearanceOffset strictly immutable.
-        if (matched !== null && !matched.promoted && partialMatches.length > 1) {
-          for (const other of partialMatches) {
+        if (matched !== null && !matched.promoted && absorbCandidates.length > 1) {
+          for (const other of absorbCandidates) {
             if (
               other !== matched &&
               !other.promoted &&
@@ -1146,10 +1191,37 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           isClusterCompatibleWithMention(c, mention) &&
           (c.surnames.has(word) || (c.singleWords.has(word) && c.givens.size === 0 && c.titles.size > 0)),
       );
-      matched = pickBestCluster(surnameMatches);
+      if (surnameMatches.length === 1) {
+        matched = surnameMatches[0]!;
+      } else if (surnameMatches.length > 1) {
+        const bareSurnameOwners = surnameMatches.filter((c) => c.singleWords.has(word));
+        if (bareSurnameOwners.length === 1) {
+          matched = bareSurnameOwners[0]!;
+        } else {
+          const mentionGender = inferGenderFromNameWords(mention.titleGroup, null, null, null);
+          if (mentionGender !== 'unknown') {
+            const genderConfirmed = surnameMatches.filter(
+              (c) => getEffectiveClusterGender(c) === mentionGender,
+            );
+            const othersAreUnknownNoise = surnameMatches.every(
+              (c) =>
+                getEffectiveClusterGender(c) === mentionGender ||
+                (!c.hasKnownGivenName && c.titles.size === 0),
+            );
+            if (genderConfirmed.length === 1 && othersAreUnknownNoise) {
+              matched = genderConfirmed[0]!;
+            }
+          }
+        }
+      }
 
       // 4b. For titles that commonly precede given names ("Miss Clara", "Lady Mara", "Sir Alden")
-      if (matched === null && mention.singleWord !== null && GIVEN_NAME_COMPATIBLE_TITLES.has(mention.title)) {
+      if (
+        matched === null &&
+        surnameMatches.length === 0 &&
+        mention.singleWord !== null &&
+        GIVEN_NAME_COMPATIBLE_TITLES.has(mention.title)
+      ) {
         const givenMatches = clusters.filter(
           (c) =>
             isClusterCompatibleWithMention(c, mention) &&
@@ -1159,7 +1231,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       }
 
       // 4c. Match untitled single-word surname cluster (e.g. "Novak" seen before "Mr. Novak")
-      if (matched === null) {
+      if (matched === null && surnameMatches.length === 0) {
         const untitledMatches = clusters.filter(
           (c) =>
             isClusterCompatibleWithMention(c, mention) &&
@@ -1174,7 +1246,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
     // 5. Untitled single name (e.g., "Clara", "Meg", "Novak")
     if (matched === null && mention.title === null && mention.singleWord !== null && !mention.isRolePhrase) {
       const word = mention.singleWord;
-      // 5a. Match by given name or diminutive first
+      // 5a. Match by given name or diminutive first (prefer exact given-name matches over diminutives)
       const givenMatches = clusters.filter(
         (c) =>
           isClusterCompatibleWithMention(c, mention) &&
@@ -1182,7 +1254,10 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             (clusterHasSingleWordMatch(c, word) &&
               (c.titles.size === 0 || Array.from(c.titles).some((t) => GIVEN_NAME_COMPATIBLE_TITLES.has(t))))),
       );
-      matched = pickBestCluster(givenMatches);
+      const exactGivenMatches = givenMatches.filter(
+        (c) => c.givens.has(word) || c.singleWords.has(word),
+      );
+      matched = pickBestCluster(exactGivenMatches.length > 0 ? exactGivenMatches : givenMatches);
 
       // 5b. Match by surname (e.g., "Novak" -> "Mr. Novak" / "Julian Novak")
       if (matched === null) {
@@ -1191,7 +1266,13 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             isClusterCompatibleWithMention(c, mention) &&
             (c.surnames.has(word) || c.singleWords.has(word)),
         );
-        matched = pickBestCluster(surnameMatches);
+        const nonFemaleTitled = surnameMatches.filter(
+          (c) =>
+            c.titleGroup !== 'female-married' &&
+            c.titleGroup !== 'female-unmarried' &&
+            c.titleGroup !== 'female-any',
+        );
+        matched = pickBestCluster(nonFemaleTitled.length > 0 ? nonFemaleTitled : surnameMatches);
       }
     }
 

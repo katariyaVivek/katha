@@ -24,19 +24,19 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.621879,
+    "value": 0.628882,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.613755,
+    "value": 0.621102,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
-    "value": 0.710882,
+    "value": 0.714102,
     "better": "higher"
   },
   "pdnc.characterRecall": {
-    "value": 0.666124,
+    "value": 0.666938,
     "better": "higher"
   },
   "pdnc.characterRecall.dev": {
@@ -44,47 +44,47 @@
     "better": "higher"
   },
   "pdnc.characterRecall.heldOut": {
-    "value": 0.635135,
+    "value": 0.63964,
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.295269,
+    "value": 0.29745,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.281781,
+    "value": 0.282718,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
-    "value": 0.40293,
+    "value": 0.413669,
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.409168,
+    "value": 0.411413,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.397233,
+    "value": 0.398164,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
-    "value": 0.493062,
+    "value": 0.502415,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.407505,
+    "value": 0.438609,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.415138,
+    "value": 0.447384,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
-    "value": 0.332061,
+    "value": 0.35272,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
-    "value": 0.519469,
+    "value": 0.548994,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
@@ -92,7 +92,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
-    "value": 0.607099,
+    "value": 0.608323,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AlicesAdventuresInWonderland": {
@@ -112,7 +112,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
-    "value": 0.709777,
+    "value": 0.766708,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
@@ -120,27 +120,27 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.MansfieldPark": {
-    "value": 0.595506,
+    "value": 0.60242,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NightAndDay": {
-    "value": 0.726925,
+    "value": 0.728838,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NorthangerAbbey": {
-    "value": 0.57601,
+    "value": 0.627078,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.OliverTwist": {
-    "value": 0.69515,
+    "value": 0.699384,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Persuasion": {
-    "value": 0.586066,
+    "value": 0.594262,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.PrideAndPrejudice": {
-    "value": 0.630709,
+    "value": 0.638583,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.SenseAndSensibility": {
@@ -148,7 +148,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
-    "value": 0.514716,
+    "value": 0.516152,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAwakening": {
@@ -156,7 +156,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheGambler": {
-    "value": 0.551499,
+    "value": 0.554107,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheInvisibleMan": {
@@ -168,7 +168,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheMysteriousAffairAtStyles": {
-    "value": 0.474476,
+    "value": 0.481462,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ThePictureOfDorianGray": {
