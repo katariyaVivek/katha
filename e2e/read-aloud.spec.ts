@@ -1480,6 +1480,71 @@ test.describe('Read-aloud speed, voice, cross-chapter, word highlight, and Media
     expect(await page.evaluate(() => document.activeElement?.id)).toBe('read-aloud-settings-toggle');
   });
 
+  test('collapses read-aloud controls via toggle and Escape, stays collapsed across pause/resume, and auto-opens on fresh session', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    const settingsBtn = page.locator('#read-aloud-settings-toggle');
+    const controlsBar = page.locator('#read-aloud-controls');
+    const stopBtn = page.locator('#read-aloud-stop');
+    const rateSelect = page.locator('#read-aloud-rate');
+
+    // Start read-aloud -> controls bar opens automatically
+    await readAloudBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await expect(settingsBtn).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Collapse via #read-aloud-settings-toggle
+    await settingsBtn.click();
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // Pause and resume -> controls bar stays collapsed
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // Reopen via #read-aloud-settings-toggle
+    await settingsBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
+
+    // Collapse via Escape inside controls -> stays collapsed across pause and resume
+    await rateSelect.focus();
+    await page.keyboard.press('Escape');
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'false');
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+    await expect(controlsBar).toBeHidden();
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(controlsBar).toBeHidden();
+
+    // Reopen, stop playback (returns to idle), then start a fresh session -> auto-opens
+    await settingsBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await stopBtn.click();
+    await expect(controlsBar).toBeHidden();
+    await expect(settingsBtn).toBeHidden();
+
+    await readAloudBtn.click();
+    await expect(controlsBar).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute('aria-expanded', 'true');
+  });
+
   test('styles paused read-aloud button (aria-pressed="mixed") distinctly from idle and playing across themes and forced-colors mode', async ({
     page,
   }) => {
