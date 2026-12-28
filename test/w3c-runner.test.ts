@@ -349,7 +349,7 @@ describe('scripts/w3c-report.mjs', () => {
 describe('W3C automated check inventory consistency', () => {
   it('lists every automated check in scripts/w3c-checks.mjs uniquely in docs/TEST_SUITES.md', async () => {
     const mod = (await import(CHECKS_MODULE)) as {
-      W3C_CHECKS: Array<{ id: string; group: string; description: string }>;
+      W3C_CHECKS: Array<{ id: string; group: string; description: string; initPage?: unknown }>;
     };
     const doc = readFileSync(TEST_SUITES_DOC, 'utf8');
 
@@ -358,6 +358,7 @@ describe('W3C automated check inventory consistency', () => {
     for (const check of mod.W3C_CHECKS) {
       expect(seen.has(check.id), `Duplicate check ID "${check.id}"`).toBe(false);
       seen.add(check.id);
+      expect(check.initPage, `W3C check "${check.id}" must not define a pre-load initPage hook`).toBeUndefined();
       expect(doc, `docs/TEST_SUITES.md must list W3C test ID "${check.id}"`).toContain(
         `| \`${check.id}\` |`,
       );

@@ -83,6 +83,9 @@ describe('docs/SCORES.md PDNC report consistency', () => {
     expect(actualDoc).toContain(`\`${baseline['pdnc.characterF1']!.value}\``);
     expect(actualDoc).toContain(`\`${baseline['pdnc.mapEdgeAgreement']!.value}\``);
     expect(actualDoc).toContain('tuning uses only the 25 dev novels');
+    expect(actualDoc).toContain('AI evaluation status: **unrecorded**');
+    expect(actualDoc).not.toContain('| Speaker Accuracy (AI) |');
+    expect(actualDoc).not.toContain('| Map Edge Agreement (AI) |');
   });
 
   it('passes CLI --check on the repository docs/SCORES.md', () => {

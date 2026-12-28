@@ -102,6 +102,8 @@ export function parseNovelAiFixtureFile(
   expectedSlug?: string | null,
 ): RecordedPdncNovelFixtureFile;
 
+export function hasRecordedPdncFixtures(fixturesDir: string): boolean;
+
 export function loadNovelAiFixtures(
   fixturesDir: string,
   slug: string,

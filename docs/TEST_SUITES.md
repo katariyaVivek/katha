@@ -260,8 +260,6 @@ non-template test not listed below is recorded as `not_covered` and never counte
 | `mol-support_xhtml-load-next` | `mol` | Verifies reflowable separate-SMIL Media Overlays automatically switch from `mobydick_1.xhtml` (`mobydick_1.smil`) to `mobydick_2.xhtml#c01p0002` (`mobydick_2.smil`) without interrupting playback. |
 | `mol-support_xhtml-load-next-fxl` | `mol` | Verifies fixed-layout (`pre-paginated`) separate-SMIL Media Overlays in `<foliate-fxl>` automatically switch from `mobydick_1.xhtml` (`mobydick_1.smil`) to `mobydick_2.xhtml#c01p0002` (`mobydick_2.smil`). |
 | `mol-navigation` | `mol` | Verifies clicking `Chapter 2` in `#toc-list` during active Media Overlays playback switches from `ch1.xhtml` (`ch1.smil`) to `ch2.xhtml` (`ch2.smil`) with a new audio track and active highlights in `ch2.xhtml`. |
-| `mol-tts_single` | `mol` | Verifies audio-free single-fragment SMIL falls back to `SpeechSynthesisUtterance` for `#mobyexcerpt`, applies `active-item` and `rendered-with-mo`, and returns to `idle` after speech ends. |
-| `mol-tts_multi` | `mol` | Verifies audio-free multi-fragment SMIL falls back to `SpeechSynthesisUtterance` sequentially for `#first`, `#second`, `#third`, and `#fourth` in SMIL order with highlight transitions and returns to `idle`. |
 
 ## Automated DAISY accessibility check inventory (`scripts/daisy-checks.mjs`)
 
@@ -394,8 +392,9 @@ The remaining **24** criteria stay `not_covered` because they require an externa
 zero AI models). It evaluates all **28** pinned PDNC novels under `.suites/pdnc/data/` at commit
 `e507a27b89a85c1e9710a897ad0b3f5a9ad73dc4` (**37,131** quotations and **1,228** characters total), resolves ground-truth
 and predicted speakers against each novel's `character_info.csv` (`Main Name` and `Aliases`), validates the output with
-`scripts/score-schema.mjs`, and writes `.scores/pdnc.json`. Any stale `.scores/pdnc.json` is deleted before scoring
-begins, and the file is written only if all 28 novels complete cleanly.
+`scripts/score-schema.mjs`, and writes `.scores/pdnc.json` once at the end. Any stale `.scores/pdnc.json` is deleted
+before scoring begins, and the file is written atomically only if both rule-based scoring and offline AI fixture replay
+complete cleanly across all 28 novels (a failure in either phase leaves no partial `.scores/pdnc.json` on disk).
 
 ### Metrics (`better: "higher"`)
 
@@ -403,8 +402,8 @@ begins, and the file is written only if all 28 novels complete cleanly.
   quotation speaker accuracy across all 28 novels, the 25 development novels, and the 3 held-out novels.
 - **`pdnc.speakerAccuracy.ai`**, **`pdnc.speakerAccuracy.ai.dev`**, **`pdnc.speakerAccuracy.ai.heldOut`**: micro-averaged
   quotation speaker accuracy across all 28 novels, the 25 development novels, and the 3 held-out novels after running
-  Katha's chapter-by-chapter AI story refinement (`src/ai/story-refinement.ts`) offline from recorded fixtures in
-  `scores/fixtures/pdnc/`.
+  Katha's chapter-by-chapter AI story refinement (`src/ai/story-refinement.ts`) offline from complete recorded fixtures
+  in `scores/fixtures/pdnc/`. Omitted when zero fixtures are recorded or when fallback occurs.
 - **`pdnc.speakerAccuracy.<NovelSlug>`**: per-novel quotation speaker accuracy for each of the 28 PDNC novels.
 - **`pdnc.characterRecall`**, **`pdnc.characterRecall.dev`**, **`pdnc.characterRecall.heldOut`**: micro-averaged
   character recall against `character_info.csv` (`Main Name` or any listed alias matched by a discovered character)
@@ -476,17 +475,21 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
    chapter is saved, keyed by novel slug, chapter number, and `computeAiRequestKey(request)`. Every file is checked by
    `assertFixtureContainsNoSecrets` so no API key or secret header can ever be written. Fixtures must come from real
    model runs—never hand-written.
-3. **Free, offline CI replay**: CI's `scores` job runs `npm run scores:pdnc`, which replays recorded fixtures through
-   `createFixtureAiProvider` with zero network calls and emits `pdnc.speakerAccuracy.ai`, `pdnc.speakerAccuracy.ai.dev`,
-   `pdnc.speakerAccuracy.ai.heldOut`, `pdnc.mapEdgeAgreement.ai`, `pdnc.mapEdgeAgreement.ai.dev`, and
-   `pdnc.mapEdgeAgreement.ai.heldOut` alongside the rule-based scores (plus per-provider
-   `pdnc.speakerAccuracy.ai.<provider>.*` and `pdnc.mapEdgeAgreement.ai.<provider>.*` metrics for any discovered
-   `scores/fixtures/pdnc/<provider>/` subdirectories). Any chapter without a recorded fixture falls back deterministically
-   to the chapter-prefix rule-based result. Pass `--strict-fixtures` (optionally paired with `--provider <id>`, default
-   `anthropic`) to require complete recorded fixtures for the target provider while keeping other provider directories in
-   non-strict fallback mode; when `--strict-fixtures` is paired with a non-Anthropic `--provider`, the target provider's
-   fixture directory must exist and cover every chapter with target quotations. `npm run scores:check` fails if any AI
-   score drops below `scores/baseline.json`.
+3. **Free, offline CI replay (strict by default when fixtures exist)**: CI's `scores` job runs `npm run scores:pdnc`,
+   which replays recorded fixtures through `createFixtureAiProvider` with zero network calls and writes `.scores/pdnc.json`
+   once at the end only after both rule-based and AI phases finish cleanly (deleting any stale `.scores/pdnc.json` first).
+   AI metrics (`pdnc.speakerAccuracy.ai*` and `pdnc.mapEdgeAgreement.ai*`, plus per-provider
+   `pdnc.speakerAccuracy.ai.<provider>.*` and `pdnc.mapEdgeAgreement.ai.<provider>.*` for any discovered
+   `scores/fixtures/pdnc/<provider>/` subdirectories) are emitted **only** when backed by complete recorded fixtures
+   (at least one replayed AI chapter and zero chapter fallbacks); when zero fixtures exist, those AI keys are omitted.
+   Whenever a provider directory (default `scores/fixtures/pdnc/` or any `scores/fixtures/pdnc/<provider>/`) contains
+   recorded fixtures, strict fixture validation is enabled by default so CI fails with an error naming the novel,
+   chapter, and stale `requestKey` if any chapter fixture is missing or out of date (leaving no `.scores/pdnc.json` on
+   disk). Pass `--strict-fixtures` (optionally paired with `--provider <id>`, default `anthropic`) to require complete
+   recorded fixtures for the target provider even if zero fixtures exist yet. Pass `--allow-fixture-fallback` for
+   partial local or workflow recording runs (cannot be combined with `--strict-fixtures`); partial-fallback providers
+   still omit incomplete AI metrics from `.scores/pdnc.json`. `npm run scores:check` fails if any rule-based or
+   recorded AI score drops below `scores/baseline.json`.
 4. **Manual live evaluation workflow (`.github/workflows/pdnc-ai-eval.yml`)**: Triggered strictly by `workflow_dispatch`
    (never on `pull_request` or `push`), with `permissions: {}` at the workflow level, concurrency protection, and a
    180-minute `live-eval` job timeout. When the selected provider's repository secret (`ANTHROPIC_API_KEY`,
@@ -503,7 +506,7 @@ story-refinement pipeline as the reader (`src/ai/story-refinement.ts`):
      only the selected provider's secret into the step environment (never echoed or logged), records real model fixtures
      via `npm run scores:pdnc:record -- --provider <provider>` (adding `--model`, `--novels`, and `--resume` only when
      set), and verifies offline replay via `npm run scores:pdnc -- --strict-fixtures --provider <provider>` on full runs
-     (or non-strict `npm run scores:pdnc -- --provider <provider>` when `inputs.novels` is non-empty).
+     (or `npm run scores:pdnc -- --allow-fixture-fallback --provider <provider>` when `inputs.novels` is non-empty).
    - **Full runs only (`inputs.novels` empty)**: `scripts/pdnc-record-ai.mjs --apply-replayed-scores --provider <provider>`
      reads `.scores/pdnc.json` and raises `pdnc.speakerAccuracy.ai` (or `.ai.<provider>`) and `pdnc.mapEdgeAgreement.ai`
      (or `.ai.<provider>`) overall/dev/held-out entries in `scores/baseline.json` (raise-only; if neither speaker

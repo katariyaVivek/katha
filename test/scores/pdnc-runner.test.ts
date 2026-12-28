@@ -971,5 +971,7 @@ describe('scripts/pdnc-run.mjs stale cleanup, error handling, and Node 22 CLI ex
     expect(parsed['pdnc.mapEdgeAgreement']).toEqual({ value: 0, better: 'higher' });
     expect(parsed['pdnc.mapEdgeAgreement.dev']).toEqual({ value: 0, better: 'higher' });
     expect(parsed['pdnc.mapEdgeAgreement.heldOut']).toEqual({ value: 0, better: 'higher' });
+    expect(parsed['pdnc.speakerAccuracy.ai']).toBeUndefined();
+    expect(parsed['pdnc.mapEdgeAgreement.ai']).toBeUndefined();
   });
 });
