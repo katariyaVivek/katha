@@ -557,7 +557,7 @@ export const STOPWORDS: ReadonlySet<string> = new Set([
   'october', 'november', 'december',
   'spring', 'summer', 'autumn', 'winter',
   'morning', 'afternoon', 'evening', 'night', 'midnight', 'noon', 'dawn', 'dusk', 'twilight',
-  'today', 'tomorrow', 'yesterday', 'tonight', 'day', 'days', 'week', 'weeks', 'month',
+  'today', 'to-day', 'tomorrow', 'to-morrow', 'yesterday', 'tonight', 'to-night', 'day', 'days', 'week', 'weeks', 'month',
   'months', 'year', 'years', 'hour', 'hours', 'minute', 'minutes', 'moment', 'time', 'times',
   'christmas', 'easter', 'thanksgiving', 'pentecost', 'lent', 'sabbath',
   'chapter', 'book', 'part', 'volume', 'letter', 'section', 'prologue', 'epilogue',
@@ -657,7 +657,7 @@ export const PERSON_SIGNAL_VERBS: ReadonlySet<string> = new Set([
   'thought', 'felt', 'knew', 'remembered', 'wondered', 'believed', 'hoped', 'feared',
   'wished', 'wanted', 'loved', 'hated', 'liked', 'disliked', 'dreaded', 'longed',
   'spoke', 'talked', 'told', 'heard', 'saw', 'found', 'took', 'gave', 'held', 'kept',
-  'put', 'made', 'had', 'was', 'were', 'could', 'would', 'should', 'did',
+  'put', 'made',
 ]);
 
 /**
