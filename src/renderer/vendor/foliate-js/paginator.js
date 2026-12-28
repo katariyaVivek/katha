@@ -514,6 +514,7 @@ export class Paginator extends HTMLElement {
     #anchor = 0 // anchor view to a fraction (0-1), Range, or Element
     #justAnchored = false
     #pendingScrollTarget = null
+    #pendingReadAloudScrollTarget = null
     #locked = false // while true, prevent any further navigation
     #styles
     #frameTitle = DEFAULT_FRAME_TITLE
@@ -640,8 +641,17 @@ export class Paginator extends HTMLElement {
         this.#container.addEventListener('scroll', debounce(() => {
             if (this.scrolled) {
                 this.#pendingScrollTarget = null
+                const pendingReadAloudTarget = this.#pendingReadAloudScrollTarget
+                this.#pendingReadAloudScrollTarget = null
                 if (this.#justAnchored) this.#justAnchored = false
-                else this.#afterScroll('scroll')
+                else if (
+                    pendingReadAloudTarget !== null &&
+                    Math.abs(this.#container[this.scrollProp] - pendingReadAloudTarget) <= 2
+                ) {
+                    this.#afterScroll('read-aloud')
+                } else {
+                    this.#afterScroll('scroll')
+                }
             }
         }, 250))
 
@@ -710,6 +720,7 @@ export class Paginator extends HTMLElement {
         switch (name) {
             case 'flow':
                 this.#pendingScrollTarget = null
+                this.#pendingReadAloudScrollTarget = null
                 this.render()
                 break
             case 'gap':
@@ -994,6 +1005,7 @@ export class Paginator extends HTMLElement {
         return this.#scrollToPage(Math.floor(offset / this.size) + (this.#rtl ? -1 : 1), reason)
     }
     async #scrollTo(offset, reason, smooth) {
+        this.#pendingReadAloudScrollTarget = null
         const element = this.#container
         const { scrollProp, size } = this
         if (element[scrollProp] === offset) {
@@ -1022,6 +1034,7 @@ export class Paginator extends HTMLElement {
     }
     async scrollToAnchor(anchor, select) {
         this.#pendingScrollTarget = null
+        this.#pendingReadAloudScrollTarget = null
         return this.#scrollToAnchor(anchor, select ? 'selection' : 'navigation')
     }
     async scrollRangeIntoView(range, { instant = false } = {}) {
@@ -1083,6 +1096,7 @@ export class Paginator extends HTMLElement {
 
         this.#justAnchored = false
         this.#pendingScrollTarget = null
+        this.#pendingReadAloudScrollTarget = target !== element[prop] ? target : null
         if (typeof element.scrollTo === 'function') {
             element.scrollTo({ [axis]: target, behavior })
         } else {
@@ -1143,6 +1157,7 @@ export class Paginator extends HTMLElement {
     }
     async #display(promise) {
         this.#pendingScrollTarget = null
+        this.#pendingReadAloudScrollTarget = null
         const { index, src, anchor, onLoad, select } = await promise
         this.#index = index
         const hasFocus = this.#view?.document?.hasFocus()
@@ -1352,6 +1367,7 @@ export class Paginator extends HTMLElement {
 
         this.#justAnchored = false
         this.#pendingScrollTarget = target !== element[prop] ? target : null
+        this.#pendingReadAloudScrollTarget = null
         if (typeof element.scrollTo === 'function') {
             element.scrollTo({ [axis]: target, behavior })
         } else {
@@ -1363,6 +1379,7 @@ export class Paginator extends HTMLElement {
         this.#view.document.defaultView.focus()
     }
     destroy() {
+        this.#pendingReadAloudScrollTarget = null
         this.#observer.unobserve(this)
         this.#view?.destroy()
         this.#view = null
