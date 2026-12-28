@@ -245,7 +245,11 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
     },
     setActiveCharacter(characterId) {
       bufferedActiveCharacterId = characterId;
-      real?.setActiveCharacter(characterId);
+      if (real) {
+        real.setActiveCharacter(characterId);
+      } else {
+        callbacks.onActiveCharacterChange?.(characterId);
+      }
     },
     isEditing() {
       return real ? real.isEditing() : false;
@@ -266,6 +270,7 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
         return real.focusCharacter(characterId);
       }
       pendingFocusCharacterId = characterId;
+      callbacks.onActiveCharacterChange?.(characterId);
       void ensureLoaded();
       return true;
     },
@@ -284,7 +289,11 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
       bufferedActiveCharacterId = undefined;
       pendingFocusHeading = false;
       pendingFocusCharacterId = null;
-      real?.clear();
+      if (real) {
+        real.clear();
+      } else {
+        callbacks.onActiveCharacterChange?.(null);
+      }
     },
     containsTarget(target) {
       if (real) {
@@ -493,6 +502,8 @@ export interface ReaderViewCallbacks {
   readonly onRemoveHighlight?: (highlight: StoredHighlight) => void;
   readonly onExportNotes?: () => void;
   readonly onWhosWhoOpen?: () => void;
+  readonly onWhosWhoClose?: () => void;
+  readonly onWhosWhoActiveCharacterChange?: (characterId: string | null) => void;
   readonly onSelectCharacterAppearance?: (
     character: WhosWhoCharacter,
     kind: AppearanceKind,
@@ -830,6 +841,9 @@ export function createReaderView(
     onSelectPassage: (description, location, characterId) => {
       callbacks.onSelectWhosWhoPassage?.(description, location, characterId);
     },
+    onActiveCharacterChange: (characterId) => {
+      callbacks.onWhosWhoActiveCharacterChange?.(characterId);
+    },
   });
   const viewport = createReaderViewport();
 
@@ -1088,6 +1102,8 @@ export function createReaderView(
     syncPanelLayoutClasses(open ? 'whosWho' : null);
     if (open && !wasOpen) {
       callbacks.onWhosWhoOpen?.();
+    } else if (!open && wasOpen) {
+      callbacks.onWhosWhoClose?.();
     }
     if (open && !bottomSheet.isOpen()) {
       whosWhoPanel.focusHeading();
@@ -1124,6 +1140,7 @@ export function createReaderView(
       whosWhoOpen = false;
       whosWhoPanel.setHidden(true);
       toolbar.setWhosWhoExpanded(false);
+      callbacks.onWhosWhoClose?.();
     }
     if (open && options?.tab) {
       notesPanel.setActiveTab(options.tab);
@@ -1180,6 +1197,7 @@ export function createReaderView(
       whosWhoOpen = false;
       whosWhoPanel.setHidden(true);
       toolbar.setWhosWhoExpanded(false);
+      callbacks.onWhosWhoClose?.();
     }
     searchOpen = open;
     searchPanel.setHidden(!open);
@@ -1216,6 +1234,7 @@ export function createReaderView(
       whosWhoOpen = false;
       whosWhoPanel.setHidden(true);
       toolbar.setWhosWhoExpanded(false);
+      callbacks.onWhosWhoClose?.();
     }
     settingsOpen = open;
     typographyPanel.setHidden(!open);
@@ -1250,6 +1269,7 @@ export function createReaderView(
       whosWhoOpen = false;
       whosWhoPanel.setHidden(true);
       toolbar.setWhosWhoExpanded(false);
+      callbacks.onWhosWhoClose?.();
     }
     tocOpen = open;
     if (open && headingsDirty && currentSession) {
