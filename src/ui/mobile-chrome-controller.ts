@@ -42,7 +42,7 @@ export interface MobileChromeController {
   isChromeHidden(): boolean;
   isKeyboardOpen(): boolean;
   getKeyboardInsetPx(): number;
-  showChrome(): void;
+  showChrome(options?: { readonly suppressPaginatedHide?: boolean }): void;
   hideChrome(): boolean;
   toggleChrome(): boolean;
   resetForSession(initialScrollOffset?: number): void;
@@ -151,9 +151,9 @@ export function createMobileChromeController(
     return true;
   };
 
-  const showChrome = (): void => {
+  const showChrome = (showOptions?: { readonly suppressPaginatedHide?: boolean }): void => {
     scrollDeltaAccumulator = 0;
-    if (chromeHidden) {
+    if (chromeHidden && showOptions?.suppressPaginatedHide !== false) {
       suppressPaginatedHideUntil = getNow() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     }
     setChromeHidden(false);
@@ -217,7 +217,7 @@ export function createMobileChromeController(
     if (offset <= SCROLL_TOP_REVEAL_PX) {
       lastScrollOffset = offset;
       scrollDeltaAccumulator = 0;
-      showChrome();
+      showChrome({ suppressPaginatedHide: false });
       return;
     }
 
@@ -241,7 +241,7 @@ export function createMobileChromeController(
     if (scrollDeltaAccumulator >= SCROLL_TOGGLE_THRESHOLD_PX) {
       hideChrome();
     } else if (scrollDeltaAccumulator <= -SCROLL_TOGGLE_THRESHOLD_PX) {
-      showChrome();
+      showChrome({ suppressPaginatedHide: false });
     }
   };
 

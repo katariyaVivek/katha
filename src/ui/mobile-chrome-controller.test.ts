@@ -173,6 +173,12 @@ describe('createMobileChromeController', () => {
     controller.showChrome();
     controller.handlePaginatedAdvance('forward');
     expect(controller.isChromeHidden()).toBe(true);
+
+    // Calling showChrome({ suppressPaginatedHide: false }) (e.g. scrolled-mode reveal) does not suppress paginated forward auto-hide
+    controller.showChrome({ suppressPaginatedHide: false });
+    expect(controller.isChromeHidden()).toBe(false);
+    controller.handlePaginatedAdvance('forward');
+    expect(controller.isChromeHidden()).toBe(true);
   });
 
   it('toggles chrome only on middle-band non-interactive taps without active selection or defaultPrevented', () => {

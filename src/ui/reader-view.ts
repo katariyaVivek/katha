@@ -885,7 +885,7 @@ export function createReaderView(
       if (isPaginated && isChromeCurrentlyHidden()) {
         suppressRelocateAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
       }
-      mobileChrome?.showChrome();
+      mobileChrome?.showChrome({ suppressPaginatedHide: isPaginated });
     }
     if (chromeHidden === nextHidden) {
       syncChromeVisibility();
