@@ -510,6 +510,13 @@ export function createTypographyPanel(
           : {}),
       };
       clearAiKeyError();
+      clearAiLocalPortError();
+      clearAiCustomUrlError();
+      if (providerChanged) {
+        aiCustomOriginPreview.textContent = '';
+        aiCustomOriginPreview.hidden = true;
+        aiCustomUrlInput.value = aiState.customBaseUrl;
+      }
       syncAiStates();
       callbacks.onSelectAiProvider?.(normalizedProvider);
     },
@@ -634,7 +641,6 @@ export function createTypographyPanel(
   const aiCustomOriginPreview = document.createElement('p');
   aiCustomOriginPreview.id = 'ai-custom-origin-preview';
   aiCustomOriginPreview.className = 'ai-custom-origin-preview';
-  aiCustomOriginPreview.setAttribute('aria-live', 'polite');
   aiCustomOriginPreview.hidden = true;
 
   const aiCustomUrlError = document.createElement('p');
@@ -694,16 +700,12 @@ export function createTypographyPanel(
     if (trimmed.length === 0) {
       aiCustomOriginPreview.textContent = '';
       aiCustomOriginPreview.hidden = true;
-      aiCustomUrlError.textContent = '';
-      aiCustomUrlError.hidden = true;
-      aiCustomUrlInput.removeAttribute('aria-invalid');
+      clearAiCustomUrlError();
       return;
     }
     const validated = validateAndNormalizeCustomBaseUrl(trimmed);
     if (validated.ok) {
-      aiCustomUrlError.textContent = '';
-      aiCustomUrlError.hidden = true;
-      aiCustomUrlInput.removeAttribute('aria-invalid');
+      clearAiCustomUrlError();
       aiCustomOriginPreview.textContent = `Final origin: ${validated.origin} (requests go to ${validated.endpointUrl})`;
       aiCustomOriginPreview.hidden = false;
     } else {
@@ -716,7 +718,15 @@ export function createTypographyPanel(
   };
 
   aiCustomUrlInput.addEventListener('input', () => {
+    clearAiCustomUrlError();
+  });
+
+  aiCustomUrlInput.addEventListener('change', () => {
     updateCustomUrlPreview(aiCustomUrlInput.value);
+  });
+
+  aiSaveCustomUrlButton.addEventListener('mousedown', (event) => {
+    event.preventDefault();
   });
 
   aiCustomUrlForm.addEventListener('submit', (event) => {
@@ -731,9 +741,7 @@ export function createTypographyPanel(
       aiCustomUrlInput.focus();
       return;
     }
-    aiCustomUrlError.textContent = '';
-    aiCustomUrlError.hidden = true;
-    aiCustomUrlInput.removeAttribute('aria-invalid');
+    clearAiCustomUrlError();
     aiCustomUrlInput.value = validated.normalizedBaseUrl;
     aiCustomOriginPreview.textContent = `Final origin: ${validated.origin} (requests go to ${validated.endpointUrl})`;
     aiCustomOriginPreview.hidden = false;
@@ -798,6 +806,10 @@ export function createTypographyPanel(
     callbacks.onSelectAiModel?.(normalizedModel);
   });
 
+  aiLocalPortInput.addEventListener('input', () => {
+    clearAiLocalPortError();
+  });
+
   aiLocalPortInput.addEventListener('change', () => {
     const raw = aiLocalPortInput.value.trim();
     const parsed = Number.parseInt(raw, 10);
@@ -807,9 +819,7 @@ export function createTypographyPanel(
       aiLocalPortInput.setAttribute('aria-invalid', 'true');
       return;
     }
-    aiLocalPortError.textContent = '';
-    aiLocalPortError.hidden = true;
-    aiLocalPortInput.removeAttribute('aria-invalid');
+    clearAiLocalPortError();
     aiState = { ...aiState, localPort: parsed };
     aiLocalPortInput.value = String(parsed);
     syncAiStates();
@@ -1215,6 +1225,18 @@ export function createTypographyPanel(
     aiKeyInput.removeAttribute('aria-invalid');
   };
 
+  const clearAiLocalPortError = (): void => {
+    aiLocalPortError.textContent = '';
+    aiLocalPortError.hidden = true;
+    aiLocalPortInput.removeAttribute('aria-invalid');
+  };
+
+  const clearAiCustomUrlError = (): void => {
+    aiCustomUrlError.textContent = '';
+    aiCustomUrlError.hidden = true;
+    aiCustomUrlInput.removeAttribute('aria-invalid');
+  };
+
   const clearIllustrationsKeyError = (): void => {
     illustrationsKeyError.textContent = '';
     illustrationsKeyError.hidden = true;
@@ -1235,6 +1257,8 @@ export function createTypographyPanel(
       aiKeyInput.value = '';
       aiKeyInput.type = 'text';
       clearAiKeyError();
+      clearAiLocalPortError();
+      clearAiCustomUrlError();
       illustrationsKeyInput.value = '';
       illustrationsKeyInput.type = 'text';
       clearIllustrationsKeyError();
@@ -1310,9 +1334,7 @@ export function createTypographyPanel(
       if (hasValidCustomUrl && aiCustomUrlInput.value.trim() === aiState.customBaseUrl) {
         aiCustomOriginPreview.textContent = `Final origin: ${customOrigin} (requests go to ${customValidated.endpointUrl})`;
         aiCustomOriginPreview.hidden = false;
-        aiCustomUrlError.textContent = '';
-        aiCustomUrlError.hidden = true;
-        aiCustomUrlInput.removeAttribute('aria-invalid');
+        clearAiCustomUrlError();
       }
       if (hasValidCustomUrl) {
         aiCustomNotice.hidden = false;
@@ -1727,6 +1749,8 @@ export function createTypographyPanel(
         aiKeyInput.value = '';
         aiKeyInput.type = 'text';
         clearAiKeyError();
+        clearAiLocalPortError();
+        clearAiCustomUrlError();
         illustrationsKeyInput.value = '';
         illustrationsKeyInput.type = 'text';
         clearIllustrationsKeyError();
@@ -1786,7 +1810,14 @@ export function createTypographyPanel(
             ? Math.floor(state.requestCount)
             : aiState.requestCount,
       };
-      if (customUrlChanged) {
+      if (providerChanged) {
+        clearAiKeyError();
+        clearAiLocalPortError();
+        clearAiCustomUrlError();
+        aiCustomOriginPreview.textContent = '';
+        aiCustomOriginPreview.hidden = true;
+        aiCustomUrlInput.value = customBaseUrl;
+      } else if (customUrlChanged) {
         aiCustomUrlInput.value = customBaseUrl;
       }
       syncAiStates();

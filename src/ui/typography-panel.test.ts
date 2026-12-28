@@ -873,4 +873,129 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(illustrationsKeyError.hidden).toBe(true);
     expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBeNull();
   });
+
+  it('defers #ai-custom-url-input validation to change/submit, omits aria-live on #ai-custom-origin-preview, clears #ai-local-port-error on input, and clears errors on provider switch', () => {
+    const dom = installStubDocument();
+    const onSaveCustomAiUrl = vi.fn();
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onThemeChange: vi.fn(),
+      onReset: vi.fn(),
+      onSaveCustomAiUrl,
+    });
+
+    const providerSelect = dom.elementsById.get('ai-provider-select')!;
+    const customUrlForm = dom.elementsById.get('ai-custom-url-form')!;
+    const customUrlInput = dom.elementsById.get('ai-custom-url-input')!;
+    const customOriginPreview = dom.elementsById.get('ai-custom-origin-preview')!;
+    const customUrlError = dom.elementsById.get('ai-custom-url-error')!;
+    const localPortInput = dom.elementsById.get('ai-local-port')!;
+    const localPortError = dom.elementsById.get('ai-local-port-error')!;
+
+    // #ai-custom-origin-preview must not carry aria-live="polite"
+    expect(customOriginPreview.getAttribute('aria-live')).toBeNull();
+
+    // Switch to Custom provider and type partial text "h": must not show error or aria-invalid
+    providerSelect.value = 'custom';
+    providerSelect.dispatch('change');
+    customUrlInput.value = 'h';
+    customUrlInput.dispatch('input');
+    expect(customUrlError.hidden).toBe(true);
+    expect(customUrlError.textContent).toBe('');
+    expect(customUrlInput.getAttribute('aria-invalid')).toBeNull();
+    expect(customOriginPreview.hidden).toBe(true);
+    expect(customOriginPreview.getAttribute('aria-live')).toBeNull();
+
+    // Committing invalid URL via change shows error and aria-invalid
+    customUrlInput.dispatch('change');
+    expect(customUrlError.hidden).toBe(false);
+    expect(customUrlError.textContent).not.toBe('');
+    expect(customUrlInput.getAttribute('aria-invalid')).toBe('true');
+
+    // Subsequent typing clears the error and aria-invalid without re-validating mid-keystroke
+    customUrlInput.value = 'ht';
+    customUrlInput.dispatch('input');
+    expect(customUrlError.hidden).toBe(true);
+    expect(customUrlError.textContent).toBe('');
+    expect(customUrlInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Submitting an empty or invalid URL shows error, sets aria-invalid, and focuses input
+    customUrlInput.value = '   ';
+    customUrlForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveCustomAiUrl).not.toHaveBeenCalled();
+    expect(customUrlError.hidden).toBe(false);
+    expect(customUrlInput.getAttribute('aria-invalid')).toBe('true');
+    expect(dom.getActiveElement()).toBe(customUrlInput);
+
+    // Switching provider away clears #ai-custom-url-error and aria-invalid
+    providerSelect.value = 'local';
+    providerSelect.dispatch('change');
+    expect(customUrlError.hidden).toBe(true);
+    expect(customUrlError.textContent).toBe('');
+    expect(customUrlInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Invalid local port on change sets error and aria-invalid; typing clears them
+    localPortInput.value = '99999';
+    localPortInput.dispatch('change');
+    expect(localPortError.hidden).toBe(false);
+    expect(localPortError.textContent).toContain('port');
+    expect(localPortInput.getAttribute('aria-invalid')).toBe('true');
+
+    localPortInput.value = '11434';
+    localPortInput.dispatch('input');
+    expect(localPortError.hidden).toBe(true);
+    expect(localPortError.textContent).toBe('');
+    expect(localPortInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Trigger local port error again, then switch provider via select -> clears error
+    localPortInput.value = '0';
+    localPortInput.dispatch('change');
+    expect(localPortError.hidden).toBe(false);
+    expect(localPortInput.getAttribute('aria-invalid')).toBe('true');
+
+    providerSelect.value = 'anthropic';
+    providerSelect.dispatch('change');
+    expect(localPortError.hidden).toBe(true);
+    expect(localPortError.textContent).toBe('');
+    expect(localPortInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Trigger errors again and verify setAiSettings with providerChanged clears them
+    providerSelect.value = 'local';
+    providerSelect.dispatch('change');
+    localPortInput.value = '70000';
+    localPortInput.dispatch('change');
+    expect(localPortError.hidden).toBe(false);
+
+    panel.setAiSettings({
+      enabled: false,
+      hasKey: false,
+      maskedKey: '',
+      provider: 'custom',
+      customBaseUrl: 'https://saved.example.test/v1',
+      customOriginAcknowledged: false,
+    });
+    expect(localPortError.hidden).toBe(true);
+    expect(localPortInput.getAttribute('aria-invalid')).toBeNull();
+    expect(customUrlError.hidden).toBe(true);
+    expect(customOriginPreview.hidden).toBe(false);
+    expect(customOriginPreview.textContent).toContain('Final origin: https://saved.example.test');
+
+    // Returning to Custom after switching away with a saved customBaseUrl still displays saved origin preview cleanly
+    customUrlInput.value = 'http://bad.example.test';
+    customUrlInput.dispatch('change');
+    expect(customUrlError.hidden).toBe(false);
+
+    providerSelect.value = 'anthropic';
+    providerSelect.dispatch('change');
+    expect(customUrlError.hidden).toBe(true);
+    expect(customOriginPreview.hidden).toBe(true);
+
+    providerSelect.value = 'custom';
+    providerSelect.dispatch('change');
+    expect(customUrlError.hidden).toBe(true);
+    expect(customUrlInput.getAttribute('aria-invalid')).toBeNull();
+    expect(customUrlInput.value).toBe('https://saved.example.test/v1');
+    expect(customOriginPreview.hidden).toBe(false);
+    expect(customOriginPreview.textContent).toContain('Final origin: https://saved.example.test');
+  });
 });
