@@ -404,6 +404,7 @@ describe('end-to-end record -> fixture file -> offline replay -> score pipeline'
         scoreFile,
         fixturesDir,
         strictFixtures: true,
+        allowPartialCorpus: true,
         analyze: syntheticAnalyze,
         quiet: true,
       });
@@ -508,7 +509,17 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
 
     const res = spawnSync(
       process.execPath,
-      [RUN_SCRIPT, '--corpus-dir', corpusDir, '--score-file', scoreFile, '--fixtures-dir', fixturesDir, '--strict-fixtures'],
+      [
+        RUN_SCRIPT,
+        '--corpus-dir',
+        corpusDir,
+        '--score-file',
+        scoreFile,
+        '--fixtures-dir',
+        fixturesDir,
+        '--strict-fixtures',
+        '--allow-partial-corpus',
+      ],
       { cwd: dir, encoding: 'utf8' },
     );
 
@@ -1202,6 +1213,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       fixturesDir,
       scoreFile: join(dir, 'out.json'),
       strictFixtures: true,
+      allowPartialCorpus: true,
       quiet: true,
     });
     expect(replayed.scores['pdnc.mapEdgeAgreement.ai']?.value).toBeGreaterThan(
@@ -1313,6 +1325,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       corpusDir,
       fixturesDir,
       scoreFile: join(dir, 'scores.json'),
+      allowPartialCorpus: true,
       quiet: true,
     });
     expect(replayed.scores['pdnc.speakerAccuracy.ai.openai']?.value).toBe(1);
@@ -1380,6 +1393,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       corpusDir,
       fixturesDir: emptyFixturesDir,
       scoreFile: zeroScoreFile,
+      allowPartialCorpus: true,
       quiet: true,
     });
     expect(existsSync(zeroScoreFile)).toBe(true);
@@ -1417,6 +1431,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
         corpusDir,
         fixturesDir,
         scoreFile: defaultFailScoreFile,
+        allowPartialCorpus: true,
         quiet: true,
       }),
     ).rejects.toThrow(/Missing recorded AI fixture for novel "HarborTwo" chapter 1/);
@@ -1430,6 +1445,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       fixturesDir,
       scoreFile: fallbackScoreFile,
       allowFixtureFallback: true,
+      allowPartialCorpus: true,
       quiet: true,
     });
     expect(existsSync(fallbackScoreFile)).toBe(true);
@@ -1446,6 +1462,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
         fixturesDir,
         scoreFile: googleFailScoreFile,
         strictFixtures: true,
+        allowPartialCorpus: true,
         providerId: 'google',
         quiet: true,
       }),
@@ -1476,6 +1493,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
         corpusDir,
         fixturesDir: staleFixturesDir,
         scoreFile: staleScoreFile,
+        allowPartialCorpus: true,
         quiet: true,
       }),
     ).rejects.toThrow(/HarborOne.*chapter 1.*req-[0-9a-f]{16}/);
@@ -1496,6 +1514,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       fixturesDir: openAiOnlyFixturesDir,
       scoreFile: join(dir, 'openai-complete-strict.json'),
       strictFixtures: true,
+      allowPartialCorpus: true,
       providerId: 'openai',
       quiet: true,
     });

@@ -17,12 +17,46 @@ import {
   evaluateNovelWithAi,
   hasRecordedPdncFixtures,
 } from './pdnc-ai.mjs';
+import { installPdncOfflineGuard } from './pdnc-offline-guard.mjs';
 import { validateScoreMap } from './score-schema.mjs';
 
 export const DEFAULT_CORPUS_DIR = '.suites/pdnc/data';
 export const DEFAULT_SCORE_FILE = '.scores/pdnc.json';
 
+export const EXPECTED_PDNC_DEV_NOVEL_SLUGS = Object.freeze([
+  'AHandfulOfDust',
+  'APassageToIndia',
+  'ARoomWithAView',
+  'AlicesAdventuresInWonderland',
+  'DaisyMiller',
+  'Emma',
+  'HardTimes',
+  'HowardsEnd',
+  'MansfieldPark',
+  'NightAndDay',
+  'NorthangerAbbey',
+  'OliverTwist',
+  'Persuasion',
+  'SenseAndSensibility',
+  'TheAgeOfInnocence',
+  'TheAwakening',
+  'TheGambler',
+  'TheInvisibleMan',
+  'TheManWhoWasThursday',
+  'TheMysteriousAffairAtStyles',
+  'ThePictureOfDorianGray',
+  'TheSportOfTheGods',
+  'TheSunAlsoRises',
+  'WhereAngelsFearToTread',
+  'WinnieThePooh',
+]);
+
+export const EXPECTED_PDNC_NOVEL_SLUGS = Object.freeze(
+  [...EXPECTED_PDNC_DEV_NOVEL_SLUGS, ...HELD_OUT_NOVEL_SLUGS].sort(),
+);
+
 const HELD_OUT_SET = new Set(HELD_OUT_NOVEL_SLUGS);
+const EXPECTED_PDNC_NOVEL_SET = new Set(EXPECTED_PDNC_NOVEL_SLUGS);
 
 export function normalizeEntityName(name) {
   return String(name ?? '')
@@ -47,6 +81,13 @@ export function computeF1(precision, recall) {
   return roundScore(2 * precision * recall, precision + recall);
 }
 
+function requireNonZeroRatio(numerator, denominator, label) {
+  if (!Number.isFinite(denominator) || denominator <= 0) {
+    throw new Error(`Invalid zero denominator for ${label} (${numerator} / ${denominator}).`);
+  }
+  return roundScore(numerator, denominator);
+}
+
 function removeStaleScoreFile(scoreFile) {
   if (existsSync(scoreFile)) {
     rmSync(scoreFile, { force: true });
@@ -59,6 +100,7 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
   let fixturesDir;
   let strictFixtures = false;
   let allowFixtureFallback = false;
+  let allowPartialCorpus = false;
   let providerId;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -119,6 +161,8 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
       strictFixtures = true;
     } else if (arg === '--allow-fixture-fallback') {
       allowFixtureFallback = true;
+    } else if (arg === '--allow-partial-corpus') {
+      allowPartialCorpus = true;
     } else {
       throw new Error(`Unknown argument: ${arg}`);
     }
@@ -134,6 +178,7 @@ export function parsePdncRunArgs(argv = process.argv.slice(2)) {
     ...(fixturesDir !== undefined ? { fixturesDir } : {}),
     ...(strictFixtures ? { strictFixtures } : {}),
     ...(allowFixtureFallback ? { allowFixtureFallback } : {}),
+    ...(allowPartialCorpus ? { allowPartialCorpus } : {}),
     ...(providerId !== undefined ? { providerId } : {}),
   };
 }
@@ -219,6 +264,10 @@ export function parseCharacterInfoCsv(content, source = 'character_info.csv') {
     });
   }
 
+  if (characters.length === 0) {
+    throw new Error(`${source}: CSV file has no character rows`);
+  }
+
   // Pass 2: register aliases only when they do not collide with any Main Name or earlier alias.
   for (const character of characters) {
     for (const alias of character.aliases) {
@@ -284,6 +333,10 @@ export function parseQuotationInfoCsv(content, aliasToCanonicalId, source = 'quo
       addressees,
       canonicalAddresseeIds: Array.from(canonicalAddresseeSet),
     });
+  }
+
+  if (quotations.length === 0) {
+    throw new Error(`${source}: CSV file has no quotation rows`);
   }
 
   return quotations;
@@ -452,16 +505,81 @@ export function listPdncNovels(corpusDir = DEFAULT_CORPUS_DIR) {
   return slugs;
 }
 
+export function validatePdncCorpusSlugs(slugs, corpusDir = DEFAULT_CORPUS_DIR) {
+  const slugSet = new Set(slugs);
+  const missingHeldOut = HELD_OUT_NOVEL_SLUGS.filter((slug) => !slugSet.has(slug));
+  const missingDev = EXPECTED_PDNC_DEV_NOVEL_SLUGS.filter((slug) => !slugSet.has(slug));
+  const unexpected = slugs.filter((slug) => !EXPECTED_PDNC_NOVEL_SET.has(slug));
+
+  if (missingHeldOut.length === 0 && missingDev.length === 0 && unexpected.length === 0) {
+    return;
+  }
+
+  const details = [];
+  if (missingHeldOut.length > 0) {
+    details.push(`missing ${missingHeldOut.length} held-out novel(s): ${missingHeldOut.join(', ')}`);
+  }
+  if (missingDev.length > 0) {
+    details.push(`missing ${missingDev.length} development novel(s): ${missingDev.join(', ')}`);
+  }
+  if (unexpected.length > 0) {
+    details.push(`unexpected novel directory(ies): ${unexpected.join(', ')}`);
+  }
+
+  throw new Error(
+    `Incomplete PDNC corpus at "${corpusDir}": expected all ${EXPECTED_PDNC_NOVEL_SLUGS.length} pinned novels ` +
+      `(${EXPECTED_PDNC_DEV_NOVEL_SLUGS.length} dev, ${HELD_OUT_NOVEL_SLUGS.length} held-out), ` +
+      `found ${slugs.length} (${details.join('; ')}). ` +
+      'Pass --allow-partial-corpus only for synthetic test corpora.',
+  );
+}
+
+function loadPdncNovelFiles(corpusDir, slug) {
+  const novelDir = join(corpusDir, slug);
+  const novelTextPath = join(novelDir, 'novel_text.txt');
+  const characterInfoPath = join(novelDir, 'character_info.csv');
+  const quotationInfoPath = join(novelDir, 'quotation_info.csv');
+
+  for (const requiredPath of [novelTextPath, characterInfoPath, quotationInfoPath]) {
+    if (!existsSync(requiredPath)) {
+      throw new Error(`Missing required PDNC file "${requiredPath}" for novel "${slug}".`);
+    }
+  }
+
+  const novelText = readFileSync(novelTextPath, 'utf8');
+  if (novelText.trim().length === 0) {
+    throw new Error(`${novelTextPath}: novel_text.txt is empty`);
+  }
+
+  const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
+    readFileSync(characterInfoPath, 'utf8'),
+    characterInfoPath,
+  );
+  const quotations = parseQuotationInfoCsv(
+    readFileSync(quotationInfoPath, 'utf8'),
+    aliasToCanonicalId,
+    quotationInfoPath,
+  );
+
+  return { novelText, characters, aliasToCanonicalId, quotations };
+}
+
 export function runPdncScoring(options = {}) {
+  installPdncOfflineGuard();
+
   const corpusDir = options.corpusDir ?? DEFAULT_CORPUS_DIR;
   const scoreFile = options.scoreFile ?? DEFAULT_SCORE_FILE;
   const analyze = options.analyze ?? analyzeStory;
   const quiet = options.quiet ?? false;
   const writeScoreFile = options.writeScoreFile ?? true;
+  const allowPartialCorpus = options.allowPartialCorpus === true;
 
   removeStaleScoreFile(scoreFile);
 
   const slugs = listPdncNovels(corpusDir);
+  if (!allowPartialCorpus) {
+    validatePdncCorpusSlugs(slugs, corpusDir);
+  }
 
   const totals = {
     overall: {
@@ -505,26 +623,9 @@ export function runPdncScoring(options = {}) {
   const novelResults = [];
 
   for (const slug of slugs) {
-    const novelDir = join(corpusDir, slug);
-    const novelTextPath = join(novelDir, 'novel_text.txt');
-    const characterInfoPath = join(novelDir, 'character_info.csv');
-    const quotationInfoPath = join(novelDir, 'quotation_info.csv');
-
-    for (const requiredPath of [novelTextPath, characterInfoPath, quotationInfoPath]) {
-      if (!existsSync(requiredPath)) {
-        throw new Error(`Missing required PDNC file "${requiredPath}" for novel "${slug}".`);
-      }
-    }
-
-    const novelText = readFileSync(novelTextPath, 'utf8');
-    const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
-      readFileSync(characterInfoPath, 'utf8'),
-      characterInfoPath,
-    );
-    const quotations = parseQuotationInfoCsv(
-      readFileSync(quotationInfoPath, 'utf8'),
-      aliasToCanonicalId,
-      quotationInfoPath,
+    const { novelText, characters, aliasToCanonicalId, quotations } = loadPdncNovelFiles(
+      corpusDir,
+      slug,
     );
 
     const result = scoreNovel({
@@ -551,9 +652,26 @@ export function runPdncScoring(options = {}) {
     }
   }
 
-  const overallRecall = roundScore(totals.overall.recalledCharacters, totals.overall.totalCharacters);
-  const devRecall = roundScore(totals.dev.recalledCharacters, totals.dev.totalCharacters);
-  const heldOutRecall = roundScore(totals.heldOut.recalledCharacters, totals.heldOut.totalCharacters);
+  const scoreRatio = (numerator, denominator, label) =>
+    allowPartialCorpus
+      ? roundScore(numerator, denominator)
+      : requireNonZeroRatio(numerator, denominator, label);
+
+  const overallRecall = scoreRatio(
+    totals.overall.recalledCharacters,
+    totals.overall.totalCharacters,
+    'pdnc.characterRecall',
+  );
+  const devRecall = scoreRatio(
+    totals.dev.recalledCharacters,
+    totals.dev.totalCharacters,
+    'pdnc.characterRecall.dev',
+  );
+  const heldOutRecall = scoreRatio(
+    totals.heldOut.recalledCharacters,
+    totals.heldOut.totalCharacters,
+    'pdnc.characterRecall.heldOut',
+  );
 
   const overallPrecision = roundScore(
     totals.overall.validCharacterClusters,
@@ -567,15 +685,27 @@ export function runPdncScoring(options = {}) {
 
   const scores = {
     'pdnc.speakerAccuracy': {
-      value: roundScore(totals.overall.correctSpeakers, totals.overall.totalQuotations),
+      value: scoreRatio(
+        totals.overall.correctSpeakers,
+        totals.overall.totalQuotations,
+        'pdnc.speakerAccuracy',
+      ),
       better: 'higher',
     },
     'pdnc.speakerAccuracy.dev': {
-      value: roundScore(totals.dev.correctSpeakers, totals.dev.totalQuotations),
+      value: scoreRatio(
+        totals.dev.correctSpeakers,
+        totals.dev.totalQuotations,
+        'pdnc.speakerAccuracy.dev',
+      ),
       better: 'higher',
     },
     'pdnc.speakerAccuracy.heldOut': {
-      value: roundScore(totals.heldOut.correctSpeakers, totals.heldOut.totalQuotations),
+      value: scoreRatio(
+        totals.heldOut.correctSpeakers,
+        totals.heldOut.totalQuotations,
+        'pdnc.speakerAccuracy.heldOut',
+      ),
       better: 'higher',
     },
     'pdnc.characterRecall': {
@@ -615,23 +745,26 @@ export function runPdncScoring(options = {}) {
       better: 'higher',
     },
     'pdnc.mapEdgeAgreement': {
-      value: roundScore(
+      value: scoreRatio(
         2 * totals.overall.agreeingMapEdges,
         totals.overall.totalMapEdges + totals.overall.totalGtAddresseePairs,
+        'pdnc.mapEdgeAgreement',
       ),
       better: 'higher',
     },
     'pdnc.mapEdgeAgreement.dev': {
-      value: roundScore(
+      value: scoreRatio(
         2 * totals.dev.agreeingMapEdges,
         totals.dev.totalMapEdges + totals.dev.totalGtAddresseePairs,
+        'pdnc.mapEdgeAgreement.dev',
       ),
       better: 'higher',
     },
     'pdnc.mapEdgeAgreement.heldOut': {
-      value: roundScore(
+      value: scoreRatio(
         2 * totals.heldOut.agreeingMapEdges,
         totals.heldOut.totalMapEdges + totals.heldOut.totalGtAddresseePairs,
+        'pdnc.mapEdgeAgreement.heldOut',
       ),
       better: 'higher',
     },
@@ -703,11 +836,14 @@ function hasCompleteRecordedAiReplay(totals) {
 }
 
 export async function runPdncScoringWithAi(options = {}) {
+  installPdncOfflineGuard();
+
   const corpusDir = options.corpusDir ?? DEFAULT_CORPUS_DIR;
   const scoreFile = options.scoreFile ?? DEFAULT_SCORE_FILE;
   const fixturesDir = options.fixturesDir ?? DEFAULT_PDNC_FIXTURES_DIR;
   const explicitStrictFixtures = options.strictFixtures === true;
   const allowFixtureFallback = options.allowFixtureFallback === true;
+  const allowPartialCorpus = options.allowPartialCorpus === true;
 
   removeStaleScoreFile(scoreFile);
 
@@ -743,7 +879,13 @@ export async function runPdncScoringWithAi(options = {}) {
     analyze,
     quiet: true,
     writeScoreFile: false,
+    allowPartialCorpus,
   });
+
+  const scoreRatio = (numerator, denominator, label) =>
+    allowPartialCorpus
+      ? roundScore(numerator, denominator)
+      : requireNonZeroRatio(numerator, denominator, label);
 
   const slugs = listPdncNovels(corpusDir);
   const aiTotals = {
@@ -782,20 +924,9 @@ export async function runPdncScoringWithAi(options = {}) {
 
   if (shouldEvaluateDefaultAi) {
     for (const slug of slugs) {
-      const novelDir = join(corpusDir, slug);
-      const novelTextPath = join(novelDir, 'novel_text.txt');
-      const characterInfoPath = join(novelDir, 'character_info.csv');
-      const quotationInfoPath = join(novelDir, 'quotation_info.csv');
-
-      const novelText = readFileSync(novelTextPath, 'utf8');
-      const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
-        readFileSync(characterInfoPath, 'utf8'),
-        characterInfoPath,
-      );
-      const quotations = parseQuotationInfoCsv(
-        readFileSync(quotationInfoPath, 'utf8'),
-        aliasToCanonicalId,
-        quotationInfoPath,
+      const { novelText, characters, aliasToCanonicalId, quotations } = loadPdncNovelFiles(
+        corpusDir,
+        slug,
       );
 
       const provider = providerForNovel(slug);
@@ -831,35 +962,50 @@ export async function runPdncScoringWithAi(options = {}) {
 
   if (hasCompleteRecordedAiReplay(aiTotals)) {
     scores['pdnc.speakerAccuracy.ai'] = {
-      value: roundScore(aiTotals.overall.correctSpeakers, aiTotals.overall.totalQuotations),
+      value: scoreRatio(
+        aiTotals.overall.correctSpeakers,
+        aiTotals.overall.totalQuotations,
+        'pdnc.speakerAccuracy.ai',
+      ),
       better: 'higher',
     };
     scores['pdnc.speakerAccuracy.ai.dev'] = {
-      value: roundScore(aiTotals.dev.correctSpeakers, aiTotals.dev.totalQuotations),
+      value: scoreRatio(
+        aiTotals.dev.correctSpeakers,
+        aiTotals.dev.totalQuotations,
+        'pdnc.speakerAccuracy.ai.dev',
+      ),
       better: 'higher',
     };
     scores['pdnc.speakerAccuracy.ai.heldOut'] = {
-      value: roundScore(aiTotals.heldOut.correctSpeakers, aiTotals.heldOut.totalQuotations),
+      value: scoreRatio(
+        aiTotals.heldOut.correctSpeakers,
+        aiTotals.heldOut.totalQuotations,
+        'pdnc.speakerAccuracy.ai.heldOut',
+      ),
       better: 'higher',
     };
     scores['pdnc.mapEdgeAgreement.ai'] = {
-      value: roundScore(
+      value: scoreRatio(
         2 * aiTotals.overall.agreeingMapEdges,
         aiTotals.overall.totalMapEdges + aiTotals.overall.totalGtAddresseePairs,
+        'pdnc.mapEdgeAgreement.ai',
       ),
       better: 'higher',
     };
     scores['pdnc.mapEdgeAgreement.ai.dev'] = {
-      value: roundScore(
+      value: scoreRatio(
         2 * aiTotals.dev.agreeingMapEdges,
         aiTotals.dev.totalMapEdges + aiTotals.dev.totalGtAddresseePairs,
+        'pdnc.mapEdgeAgreement.ai.dev',
       ),
       better: 'higher',
     };
     scores['pdnc.mapEdgeAgreement.ai.heldOut'] = {
-      value: roundScore(
+      value: scoreRatio(
         2 * aiTotals.heldOut.agreeingMapEdges,
         aiTotals.heldOut.totalMapEdges + aiTotals.heldOut.totalGtAddresseePairs,
+        'pdnc.mapEdgeAgreement.ai.heldOut',
       ),
       better: 'higher',
     };
@@ -912,19 +1058,9 @@ export async function runPdncScoringWithAi(options = {}) {
       },
     };
     for (const slug of slugs) {
-      const novelDir = join(corpusDir, slug);
-      const novelTextPath = join(novelDir, 'novel_text.txt');
-      const characterInfoPath = join(novelDir, 'character_info.csv');
-      const quotationInfoPath = join(novelDir, 'quotation_info.csv');
-      const novelText = readFileSync(novelTextPath, 'utf8');
-      const { characters, aliasToCanonicalId } = parseCharacterInfoCsv(
-        readFileSync(characterInfoPath, 'utf8'),
-        characterInfoPath,
-      );
-      const quotations = parseQuotationInfoCsv(
-        readFileSync(quotationInfoPath, 'utf8'),
-        aliasToCanonicalId,
-        quotationInfoPath,
+      const { novelText, characters, aliasToCanonicalId, quotations } = loadPdncNovelFiles(
+        corpusDir,
+        slug,
       );
       const provider = createPdncFixtureProviderForNovel(dir, slug);
       const result = await evaluateNovelWithAi({
@@ -950,35 +1086,50 @@ export async function runPdncScoringWithAi(options = {}) {
     }
     if (hasCompleteRecordedAiReplay(providerTotals)) {
       scores[`pdnc.speakerAccuracy.ai.${providerId}`] = {
-        value: roundScore(providerTotals.overall.correctSpeakers, providerTotals.overall.totalQuotations),
+        value: scoreRatio(
+          providerTotals.overall.correctSpeakers,
+          providerTotals.overall.totalQuotations,
+          `pdnc.speakerAccuracy.ai.${providerId}`,
+        ),
         better: 'higher',
       };
       scores[`pdnc.speakerAccuracy.ai.${providerId}.dev`] = {
-        value: roundScore(providerTotals.dev.correctSpeakers, providerTotals.dev.totalQuotations),
+        value: scoreRatio(
+          providerTotals.dev.correctSpeakers,
+          providerTotals.dev.totalQuotations,
+          `pdnc.speakerAccuracy.ai.${providerId}.dev`,
+        ),
         better: 'higher',
       };
       scores[`pdnc.speakerAccuracy.ai.${providerId}.heldOut`] = {
-        value: roundScore(providerTotals.heldOut.correctSpeakers, providerTotals.heldOut.totalQuotations),
+        value: scoreRatio(
+          providerTotals.heldOut.correctSpeakers,
+          providerTotals.heldOut.totalQuotations,
+          `pdnc.speakerAccuracy.ai.${providerId}.heldOut`,
+        ),
         better: 'higher',
       };
       scores[`pdnc.mapEdgeAgreement.ai.${providerId}`] = {
-        value: roundScore(
+        value: scoreRatio(
           2 * providerTotals.overall.agreeingMapEdges,
           providerTotals.overall.totalMapEdges + providerTotals.overall.totalGtAddresseePairs,
+          `pdnc.mapEdgeAgreement.ai.${providerId}`,
         ),
         better: 'higher',
       };
       scores[`pdnc.mapEdgeAgreement.ai.${providerId}.dev`] = {
-        value: roundScore(
+        value: scoreRatio(
           2 * providerTotals.dev.agreeingMapEdges,
           providerTotals.dev.totalMapEdges + providerTotals.dev.totalGtAddresseePairs,
+          `pdnc.mapEdgeAgreement.ai.${providerId}.dev`,
         ),
         better: 'higher',
       };
       scores[`pdnc.mapEdgeAgreement.ai.${providerId}.heldOut`] = {
-        value: roundScore(
+        value: scoreRatio(
           2 * providerTotals.heldOut.agreeingMapEdges,
           providerTotals.heldOut.totalMapEdges + providerTotals.heldOut.totalGtAddresseePairs,
+          `pdnc.mapEdgeAgreement.ai.${providerId}.heldOut`,
         ),
         better: 'higher',
       };
@@ -1033,6 +1184,7 @@ export async function runPdncScoringWithAi(options = {}) {
 }
 
 async function main() {
+  installPdncOfflineGuard();
   const args = parsePdncRunArgs(process.argv.slice(2));
   await runPdncScoringWithAi({
     corpusDir: args.corpusDir,
@@ -1040,6 +1192,7 @@ async function main() {
     ...(args.fixturesDir !== undefined ? { fixturesDir: args.fixturesDir } : {}),
     ...(args.strictFixtures ? { strictFixtures: args.strictFixtures } : {}),
     ...(args.allowFixtureFallback ? { allowFixtureFallback: args.allowFixtureFallback } : {}),
+    ...(args.allowPartialCorpus ? { allowPartialCorpus: args.allowPartialCorpus } : {}),
     ...(args.providerId !== undefined ? { providerId: args.providerId } : {}),
   });
 }
