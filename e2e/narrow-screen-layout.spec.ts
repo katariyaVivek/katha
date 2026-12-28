@@ -935,4 +935,111 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       }
     });
   }
+
+  test('bottom sheet handle bar meets >= 3.0:1 contrast across light, sepia, and dark themes and uses opacity 1 in forced-colors', async ({
+    browser,
+  }, testInfo) => {
+    const parseRgba = (cssColor: string): [number, number, number, number] => {
+      const match = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/.exec(cssColor);
+      if (!match) {
+        throw new Error(`Expected rgb()/rgba() color, got "${cssColor}"`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+    };
+
+    const compositeOver = (
+      [fr, fg, fb, fa]: [number, number, number, number],
+      [br, bg, bb]: [number, number, number, number],
+      opacity = 1,
+    ): [number, number, number] => {
+      const alpha = Math.max(0, Math.min(1, fa * opacity));
+      return [fr * alpha + br * (1 - alpha), fg * alpha + bg * (1 - alpha), fb * alpha + bb * (1 - alpha)];
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (channel: number): number => {
+        const srgb = channel / 255;
+        return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const compositedContrastRatio = (fgCss: string, bgCss: string, opacity = 1): number => {
+      const bg = parseRgba(bgCss);
+      const fg = compositeOver(parseRgba(fgCss), bg, opacity);
+      const l1 = relativeLuminance(fg);
+      const l2 = relativeLuminance([bg[0], bg[1], bg[2]]);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 390, height: 844 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await uploadAndOpenBook(page, buildNarrowTestEpub());
+
+      await openReadingSettings(page);
+      const handleBar = page.locator('.bottom-sheet-handle-bar');
+      await expect(handleBar).toBeVisible();
+
+      const themes = [
+        { theme: 'light', colorScheme: 'light' as const },
+        { theme: 'sepia', colorScheme: 'light' as const },
+        { theme: 'dark', colorScheme: 'dark' as const },
+      ];
+
+      for (const cfg of themes) {
+        await page.emulateMedia({ colorScheme: cfg.colorScheme, forcedColors: 'none' });
+        await page.locator('#typography-theme').selectOption(cfg.theme);
+
+        const metrics = await page.evaluate(() => {
+          const resolveToken = (token: string): string => {
+            const probe = document.createElement('span');
+            probe.style.color = `var(${token})`;
+            document.body.appendChild(probe);
+            const resolved = getComputedStyle(probe).color;
+            probe.remove();
+            return resolved;
+          };
+          const bar = document.querySelector('.bottom-sheet-handle-bar')!;
+          const chrome = document.querySelector('.bottom-sheet-chrome')!;
+          const barStyle = getComputedStyle(bar);
+          return {
+            barBg: barStyle.backgroundColor,
+            barOpacity: Number.parseFloat(barStyle.opacity || '1'),
+            chromeBg: getComputedStyle(chrome).backgroundColor,
+            surfaceBg: resolveToken('--surface'),
+            surfaceElevatedBg: resolveToken('--surface-elevated'),
+          };
+        });
+
+        for (const [label, bg] of [
+          ['.bottom-sheet-chrome', metrics.chromeBg],
+          ['--surface', metrics.surfaceBg],
+          ['--surface-elevated', metrics.surfaceElevatedBg],
+        ] as const) {
+          const ratio = compositedContrastRatio(metrics.barBg, bg, metrics.barOpacity);
+          expect(
+            ratio,
+            `expected .bottom-sheet-handle-bar contrast in ${cfg.theme} (${metrics.barBg} @ opacity ${metrics.barOpacity} on ${label}=${bg}) to be >= 3.0:1`,
+          ).toBeGreaterThanOrEqual(3.0);
+        }
+      }
+
+      // Verify forced-colors: active renders the handle at full opacity
+      await page.emulateMedia({ colorScheme: 'light', forcedColors: 'active' });
+      const forcedOpacity = await handleBar.evaluate((el) => getComputedStyle(el).opacity);
+      expect(forcedOpacity).toBe('1');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });

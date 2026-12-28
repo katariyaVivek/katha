@@ -30,7 +30,7 @@
   --muted: #5b544c;
 
   --border: #857c72;
-  --button-border: rgba(44, 40, 36, 0.22);
+  --button-border: rgba(44, 40, 36, 0.55);
   --divider: rgba(44, 40, 36, 0.13);
 
   /* One quiet slate-blue accent, used sparingly for current/active state */
@@ -88,7 +88,7 @@
     --muted: #a9a094;
 
     --border: #756e65;
-    --button-border: rgba(230, 224, 214, 0.2);
+    --button-border: rgba(230, 224, 214, 0.52);
     --divider: rgba(230, 224, 214, 0.13);
 
     --accent: #8ab0cc;
@@ -134,7 +134,7 @@
   --muted: #5b544c;
 
   --border: #857c72;
-  --button-border: rgba(44, 40, 36, 0.22);
+  --button-border: rgba(44, 40, 36, 0.55);
   --divider: rgba(44, 40, 36, 0.13);
 
   --accent: #34546e;
@@ -177,7 +177,7 @@
   --muted: #5a4a36;
 
   --border: #7e6b52;
-  --button-border: rgba(44, 33, 21, 0.24);
+  --button-border: rgba(44, 33, 21, 0.55);
   --divider: rgba(44, 33, 21, 0.14);
 
   --accent: #34546e;
@@ -220,7 +220,7 @@
   --muted: #a9a094;
 
   --border: #756e65;
-  --button-border: rgba(230, 224, 214, 0.2);
+  --button-border: rgba(230, 224, 214, 0.52);
   --divider: rgba(230, 224, 214, 0.13);
 
   --accent: #8ab0cc;
@@ -3943,7 +3943,7 @@ foliate-fxl.katha-foliate-view {
   height: 0.25rem;
   border-radius: 999px;
   background: var(--muted);
-  opacity: 0.55;
+  opacity: 0.85;
 }
 
 .bottom-sheet-actions {
@@ -5506,6 +5506,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
   .bottom-sheet-handle-bar {
     background: CanvasText;
+    opacity: 1;
   }
   .book-cover-spine {
     background: Highlight;
