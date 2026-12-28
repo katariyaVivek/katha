@@ -1,5 +1,11 @@
 import { base64ToBytes, validateSceneIllustrationResponse } from './fixture-image-provider';
 import {
+  AiHttpTransportError,
+  MAX_IMAGE_AI_RESPONSE_BYTES,
+  MAX_TEXT_AI_RESPONSE_BYTES,
+  fetchBoundedJson,
+} from './http-transport.ts';
+import {
   MAX_SCENE_ILLUSTRATION_BYTES,
   getImageProviderDisplayName,
   isSceneIllustrationMimeType,
@@ -28,12 +34,15 @@ export const ALLOWED_IMAGE_PROVIDER_ORIGINS = [
   'https://api.stability.ai',
 ] as const;
 
+export { MAX_IMAGE_AI_RESPONSE_BYTES };
+
 export const DEFAULT_IMAGE_REQUEST_TIMEOUT_MS = 60_000;
 export const DEFAULT_IMAGE_TEST_KEY_TIMEOUT_MS = 15_000;
 
 export type ImageProviderErrorCode =
   | 'ILLUSTRATIONS_DISABLED'
   | 'MISSING_API_KEY'
+  | 'REDIRECT_BLOCKED'
   | 'BAD_KEY'
   | 'QUOTA'
   | 'CONTENT_REFUSED'
@@ -296,93 +305,86 @@ async function performProviderJsonFetch(params: {
   readonly body?: string | FormData;
   readonly apiKey: string;
   readonly timeoutMs: number;
+  readonly maxResponseBytes?: number;
   readonly signal?: AbortSignal | undefined;
   readonly fetchImpl: typeof globalThis.fetch;
 }): Promise<unknown> {
   const { provider, url, method, headers, body, apiKey, timeoutMs, signal, fetchImpl } = params;
+  const maxResponseBytes = normalizePositiveInt(
+    params.maxResponseBytes,
+    MAX_TEXT_AI_RESPONSE_BYTES,
+    MAX_IMAGE_AI_RESPONSE_BYTES,
+  );
   const providerName = getImageProviderDisplayName(provider);
 
-  if (signal?.aborted) {
-    throw new ImageProviderError('ABORTED', `The ${providerName} request was canceled.`, {
-      provider,
-      apiKey,
-    });
-  }
-
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const onExternalAbort = (): void => {
-    controller.abort();
-  };
-
-  if (signal) {
-    signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  let response: Response;
   try {
-    const init: RequestInit = {
+    const result = await fetchBoundedJson({
+      url,
       method,
       headers,
-      signal: controller.signal,
-      ...(body !== undefined ? { body } : {}),
-    };
-    response = await fetchImpl(url, init);
+      body,
+      timeoutMs,
+      maxResponseBytes,
+      signal,
+      fetchImpl,
+    });
+    if (!result.ok) {
+      throw classifyProviderHttpError(provider, result.status, result.bodyText, apiKey);
+    }
+    return result.data;
   } catch (err) {
-    if (timedOut) {
+    if (err instanceof ImageProviderError) {
+      throw err;
+    }
+    if (err instanceof AiHttpTransportError) {
+      if (err.code === 'TIMEOUT') {
+        throw new ImageProviderError(
+          'TIMEOUT',
+          `The request to ${providerName} timed out. Check your connection and try again.`,
+          { provider, apiKey },
+        );
+      }
+      if (err.code === 'ABORTED') {
+        throw new ImageProviderError('ABORTED', `The ${providerName} request was canceled.`, {
+          provider,
+          apiKey,
+        });
+      }
+      if (err.code === 'REDIRECT_BLOCKED') {
+        throw new ImageProviderError(
+          'REDIRECT_BLOCKED',
+          `Blocked a redirect from ${providerName} so your API key and prompt are never sent to another server.`,
+          { provider, status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'RESPONSE_TOO_LARGE') {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          `${providerName} returned a response larger than Katha's size limit.`,
+          { provider, status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'BODY_READ_ERROR') {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          `Could not read the response from ${providerName}.`,
+          { provider, status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'INVALID_JSON') {
+        throw new ImageProviderError(
+          'INVALID_RESPONSE',
+          `${providerName} returned an unexpected response (not valid JSON).`,
+          { provider, status: err.status, apiKey },
+        );
+      }
       throw new ImageProviderError(
-        'TIMEOUT',
-        `The request to ${providerName} timed out. Check your connection and try again.`,
+        'OFFLINE',
+        `Could not reach ${providerName} because you appear to be offline or the network request failed. Check your connection and try again.`,
         { provider, apiKey },
       );
     }
-    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-      throw new ImageProviderError('ABORTED', `The ${providerName} request was canceled.`, {
-        provider,
-        apiKey,
-      });
-    }
-    throw new ImageProviderError(
-      'OFFLINE',
-      `Could not reach ${providerName} because you appear to be offline or the network request failed. Check your connection and try again.`,
-      { provider, apiKey },
-    );
-  } finally {
-    clearTimeout(timer);
-    if (signal) {
-      signal.removeEventListener('abort', onExternalAbort);
-    }
-  }
-
-  let responseText: string;
-  try {
-    responseText = await response.text();
-  } catch {
-    throw new ImageProviderError(
-      'INVALID_RESPONSE',
-      `Could not read the response from ${providerName}.`,
-      { provider, status: response.status, apiKey },
-    );
-  }
-
-  if (!response.ok) {
-    throw classifyProviderHttpError(provider, response.status, responseText, apiKey);
-  }
-
-  try {
-    return JSON.parse(responseText) as unknown;
-  } catch {
-    throw new ImageProviderError(
-      'INVALID_RESPONSE',
-      `${providerName} returned an unexpected response (not valid JSON).`,
-      { provider, status: response.status, apiKey },
-    );
+    throw err;
   }
 }
 
@@ -532,6 +534,7 @@ export function createOpenAiImageProvider(options: BrowserImageProviderBaseOptio
         body: JSON.stringify(payload),
         apiKey,
         timeoutMs,
+        maxResponseBytes: MAX_IMAGE_AI_RESPONSE_BYTES,
         signal: requestOptions?.signal,
         fetchImpl,
       });
@@ -616,6 +619,7 @@ export function createGoogleImagenProvider(options: BrowserImageProviderBaseOpti
         body: JSON.stringify(payload),
         apiKey,
         timeoutMs,
+        maxResponseBytes: MAX_IMAGE_AI_RESPONSE_BYTES,
         signal: requestOptions?.signal,
         fetchImpl,
       });
@@ -709,6 +713,7 @@ export function createStabilityImageProvider(options: BrowserImageProviderBaseOp
         body: formData,
         apiKey,
         timeoutMs,
+        maxResponseBytes: MAX_IMAGE_AI_RESPONSE_BYTES,
         signal: requestOptions?.signal,
         fetchImpl,
       });

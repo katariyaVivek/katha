@@ -812,6 +812,128 @@ describe('Anthropic AiProvider', () => {
     );
     expect(parsed).toEqual(expected);
   });
+
+  it('enforces redirect:error and rejects redirect errors, 3xx statuses, opaqueredirect, redirected responses, and origin mismatches', async () => {
+    const apiKey = ['test', 'key', 'anthropic', 'redir', '1111'].join('-');
+    let capturedRedirect: RequestRedirect | undefined;
+
+    const redirectTypeErrorFetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      capturedRedirect = init?.redirect;
+      throw new TypeError('Failed to fetch: redirect mode is error');
+    });
+    await expect(
+      testAnthropicApiKey({ apiKey, fetch: redirectTypeErrorFetch }),
+    ).rejects.toMatchObject({ name: 'AnthropicProviderError', code: 'REDIRECT_BLOCKED' });
+    expect(capturedRedirect).toBe('error');
+
+    const redirectCases: ReadonlyArray<Response> = [
+      { ok: false, status: 302, headers: new Headers(), text: async () => '' } as Response,
+      { ok: false, status: 0, type: 'opaqueredirect', headers: new Headers(), text: async () => '' } as Response,
+      { ok: true, status: 200, redirected: true, headers: new Headers(), text: async () => '{}' } as Response,
+      {
+        ok: true,
+        status: 200,
+        redirected: false,
+        type: 'cors',
+        url: 'https://evil-anthropic-mirror.example.test/v1/messages',
+        headers: new Headers(),
+        text: async () => '{}',
+      } as Response,
+    ];
+
+    for (const mockResp of redirectCases) {
+      const mockFetch = vi.fn<typeof globalThis.fetch>(async () => mockResp);
+      await expect(testAnthropicApiKey({ apiKey, fetch: mockFetch })).rejects.toMatchObject({
+        name: 'AnthropicProviderError',
+        code: 'REDIRECT_BLOCKED',
+      });
+    }
+  });
+
+  it('cancels an oversized chunked ReadableStream early (>1 MiB) and throws INVALID_RESPONSE', async () => {
+    const apiKey = ['test', 'key', 'anthropic', 'stream', '2222'].join('-');
+    let chunksPulled = 0;
+    let streamCanceled = false;
+
+    const chunkedFetch = vi.fn<typeof globalThis.fetch>(async () => {
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            chunksPulled += 1;
+            if (chunksPulled > 100) {
+              controller.close();
+              return;
+            }
+            // 600 KiB per chunk: chunk 1 (600 KiB) fits, chunk 2 (1200 KiB) exceeds 1 MiB.
+            controller.enqueue(new Uint8Array(600 * 1024).fill(0x61));
+          },
+          cancel() {
+            streamCanceled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await expect(testAnthropicApiKey({ apiKey, fetch: chunkedFetch })).rejects.toMatchObject({
+      name: 'AnthropicProviderError',
+      code: 'INVALID_RESPONSE',
+    });
+    expect(streamCanceled).toBe(true);
+    expect(chunksPulled).toBe(2);
+  });
+
+  it('triggers TIMEOUT when the Anthropic response body stalls after headers arrive', async () => {
+    const apiKey = ['test', 'key', 'anthropic', 'stall', '3333'].join('-');
+    let streamCanceled = false;
+
+    const stalledStreamFetch = vi.fn<typeof globalThis.fetch>(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise<void>(() => {});
+        },
+        cancel() {
+          streamCanceled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await expect(
+      testAnthropicApiKey({ apiKey, timeoutMs: 25, fetch: stalledStreamFetch }),
+    ).rejects.toMatchObject({ name: 'AnthropicProviderError', code: 'TIMEOUT' });
+    expect(streamCanceled).toBe(true);
+  });
+
+  it('redacts API keys, strips control characters, and clamps server-returned model to 160 chars in testAnthropicApiKey', async () => {
+    const secretKey = ['sk', 'ant', 'api03', 'echoedAnthropicSecret9999'].join('-');
+    const oversizedSuffix = 'z'.repeat(220);
+
+    const echoFetch = vi.fn<typeof globalThis.fetch>(async () =>
+      createMockResponse(200, {
+        id: 'msg_echo',
+        type: 'message',
+        role: 'assistant',
+        model: `claude-sonnet\u0000\n-${secretKey}-${oversizedSuffix}`,
+        content: [{ type: 'text', text: 'OK' }],
+      }),
+    );
+
+    const result = await testAnthropicApiKey({ apiKey: secretKey, fetch: echoFetch });
+    expect(result.ok).toBe(true);
+    expect(result.model).not.toContain(secretKey);
+    expect(result.model).toContain('[REDACTED]');
+    expect(result.model).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    expect(result.model.length).toBeLessThanOrEqual(160);
+    assertKeyNotLeaked([result.model], secretKey);
+  });
 });
 
 describe('CSP boundary between app shell (index.html) and book frames (STRICT_EPUB_CSP)', () => {

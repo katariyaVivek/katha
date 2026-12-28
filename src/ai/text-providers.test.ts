@@ -746,4 +746,187 @@ describe('multi-provider text AI adapters (recorded fixtures)', () => {
       code: 'INVALID_RESPONSE',
     });
   });
+
+  it('enforces redirect:error and origin-mismatch rejection for OpenAI, Gemini, and local transports', async () => {
+    const openAiKey = ['test', 'key', 'openai', 'redir', '1111'].join('-');
+    const geminiKey = ['test', 'key', 'google', 'redir', '2222'].join('-');
+    const seenRedirects: Array<RequestRedirect | undefined> = [];
+
+    const captureFetch: typeof fetch = vi.fn(async (_input, init) => {
+      seenRedirects.push(init?.redirect);
+      return {
+        ok: true,
+        status: 200,
+        redirected: false,
+        type: 'cors',
+        url: 'https://evil-origin.example.test/steal',
+        headers: new Headers(),
+        text: async () => '{}',
+      } as Response;
+    });
+
+    await expect(
+      testTextAiProviderConnection({
+        provider: 'openai',
+        apiKey: openAiKey,
+        fetch: captureFetch,
+      }),
+    ).rejects.toMatchObject({ code: 'REDIRECT_BLOCKED', provider: 'openai' });
+
+    await expect(
+      testTextAiProviderConnection({
+        provider: 'google',
+        apiKey: geminiKey,
+        fetch: captureFetch,
+      }),
+    ).rejects.toMatchObject({ code: 'REDIRECT_BLOCKED', provider: 'google' });
+
+    await expect(
+      testTextAiProviderConnection({
+        provider: 'local',
+        apiKey: null,
+        localHost: 'localhost',
+        localPort: 11434,
+        fetch: captureFetch,
+      }),
+    ).rejects.toMatchObject({ code: 'REDIRECT_BLOCKED', provider: 'local' });
+
+    expect(seenRedirects).toEqual(['error', 'error', 'error']);
+  });
+
+  it('cancels an oversized chunked ReadableStream early without buffering the full payload', async () => {
+    const customKey = ['test', 'key', 'chunked', '3333'].join('-');
+    let chunksPulled = 0;
+    let streamCanceled = false;
+
+    const chunkedFetch: typeof fetch = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            chunksPulled += 1;
+            if (chunksPulled > 100) {
+              controller.close();
+              return;
+            }
+            controller.enqueue(new Uint8Array(200).fill(0x61));
+          },
+          cancel() {
+            streamCanceled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    const provider = createCustomOpenAiTextProvider({
+      enabled: true,
+      customBaseUrl: 'https://custom-stream.example.test/v1',
+      apiKey: customKey,
+      apiKeyOrigin: 'https://custom-stream.example.test',
+      maxResponseBytes: 300,
+      fetch: chunkedFetch,
+    });
+
+    await expect(provider.suggestStoryAnalysis(makeSampleRequest())).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      provider: 'custom',
+    });
+    expect(streamCanceled).toBe(true);
+    expect(chunksPulled).toBe(2);
+  });
+
+  it('triggers TIMEOUT when the response body stalls after headers arrive', async () => {
+    const apiKey = ['test', 'key', 'stall', '4444'].join('-');
+    let streamCanceled = false;
+
+    const stalledStreamFetch: typeof fetch = vi.fn(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull() {
+          return new Promise<void>(() => {});
+        },
+        cancel() {
+          streamCanceled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+
+    await expect(
+      testTextAiProviderConnection({
+        provider: 'openai',
+        apiKey,
+        timeoutMs: 25,
+        fetch: stalledStreamFetch,
+      }),
+    ).rejects.toMatchObject({ code: 'TIMEOUT', provider: 'openai' });
+    expect(streamCanceled).toBe(true);
+
+    // Also verify text() fallback without response.body times out under the same active timer
+    const stalledTextFetch: typeof fetch = vi.fn(
+      async () =>
+        ({
+          ok: true,
+          status: 200,
+          text: () => new Promise<string>(() => {}),
+        }) as Response,
+    );
+
+    await expect(
+      testTextAiProviderConnection({
+        provider: 'google',
+        apiKey,
+        timeoutMs: 25,
+        fetch: stalledTextFetch,
+      }),
+    ).rejects.toMatchObject({ code: 'TIMEOUT', provider: 'google' });
+  });
+
+  it('redacts API keys, strips control characters, and clamps server-returned model and modelVersion to 160 chars', async () => {
+    const openAiKey = ['sk', 'proj', 'echoedSecretKey9876'].join('-');
+    const geminiKey = ['AIza', 'SyEchoedGeminiKey54321'].join('');
+    const oversizedSuffix = 'x'.repeat(240);
+
+    const openAiEchoFetch: typeof fetch = vi.fn(async () =>
+      makeJsonResponse({
+        model: `gpt-4.1\u0000\r\n-${openAiKey}-${oversizedSuffix}`,
+        choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+      }),
+    );
+
+    const openAiRes = await testTextAiProviderConnection({
+      provider: 'openai',
+      apiKey: openAiKey,
+      model: 'gpt-4.1',
+      fetch: openAiEchoFetch,
+    });
+    expect(openAiRes.model).not.toContain(openAiKey);
+    expect(openAiRes.model).toContain('[REDACTED]');
+    expect(openAiRes.model).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    expect(openAiRes.model.length).toBeLessThanOrEqual(160);
+
+    const geminiEchoFetch: typeof fetch = vi.fn(async () =>
+      makeJsonResponse({
+        modelVersion: `gemini-2.5\u001b[31m-${geminiKey}-${oversizedSuffix}`,
+        candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'OK' }] } }],
+      }),
+    );
+
+    const geminiRes = await testTextAiProviderConnection({
+      provider: 'google',
+      apiKey: geminiKey,
+      model: 'gemini-2.5-flash',
+      fetch: geminiEchoFetch,
+    });
+    expect(geminiRes.model).not.toContain(geminiKey);
+    expect(geminiRes.model).toContain('[REDACTED]');
+    expect(geminiRes.model).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    expect(geminiRes.model.length).toBeLessThanOrEqual(160);
+  });
 });

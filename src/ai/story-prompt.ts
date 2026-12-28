@@ -3,12 +3,21 @@
 // Pure, erasable TypeScript so Node 22 can import it directly without a build step.
 
 import { validateAiStoryAnalysisResponse } from './fixture-provider.ts';
+import {
+  AiHttpTransportError,
+  MAX_TEXT_AI_RESPONSE_BYTES,
+  fetchBoundedJson,
+  redactApiKey,
+  sanitizeAiModelName,
+} from './http-transport.ts';
 import { getTextAiProviderDisplayName } from './text-provider-catalog.ts';
 import type {
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
   SelectableAiProviderId,
 } from './types.ts';
+
+export { MAX_TEXT_AI_RESPONSE_BYTES, redactApiKey, sanitizeAiModelName };
 
 export type TextAiProviderErrorCode =
   | 'AI_DISABLED'
@@ -24,36 +33,6 @@ export type TextAiProviderErrorCode =
   | 'INVALID_RESPONSE'
   | 'ABORTED'
   | 'HTTP_ERROR';
-
-/** Maximum accepted response body size (1 MiB) when reading untrusted AI provider responses. */
-export const MAX_TEXT_AI_RESPONSE_BYTES = 1_048_576;
-
-const KEY_TOKEN_PATTERNS: readonly RegExp[] = [
-  /sk-ant-[A-Za-z0-9_-]+/g,
-  /sk-or-[A-Za-z0-9_-]+/g,
-  /sk-[A-Za-z0-9_-]{8,}/g,
-  /AIza[A-Za-z0-9_-]{10,}/g,
-  /gsk_[A-Za-z0-9_-]{8,}/g,
-  /xai-[A-Za-z0-9_-]{8,}/g,
-  /tgp_v1_[A-Za-z0-9_-]{8,}/g,
-  /Bearer\s+[A-Za-z0-9._-]{8,}/gi,
-];
-
-/**
- * Removes any occurrence of the reader's API key (or known provider key token shapes)
- * from text before it can appear in errors, UI announcements, or logs.
- */
-export function redactApiKey(text: string, apiKey?: string | null): string {
-  let sanitized = text;
-  const trimmedKey = typeof apiKey === 'string' ? apiKey.trim() : '';
-  if (trimmedKey.length > 0) {
-    sanitized = sanitized.split(trimmedKey).join('[REDACTED]');
-  }
-  for (const pattern of KEY_TOKEN_PATTERNS) {
-    sanitized = sanitized.replace(pattern, '[REDACTED]');
-  }
-  return sanitized;
-}
 
 export class TextAiProviderError extends Error {
   readonly code: TextAiProviderErrorCode;
@@ -543,140 +522,74 @@ export async function postTextAiJson(params: {
     4 * 1_048_576,
   );
   const providerName = getTextAiProviderDisplayName(provider);
-  const expectedOrigin = new URL(url).origin;
 
-  if (signal?.aborted) {
-    throw new TextAiProviderError('ABORTED', `The ${providerName} request was canceled.`, {
-      provider,
-      apiKey,
-    });
-  }
-
-  const controller = new AbortController();
-  let timedOut = false;
-
-  const onExternalAbort = (): void => {
-    controller.abort();
-  };
-
-  if (signal) {
-    signal.addEventListener('abort', onExternalAbort, { once: true });
-  }
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort();
-  }, timeoutMs);
-
-  let response: Response;
   try {
-    response = await fetchImpl(url, {
+    const result = await fetchBoundedJson({
+      url,
       method: 'POST',
       headers,
       body: JSON.stringify(body),
-      signal: controller.signal,
-      redirect: 'error',
+      timeoutMs,
+      maxResponseBytes,
+      signal,
+      fetchImpl,
     });
+    if (!result.ok) {
+      throw classifyTextAiHttpError(provider, result.status, result.bodyText, apiKey);
+    }
+    return result.data;
   } catch (err) {
-    if (timedOut) {
-      throw new TextAiProviderError(
-        'TIMEOUT',
-        `The request to ${providerName} timed out. Check your connection and try again.`,
-        { provider, apiKey },
-      );
+    if (err instanceof TextAiProviderError) {
+      throw err;
     }
-    if (signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-      throw new TextAiProviderError('ABORTED', `The ${providerName} request was canceled.`, {
-        provider,
-        apiKey,
-      });
+    if (err instanceof AiHttpTransportError) {
+      if (err.code === 'TIMEOUT') {
+        throw new TextAiProviderError(
+          'TIMEOUT',
+          `The request to ${providerName} timed out. Check your connection and try again.`,
+          { provider, apiKey },
+        );
+      }
+      if (err.code === 'ABORTED') {
+        throw new TextAiProviderError('ABORTED', `The ${providerName} request was canceled.`, {
+          provider,
+          apiKey,
+        });
+      }
+      if (err.code === 'REDIRECT_BLOCKED') {
+        throw new TextAiProviderError(
+          'REDIRECT_BLOCKED',
+          `Blocked a redirect from ${providerName} so your API key and book text are never sent to another server.`,
+          { provider, status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'RESPONSE_TOO_LARGE') {
+        throw new TextAiProviderError(
+          'INVALID_RESPONSE',
+          `${providerName} returned a response larger than Katha's size limit.`,
+          { provider, status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'BODY_READ_ERROR') {
+        throw new TextAiProviderError(
+          'INVALID_RESPONSE',
+          `Could not read the response from ${providerName}.`,
+          { provider, status: err.status, apiKey },
+        );
+      }
+      if (err.code === 'INVALID_JSON') {
+        throw new TextAiProviderError(
+          'INVALID_RESPONSE',
+          `${providerName} returned an invalid answer (response was not valid JSON).`,
+          { provider, status: err.status, apiKey },
+        );
+      }
+      const offlineMessage =
+        provider === 'local'
+          ? `Could not reach ${providerName}. Check that your local server (Ollama or LM Studio) is running on the configured port with CORS enabled.`
+          : `Could not reach ${providerName} because you appear to be offline or the network request failed. Check your connection and try again.`;
+      throw new TextAiProviderError('OFFLINE', offlineMessage, { provider, apiKey });
     }
-    if (err instanceof Error && /redirect/i.test(err.message)) {
-      throw new TextAiProviderError(
-        'REDIRECT_BLOCKED',
-        `Blocked a redirect from ${providerName} so your API key and book text are never sent to another server.`,
-        { provider, apiKey },
-      );
-    }
-    const offlineMessage =
-      provider === 'local'
-        ? `Could not reach ${providerName}. Check that your local server (Ollama or LM Studio) is running on the configured port with CORS enabled.`
-        : `Could not reach ${providerName} because you appear to be offline or the network request failed. Check your connection and try again.`;
-    throw new TextAiProviderError('OFFLINE', offlineMessage, { provider, apiKey });
-  } finally {
-    clearTimeout(timer);
-    if (signal) {
-      signal.removeEventListener('abort', onExternalAbort);
-    }
-  }
-
-  // Defense-in-depth redirect check: never accept redirected responses or cross-origin response URLs.
-  const isRedirectStatus = response.status >= 300 && response.status < 400;
-  let responseOriginMismatch = false;
-  if (typeof response.url === 'string' && response.url.length > 0) {
-    try {
-      responseOriginMismatch = new URL(response.url).origin !== expectedOrigin;
-    } catch {
-      responseOriginMismatch = true;
-    }
-  }
-  if (
-    isRedirectStatus ||
-    response.type === 'opaqueredirect' ||
-    response.redirected === true ||
-    responseOriginMismatch
-  ) {
-    throw new TextAiProviderError(
-      'REDIRECT_BLOCKED',
-      `Blocked a redirect from ${providerName} so your API key and book text are never sent to another server.`,
-      { provider, status: response.status, apiKey },
-    );
-  }
-
-  const contentLengthHeader =
-    typeof response.headers?.get === 'function' ? response.headers.get('content-length') : null;
-  if (contentLengthHeader !== null) {
-    const declaredBytes = Number.parseInt(contentLengthHeader, 10);
-    if (Number.isFinite(declaredBytes) && declaredBytes > maxResponseBytes) {
-      throw new TextAiProviderError(
-        'INVALID_RESPONSE',
-        `${providerName} returned a response larger than Katha's size limit.`,
-        { provider, status: response.status, apiKey },
-      );
-    }
-  }
-
-  let responseText: string;
-  try {
-    responseText = await response.text();
-  } catch {
-    throw new TextAiProviderError(
-      'INVALID_RESPONSE',
-      `Could not read the response from ${providerName}.`,
-      { provider, status: response.status, apiKey },
-    );
-  }
-
-  const responseBytes = new TextEncoder().encode(responseText).byteLength;
-  if (responseBytes > maxResponseBytes) {
-    throw new TextAiProviderError(
-      'INVALID_RESPONSE',
-      `${providerName} returned a response larger than Katha's size limit.`,
-      { provider, status: response.status, apiKey },
-    );
-  }
-
-  if (!response.ok) {
-    throw classifyTextAiHttpError(provider, response.status, responseText, apiKey);
-  }
-
-  try {
-    return JSON.parse(responseText) as unknown;
-  } catch {
-    throw new TextAiProviderError(
-      'INVALID_RESPONSE',
-      `${providerName} returned an invalid answer (response was not valid JSON).`,
-      { provider, status: response.status, apiKey },
-    );
+    throw err;
   }
 }
