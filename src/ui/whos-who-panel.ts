@@ -20,7 +20,7 @@ export const DEFAULT_MAP_NODE_LIMIT = 15;
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const XHTML_NS = 'http://www.w3.org/1999/xhtml';
 
-export type WhosWhoAiFallbackReason = 'none' | 'offline' | 'error';
+export type WhosWhoAiFallbackReason = 'none' | 'offline' | 'bad_key' | 'rate_limit' | 'error';
 
 export interface WhosWhoAiStatusState {
   readonly enabled: boolean;
@@ -113,6 +113,12 @@ export function formatWhosWhoAiStatus(state: WhosWhoAiStatusState): string {
   if (state.enabled) {
     if (state.fallback === 'offline') {
       return `AI offline · Using built-in analysis · ${state.requestCount} ${reqWord}`;
+    }
+    if (state.fallback === 'bad_key') {
+      return `AI key rejected · Using built-in analysis · ${state.requestCount} ${reqWord}`;
+    }
+    if (state.fallback === 'rate_limit') {
+      return `AI rate limited · Using built-in analysis · ${state.requestCount} ${reqWord}`;
     }
     if (state.fallback === 'error') {
       return `AI unavailable · Using built-in analysis · ${state.requestCount} ${reqWord}`;
@@ -1239,7 +1245,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       if (isAiChar || isAiMerged) {
         nameRow.append(createAiBadge(isAiChar ? 'character' : 'character merge'));
       }
-      if (isAiChar) {
+      if (isAiChar || character.source === 'user') {
         const removeCharBtn = document.createElement('button');
         removeCharBtn.type = 'button';
         removeCharBtn.className = 'whos-who-inline-btn';
@@ -1852,6 +1858,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       li.dataset.characterId = character.id;
 
       const isAiChar = character.source === 'ai';
+      const canEditOrRemoveChar = isAiChar || character.source === 'user';
       const isAiMerged = (character.aiMergedFrom?.length ?? 0) > 0;
       if (isAiChar || isAiMerged) {
         li.dataset.aiSource = 'ai';
@@ -1880,10 +1887,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       let removeDescBtn: HTMLButtonElement | null = null;
       let descForm: HTMLFormElement | null = null;
 
-      if (isAiChar || isAiMerged) {
+      if (canEditOrRemoveChar || isAiMerged) {
         const charActions = document.createElement('div');
         charActions.className = 'whos-who-ai-actions';
-        if (isAiChar) {
+        if (canEditOrRemoveChar) {
           const renameFormId = `whos-who-rename-form-${encodedId}`;
           const editNameButton = document.createElement('button');
           editNameButton.type = 'button';
@@ -2308,7 +2315,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         ...state,
         fallback,
       });
-      if (fallback === 'offline' || fallback === 'error') {
+      if (fallback !== 'none') {
         aiStatus.setAttribute('data-fallback', fallback);
         const primary = document.createElement('span');
         primary.className = 'whos-who-ai-status-primary';
