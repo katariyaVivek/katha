@@ -1,3 +1,4 @@
+import { isNonContentElement } from './non-content-tags';
 import type { EPUB, FoliateSection } from './vendor/foliate-js/epub.js';
 import { parseViewport } from './vendor/foliate-js/fixed-layout.js';
 import type { Overlayer } from './vendor/foliate-js/overlayer.js';
@@ -162,28 +163,268 @@ function measureIntrinsicDocumentHeight(doc: Document): number {
   return Math.max(1, Math.ceil(Math.max(...candidates)));
 }
 
-function findFirstVisibleRange(doc: Document): Range | null {
+interface VerticalRect {
+  readonly top: number;
+  readonly bottom: number;
+}
+
+function readLayoutRect(range: Range): VerticalRect | null {
+  if (typeof range.getBoundingClientRect !== 'function') {
+    return null;
+  }
+  const rect = range.getBoundingClientRect();
+  if (!rect || !Number.isFinite(rect.top) || !Number.isFinite(rect.bottom)) {
+    return null;
+  }
+  if (rect.bottom <= rect.top) {
+    return null;
+  }
+  return { top: rect.top, bottom: rect.bottom };
+}
+
+function hasNonContentAncestor(node: Node, stopAt: Node): boolean {
+  let current: Node | null = node.parentNode;
+  while (current && current !== stopAt) {
+    if (isNonContentElement(current)) {
+      return true;
+    }
+    current = current.parentNode;
+  }
+  return false;
+}
+
+function collectNonEmptyTextNodes(doc: Document, body: HTMLElement): Text[] {
+  const result: Text[] = [];
+  if (typeof doc.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
+    const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      if ((node.nodeValue ?? '').trim().length > 0 && !hasNonContentAncestor(node, body)) {
+        result.push(node as Text);
+      }
+      node = walker.nextNode();
+    }
+    return result;
+  }
+
+  const visit = (node: Node): void => {
+    if (node.nodeType === 3) {
+      if ((node.nodeValue ?? '').trim().length > 0) {
+        result.push(node as Text);
+      }
+      return;
+    }
+    if (node.nodeType === 1) {
+      if (isNonContentElement(node)) {
+        return;
+      }
+      const children = node.childNodes;
+      if (!children) {
+        return;
+      }
+      for (let i = 0; i < children.length; i += 1) {
+        const child = children[i];
+        if (child) {
+          visit(child);
+        }
+      }
+    }
+  };
+  visit(body);
+  return result;
+}
+
+function findStartOffsetInTextNode(
+  probeRange: Range,
+  node: Text,
+  length: number,
+  visibleTop: number,
+): number {
+  let lo = 1;
+  let hi = length;
+  let found = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    probeRange.setStart(node, 0);
+    probeRange.setEnd(node, mid);
+    const rect = readLayoutRect(probeRange);
+    if (rect && rect.bottom > visibleTop) {
+      found = mid - 1;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return found;
+}
+
+function findEndOffsetInTextNode(
+  probeRange: Range,
+  node: Text,
+  text: string,
+  visibleBottom: number,
+): number {
+  let lo = 1;
+  let hi = text.length;
+  let best = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    probeRange.setStart(node, 0);
+    probeRange.setEnd(node, mid);
+    const rect = readLayoutRect(probeRange);
+    if (!rect) {
+      if (text.slice(0, mid).trim().length === 0) {
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    } else if (rect.bottom <= visibleBottom) {
+      best = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
+
+function createMinimalFallbackRange(doc: Document, body: HTMLElement, textNodes: readonly Text[], collapsedOnly: boolean): Range {
+  const range = doc.createRange();
+  const firstText = textNodes[0];
+  if (firstText) {
+    range.setStart(firstText, 0);
+    range.setEnd(firstText, collapsedOnly ? 0 : Math.min(1, firstText.nodeValue?.length ?? 0));
+    return range;
+  }
+  range.selectNodeContents(body);
+  range.collapse(true);
+  return range;
+}
+
+/**
+ * Finds the DOM `Range` spanning from the first visible character at or below
+ * `visibleTop` to the last visible character inside `visibleBottom` in `doc`
+ * local coordinates. Falls back safely without advancing past the clamped
+ * visible viewport bottom when layout rectangles are unavailable.
+ */
+export function findVisibleRange(
+  doc: Document,
+  visibleTop: number,
+  visibleBottom: number,
+): Range | null {
   try {
     const body = doc.body;
     if (!body || typeof doc.createRange !== 'function') {
       return null;
     }
-    const range = doc.createRange();
-    if (typeof doc.createTreeWalker === 'function' && typeof NodeFilter !== 'undefined') {
-      const walker = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT);
-      let node = walker.nextNode();
-      while (node) {
-        if ((node.nodeValue ?? '').trim().length > 0) {
-          range.setStart(node, 0);
-          range.setEnd(node, Math.min(1, node.nodeValue?.length ?? 0));
-          return range;
+
+    const textNodes = collectNonEmptyTextNodes(doc, body);
+    const clampedTop = Number.isFinite(visibleTop) ? Math.max(0, visibleTop) : 0;
+    const clampedBottom = Number.isFinite(visibleBottom) ? Math.max(0, visibleBottom) : 0;
+
+    if (textNodes.length === 0) {
+      return createMinimalFallbackRange(doc, body, textNodes, true);
+    }
+
+    if (clampedBottom <= clampedTop) {
+      return createMinimalFallbackRange(doc, body, textNodes, true);
+    }
+
+    const probeRange = doc.createRange();
+    if (typeof probeRange.getBoundingClientRect !== 'function') {
+      return createMinimalFallbackRange(doc, body, textNodes, false);
+    }
+
+    let hasAnyLayoutRect = false;
+    let lastAboveNode: Text | null = null;
+    let startNode: Text | null = null;
+    let startOffset = 0;
+    let endNode: Text | null = null;
+    let endOffset = 0;
+
+    for (const node of textNodes) {
+      const text = node.nodeValue ?? '';
+      const len = text.length;
+      if (len === 0) {
+        continue;
+      }
+      probeRange.setStart(node, 0);
+      probeRange.setEnd(node, len);
+      const rect = readLayoutRect(probeRange);
+      if (!rect) {
+        continue;
+      }
+      hasAnyLayoutRect = true;
+
+      if (rect.bottom <= clampedTop) {
+        lastAboveNode = node;
+        continue;
+      }
+
+      if (rect.top >= clampedBottom) {
+        break;
+      }
+
+      if (startNode === null) {
+        startNode = node;
+        if (rect.top >= clampedTop) {
+          const firstNonWs = text.search(/\S/);
+          startOffset = firstNonWs === -1 ? 0 : firstNonWs;
+        } else {
+          startOffset = findStartOffsetInTextNode(probeRange, node, len, clampedTop);
         }
-        node = walker.nextNode();
+      }
+
+      if (rect.bottom <= clampedBottom) {
+        endNode = node;
+        endOffset = len;
+      } else {
+        const localEnd = findEndOffsetInTextNode(probeRange, node, text, clampedBottom);
+        if (localEnd > 0) {
+          if (startNode === node && localEnd < startOffset) {
+            endNode = node;
+            endOffset = startOffset;
+          } else {
+            endNode = node;
+            endOffset = localEnd;
+          }
+        } else if (endNode === null && startNode === node) {
+          endNode = node;
+          endOffset = startOffset;
+        }
+        break;
       }
     }
-    range.selectNodeContents(body);
-    range.collapse(true);
-    return range;
+
+    if (!hasAnyLayoutRect) {
+      return createMinimalFallbackRange(doc, body, textNodes, false);
+    }
+
+    const result = doc.createRange();
+    if (startNode !== null) {
+      const resolvedEndNode = endNode ?? startNode;
+      const resolvedEndOffset =
+        endNode === null
+          ? startOffset
+          : resolvedEndNode === startNode
+            ? Math.max(startOffset, endOffset)
+            : endOffset;
+      result.setStart(startNode, startOffset);
+      result.setEnd(resolvedEndNode, resolvedEndOffset);
+      return result;
+    }
+
+    if (lastAboveNode !== null) {
+      const len = lastAboveNode.nodeValue?.length ?? 0;
+      result.setStart(lastAboveNode, len);
+      result.setEnd(lastAboveNode, len);
+      return result;
+    }
+
+    // All laid-out text is below the visible viewport bottom: return offset 0 (no spoilers).
+    result.selectNodeContents(body);
+    result.collapse(true);
+    return result;
   } catch {
     return null;
   }
@@ -664,7 +905,13 @@ export class FoliateRoll extends BaseHTMLElement {
 
   #emitRelocate(slot: RollSlot, fraction: number, reason: string): void {
     this.#activeSlotPos = slot.position;
-    const range = slot.doc ? findFirstVisibleRange(slot.doc) : null;
+    const slotTop = slot.element.offsetTop;
+    const visibleTop = Math.max(0, this.#container.scrollTop - slotTop);
+    const visibleBottom = Math.max(
+      0,
+      this.#container.scrollTop + this.#container.clientHeight - slotTop,
+    );
+    const range = slot.doc ? findVisibleRange(slot.doc, visibleTop, visibleBottom) : null;
     this.dispatchEvent(
       new CustomEvent('relocate', {
         detail: {
