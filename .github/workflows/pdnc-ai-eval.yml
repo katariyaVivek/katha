@@ -235,6 +235,9 @@ jobs:
             --check-file docs/SCORES.md
             --check-file ROADMAP.md
           )
+          if [ -f .scores/pdnc.json ]; then
+            verify_args+=(--check-file .scores/pdnc.json)
+          fi
           if [ -f .scores/pdnc-ai-report.md ]; then
             verify_args+=(--check-file .scores/pdnc-ai-report.md)
           fi
@@ -273,7 +276,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          persist-credentials: true
+          persist-credentials: false
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -306,6 +309,9 @@ jobs:
             --check-file docs/SCORES.md
             --check-file ROADMAP.md
           )
+          if [ -f /tmp/pdnc-ai-artifact/.scores/pdnc.json ]; then
+            verify_args+=(--check-file /tmp/pdnc-ai-artifact/.scores/pdnc.json)
+          fi
           if [ -f /tmp/pdnc-ai-artifact/.scores/pdnc-ai-report.md ]; then
             verify_args+=(--check-file /tmp/pdnc-ai-artifact/.scores/pdnc-ai-report.md)
           fi
@@ -314,6 +320,7 @@ jobs:
       - name: Commit and push to pdnc-ai-fixtures/<run id>
         env:
           BRANCH_NAME: pdnc-ai-fixtures/${{ github.run_id }}
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           if [ "$BRANCH_NAME" = "main" ] || [ "${BRANCH_NAME#pdnc-ai-fixtures/}" = "$BRANCH_NAME" ]; then
             echo "Refusing to push to invalid branch: $BRANCH_NAME" >&2
@@ -326,8 +333,14 @@ jobs:
             echo "No fixture or score changes to commit for branch \`${BRANCH_NAME}\`." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          if [ -z "${GITHUB_TOKEN:-}" ]; then
+            echo "Missing GITHUB_TOKEN for push." >&2
+            exit 1
+          fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit -m "chore(scores): record PDNC AI fixtures (run ${GITHUB_RUN_ID})"
-          git push origin "HEAD:refs/heads/${BRANCH_NAME}"
+          auth_header="$(node -e 'process.stdout.write(Buffer.from("x-access-token:" + (process.env.GITHUB_TOKEN ?? "")).toString("base64"))')"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth_header}" push origin "HEAD:refs/heads/${BRANCH_NAME}"
+          unset auth_header
           echo "Pushed recorded fixtures to branch \`${BRANCH_NAME}\` (no pull request opened automatically)." >> "$GITHUB_STEP_SUMMARY"
