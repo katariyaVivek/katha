@@ -255,6 +255,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let selectedImageProvider: SelectableImageProviderId = DEFAULT_IMAGE_PROVIDER;
   let selectedImageModel: string = DEFAULT_IMAGE_MODEL;
   let currentIllustrations: StoredSceneIllustration[] = [];
+  let lastRenderedIllustrations: readonly StoredSceneIllustration[] | null = null;
   let activeIllustrationDraft: {
     readonly savedId?: string;
     readonly bookId: string;
@@ -1345,6 +1346,48 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return Math.floor(position.visibleEndOffset);
     }
     return Math.max(0, Math.floor(position.characterOffset));
+  };
+
+  const isIllustrationAtOrBeforePosition = (
+    target: { readonly sectionIndex: number; readonly characterOffset: number },
+    position: BookPosition,
+  ): boolean => {
+    if (target.sectionIndex < position.sectionIndex) {
+      return true;
+    }
+    if (target.sectionIndex > position.sectionIndex) {
+      return false;
+    }
+    return target.characterOffset <= getWhosWhoCutoffOffset(position);
+  };
+
+  const areIllustrationListsEqual = (
+    a: readonly StoredSceneIllustration[] | null,
+    b: readonly StoredSceneIllustration[],
+  ): boolean => {
+    if (a === null || a.length !== b.length) {
+      return false;
+    }
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const syncSavedIllustrations = (
+    position: BookPosition,
+    syncOptions?: { readonly force?: boolean },
+  ): void => {
+    const visibleIllustrations = currentIllustrations.filter((illustration) =>
+      isIllustrationAtOrBeforePosition(illustration, position),
+    );
+    if (!syncOptions?.force && areIllustrationListsEqual(lastRenderedIllustrations, visibleIllustrations)) {
+      return;
+    }
+    lastRenderedIllustrations = visibleIllustrations;
+    readerView.setSavedIllustrations?.(visibleIllustrations);
   };
 
   const isCustomOriginAcknowledged = (
@@ -2554,6 +2597,22 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
     }
 
+    syncSavedIllustrations(position);
+    if (activeIllustrationDraft && !isIllustrationAtOrBeforePosition(activeIllustrationDraft, position)) {
+      activeIllustrationDraft = null;
+      readerView.closeIllustration?.({ restoreFocus: true });
+      announceStatus('Closed scene illustration from a later part of the book.');
+    }
+    if (
+      illustrationGenAbortController !== null &&
+      illustrationGenTargetPosition !== null &&
+      !isIllustrationAtOrBeforePosition(illustrationGenTargetPosition, position)
+    ) {
+      illustrationRequestToken += 1;
+      cancelInFlightIllustrationGeneration();
+      announceStatus('Canceled scene illustration because you moved to an earlier part of the book.');
+    }
+
     syncTrackedPosition(position);
     scheduleWhosWhoRefresh(session, activeBookId, position, false);
   };
@@ -2653,8 +2712,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
     activeWhosWhoCharacterId = null;
     lastWhosWhoPositionKey = null;
     currentIllustrations = [];
+    lastRenderedIllustrations = null;
     activeIllustrationDraft = null;
     illustrationRequestToken += 1;
+    illustrationGenTargetPosition = null;
     cancelInFlightIllustrationGeneration();
     currentBookCorrectionsBookId = null;
     currentBookCorrections = EMPTY_AI_BOOK_CORRECTIONS;
@@ -3711,7 +3772,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       void positionStore.savePosition(id, session.currentPosition());
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
-      readerView.setSavedIllustrations?.(currentIllustrations);
+      syncSavedIllustrations(session.currentPosition(), { force: true });
       scheduleWhosWhoRefresh(session, id, session.currentPosition(), false);
       const layoutNote = session.supportsLayoutSwitching
         ? ''
@@ -3888,7 +3949,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       markFirstPageRendered(requestToken);
       renderBookmarksList(session.currentPosition());
       renderHighlightsList();
-      readerView.setSavedIllustrations?.(currentIllustrations);
+      syncSavedIllustrations(session.currentPosition(), { force: true });
 
       // Persist the EPUB to IndexedDB off the first-page critical path
       const saveTask = (async () => {
@@ -3938,7 +3999,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         }
         renderBookmarksList(session.currentPosition());
         renderHighlightsList();
-        readerView.setSavedIllustrations?.(currentIllustrations);
+        syncSavedIllustrations(session.currentPosition(), { force: true });
         scheduleWhosWhoRefresh(session, savedId, session.currentPosition(), false);
         if (storageWarning) {
           announceError(`Opened "${session.metadata.title}", but could not save to library: ${storageWarning}`);
@@ -4679,6 +4740,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
   let illustrationTestAbortController: AbortController | null = null;
   let illustrationGenAbortController: AbortController | null = null;
+  let illustrationGenTargetPosition: { readonly sectionIndex: number; readonly characterOffset: number } | null = null;
 
   const cancelInFlightIllustrationTest = (): void => {
     if (illustrationTestAbortController) {
@@ -4692,6 +4754,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       illustrationGenAbortController.abort();
       illustrationGenAbortController = null;
     }
+    illustrationGenTargetPosition = null;
     readerView.setIllustrateSceneBusy?.(false);
   };
 
@@ -5032,6 +5095,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const refreshSavedIllustrations = async (bookId: string): Promise<void> => {
     if (typeof store.listIllustrations !== 'function') {
       currentIllustrations = [];
+      lastRenderedIllustrations = [];
       readerView.setSavedIllustrations?.([]);
       return;
     }
@@ -5041,7 +5105,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       currentIllustrations = [];
     }
     if (activeBookId === bookId) {
-      readerView.setSavedIllustrations?.(currentIllustrations);
+      if (activeSession) {
+        syncSavedIllustrations(activeSession.currentPosition(), { force: true });
+      } else {
+        lastRenderedIllustrations = [];
+        readerView.setSavedIllustrations?.([]);
+      }
     }
   };
 
@@ -5068,7 +5137,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const position = session.currentPosition();
       const section = session.sections[position.sectionIndex];
       const sectionTitle = section?.title?.trim() || `Section ${position.sectionIndex + 1}`;
-      const safeOffset = Math.max(0, position.visibleEndOffset ?? position.characterOffset);
+      const safeOffset = Math.max(0, getWhosWhoCutoffOffset(position));
+      const anchorOffset = Math.max(0, Math.floor(position.characterOffset));
+      const targetPosition = {
+        sectionIndex: position.sectionIndex,
+        characterOffset: anchorOffset,
+      };
+      illustrationGenTargetPosition = targetPosition;
 
       const prefix =
         typeof session.readPrefixText === 'function'
@@ -5118,12 +5193,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession !== session || token !== illustrationRequestToken) {
         return;
       }
+      if (!isIllustrationAtOrBeforePosition(targetPosition, session.currentPosition())) {
+        return;
+      }
 
       activeIllustrationDraft = {
         bookId,
         sectionIndex: position.sectionIndex,
         sectionTitle,
-        characterOffset: safeOffset,
+        characterOffset: anchorOffset,
         ...(position.cfi ? { cfi: position.cfi } : {}),
         passage,
         promptUsed: response.promptUsed,
@@ -5160,6 +5238,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     } finally {
       if (illustrationGenAbortController === abortController) {
         illustrationGenAbortController = null;
+        illustrationGenTargetPosition = null;
       }
       if (illustrationGenAbortController === null) {
         readerView.setIllustrateSceneBusy?.(false);
