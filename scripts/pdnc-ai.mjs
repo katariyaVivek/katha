@@ -328,6 +328,42 @@ export function parseNovelAiFixtureFile(rawJson, source = 'pdnc-ai-fixture.json'
 }
 
 /**
+ * Returns `true` when `fixturesDir` contains at least one recorded per-novel
+ * fixture file (excluding `manifest.json`) or a `manifest.json` listing one or
+ * more recorded novels.
+ */
+export function hasRecordedPdncFixtures(fixturesDir) {
+  if (!existsSync(fixturesDir)) {
+    return false;
+  }
+  const entries = readdirSync(fixturesDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.isFile() && entry.name.endsWith('.json') && entry.name !== 'manifest.json') {
+      return true;
+    }
+  }
+  const manifestPath = join(fixturesDir, 'manifest.json');
+  if (existsSync(manifestPath)) {
+    try {
+      const parsed = JSON.parse(readFileSync(manifestPath, 'utf8'));
+      if (
+        parsed &&
+        typeof parsed === 'object' &&
+        parsed.novels &&
+        typeof parsed.novels === 'object' &&
+        !Array.isArray(parsed.novels) &&
+        Object.keys(parsed.novels).length > 0
+      ) {
+        return true;
+      }
+    } catch {
+      // Ignore unreadable manifest here; strict replay or fixture parsing will report schema errors.
+    }
+  }
+  return false;
+}
+
+/**
  * Loads recorded AI fixtures for one PDNC novel from `<fixturesDir>/<slug>.json`.
  * Returns `null` when no fixture file exists for that novel.
  */
@@ -585,6 +621,10 @@ export async function evaluateNovelWithAi({
           if (!strictFixtures && isMissingFixtureError(err)) {
             usedFallback = true;
             chaptersFallback += 1;
+          } else if (strictFixtures && isMissingFixtureError(err)) {
+            throw new Error(
+              `Missing recorded AI fixture (or stale requestKey) for novel "${slug}" chapter ${chapter.chapter} (${requestKey}).`,
+            );
           } else {
             throw err;
           }
