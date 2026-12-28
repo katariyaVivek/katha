@@ -7,7 +7,8 @@ import {
 } from '../renderer/contract';
 import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
-import type { AiStoryAnalysisRequest } from '../ai/types';
+import type { AiProviderRequestOptions, AiStoryAnalysisRequest, AiStoryAnalysisResponse } from '../ai/types';
+import { TextAiProviderError } from '../ai/story-prompt';
 import {
   AI_CORRECTIONS_LIMITS,
   ANALYSIS_CACHE_VERSION,
@@ -90,6 +91,9 @@ let capturedReaderHandlers:
       onSaveAiKey?: (apiKey: string) => Promise<void> | void;
       onToggleAiEnabled?: (enabled: boolean) => Promise<void> | void;
       onSelectAiProvider?: (provider: 'anthropic' | 'openai' | 'gemini' | 'local' | 'custom') => Promise<void> | void;
+      onSelectAiModel?: (model: string) => Promise<void> | void;
+      onChangeLocalAiConfig?: (config: { readonly host: 'localhost' | '127.0.0.1'; readonly port: number }) => Promise<void> | void;
+      onRemoveAiKey?: () => Promise<void> | void;
       onSaveCustomAiUrl?: (baseUrl: string) => Promise<void> | void;
       onAcknowledgeCustomAiOrigin?: (origin: string, acknowledged: boolean) => Promise<void> | void;
       onNavigatePrevious?: () => void;
@@ -3367,6 +3371,695 @@ describe('initKathaApp search coordination', () => {
       expect(workerTerminate).toHaveBeenCalledTimes(1);
     } finally {
       globalThis.Worker = originalWorker;
+    }
+  });
+
+  it('aborts in-flight AI analysis and blocks stale cache writes on disable or key removal even when Who’s who is closed', async () => {
+    setupControllerDom();
+    whosWhoOpenState = true;
+    whosWhoPanelMock.setAiStatus.mockClear();
+    whosWhoPanelMock.setCharacters.mockClear();
+
+    const ch0Text = 'Clara Vance waited by the harbor pier. "Stay alert," said Clara Vance.';
+    const session = {
+      metadata: { title: 'Harbor Watch', authors: ['Mira Solis'] },
+      sections: [{ index: 0, title: 'Chapter 1', href: 'ch1.xhtml' }],
+      toc: [],
+      sectionCount: 1,
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      typography: DEFAULT_READING_TYPOGRAPHY,
+      currentPosition: () => ({ sectionIndex: 0, characterOffset: ch0Text.length }),
+      goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: ch0Text.length })),
+      goToHref: vi.fn(async () => null),
+      nextSection: vi.fn(async () => null),
+      prevSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      prevPage: vi.fn(async () => null),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      clearSearchHighlights: vi.fn(),
+      setCharacterNames: vi.fn(),
+      onPositionChange: vi.fn(() => () => {}),
+      onContentKeydown: vi.fn(() => () => {}),
+      readPrefixText: vi.fn(async () => ({ text: ch0Text, sections: [ch0Text] })),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    let savedAiSettings: StoredAiSettings | null = {
+      key: 'ai',
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'test-key-abort-1234',
+      model: 'claude-3-5-haiku-latest',
+      updatedAt: 1,
+    };
+
+    const saveAiChapterCache = vi.fn(async (input) => ({
+      key: `ai-chapter:${input.bookId}:${input.sectionIndex}:${input.configTag ?? ''}`,
+      recordKind: 'ai-chapter' as const,
+      ...input,
+      updatedAt: 1,
+    }));
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'book-abort',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ]),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'book-abort',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(16),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => savedAiSettings),
+      saveAiSettings: vi.fn(async (input) => {
+        savedAiSettings = {
+          key: 'ai',
+          enabled: input.enabled,
+          provider: input.provider,
+          apiKey: input.apiKey ?? savedAiSettings?.apiKey ?? null,
+          model: input.model ?? savedAiSettings?.model ?? 'claude-3-5-haiku-latest',
+          updatedAt: Date.now(),
+        };
+        return savedAiSettings;
+      }),
+      clearAiSettings: vi.fn(async () => {
+        savedAiSettings = null;
+      }),
+      getAiChapterCache: vi.fn(async () => null),
+      saveAiChapterCache,
+      getAiCorrections: vi.fn(async () => null),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    const deferredCalls: Array<{
+      signal: AbortSignal | undefined;
+      resolve: (value: AiStoryAnalysisResponse) => void;
+      reject: (reason?: unknown) => void;
+    }> = [];
+
+    const suggestStoryAnalysis = vi.fn(
+      (_request: AiStoryAnalysisRequest, opts?: AiProviderRequestOptions) =>
+        new Promise<AiStoryAnalysisResponse>((resolve, reject) => {
+          deferredCalls.push({ signal: opts?.signal, resolve, reject });
+        }),
+    );
+
+    const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { onLine: true },
+    });
+
+    try {
+      initKathaApp({
+        store,
+        positionStore,
+        aiProviderFactory: () => ({
+          id: savedAiSettings?.provider ?? 'anthropic',
+          displayName: 'Mock AI',
+          suggestStoryAnalysis,
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(capturedLibraryHandlers).toBeDefined();
+      });
+
+      capturedLibraryHandlers!.onReadBook('book-abort');
+      await vi.waitFor(() => {
+        expect(shownSessions.length).toBeGreaterThan(0);
+      });
+
+      // Start AI analysis, then close Who's who before it finishes
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(deferredCalls.length).toBe(1);
+      });
+      whosWhoOpenState = false;
+      whosWhoPanelMock.setCharacters.mockClear();
+
+      // 1. Turn AI off while panel is closed -> aborts request and invalidates token
+      await capturedReaderHandlers!.onToggleAiEnabled?.(false);
+      expect(deferredCalls[0]!.signal?.aborted).toBe(true);
+
+      // Even if the stale provider resolves after abort, it must not write cache, increment count, or update characters
+      deferredCalls[0]!.resolve({
+        provider: 'anthropic',
+        model: 'claude-3-5-haiku-latest',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [
+          { characterId: 'ai-stale', mainName: 'Stale AI Character', descriptionSoFar: 'Should not appear.' },
+        ],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+      expect(saveAiChapterCache).not.toHaveBeenCalled();
+      expect(whosWhoPanelMock.setCharacters).not.toHaveBeenCalled();
+      expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+        enabled: false,
+        requestCount: 0,
+        fallback: 'none',
+        hasEarlierAiNotes: false,
+      });
+
+      // 2. Re-enable AI, start another in-flight request, close panel, and remove API key
+      await capturedReaderHandlers!.onToggleAiEnabled?.(true);
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(deferredCalls.length).toBe(2);
+      });
+      whosWhoOpenState = false;
+      whosWhoPanelMock.setCharacters.mockClear();
+
+      await capturedReaderHandlers!.onRemoveAiKey?.();
+      expect(deferredCalls[1]!.signal?.aborted).toBe(true);
+
+      // Rejecting with TextAiProviderError('ABORTED') must return early without setting fallback
+      deferredCalls[1]!.reject(new TextAiProviderError('ABORTED', 'Request cancelled.', { provider: 'anthropic' }));
+      await new Promise((r) => setTimeout(r, 20));
+      expect(saveAiChapterCache).not.toHaveBeenCalled();
+      expect(whosWhoPanelMock.setCharacters).not.toHaveBeenCalled();
+      expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+        enabled: false,
+        requestCount: 0,
+        fallback: 'none',
+        hasEarlierAiNotes: false,
+      });
+    } finally {
+      if (originalNavigatorDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+  });
+
+  it('maps TextAiProviderError BAD_KEY, RATE_LIMIT, OFFLINE, and ABORTED codes and clears fallback state on settings changes', async () => {
+    setupControllerDom();
+    whosWhoOpenState = true;
+    whosWhoPanelMock.setAiStatus.mockClear();
+
+    const ch0Text = 'Clara Vance waited by the harbor pier. "Stay alert," said Clara Vance.';
+    const ch1Text = 'Inspector Hale stepped onto the dock. "Good evening," said Inspector Hale.';
+    let currentSectionIndex = 0;
+    const getPos = (idx: number): BookPosition => ({
+      sectionIndex: idx,
+      characterOffset: idx === 0 ? ch0Text.length : ch1Text.length,
+    });
+
+    const session = {
+      metadata: { title: 'Harbor Watch', authors: ['Mira Solis'] },
+      sections: [
+        { index: 0, title: 'Chapter 1', href: 'ch1.xhtml' },
+        { index: 1, title: 'Chapter 2', href: 'ch2.xhtml' },
+      ],
+      toc: [],
+      sectionCount: 2,
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      typography: DEFAULT_READING_TYPOGRAPHY,
+      currentPosition: () => getPos(currentSectionIndex),
+      goToSection: vi.fn(async (idx: number) => getPos(idx)),
+      goToHref: vi.fn(async () => null),
+      nextSection: vi.fn(async () => null),
+      prevSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      prevPage: vi.fn(async () => null),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      clearSearchHighlights: vi.fn(),
+      setCharacterNames: vi.fn(),
+      onPositionChange: vi.fn(() => () => {}),
+      onContentKeydown: vi.fn(() => () => {}),
+      readPrefixText: vi.fn(async (pos: { sectionIndex: number }) =>
+        pos.sectionIndex === 0
+          ? { text: ch0Text, sections: [ch0Text] }
+          : { text: `${ch0Text}\n${ch1Text}`, sections: [ch0Text, ch1Text] },
+      ),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    let savedAiSettings: StoredAiSettings | null = {
+      key: 'ai',
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'test-key-mapping-1234',
+      model: 'claude-3-5-haiku-latest',
+      updatedAt: 1,
+    };
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'book-err-map',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ]),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'book-err-map',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(16),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => savedAiSettings),
+      saveAiSettings: vi.fn(async (input) => {
+        savedAiSettings = {
+          ...(savedAiSettings ?? { key: 'ai' as const }),
+          enabled: input.enabled,
+          provider: input.provider,
+          apiKey: input.apiKey === undefined ? (savedAiSettings?.apiKey ?? null) : input.apiKey,
+          model: input.model ?? savedAiSettings?.model ?? 'claude-3-5-haiku-latest',
+          ...(input.localHost ? { localHost: input.localHost } : {}),
+          ...(input.localPort ? { localPort: input.localPort } : {}),
+          ...(input.customBaseUrl ? { customBaseUrl: input.customBaseUrl } : {}),
+          updatedAt: Date.now(),
+        };
+        return savedAiSettings;
+      }),
+      clearAiSettings: vi.fn(async () => {
+        savedAiSettings = null;
+      }),
+      getAiChapterCache: vi.fn(async () => null),
+      saveAiChapterCache: vi.fn(async (input) => ({
+        key: `ai-chapter:${input.bookId}:${input.sectionIndex}:${input.configTag ?? ''}`,
+        recordKind: 'ai-chapter' as const,
+        ...input,
+        updatedAt: 1,
+      })),
+      getAiCorrections: vi.fn(async () => null),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    let nextError: Error | null = null;
+    const suggestStoryAnalysis = vi.fn(async (request: AiStoryAnalysisRequest) => {
+      if (nextError) {
+        throw nextError;
+      }
+      const clara = request.ruleBasedCharacters.find((c) => c.mainName.includes('Clara'));
+      return {
+        provider: savedAiSettings?.provider ?? 'anthropic',
+        model: savedAiSettings?.model ?? 'claude-3-5-haiku-latest',
+        source: 'ai' as const,
+        speakerSuggestions: [],
+        characterSuggestions: clara
+          ? [{ characterId: clara.id, mainName: clara.mainName, descriptionSoFar: 'Waited by the harbor pier.' }]
+          : [],
+      };
+    });
+
+    const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { onLine: true },
+    });
+
+    try {
+      initKathaApp({
+        store,
+        positionStore,
+        aiProviderFactory: () => ({
+          id: savedAiSettings?.provider ?? 'anthropic',
+          displayName: 'Mock AI',
+          suggestStoryAnalysis,
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(capturedLibraryHandlers).toBeDefined();
+      });
+
+      capturedLibraryHandlers!.onReadBook('book-err-map');
+      await vi.waitFor(() => {
+        expect(shownSessions.length).toBeGreaterThan(0);
+      });
+
+      // Chapter 0 succeeds so earlier chapter notes exist
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(suggestStoryAnalysis).toHaveBeenCalledTimes(1);
+      });
+
+      // 1. BAD_KEY maps to 'bad_key' with hasEarlierAiNotes: true
+      nextError = new TextAiProviderError('BAD_KEY', 'Rejected key test-key-mapping-1234', {
+        provider: 'anthropic',
+        status: 401,
+      });
+      currentSectionIndex = 1;
+      capturedRendererOptions?.onPositionChange?.(getPos(1));
+      await vi.waitFor(() => {
+        expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+          enabled: true,
+          requestCount: 1,
+          fallback: 'bad_key',
+          hasEarlierAiNotes: true,
+        });
+      });
+
+      // 2. Selecting a model clears stale fallback before refresh
+      whosWhoOpenState = false;
+      whosWhoPanelMock.setAiStatus.mockClear();
+      await capturedReaderHandlers!.onSelectAiModel?.('claude-sonnet-4-5-20250929');
+      expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+        enabled: true,
+        requestCount: 1,
+        fallback: 'none',
+        hasEarlierAiNotes: false,
+      });
+
+      // 3. RATE_LIMIT maps to 'rate_limit'
+      nextError = new TextAiProviderError('RATE_LIMIT', '429 Too Many Requests', {
+        provider: 'anthropic',
+        status: 429,
+      });
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+          enabled: true,
+          requestCount: 1,
+          fallback: 'rate_limit',
+          hasEarlierAiNotes: false,
+        });
+      });
+
+      // 4. Changing local AI config, provider, custom URL, toggle, and key removal all clear fallback
+      whosWhoOpenState = false;
+      await capturedReaderHandlers!.onSelectAiProvider?.('local');
+      expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+        enabled: true,
+        requestCount: 1,
+        fallback: 'none',
+        hasEarlierAiNotes: false,
+      });
+
+      // Trigger OFFLINE via TextAiProviderError('OFFLINE') and verify local config change clears it
+      nextError = new TextAiProviderError('OFFLINE', 'Connection refused', { provider: 'local' });
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+          enabled: true,
+          requestCount: 1,
+          fallback: 'offline',
+          hasEarlierAiNotes: false,
+        });
+      });
+
+      whosWhoOpenState = false;
+      await capturedReaderHandlers!.onChangeLocalAiConfig?.({ host: '127.0.0.1', port: 1234 });
+      expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+        enabled: true,
+        requestCount: 1,
+        fallback: 'none',
+        hasEarlierAiNotes: false,
+      });
+
+      // Trigger RATE_LIMIT again and verify onSaveCustomAiUrl clears it
+      nextError = new TextAiProviderError('RATE_LIMIT', 'Rate limited', { provider: 'local', status: 429 });
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+          enabled: true,
+          requestCount: 1,
+          fallback: 'rate_limit',
+          hasEarlierAiNotes: false,
+        });
+      });
+
+      whosWhoOpenState = false;
+      await capturedReaderHandlers!.onSaveCustomAiUrl?.('https://custom-ai.example/v1');
+      expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+        enabled: false,
+        requestCount: 1,
+        fallback: 'none',
+        hasEarlierAiNotes: false,
+      });
+    } finally {
+      if (originalNavigatorDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+  });
+
+  it('keeps coalesced inFlightWhosWhoPromise when an earlier superseded run with the same positionKey finishes', async () => {
+    setupControllerDom();
+    whosWhoOpenState = true;
+
+    const ch0Text = 'Clara Vance waited by the harbor pier. "Stay alert," said Clara Vance.';
+    const session = {
+      metadata: { title: 'Harbor Watch', authors: ['Mira Solis'] },
+      sections: [{ index: 0, title: 'Chapter 1', href: 'ch1.xhtml' }],
+      toc: [],
+      sectionCount: 1,
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      typography: DEFAULT_READING_TYPOGRAPHY,
+      currentPosition: () => ({ sectionIndex: 0, characterOffset: ch0Text.length }),
+      goToSection: vi.fn(async () => ({ sectionIndex: 0, characterOffset: ch0Text.length })),
+      goToHref: vi.fn(async () => null),
+      nextSection: vi.fn(async () => null),
+      prevSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      prevPage: vi.fn(async () => null),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      clearSearchHighlights: vi.fn(),
+      setCharacterNames: vi.fn(),
+      onPositionChange: vi.fn(() => () => {}),
+      onContentKeydown: vi.fn(() => () => {}),
+      readPrefixText: vi.fn(async () => ({ text: ch0Text, sections: [ch0Text] })),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    let savedAiSettings: StoredAiSettings = {
+      key: 'ai',
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'test-key-coalesce-1234',
+      model: 'claude-3-5-haiku-latest',
+      updatedAt: 1,
+    };
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'book-coalesce',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ]),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'book-coalesce',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(16),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => savedAiSettings),
+      saveAiSettings: vi.fn(async (input) => {
+        savedAiSettings = {
+          ...savedAiSettings,
+          enabled: input.enabled,
+          provider: input.provider,
+          apiKey: input.apiKey ?? savedAiSettings.apiKey,
+          model: input.model ?? savedAiSettings.model,
+          updatedAt: Date.now(),
+        };
+        return savedAiSettings;
+      }),
+      getAiChapterCache: vi.fn(async () => null),
+      saveAiChapterCache: vi.fn(async (input) => ({
+        key: `ai-chapter:${input.bookId}:${input.sectionIndex}:${input.configTag ?? ''}`,
+        recordKind: 'ai-chapter' as const,
+        ...input,
+        updatedAt: 1,
+      })),
+      getAiCorrections: vi.fn(async () => null),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    const deferredCalls: Array<{
+      resolve: (value: AiStoryAnalysisResponse) => void;
+    }> = [];
+    const suggestStoryAnalysis = vi.fn(
+      () =>
+        new Promise<AiStoryAnalysisResponse>((resolve) => {
+          deferredCalls.push({ resolve });
+        }),
+    );
+
+    const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { onLine: true },
+    });
+
+    try {
+      initKathaApp({
+        store,
+        positionStore,
+        aiProviderFactory: () => ({
+          id: savedAiSettings.provider,
+          displayName: 'Mock AI',
+          suggestStoryAnalysis,
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(capturedLibraryHandlers).toBeDefined();
+      });
+
+      capturedLibraryHandlers!.onReadBook('book-coalesce');
+      await vi.waitFor(() => {
+        expect(shownSessions.length).toBeGreaterThan(0);
+      });
+
+      // Run 1 starts for positionKey with ai=anthropic:claude-3-5-haiku-latest
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(deferredCalls.length).toBe(1);
+      });
+
+      // Disable AI (panel closed so no off-run starts), then immediately re-enable with panel open -> Run 2 starts for the SAME positionKey
+      whosWhoOpenState = false;
+      await capturedReaderHandlers!.onToggleAiEnabled?.(false);
+      whosWhoOpenState = true;
+      await capturedReaderHandlers!.onToggleAiEnabled?.(true);
+      await vi.waitFor(() => {
+        expect(deferredCalls.length).toBe(2);
+      });
+
+      // Now Run 1 resolves and runs its finally block — it must NOT clear Run 2's inFlightWhosWhoPromise
+      deferredCalls[0]!.resolve({
+        provider: 'anthropic',
+        model: 'claude-3-5-haiku-latest',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [],
+      });
+      await new Promise((r) => setTimeout(r, 20));
+
+      // Re-opening Who's who for the same position must coalesce onto Run 2 rather than starting Run 3
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await new Promise((r) => setTimeout(r, 20));
+      expect(suggestStoryAnalysis).toHaveBeenCalledTimes(2);
+
+      // Clean up Run 2
+      deferredCalls[1]!.resolve({
+        provider: 'anthropic',
+        model: 'claude-3-5-haiku-latest',
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [],
+      });
+      await vi.waitFor(() => {
+        expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith({
+          enabled: true,
+          requestCount: 1,
+          fallback: 'none',
+          hasEarlierAiNotes: false,
+        });
+      });
+    } finally {
+      if (originalNavigatorDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
     }
   });
 });
