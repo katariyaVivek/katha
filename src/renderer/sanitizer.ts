@@ -17,6 +17,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 export const STRICT_EPUB_CSP =
   "default-src 'none'; script-src 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; img-src blob: data:; style-src blob:; font-src blob: data:; media-src blob:";
 
+const INTERNAL_KATHA_ATTR_PREFIX = 'data-katha-';
 const INLINE_STYLE_MARKER_ATTR = 'data-katha-style';
 
 const FORBIDDEN_ELEMENTS: ReadonlySet<string> = new Set([
@@ -1880,8 +1881,12 @@ function sanitizeDomTree(doc: Document, options: SanitizeDomOptions): void {
         continue;
       }
 
-      // Strip pre-existing synthetic style markers to avoid collisions with untrusted markup
-      if (attrLocalLower === INLINE_STYLE_MARKER_ATTR) {
+      // Strip all internal Katha attributes (data-katha-*) to prevent untrusted EPUB markup
+      // from spoofing reader stylesheets, character controls, accessibility bindings, or inline style markers
+      if (
+        attrLocalLower.startsWith(INTERNAL_KATHA_ATTR_PREFIX) ||
+        attrNameLower.startsWith(INTERNAL_KATHA_ATTR_PREFIX)
+      ) {
         element.removeAttributeNode(attr);
         continue;
       }
