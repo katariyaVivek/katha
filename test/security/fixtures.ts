@@ -2149,6 +2149,36 @@ export function createSrcsetTrailingCommaSmugglingEpub(): Buffer {
   );
 }
 
+/**
+ * SEC-02 fixture: structurally valid EPUB attempting CSS sanitizer bypasses using unquoted
+ * `url(...)` tokens containing unescaped quotes or parentheses (`<bad-url-token>` per CSS Syntax
+ * Level 3 §§4.3.6 & 4.3.14) before remote `url()`, `data:image/svg+xml`, `image-set()`,
+ * `-webkit-image-set()`, `src()`, `@import`, `expression()`, hex-escaped `\75\72\6c(a')`,
+ * backslash-newline `url(a'\\\n)`, inline `style` attributes, and SVG presentation attributes.
+ */
+export function createCssUnquotedUrlBadTokenBypassEpub(): Buffer {
+  const chapter = wrapChapterXhtml(
+    `<style>
+      .u1 { background: url(a'); background-image: url(https://evil.example/unq-badurl-1.png); }
+      .u2 { background: url(a"); background-image: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxyZWN0IHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIvPjwvc3ZnPg=="); }
+      .u3 { background: url(a'); } .u3b { background-image: image-set("https://evil.example/unq-badurl-imgset.png" 1x); }
+      .u4 { background: url(a'); } .u4b { background-image: -webkit-image-set('https://evil.example/unq-badurl-webkit.png' 1x); }
+      .u5 { background: url(a'); } .u5b { background-image: src("https://evil.example/unq-badurl-src.png"); }
+      .u6 { background: url(a'); } @import "https://evil.example/unq-badurl-import.css";
+      .u7 { background: url(a'); width: expression(alert(1)); }
+      .u8 { background: \\75\\72\\6c(a'); background-image: url("https://evil.example/unq-badurl-hex.png"); }
+      .u9 { background-image: image-set(url(a') 1x, "https://evil.example/unq-badurl-nested.png" 2x); }
+      .u10 { background: url(a'\\\n); background-image: url(https://evil.example/unq-badurl-bsnl.png); }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p class="u1 u2 u3 u3b u4 u4b u5 u5b u6 u7 u8 u9 u10" style="background: url(a'); background-image: url(https://evil.example/unq-badurl-inline.png)">Unquoted CSS url() bad-url-token bypass fixture.</p>
+    <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">
+      <rect width="16" height="16" fill="url(a') url(https://evil.example/unq-badurl-svg.svg#g)" filter="url(a') url('data:image/svg+xml;base64,PHN2Zz4=')" />
+    </svg>`,
+  );
+  return buildZipBuffer(buildMinimalEpubEntries(chapter));
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2629,5 +2659,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Trailing-comma data: URI smuggling remote and SVG data URLs in img srcset, source srcset, and link imagesrcset',
     expectArchiveValid: true,
     build: createSrcsetTrailingCommaSmugglingEpub,
+  },
+  {
+    id: 'css-unquoted-url-bad-token-bypass',
+    invariantId: 'SEC-02',
+    threatCategory: 'Unquoted CSS url(...) bad-url-token quotes desynchronizing same-line remote url(), image-set(), src(), @import, expression(), inline styles, and SVG attributes',
+    expectArchiveValid: true,
+    build: createCssUnquotedUrlBadTokenBypassEpub,
   },
 ];
