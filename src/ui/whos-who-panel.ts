@@ -292,6 +292,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     readonly nameHeading: HTMLHeadingElement;
     readonly selectBtn: HTMLButtonElement;
     readonly relationLinks: HTMLAnchorElement[];
+    readonly removeCharBtn: HTMLButtonElement | null;
+    readonly undoMergeBtn: HTMLButtonElement | null;
+    readonly removeRelBtns: Array<HTMLButtonElement | null>;
   }> = [];
   let renderedSvgNodes: Array<{
     readonly id: string;
@@ -1245,31 +1248,36 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       if (isAiChar || isAiMerged) {
         nameRow.append(createAiBadge(isAiChar ? 'character' : 'character merge'));
       }
+      let removeCharBtn: HTMLButtonElement | null = null;
+      let undoMergeBtn: HTMLButtonElement | null = null;
       if (isAiChar || character.source === 'user') {
-        const removeCharBtn = document.createElement('button');
-        removeCharBtn.type = 'button';
-        removeCharBtn.className = 'whos-who-inline-btn';
-        removeCharBtn.textContent = 'Remove';
-        removeCharBtn.setAttribute('aria-label', `Remove AI character ${character.mainName} from map`);
-        removeCharBtn.addEventListener('click', () => {
+        const removeCharButton = document.createElement('button');
+        removeCharButton.type = 'button';
+        removeCharButton.className = 'whos-who-inline-btn';
+        removeCharButton.textContent = 'Remove';
+        removeCharButton.setAttribute('aria-label', `Remove AI character ${character.mainName} from map`);
+        removeCharButton.addEventListener('click', () => {
           callbacks.onRemoveAiCharacter?.(character);
         });
-        nameRow.append(removeCharBtn);
+        removeCharBtn = removeCharButton;
+        nameRow.append(removeCharButton);
       } else if (isAiMerged) {
-        const undoMergeBtn = document.createElement('button');
-        undoMergeBtn.type = 'button';
-        undoMergeBtn.className = 'whos-who-inline-btn';
-        undoMergeBtn.textContent = 'Undo merge';
-        undoMergeBtn.setAttribute('aria-label', `Undo AI merge for ${character.mainName}`);
-        undoMergeBtn.addEventListener('click', () => {
+        const undoMergeButton = document.createElement('button');
+        undoMergeButton.type = 'button';
+        undoMergeButton.className = 'whos-who-inline-btn';
+        undoMergeButton.textContent = 'Undo merge';
+        undoMergeButton.setAttribute('aria-label', `Undo AI merge for ${character.mainName}`);
+        undoMergeButton.addEventListener('click', () => {
           callbacks.onUndoAiMerge?.(character);
         });
-        nameRow.append(undoMergeBtn);
+        undoMergeBtn = undoMergeButton;
+        nameRow.append(undoMergeButton);
       }
 
       li.append(nameRow);
 
       const relationLinks: HTMLAnchorElement[] = [];
+      const removeRelBtns: Array<HTMLButtonElement | null> = [];
       const relations = character.relations ?? [];
       if (relations.length > 0) {
         const relList = document.createElement('ul');
@@ -1310,23 +1318,26 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           });
 
           relItem.append(relLink);
+          let removeRelBtn: HTMLButtonElement | null = null;
           if (isAiRel) {
             relItem.append(createAiBadge('connection'));
-            const removeRelBtn = document.createElement('button');
-            removeRelBtn.type = 'button';
-            removeRelBtn.className = 'whos-who-inline-btn';
-            removeRelBtn.textContent = 'Remove';
-            removeRelBtn.setAttribute(
+            const removeRelButton = document.createElement('button');
+            removeRelButton.type = 'button';
+            removeRelButton.className = 'whos-who-inline-btn';
+            removeRelButton.textContent = 'Remove';
+            removeRelButton.setAttribute(
               'aria-label',
               `Remove AI connection ${relationText} for ${character.mainName}`,
             );
-            removeRelBtn.addEventListener('click', () => {
+            removeRelButton.addEventListener('click', () => {
               callbacks.onRemoveAiRelation?.(character, relation);
             });
-            relItem.append(removeRelBtn);
+            removeRelBtn = removeRelButton;
+            relItem.append(removeRelButton);
           }
           relList.append(relItem);
           relationLinks.push(relLink);
+          removeRelBtns.push(removeRelBtn);
         }
 
         li.append(relList);
@@ -1344,6 +1355,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         nameHeading,
         selectBtn,
         relationLinks,
+        removeCharBtn,
+        undoMergeBtn,
+        removeRelBtns,
       });
     }
 
@@ -2389,8 +2403,19 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             readonly kind: 'relation' | 'remove-relation';
             readonly relationIndex: number;
           }
-        | { readonly view: 'map'; readonly id: string; readonly kind: 'heading' | 'select' }
-        | { readonly view: 'map'; readonly id: string; readonly kind: 'relation'; readonly relationIndex: number }
+        | {
+            readonly view: 'map';
+            readonly id: string;
+            readonly rowIndex: number;
+            readonly kind: 'heading' | 'select' | 'remove-char' | 'undo-merge';
+          }
+        | {
+            readonly view: 'map';
+            readonly id: string;
+            readonly rowIndex: number;
+            readonly kind: 'relation' | 'remove-relation';
+            readonly relationIndex: number;
+          }
         | null = null;
       if (currentActiveEl) {
         for (let rowIndex = 0; rowIndex < renderedRows.length; rowIndex += 1) {
@@ -2451,18 +2476,38 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           }
         }
         if (!focusedTarget) {
-          for (const row of renderedMapListRows) {
+          for (let rowIndex = 0; rowIndex < renderedMapListRows.length; rowIndex += 1) {
+            const row = renderedMapListRows[rowIndex]!;
             if (currentActiveEl === row.nameHeading) {
-              focusedTarget = { view: 'map', id: row.id, kind: 'heading' };
+              focusedTarget = { view: 'map', id: row.id, rowIndex, kind: 'heading' };
               break;
             }
             if (currentActiveEl === row.selectBtn) {
-              focusedTarget = { view: 'map', id: row.id, kind: 'select' };
+              focusedTarget = { view: 'map', id: row.id, rowIndex, kind: 'select' };
+              break;
+            }
+            if (currentActiveEl === row.removeCharBtn) {
+              focusedTarget = { view: 'map', id: row.id, rowIndex, kind: 'remove-char' };
+              break;
+            }
+            if (currentActiveEl === row.undoMergeBtn) {
+              focusedTarget = { view: 'map', id: row.id, rowIndex, kind: 'undo-merge' };
               break;
             }
             const relIdx = row.relationLinks.indexOf(currentActiveEl as HTMLAnchorElement);
             if (relIdx >= 0) {
-              focusedTarget = { view: 'map', id: row.id, kind: 'relation', relationIndex: relIdx };
+              focusedTarget = { view: 'map', id: row.id, rowIndex, kind: 'relation', relationIndex: relIdx };
+              break;
+            }
+            const removeRelIdx = row.removeRelBtns.indexOf(currentActiveEl as HTMLButtonElement);
+            if (removeRelIdx >= 0) {
+              focusedTarget = {
+                view: 'map',
+                id: row.id,
+                rowIndex,
+                kind: 'remove-relation',
+                relationIndex: removeRelIdx,
+              };
               break;
             }
           }
@@ -2551,13 +2596,30 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               } else {
                 replacement.nameHeading.focus();
               }
+            } else if (focusedTarget.kind === 'remove-relation') {
+              const relRemoveBtn = replacement.removeRelBtns[focusedTarget.relationIndex];
+              if (relRemoveBtn) {
+                relRemoveBtn.focus();
+              } else {
+                replacement.nameHeading.focus();
+              }
             } else if (focusedTarget.kind === 'select') {
               replacement.selectBtn.focus();
+            } else if (focusedTarget.kind === 'remove-char') {
+              (replacement.removeCharBtn ?? replacement.nameHeading).focus();
+            } else if (focusedTarget.kind === 'undo-merge') {
+              (replacement.undoMergeBtn ?? replacement.nameHeading).focus();
             } else {
               replacement.nameHeading.focus();
             }
           } else {
-            heading.focus();
+            const fallbackRow =
+              renderedMapListRows[Math.min(focusedTarget.rowIndex, renderedMapListRows.length - 1)];
+            if (fallbackRow) {
+              fallbackRow.nameHeading.focus();
+            } else {
+              heading.focus();
+            }
           }
         }
       }
