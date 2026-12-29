@@ -867,7 +867,7 @@ img, svg, video {
   max-width: 100%;
   height: auto;
 }
-body[data-katha-horizontal-tb="true"] :is(div, figure, figcaption, table, blockquote, section, aside, p):not([data-katha-non-horizontal="true"]) {
+body[data-katha-horizontal-tb="true"] :is(div, figure, figcaption, table, blockquote, section, aside, p, pre):not([data-katha-non-horizontal="true"]) {
   max-width: 100%;
   box-sizing: border-box;
 }
@@ -881,6 +881,14 @@ body[data-katha-horizontal-tb="true"] table:not([data-katha-non-horizontal="true
   white-space: normal !important;
   overflow-wrap: anywhere;
   box-sizing: border-box;
+}
+body[data-katha-horizontal-tb="true"] pre:not([data-katha-non-horizontal="true"]) {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
+}
+body[data-katha-horizontal-tb="true"] pre:not([data-katha-non-horizontal="true"]) :is(code, samp, kbd):not([data-katha-non-horizontal="true"]) {
+  white-space: pre-wrap !important;
+  overflow-wrap: anywhere;
 }
 :focus-visible {
   outline: 2px solid currentColor;

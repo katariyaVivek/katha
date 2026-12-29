@@ -577,6 +577,99 @@ describe('no-spoiler property for character discovery', () => {
     expect(fullAnalysis.quotations[1]!.speaker).toBe('Julian Novak');
   });
 
+  it('retains a corroborated full name for bare-given clusters even when bare mentions exceed 8x', () => {
+    const bareMentions = Array.from(
+      { length: 40 },
+      (_, idx) => `Clara checked instrument ${idx + 1} on the deck.`,
+    ).join(' ');
+    const text = [
+      'Clara Vance arrived at the observatory. Clara Vance opened the charts.',
+      'Clara Vance adjusted the lens. Clara Vance recorded the bearing.',
+      bareMentions,
+      '"The compass is steady," said Clara.',
+    ].join(' ');
+
+    const analysis = analyzeStory({ text });
+    expect(analysis.quotations).toHaveLength(1);
+    expect(analysis.quotations[0]!.speaker).toBe('Clara Vance');
+  });
+
+  it('upgrades Title + Surname speaker names when a matching full name was established first, without hijacking prior titled-surname clusters', () => {
+    const establishedFirst = [
+      'Julian Novak unlocked the boathouse. Julian Novak inspected the hull.',
+      'Mr. Novak checked the oars. Mr. Novak coiled the rope. Mr. Novak tested the rudder.',
+      'Mr. Novak checked the tide. Mr. Novak lit the lantern. Mr. Novak watched the pier.',
+      '"We depart at dawn," said Mr. Novak.',
+    ].join(' ');
+
+    const upgradedAnalysis = analyzeStory({ text: establishedFirst });
+    expect(upgradedAnalysis.quotations).toHaveLength(1);
+    expect(upgradedAnalysis.quotations[0]!.speaker).toBe('Julian Novak');
+
+    const titledFirst = [
+      'Mr. Mercer arrived at the hall. Mr. Mercer read the telegram. Mr. Mercer checked his watch.',
+      'Mr. Mercer paced the gallery. Mr. Mercer opened the ledger.',
+      'Arthur Mercer stood by the hearth. Arthur Mercer signed the note.',
+      '"Stay here until noon," said Mr. Mercer.',
+    ].join(' ');
+
+    const preservedAnalysis = analyzeStory({ text: titledFirst });
+    expect(preservedAnalysis.quotations).toHaveLength(1);
+    expect(preservedAnalysis.quotations[0]!.speaker).toBe('Mr. Mercer');
+  });
+
+  it('upgrades bare-surname clusters at two corroborated full-name mentions when introduced first and ignores single uncorroborated mentions', () => {
+    const corroborated = [
+      'Julian Novak unlocked the gate. Julian Novak stepped onto the quay.',
+      'Novak checked the barometer. Novak adjusted the lens. Novak read the dial.',
+      'Novak noted the wind. Novak marked the chart. Novak closed the log.',
+      '"Check the lantern," said Novak.',
+    ].join(' ');
+
+    const corroboratedAnalysis = analyzeStory({ text: corroborated });
+    expect(corroboratedAnalysis.quotations).toHaveLength(1);
+    expect(corroboratedAnalysis.quotations[0]!.speaker).toBe('Julian Novak');
+
+    const singleMention = [
+      'Julian Novak unlocked the gate.',
+      'Novak checked the barometer. Novak adjusted the lens. Novak read the dial.',
+      'Novak noted the wind. Novak marked the chart. Novak closed the log.',
+      '"Check the lantern," said Novak.',
+    ].join(' ');
+
+    const singleAnalysis = analyzeStory({ text: singleMention });
+    expect(singleAnalysis.quotations).toHaveLength(1);
+    expect(singleAnalysis.quotations[0]!.speaker).toBe('Novak');
+  });
+
+  it('maintains strict causal prefix invariance across bare-given and titled-surname full-name upgrades', () => {
+    const segments = [
+      'Clara arrived at the lighthouse and Clara lit the stove. ',
+      '"The fog is lifting," said Clara. ',
+      'Clara Vance checked the chart. Clara Vance wound the clock. Clara Vance noted the tide. ',
+      '"The beacon is ready," said Clara. ',
+      'Clara watched the harbor. Clara trimmed the wick. Clara closed the shutter. ',
+      '"All lamps are burning," said Clara.',
+    ];
+    const fullText = segments.join('');
+    const fullAnalysis = analyzeStory({ text: fullText });
+
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixAnalysis = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixAnalysis.quotations.length; i += 1) {
+        expect(fullAnalysis.quotations[i]).toEqual(prefixAnalysis.quotations[i]);
+      }
+    }
+
+    expect(fullAnalysis.quotations.map((q) => q.speaker)).toEqual([
+      'Clara',
+      'Clara Vance',
+      'Clara Vance',
+    ]);
+  });
+
   it('keeps opposite-gender titled clusters separate from untitled full names across Mr., Mrs., Miss, Lady, and Ms.', () => {
     const text = [
       'Mr. Vance waited on the porch while Clara Vance read by the lamp.',
