@@ -110,10 +110,12 @@ describe('slugToTitle and CSV/alias helpers', () => {
     expect(isDistinctiveSingleWordAlias('chapter')).toBe(false); // lowercase
   });
 
-  it('identifies strict lexicon and data paths across src/analysis/ and structured data extensions', () => {
+  it('identifies strict lexicon and data paths across src/analysis/, src/ai/, and structured data extensions', () => {
     expect(isStrictLexiconPath('src/analysis/resources.ts')).toBe(true);
     expect(isStrictLexiconPath('src/analysis/characters.ts')).toBe(true);
     expect(isStrictLexiconPath('src/analysis/nested/lexicon.ts')).toBe(true);
+    expect(isStrictLexiconPath('src/ai/story-refinement.ts')).toBe(true);
+    expect(isStrictLexiconPath('src/ai/nested/prompt.ts')).toBe(true);
     expect(isStrictLexiconPath('public/manifest.json')).toBe(true);
     expect(isStrictLexiconPath('src/data/names.csv')).toBe(true);
     expect(isStrictLexiconPath('src/data/names.tsv')).toBe(true);
@@ -560,7 +562,7 @@ describe('dynamic PDNC corpus mode', () => {
     expect(cleanResult.violations).toEqual([]);
 
     // 2. Long aliases (including hyphenated, apostrophe, accented) fail in lowercase anywhere;
-    //    short aliases fail in TitleCase in general files and in lowercase inside src/analysis/ and data files.
+    //    short aliases fail in TitleCase in general files and in lowercase inside src/analysis/, src/ai/, and data files.
     writeFixtureFile(
       rootDir,
       'src/ui/leaked-general.ts',
@@ -572,6 +574,11 @@ describe('dynamic PDNC corpus mode', () => {
         'export const e = "Orlov";',
         'export const f = "corvus";', // lowercase short alias in general file is allowed
       ].join('\n'),
+    );
+    writeFixtureFile(
+      rootDir,
+      'src/ai/story-prompt.ts',
+      'export const promptHint = "orlov and vesper";\n',
     );
     writeFixtureFile(
       rootDir,
@@ -592,6 +599,18 @@ describe('dynamic PDNC corpus mode', () => {
     });
 
     expect(leakResult.violations).toEqual([
+      expect.objectContaining({
+        file: 'src/ai/story-prompt.ts',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'orlov',
+      }),
+      expect.objectContaining({
+        file: 'src/ai/story-prompt.ts',
+        line: 1,
+        rule: 'pdnc-character-alias',
+        match: 'vesper',
+      }),
       expect.objectContaining({
         file: 'src/analysis/characters.ts',
         line: 1,
