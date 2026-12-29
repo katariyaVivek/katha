@@ -2016,4 +2016,45 @@ describe("Who's who panel", () => {
 
     expect(dom.wasInnerHtmlAssigned()).toBe(false);
   });
+
+  it('toggles aria-live on #whos-who-loading and #whos-who-ai-status via setPoliteAnnouncementsSuppressed without hiding visual updates', () => {
+    installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const root = panel.root as unknown as StubElement;
+    const loadingEl = panel.loadingState as unknown as StubElement;
+    const aiStatusEl = findElementsByTag(root, 'P').find((el) => el.id === 'whos-who-ai-status')!;
+
+    expect(aiStatusEl).toBeDefined();
+    expect(loadingEl.attributes['role']).toBe('status');
+    expect(loadingEl.attributes['aria-live']).toBe('polite');
+    expect(aiStatusEl.attributes['role']).toBe('status');
+    expect(aiStatusEl.attributes['aria-live']).toBe('polite');
+
+    // Suppress polite announcements while read-aloud is speaking
+    panel.setPoliteAnnouncementsSuppressed?.(true);
+    expect(loadingEl.attributes['aria-live']).toBe('off');
+    expect(aiStatusEl.attributes['aria-live']).toBe('off');
+
+    // Visual loading and AI status updates still render normally while suppressed
+    panel.setLoading(true);
+    expect(loadingEl.hidden).toBe(false);
+    expect(loadingEl.textContent).toContain('Finding characters');
+    expect(loadingEl.attributes['aria-live']).toBe('off');
+
+    panel.setAiStatus?.({
+      enabled: true,
+      requestCount: 1,
+      fallback: 'none',
+    });
+    expect(aiStatusEl.hidden).toBe(false);
+    expect(aiStatusEl.textContent).toBe('AI on · 1 request');
+    expect(aiStatusEl.attributes['aria-live']).toBe('off');
+
+    // Restore polite announcements when speech stops
+    panel.setPoliteAnnouncementsSuppressed?.(false);
+    expect(loadingEl.attributes['aria-live']).toBe('polite');
+    expect(aiStatusEl.attributes['aria-live']).toBe('polite');
+    expect(loadingEl.hidden).toBe(false);
+    expect(aiStatusEl.hidden).toBe(false);
+  });
 });
