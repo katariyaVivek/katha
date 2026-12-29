@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TOC_LIMITS, type SectionInfo, type TocItem } from '../renderer';
-import { findActiveTocHref, renderTocList, stripHrefFragment } from './toc-panel';
+import { createTocPanel, findActiveTocHref, renderTocList, stripHrefFragment } from './toc-panel';
 
 const sections: readonly SectionInfo[] = [
   { index: 0, id: 'OEBPS/ch1.xhtml', href: 'OEBPS/ch1.xhtml', title: 'Chapter 1', linear: true },
@@ -141,6 +141,69 @@ describe('renderTocList defensive DOM bounds', () => {
       renderTocList(deepRoot as unknown as HTMLOListElement, [deep], () => {});
       expect(measureOlDepth(deepRoot)).toBe(TOC_LIMITS.maxDepth);
       expect(countListItems(deepRoot)).toBe(TOC_LIMITS.maxDepth);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('createTocPanel', () => {
+  it('marks #toc-heading programmatically focusable and focuses it via focusHeading()', () => {
+    let activeElement: StubElement | null = null;
+    class StubElement {
+      readonly tagName: string;
+      id = '';
+      className = '';
+      type = '';
+      textContent = '';
+      value = '';
+      htmlFor = '';
+      placeholder = '';
+      hidden = false;
+      tabIndex = 0;
+      readonly attributes: Record<string, string> = {};
+      readonly dataset: Record<string, string> = {};
+      readonly children: StubElement[] = [];
+      constructor(tagName: string) {
+        this.tagName = tagName;
+      }
+      setAttribute(name: string, value: string): void {
+        this.attributes[name] = value;
+      }
+      getAttribute(name: string): string | null {
+        return name in this.attributes ? (this.attributes[name] ?? null) : null;
+      }
+      removeAttribute(name: string): void {
+        delete this.attributes[name];
+      }
+      append(...nodes: StubElement[]): void {
+        this.children.push(...nodes);
+      }
+      replaceChildren(...nodes: StubElement[]): void {
+        this.children.length = 0;
+        this.children.push(...nodes);
+      }
+      addEventListener(): void {}
+      focus(): void {
+        activeElement = this;
+      }
+    }
+
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => new StubElement(tag),
+    });
+
+    try {
+      const panel = createTocPanel();
+      const root = panel.root as unknown as StubElement;
+      const heading = root.children.find((child) => child.tagName === 'h2');
+
+      expect(heading).toBeDefined();
+      expect(heading?.id).toBe('toc-heading');
+      expect(heading?.tabIndex).toBe(-1);
+
+      panel.focusHeading();
+      expect(activeElement).toBe(heading);
     } finally {
       vi.unstubAllGlobals();
     }
