@@ -576,8 +576,8 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     const typoSnapshot = await typographyPanel.ariaSnapshot();
     expect(typoSnapshot).toContain('combobox "Theme"');
     expect(typoSnapshot).toContain('combobox "Font"');
-    expect(typoSnapshot).toContain('button "Decrease font size"');
-    expect(typoSnapshot).toContain('button "Increase font size"');
+    expect(typoSnapshot).toContain('button "A- Decrease font size"');
+    expect(typoSnapshot).toContain('button "A+ Increase font size"');
     expect(typoSnapshot).toContain('combobox "Line spacing"');
     expect(typoSnapshot).toContain('combobox "Margins"');
     expect(typoSnapshot).toContain('button "Reset defaults"');

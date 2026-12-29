@@ -321,4 +321,48 @@ describe('createBottomSheet', () => {
     expect(preventDefault2).toHaveBeenCalledTimes(1);
     expect(getActiveElement()).toBe(sheet.expandButton);
   });
+
+  it('includes visible text at the start of #bottom-sheet-expand aria-label in collapsed and expanded states across toggles and reopens', () => {
+    const { createStubElement } = installStubDom();
+    const panelEl = createStubElement('aside');
+    const sheet = createBottomSheet({
+      getBackgroundElements: () => [],
+      onRequestClose: () => undefined,
+    });
+
+    const assertCollapsed = () => {
+      expect(sheet.isExpanded()).toBe(false);
+      expect(sheet.expandButton.textContent).toBe('Expand');
+      expect(sheet.expandButton.getAttribute('aria-label')).toBe('Expand sheet');
+      expect(sheet.expandButton.getAttribute('aria-label')?.startsWith(sheet.expandButton.textContent ?? '')).toBe(
+        true,
+      );
+    };
+
+    const assertExpanded = () => {
+      expect(sheet.isExpanded()).toBe(true);
+      expect(sheet.expandButton.textContent).toBe('Half');
+      expect(sheet.expandButton.getAttribute('aria-label')).toBe('Half sheet height');
+      expect(sheet.expandButton.getAttribute('aria-label')?.startsWith(sheet.expandButton.textContent ?? '')).toBe(
+        true,
+      );
+    };
+
+    sheet.open(panelEl as unknown as HTMLElement, 'Reading settings', () => undefined);
+    assertCollapsed();
+
+    (sheet.expandButton as unknown as StubElement).dispatch('click');
+    assertExpanded();
+
+    (sheet.expandButton as unknown as StubElement).dispatch('click');
+    assertCollapsed();
+
+    // Expand, close, and reopen -> resets to collapsed state with matching label
+    (sheet.expandButton as unknown as StubElement).dispatch('click');
+    assertExpanded();
+
+    sheet.close();
+    sheet.open(panelEl as unknown as HTMLElement, 'Reading settings', () => undefined);
+    assertCollapsed();
+  });
 });

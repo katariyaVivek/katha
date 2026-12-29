@@ -1702,5 +1702,40 @@ describe('ReaderView.handleContentKeydown', () => {
       vi.useRealTimers();
     }
   });
+
+  it('uses native visible text without an overriding aria-label on #reader-chrome-toggle in both states', () => {
+    const dom = installStubDom({ width: 1280, height: 800 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const chromeToggle = dom.elementsById.get('reader-chrome-toggle')!;
+    expect(chromeToggle.textContent).toBe('Hide controls');
+    expect(chromeToggle.getAttribute('aria-label')).toBeNull();
+    expect(chromeToggle.getAttribute('aria-pressed')).toBe('false');
+
+    const session = createFakeSession('paginated');
+    readerView.showSession(session);
+    expect(chromeToggle.hidden).toBe(false);
+    expect(chromeToggle.textContent).toBe('Hide controls');
+    expect(chromeToggle.getAttribute('aria-label')).toBeNull();
+    expect(chromeToggle.getAttribute('aria-pressed')).toBe('false');
+
+    // Click to hide controls -> native text updates to 'Show controls' with no aria-label override
+    chromeToggle.listeners.click?.[0]?.({});
+    expect(chromeToggle.textContent).toBe('Show controls');
+    expect(chromeToggle.getAttribute('aria-label')).toBeNull();
+    expect(chromeToggle.getAttribute('aria-pressed')).toBe('true');
+
+    // Click again to show controls -> native text returns to 'Hide controls' with no aria-label override
+    chromeToggle.listeners.click?.[0]?.({});
+    expect(chromeToggle.textContent).toBe('Hide controls');
+    expect(chromeToggle.getAttribute('aria-label')).toBeNull();
+    expect(chromeToggle.getAttribute('aria-pressed')).toBe('false');
+  });
 });
 
