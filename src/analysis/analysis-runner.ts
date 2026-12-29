@@ -1,3 +1,4 @@
+import { lazyImport } from '../ui/lazy-import';
 import type {
   AnalysisWorkerRequest,
   AnalysisWorkerResponse,
@@ -148,7 +149,7 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
           options?.prefixSections !== undefined && options?.sectionInfos !== undefined;
 
         if (!shouldAssembleArtifacts) {
-          void import('./index').then(
+          void lazyImport(() => import('./index')).then(
             ({ analyzeStory }) => {
               if (destroyed) {
                 reject(new Error('StoryAnalysisRunner has been destroyed.'));
@@ -179,10 +180,10 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
         }
 
         void Promise.all([
-          import('./index'),
-          import('./chapters'),
-          import('./whos-who'),
-          import('./timeline'),
+          lazyImport(() => import('./index')),
+          lazyImport(() => import('./chapters')),
+          lazyImport(() => import('./whos-who')),
+          lazyImport(() => import('./timeline')),
         ]).then(
           ([
             { analyzeStoryWithQuotations },

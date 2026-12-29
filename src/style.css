@@ -1527,6 +1527,15 @@ main#app:focus-visible {
   display: none;
 }
 
+.ai-test-reload-button {
+  margin-top: 0.35rem;
+  align-self: flex-start;
+}
+
+.ai-test-reload-button[hidden] {
+  display: none;
+}
+
 .ai-test-error {
   margin-top: 0.3rem;
 }
