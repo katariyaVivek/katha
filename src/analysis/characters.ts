@@ -749,10 +749,12 @@ function chooseClusterMainName(cluster: CharacterCluster): string {
   }
   if (!freqBest) return '';
 
-  // Upgrade ambiguous bare surnames, generic role phrases, or bare single-word surfaces
-  // when a corroborated untitled full name with a known given name (e.g. "Clara Vance",
-  // "Julian Novak") is established in the text read so far.
+  // Upgrade ambiguous bare surnames, titled surnames, generic role phrases, or bare single-word surfaces
+  // when a corroborated untitled full name (e.g. "Clara Vance", "Julian Novak") is established
+  // in the text read so far.
   const freqLower = freqBest.display.toLowerCase();
+  const freqWords = freqLower.split(' ');
+  const freqLastWord = freqWords[freqWords.length - 1] ?? '';
   const isBareSurname =
     freqBest.wordCount === 1 &&
     !freqBest.hasTitle &&
@@ -760,8 +762,15 @@ function chooseClusterMainName(cluster: CharacterCluster): string {
     !freqBest.isRolePhrase &&
     cluster.surnames.has(freqLower) &&
     !cluster.givens.has(freqLower);
+  const isTitledSurname =
+    freqBest.hasTitle &&
+    !freqBest.hasFullName &&
+    !freqBest.isRolePhrase &&
+    cluster.surnames.has(freqLastWord) &&
+    !cluster.givens.has(freqLastWord);
   const canUpgradeToFullName =
     isBareSurname ||
+    isTitledSurname ||
     freqBest.isRolePhrase ||
     (freqBest.wordCount === 1 && !freqBest.hasTitle && !freqBest.hasFullName);
 
@@ -780,13 +789,17 @@ function chooseClusterMainName(cluster: CharacterCluster): string {
       const secondWord = entryWords[1] ?? '';
       if (isVocativeLeadIn(firstWord) || STOPWORDS.has(firstWord)) continue;
       const knownGiven = isKnownGivenWord(firstWord);
-      if (!isBareSurname && !freqBest.isRolePhrase) {
+      if (!isBareSurname && !isTitledSurname && !freqBest.isRolePhrase) {
         if (firstWord !== freqLower) continue;
-        if (entry.count < 4 || entry.count * 8 < freqBest.count || !knownGiven) continue;
+        if (entry.count < 3 || !knownGiven) continue;
       } else if (isBareSurname) {
         if (secondWord !== freqLower) continue;
         if (cluster.givens.size > 1) continue;
-        if (entry.count < 5) continue;
+        if (entry.count < 4 && entry.firstOrder >= freqBest.firstOrder) continue;
+      } else if (isTitledSurname) {
+        if (secondWord !== freqLastWord) continue;
+        if (cluster.givens.size > 1) continue;
+        if (!knownGiven || entry.firstOrder >= freqBest.firstOrder) continue;
       } else {
         if (!knownGiven && entry.count < 3) continue;
       }

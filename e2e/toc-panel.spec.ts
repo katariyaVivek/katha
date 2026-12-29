@@ -340,21 +340,11 @@ test.describe('table of contents disclosure panel', () => {
     await page.keyboard.press('Enter');
     await expect(tocToggle).toHaveAttribute('aria-expanded', 'true');
     await expect(tocNav).toBeVisible();
+    await expect(page.locator('#toc-heading')).toBeFocused();
 
-    // Tab forward until focus enters a TOC button
-    let reachedTocButton = false;
-    for (let i = 0; i < 10; i += 1) {
-      await page.keyboard.press('Tab');
-      const inToc = await page.evaluate(() => {
-        const panel = document.getElementById('toc-panel');
-        return Boolean(panel && document.activeElement && panel.contains(document.activeElement));
-      });
-      if (inToc) {
-        reachedTocButton = true;
-        break;
-      }
-    }
-    expect(reachedTocButton, 'Expected Tab to move focus into the TOC panel').toBe(true);
+    // A single Tab from #toc-heading moves directly to #toc-tab-contents
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#toc-tab-contents')).toBeFocused();
 
     // Press Escape to dismiss panel and return focus to Table of contents toggle button
     await page.keyboard.press('Escape');
