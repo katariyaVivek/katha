@@ -1501,13 +1501,11 @@ export function createReaderView(
           : 0;
     };
 
-    const handleRendererScroll = (): void => {
+    const handleRendererScroll = (event?: Event): void => {
       const offset = readRendererScrollOffset();
-      if (
-        currentSession !== null &&
-        isPaginatedNavigation(currentSession) &&
-        Date.now() < suppressRelocateAutoHideUntil
-      ) {
+      const userInitiated =
+        (event as CustomEvent<{ userInitiated?: boolean }> | undefined)?.detail?.userInitiated === true;
+      if (!userInitiated && currentSession !== null && Date.now() < suppressRelocateAutoHideUntil) {
         mobileChrome.setInitialScrollOffset(offset);
         return;
       }
@@ -2382,7 +2380,7 @@ export function createReaderView(
     tocPanel.setPageList(session.pageList ?? []);
     tocPanel.setActiveTab('contents');
     lastTrackedPosition = null;
-    suppressRelocateAutoHideUntil = 0;
+    suppressRelocateAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     mobileChrome.resetForSession();
     attachActiveRendererChromeListeners();
     updateSectionControls(session, session.currentPosition());

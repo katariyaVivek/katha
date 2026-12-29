@@ -30,6 +30,7 @@ interface StubElement {
   };
   readonly dataset: Record<string, string>;
   readonly children: StubElement[];
+  readonly firstElementChild: StubElement | null;
   parentNode: StubElement | null;
   readonly attributes: Record<string, string>;
   readonly listeners: Record<string, Array<(...args: unknown[]) => void>>;
@@ -47,6 +48,7 @@ interface StubElement {
   remove(): void;
   replaceChildren(...nodes: StubElement[]): void;
   addEventListener(event: string, listener: (...args: unknown[]) => void): void;
+  removeEventListener(event: string, listener: (...args: unknown[]) => void): void;
   querySelectorAll(): StubElement[];
   contains(node: unknown): boolean;
   focus(): void;
@@ -102,6 +104,9 @@ function installStubDom(viewport: { width?: number; height?: number } = {}): {
       },
       dataset: {},
       children: [],
+      get firstElementChild(): StubElement | null {
+        return el.children[0] ?? null;
+      },
       parentNode: null,
       attributes: {},
       listeners: {},
@@ -191,6 +196,14 @@ function installStubDom(viewport: { width?: number; height?: number } = {}): {
       },
       addEventListener(event: string, listener: (...args: unknown[]) => void) {
         (el.listeners[event] ??= []).push(listener);
+      },
+      removeEventListener(event: string, listener: (...args: unknown[]) => void) {
+        const list = el.listeners[event];
+        if (!list) return;
+        const idx = list.indexOf(listener);
+        if (idx >= 0) {
+          list.splice(idx, 1);
+        }
       },
       querySelectorAll() {
         return [];
@@ -1547,6 +1560,65 @@ describe('ReaderView.handleContentKeydown', () => {
     readerView.setReadAloudState('playing');
     expect(controlsBar.hidden).toBe(false);
     expect(settingsToggle.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('suppresses scrolled mobile chrome auto-hide during initial session-open restore and re-baselines offset', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const dom = installStubDom({ width: 360, height: 640 });
+      const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+        onBackToLibrary: vi.fn(),
+        onLayoutChange: vi.fn(),
+        onNavigatePrevious: vi.fn(),
+        onNavigateNext: vi.fn(),
+        onSelectTocItem: vi.fn(),
+      });
+
+      const readerViewEl = dom.elementsById.get('reader-view')!;
+      const viewportEl = dom.elementsById.get('reader-viewport')!;
+      const rendererEl = document.createElement('foliate-paginator') as unknown as StubElement & {
+        start: number;
+      };
+      rendererEl.start = 0;
+      viewportEl.append(rendererEl);
+
+      const session = createFakeSession('scrolled');
+      readerView.showSession(session);
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(false);
+
+      // Programmatic scroll restore during the 300ms suppression window re-baselines offset without hiding chrome
+      vi.advanceTimersByTime(50);
+      rendererEl.start = 45;
+      rendererEl.listeners.scroll?.[0]?.({});
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(false);
+
+      // After the suppression window expires, a small downward scroll (< 16px from re-baselined 45px) keeps chrome visible
+      vi.advanceTimersByTime(300);
+      rendererEl.start = 55;
+      rendererEl.listeners.scroll?.[0]?.({});
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(false);
+
+      // Continuing downward past the 16px threshold from the re-baselined 45px hides chrome
+      rendererEl.start = 70;
+      rendererEl.listeners.scroll?.[0]?.({});
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(true);
+
+      // Scrolling back up past the threshold reveals chrome again
+      rendererEl.start = 40;
+      rendererEl.listeners.scroll?.[0]?.({});
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(false);
+
+      // Re-opening a session arms suppression again, while an explicit userInitiated scroll still hides chrome immediately
+      rendererEl.start = 0;
+      readerView.showSession(session);
+      vi.advanceTimersByTime(50);
+      rendererEl.start = 180;
+      rendererEl.listeners.scroll?.[0]?.({ detail: { userInitiated: true } });
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

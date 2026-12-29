@@ -579,4 +579,47 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
       /Configure an image API key in Reading settings under AI and Illustrations/i,
     );
   });
+
+  for (const vp of [
+    { name: '360x640 portrait', width: 360, height: 640 },
+    { name: '640x360 landscape', width: 640, height: 360 },
+  ]) {
+    test(`keeps mobile chrome visible when reopening a book from Library in scrolled layout at ${vp.name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await openMobileBook(page);
+
+      const readerView = page.locator('#reader-view');
+      const topBar = page.locator('.reader-toolbar');
+      const floatingBar = page.locator('#reader-floating-bar');
+
+      // Wait for initial relocate/position save, then return to Library
+      await page.waitForTimeout(350);
+      await page.getByRole('button', { name: 'Back to library' }).click();
+      await expect(page.locator('#book-list')).toContainText('The Lantern Harbor');
+
+      // Reopen the saved book and allow foliate-paginator restore events to settle
+      await page.getByRole('button', { name: 'Read The Lantern Harbor' }).click();
+      await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+      await waitForChapterFrame(page, 'Paragraph 1: The harbor bells');
+      await page.waitForTimeout(350);
+
+      await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+      await expect(topBar).toBeVisible();
+      await expect(floatingBar).toBeVisible();
+      const reopenedStyle = await page.evaluate(() => ({
+        topOpacity: Number.parseFloat(getComputedStyle(document.querySelector('.reader-toolbar')!).opacity),
+        barOpacity: Number.parseFloat(getComputedStyle(document.getElementById('reader-floating-bar')!).opacity),
+        barPointerEvents: getComputedStyle(document.getElementById('reader-floating-bar')!).pointerEvents,
+      }));
+      expect(reopenedStyle.topOpacity).toBe(1);
+      expect(reopenedStyle.barOpacity).toBe(1);
+      expect(reopenedStyle.barPointerEvents).not.toBe('none');
+
+      // Subsequent intentional downward scroll after the restore window still auto-hides chrome
+      await scrollPaginatorBy(page, 180);
+      await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+    });
+  }
 });
