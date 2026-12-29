@@ -224,6 +224,7 @@ export interface TocPanel {
   setPageList(items: readonly PageListItem[], activeHref?: string | null): void;
   setActivePageHref(href: string | null): void;
   focusHeading(): void;
+  setPageJumpError(message: string | null): void;
   focusPageJumpInput(): void;
   clear(): void;
   containsTarget(target: EventTarget | null): boolean;
@@ -365,6 +366,7 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
   pageJumpInput.type = 'text';
   pageJumpInput.className = 'search-input page-jump-input';
   pageJumpInput.setAttribute('autocomplete', 'off');
+  pageJumpInput.setAttribute('aria-describedby', 'page-jump-error');
   pageJumpInput.placeholder = 'e.g. 12';
 
   const pageJumpSubmit = document.createElement('button');
@@ -373,8 +375,14 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
   pageJumpSubmit.className = 'button page-jump-submit';
   pageJumpSubmit.textContent = 'Go';
 
+  const pageJumpError = document.createElement('p');
+  pageJumpError.id = 'page-jump-error';
+  pageJumpError.className = 'ai-key-error page-jump-error';
+  pageJumpError.setAttribute('role', 'alert');
+  pageJumpError.hidden = true;
+
   pageJumpControls.append(pageJumpInput, pageJumpSubmit);
-  pageJumpForm.append(pageJumpLabel, pageJumpControls);
+  pageJumpForm.append(pageJumpLabel, pageJumpControls, pageJumpError);
 
   const pageListEl = document.createElement('ol');
   pageListEl.id = 'page-list';
@@ -395,9 +403,25 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
     return tabs;
   };
 
+  const setPageJumpError = (message: string | null): void => {
+    const trimmed = message?.trim() ?? '';
+    if (trimmed.length === 0) {
+      pageJumpError.textContent = '';
+      pageJumpError.hidden = true;
+      pageJumpInput.removeAttribute('aria-invalid');
+      return;
+    }
+    pageJumpError.textContent = trimmed;
+    pageJumpError.hidden = false;
+    pageJumpInput.setAttribute('aria-invalid', 'true');
+  };
+
   const setActiveTab = (nextTab: TocPanelTab, options?: { readonly focusTab?: boolean }): void => {
     const targetTab: TocPanelTab = nextTab === 'pages' && !hasPages ? 'contents' : nextTab;
     activeTab = targetTab;
+    if (targetTab !== 'pages') {
+      setPageJumpError(null);
+    }
 
     const pairs: Array<{ tab: TocPanelTab; button: HTMLButtonElement; panel: HTMLDivElement }> = [
       { tab: 'contents', button: contentsTab, panel: contentsPanel },
@@ -453,6 +477,12 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
   });
   nextHeadingBtn.addEventListener('click', () => {
     callbacks.onNextHeading?.();
+  });
+
+  pageJumpInput.addEventListener('input', () => {
+    if (!pageJumpError.hidden || pageJumpInput.hasAttribute('aria-invalid')) {
+      setPageJumpError(null);
+    }
   });
 
   pageJumpForm.addEventListener('submit', (event) => {
@@ -544,6 +574,9 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
     list,
     setHidden(hidden: boolean): void {
       root.hidden = hidden;
+      if (hidden) {
+        setPageJumpError(null);
+      }
     },
     getActiveTab: () => activeTab,
     setActiveTab,
@@ -555,6 +588,7 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
     focusHeading(): void {
       heading.focus();
     },
+    setPageJumpError,
     focusPageJumpInput(): void {
       pageJumpInput.focus();
     },
@@ -564,6 +598,7 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
       headingsEmpty.hidden = true;
       pageListEl.replaceChildren();
       pageJumpInput.value = '';
+      setPageJumpError(null);
       hasPages = false;
       activePageHref = null;
       pagesTab.hidden = true;

@@ -133,6 +133,7 @@ let bookmarksPanelMock = {
 };
 let tocPanelMock = {
   setActivePageHref: vi.fn(),
+  setPageJumpError: vi.fn(),
   focusPageJumpInput: vi.fn(),
 };
 let whosWhoPanelMock = {
@@ -1846,9 +1847,11 @@ describe('initKathaApp search coordination', () => {
         expect(readPrefixTextSpy).toHaveBeenCalledWith({ sectionIndex: 1, characterOffset: 50 });
       });
 
-      // 4. Go to page N -> refreshes Who's who back to Page 1
+      // 4. Go to page N -> clears any inline page-jump error and refreshes Who's who back to Page 1
       readPrefixTextSpy.mockClear();
+      tocPanelMock.setPageJumpError.mockClear();
       capturedReaderHandlers!.onJumpToPageQuery?.('1');
+      expect(tocPanelMock.setPageJumpError).toHaveBeenCalledWith(null);
       await vi.waitFor(() => {
         expect(readPrefixTextSpy).toHaveBeenCalledWith({ sectionIndex: 0, characterOffset: 10 });
       });
@@ -2146,13 +2149,19 @@ describe('initKathaApp search coordination', () => {
       mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'chapter1.xhtml#s1' });
       expect(suppressionStates.at(-1)).toBe(true);
 
-      // 1. Empty print page query announces validation error even while playing
+      // 1. Empty print page query announces validation error and sets inline page-jump error even while playing
+      tocPanelMock.setPageJumpError.mockClear();
+      tocPanelMock.focusPageJumpInput.mockClear();
       capturedReaderHandlers!.onJumpToPageQuery?.('   ');
       expect(statusCalls).toContain('Enter a print page number or label.');
+      expect(tocPanelMock.setPageJumpError).toHaveBeenCalledWith('Enter a print page number or label.');
+      expect(tocPanelMock.focusPageJumpInput).toHaveBeenCalledTimes(1);
 
-      // 2. Unknown print page announces not-found error even while playing
+      // 2. Unknown print page announces not-found error and sets inline page-jump error even while playing
       capturedReaderHandlers!.onJumpToPageQuery?.('999');
       expect(statusCalls).toContain('Print page "999" not found.');
+      expect(tocPanelMock.setPageJumpError).toHaveBeenCalledWith('Print page "999" not found.');
+      expect(tocPanelMock.focusPageJumpInput).toHaveBeenCalledTimes(2);
 
       // 3. Export notes announces confirmation even while playing
       capturedReaderHandlers!.onExportNotes?.();
