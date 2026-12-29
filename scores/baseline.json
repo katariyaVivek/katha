@@ -4,15 +4,15 @@
     "better": "lower"
   },
   "axe.scans": {
-    "value": 514,
+    "value": 519,
     "better": "higher"
   },
   "w3c.passRate": {
-    "value": 0.983516,
+    "value": 0.983425,
     "better": "higher"
   },
   "w3c.covered": {
-    "value": 0.883495,
+    "value": 0.878641,
     "better": "higher"
   },
   "daisy.passRate": {
@@ -24,15 +24,15 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.63618,
+    "value": 0.637123,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.629067,
+    "value": 0.630066,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
-    "value": 0.714102,
+    "value": 0.714424,
     "better": "higher"
   },
   "pdnc.characterRecall": {
@@ -40,43 +40,43 @@
     "better": "higher"
   },
   "pdnc.characterRecall.dev": {
-    "value": 0.672962,
+    "value": 0.673956,
     "better": "higher"
   },
   "pdnc.characterRecall.heldOut": {
-    "value": 0.63964,
+    "value": 0.635135,
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.298253,
+    "value": 0.348197,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.283555,
+    "value": 0.332797,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
-    "value": 0.413669,
+    "value": 0.465306,
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.41218,
+    "value": 0.457527,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.398993,
+    "value": 0.445572,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
-    "value": 0.502415,
+    "value": 0.537116,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.438914,
+    "value": 0.440293,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.447727,
+    "value": 0.449278,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -84,19 +84,19 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
-    "value": 0.548994,
+    "value": 0.549422,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
-    "value": 0.430994,
+    "value": 0.437588,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
-    "value": 0.608323,
+    "value": 0.611383,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AlicesAdventuresInWonderland": {
-    "value": 0.849354,
+    "value": 0.850789,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AnneOfGreenGables": {
@@ -112,7 +112,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
-    "value": 0.766708,
+    "value": 0.767327,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
@@ -136,7 +136,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Persuasion": {
-    "value": 0.620902,
+    "value": 0.625,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.PrideAndPrejudice": {
@@ -148,11 +148,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
-    "value": 0.516152,
+    "value": 0.517588,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAwakening": {
-    "value": 0.758562,
+    "value": 0.760274,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheGambler": {
@@ -168,15 +168,15 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheMysteriousAffairAtStyles": {
-    "value": 0.494895,
+    "value": 0.495433,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ThePictureOfDorianGray": {
-    "value": 0.777968,
+    "value": 0.779675,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSignOfTheFour": {
-    "value": 0.628125,
+    "value": 0.629688,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSportOfTheGods": {
@@ -188,7 +188,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WhereAngelsFearToTread": {
-    "value": 0.708,
+    "value": 0.712,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WinnieThePooh": {

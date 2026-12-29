@@ -512,6 +512,31 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(testStatus.hidden).toBe(false);
     expect(testStatus.textContent).toContain('Connection succeeded');
 
+    // Reload-required state shows polite status with Reload button, hides alert, and invokes callback
+    const reloadButton = dom.elementsById.get('ai-test-reload')!;
+    expect(reloadButton.hidden).toBe(true);
+    panel.setAiSettings({
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••4321',
+      model: 'claude-haiku-4-5',
+      testState: {
+        status: 'reload-required',
+        message: 'Katha was updated while this page was open. Reload to finish updating, then try again.',
+      },
+    });
+    expect(testButton.disabled).toBe(false);
+    expect(testButton.getAttribute('aria-disabled')).toBeNull();
+    expect(testButton.getAttribute('aria-busy')).toBeNull();
+    expect(testError.hidden).toBe(true);
+    expect(testStatus.hidden).toBe(false);
+    expect(testStatus.getAttribute('role')).toBe('status');
+    expect(testStatus.getAttribute('aria-live')).toBe('polite');
+    expect(testStatus.textContent).toBe(
+      'Katha was updated while this page was open. Reload to finish updating, then try again.',
+    );
+    expect(reloadButton.hidden).toBe(false);
+
     // Removing the key disables the hidden test button and clears busy/aria-disabled attributes
     panel.setAiSettings({
       enabled: false,
@@ -520,6 +545,7 @@ describe('TypographyPanel Settings › AI section', () => {
       model: 'claude-haiku-4-5',
       testState: { status: 'idle', message: '' },
     });
+    expect(reloadButton.hidden).toBe(true);
     expect(testButton.disabled).toBe(true);
     expect(testButton.getAttribute('aria-disabled')).toBeNull();
     expect(testButton.getAttribute('aria-busy')).toBeNull();

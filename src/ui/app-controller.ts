@@ -110,10 +110,12 @@ import {
 } from '../storage';
 import { createReadAloudMediaSession } from '../speech/media-session';
 import { createReadAloudController } from '../speech/read-aloud';
+import { APP_UPDATED_MESSAGE, isAppUpdatedError, lazyImport, redactSecret } from './lazy-import';
 import { createLibraryView } from './library-view';
 import { createReaderView, isPaginatedNavigation } from './reader-view';
 import { createStatusRegion, type StatusAnnouncementOptions } from './status-region';
 import { findPageListItem } from './toc-panel';
+import type { AiKeyTestViewState } from './typography-panel';
 import type { AppearanceKind, WhosWhoAiFallbackReason } from './whos-who-panel';
 
 function getRequiredElement<T extends HTMLElement>(id: string): T {
@@ -396,6 +398,26 @@ export function initKathaApp(options?: AppControllerOptions): void {
     status.announceError(message);
   };
 
+  const reloadApp = (): void => {
+    if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+      window.location.reload();
+    }
+  };
+
+  const announceAppUpdated = (): void => {
+    pendingUndo = null;
+    lastStatusMessage = APP_UPDATED_MESSAGE;
+    status.announceStatus(
+      APP_UPDATED_MESSAGE,
+      {
+        label: 'Reload',
+        ariaLabel: 'Reload Katha to finish updating',
+        onClick: reloadApp,
+      },
+      { userAction: true },
+    );
+  };
+
   const syncTrackedPosition = (position: BookPosition): void => {
     lastSectionIndex = position.sectionIndex;
     lastSectionFraction =
@@ -676,6 +698,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
       },
       onTestIllustrationKey: () => {
         void handleTestIllustrationKey();
+      },
+      onAppUpdated: () => {
+        announceAppUpdated();
+      },
+      onReloadApp: () => {
+        reloadApp();
       },
       onIllustrateScene: () => {
         void handleIllustrateScene();
@@ -1488,10 +1516,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const loadWhosWhoAnalysis = () => {
     if (!whosWhoAnalysisPromise) {
       whosWhoAnalysisPromise = Promise.all([
-        import('../analysis/whos-who'),
-        import('../analysis/timeline'),
-        import('../analysis/chapters'),
-      ]);
+        lazyImport(() => import('../analysis/whos-who')),
+        lazyImport(() => import('../analysis/timeline')),
+        lazyImport(() => import('../analysis/chapters')),
+      ]).catch((err) => {
+        whosWhoAnalysisPromise = null;
+        throw err;
+      });
     }
     return whosWhoAnalysisPromise;
   };
@@ -1509,11 +1540,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const loadAiStoryModules = () => {
     if (!aiStoryModulesPromise) {
       aiStoryModulesPromise = Promise.all([
-        import('../ai/text-providers'),
-        import('../ai/fixture-provider'),
-        import('../ai/story-refinement'),
-        import('../analysis/quotations'),
-      ]);
+        lazyImport(() => import('../ai/text-providers')),
+        lazyImport(() => import('../ai/fixture-provider')),
+        lazyImport(() => import('../ai/story-refinement')),
+        lazyImport(() => import('../analysis/quotations')),
+      ]).catch((err) => {
+        aiStoryModulesPromise = null;
+        throw err;
+      });
     }
     return aiStoryModulesPromise;
   };
@@ -1524,9 +1558,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const loadImageModules = () => {
     if (!imageModulesPromise) {
       imageModulesPromise = Promise.all([
-        import('../ai/image-providers'),
-        import('../ai/scene-description'),
-      ]);
+        lazyImport(() => import('../ai/image-providers')),
+        lazyImport(() => import('../ai/scene-description')),
+      ]).catch((err) => {
+        imageModulesPromise = null;
+        throw err;
+      });
     }
     return imageModulesPromise;
   };
@@ -2064,6 +2101,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
         }
         if (activeSession === session && token === whosWhoRequestToken) {
           readerView.whosWhoPanel?.setLoading(false);
+          if (isAppUpdatedError(err)) {
+            announceAppUpdated();
+          }
         }
         return currentWhosWhoCharacters;
       } finally {
@@ -2123,10 +2163,22 @@ export function initKathaApp(options?: AppControllerOptions): void {
     currentBookCorrections = persisted;
     currentBookCorrectionsBookId = activeBookId;
     if (activeSession && lastWhosWhoRuleResult && lastWhosWhoAiResponses.length > 0) {
-      const [[whosWhoMod, timelineMod, chaptersMod], [, , refinementMod]] = await Promise.all([
-        loadWhosWhoAnalysis(),
-        loadAiStoryModules(),
-      ]);
+      let whosWhoMod: typeof import('../analysis/whos-who');
+      let timelineMod: typeof import('../analysis/timeline');
+      let chaptersMod: typeof import('../analysis/chapters');
+      let refinementMod: typeof import('../ai/story-refinement');
+      try {
+        [[whosWhoMod, timelineMod, chaptersMod], [, , refinementMod]] = await Promise.all([
+          loadWhosWhoAnalysis(),
+          loadAiStoryModules(),
+        ]);
+      } catch (err) {
+        if (isAppUpdatedError(err)) {
+          announceAppUpdated();
+          return;
+        }
+        throw err;
+      }
       let merged: StoryAnalysisResult = lastWhosWhoRuleResult;
       for (const aiResponse of lastWhosWhoAiResponses) {
         merged = refinementMod.mergeAiAnalysisWithRules(merged, aiResponse, {
@@ -2497,11 +2549,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
     let matched = characters.find((ch) => ch.id === activation.characterId) ?? null;
     if (!matched && activation.surfaceText.trim().length > 0) {
-      const [whosWhoMod] = await loadWhosWhoAnalysis();
-      if (activeSession !== session) {
-        return;
+      try {
+        const [whosWhoMod] = await loadWhosWhoAnalysis();
+        if (activeSession !== session) {
+          return;
+        }
+        matched = whosWhoMod.findCharacterBySelectedName(characters, activation.surfaceText);
+      } catch (err) {
+        if (isAppUpdatedError(err)) {
+          announceAppUpdated();
+          return;
+        }
+        throw err;
       }
-      matched = whosWhoMod.findCharacterBySelectedName(characters, activation.surfaceText);
     }
     if (!matched) {
       return;
@@ -2528,8 +2588,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (activeSession !== session) {
       return;
     }
-    const [whosWhoMod] = await loadWhosWhoAnalysis();
-    const matched = whosWhoMod.findCharacterBySelectedName(characters, trimmed);
+    let matched: WhosWhoCharacter | null = null;
+    try {
+      const [whosWhoMod] = await loadWhosWhoAnalysis();
+      matched = whosWhoMod.findCharacterBySelectedName(characters, trimmed);
+    } catch (err) {
+      if (isAppUpdatedError(err)) {
+        announceAppUpdated();
+        return;
+      }
+      throw err;
+    }
     if (!matched) {
       return;
     }
@@ -3782,7 +3851,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       await closeActiveSession();
-      announceError(describeError(err));
+      if (isAppUpdatedError(err)) {
+        announceAppUpdated();
+      } else {
+        announceError(describeError(err));
+      }
     }
   };
 
@@ -4022,7 +4095,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       await closeActiveSession();
-      announceError(describeError(err));
+      if (isAppUpdatedError(err)) {
+        announceAppUpdated();
+      } else {
+        announceError(describeError(err));
+      }
     }
   };
 
@@ -4131,7 +4208,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   });
 
-  let aiTestState: { status: 'idle' | 'testing' | 'success' | 'error'; message: string } = {
+  let aiTestState: AiKeyTestViewState = {
     status: 'idle',
     message: '',
   };
@@ -4225,7 +4302,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const providerLabel = getTextAiProviderDisplayName(provider);
     let textProvidersMod: typeof import('../ai/text-providers') | null = null;
     try {
-      textProvidersMod = await import('../ai/text-providers');
+      textProvidersMod = await lazyImport(() => import('../ai/text-providers'));
       if (aiModelsAbortController !== controller) {
         return;
       }
@@ -4799,7 +4876,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
     let textProvidersMod: typeof import('../ai/text-providers') | null = null;
     try {
-      textProvidersMod = await import('../ai/text-providers');
+      textProvidersMod = await lazyImport(() => import('../ai/text-providers'));
       const result = await textProvidersMod.testTextAiProviderConnection({
         provider,
         apiKey,
@@ -4829,6 +4906,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       aiTestAbortController = null;
+      if (isAppUpdatedError(err)) {
+        aiTestState = {
+          status: 'reload-required',
+          message: APP_UPDATED_MESSAGE,
+        };
+        syncAiSettingsView();
+        return;
+      }
       if (
         textProvidersMod &&
         err instanceof textProvidersMod.TextAiProviderError &&
@@ -4844,10 +4929,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
           : `Could not verify your ${providerLabel} API key. Please try again.`;
       const message =
         textProvidersMod && err instanceof textProvidersMod.TextAiProviderError
-          ? err.message
+          ? textProvidersMod.redactApiKey(err.message, apiKey)
           : textProvidersMod
             ? textProvidersMod.redactApiKey(fallbackMsg, apiKey)
-            : fallbackMsg;
+            : redactSecret(
+                `Could not load the ${providerLabel} connection module. Reload and try again.`,
+                apiKey,
+              );
       aiTestState = {
         status: 'error',
         message,
@@ -4933,7 +5021,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     });
   };
 
-  let illustrationTestState: { status: 'idle' | 'testing' | 'success' | 'error'; message: string } = {
+  let illustrationTestState: AiKeyTestViewState = {
     status: 'idle',
     message: '',
   };
@@ -5338,6 +5426,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       illustrationTestAbortController = null;
+      if (isAppUpdatedError(err)) {
+        illustrationTestState = {
+          status: 'reload-required',
+          message: APP_UPDATED_MESSAGE,
+        };
+        syncIllustrationSettingsView();
+        return;
+      }
       if (imageMod && err instanceof imageMod.ImageProviderError && err.code === 'ABORTED') {
         illustrationTestState = { status: 'idle', message: '' };
         syncIllustrationSettingsView();
@@ -5345,10 +5441,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
       const message =
         imageMod && err instanceof imageMod.ImageProviderError
-          ? err.message
+          ? imageMod.redactImageApiKey(err.message, apiKey)
           : imageMod
             ? imageMod.redactImageApiKey(`Could not verify your ${providerName} API key. Please try again.`, apiKey)
-            : `Could not verify your ${providerName} API key. Please try again.`;
+            : redactSecret(
+                `Could not load the ${providerName} illustration module. Reload and try again.`,
+                apiKey,
+              );
       illustrationTestState = {
         status: 'error',
         message,
@@ -5553,15 +5652,19 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (activeSession !== session || token !== illustrationRequestToken) {
         return;
       }
+      if (isAppUpdatedError(err)) {
+        announceAppUpdated();
+        return;
+      }
       if (imageMod && err instanceof imageMod.ImageProviderError && err.code === 'ABORTED') {
         return;
       }
       const message =
         imageMod && err instanceof imageMod.ImageProviderError
-          ? err.message
+          ? imageMod.redactImageApiKey(err.message, apiKey)
           : imageMod
             ? imageMod.redactImageApiKey('Could not generate a scene illustration right now.', apiKey)
-            : 'Could not generate a scene illustration right now.';
+            : redactSecret('Could not generate a scene illustration right now.', apiKey);
       announceError(message);
     } finally {
       if (illustrationGenAbortController === abortController) {

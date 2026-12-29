@@ -277,6 +277,107 @@ describe('scripts/w3c-run.mjs', () => {
       detail: 'Reader attempted outbound network request(s) without consent: https://evil.example/a.js',
     });
   });
+
+  it('fulfills only exact allowlisted top-level document navigations locally and aborts all other outbound requests', async () => {
+    const mod = (await import(RUN_SCRIPT)) as {
+      SYNTHETIC_DOCUMENT_HTML: string;
+      createContextRouteHandler: (
+        allowedOrigin: string,
+        blockedUrls: string[],
+        syntheticDocumentUrls?: string[],
+      ) => (route: {
+        request: () => {
+          url: () => string;
+          resourceType: () => string;
+          isNavigationRequest: () => boolean;
+          frame: () => { parentFrame: () => unknown };
+        };
+        continue: () => Promise<void>;
+        fulfill: (opts: { status: number; contentType: string; body: string }) => Promise<void>;
+        abort: (reason: string) => Promise<void>;
+      }) => Promise<void>;
+    };
+
+    const allowedOrigin = 'http://127.0.0.1:4173';
+    const allowlistedUrl = 'https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links';
+    const blockedUrls: string[] = [];
+    const handler = mod.createContextRouteHandler(allowedOrigin, blockedUrls, [allowlistedUrl]);
+
+    const invoke = async (opts: {
+      url: string;
+      resourceType?: string;
+      isNavigationRequest?: boolean;
+      hasParentFrame?: boolean;
+    }) => {
+      const actions: Array<{ type: string; payload?: unknown }> = [];
+      await handler({
+        request: () => ({
+          url: () => opts.url,
+          resourceType: () => opts.resourceType ?? 'document',
+          isNavigationRequest: () => opts.isNavigationRequest ?? true,
+          frame: () => ({
+            parentFrame: () => (opts.hasParentFrame ? {} : null),
+          }),
+        }),
+        continue: async () => {
+          actions.push({ type: 'continue' });
+        },
+        fulfill: async (payload) => {
+          actions.push({ type: 'fulfill', payload });
+        },
+        abort: async (reason) => {
+          actions.push({ type: 'abort', payload: reason });
+        },
+      });
+      return actions;
+    };
+
+    // 1. Loopback origin still continues normally
+    expect(await invoke({ url: 'http://127.0.0.1:4173/index.html' })).toEqual([{ type: 'continue' }]);
+
+    // 2. Exact allowlisted top-level document request (without #fragment, as sent over HTTP) is fulfilled locally
+    const fulfilled = await invoke({ url: 'https://www.w3.org/TR/epub-rs-33/' });
+    expect(fulfilled).toEqual([
+      {
+        type: 'fulfill',
+        payload: {
+          status: 200,
+          contentType: 'text/html; charset=utf-8',
+          body: mod.SYNTHETIC_DOCUMENT_HTML,
+        },
+      },
+    ]);
+    expect(blockedUrls).toEqual([]);
+
+    // 3. Subresource request to the exact same URL is aborted and recorded in blockedUrls
+    expect(await invoke({ url: 'https://www.w3.org/TR/epub-rs-33/', resourceType: 'script', isNavigationRequest: false })).toEqual([
+      { type: 'abort', payload: 'blockedbyclient' },
+    ]);
+
+    // 4. Subframe (iframe) document request to the allowlisted URL is aborted and recorded
+    expect(await invoke({ url: 'https://www.w3.org/TR/epub-rs-33/', hasParentFrame: true })).toEqual([
+      { type: 'abort', payload: 'blockedbyclient' },
+    ]);
+
+    // 5. Other external URLs (different path/query/origin) are aborted and recorded
+    expect(await invoke({ url: 'https://www.w3.org/TR/epub-rs-33/?extra=1' })).toEqual([
+      { type: 'abort', payload: 'blockedbyclient' },
+    ]);
+    expect(await invoke({ url: 'https://www.w3.org/favicon.ico', resourceType: 'image', isNavigationRequest: false })).toEqual([
+      { type: 'abort', payload: 'blockedbyclient' },
+    ]);
+    expect(await invoke({ url: 'https://example.com/' })).toEqual([
+      { type: 'abort', payload: 'blockedbyclient' },
+    ]);
+
+    expect(blockedUrls).toEqual([
+      'https://www.w3.org/TR/epub-rs-33/',
+      'https://www.w3.org/TR/epub-rs-33/',
+      'https://www.w3.org/TR/epub-rs-33/?extra=1',
+      'https://www.w3.org/favicon.ico',
+      'https://example.com/',
+    ]);
+  });
 });
 
 describe('scripts/w3c-report.mjs', () => {

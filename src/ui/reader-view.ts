@@ -43,6 +43,7 @@ import { createExternalLinkDialog, type ExternalLinkDialog } from './external-li
 import { bindVisualViewportSync } from './visual-viewport';
 import { createFootnoteDialog, type FootnoteDialog } from './footnote-dialog';
 import { createHighlightsPanel, type HighlightsPanel } from './highlights-panel';
+import { isAppUpdatedError, lazyImport } from './lazy-import';
 import { createNotesPanel, type NotesPanel, type NotesPanelTab } from './notes-panel';
 import type {
   IllustrationDialog,
@@ -88,7 +89,10 @@ function replacePlaceholderElement(placeholder: HTMLElement, replacement: HTMLEl
   }
 }
 
-function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel {
+function createLazyWhosWhoPanel(
+  callbacks: WhosWhoPanelCallbacks,
+  onAppUpdated?: () => void,
+): WhosWhoPanel {
   const placeholder = document.createElement('aside');
   placeholder.id = 'whos-who-panel';
   placeholder.className = 'whos-who-panel';
@@ -118,48 +122,56 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
       return Promise.resolve(real);
     }
     if (!loadPromise) {
-      loadPromise = import('./whos-who-panel').then(({ createWhosWhoPanel }) => {
-        const panel = createWhosWhoPanel(callbacks);
-        real = panel;
-        panel.setPoliteAnnouncementsSuppressed?.(bufferedPoliteAnnouncementsSuppressed);
-        replacePlaceholderElement(placeholder, panel.root);
-        if (bufferedAiStatus) {
-          panel.setAiStatus?.(bufferedAiStatus);
-        }
-        if (bufferedCharacters) {
-          panel.setCharacters(bufferedCharacters.characters, bufferedCharacters.activeCharacterId);
-        }
-        if (bufferedIllustrations) {
-          panel.setIllustrations?.(bufferedIllustrations);
-        }
-        if (bufferedFamilyTree) {
-          panel.setFamilyTree?.(bufferedFamilyTree);
-        }
-        if (bufferedTimeline) {
-          panel.setTimeline?.(bufferedTimeline);
-        }
-        if (bufferedActiveCharacterId !== undefined) {
-          panel.setActiveCharacter(bufferedActiveCharacterId);
-        }
-        if (bufferedTab) {
-          panel.setActiveTab(
-            bufferedTab.tab,
-            bufferedTab.focusTab !== undefined ? { focusTab: bufferedTab.focusTab } : undefined,
-          );
-        }
-        panel.setLoading(bufferedLoading);
-        panel.setHidden(bufferedHidden);
-        if (!bufferedHidden) {
-          if (pendingFocusCharacterId) {
-            panel.focusCharacter(pendingFocusCharacterId);
-          } else if (pendingFocusHeading) {
-            panel.focusHeading();
+      loadPromise = lazyImport(() => import('./whos-who-panel'))
+        .then(({ createWhosWhoPanel }) => {
+          const panel = createWhosWhoPanel(callbacks);
+          real = panel;
+          panel.setPoliteAnnouncementsSuppressed?.(bufferedPoliteAnnouncementsSuppressed);
+          replacePlaceholderElement(placeholder, panel.root);
+          if (bufferedAiStatus) {
+            panel.setAiStatus?.(bufferedAiStatus);
           }
-        }
-        pendingFocusHeading = false;
-        pendingFocusCharacterId = null;
-        return panel;
-      });
+          if (bufferedCharacters) {
+            panel.setCharacters(bufferedCharacters.characters, bufferedCharacters.activeCharacterId);
+          }
+          if (bufferedIllustrations) {
+            panel.setIllustrations?.(bufferedIllustrations);
+          }
+          if (bufferedFamilyTree) {
+            panel.setFamilyTree?.(bufferedFamilyTree);
+          }
+          if (bufferedTimeline) {
+            panel.setTimeline?.(bufferedTimeline);
+          }
+          if (bufferedActiveCharacterId !== undefined) {
+            panel.setActiveCharacter(bufferedActiveCharacterId);
+          }
+          if (bufferedTab) {
+            panel.setActiveTab(
+              bufferedTab.tab,
+              bufferedTab.focusTab !== undefined ? { focusTab: bufferedTab.focusTab } : undefined,
+            );
+          }
+          panel.setLoading(bufferedLoading);
+          panel.setHidden(bufferedHidden);
+          if (!bufferedHidden) {
+            if (pendingFocusCharacterId) {
+              panel.focusCharacter(pendingFocusCharacterId);
+            } else if (pendingFocusHeading) {
+              panel.focusHeading();
+            }
+          }
+          pendingFocusHeading = false;
+          pendingFocusCharacterId = null;
+          return panel;
+        })
+        .catch((err) => {
+          loadPromise = null;
+          if (isAppUpdatedError(err)) {
+            onAppUpdated?.();
+          }
+          throw err;
+        });
     }
     return loadPromise;
   };
@@ -218,7 +230,7 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
       }
       placeholder.hidden = hidden;
       if (!hidden) {
-        void ensureLoaded();
+        void ensureLoaded().catch(() => undefined);
       }
     },
     setLoading(loading) {
@@ -312,7 +324,10 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
   };
 }
 
-function createLazyIllustrationDialog(callbacks: IllustrationDialogCallbacks): IllustrationDialog {
+function createLazyIllustrationDialog(
+  callbacks: IllustrationDialogCallbacks,
+  onAppUpdated?: () => void,
+): IllustrationDialog {
   const placeholder = document.createElement('div');
   placeholder.id = 'illustration-dialog';
   placeholder.hidden = true;
@@ -327,20 +342,28 @@ function createLazyIllustrationDialog(callbacks: IllustrationDialogCallbacks): I
       return Promise.resolve(real);
     }
     if (!loadPromise) {
-      loadPromise = import('./illustration-dialog').then(({ createIllustrationDialog }) => {
-        const dialog = createIllustrationDialog(callbacks);
-        real = dialog;
-        replacePlaceholderElement(placeholder, dialog.root);
-        if (pendingPayload) {
-          dialog.show(pendingPayload);
-          if (pendingFocus) {
-            dialog.focus();
+      loadPromise = lazyImport(() => import('./illustration-dialog'))
+        .then(({ createIllustrationDialog }) => {
+          const dialog = createIllustrationDialog(callbacks);
+          real = dialog;
+          replacePlaceholderElement(placeholder, dialog.root);
+          if (pendingPayload) {
+            dialog.show(pendingPayload);
+            if (pendingFocus) {
+              dialog.focus();
+            }
           }
-        }
-        pendingPayload = null;
-        pendingFocus = false;
-        return dialog;
-      });
+          pendingPayload = null;
+          pendingFocus = false;
+          return dialog;
+        })
+        .catch((err) => {
+          loadPromise = null;
+          if (isAppUpdatedError(err)) {
+            onAppUpdated?.();
+          }
+          throw err;
+        });
     }
     return loadPromise;
   };
@@ -379,7 +402,7 @@ function createLazyIllustrationDialog(callbacks: IllustrationDialogCallbacks): I
         return;
       }
       pendingPayload = payload;
-      void ensureLoaded();
+      void ensureLoaded().catch(() => undefined);
     },
     hide() {
       pendingPayload = null;
@@ -475,6 +498,8 @@ export interface ReaderViewCallbacks {
   readonly onSelectIllustrationProvider?: (provider: SelectableImageProviderId) => void;
   readonly onSelectIllustrationModel?: (model: string) => void;
   readonly onTestIllustrationKey?: () => void;
+  readonly onAppUpdated?: () => void;
+  readonly onReloadApp?: () => void;
   readonly onIllustrateScene?: () => void;
   readonly onIllustrateSceneDisabled?: (message: string) => void;
   readonly onSaveIllustration?: (altText: string) => void;
@@ -752,6 +777,7 @@ export function createReaderView(
       onTestIllustrationKey: () => {
         callbacks.onTestIllustrationKey?.();
       },
+      ...(callbacks.onReloadApp ? { onReloadApp: callbacks.onReloadApp } : {}),
     },
     initialTheme,
   );
@@ -814,44 +840,47 @@ export function createReaderView(
       callbacks.onExportNotes?.();
     },
   });
-  const whosWhoPanel = createLazyWhosWhoPanel({
-    onSelectAppearance: (character, kind, location) => {
-      callbacks.onSelectCharacterAppearance?.(character, kind, location);
+  const whosWhoPanel = createLazyWhosWhoPanel(
+    {
+      onSelectAppearance: (character, kind, location) => {
+        callbacks.onSelectCharacterAppearance?.(character, kind, location);
+      },
+      onSelectRelation: (character, relation) => {
+        callbacks.onSelectCharacterRelation?.(character, relation);
+      },
+      onSelectIllustration: (illustration) => {
+        callbacks.onSelectSavedIllustration?.(illustration);
+      },
+      onRemoveIllustration: (illustration) => {
+        callbacks.onRemoveSavedIllustration?.(illustration);
+      },
+      onCorrectAiDescription: (character, nextDescription) => {
+        callbacks.onCorrectAiDescription?.(character, nextDescription);
+      },
+      onRemoveAiDescription: (character) => {
+        callbacks.onRemoveAiDescription?.(character);
+      },
+      onRenameAiCharacter: (character, nextName) => {
+        callbacks.onRenameAiCharacter?.(character, nextName);
+      },
+      onRemoveAiCharacter: (character) => {
+        callbacks.onRemoveAiCharacter?.(character);
+      },
+      onUndoAiMerge: (character) => {
+        callbacks.onUndoAiMerge?.(character);
+      },
+      onRemoveAiRelation: (character, relation) => {
+        callbacks.onRemoveAiRelation?.(character, relation);
+      },
+      onSelectPassage: (description, location, characterId) => {
+        callbacks.onSelectWhosWhoPassage?.(description, location, characterId);
+      },
+      onActiveCharacterChange: (characterId) => {
+        callbacks.onWhosWhoActiveCharacterChange?.(characterId);
+      },
     },
-    onSelectRelation: (character, relation) => {
-      callbacks.onSelectCharacterRelation?.(character, relation);
-    },
-    onSelectIllustration: (illustration) => {
-      callbacks.onSelectSavedIllustration?.(illustration);
-    },
-    onRemoveIllustration: (illustration) => {
-      callbacks.onRemoveSavedIllustration?.(illustration);
-    },
-    onCorrectAiDescription: (character, nextDescription) => {
-      callbacks.onCorrectAiDescription?.(character, nextDescription);
-    },
-    onRemoveAiDescription: (character) => {
-      callbacks.onRemoveAiDescription?.(character);
-    },
-    onRenameAiCharacter: (character, nextName) => {
-      callbacks.onRenameAiCharacter?.(character, nextName);
-    },
-    onRemoveAiCharacter: (character) => {
-      callbacks.onRemoveAiCharacter?.(character);
-    },
-    onUndoAiMerge: (character) => {
-      callbacks.onUndoAiMerge?.(character);
-    },
-    onRemoveAiRelation: (character, relation) => {
-      callbacks.onRemoveAiRelation?.(character, relation);
-    },
-    onSelectPassage: (description, location, characterId) => {
-      callbacks.onSelectWhosWhoPassage?.(description, location, characterId);
-    },
-    onActiveCharacterChange: (characterId) => {
-      callbacks.onWhosWhoActiveCharacterChange?.(characterId);
-    },
-  });
+    callbacks.onAppUpdated,
+  );
   const viewport = createReaderViewport();
 
   const readerBody = document.createElement('div');
@@ -1709,18 +1738,21 @@ export function createReaderView(
     illustrationDialog.focus();
   };
 
-  const illustrationDialog = createLazyIllustrationDialog({
-    onSave: (altText) => {
-      callbacks.onSaveIllustration?.(altText);
+  const illustrationDialog = createLazyIllustrationDialog(
+    {
+      onSave: (altText) => {
+        callbacks.onSaveIllustration?.(altText);
+      },
+      onDiscard: () => {
+        closeIllustration({ restoreFocus: true });
+        callbacks.onDiscardIllustration?.();
+      },
+      onDelete: () => {
+        callbacks.onDeleteIllustration?.();
+      },
     },
-    onDiscard: () => {
-      closeIllustration({ restoreFocus: true });
-      callbacks.onDiscardIllustration?.();
-    },
-    onDelete: () => {
-      callbacks.onDeleteIllustration?.();
-    },
-  });
+    callbacks.onAppUpdated,
+  );
 
   const orientationBanner = document.createElement('div');
   orientationBanner.id = 'orientation-hint-banner';

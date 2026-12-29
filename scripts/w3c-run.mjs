@@ -16,6 +16,8 @@ const DEFAULT_SUITE_TESTS_DIR = '.suites/w3c-epub-tests/tests';
 const DEFAULT_SCORE_FILE = '.scores/w3c.json';
 const TEMPLATE_PREFIX = 'xx-';
 const ALLOWED_PROTOCOLS = new Set(['data:', 'blob:', 'about:']);
+export const SYNTHETIC_DOCUMENT_HTML =
+  '<!doctype html><html><head><meta charset="utf-8"><link rel="icon" href="data:,"><title>External link stub</title></head><body>External link stub</body></html>';
 
 export function listNonTemplateW3cTests(testsDir = DEFAULT_SUITE_TESTS_DIR) {
   if (!existsSync(testsDir)) {
@@ -181,6 +183,69 @@ export function isAllowedWebSocketUrl(rawUrl, allowedOrigin) {
   }
 }
 
+export function matchSyntheticDocumentRoute(request, allowedUrls) {
+  if (!Array.isArray(allowedUrls) || allowedUrls.length === 0) return false;
+  if (typeof request.resourceType !== 'function' || request.resourceType() !== 'document') {
+    return false;
+  }
+  if (typeof request.isNavigationRequest === 'function' && !request.isNavigationRequest()) {
+    return false;
+  }
+  if (typeof request.frame === 'function') {
+    try {
+      const frame = request.frame();
+      if (frame && typeof frame.parentFrame === 'function' && frame.parentFrame() !== null) {
+        return false;
+      }
+    } catch {
+      // Detached or not-yet-attached frame; fall through to exact URL check.
+    }
+  }
+  let reqNormalized;
+  try {
+    const parsed = new URL(request.url());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    parsed.hash = '';
+    reqNormalized = parsed.href;
+  } catch {
+    return false;
+  }
+  for (const rawAllowed of allowedUrls) {
+    try {
+      const parsedAllowed = new URL(rawAllowed);
+      if (parsedAllowed.protocol !== 'https:' && parsedAllowed.protocol !== 'http:') continue;
+      parsedAllowed.hash = '';
+      if (parsedAllowed.href === reqNormalized) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed allowlist entries.
+    }
+  }
+  return false;
+}
+
+export function createContextRouteHandler(allowedOrigin, blockedUrls, syntheticDocumentUrls = []) {
+  return async (route) => {
+    const request = route.request();
+    const reqUrl = request.url();
+    if (isAllowedRequestUrl(reqUrl, allowedOrigin)) {
+      await route.continue();
+      return;
+    }
+    if (matchSyntheticDocumentRoute(request, syntheticDocumentUrls)) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: SYNTHETIC_DOCUMENT_HTML,
+      });
+      return;
+    }
+    blockedUrls.push(reqUrl);
+    await route.abort('blockedbyclient');
+  };
+}
+
 export function finalizeCheckOutcome(outcome, blockedUrls) {
   if (outcome.pass && blockedUrls.length > 0) {
     return {
@@ -237,15 +302,10 @@ export async function runW3cSuite(options = {}) {
         serviceWorkers: 'block',
       });
 
-      await context.route('**/*', async (route) => {
-        const reqUrl = route.request().url();
-        if (isAllowedRequestUrl(reqUrl, preview.baseUrl)) {
-          await route.continue();
-          return;
-        }
-        blockedUrls.push(reqUrl);
-        await route.abort('blockedbyclient');
-      });
+      await context.route(
+        '**/*',
+        createContextRouteHandler(preview.baseUrl, blockedUrls, check.syntheticDocumentUrls),
+      );
 
       await context.routeWebSocket('**/*', (ws) => {
         const wsUrl = ws.url();
