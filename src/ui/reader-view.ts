@@ -99,6 +99,7 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
   let loadPromise: Promise<WhosWhoPanel> | null = null;
   let bufferedHidden = true;
   let bufferedLoading = false;
+  let bufferedPoliteAnnouncementsSuppressed = false;
   let bufferedAiStatus: WhosWhoAiStatusState | null = null;
   let bufferedCharacters: {
     readonly characters: readonly WhosWhoCharacter[];
@@ -120,6 +121,7 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
       loadPromise = import('./whos-who-panel').then(({ createWhosWhoPanel }) => {
         const panel = createWhosWhoPanel(callbacks);
         real = panel;
+        panel.setPoliteAnnouncementsSuppressed?.(bufferedPoliteAnnouncementsSuppressed);
         replacePlaceholderElement(placeholder, panel.root);
         if (bufferedAiStatus) {
           panel.setAiStatus?.(bufferedAiStatus);
@@ -226,6 +228,10 @@ function createLazyWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPanel 
     setAiStatus(state) {
       bufferedAiStatus = state;
       real?.setAiStatus?.(state);
+    },
+    setPoliteAnnouncementsSuppressed(suppressed) {
+      bufferedPoliteAnnouncementsSuppressed = suppressed;
+      real?.setPoliteAnnouncementsSuppressed?.(suppressed);
     },
     setCharacters(characters, activeCharacterId) {
       bufferedCharacters = { characters, activeCharacterId };
