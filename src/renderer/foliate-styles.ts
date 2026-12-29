@@ -915,7 +915,37 @@ ${forcedColorsRules}
 
 export const READER_CONTENT_STYLES = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
 
-export const FIXED_LAYOUT_CONTENT_STYLES = `
+export function buildFixedLayoutContentStyles(
+  readAloudHighlightStyle: ReadAloudHighlightStyle = 'default',
+): string {
+  const highlightRules =
+    readAloudHighlightStyle === 'none'
+      ? buildDisabledReadAloudHighlightRules()
+      : readAloudHighlightStyle === 'blue' || readAloudHighlightStyle === 'green'
+        ? (() => {
+            const chosen = HIGHLIGHT_STYLE_OVERRIDES[readAloudHighlightStyle].light;
+            return `${buildReadAloudHighlightRule(
+              chosen.highlightBg,
+              chosen.highlightColor,
+              chosen.highlightOutline,
+              chosen.highlightUnderline,
+            )}
+${buildReadAloudWordHighlightRule(
+  chosen.wordHighlightBg,
+  chosen.wordHighlightColor,
+  chosen.wordHighlightOutline,
+)}`;
+          })()
+        : `${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e', '', READ_ALOUD_TTS_HIGHLIGHT_SELECTOR)}
+${buildDefaultMediaOverlayHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
+${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}`;
+
+  const forcedColorsHighlightRules =
+    readAloudHighlightStyle === 'none'
+      ? indentCssBlock(buildDisabledReadAloudHighlightRules(), '  ')
+      : FORCED_COLORS_READ_ALOUD_RULE;
+
+  return `
 :where(html) {
   color-scheme: light;
   background-color: #ffffff;
@@ -927,9 +957,7 @@ export const FIXED_LAYOUT_CONTENT_STYLES = `
 }
 ${buildCharacterNameButtonBaseRule()}
 ${buildCharacterNameButtonThemeRules('rgba(140, 75, 0, 0.65)', '#8c4b00', '#8c4b00', false)}
-${buildReadAloudHighlightRule('#fef08a', '#111827', '#92400e', '#92400e', '', READ_ALOUD_TTS_HIGHLIGHT_SELECTOR)}
-${buildDefaultMediaOverlayHighlightRule('#fef08a', '#111827', '#92400e', '#92400e')}
-${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
+${highlightRules}
 @media (forced-colors: active) {
   :where(html) {
     color-scheme: light dark;
@@ -951,7 +979,7 @@ ${buildReadAloudWordHighlightRule('#f59e0b', '#000000', '#78350f')}
     outline-offset: 2px;
   }
 ${FORCED_COLORS_CHARACTER_NAME_RULE}
-${FORCED_COLORS_READ_ALOUD_RULE}
+${forcedColorsHighlightRules}
 }
 @media (prefers-reduced-motion: reduce) {
   html {
@@ -967,6 +995,9 @@ ${FORCED_COLORS_READ_ALOUD_RULE}
   }
 }
 `;
+}
+
+export const FIXED_LAYOUT_CONTENT_STYLES = buildFixedLayoutContentStyles();
 
 export interface ReaderStylesManager {
   createBlobUrl(): void;

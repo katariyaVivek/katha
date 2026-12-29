@@ -153,9 +153,14 @@ export class FixedLayout extends HTMLElement {
     }
     #render(side = this.#side) {
         if (!side) return
+        const resolvedSide = this.#center ? 'center'
+            : this.#left?.blank ? 'right'
+            : this.#right?.blank ? 'left'
+            : side
+        this.#side = resolvedSide
         const left = this.#left ?? {}
         const right = this.#center ?? this.#right ?? {}
-        const target = side === 'left' ? left : right
+        const target = resolvedSide === 'left' ? left : right
         const rect = this.getBoundingClientRect()
         const width = this.clientWidth > 0 ? this.clientWidth : rect.width
         const height = this.clientHeight > 0 ? this.clientHeight : rect.height
