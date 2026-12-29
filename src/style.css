@@ -2351,6 +2351,12 @@ main#app:focus-visible {
   resize: vertical;
 }
 
+.highlight-note-input::placeholder,
+.highlight-edit-textarea::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
 .highlight-composer-actions,
 .highlight-edit-actions,
 .highlight-item-actions {
