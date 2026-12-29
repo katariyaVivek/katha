@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_READING_TYPOGRAPHY } from './contract';
 import { markJustifiedElements } from './foliate-lifecycle';
 import {
+  buildFixedLayoutContentStyles,
   buildReaderContentStyles,
   createReaderStylesManager,
   FIXED_LAYOUT_CONTENT_STYLES,
@@ -506,5 +507,73 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     // Fixed-layout content styles remain untouched
     expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('data-katha-horizontal-tb');
     expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('pre-wrap');
+  });
+
+  it('parameterizes buildFixedLayoutContentStyles for default, blue, green, and none across normal and forced-colors modes', () => {
+    const defaultCss = buildFixedLayoutContentStyles();
+    expect(defaultCss).toBe(FIXED_LAYOUT_CONTENT_STYLES);
+    expect(buildFixedLayoutContentStyles('default')).toBe(FIXED_LAYOUT_CONTENT_STYLES);
+
+    const defaultForcedIdx = defaultCss.indexOf('@media (forced-colors: active)');
+    expect(defaultForcedIdx).toBeGreaterThan(-1);
+    const defaultBase = defaultCss.slice(0, defaultForcedIdx);
+    const defaultForced = defaultCss.slice(defaultForcedIdx);
+
+    // Default preserves yellow TTS/word highlights, zero-specificity media-overlay fallback, and forced-colors highlight rules
+    expect(defaultBase).toContain('background-color: #fef08a !important;');
+    expect(defaultBase).toContain(':where(.-epub-media-overlay-active)');
+    expect(defaultBase).toContain('background-color: #f59e0b !important;');
+    expect(defaultForced).toContain('background-color: Highlight !important;');
+    expect(defaultForced).toContain('color: HighlightText !important;');
+
+    // Blue and green reuse light overrides with !important for TTS, media overlay, and word highlights, and keep forced-colors rules
+    const colorCases = [
+      { style: 'blue' as const, highlightBg: '#bfdbfe', highlightColor: '#0f172a', wordBg: '#60a5fa' },
+      { style: 'green' as const, highlightBg: '#bbf7d0', highlightColor: '#052e16', wordBg: '#4ade80' },
+    ];
+    for (const { style, highlightBg, highlightColor, wordBg } of colorCases) {
+      const css = buildFixedLayoutContentStyles(style);
+      const forcedIdx = css.indexOf('@media (forced-colors: active)');
+      expect(forcedIdx).toBeGreaterThan(-1);
+      const base = css.slice(0, forcedIdx);
+      const forced = css.slice(forcedIdx);
+
+      expect(base).toContain(`background-color: ${highlightBg} !important;`);
+      expect(base).toContain(`color: ${highlightColor} !important;`);
+      expect(base).toContain(`background-color: ${wordBg} !important;`);
+      expect(base).toContain('.-epub-media-overlay-active');
+      expect(base).not.toContain(':where(.-epub-media-overlay-active)');
+      expect(base).not.toContain('#fef08a');
+      expect(forced).toContain('background-color: Highlight !important;');
+      expect(forced).toContain('color: HighlightText !important;');
+
+      // Does not leak reflowable typography rules
+      expect(css).not.toContain('font-family');
+      expect(css).not.toContain('line-height');
+      expect(css).not.toContain('data-katha-horizontal-tb');
+    }
+
+    // None suppresses all read-aloud highlights in both base rules and forced-colors mode
+    const noneCss = buildFixedLayoutContentStyles('none');
+    const noneForcedIdx = noneCss.indexOf('@media (forced-colors: active)');
+    expect(noneForcedIdx).toBeGreaterThan(-1);
+    const noneBase = noneCss.slice(0, noneForcedIdx);
+    const noneForced = noneCss.slice(noneForcedIdx);
+
+    expect(noneBase).toContain('background-color: transparent !important;');
+    expect(noneBase).toContain('outline: none !important;');
+    expect(noneBase).toContain('text-decoration-line: none !important;');
+    expect(noneBase).not.toContain('#fef08a');
+    expect(noneBase).not.toContain('#f59e0b');
+    expect(noneBase).not.toContain(':where(.-epub-media-overlay-active)');
+
+    expect(noneForced).toContain('background-color: transparent !important;');
+    expect(noneForced).toContain('outline: none !important;');
+    expect(noneForced).toContain('text-decoration-line: none !important;');
+    expect(noneForced).not.toContain('background-color: Highlight !important;');
+    expect(noneForced).not.toContain('color: HighlightText !important;');
+    expect(noneForced).not.toContain('forced-color-adjust: none;');
+    // Character name forced-colors rules remain intact
+    expect(noneForced).toContain('[data-katha-character-name="true"] {');
   });
 });
