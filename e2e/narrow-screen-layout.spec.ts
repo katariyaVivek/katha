@@ -487,6 +487,113 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
     }
   });
 
+  test('constrains preformatted blocks with unbroken lines at 360x640 in paginated and scrolled modes', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const unbrokenToken = 'https://example.invalid/' + 'veryLongUnbrokenSegmentOfCodeIdentifier_'.repeat(6) + 'end';
+    const epub = createSyntheticEpub({
+      title: 'The Signal Manual',
+      author: 'Arun Patel',
+      language: 'en',
+      chapters: [
+        {
+          id: 'ch1',
+          href: 'ch1.xhtml',
+          title: 'Chapter 1: Telemetry Listings',
+          bodyHtml: `
+            <style>
+              pre.wide-listing {
+                width: 720px;
+                padding: 12px 24px;
+                border: 1px solid #888;
+                white-space: pre;
+              }
+              pre.wide-listing code {
+                white-space: pre;
+              }
+            </style>
+            <h1>Chapter 1: Telemetry Listings</h1>
+            <pre id="wide-pre" class="wide-listing"><code id="wide-code">${unbrokenToken}</code></pre>
+            <pre id="indented-pre">  first line\n    second line</pre>
+          `,
+        },
+      ],
+    });
+
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 360, height: 640 },
+    });
+    const guard = await installOfflineGuard(context);
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'signal-manual.epub',
+        mimeType: 'application/epub+zip',
+        buffer: epub,
+      });
+      await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+
+      for (const layout of ['scrolled', 'paginated'] as const) {
+        await selectReadingLayout(page, layout);
+        const frame = await waitForChapterFrameWithText(page, 'Chapter 1: Telemetry Listings');
+        await expect(frame.locator('#wide-pre')).toBeVisible();
+        await expect(frame.locator('#wide-code')).toBeVisible();
+        await expect(frame.locator('#indented-pre')).toBeVisible();
+
+        const metrics = await frame.evaluate((mode) => {
+          const docEl = document.documentElement;
+          const body = document.body;
+          const bodyStyle = getComputedStyle(body);
+          const docStyle = getComputedStyle(docEl);
+          const parsedColWidth = Number.parseFloat(docStyle.columnWidth);
+          const hasMultiColumn = mode === 'paginated' && Number.isFinite(parsedColWidth) && parsedColWidth > 0;
+          const columnWidth = hasMultiColumn ? parsedColWidth : docEl.clientWidth;
+          const maxContentWidth =
+            columnWidth - Number.parseFloat(bodyStyle.paddingLeft) - Number.parseFloat(bodyStyle.paddingRight);
+
+          const maxFragmentWidth = (el: Element): number => {
+            const rects = Array.from(el.getClientRects());
+            if (rects.length === 0) return el.getBoundingClientRect().width;
+            return Math.max(...rects.map((r) => r.width));
+          };
+
+          const widePre = document.getElementById('wide-pre')!;
+          const wideCode = document.getElementById('wide-code')!;
+          const indentedPre = document.getElementById('indented-pre')!;
+
+          return {
+            scrollWidth: docEl.scrollWidth,
+            clientWidth: docEl.clientWidth,
+            maxContentWidth,
+            preWidth: maxFragmentWidth(widePre),
+            codeWidth: maxFragmentWidth(wideCode),
+            preWhiteSpace: getComputedStyle(widePre).whiteSpace,
+            codeWhiteSpace: getComputedStyle(wideCode).whiteSpace,
+            preOverflowWrap: getComputedStyle(widePre).overflowWrap,
+            indentedWhiteSpace: getComputedStyle(indentedPre).whiteSpace,
+          };
+        }, layout);
+
+        expect(metrics.scrollWidth, `360x640 ${layout} doc overflow`).toBeLessThanOrEqual(metrics.clientWidth);
+        expect(metrics.preWidth, `360x640 ${layout} pre width`).toBeLessThanOrEqual(metrics.maxContentWidth + 1);
+        expect(metrics.codeWidth, `360x640 ${layout} nested code width`).toBeLessThanOrEqual(
+          metrics.maxContentWidth + 1,
+        );
+        expect(metrics.preWhiteSpace).toBe('pre-wrap');
+        expect(metrics.codeWhiteSpace).toBe('pre-wrap');
+        expect(metrics.preOverflowWrap).toBe('anywhere');
+        expect(metrics.indentedWhiteSpace).toBe('pre-wrap');
+      }
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('all side panels open as modal bottom sheets with inert background, expand/close, swipe-down, and focus return', async ({
     browser,
   }, testInfo) => {
