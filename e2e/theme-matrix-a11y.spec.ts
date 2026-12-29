@@ -992,4 +992,167 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
       await assertBorderContrast('#book-list .book-actions .button:not(.primary-button)', mode.name);
     }
   });
+
+  test('AI illustrations disclosure badge uses forced-colors system colors with opaque border and >= 3.0:1 contrast', async ({
+    page,
+  }) => {
+    const parseRgba = (cssColor: string): [number, number, number, number] => {
+      const rgbMatch = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/.exec(cssColor);
+      if (rgbMatch) {
+        return [
+          Number(rgbMatch[1]),
+          Number(rgbMatch[2]),
+          Number(rgbMatch[3]),
+          rgbMatch[4] === undefined ? 1 : Number(rgbMatch[4]),
+        ];
+      }
+      const srgbMatch = /color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)/.exec(cssColor);
+      if (srgbMatch) {
+        return [
+          Number(srgbMatch[1]) * 255,
+          Number(srgbMatch[2]) * 255,
+          Number(srgbMatch[3]) * 255,
+          srgbMatch[4] === undefined ? 1 : Number(srgbMatch[4]),
+        ];
+      }
+      throw new Error(`Expected rgb()/rgba() or color(srgb ...) color, got "${cssColor}"`);
+    };
+
+    const compositeOver = (
+      [fr, fg, fb, fa]: [number, number, number, number],
+      [br, bg, bb]: [number, number, number, number],
+      opacity = 1,
+    ): [number, number, number] => {
+      const alpha = Math.max(0, Math.min(1, fa * opacity));
+      return [fr * alpha + br * (1 - alpha), fg * alpha + bg * (1 - alpha), fb * alpha + bb * (1 - alpha)];
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (channel: number): number => {
+        const srgb = channel / 255;
+        return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const compositedContrastRatio = (fgCss: string, bgCss: string, opacity = 1): number => {
+      const bg = parseRgba(bgCss);
+      const fg = compositeOver(parseRgba(fgCss), bg, opacity);
+      const l1 = relativeLuminance(fg);
+      const l2 = relativeLuminance([bg[0], bg[1], bg[2]]);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const resolveSystemColor = async (keyword: string): Promise<string> =>
+      page.evaluate((colorKeyword) => {
+        const probe = document.createElement('span');
+        probe.style.forcedColorAdjust = 'none';
+        probe.style.color = colorKeyword;
+        document.body.appendChild(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      }, keyword);
+
+    const readBadgeStyle = async () =>
+      page.locator('#ai-illustrations-heading').evaluate((el) => {
+        const buttonStyle = getComputedStyle(el);
+        const afterStyle = getComputedStyle(el, '::after');
+        return {
+          buttonOutlineColor: buttonStyle.outlineColor,
+          buttonOutlineStyle: buttonStyle.outlineStyle,
+          color: afterStyle.color,
+          backgroundColor: afterStyle.backgroundColor,
+          borderColor: afterStyle.borderTopColor,
+          borderStyle: afterStyle.borderTopStyle,
+          borderWidth: afterStyle.borderTopWidth,
+          opacity: Number.parseFloat(afterStyle.opacity || '1'),
+        };
+      });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'ai-disclosure-forced-colors.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    await openReadingSettings(page);
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await expect(page.locator('#settings-tabpanel-ai')).toBeVisible();
+
+    const heading = page.locator('#ai-illustrations-heading');
+    await expect(heading).toBeVisible();
+
+    for (const colorScheme of ['dark', 'light'] as const) {
+      await page.emulateMedia({ colorScheme, forcedColors: 'active', reducedMotion: 'no-preference' });
+      await page.evaluate(() => {
+        document.documentElement.removeAttribute('data-theme');
+      });
+
+      const buttonFace = await resolveSystemColor('ButtonFace');
+      const buttonText = await resolveSystemColor('ButtonText');
+      const highlight = await resolveSystemColor('Highlight');
+      const opaqueHighlight = await resolveSystemColor('rgb(from Highlight r g b / 1)');
+      const highlightText = await resolveSystemColor('HighlightText');
+
+      const label = `forced-colors (${colorScheme})`;
+
+      // Collapsed state: ButtonFace background, ButtonText foreground, solid opaque ButtonText border
+      await expect(heading).toHaveAttribute('aria-expanded', 'false');
+      const collapsed = await readBadgeStyle();
+      expect(collapsed.backgroundColor, `collapsed badge background in ${label}`).toBe(buttonFace);
+      expect(collapsed.color, `collapsed badge color in ${label}`).toBe(buttonText);
+      expect(collapsed.borderStyle, `collapsed badge border style in ${label}`).toBe('solid');
+      expect(collapsed.borderColor, `collapsed badge border color in ${label}`).toBe(buttonText);
+      expect(parseRgba(collapsed.borderColor)[3], `collapsed badge border alpha in ${label}`).toBe(1);
+      expect(
+        compositedContrastRatio(collapsed.borderColor, collapsed.backgroundColor, collapsed.opacity),
+        `collapsed badge border contrast in ${label}`,
+      ).toBeGreaterThanOrEqual(3.0);
+
+      // Expanded state: Highlight background, HighlightText foreground, solid opaque HighlightText border
+      await heading.click();
+      await expect(heading).toHaveAttribute('aria-expanded', 'true');
+      const expanded = await readBadgeStyle();
+      expect(expanded.backgroundColor, `expanded badge background in ${label}`).toBe(opaqueHighlight);
+      expect(expanded.color, `expanded badge color in ${label}`).toBe(highlightText);
+      expect(expanded.borderStyle, `expanded badge border style in ${label}`).toBe('solid');
+      expect(expanded.borderColor, `expanded badge border color in ${label}`).toBe(highlightText);
+      expect(parseRgba(expanded.borderColor)[3], `expanded badge border alpha in ${label}`).toBe(1);
+      expect(
+        compositedContrastRatio(expanded.borderColor, expanded.backgroundColor, expanded.opacity),
+        `expanded badge border contrast in ${label}`,
+      ).toBeGreaterThanOrEqual(3.0);
+      expect(
+        compositedContrastRatio(expanded.color, expanded.backgroundColor, expanded.opacity),
+        `expanded badge foreground contrast in ${label}`,
+      ).toBeGreaterThanOrEqual(3.0);
+
+      // Hovering expanded button preserves system-colored badge
+      await heading.hover();
+      const hovered = await readBadgeStyle();
+      expect(hovered.backgroundColor, `hovered expanded badge background in ${label}`).toBe(opaqueHighlight);
+      expect(hovered.color, `hovered expanded badge color in ${label}`).toBe(highlightText);
+      expect(hovered.borderColor, `hovered expanded badge border color in ${label}`).toBe(highlightText);
+
+      // Keyboard focus on expanded button preserves system-colored badge and Highlight focus outline
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
+      await expect(heading).toBeFocused();
+      const focused = await readBadgeStyle();
+      expect(focused.backgroundColor, `focused expanded badge background in ${label}`).toBe(opaqueHighlight);
+      expect(focused.color, `focused expanded badge color in ${label}`).toBe(highlightText);
+      expect(focused.borderColor, `focused expanded badge border color in ${label}`).toBe(highlightText);
+      expect(focused.buttonOutlineStyle, `focused expanded button outline style in ${label}`).toBe('solid');
+      expect(focused.buttonOutlineColor, `focused expanded button outline color in ${label}`).toBe(highlight);
+
+      // Collapse again for next palette iteration
+      await heading.click();
+      await expect(heading).toHaveAttribute('aria-expanded', 'false');
+    }
+  });
 });
