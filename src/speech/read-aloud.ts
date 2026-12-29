@@ -321,6 +321,8 @@ export function createReadAloudController(
   let preferredVoiceURI: string | undefined = normalizeReadAloudVoiceURI(options?.initialVoiceURI);
   let bookLanguage: string | undefined = normalizeLanguageTag(options?.bookLanguage);
   let settingsChangedWhilePaused = false;
+  let sectionCompleteInFlight = false;
+  let deferredSectionIndex: number | null = null;
   const announcedUnsupportedLanguages = new Set<string>();
   const listeners = new Set<(snapshot: ReadAloudSnapshot) => void>();
 
@@ -421,8 +423,69 @@ export function createReadAloudController(
     currentIndex = -1;
     currentWord = null;
     settingsChangedWhilePaused = false;
+    sectionCompleteInFlight = false;
+    deferredSectionIndex = null;
     notify();
     options?.onComplete?.();
+  };
+
+  const invokeSectionComplete = (token: number, completedSectionIndex: number): boolean => {
+    if (!options?.onSectionComplete) {
+      finishPlayback(token);
+      return false;
+    }
+    sectionCompleteInFlight = true;
+    let continued: boolean | Promise<boolean>;
+    try {
+      continued = options.onSectionComplete(completedSectionIndex);
+    } catch {
+      sectionCompleteInFlight = false;
+      finishPlayback(token);
+      return false;
+    }
+    if (continued === true) {
+      if (token === playbackToken) {
+        sectionCompleteInFlight = false;
+        if (state === 'paused' && activeUtterance === null && currentIndex >= queue.length) {
+          deferredSectionIndex = completedSectionIndex;
+        }
+      }
+      return true;
+    }
+    if (continued === false) {
+      if (token === playbackToken) {
+        sectionCompleteInFlight = false;
+      }
+      finishPlayback(token);
+      return false;
+    }
+    void Promise.resolve(continued).then(
+      (didContinue) => {
+        if (token !== playbackToken) {
+          return;
+        }
+        sectionCompleteInFlight = false;
+        if (!didContinue) {
+          if (state === 'playing' || state === 'paused') {
+            finishPlayback(token);
+          }
+          return;
+        }
+        if (state === 'paused' && activeUtterance === null && currentIndex >= queue.length) {
+          deferredSectionIndex = completedSectionIndex;
+        }
+      },
+      () => {
+        if (token !== playbackToken) {
+          return;
+        }
+        sectionCompleteInFlight = false;
+        if (state === 'playing' || state === 'paused') {
+          finishPlayback(token);
+        }
+      },
+    );
+    return true;
   };
 
   const speakCurrent = (token: number): boolean => {
@@ -444,6 +507,9 @@ export function createReadAloudController(
       queue = [];
       currentIndex = -1;
       currentWord = null;
+      settingsChangedWhilePaused = false;
+      sectionCompleteInFlight = false;
+      deferredSectionIndex = null;
       notify();
       options?.onError?.('Read aloud could not start speech playback.');
       return false;
@@ -491,6 +557,8 @@ export function createReadAloudController(
         currentIndex = -1;
         currentWord = null;
         settingsChangedWhilePaused = false;
+        sectionCompleteInFlight = false;
+        deferredSectionIndex = null;
         notify();
         options?.onError?.('Read aloud could not start speech playback.');
         return false;
@@ -528,32 +596,7 @@ export function createReadAloudController(
         notify();
         speakCurrent(token);
       } else if (options?.onSectionComplete) {
-        let continued: boolean | Promise<boolean>;
-        try {
-          continued = options.onSectionComplete(sentence.sectionIndex);
-        } catch {
-          finishPlayback(token);
-          return;
-        }
-        if (continued === true) {
-          return;
-        }
-        if (continued === false) {
-          finishPlayback(token);
-          return;
-        }
-        void Promise.resolve(continued).then(
-          (didContinue) => {
-            if (!didContinue && token === playbackToken && state === 'playing') {
-              finishPlayback(token);
-            }
-          },
-          () => {
-            if (token === playbackToken && state === 'playing') {
-              finishPlayback(token);
-            }
-          },
-        );
+        invokeSectionComplete(token, sentence.sectionIndex);
       } else {
         finishPlayback(token);
       }
@@ -573,6 +616,8 @@ export function createReadAloudController(
       currentIndex = -1;
       currentWord = null;
       settingsChangedWhilePaused = false;
+      sectionCompleteInFlight = false;
+      deferredSectionIndex = null;
       notify();
       options?.onError?.('Read aloud could not speak this section.');
     };
@@ -633,6 +678,8 @@ export function createReadAloudController(
     playbackToken += 1;
     const token = playbackToken;
     settingsChangedWhilePaused = false;
+    sectionCompleteInFlight = false;
+    deferredSectionIndex = null;
     cancelSynthesis();
     currentWord = null;
     state = 'playing';
@@ -647,6 +694,8 @@ export function createReadAloudController(
     currentIndex = -1;
     currentWord = null;
     settingsChangedWhilePaused = false;
+    sectionCompleteInFlight = false;
+    deferredSectionIndex = null;
     announcedUnsupportedLanguages.clear();
     cancelSynthesis();
     if (state !== 'idle') {
@@ -675,6 +724,8 @@ export function createReadAloudController(
     playbackToken += 1;
     const token = playbackToken;
     settingsChangedWhilePaused = false;
+    sectionCompleteInFlight = false;
+    deferredSectionIndex = null;
     announcedUnsupportedLanguages.clear();
     cancelSynthesis();
     queue = [...speakable];
@@ -703,6 +754,20 @@ export function createReadAloudController(
   const resume = (): boolean => {
     if (!isSupported || !synthesis || state !== 'paused') {
       return false;
+    }
+    if (deferredSectionIndex !== null) {
+      const nextAfterSection = deferredSectionIndex;
+      deferredSectionIndex = null;
+      settingsChangedWhilePaused = false;
+      state = 'playing';
+      notify();
+      return invokeSectionComplete(playbackToken, nextAfterSection);
+    }
+    if (sectionCompleteInFlight) {
+      settingsChangedWhilePaused = false;
+      state = 'playing';
+      notify();
+      return true;
     }
     if (settingsChangedWhilePaused) {
       return restartCurrentSentence();
