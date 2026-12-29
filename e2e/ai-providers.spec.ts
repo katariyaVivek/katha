@@ -712,10 +712,10 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     offlineGuard.assertNoBlockedRequests();
   });
 
-  test('fetches available models into a dropdown for google, openai, anthropic, groq, local, custom, and illustrations, runs Test key with chosen model, handles fallback, and passes axe', async ({
+  test('fetches available models into a dropdown for google, openai, anthropic, groq, local, custom, and illustrations, runs Test key with chosen model, and handles fallback', async ({
     page,
     offlineGuard,
-  }, testInfo) => {
+  }) => {
     await page.setViewportSize({ width: 1280, height: 720 });
     await openSampleBookAndAiTab(page);
 
@@ -977,35 +977,11 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
     expect(testKeyModelsSent.get('openai')).toBe('gpt-4.1-nano');
 
-    // Screenshot of populated dropdown
-    await page.screenshot({ path: '/tmp/ai-models-dropdown.png' });
-
     // Choosing "Other model ID..." reveals the custom text input
     await modelSelect.selectOption('__other__');
     await expect(modelInput).toBeVisible();
     await modelInput.fill('gpt-4.1-custom-e2e');
-    await page.screenshot({ path: '/tmp/ai-models-other-input.png' });
     await modelInput.dispatchEvent('change');
-
-    // Axe sweep across all 5 themes with dropdown + Other model ID input visible
-    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Settings › AI (fetched models + Other input)', {
-      beforeScan: async (p) => {
-        await expect(p.locator('#ai-model-select')).toBeVisible();
-        await p.locator('#ai-model-select').selectOption('__other__');
-        await expect(p.locator('#ai-model-input')).toBeVisible();
-      },
-    });
-
-    // Forced-colors axe check
-    await page.emulateMedia({ forcedColors: 'active' });
-    await checkAccessibility(page, testInfo, {
-      name: 'forced-colors Settings › AI (fetched models + Other input)',
-      viewport: { width: 1280, height: 720 },
-      colorScheme: 'light',
-      forcedColors: 'active',
-      reducedMotion: 'no-preference',
-    });
-    await page.emulateMedia({ forcedColors: 'none' });
 
     // Groq (OpenAI-compatible preset): save key -> pick qwen-qwq-32b -> Test key uses it
     await providerSelect.selectOption('groq');
@@ -1057,6 +1033,59 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
 
     await page.locator('#ai-illustrations-provider').selectOption('stability');
     await expect(imgModelSelect.locator('option[value="__other__"]')).toHaveCount(0);
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('passes axe accessibility sweep across all 5 themes and forced-colors for fetched models dropdown and Other model ID input', async ({
+    page,
+    offlineGuard,
+  }, testInfo) => {
+    test.slow();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSampleBookAndAiTab(page);
+
+    await page.route('https://api.openai.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'gpt-4.1-mini' }, { id: 'gpt-4.1-nano' }, { id: 'o4-mini' }],
+        }),
+      });
+    });
+
+    const providerSelect = page.locator('#ai-provider-select');
+    const modelSelect = page.locator('#ai-model-select');
+    const modelInput = page.locator('#ai-model-input');
+
+    await providerSelect.selectOption('openai');
+    await page.locator('#ai-api-key-input').fill(['test', 'key', 'openai-axe', '8888'].join('-'));
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(modelSelect.locator('option[value="gpt-4.1-nano"]')).toHaveCount(1);
+
+    await modelSelect.selectOption('__other__');
+    await expect(modelInput).toBeVisible();
+    await modelInput.fill('gpt-4.1-custom-e2e');
+    await modelInput.dispatchEvent('change');
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Settings › AI (fetched models + Other input)', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#ai-model-select')).toBeVisible();
+        await p.locator('#ai-model-select').selectOption('__other__');
+        await expect(p.locator('#ai-model-input')).toBeVisible();
+      },
+    });
+
+    await page.emulateMedia({ forcedColors: 'active' });
+    await checkAccessibility(page, testInfo, {
+      name: 'forced-colors Settings › AI (fetched models + Other input)',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'active',
+      reducedMotion: 'no-preference',
+    });
+    await page.emulateMedia({ forcedColors: 'none' });
 
     offlineGuard.assertNoBlockedRequests();
   });
