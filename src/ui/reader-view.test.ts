@@ -1876,5 +1876,39 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(dom.getActiveElement()).toBe(bottomSheetRoot);
     expect(dom.getActiveElement()).not.toBe(tocHeading);
   });
+
+  it('buffers setPoliteAnnouncementsSuppressed on the lazy Who\'s who panel until opened and forwards later toggles', async () => {
+    const dom = installStubDom({ width: 1280, height: 720 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('scrolled');
+    readerView.showSession(session);
+
+    // Suppress before the Who's who drawer has ever been opened (lazy panel not loaded yet)
+    readerView.whosWhoPanel.setPoliteAnnouncementsSuppressed?.(true);
+
+    // Open the drawer, triggering lazy load of the real Who's who panel
+    readerView.setWhosWhoOpen(true);
+    await vi.waitFor(() => {
+      expect(dom.elementsById.get('whos-who-loading')).toBeDefined();
+      expect(dom.elementsById.get('whos-who-ai-status')).toBeDefined();
+    });
+
+    const loadingEl = dom.elementsById.get('whos-who-loading')!;
+    const aiStatusEl = dom.elementsById.get('whos-who-ai-status')!;
+    expect(loadingEl.getAttribute('aria-live')).toBe('off');
+    expect(aiStatusEl.getAttribute('aria-live')).toBe('off');
+
+    // Subsequent toggle forwards directly to the loaded panel
+    readerView.whosWhoPanel.setPoliteAnnouncementsSuppressed?.(false);
+    expect(loadingEl.getAttribute('aria-live')).toBe('polite');
+    expect(aiStatusEl.getAttribute('aria-live')).toBe('polite');
+  });
 });
 
