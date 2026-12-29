@@ -1620,5 +1620,87 @@ describe('ReaderView.handleContentKeydown', () => {
       vi.useRealTimers();
     }
   });
+
+  it('clears session-open restore suppression after user scroll or layout switch so paginated advance hides chrome immediately', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const dom = installStubDom({ width: 360, height: 640 });
+      const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+        onBackToLibrary: vi.fn(),
+        onLayoutChange: vi.fn(),
+        onNavigatePrevious: vi.fn(),
+        onNavigateNext: vi.fn(),
+        onSelectTocItem: vi.fn(),
+      });
+
+      const readerViewEl = dom.elementsById.get('reader-view')!;
+      const viewportEl = dom.elementsById.get('reader-viewport')!;
+      const rendererEl = document.createElement('foliate-paginator') as unknown as StubElement & {
+        start: number;
+      };
+      rendererEl.start = 0;
+      viewportEl.append(rendererEl);
+
+      let layout: 'scrolled' | 'paginated' = 'scrolled';
+      const session = {
+        ...createFakeSession('scrolled'),
+        currentLayout: () => layout,
+      };
+      readerView.bindKeyboardShortcuts(() => session);
+      readerView.showSession(session);
+
+      // User scrolls within 300ms of showSession -> hides chrome and ends session-restore suppression
+      vi.advanceTimersByTime(50);
+      rendererEl.start = 180;
+      rendererEl.listeners.scroll?.[0]?.({ detail: { userInitiated: true } });
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(true);
+
+      // Reveal chrome via Escape in scrolled mode, then switch to paginated mode still within 300ms of showSession
+      readerView.handleContentKeydown({
+        key: 'Escape',
+        defaultPrevented: false,
+        preventDefault: vi.fn(),
+        target: viewportEl,
+      } as unknown as KeyboardEvent);
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(false);
+
+      layout = 'paginated';
+      readerView.updateSectionControls(session, {
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionFraction: 0,
+      });
+
+      // Return focus to the reader viewport (Escape had focused #toc-toggle inside chrome)
+      viewportEl.focus();
+
+      // Paginated page turn (which emits scroll without userInitiated) hides chrome immediately
+      vi.advanceTimersByTime(50);
+      rendererEl.start = 360;
+      rendererEl.listeners.scroll?.[0]?.({});
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(true);
+
+      // Even without a prior user scroll, switching layout within 300ms of showSession clears session-restore suppression
+      layout = 'scrolled';
+      rendererEl.start = 0;
+      readerView.showSession(session);
+      vi.advanceTimersByTime(50);
+      layout = 'paginated';
+      readerView.updateSectionControls(session, {
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionFraction: 0,
+      });
+      readerView.updateSectionControls(session, {
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionFraction: 0.25,
+      });
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
