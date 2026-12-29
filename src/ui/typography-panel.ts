@@ -39,6 +39,7 @@ import {
   type ReadingTheme,
   type ReadingTypography,
 } from '../renderer/contract';
+import { AI_SETTINGS_LIMITS } from '../storage/library-db';
 
 export type SettingsPanelTab = 'display' | 'ai';
 
@@ -1576,8 +1577,10 @@ export function createTypographyPanel(
   });
 
   illustrationsKeyInput.addEventListener('input', () => {
+    const trimmedLength = illustrationsKeyInput.value.trim().length;
     if (
-      illustrationsKeyInput.value.trim().length > 0 &&
+      trimmedLength > 0 &&
+      trimmedLength <= AI_SETTINGS_LIMITS.maxApiKeyLength &&
       (!illustrationsKeyError.hidden || illustrationsKeyInput.getAttribute('aria-invalid') !== null)
     ) {
       clearIllustrationsKeyError();
@@ -1589,6 +1592,13 @@ export function createTypographyPanel(
     const trimmed = illustrationsKeyInput.value.trim();
     if (trimmed.length === 0) {
       illustrationsKeyError.textContent = 'Enter an image provider API key before saving.';
+      illustrationsKeyError.hidden = false;
+      illustrationsKeyInput.setAttribute('aria-invalid', 'true');
+      illustrationsKeyInput.focus();
+      return;
+    }
+    if (trimmed.length > AI_SETTINGS_LIMITS.maxApiKeyLength) {
+      illustrationsKeyError.textContent = `API key must be ${AI_SETTINGS_LIMITS.maxApiKeyLength} characters or fewer.`;
       illustrationsKeyError.hidden = false;
       illustrationsKeyInput.setAttribute('aria-invalid', 'true');
       illustrationsKeyInput.focus();
@@ -1638,8 +1648,10 @@ export function createTypographyPanel(
   });
 
   aiKeyInput.addEventListener('input', () => {
+    const trimmedLength = aiKeyInput.value.trim().length;
     if (
-      aiKeyInput.value.trim().length > 0 &&
+      trimmedLength > 0 &&
+      trimmedLength <= AI_SETTINGS_LIMITS.maxApiKeyLength &&
       (!aiKeyError.hidden || aiKeyInput.getAttribute('aria-invalid') !== null)
     ) {
       clearAiKeyError();
@@ -1652,6 +1664,13 @@ export function createTypographyPanel(
     if (trimmed.length === 0) {
       const providerName = getTextAiProviderDisplayName(aiState.provider);
       aiKeyError.textContent = `Enter a ${providerName} API key before saving.`;
+      aiKeyError.hidden = false;
+      aiKeyInput.setAttribute('aria-invalid', 'true');
+      aiKeyInput.focus();
+      return;
+    }
+    if (trimmed.length > AI_SETTINGS_LIMITS.maxApiKeyLength) {
+      aiKeyError.textContent = `API key must be ${AI_SETTINGS_LIMITS.maxApiKeyLength} characters or fewer.`;
       aiKeyError.hidden = false;
       aiKeyInput.setAttribute('aria-invalid', 'true');
       aiKeyInput.focus();

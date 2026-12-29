@@ -5,6 +5,7 @@
 import {
   DEFAULT_ANTHROPIC_MAX_TOKENS,
   DEFAULT_ANTHROPIC_TIMEOUT_MS,
+  TEST_KEY_MAX_TOKENS,
   TEST_KEY_TIMEOUT_MS,
   createAnthropicAiProvider,
   testAnthropicApiKey,
@@ -47,8 +48,8 @@ export { TextAiProviderError, redactApiKey } from './story-prompt.ts';
 export const DEFAULT_TEXT_AI_MAX_TOKENS = DEFAULT_ANTHROPIC_MAX_TOKENS;
 export const DEFAULT_TEXT_AI_TIMEOUT_MS = DEFAULT_ANTHROPIC_TIMEOUT_MS;
 export const DEFAULT_TEXT_AI_TEST_KEY_TIMEOUT_MS = TEST_KEY_TIMEOUT_MS;
-export const OPENAI_TEST_KEY_MAX_TOKENS = 64;
-export const GEMINI_TEST_KEY_MAX_TOKENS = 64;
+export const OPENAI_TEST_KEY_MAX_TOKENS = TEST_KEY_MAX_TOKENS;
+export const GEMINI_TEST_KEY_MAX_TOKENS = TEST_KEY_MAX_TOKENS;
 
 export interface BaseTextAiProviderOptions {
   /** Must be `true` for `suggestStoryAnalysis` to contact the provider. */
@@ -248,6 +249,7 @@ function extractGeminiTextContent(
       if (
         part &&
         typeof part === 'object' &&
+        (part as Record<string, unknown>).thought !== true &&
         typeof (part as Record<string, unknown>).text === 'string'
       ) {
         textParts.push((part as Record<string, unknown>).text as string);
