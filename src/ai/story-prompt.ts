@@ -504,18 +504,19 @@ export function classifyTextAiHttpError(
   );
 }
 
-export async function postTextAiJson(params: {
+async function requestTextAiJson(params: {
   readonly provider: SelectableAiProviderId;
   readonly url: string;
+  readonly method: 'GET' | 'POST';
   readonly headers: Record<string, string>;
-  readonly body: Record<string, unknown>;
+  readonly body?: Record<string, unknown>;
   readonly apiKey?: string | null;
   readonly timeoutMs: number;
   readonly maxResponseBytes?: number;
   readonly signal?: AbortSignal | undefined;
   readonly fetchImpl: typeof globalThis.fetch;
 }): Promise<unknown> {
-  const { provider, url, headers, body, apiKey, timeoutMs, signal, fetchImpl } = params;
+  const { provider, url, method, headers, body, apiKey, timeoutMs, signal, fetchImpl } = params;
   const maxResponseBytes = normalizePositiveInt(
     params.maxResponseBytes,
     MAX_TEXT_AI_RESPONSE_BYTES,
@@ -526,9 +527,9 @@ export async function postTextAiJson(params: {
   try {
     const result = await fetchBoundedJson({
       url,
-      method: 'POST',
+      method,
       headers,
-      body: JSON.stringify(body),
+      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
       timeoutMs,
       maxResponseBytes,
       signal,
@@ -592,4 +593,31 @@ export async function postTextAiJson(params: {
     }
     throw err;
   }
+}
+
+export async function postTextAiJson(params: {
+  readonly provider: SelectableAiProviderId;
+  readonly url: string;
+  readonly headers: Record<string, string>;
+  readonly body: Record<string, unknown>;
+  readonly apiKey?: string | null;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes?: number;
+  readonly signal?: AbortSignal | undefined;
+  readonly fetchImpl: typeof globalThis.fetch;
+}): Promise<unknown> {
+  return requestTextAiJson({ ...params, method: 'POST' });
+}
+
+export async function getTextAiJson(params: {
+  readonly provider: SelectableAiProviderId;
+  readonly url: string;
+  readonly headers: Record<string, string>;
+  readonly apiKey?: string | null;
+  readonly timeoutMs: number;
+  readonly maxResponseBytes?: number;
+  readonly signal?: AbortSignal | undefined;
+  readonly fetchImpl: typeof globalThis.fetch;
+}): Promise<unknown> {
+  return requestTextAiJson({ ...params, method: 'GET' });
 }

@@ -167,7 +167,19 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await expect(aiKeyError).toBeVisible();
     await expect(aiKeyInput).toHaveAttribute('aria-invalid', 'true');
 
-    // Save a synthetic placeholder API key
+    // Save a synthetic placeholder API key (mock /v1/models so offline guard stays clean)
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+            { id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
+          ],
+        }),
+      });
+    });
     const testPlaceholderKey = 'example-key-local-browser-7890';
     await aiKeyInput.fill(testPlaceholderKey);
     await expect(aiKeyError).toBeHidden();
@@ -310,6 +322,19 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
       },
     });
 
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+            { id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
+          ],
+        }),
+      });
+    });
+
     await page.locator('#ai-api-key-input').fill('example-key-theme-matrix-1234');
     await page.getByRole('button', { name: 'Save key' }).click();
     await expect(page.locator('#ai-saved-key-mask')).toHaveText('Saved key: ••••••••1234');
@@ -340,9 +365,22 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     expect(bookCsp).toContain("connect-src 'none'");
     expect(bookCsp).not.toContain('api.anthropic.com');
 
-    // Model input defaults to claude-sonnet-5-6 and persists across reload
-    const modelInput = page.locator('#ai-model-input');
-    await expect(modelInput).toHaveValue('claude-sonnet-5-6');
+    // Model dropdown defaults to claude-sonnet-5-6 and persists across reload
+    const modelSelect = page.locator('#ai-model-select');
+    await expect(modelSelect).toHaveValue('claude-sonnet-5-6');
+
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+            { id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
+          ],
+        }),
+      });
+    });
 
     const secretKey = 'sk-ant-e2e-recorded-test-key-4321';
     await page.locator('#ai-api-key-input').fill(secretKey);
@@ -362,15 +400,14 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     expect(noteBox!.y).toBeLessThan(buttonBox!.y);
 
     // Change model and verify it persists across reload
-    await modelInput.fill('claude-haiku-4-5');
-    await modelInput.dispatchEvent('change');
-    await expect(modelInput).toHaveValue('claude-haiku-4-5');
+    await modelSelect.selectOption('claude-haiku-4-5');
+    await expect(modelSelect).toHaveValue('claude-haiku-4-5');
     await page.reload();
     await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch' })).toBeVisible();
     await waitForChapterFrameWithText(page, 'Captain Rowan stood at the pier');
     await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
-    await expect(page.locator('#ai-model-input')).toHaveValue('claude-haiku-4-5');
+    await expect(page.locator('#ai-model-select')).toHaveValue('claude-haiku-4-5');
 
     // Route api.anthropic.com to recorded responses (the context offline guard still blocks any other host)
     const capturedRequests: Array<{
@@ -544,6 +581,17 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     await page.setViewportSize({ width: 1280, height: 720 });
     await openSampleBookAndAiTab(page);
 
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          type: 'error',
+          error: { type: 'authentication_error', message: 'invalid api key' },
+        }),
+      });
+    });
+
     await page.route('https://api.anthropic.com/v1/messages', async (route) => {
       await route.fulfill({
         status: 401,
@@ -583,6 +631,16 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     offlineGuard,
   }) => {
     await openSampleBookAndAiTab(page);
+
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' }],
+        }),
+      });
+    });
 
     await page.locator('#ai-api-key-input').fill('example-key-focus-check-4321');
     await page.getByRole('button', { name: 'Save key' }).click();
@@ -683,6 +741,16 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     offlineGuard,
   }) => {
     await openSampleBookAndAiTab(page);
+
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' }],
+        }),
+      });
+    });
 
     const aiKeyInput = page.locator('#ai-api-key-input');
     const aiKeyError = page.locator('#ai-key-error');

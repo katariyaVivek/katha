@@ -11,6 +11,7 @@ import {
   resolveApiKeyForOrigin,
   validateAndNormalizeCustomBaseUrl,
   type LocalAiHost,
+  type TextAiModelSuggestion,
 } from '../ai/text-provider-catalog';
 import {
   buildAiRelationCorrectionKey,
@@ -23,8 +24,9 @@ import {
   DEFAULT_IMAGE_PROVIDER,
   DEFAULT_SCENE_ILLUSTRATION_SIZE,
   getImageProviderDisplayName,
-  normalizeImageModelForProvider,
   normalizeImageProvider,
+  normalizeSelectableImageModel,
+  type ImageModelOption,
   type ImageProvider,
   type ImageProviderId,
   type SceneIllustrationMimeType,
@@ -4212,10 +4214,143 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
   let aiTestAbortController: AbortController | null = null;
 
+  type ModelListState = {
+    readonly status: 'idle' | 'loading' | 'loaded' | 'error';
+    readonly models?: readonly { readonly id: string; readonly label: string }[];
+    readonly message?: string;
+  };
+
+  // In-memory-only per-provider model list cache (never persisted to storage).
+  const textAiModelsCache = new Map<string, readonly TextAiModelSuggestion[]>();
+  let aiModelListState: ModelListState = { status: 'idle' };
+  let aiModelsAbortController: AbortController | null = null;
+
+  const getTextAiModelsCacheKey = (
+    provider: SelectableAiProviderId = selectedAiProvider,
+    localHost: LocalAiHost = selectedLocalAiHost,
+    localPort: number = selectedLocalAiPort,
+    customBaseUrl: string = selectedCustomAiBaseUrl,
+  ): string => {
+    if (provider === 'local') {
+      return `local:${localHost}:${localPort}`;
+    }
+    if (provider === 'custom') {
+      const validated = validateAndNormalizeCustomBaseUrl(customBaseUrl);
+      return validated.ok ? `custom:${validated.normalizedBaseUrl}` : 'custom:';
+    }
+    return provider;
+  };
+
+  const cancelInFlightAiModelFetch = (): void => {
+    if (aiModelsAbortController) {
+      aiModelsAbortController.abort();
+      aiModelsAbortController = null;
+    }
+  };
+
+  const syncAiModelListStateFromCache = (): void => {
+    const cached = textAiModelsCache.get(getTextAiModelsCacheKey());
+    aiModelListState = cached ? { status: 'loaded', models: cached } : { status: 'idle' };
+  };
+
   const cancelInFlightAiTest = (): void => {
     if (aiTestAbortController) {
       aiTestAbortController.abort();
       aiTestAbortController = null;
+    }
+  };
+
+  const refreshAiModelList = async (options?: { readonly force?: boolean }): Promise<void> => {
+    const provider = selectedAiProvider;
+    const localHost = selectedLocalAiHost;
+    const localPort = selectedLocalAiPort;
+    const customBaseUrl = selectedCustomAiBaseUrl;
+    const cacheKey = getTextAiModelsCacheKey(provider, localHost, localPort, customBaseUrl);
+
+    if (!options?.force && textAiModelsCache.has(cacheKey)) {
+      aiModelListState = { status: 'loaded', models: textAiModelsCache.get(cacheKey)! };
+      syncAiSettingsView();
+      return;
+    }
+
+    const apiKey = getStoredAiKeyForProvider(currentAiSettings, provider, customBaseUrl);
+    const customValidated =
+      provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+
+    if (provider === 'custom') {
+      if (!customValidated || !customValidated.ok) {
+        return;
+      }
+      if (!isCustomOriginAcknowledged(currentAiSettings, customValidated.normalizedBaseUrl)) {
+        return;
+      }
+    } else if (providerRequiresApiKey(provider) && !apiKey) {
+      return;
+    }
+
+    cancelInFlightAiModelFetch();
+    const controller = new AbortController();
+    aiModelsAbortController = controller;
+    const cachedModels = textAiModelsCache.get(cacheKey);
+    aiModelListState = {
+      status: 'loading',
+      ...(cachedModels ? { models: cachedModels } : {}),
+      message: 'Loading models...',
+    };
+    syncAiSettingsView();
+
+    const providerLabel = getTextAiProviderDisplayName(provider);
+    let textProvidersMod: typeof import('../ai/text-providers') | null = null;
+    try {
+      textProvidersMod = await lazyImport(() => import('../ai/text-providers'));
+      if (aiModelsAbortController !== controller) {
+        return;
+      }
+      const models = await textProvidersMod.listTextAiModels({
+        provider,
+        apiKey,
+        localHost,
+        localPort,
+        ...(provider === 'custom' && customValidated?.ok
+          ? {
+              customBaseUrl: customValidated.normalizedBaseUrl,
+              apiKeyOrigin: apiKey !== null ? customValidated.origin : null,
+            }
+          : {}),
+        signal: controller.signal,
+      });
+      if (
+        aiModelsAbortController !== controller ||
+        getTextAiModelsCacheKey() !== cacheKey
+      ) {
+        return;
+      }
+      aiModelsAbortController = null;
+      textAiModelsCache.set(cacheKey, models);
+      aiModelListState = { status: 'loaded', models };
+      syncAiSettingsView();
+    } catch (err) {
+      if (aiModelsAbortController !== controller) {
+        return;
+      }
+      aiModelsAbortController = null;
+      if (
+        textProvidersMod &&
+        err instanceof textProvidersMod.TextAiProviderError &&
+        err.code === 'ABORTED'
+      ) {
+        syncAiModelListStateFromCache();
+        syncAiSettingsView();
+        return;
+      }
+      if (getTextAiModelsCacheKey() !== cacheKey) {
+        return;
+      }
+      aiModelListState = {
+        status: 'error',
+        message: `Couldn't load the model list from ${providerLabel}; showing Katha's defaults.`,
+      };
+      syncAiSettingsView();
     }
   };
 
@@ -4248,6 +4383,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       customBaseUrl: selectedCustomAiBaseUrl,
       customOriginAcknowledged: customAck,
       testState: canEnable ? aiTestState : { status: 'idle', message: '' },
+      modelListState: aiModelListState,
       requestCount: aiRequestCount,
     });
     const aiActive = isAiAssistanceActive();
@@ -4288,86 +4424,64 @@ export function initKathaApp(options?: AppControllerOptions): void {
     syncAiSettingsView();
   };
 
+  let aiSettingsWritePending = false;
+  const aiSettingsWriteWaiters: Array<() => void> = [];
+  const runSerializedAiSettingsWrite = async (task: () => Promise<void>): Promise<void> => {
+    if (aiSettingsWritePending) {
+      await new Promise<void>((resolve) => {
+        aiSettingsWriteWaiters.push(resolve);
+      });
+    }
+    aiSettingsWritePending = true;
+    try {
+      await task();
+    } finally {
+      const next = aiSettingsWriteWaiters.shift();
+      if (next) {
+        next();
+      } else {
+        aiSettingsWritePending = false;
+      }
+    }
+  };
+
   const handleSelectAiProvider = async (provider: SelectableAiProviderId): Promise<void> => {
     const nextProvider = normalizeTextAiProvider(provider);
     const providerLabel = getTextAiProviderDisplayName(nextProvider);
     cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
     aiTestState = { status: 'idle', message: '' };
     selectedAiProvider = nextProvider;
     selectedAiModel = getStoredAiModelForProvider(currentAiSettings, nextProvider);
+    syncAiModelListStateFromCache();
 
-    if (currentAiSettings && typeof store.saveAiSettings === 'function') {
-      const nextKey = getStoredAiKeyForProvider(
-        currentAiSettings,
-        nextProvider,
-        selectedCustomAiBaseUrl,
-      );
-      const canKeepEnabled =
-        currentAiSettings.enabled === true &&
-        (nextProvider === 'custom'
-          ? isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl)
-          : !providerRequiresApiKey(nextProvider) || nextKey !== null);
-      try {
-        currentAiSettings = await store.saveAiSettings({
-          enabled: canKeepEnabled,
-          provider: nextProvider,
-          apiKey: nextKey,
-          model: selectedAiModel,
-          localHost: selectedLocalAiHost,
-          localPort: selectedLocalAiPort,
-          ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
-        });
-        selectedAiProvider = normalizeTextAiProvider(currentAiSettings.provider);
-        selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
-      } catch {
-        // Keep in-memory selection even if persistence fails.
+    await runSerializedAiSettingsWrite(async () => {
+      if (currentAiSettings && typeof store.saveAiSettings === 'function') {
+        const nextKey = getStoredAiKeyForProvider(
+          currentAiSettings,
+          nextProvider,
+          selectedCustomAiBaseUrl,
+        );
+        const canKeepEnabled =
+          currentAiSettings.enabled === true &&
+          (nextProvider === 'custom'
+            ? isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl)
+            : !providerRequiresApiKey(nextProvider) || nextKey !== null);
+        const modelForProvider = getStoredAiModelForProvider(currentAiSettings, nextProvider);
+        try {
+          currentAiSettings = await store.saveAiSettings({
+            enabled: canKeepEnabled,
+            provider: nextProvider,
+            model: modelForProvider,
+            localHost: selectedLocalAiHost,
+            localPort: selectedLocalAiPort,
+            ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
+          });
+        } catch {
+          // Keep in-memory selection even if persistence fails.
+        }
       }
-    }
 
-    aiFallbackReason = 'none';
-    aiHasEarlierNotes = false;
-    syncAiSettingsView();
-    if (activeSession) {
-      lastWhosWhoPositionKey = null;
-      if (readerView.isWhosWhoOpen?.()) {
-        scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
-      }
-    }
-    announceStatus(`Selected ${providerLabel} as AI provider.`);
-  };
-
-  const handleSaveCustomAiUrl = async (rawBaseUrl: string): Promise<void> => {
-    const validated = validateAndNormalizeCustomBaseUrl(rawBaseUrl);
-    if (!validated.ok) {
-      announceError(validated.message);
-      return;
-    }
-    cancelInFlightAiTest();
-    aiTestState = { status: 'idle', message: '' };
-    selectedCustomAiBaseUrl = validated.normalizedBaseUrl;
-    if (typeof store.saveAiSettings !== 'function') {
-      syncAiSettingsView();
-      announceError('Could not save custom endpoint URL because browser storage is unavailable.');
-      return;
-    }
-    try {
-      const originAcknowledged = isCustomOriginAcknowledged(
-        currentAiSettings,
-        validated.normalizedBaseUrl,
-      );
-      const nextEnabled =
-        currentAiSettings?.enabled === true &&
-        normalizeTextAiProvider(currentAiSettings.provider) === 'custom' &&
-        originAcknowledged;
-      currentAiSettings = await store.saveAiSettings({
-        enabled: nextEnabled,
-        provider: 'custom',
-        model: selectedAiModel,
-        localHost: selectedLocalAiHost,
-        localPort: selectedLocalAiPort,
-        customBaseUrl: validated.normalizedBaseUrl,
-      });
-      selectedCustomAiBaseUrl = currentAiSettings.customBaseUrl ?? validated.normalizedBaseUrl;
       aiFallbackReason = 'none';
       aiHasEarlierNotes = false;
       syncAiSettingsView();
@@ -4377,11 +4491,61 @@ export function initKathaApp(options?: AppControllerOptions): void {
           scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
         }
       }
-      announceStatus(`Saved custom endpoint origin ${validated.origin}. No network call was made.`);
-    } catch {
-      syncAiSettingsView();
-      announceError('Could not save custom endpoint URL to browser storage.');
+      announceStatus(`Selected ${providerLabel} as AI provider.`);
+    });
+  };
+
+  const handleSaveCustomAiUrl = async (rawBaseUrl: string): Promise<void> => {
+    const validated = validateAndNormalizeCustomBaseUrl(rawBaseUrl);
+    if (!validated.ok) {
+      announceError(validated.message);
+      return;
     }
+    cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
+    aiTestState = { status: 'idle', message: '' };
+    selectedCustomAiBaseUrl = validated.normalizedBaseUrl;
+    syncAiModelListStateFromCache();
+    if (typeof store.saveAiSettings !== 'function') {
+      syncAiSettingsView();
+      announceError('Could not save custom endpoint URL because browser storage is unavailable.');
+      return;
+    }
+    const saveAiSettings = store.saveAiSettings;
+    await runSerializedAiSettingsWrite(async () => {
+      try {
+        const originAcknowledged = isCustomOriginAcknowledged(
+          currentAiSettings,
+          validated.normalizedBaseUrl,
+        );
+        const nextEnabled =
+          currentAiSettings?.enabled === true &&
+          normalizeTextAiProvider(currentAiSettings.provider) === 'custom' &&
+          originAcknowledged;
+        currentAiSettings = await saveAiSettings({
+          enabled: nextEnabled,
+          provider: 'custom',
+          model: selectedAiModel,
+          localHost: selectedLocalAiHost,
+          localPort: selectedLocalAiPort,
+          customBaseUrl: validated.normalizedBaseUrl,
+        });
+        selectedCustomAiBaseUrl = currentAiSettings.customBaseUrl ?? validated.normalizedBaseUrl;
+        aiFallbackReason = 'none';
+        aiHasEarlierNotes = false;
+        syncAiSettingsView();
+        if (activeSession) {
+          lastWhosWhoPositionKey = null;
+          if (readerView.isWhosWhoOpen?.()) {
+            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+          }
+        }
+        announceStatus(`Saved custom endpoint origin ${validated.origin}. No network call was made.`);
+      } catch {
+        syncAiSettingsView();
+        announceError('Could not save custom endpoint URL to browser storage.');
+      }
+    });
   };
 
   const handleAcknowledgeCustomAiOrigin = async (
@@ -4397,44 +4561,54 @@ export function initKathaApp(options?: AppControllerOptions): void {
       syncAiSettingsView();
       return;
     }
-    const existingOrigins = new Set(currentAiSettings?.customAcknowledgedOrigins ?? []);
-    if (acknowledged) {
-      existingOrigins.add(validated.origin);
-    } else {
-      existingOrigins.delete(validated.origin);
-    }
-    try {
-      const nextEnabled =
-        acknowledged &&
-        currentAiSettings?.enabled === true &&
-        normalizeTextAiProvider(currentAiSettings.provider) === 'custom';
-      currentAiSettings = await store.saveAiSettings({
-        enabled: nextEnabled,
-        provider: selectedAiProvider,
-        model: selectedAiModel,
-        localHost: selectedLocalAiHost,
-        localPort: selectedLocalAiPort,
-        ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
-        customAcknowledgedOrigins: Array.from(existingOrigins),
-      });
-      aiFallbackReason = 'none';
-      aiHasEarlierNotes = false;
-      syncAiSettingsView();
-      if (activeSession) {
-        lastWhosWhoPositionKey = null;
-        if (readerView.isWhosWhoOpen?.()) {
-          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
-        }
+    const saveAiSettings = store.saveAiSettings;
+    await runSerializedAiSettingsWrite(async () => {
+      const existingOrigins = new Set(currentAiSettings?.customAcknowledgedOrigins ?? []);
+      if (acknowledged) {
+        existingOrigins.add(validated.origin);
+      } else {
+        existingOrigins.delete(validated.origin);
       }
-      announceStatus(
-        acknowledged
-          ? `Confirmed custom endpoint ${validated.origin}.`
-          : `Revoked confirmation for ${validated.origin}.`,
-      );
-    } catch {
-      syncAiSettingsView();
-      announceError('Could not update custom endpoint confirmation in browser storage.');
-    }
+      try {
+        const nextEnabled =
+          acknowledged &&
+          currentAiSettings?.enabled === true &&
+          normalizeTextAiProvider(currentAiSettings.provider) === 'custom';
+        currentAiSettings = await saveAiSettings({
+          enabled: nextEnabled,
+          provider: selectedAiProvider,
+          model: selectedAiModel,
+          localHost: selectedLocalAiHost,
+          localPort: selectedLocalAiPort,
+          ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
+          customAcknowledgedOrigins: Array.from(existingOrigins),
+        });
+        aiFallbackReason = 'none';
+        aiHasEarlierNotes = false;
+        syncAiSettingsView();
+        if (activeSession) {
+          lastWhosWhoPositionKey = null;
+          if (readerView.isWhosWhoOpen?.()) {
+            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+          }
+        }
+        announceStatus(
+          acknowledged
+            ? `Confirmed custom endpoint ${validated.origin}.`
+            : `Revoked confirmation for ${validated.origin}.`,
+        );
+        if (
+          acknowledged &&
+          selectedAiProvider === 'custom' &&
+          getStoredAiKeyForProvider(currentAiSettings, 'custom', selectedCustomAiBaseUrl) !== null
+        ) {
+          void refreshAiModelList({ force: true });
+        }
+      } catch {
+        syncAiSettingsView();
+        announceError('Could not update custom endpoint confirmation in browser storage.');
+      }
+    });
   };
 
   const handleSaveAiKey = async (apiKey: string): Promise<void> => {
@@ -4442,9 +4616,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (trimmed.length === 0) {
       return;
     }
-    const providerLabel = getTextAiProviderDisplayName(selectedAiProvider);
-    if (selectedAiProvider === 'custom') {
-      const validated = validateAndNormalizeCustomBaseUrl(selectedCustomAiBaseUrl);
+    const targetProvider = selectedAiProvider;
+    const targetCustomBaseUrl = selectedCustomAiBaseUrl;
+    const providerLabel = getTextAiProviderDisplayName(targetProvider);
+    if (targetProvider === 'custom') {
+      const validated = validateAndNormalizeCustomBaseUrl(targetCustomBaseUrl);
       if (!validated.ok) {
         announceError('Save a valid custom base URL before saving an API key for it.');
         return;
@@ -4456,138 +4632,150 @@ export function initKathaApp(options?: AppControllerOptions): void {
       announceError(`Could not save ${providerLabel} API key because browser storage is unavailable.`);
       return;
     }
-    try {
-      const nextEnabled =
-        currentAiSettings?.enabled === true &&
-        normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider;
-      currentAiSettings = await store.saveAiSettings({
-        enabled: nextEnabled,
-        provider: selectedAiProvider,
-        apiKey: trimmed,
-        model: selectedAiModel,
-        localHost: selectedLocalAiHost,
-        localPort: selectedLocalAiPort,
-        ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
-      });
-      selectedAiProvider = normalizeTextAiProvider(currentAiSettings.provider);
-      selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
-      aiFallbackReason = 'none';
-      aiHasEarlierNotes = false;
-      syncAiSettingsView();
-      if (activeSession) {
-        lastWhosWhoPositionKey = null;
-        if (readerView.isWhosWhoOpen?.()) {
-          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+    const saveAiSettings = store.saveAiSettings;
+    await runSerializedAiSettingsWrite(async () => {
+      try {
+        const nextEnabled =
+          currentAiSettings?.enabled === true &&
+          normalizeTextAiProvider(currentAiSettings.provider) === targetProvider;
+        currentAiSettings = await saveAiSettings({
+          enabled: nextEnabled,
+          provider: targetProvider,
+          apiKey: trimmed,
+          model: selectedAiModel,
+          localHost: selectedLocalAiHost,
+          localPort: selectedLocalAiPort,
+          ...(targetCustomBaseUrl ? { customBaseUrl: targetCustomBaseUrl } : {}),
+        });
+        aiFallbackReason = 'none';
+        aiHasEarlierNotes = false;
+        syncAiSettingsView();
+        if (activeSession) {
+          lastWhosWhoPositionKey = null;
+          if (readerView.isWhosWhoOpen?.()) {
+            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+          }
         }
+        announceStatus(`Saved ${providerLabel} API key in this browser.`);
+        void refreshAiModelList({ force: true });
+      } catch {
+        announceError(`Could not save ${providerLabel} API key to browser storage.`);
       }
-      announceStatus(`Saved ${providerLabel} API key in this browser. No network call was made.`);
-    } catch {
-      announceError(`Could not save ${providerLabel} API key to browser storage.`);
-    }
+    });
   };
 
   const handleToggleAiEnabled = async (enabled: boolean): Promise<void> => {
-    const activeKey = getStoredAiKeyForProvider(
-      currentAiSettings,
-      selectedAiProvider,
-      selectedCustomAiBaseUrl,
-    );
-    if (selectedAiProvider === 'custom') {
-      if (!isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl)) {
+    await runSerializedAiSettingsWrite(async () => {
+      const activeKey = getStoredAiKeyForProvider(
+        currentAiSettings,
+        selectedAiProvider,
+        selectedCustomAiBaseUrl,
+      );
+      if (selectedAiProvider === 'custom') {
+        if (!isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl)) {
+          syncAiSettingsView();
+          return;
+        }
+      } else if (providerRequiresApiKey(selectedAiProvider) && !activeKey) {
         syncAiSettingsView();
         return;
       }
-    } else if (providerRequiresApiKey(selectedAiProvider) && !activeKey) {
-      syncAiSettingsView();
-      return;
-    }
-    if (typeof store.saveAiSettings !== 'function') {
-      announceError('Could not update AI settings because browser storage is unavailable.');
-      syncAiSettingsView();
-      return;
-    }
-    if (!enabled) {
-      cancelInFlightAiAnalysis();
-      whosWhoRequestToken += 1;
-      inFlightWhosWhoPromise = null;
-      inFlightWhosWhoKey = null;
-    }
-    try {
-      currentAiSettings = await store.saveAiSettings({
-        enabled,
-        provider: selectedAiProvider,
-        apiKey: activeKey,
-        model: selectedAiModel,
-        localHost: selectedLocalAiHost,
-        localPort: selectedLocalAiPort,
-        ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
-      });
-      if (!currentAiSettings.enabled) {
+      if (typeof store.saveAiSettings !== 'function') {
+        announceError('Could not update AI settings because browser storage is unavailable.');
+        syncAiSettingsView();
+        return;
+      }
+      if (!enabled) {
         cancelInFlightAiAnalysis();
         whosWhoRequestToken += 1;
         inFlightWhosWhoPromise = null;
         inFlightWhosWhoKey = null;
       }
-      aiFallbackReason = 'none';
-      aiHasEarlierNotes = false;
-      syncAiSettingsView();
-      if (activeSession) {
-        lastWhosWhoPositionKey = null;
-        if (readerView.isWhosWhoOpen?.()) {
-          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+      try {
+        currentAiSettings = await store.saveAiSettings({
+          enabled,
+          provider: selectedAiProvider,
+          model: selectedAiModel,
+          localHost: selectedLocalAiHost,
+          localPort: selectedLocalAiPort,
+          ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
+        });
+        if (!currentAiSettings.enabled) {
+          cancelInFlightAiAnalysis();
+          whosWhoRequestToken += 1;
+          inFlightWhosWhoPromise = null;
+          inFlightWhosWhoKey = null;
         }
+        aiFallbackReason = 'none';
+        aiHasEarlierNotes = false;
+        syncAiSettingsView();
+        if (activeSession) {
+          lastWhosWhoPositionKey = null;
+          if (readerView.isWhosWhoOpen?.()) {
+            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+          }
+        }
+        announceStatus(currentAiSettings.enabled ? 'AI assistance enabled.' : 'AI assistance turned off.');
+      } catch {
+        syncAiSettingsView();
+        announceError('Could not update AI settings in browser storage.');
       }
-      announceStatus(currentAiSettings.enabled ? 'AI assistance enabled.' : 'AI assistance turned off.');
-    } catch {
-      syncAiSettingsView();
-      announceError('Could not update AI settings in browser storage.');
-    }
+    });
   };
 
   const handleSelectAiModel = async (model: string): Promise<void> => {
-    const normalized = normalizeTextAiModel(selectedAiProvider, model);
-    const providerLabel = getTextAiProviderDisplayName(selectedAiProvider);
+    const targetProvider = selectedAiProvider;
+    const normalized = normalizeTextAiModel(targetProvider, model);
+    const providerLabel = getTextAiProviderDisplayName(targetProvider);
     cancelInFlightAiTest();
     aiTestState = { status: 'idle', message: '' };
     selectedAiModel = normalized;
-    const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
-    if (!currentAiSettings && providerRequiresApiKey(selectedAiProvider)) {
-      syncAiSettingsView();
-      return;
-    }
-    if (typeof store.saveAiSettings !== 'function') {
-      syncAiSettingsView();
-      announceError('Could not save AI model choice because browser storage is unavailable.');
-      return;
-    }
-    try {
-      const nextEnabled =
-        currentAiSettings?.enabled === true &&
-        normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider &&
-        (!providerRequiresApiKey(selectedAiProvider) || activeKey !== null);
-      currentAiSettings = await store.saveAiSettings({
-        enabled: nextEnabled,
-        provider: selectedAiProvider,
-        apiKey: activeKey,
-        model: normalized,
-        localHost: selectedLocalAiHost,
-        localPort: selectedLocalAiPort,
-      });
-      selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
-      aiFallbackReason = 'none';
-      aiHasEarlierNotes = false;
-      syncAiSettingsView();
-      if (activeSession && isAiAssistanceActive()) {
-        lastWhosWhoPositionKey = null;
-        if (readerView.isWhosWhoOpen?.()) {
-          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
-        }
+    syncAiSettingsView();
+    await runSerializedAiSettingsWrite(async () => {
+      const activeKey = getStoredAiKeyForProvider(
+        currentAiSettings,
+        targetProvider,
+        selectedCustomAiBaseUrl,
+      );
+      if (!currentAiSettings && providerRequiresApiKey(targetProvider)) {
+        syncAiSettingsView();
+        return;
       }
-      announceStatus(`Selected ${providerLabel} model ${selectedAiModel}.`);
-    } catch {
-      syncAiSettingsView();
-      announceError('Could not save AI model choice to browser storage.');
-    }
+      if (typeof store.saveAiSettings !== 'function') {
+        syncAiSettingsView();
+        announceError('Could not save AI model choice because browser storage is unavailable.');
+        return;
+      }
+      try {
+        const nextEnabled =
+          currentAiSettings?.enabled === true &&
+          normalizeTextAiProvider(currentAiSettings.provider) === targetProvider &&
+          (targetProvider === 'custom'
+            ? isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl)
+            : !providerRequiresApiKey(targetProvider) || activeKey !== null);
+        currentAiSettings = await store.saveAiSettings({
+          enabled: nextEnabled,
+          provider: targetProvider,
+          model: normalized,
+          localHost: selectedLocalAiHost,
+          localPort: selectedLocalAiPort,
+          ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
+        });
+        aiFallbackReason = 'none';
+        aiHasEarlierNotes = false;
+        syncAiSettingsView();
+        if (activeSession && isAiAssistanceActive()) {
+          lastWhosWhoPositionKey = null;
+          if (readerView.isWhosWhoOpen?.()) {
+            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+          }
+        }
+        announceStatus(`Selected ${providerLabel} model ${normalized}.`);
+      } catch {
+        syncAiSettingsView();
+        announceError('Could not save AI model choice to browser storage.');
+      }
+    });
   };
 
   const handleChangeLocalAiConfig = async (config: {
@@ -4597,38 +4785,41 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const host = normalizeLocalAiHost(config.host);
     const port = normalizeLocalAiPort(config.port);
     cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
     aiTestState = { status: 'idle', message: '' };
     selectedLocalAiHost = host;
     selectedLocalAiPort = port;
-    if (typeof store.saveAiSettings === 'function' && (currentAiSettings || selectedAiProvider === 'local')) {
-      const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
-      const nextEnabled =
-        currentAiSettings?.enabled === true &&
-        normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider &&
-        (!providerRequiresApiKey(selectedAiProvider) || activeKey !== null);
-      try {
-        currentAiSettings = await store.saveAiSettings({
-          enabled: nextEnabled,
-          provider: selectedAiProvider,
-          apiKey: activeKey,
-          model: selectedAiModel,
-          localHost: host,
-          localPort: port,
-        });
-      } catch {
-        // Keep in-memory local host/port selection.
+    syncAiModelListStateFromCache();
+    await runSerializedAiSettingsWrite(async () => {
+      if (typeof store.saveAiSettings === 'function' && (currentAiSettings || selectedAiProvider === 'local')) {
+        const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
+        const nextEnabled =
+          currentAiSettings?.enabled === true &&
+          normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider &&
+          (!providerRequiresApiKey(selectedAiProvider) || activeKey !== null);
+        try {
+          currentAiSettings = await store.saveAiSettings({
+            enabled: nextEnabled,
+            provider: selectedAiProvider,
+            model: selectedAiModel,
+            localHost: host,
+            localPort: port,
+          });
+        } catch {
+          // Keep in-memory local host/port selection.
+        }
       }
-    }
-    aiFallbackReason = 'none';
-    aiHasEarlierNotes = false;
-    syncAiSettingsView();
-    if (activeSession && isAiAssistanceActive() && selectedAiProvider === 'local') {
-      lastWhosWhoPositionKey = null;
-      if (readerView.isWhosWhoOpen?.()) {
-        scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+      aiFallbackReason = 'none';
+      aiHasEarlierNotes = false;
+      syncAiSettingsView();
+      if (activeSession && isAiAssistanceActive() && selectedAiProvider === 'local') {
+        lastWhosWhoPositionKey = null;
+        if (readerView.isWhosWhoOpen?.()) {
+          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+        }
       }
-    }
-    announceStatus(`Updated local AI endpoint to http://${host}:${port}.`);
+      announceStatus(`Updated local AI endpoint to http://${host}:${port}.`);
+    });
   };
 
   const handleTestAiKey = async (): Promise<void> => {
@@ -4709,6 +4900,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         message: `Connection succeeded with ${result.model}.`,
       };
       syncAiSettingsView();
+      void refreshAiModelList({ force: true });
     } catch (err) {
       if (aiTestAbortController !== controller) {
         return;
@@ -4753,74 +4945,80 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleRemoveAiKey = async (): Promise<void> => {
-    const providerLabel = getTextAiProviderDisplayName(selectedAiProvider);
+    const targetProvider = selectedAiProvider;
+    const providerLabel = getTextAiProviderDisplayName(targetProvider);
     cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
+    textAiModelsCache.delete(getTextAiModelsCacheKey());
+    aiModelListState = { status: 'idle' };
     aiTestState = { status: 'idle', message: '' };
-    const otherSavedKeys = Object.entries(currentAiSettings?.apiKeys ?? {}).filter(
-      ([keyProvider, val]) =>
-        keyProvider !== selectedAiProvider && typeof val === 'string' && val.trim().length > 0,
-    );
-    const activeCustomOrigin =
-      selectedAiProvider === 'custom'
-        ? (() => {
-            const v = validateAndNormalizeCustomBaseUrl(selectedCustomAiBaseUrl);
-            return v.ok ? v.origin : '';
-          })()
-        : '';
-    const otherCustomKeys = Object.entries(currentAiSettings?.customApiKeys ?? {}).filter(
-      ([origin, val]) =>
-        origin !== activeCustomOrigin && typeof val === 'string' && val.trim().length > 0,
-    );
-    const shouldPreserveOtherProviders =
-      (otherSavedKeys.length > 0 || otherCustomKeys.length > 0 || selectedAiProvider === 'custom') &&
-      typeof store.saveAiSettings === 'function';
+    await runSerializedAiSettingsWrite(async () => {
+      const otherSavedKeys = Object.entries(currentAiSettings?.apiKeys ?? {}).filter(
+        ([keyProvider, val]) =>
+          keyProvider !== targetProvider && typeof val === 'string' && val.trim().length > 0,
+      );
+      const activeCustomOrigin =
+        targetProvider === 'custom'
+          ? (() => {
+              const v = validateAndNormalizeCustomBaseUrl(selectedCustomAiBaseUrl);
+              return v.ok ? v.origin : '';
+            })()
+          : '';
+      const otherCustomKeys = Object.entries(currentAiSettings?.customApiKeys ?? {}).filter(
+        ([origin, val]) =>
+          origin !== activeCustomOrigin && typeof val === 'string' && val.trim().length > 0,
+      );
+      const shouldPreserveOtherProviders =
+        (otherSavedKeys.length > 0 || otherCustomKeys.length > 0 || targetProvider === 'custom') &&
+        typeof store.saveAiSettings === 'function';
 
-    if (!shouldPreserveOtherProviders && typeof store.clearAiSettings !== 'function') {
-      currentAiSettings = null;
-      cancelInFlightAiAnalysis();
-      whosWhoRequestToken += 1;
-      inFlightWhosWhoPromise = null;
-      inFlightWhosWhoKey = null;
-      aiFallbackReason = 'none';
-      aiHasEarlierNotes = false;
-      syncAiSettingsView();
-      return;
-    }
-    cancelInFlightAiAnalysis();
-    whosWhoRequestToken += 1;
-    inFlightWhosWhoPromise = null;
-    inFlightWhosWhoKey = null;
-    try {
-      if (shouldPreserveOtherProviders) {
-        currentAiSettings = await store.saveAiSettings!({
-          enabled: false,
-          provider: selectedAiProvider,
-          apiKey: null,
-          model: selectedAiModel,
-          localHost: selectedLocalAiHost,
-          localPort: selectedLocalAiPort,
-        });
-      } else {
-        await store.clearAiSettings!();
+      if (!shouldPreserveOtherProviders && typeof store.clearAiSettings !== 'function') {
         currentAiSettings = null;
+        cancelInFlightAiAnalysis();
+        whosWhoRequestToken += 1;
+        inFlightWhosWhoPromise = null;
+        inFlightWhosWhoKey = null;
+        aiFallbackReason = 'none';
+        aiHasEarlierNotes = false;
+        syncAiSettingsView();
+        return;
       }
       cancelInFlightAiAnalysis();
       whosWhoRequestToken += 1;
       inFlightWhosWhoPromise = null;
       inFlightWhosWhoKey = null;
-      aiFallbackReason = 'none';
-      aiHasEarlierNotes = false;
-      syncAiSettingsView();
-      if (activeSession) {
-        lastWhosWhoPositionKey = null;
-        if (readerView.isWhosWhoOpen?.()) {
-          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+      try {
+        if (shouldPreserveOtherProviders) {
+          currentAiSettings = await store.saveAiSettings!({
+            enabled: false,
+            provider: targetProvider,
+            apiKey: null,
+            model: selectedAiModel,
+            localHost: selectedLocalAiHost,
+            localPort: selectedLocalAiPort,
+          });
+        } else {
+          await store.clearAiSettings!();
+          currentAiSettings = null;
         }
+        cancelInFlightAiAnalysis();
+        whosWhoRequestToken += 1;
+        inFlightWhosWhoPromise = null;
+        inFlightWhosWhoKey = null;
+        aiFallbackReason = 'none';
+        aiHasEarlierNotes = false;
+        syncAiSettingsView();
+        if (activeSession) {
+          lastWhosWhoPositionKey = null;
+          if (readerView.isWhosWhoOpen?.()) {
+            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+          }
+        }
+        announceStatus(`Removed ${providerLabel} API key from this browser. AI assistance is off.`);
+      } catch {
+        announceError(`Could not remove ${providerLabel} API key from browser storage.`);
       }
-      announceStatus(`Removed ${providerLabel} API key from this browser. AI assistance is off.`);
-    } catch {
-      announceError(`Could not remove ${providerLabel} API key from browser storage.`);
-    }
+    });
   };
 
   let illustrationTestState: AiKeyTestViewState = {
@@ -4830,6 +5028,94 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let illustrationTestAbortController: AbortController | null = null;
   let illustrationGenAbortController: AbortController | null = null;
   let illustrationGenTargetPosition: { readonly sectionIndex: number; readonly characterOffset: number } | null = null;
+  // In-memory-only per-provider illustration model list cache (never persisted to storage).
+  const imageModelsCache = new Map<SelectableImageProviderId, readonly ImageModelOption[]>();
+  let illustrationModelListState: ModelListState = { status: 'idle' };
+  let illustrationModelsAbortController: AbortController | null = null;
+
+  const cancelInFlightIllustrationModelFetch = (): void => {
+    if (illustrationModelsAbortController) {
+      illustrationModelsAbortController.abort();
+      illustrationModelsAbortController = null;
+    }
+  };
+
+  const syncIllustrationModelListStateFromCache = (): void => {
+    if (selectedImageProvider === 'stability') {
+      illustrationModelListState = { status: 'idle' };
+      return;
+    }
+    const cached = imageModelsCache.get(selectedImageProvider);
+    illustrationModelListState = cached ? { status: 'loaded', models: cached } : { status: 'idle' };
+  };
+
+  const refreshIllustrationModelList = async (options?: { readonly force?: boolean }): Promise<void> => {
+    const provider = selectedImageProvider;
+    if (provider === 'stability') {
+      illustrationModelListState = { status: 'idle' };
+      syncIllustrationSettingsView();
+      return;
+    }
+    if (!options?.force && imageModelsCache.has(provider)) {
+      illustrationModelListState = { status: 'loaded', models: imageModelsCache.get(provider)! };
+      syncIllustrationSettingsView();
+      return;
+    }
+    const apiKey = getActiveIllustrationApiKey(provider);
+    if (!apiKey) {
+      return;
+    }
+
+    cancelInFlightIllustrationModelFetch();
+    const controller = new AbortController();
+    illustrationModelsAbortController = controller;
+    const cachedModels = imageModelsCache.get(provider);
+    illustrationModelListState = {
+      status: 'loading',
+      ...(cachedModels ? { models: cachedModels } : {}),
+      message: 'Loading models...',
+    };
+    syncIllustrationSettingsView();
+
+    const providerName = getImageProviderDisplayName(provider);
+    let imageMod: typeof import('../ai/image-providers') | null = null;
+    try {
+      [imageMod] = await loadImageModules();
+      if (illustrationModelsAbortController !== controller || selectedImageProvider !== provider) {
+        return;
+      }
+      const models = await imageMod.listImageProviderModels({
+        provider,
+        apiKey,
+        signal: controller.signal,
+      });
+      if (illustrationModelsAbortController !== controller || selectedImageProvider !== provider) {
+        return;
+      }
+      illustrationModelsAbortController = null;
+      imageModelsCache.set(provider, models);
+      illustrationModelListState = { status: 'loaded', models };
+      syncIllustrationSettingsView();
+    } catch (err) {
+      if (illustrationModelsAbortController !== controller) {
+        return;
+      }
+      illustrationModelsAbortController = null;
+      if (imageMod && err instanceof imageMod.ImageProviderError && err.code === 'ABORTED') {
+        syncIllustrationModelListStateFromCache();
+        syncIllustrationSettingsView();
+        return;
+      }
+      if (selectedImageProvider !== provider) {
+        return;
+      }
+      illustrationModelListState = {
+        status: 'error',
+        message: `Couldn't load the model list from ${providerName}; showing Katha's defaults.`,
+      };
+      syncIllustrationSettingsView();
+    }
+  };
 
   const cancelInFlightIllustrationTest = (): void => {
     if (illustrationTestAbortController) {
@@ -4886,6 +5172,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       provider: selectedImageProvider,
       model: selectedImageModel,
       testState: hasKey ? illustrationTestState : { status: 'idle', message: '' },
+      modelListState: illustrationModelListState,
     });
     readerView.setIllustrateSceneEnabled?.(enabled);
   };
@@ -4901,7 +5188,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     try {
       currentIllustrationSettings = await store.getIllustrationSettings();
       selectedImageProvider = normalizeImageProvider(currentIllustrationSettings?.provider);
-      selectedImageModel = normalizeImageModelForProvider(
+      selectedImageModel = normalizeSelectableImageModel(
         selectedImageProvider,
         currentIllustrationSettings?.model,
       );
@@ -4913,6 +5200,29 @@ export function initKathaApp(options?: AppControllerOptions): void {
     syncIllustrationSettingsView();
   };
 
+  let illustrationSettingsWritePending = false;
+  const illustrationSettingsWriteWaiters: Array<() => void> = [];
+  const runSerializedIllustrationSettingsWrite = async (
+    task: () => Promise<void>,
+  ): Promise<void> => {
+    if (illustrationSettingsWritePending) {
+      await new Promise<void>((resolve) => {
+        illustrationSettingsWriteWaiters.push(resolve);
+      });
+    }
+    illustrationSettingsWritePending = true;
+    try {
+      await task();
+    } finally {
+      const next = illustrationSettingsWriteWaiters.shift();
+      if (next) {
+        next();
+      } else {
+        illustrationSettingsWritePending = false;
+      }
+    }
+  };
+
   const handleSaveIllustrationKey = async (apiKey: string): Promise<void> => {
     const trimmed = apiKey.trim();
     if (trimmed.length === 0) {
@@ -4922,138 +5232,147 @@ export function initKathaApp(options?: AppControllerOptions): void {
       announceError('Could not save illustration API key because browser storage is unavailable.');
       return;
     }
+    const saveIllustrationSettings = store.saveIllustrationSettings;
+    const targetProvider = selectedImageProvider;
+    const targetModel = selectedImageModel;
     cancelInFlightIllustrationTest();
     illustrationTestState = { status: 'idle', message: '' };
-    try {
-      const nextApiKeys = {
-        ...getIllustrationApiKeys(),
-        [selectedImageProvider]: trimmed,
-      };
-      const nextEnabled = currentIllustrationSettings?.enabled === true;
-      currentIllustrationSettings = await store.saveIllustrationSettings({
-        enabled: nextEnabled,
-        provider: selectedImageProvider,
-        model: selectedImageModel,
-        apiKey: trimmed,
-        apiKeys: nextApiKeys,
-      });
-      selectedImageProvider = normalizeImageProvider(currentIllustrationSettings.provider);
-      selectedImageModel = normalizeImageModelForProvider(
-        selectedImageProvider,
-        currentIllustrationSettings.model,
-      );
-      syncIllustrationSettingsView();
-      const providerName = getImageProviderDisplayName(selectedImageProvider);
-      announceStatus(`Saved ${providerName} illustration key in this browser. No network call was made.`);
-    } catch {
-      announceError('Could not save illustration API key to browser storage.');
-    }
+    await runSerializedIllustrationSettingsWrite(async () => {
+      try {
+        const nextApiKeys = {
+          ...getIllustrationApiKeys(),
+          [targetProvider]: trimmed,
+        };
+        const nextEnabled = currentIllustrationSettings?.enabled === true;
+        currentIllustrationSettings = await saveIllustrationSettings({
+          enabled: nextEnabled,
+          provider: targetProvider,
+          model: targetModel,
+          apiKey: trimmed,
+          apiKeys: nextApiKeys,
+        });
+        syncIllustrationSettingsView();
+        const providerName = getImageProviderDisplayName(targetProvider);
+        announceStatus(`Saved ${providerName} illustration key in this browser.`);
+        void refreshIllustrationModelList({ force: true });
+      } catch {
+        announceError('Could not save illustration API key to browser storage.');
+      }
+    });
   };
 
   const handleToggleIllustrationsEnabled = async (enabled: boolean): Promise<void> => {
-    const activeKey = getActiveIllustrationApiKey();
-    if (!activeKey) {
-      syncIllustrationSettingsView();
-      return;
-    }
-    if (typeof store.saveIllustrationSettings !== 'function') {
-      announceError('Could not update illustration settings because browser storage is unavailable.');
-      syncIllustrationSettingsView();
-      return;
-    }
-    if (!enabled) {
-      illustrationRequestToken += 1;
-      cancelInFlightIllustrationGeneration();
-    }
-    try {
-      currentIllustrationSettings = await store.saveIllustrationSettings({
-        enabled,
-        provider: selectedImageProvider,
-        model: selectedImageModel,
-        apiKey: activeKey,
-        apiKeys: getIllustrationApiKeys(),
-      });
-      syncIllustrationSettingsView();
-      announceStatus(
-        currentIllustrationSettings.enabled
-          ? 'Scene illustrations enabled.'
-          : 'Scene illustrations turned off.',
-      );
-    } catch {
-      syncIllustrationSettingsView();
-      announceError('Could not update illustration settings in browser storage.');
-    }
+    await runSerializedIllustrationSettingsWrite(async () => {
+      const activeKey = getActiveIllustrationApiKey();
+      if (!activeKey) {
+        syncIllustrationSettingsView();
+        return;
+      }
+      if (typeof store.saveIllustrationSettings !== 'function') {
+        announceError('Could not update illustration settings because browser storage is unavailable.');
+        syncIllustrationSettingsView();
+        return;
+      }
+      if (!enabled) {
+        illustrationRequestToken += 1;
+        cancelInFlightIllustrationGeneration();
+      }
+      try {
+        currentIllustrationSettings = await store.saveIllustrationSettings({
+          enabled,
+          provider: selectedImageProvider,
+          model: selectedImageModel,
+          apiKey: activeKey,
+          apiKeys: getIllustrationApiKeys(),
+        });
+        syncIllustrationSettingsView();
+        announceStatus(
+          currentIllustrationSettings.enabled
+            ? 'Scene illustrations enabled.'
+            : 'Scene illustrations turned off.',
+        );
+      } catch {
+        syncIllustrationSettingsView();
+        announceError('Could not update illustration settings in browser storage.');
+      }
+    });
   };
 
   const handleSelectIllustrationProvider = async (provider: SelectableImageProviderId): Promise<void> => {
     const normalizedProvider = normalizeImageProvider(provider);
-    const normalizedModel = normalizeImageModelForProvider(normalizedProvider, undefined);
+    const normalizedModel = normalizeSelectableImageModel(normalizedProvider, undefined);
     selectedImageProvider = normalizedProvider;
     selectedImageModel = normalizedModel;
     cancelInFlightIllustrationTest();
+    cancelInFlightIllustrationModelFetch();
     illustrationRequestToken += 1;
     cancelInFlightIllustrationGeneration();
     illustrationTestState = { status: 'idle', message: '' };
-
-    const apiKeys = getIllustrationApiKeys();
-    const nextProviderKey = apiKeys[normalizedProvider] ?? null;
-    const nextEnabled = nextProviderKey !== null && currentIllustrationSettings?.enabled === true;
-    const hasAnySavedKey = Object.keys(apiKeys).length > 0;
-
+    syncIllustrationModelListStateFromCache();
     syncIllustrationSettingsView();
 
-    if (!hasAnySavedKey) {
-      return;
-    }
-    if (typeof store.saveIllustrationSettings !== 'function') {
-      announceError('Could not save image provider choice because browser storage is unavailable.');
-      return;
-    }
-    try {
-      currentIllustrationSettings = await store.saveIllustrationSettings({
-        enabled: nextEnabled,
-        provider: normalizedProvider,
-        model: normalizedModel,
-        apiKey: nextProviderKey,
-        apiKeys,
-      });
-      syncIllustrationSettingsView();
-      announceStatus(
-        `Selected image provider ${getImageProviderDisplayName(normalizedProvider)} (${normalizedModel}).`,
-      );
-    } catch {
-      syncIllustrationSettingsView();
-      announceError('Could not save image provider choice to browser storage.');
-    }
+    await runSerializedIllustrationSettingsWrite(async () => {
+      const apiKeys = getIllustrationApiKeys();
+      const nextProviderKey = apiKeys[normalizedProvider] ?? null;
+      const nextEnabled = nextProviderKey !== null && currentIllustrationSettings?.enabled === true;
+      const hasAnySavedKey = Object.keys(apiKeys).length > 0;
+
+      if (!hasAnySavedKey) {
+        return;
+      }
+      if (typeof store.saveIllustrationSettings !== 'function') {
+        announceError('Could not save image provider choice because browser storage is unavailable.');
+        return;
+      }
+      try {
+        currentIllustrationSettings = await store.saveIllustrationSettings({
+          enabled: nextEnabled,
+          provider: normalizedProvider,
+          model: normalizedModel,
+          apiKey: nextProviderKey,
+          apiKeys,
+        });
+        syncIllustrationSettingsView();
+        announceStatus(
+          `Selected image provider ${getImageProviderDisplayName(normalizedProvider)} (${normalizedModel}).`,
+        );
+      } catch {
+        syncIllustrationSettingsView();
+        announceError('Could not save image provider choice to browser storage.');
+      }
+    });
   };
 
   const handleSelectIllustrationModel = async (model: string): Promise<void> => {
-    const normalizedModel = normalizeImageModelForProvider(selectedImageProvider, model);
+    const targetProvider = selectedImageProvider;
+    const normalizedModel = normalizeSelectableImageModel(targetProvider, model);
     selectedImageModel = normalizedModel;
-    const activeKey = getActiveIllustrationApiKey();
-    if (!activeKey) {
-      syncIllustrationSettingsView();
-      return;
-    }
-    if (typeof store.saveIllustrationSettings !== 'function') {
-      syncIllustrationSettingsView();
-      announceError('Could not save image model choice because browser storage is unavailable.');
-      return;
-    }
-    try {
-      currentIllustrationSettings = await store.saveIllustrationSettings({
-        enabled: currentIllustrationSettings?.enabled === true,
-        provider: selectedImageProvider,
-        model: normalizedModel,
-        apiKey: activeKey,
-        apiKeys: getIllustrationApiKeys(),
-      });
-      syncIllustrationSettingsView();
-      announceStatus(`Selected image model ${normalizedModel}.`);
-    } catch {
-      syncIllustrationSettingsView();
-      announceError('Could not save image model choice to browser storage.');
-    }
+    await runSerializedIllustrationSettingsWrite(async () => {
+      const activeKey = getActiveIllustrationApiKey(targetProvider);
+      if (!activeKey) {
+        syncIllustrationSettingsView();
+        return;
+      }
+      if (typeof store.saveIllustrationSettings !== 'function') {
+        syncIllustrationSettingsView();
+        announceError('Could not save image model choice because browser storage is unavailable.');
+        return;
+      }
+      try {
+        currentIllustrationSettings = await store.saveIllustrationSettings({
+          enabled: currentIllustrationSettings?.enabled === true,
+          provider: targetProvider,
+          model: normalizedModel,
+          apiKey: activeKey,
+          apiKeys: getIllustrationApiKeys(),
+        });
+        syncIllustrationSettingsView();
+        announceStatus(`Selected image model ${normalizedModel}.`);
+      } catch {
+        syncIllustrationSettingsView();
+        announceError('Could not save image model choice to browser storage.');
+      }
+    });
   };
 
   const handleTestIllustrationKey = async (): Promise<void> => {
@@ -5101,6 +5420,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         message: `Connection succeeded with ${getImageProviderDisplayName(result.provider)} (${result.model}).`,
       };
       syncIllustrationSettingsView();
+      void refreshIllustrationModelList();
     } catch (err) {
       if (illustrationTestAbortController !== controller) {
         return;
@@ -5137,59 +5457,66 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleRemoveIllustrationKey = async (): Promise<void> => {
+    const targetProvider = selectedImageProvider;
     cancelInFlightIllustrationTest();
+    cancelInFlightIllustrationModelFetch();
+    imageModelsCache.delete(targetProvider);
+    illustrationModelListState = { status: 'idle' };
     illustrationRequestToken += 1;
     cancelInFlightIllustrationGeneration();
     illustrationTestState = { status: 'idle', message: '' };
-    const providerName = getImageProviderDisplayName(selectedImageProvider);
-    const remainingApiKeys = getIllustrationApiKeys();
-    delete remainingApiKeys[selectedImageProvider];
-    const hasRemainingKeys = Object.keys(remainingApiKeys).length > 0;
+    const providerName = getImageProviderDisplayName(targetProvider);
 
-    if (hasRemainingKeys) {
-      if (typeof store.saveIllustrationSettings !== 'function') {
-        currentIllustrationSettings = currentIllustrationSettings
-          ? {
-              ...currentIllustrationSettings,
-              enabled: false,
-              provider: selectedImageProvider,
-              model: selectedImageModel,
-              apiKey: null,
-              apiKeys: remainingApiKeys,
-            }
-          : null;
+    await runSerializedIllustrationSettingsWrite(async () => {
+      const remainingApiKeys = getIllustrationApiKeys();
+      delete remainingApiKeys[targetProvider];
+      const hasRemainingKeys = Object.keys(remainingApiKeys).length > 0;
+
+      if (hasRemainingKeys) {
+        if (typeof store.saveIllustrationSettings !== 'function') {
+          currentIllustrationSettings = currentIllustrationSettings
+            ? {
+                ...currentIllustrationSettings,
+                enabled: false,
+                provider: targetProvider,
+                model: selectedImageModel,
+                apiKey: null,
+                apiKeys: remainingApiKeys,
+              }
+            : null;
+          syncIllustrationSettingsView();
+          return;
+        }
+        try {
+          currentIllustrationSettings = await store.saveIllustrationSettings({
+            enabled: false,
+            provider: targetProvider,
+            model: selectedImageModel,
+            apiKey: null,
+            apiKeys: remainingApiKeys,
+          });
+          syncIllustrationSettingsView();
+          announceStatus(`Removed ${providerName} illustration API key from this browser. Scene illustrations are off.`);
+        } catch {
+          announceError('Could not remove illustration API key from browser storage.');
+        }
+        return;
+      }
+
+      if (typeof store.clearIllustrationSettings !== 'function') {
+        currentIllustrationSettings = null;
         syncIllustrationSettingsView();
         return;
       }
       try {
-        currentIllustrationSettings = await store.saveIllustrationSettings({
-          enabled: false,
-          provider: selectedImageProvider,
-          model: selectedImageModel,
-          apiKey: null,
-          apiKeys: remainingApiKeys,
-        });
+        await store.clearIllustrationSettings();
+        currentIllustrationSettings = null;
         syncIllustrationSettingsView();
-        announceStatus(`Removed ${providerName} illustration API key from this browser. Scene illustrations are off.`);
+        announceStatus('Removed illustration API key from this browser. Scene illustrations are off.');
       } catch {
         announceError('Could not remove illustration API key from browser storage.');
       }
-      return;
-    }
-
-    if (typeof store.clearIllustrationSettings !== 'function') {
-      currentIllustrationSettings = null;
-      syncIllustrationSettingsView();
-      return;
-    }
-    try {
-      await store.clearIllustrationSettings();
-      currentIllustrationSettings = null;
-      syncIllustrationSettingsView();
-      announceStatus('Removed illustration API key from this browser. Scene illustrations are off.');
-    } catch {
-      announceError('Could not remove illustration API key from browser storage.');
-    }
+    });
   };
 
   const refreshSavedIllustrations = async (bookId: string): Promise<void> => {

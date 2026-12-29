@@ -40,6 +40,7 @@ export const MIN_LOCAL_AI_PORT = 1;
 export const MAX_LOCAL_AI_PORT = 65535;
 export const MAX_TEXT_AI_MODEL_LENGTH = 160;
 
+export const ANTHROPIC_MODELS_URL = 'https://api.anthropic.com/v1/models';
 export const OPENAI_CHAT_COMPLETIONS_URL = 'https://api.openai.com/v1/chat/completions';
 export const GOOGLE_GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
 export const OPENROUTER_CHAT_COMPLETIONS_URL = 'https://openrouter.ai/api/v1/chat/completions';
@@ -535,6 +536,44 @@ export function buildLocalOrigin(host?: unknown, port?: unknown): string {
 
 export function buildLocalChatCompletionsUrl(host?: unknown, port?: unknown): string {
   return `${buildLocalOrigin(host, port)}/v1/chat/completions`;
+}
+
+export function buildLocalModelsUrl(host?: unknown, port?: unknown): string {
+  return `${buildLocalOrigin(host, port)}/v1/models`;
+}
+
+/**
+ * Derives the `<base>/models` URL for any cloud or local text AI provider.
+ * For `'custom'`, validates `customBaseUrl` and returns `null` if invalid.
+ */
+export function getTextAiModelsUrl(
+  provider: SelectableAiProviderId,
+  options?: {
+    readonly localHost?: unknown;
+    readonly localPort?: unknown;
+    readonly customBaseUrl?: unknown;
+  },
+): string | null {
+  if (provider === 'anthropic') {
+    return ANTHROPIC_MODELS_URL;
+  }
+  if (provider === 'google') {
+    return GOOGLE_GEMINI_API_BASE;
+  }
+  if (provider === 'local') {
+    return buildLocalModelsUrl(options?.localHost, options?.localPort);
+  }
+  if (provider === 'custom') {
+    const validated = validateAndNormalizeCustomBaseUrl(options?.customBaseUrl);
+    if (!validated.ok) {
+      return null;
+    }
+    const base = validated.normalizedBaseUrl.replace(/\/chat\/completions$/i, '');
+    return `${base}/models`;
+  }
+  const option = getTextAiProviderOption(provider);
+  const base = option.endpoint.replace(/\/chat\/completions$/i, '').replace(/\/messages$/i, '');
+  return `${base}/models`;
 }
 
 export function getTextAiHostLabel(

@@ -5350,4 +5350,98 @@ describe('initKathaApp search coordination', () => {
       });
     }
   });
+
+  it('serializes concurrent AI provider switch, key save, and model selection without clobbering the saved key or model', async () => {
+    setupControllerDom();
+    const apiKeysByProvider: Record<string, string> = { google: 'test-key-google-1111' };
+    const modelsByProvider: Record<string, string> = { google: 'gemini-2.5-flash' };
+    let persistedSettings: StoredAiSettings = {
+      key: 'ai',
+      enabled: false,
+      provider: 'google',
+      apiKey: 'test-key-google-1111',
+      apiKeys: { ...apiKeysByProvider },
+      model: 'gemini-2.5-flash',
+      models: { ...modelsByProvider },
+      updatedAt: Date.now(),
+    };
+    let inFlightSaves = 0;
+    let maxConcurrentSaves = 0;
+
+    type SaveAiInput = Parameters<NonNullable<LibraryStore['saveAiSettings']>>[0];
+    const saveAiSettingsMock = vi.fn(async (input: SaveAiInput): Promise<StoredAiSettings> => {
+      inFlightSaves += 1;
+      maxConcurrentSaves = Math.max(maxConcurrentSaves, inFlightSaves);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const provider = input.provider ?? persistedSettings.provider;
+      if (input.apiKey !== undefined) {
+        if (input.apiKey === null) {
+          delete apiKeysByProvider[provider];
+        } else {
+          apiKeysByProvider[provider] = input.apiKey;
+        }
+      }
+      if (input.model !== undefined) {
+        modelsByProvider[provider] = input.model;
+      }
+      const nextModel = modelsByProvider[provider];
+      persistedSettings = {
+        key: 'ai',
+        enabled: input.enabled,
+        provider,
+        apiKey: apiKeysByProvider[provider] ?? null,
+        apiKeys: { ...apiKeysByProvider },
+        ...(nextModel !== undefined ? { model: nextModel } : {}),
+        models: { ...modelsByProvider },
+        updatedAt: Date.now(),
+      };
+      inFlightSaves -= 1;
+      return persistedSettings;
+    });
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      saveBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(async () => {}),
+      getBookBlob: vi.fn(async () => null),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => persistedSettings),
+      saveAiSettings: saveAiSettingsMock,
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    await vi.waitFor(() => {
+      expect(store.getAiSettings).toHaveBeenCalledTimes(1);
+    });
+
+    // Fire provider switch, key save, and model selection concurrently before storage writes finish
+    capturedReaderHandlers!.onSelectAiProvider?.('anthropic');
+    capturedReaderHandlers!.onSaveAiKey?.('test-key-anthropic-2222');
+    capturedReaderHandlers!.onSelectAiModel?.('claude-opus-4-6');
+
+    await vi.waitFor(() => {
+      expect(saveAiSettingsMock).toHaveBeenCalledTimes(3);
+    });
+
+    expect(maxConcurrentSaves).toBe(1);
+    expect(saveAiSettingsMock.mock.calls[0]?.[0]).not.toHaveProperty('apiKey');
+    expect(saveAiSettingsMock.mock.calls[1]?.[0]).toMatchObject({
+      provider: 'anthropic',
+      apiKey: 'test-key-anthropic-2222',
+    });
+    expect(saveAiSettingsMock.mock.calls[2]?.[0]).not.toHaveProperty('apiKey');
+    expect(persistedSettings.apiKeys?.anthropic).toBe('test-key-anthropic-2222');
+    expect(persistedSettings.models?.anthropic).toBe('claude-opus-4-6');
+  });
 });

@@ -130,6 +130,8 @@ export function getImageModelsForProvider(provider: SelectableImageProviderId): 
   return getImageProviderOption(provider).models;
 }
 
+export const MAX_IMAGE_MODEL_LENGTH = 160;
+
 export function normalizeImageModelForProvider(
   provider: SelectableImageProviderId,
   model: unknown,
@@ -138,6 +140,28 @@ export function normalizeImageModelForProvider(
   if (typeof model === 'string') {
     const trimmed = model.trim();
     if (option.models.some((m) => m.id === trimmed)) {
+      return trimmed;
+    }
+  }
+  return option.defaultModel;
+}
+
+/**
+ * Normalizes a reader-selected image model ID for providers that support
+ * dynamically fetched or custom model IDs (`openai`, `google`), while keeping
+ * `stability` restricted to its static catalog models.
+ */
+export function normalizeSelectableImageModel(
+  provider: SelectableImageProviderId,
+  model: unknown,
+): string {
+  if (provider === 'stability') {
+    return normalizeImageModelForProvider(provider, model);
+  }
+  const option = getImageProviderOption(provider);
+  if (typeof model === 'string') {
+    const trimmed = model.trim();
+    if (trimmed.length > 0 && trimmed.length <= MAX_IMAGE_MODEL_LENGTH) {
       return trimmed;
     }
   }

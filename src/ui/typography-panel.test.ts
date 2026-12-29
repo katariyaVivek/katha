@@ -1155,4 +1155,162 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(illustrationsKeyError.hidden).toBe(true);
     expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBeNull();
   });
+
+  it('populates #ai-model-select with fetched models, supports Other model ID input, preserves unknown saved models, and announces loading/errors politely', () => {
+    const dom = installStubDocument();
+    const onSelectAiModel = vi.fn();
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onSelectAiModel,
+    });
+
+    const modelSelect = dom.elementsById.get('ai-model-select')!;
+    const modelCustomField = dom.elementsById.get('ai-model-custom-field')!;
+    const modelInput = dom.elementsById.get('ai-model-input')!;
+    const modelListStatus = dom.elementsById.get('ai-model-list-status')!;
+
+    expect(modelSelect.tagName).toBe('SELECT');
+    expect(modelCustomField.hidden).toBe(true);
+    expect(modelListStatus.hidden).toBe(true);
+    expect(modelListStatus.getAttribute('role')).toBe('status');
+    expect(modelListStatus.getAttribute('aria-live')).toBe('polite');
+
+    // Loading state announces politely
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: { status: 'loading', message: 'Loading models...' },
+    });
+    expect(modelListStatus.hidden).toBe(false);
+    expect(modelListStatus.textContent).toBe('Loading models...');
+
+    // Fetched models populate the dropdown and preserve a saved model not in the fetched list
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-legacy-custom',
+      modelListState: {
+        status: 'loaded',
+        models: [
+          { id: 'gpt-4.1', label: 'gpt-4.1' },
+          { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' },
+        ],
+      },
+    });
+    expect(modelListStatus.hidden).toBe(true);
+    const optionValues = modelSelect.children.map((opt) => opt.value);
+    expect(optionValues).toEqual([
+      'gpt-legacy-custom',
+      'gpt-4.1',
+      'gpt-4.1-mini',
+      '__other__',
+    ]);
+    expect(modelSelect.value).toBe('gpt-legacy-custom');
+    expect(modelCustomField.hidden).toBe(true);
+
+    // Picking a fetched model invokes onSelectAiModel
+    modelSelect.value = 'gpt-4.1';
+    modelSelect.dispatch('change');
+    expect(onSelectAiModel).toHaveBeenCalledWith('gpt-4.1');
+
+    // Picking "Other model ID..." reveals the text input and focuses it
+    modelSelect.value = '__other__';
+    modelSelect.dispatch('change');
+    expect(modelCustomField.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(modelInput);
+
+    // Typing a custom model ID updates the saved model
+    modelInput.value = 'gpt-5-preview';
+    modelInput.dispatch('change');
+    expect(onSelectAiModel).toHaveBeenCalledWith('gpt-5-preview');
+
+    // Error state keeps built-in catalog defaults and announces fallback politely
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: {
+        status: 'error',
+        message: "Couldn't load the model list from OpenAI; showing Katha's defaults.",
+      },
+    });
+    expect(modelListStatus.hidden).toBe(false);
+    expect(modelListStatus.textContent).toBe(
+      "Couldn't load the model list from OpenAI; showing Katha's defaults.",
+    );
+    expect(modelSelect.children.some((opt) => opt.value === 'gpt-4.1-mini')).toBe(true);
+  });
+
+  it('supports fetched models and Other model ID input for OpenAI/Google illustrations while keeping Stability static', () => {
+    const dom = installStubDocument();
+    const onSelectIllustrationModel = vi.fn();
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onSelectIllustrationModel,
+    });
+
+    const modelSelect = dom.elementsById.get('ai-illustrations-model')!;
+    const customField = dom.elementsById.get('ai-illustrations-model-custom-field')!;
+    const customInput = dom.elementsById.get('ai-illustrations-model-input')!;
+    const statusEl = dom.elementsById.get('ai-illustrations-model-list-status')!;
+
+    expect(statusEl.getAttribute('role')).toBe('status');
+    expect(statusEl.getAttribute('aria-live')).toBe('polite');
+
+    // OpenAI supports fetched models + Other model ID...
+    panel.setIllustrationSettings?.({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-image-1.5',
+      modelListState: {
+        status: 'loaded',
+        models: [
+          { id: 'dall-e-3', label: 'dall-e-3' },
+          { id: 'gpt-image-1.5', label: 'gpt-image-1.5' },
+        ],
+      },
+    });
+    expect(modelSelect.children.map((opt) => opt.value)).toEqual([
+      'dall-e-3',
+      'gpt-image-1.5',
+      '__other__',
+    ]);
+    expect(modelSelect.value).toBe('gpt-image-1.5');
+    expect(customField.hidden).toBe(true);
+
+    // Choosing Other model ID... reveals custom input
+    modelSelect.value = '__other__';
+    modelSelect.dispatch('change');
+    expect(customField.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(customInput);
+    customInput.value = 'gpt-image-2';
+    customInput.dispatch('change');
+    expect(onSelectIllustrationModel).toHaveBeenCalledWith('gpt-image-2');
+
+    // Stability keeps its static list with no Other model ID... option
+    panel.setIllustrationSettings?.({
+      provider: 'stability',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••5678',
+      model: 'stable-image-core',
+      modelListState: { status: 'idle' },
+    });
+    expect(modelSelect.children.map((opt) => opt.value)).toEqual([
+      'stable-image-core',
+      'stable-image-ultra',
+    ]);
+    expect(customField.hidden).toBe(true);
+  });
 });

@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
-import { getTextAiProviderOption } from '../src/ai/text-provider-catalog';
+import { getTextAiModelsUrl, getTextAiProviderOption } from '../src/ai/text-provider-catalog';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
-import { runThemeMatrixAxeSweep } from './a11y';
+import { checkAccessibility, runThemeMatrixAxeSweep } from './a11y';
 import { expect, test } from './fixtures';
 import { closeReadingSettings, openReadingSettings } from './toolbar-helpers';
 
@@ -115,8 +115,36 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
 
     const capturedByUrl = new Map<string, { url: string; headers: Record<string, string> }>();
 
-    // Register mocked routes for all cloud providers
+    // Register mocked routes for all cloud providers (completions + /models)
     for (const provider of CLOUD_PROVIDERS) {
+      const modelsUrl = getTextAiModelsUrl(
+        provider.id as Parameters<typeof getTextAiModelsUrl>[0],
+      );
+      if (modelsUrl) {
+        await page.route(`${modelsUrl}*`, async (route) => {
+          if (provider.id === 'google') {
+            await route.fulfill({
+              status: 200,
+              contentType: 'application/json',
+              body: JSON.stringify({
+                models: [
+                  {
+                    name: `models/${provider.model}`,
+                    displayName: provider.model,
+                    supportedGenerationMethods: ['generateContent'],
+                  },
+                ],
+              }),
+            });
+            return;
+          }
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({ data: [{ id: provider.model }] }),
+          });
+        });
+      }
       await page.route(provider.url, async (route) => {
         const req = route.request();
         capturedByUrl.set(provider.id, {
@@ -206,6 +234,13 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     }
 
     // Also mock local Ollama endpoint on localhost:11434
+    await page.route('http://localhost:11434/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: [{ id: 'llama3.2' }] }),
+      });
+    });
     let localRequests = 0;
     await page.route('http://localhost:11434/v1/chat/completions', async (route) => {
       localRequests += 1;
@@ -244,7 +279,7 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     // Test every single cloud provider
     for (const provider of CLOUD_PROVIDERS) {
       await page.locator('#ai-provider-select').selectOption(provider.id);
-      await expect(page.locator('#ai-model-input')).toHaveValue(provider.model);
+      await expect(page.locator('#ai-model-select')).toHaveValue(provider.model);
 
       await page.locator('#ai-api-key-input').fill(provider.key);
       await page.getByRole('button', { name: 'Save key' }).click();
@@ -311,6 +346,21 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
 
     const originARequests: Array<{ headers: Record<string, string> }> = [];
     const originBRequests: Array<{ headers: Record<string, string> }> = [];
+
+    await page.route('https://custom-a.example.test/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: [{ id: 'custom-alpha-1' }] }),
+      });
+    });
+    await page.route('https://custom-b.example.test/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: [{ id: 'custom-beta-1' }] }),
+      });
+    });
 
     await page.route('https://custom-a.example.test/v1/chat/completions', async (route) => {
       const req = route.request();
@@ -391,7 +441,9 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     await expect(page.locator('#ai-enabled-toggle')).toBeDisabled();
     await expect(page.locator('#ai-test-key')).toBeDisabled();
 
-    // Save model and per-origin key for origin A
+    // Save model (via Other model ID...) and per-origin key for origin A
+    await page.locator('#ai-model-select').selectOption('__other__');
+    await expect(page.locator('#ai-model-input')).toBeVisible();
     await page.locator('#ai-model-input').fill('custom-alpha-1');
     await page.locator('#ai-model-input').dispatchEvent('change');
     const keyForOriginA = ['test', 'key', 'custom-a', '9999'].join('-');
@@ -555,6 +607,13 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     const localRequestReceived = new Promise<void>((resolve) => {
       notifyLocalRequestReceived = resolve;
     });
+    await page.route('http://localhost:11434/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: [{ id: 'llama3.2' }] }),
+      });
+    });
     await page.route('http://localhost:11434/v1/chat/completions', async (route) => {
       await new Promise<void>((resolve) => {
         releaseLocalTest = resolve;
@@ -594,6 +653,13 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     // Custom provider with a very long URL wraps cleanly without overflowing notice or .ai-settings
     const longCustomUrl =
       'https://very-long-custom-openai-compatible-gateway-subdomain.internal.example.test/v1';
+    await page.route(`${longCustomUrl}/models`, async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: [{ id: 'custom-gateway-1' }] }),
+      });
+    });
     await page.locator('#ai-provider-select').selectOption('custom');
     await expect(disclosureTitle).toHaveText('Before you connect:');
     await expect(testButton).toHaveText('Test connection');
@@ -642,6 +708,384 @@ test.describe('Multi-provider text AI settings and Who\'s who', () => {
     await page.locator('#ai-provider-select').selectOption('anthropic');
     await expect(disclosureTitle).toHaveText('Before you save a key:');
     await expect(testButton).toHaveText('Test key');
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('fetches available models into a dropdown for google, openai, anthropic, groq, local, custom, and illustrations, runs Test key with chosen model, and handles fallback', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSampleBookAndAiTab(page);
+
+    const testKeyModelsSent = new Map<string, string>();
+    const googleListUrls: string[] = [];
+
+    // 1. Google Gemini: paginated /v1beta/models + :generateContent
+    await page.route('https://generativelanguage.googleapis.com/v1beta/models*', async (route) => {
+      const url = route.request().url();
+      googleListUrls.push(url);
+      if (!url.includes('pageToken=')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Gemini 2.5 Flash',
+                supportedGenerationMethods: ['generateContent'],
+              },
+              {
+                name: 'models/imagen-3.0-generate-002',
+                displayName: 'Imagen 3',
+                supportedGenerationMethods: ['predict'],
+              },
+            ],
+            nextPageToken: 'page-2',
+          }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          models: [
+            {
+              name: 'models/gemini-2.5-pro-exp',
+              displayName: 'Gemini 2.5 Pro Experimental',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/gemini-2.5-flash-image-preview',
+              displayName: 'Gemini 2.5 Flash Image',
+              supportedGenerationMethods: ['generateContent'],
+            },
+          ],
+        }),
+      });
+    });
+    await page.route(
+      'https://generativelanguage.googleapis.com/v1beta/models/*:generateContent',
+      async (route) => {
+        const url = route.request().url();
+        const match = url.match(/\/models\/([^:]+):generateContent/);
+        testKeyModelsSent.set('google', decodeURIComponent(match?.[1] ?? ''));
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            modelVersion: match?.[1] ?? 'gemini-2.5-pro-exp',
+            candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'OK' }] } }],
+          }),
+        });
+      },
+    );
+
+    // 2. OpenAI: /v1/models (chat + image models mixed with non-chat) + /v1/chat/completions
+    let openAiModelsShouldFail = false;
+    await page.route('https://api.openai.com/v1/models', async (route) => {
+      if (openAiModelsShouldFail) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { message: 'Temporary upstream outage' } }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            { id: 'gpt-4.1-mini' },
+            { id: 'gpt-4.1-nano' },
+            { id: 'o4-mini' },
+            { id: 'text-embedding-3-large' },
+            { id: 'whisper-1' },
+            { id: 'gpt-image-1' },
+            { id: 'gpt-image-1.5' },
+            { id: 'dall-e-3' },
+          ],
+        }),
+      });
+    });
+    await page.route('https://api.openai.com/v1/chat/completions', async (route) => {
+      const body = route.request().postDataJSON() as { model?: string };
+      testKeyModelsSent.set('openai', body.model ?? '');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          model: body.model ?? 'gpt-4.1-nano',
+          choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+        }),
+      });
+    });
+
+    // 3. Anthropic: /v1/models + /v1/messages
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+            { id: 'claude-opus-4-6', display_name: 'Claude Opus 4.6' },
+          ],
+        }),
+      });
+    });
+    await page.route('https://api.anthropic.com/v1/messages', async (route) => {
+      const body = route.request().postDataJSON() as { model?: string };
+      testKeyModelsSent.set('anthropic', body.model ?? '');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'msg_dropdown_test',
+          type: 'message',
+          role: 'assistant',
+          model: body.model ?? 'claude-opus-4-6',
+          content: [{ type: 'text', text: 'OK' }],
+        }),
+      });
+    });
+
+    // 4. OpenAI-compatible preset (Groq)
+    await page.route('https://api.groq.com/openai/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'llama-3.3-70b-versatile' }, { id: 'qwen-qwq-32b' }],
+        }),
+      });
+    });
+    await page.route('https://api.groq.com/openai/v1/chat/completions', async (route) => {
+      const body = route.request().postDataJSON() as { model?: string };
+      testKeyModelsSent.set('groq', body.model ?? '');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          model: body.model ?? 'qwen-qwq-32b',
+          choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+        }),
+      });
+    });
+
+    // 5. Local (Ollama)
+    await page.route('http://localhost:11434/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'llama3.2' }, { id: 'mistral-small:24b' }],
+        }),
+      });
+    });
+    await page.route('http://localhost:11434/v1/chat/completions', async (route) => {
+      const body = route.request().postDataJSON() as { model?: string };
+      testKeyModelsSent.set('local', body.model ?? '');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          model: body.model ?? 'mistral-small:24b',
+          choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+        }),
+      });
+    });
+
+    // 6. Custom (OpenAI-compatible)
+    await page.route('https://models-custom.example.test/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'gateway-chat-v2' }, { id: 'gateway-chat-v1' }],
+        }),
+      });
+    });
+    await page.route('https://models-custom.example.test/v1/chat/completions', async (route) => {
+      const body = route.request().postDataJSON() as { model?: string };
+      testKeyModelsSent.set('custom', body.model ?? '');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          model: body.model ?? 'gateway-chat-v2',
+          choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+        }),
+      });
+    });
+
+    const providerSelect = page.locator('#ai-provider-select');
+    const modelSelect = page.locator('#ai-model-select');
+    const modelInput = page.locator('#ai-model-input');
+    const modelStatus = page.locator('#ai-model-list-status');
+
+    // Google: save key -> dropdown fills from both pages -> pick gemini-2.5-pro-exp -> Test key uses it
+    const googleKey = ['test', 'key', 'google-dd', '1111'].join('-');
+    await providerSelect.selectOption('google');
+    await page.locator('#ai-api-key-input').fill(googleKey);
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(modelSelect.locator('option[value="gemini-2.5-pro-exp"]')).toHaveCount(1);
+    for (const url of googleListUrls) {
+      expect(url).not.toContain(googleKey);
+      expect(url).not.toContain('key=');
+    }
+    await modelSelect.selectOption('gemini-2.5-pro-exp');
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    expect(testKeyModelsSent.get('google')).toBe('gemini-2.5-pro-exp');
+
+    // Anthropic: save key -> pick claude-opus-4-6 -> Test key uses it
+    await providerSelect.selectOption('anthropic');
+    await page.locator('#ai-api-key-input').fill(['test', 'key', 'anthropic-dd', '2222'].join('-'));
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(modelSelect.locator('option[value="claude-opus-4-6"]')).toHaveCount(1);
+    await modelSelect.selectOption('claude-opus-4-6');
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    expect(testKeyModelsSent.get('anthropic')).toBe('claude-opus-4-6');
+
+    // OpenAI: failure keeps defaults and announces politely, then Test key succeeds and populates dropdown
+    openAiModelsShouldFail = true;
+    await providerSelect.selectOption('openai');
+    await page.locator('#ai-api-key-input').fill(['test', 'key', 'openai-dd', '3333'].join('-'));
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(modelStatus).toBeVisible();
+    await expect(modelStatus).toHaveText(
+      "Couldn't load the model list from OpenAI; showing Katha's defaults.",
+    );
+    await expect(modelSelect).toHaveValue(getTextAiProviderOption('openai').defaultModel);
+
+    // Recover /v1/models -> Test key succeeds -> dropdown populates and filters out embeddings/whisper/image
+    openAiModelsShouldFail = false;
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    await expect(modelSelect.locator('option[value="gpt-4.1-nano"]')).toHaveCount(1);
+    await expect(modelSelect.locator('option[value="text-embedding-3-large"]')).toHaveCount(0);
+    await expect(modelSelect.locator('option[value="whisper-1"]')).toHaveCount(0);
+    await expect(modelSelect.locator('option[value="gpt-image-1"]')).toHaveCount(0);
+    await modelSelect.selectOption('gpt-4.1-nano');
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    expect(testKeyModelsSent.get('openai')).toBe('gpt-4.1-nano');
+
+    // Choosing "Other model ID..." reveals the custom text input
+    await modelSelect.selectOption('__other__');
+    await expect(modelInput).toBeVisible();
+    await modelInput.fill('gpt-4.1-custom-e2e');
+    await modelInput.dispatchEvent('change');
+
+    // Groq (OpenAI-compatible preset): save key -> pick qwen-qwq-32b -> Test key uses it
+    await providerSelect.selectOption('groq');
+    await page.locator('#ai-api-key-input').fill(['test', 'key', 'groq-dd', '4444'].join('-'));
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(modelSelect.locator('option[value="qwen-qwq-32b"]')).toHaveCount(1);
+    await modelSelect.selectOption('qwen-qwq-32b');
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    expect(testKeyModelsSent.get('groq')).toBe('qwen-qwq-32b');
+
+    // Local (Ollama): Test connection populates models -> pick mistral-small:24b -> Test connection uses it
+    await providerSelect.selectOption('local');
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    await expect(modelSelect.locator('option[value="mistral-small:24b"]')).toHaveCount(1);
+    await modelSelect.selectOption('mistral-small:24b');
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    expect(testKeyModelsSent.get('local')).toBe('mistral-small:24b');
+
+    // Custom (OpenAI-compatible): save URL + consent + key -> dropdown fills -> pick gateway-chat-v2 -> Test key uses it
+    await providerSelect.selectOption('custom');
+    await page.locator('#ai-custom-url-input').fill('https://models-custom.example.test/v1');
+    await page.locator('#ai-save-custom-url').click();
+    await page.locator('#ai-custom-consent-checkbox').check();
+    await page.locator('#ai-api-key-input').fill(['test', 'key', 'custom-dd', '5555'].join('-'));
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(modelSelect.locator('option[value="gateway-chat-v2"]')).toHaveCount(1);
+    await modelSelect.selectOption('gateway-chat-v2');
+    await page.locator('#ai-test-key').click();
+    await expect(page.locator('#ai-test-status')).toContainText('Connection succeeded');
+    expect(testKeyModelsSent.get('custom')).toBe('gateway-chat-v2');
+
+    // Illustrations: OpenAI and Google populate image models while Stability stays static
+    await page.locator('#ai-illustrations-heading').click();
+    const imgModelSelect = page.locator('#ai-illustrations-model');
+    await page.locator('#ai-illustrations-provider').selectOption('openai');
+    await page.locator('#ai-illustrations-api-key-input').fill(['test', 'key', 'img-oa', '6666'].join('-'));
+    await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await expect(imgModelSelect.locator('option[value="gpt-image-1.5"]')).toHaveCount(1);
+    await expect(imgModelSelect.locator('option[value="gpt-4.1-mini"]')).toHaveCount(0);
+
+    await page.locator('#ai-illustrations-provider').selectOption('google');
+    await page.locator('#ai-illustrations-api-key-input').fill(['test', 'key', 'img-gg', '7777'].join('-'));
+    await page.getByRole('button', { name: 'Save illustration key' }).click();
+    await expect(imgModelSelect.locator('option[value="gemini-2.5-flash-image-preview"]')).toHaveCount(1);
+    await expect(imgModelSelect.locator('option[value="imagen-3.0-generate-002"]')).toHaveCount(1);
+
+    await page.locator('#ai-illustrations-provider').selectOption('stability');
+    await expect(imgModelSelect.locator('option[value="__other__"]')).toHaveCount(0);
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('passes axe accessibility sweep across all 5 themes and forced-colors for fetched models dropdown and Other model ID input', async ({
+    page,
+    offlineGuard,
+  }, testInfo) => {
+    test.slow();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSampleBookAndAiTab(page);
+
+    await page.route('https://api.openai.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'gpt-4.1-mini' }, { id: 'gpt-4.1-nano' }, { id: 'o4-mini' }],
+        }),
+      });
+    });
+
+    const providerSelect = page.locator('#ai-provider-select');
+    const modelSelect = page.locator('#ai-model-select');
+    const modelInput = page.locator('#ai-model-input');
+
+    await providerSelect.selectOption('openai');
+    await page.locator('#ai-api-key-input').fill(['test', 'key', 'openai-axe', '8888'].join('-'));
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(modelSelect.locator('option[value="gpt-4.1-nano"]')).toHaveCount(1);
+
+    await modelSelect.selectOption('__other__');
+    await expect(modelInput).toBeVisible();
+    await modelInput.fill('gpt-4.1-custom-e2e');
+    await modelInput.dispatchEvent('change');
+
+    await runThemeMatrixAxeSweep(page, testInfo, 'theme-matrix Settings › AI (fetched models + Other input)', {
+      beforeScan: async (p) => {
+        await expect(p.locator('#ai-model-select')).toBeVisible();
+        await p.locator('#ai-model-select').selectOption('__other__');
+        await expect(p.locator('#ai-model-input')).toBeVisible();
+      },
+    });
+
+    await page.emulateMedia({ forcedColors: 'active' });
+    await checkAccessibility(page, testInfo, {
+      name: 'forced-colors Settings › AI (fetched models + Other input)',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'active',
+      reducedMotion: 'no-preference',
+    });
+    await page.emulateMedia({ forcedColors: 'none' });
 
     offlineGuard.assertNoBlockedRequests();
   });

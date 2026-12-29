@@ -5,8 +5,8 @@ import {
   getImageModelsForProvider,
   getImageProviderDisplayName,
   getImageProviderOption,
-  normalizeImageModelForProvider,
   normalizeImageProvider,
+  normalizeSelectableImageModel,
   type SelectableImageProviderId,
 } from '../ai/image-types';
 import {
@@ -48,6 +48,12 @@ export interface AiKeyTestViewState {
   readonly message: string;
 }
 
+export interface AiModelListViewState {
+  readonly status: 'idle' | 'loading' | 'loaded' | 'error';
+  readonly models?: readonly { readonly id: string; readonly label: string }[];
+  readonly message?: string;
+}
+
 export interface AiSettingsViewState {
   readonly enabled: boolean;
   readonly hasKey: boolean;
@@ -59,6 +65,7 @@ export interface AiSettingsViewState {
   readonly customBaseUrl?: string;
   readonly customOriginAcknowledged?: boolean;
   readonly testState?: AiKeyTestViewState;
+  readonly modelListState?: AiModelListViewState;
   readonly requestCount?: number;
 }
 
@@ -69,6 +76,7 @@ export interface IllustrationSettingsViewState {
   readonly provider?: SelectableImageProviderId;
   readonly model?: string;
   readonly testState?: AiKeyTestViewState;
+  readonly modelListState?: AiModelListViewState;
 }
 
 export interface TypographyPanelCallbacks {
@@ -136,6 +144,8 @@ const MARGIN_OPTIONS: ReadonlyArray<{ readonly value: ReadingMargins; readonly l
 ];
 
 const FIXED_LAYOUT_TYPOGRAPHY_HINT = 'Fixed-layout book: typography settings are unavailable. Theme still applies.';
+const OTHER_MODEL_OPTION_VALUE = '__other__';
+const OTHER_MODEL_OPTION_LABEL = 'Other model ID...';
 
 function createSelectField<T extends string>(
   id: string,
@@ -195,6 +205,7 @@ export function createTypographyPanel(
     customBaseUrl: string;
     customOriginAcknowledged: boolean;
     testState: AiKeyTestViewState;
+    modelListState: AiModelListViewState;
     requestCount: number;
   } = {
     enabled: false,
@@ -207,8 +218,10 @@ export function createTypographyPanel(
     customBaseUrl: '',
     customOriginAcknowledged: false,
     testState: { status: 'idle', message: '' },
+    modelListState: { status: 'idle' },
     requestCount: 0,
   };
+  let aiCustomModelEntryOpen = false;
   let illustrationState: {
     enabled: boolean;
     hasKey: boolean;
@@ -216,6 +229,7 @@ export function createTypographyPanel(
     provider: SelectableImageProviderId;
     model: string;
     testState: AiKeyTestViewState;
+    modelListState: AiModelListViewState;
   } = {
     enabled: false,
     hasKey: false,
@@ -223,7 +237,9 @@ export function createTypographyPanel(
     provider: DEFAULT_IMAGE_PROVIDER,
     model: DEFAULT_IMAGE_MODEL,
     testState: { status: 'idle', message: '' },
+    modelListState: { status: 'idle' },
   };
+  let illustrationCustomModelEntryOpen = false;
 
   const root = document.createElement('aside');
   root.id = 'typography-panel';
@@ -471,7 +487,7 @@ export function createTypographyPanel(
     },
     {
       lead: 'Stored locally: ',
-      detail: 'Your key stays only in this browser (IndexedDB). Saving makes no network request.',
+      detail: 'Your key stays only in this browser (IndexedDB). Saving fetches available models from the provider.',
     },
   ];
 
@@ -514,6 +530,7 @@ export function createTypographyPanel(
               hasKey: false,
               maskedKey: '',
               testState: { status: 'idle', message: '' },
+              modelListState: { status: 'idle' },
             }
           : {}),
       };
@@ -521,6 +538,7 @@ export function createTypographyPanel(
       clearAiLocalPortError();
       clearAiCustomUrlError();
       if (providerChanged) {
+        aiCustomModelEntryOpen = false;
         aiCustomOriginPreview.textContent = '';
         aiCustomOriginPreview.hidden = true;
         aiCustomUrlInput.value = aiState.customBaseUrl;
@@ -765,14 +783,36 @@ export function createTypographyPanel(
     callbacks.onAcknowledgeCustomAiOrigin?.(validated.origin, aiCustomConsentCheckbox.checked);
   });
 
-  // Free-text model field with suggested current models (<datalist>)
+  // Model picker (<select> of fetched or default models + "Other model ID..." text input)
   const aiModelGroup = document.createElement('div');
   aiModelGroup.className = 'typography-field';
 
   const aiModelLabel = document.createElement('label');
-  aiModelLabel.htmlFor = 'ai-model-input';
+  aiModelLabel.htmlFor = 'ai-model-select';
   aiModelLabel.className = 'typography-label';
   aiModelLabel.textContent = 'Model';
+
+  const aiModelSelect = document.createElement('select');
+  aiModelSelect.id = 'ai-model-select';
+  aiModelSelect.className = 'select-control typography-select';
+
+  const aiModelListStatus = document.createElement('p');
+  aiModelListStatus.id = 'ai-model-list-status';
+  aiModelListStatus.className = 'ai-model-status';
+  aiModelListStatus.setAttribute('role', 'status');
+  aiModelListStatus.setAttribute('aria-live', 'polite');
+  aiModelListStatus.setAttribute('aria-atomic', 'true');
+  aiModelListStatus.hidden = true;
+
+  const aiModelCustomField = document.createElement('div');
+  aiModelCustomField.id = 'ai-model-custom-field';
+  aiModelCustomField.className = 'ai-model-custom-field';
+  aiModelCustomField.hidden = true;
+
+  const aiModelCustomLabel = document.createElement('label');
+  aiModelCustomLabel.htmlFor = 'ai-model-input';
+  aiModelCustomLabel.className = 'typography-label';
+  aiModelCustomLabel.textContent = 'Custom model ID';
 
   const aiModelInput = document.createElement('input');
   aiModelInput.id = 'ai-model-input';
@@ -787,30 +827,99 @@ export function createTypographyPanel(
   const aiModelDatalist = document.createElement('datalist');
   aiModelDatalist.id = 'ai-model-suggestions';
 
-  const populateAiModelSuggestions = (provider: SelectableAiProviderId): void => {
+  const replaceElementChildren = (parent: HTMLElement, children: HTMLElement[]): void => {
+    if (typeof parent.replaceChildren === 'function') {
+      parent.replaceChildren(...children);
+    } else {
+      const stubChildren = (parent as unknown as { children?: unknown[] }).children;
+      if (Array.isArray(stubChildren)) {
+        stubChildren.length = 0;
+      }
+      parent.append(...children);
+    }
+  };
+
+  const populateAiModelControl = (
+    provider: SelectableAiProviderId,
+    selectedModel: string,
+    modelListState: AiModelListViewState,
+  ): void => {
     const providerOption = getTextAiProviderOption(provider);
-    const optionNodes = providerOption.suggestedModels.map((m) => {
+    const hasFetchedModels =
+      Array.isArray(modelListState.models) && modelListState.models.length > 0;
+    const baseModels = hasFetchedModels ? modelListState.models! : providerOption.suggestedModels;
+    const normalizedModel = normalizeTextAiModel(provider, selectedModel);
+
+    const datalistNodes = baseModels.map((m) => {
       const opt = document.createElement('option');
       opt.value = m.id;
       opt.textContent = m.label;
       return opt;
     });
-    if (typeof aiModelDatalist.replaceChildren === 'function') {
-      aiModelDatalist.replaceChildren(...optionNodes);
-    } else {
-      const stubChildren = (aiModelDatalist as unknown as { children?: unknown[] }).children;
-      if (Array.isArray(stubChildren)) {
-        stubChildren.length = 0;
-      }
-      aiModelDatalist.append(...optionNodes);
-    }
+    replaceElementChildren(aiModelDatalist, datalistNodes);
     aiModelInput.setAttribute('placeholder', providerOption.defaultModel);
+
+    const selectNodes: HTMLOptionElement[] = [];
+    const inBaseList = baseModels.some((m) => m.id === normalizedModel);
+    if (!inBaseList && normalizedModel.length > 0) {
+      const currentOpt = document.createElement('option');
+      currentOpt.value = normalizedModel;
+      currentOpt.textContent = normalizedModel;
+      selectNodes.push(currentOpt);
+    }
+    for (const m of baseModels) {
+      const opt = document.createElement('option');
+      opt.value = m.id;
+      opt.textContent = m.label;
+      selectNodes.push(opt);
+    }
+    const otherOpt = document.createElement('option');
+    otherOpt.value = OTHER_MODEL_OPTION_VALUE;
+    otherOpt.textContent = OTHER_MODEL_OPTION_LABEL;
+    selectNodes.push(otherOpt);
+
+    replaceElementChildren(aiModelSelect, selectNodes);
+    aiModelSelect.value = aiCustomModelEntryOpen ? OTHER_MODEL_OPTION_VALUE : normalizedModel;
+    aiModelCustomField.hidden = !aiCustomModelEntryOpen;
+    aiModelInput.value = normalizedModel;
+
+    if (modelListState.status === 'loading') {
+      aiModelListStatus.textContent = modelListState.message || 'Loading models...';
+      aiModelListStatus.hidden = false;
+    } else if (modelListState.status === 'error') {
+      const providerName = getTextAiProviderDisplayName(provider);
+      aiModelListStatus.textContent =
+        modelListState.message ||
+        `Couldn't load the model list from ${providerName}; showing Katha's defaults.`;
+      aiModelListStatus.hidden = false;
+    } else {
+      aiModelListStatus.textContent = '';
+      aiModelListStatus.hidden = true;
+    }
   };
+
+  aiModelSelect.addEventListener('change', () => {
+    if (aiModelSelect.value === OTHER_MODEL_OPTION_VALUE) {
+      aiCustomModelEntryOpen = true;
+      aiModelCustomField.hidden = false;
+      aiModelInput.value = normalizeTextAiModel(aiState.provider, aiState.model);
+      aiModelInput.focus();
+      return;
+    }
+    aiCustomModelEntryOpen = false;
+    aiModelCustomField.hidden = true;
+    const normalizedModel = normalizeTextAiModel(aiState.provider, aiModelSelect.value);
+    aiState = { ...aiState, model: normalizedModel };
+    aiModelInput.value = normalizedModel;
+    callbacks.onSelectAiModel?.(normalizedModel);
+  });
 
   aiModelInput.addEventListener('change', () => {
     const normalizedModel = normalizeTextAiModel(aiState.provider, aiModelInput.value);
     aiState = { ...aiState, model: normalizedModel };
     aiModelInput.value = normalizedModel;
+    aiCustomModelEntryOpen = false;
+    populateAiModelControl(aiState.provider, normalizedModel, aiState.modelListState);
     callbacks.onSelectAiModel?.(normalizedModel);
   });
 
@@ -834,7 +943,8 @@ export function createTypographyPanel(
     callbacks.onChangeLocalAiConfig?.({ host: aiState.localHost, port: parsed });
   });
 
-  aiModelGroup.append(aiModelLabel, aiModelInput, aiModelDatalist);
+  aiModelCustomField.append(aiModelCustomLabel, aiModelInput, aiModelDatalist);
+  aiModelGroup.append(aiModelLabel, aiModelSelect, aiModelCustomField, aiModelListStatus);
 
   const aiSavedKeyBox = document.createElement('div');
   aiSavedKeyBox.id = 'ai-saved-key-box';
@@ -1047,7 +1157,7 @@ export function createTypographyPanel(
     },
     {
       lead: 'Stored locally: ',
-      detail: 'Your key stays only in this browser (IndexedDB). Saving makes no network request.',
+      detail: 'Your key stays only in this browser (IndexedDB). Saving fetches available models from the provider when supported.',
     },
   ];
 
@@ -1065,28 +1175,98 @@ export function createTypographyPanel(
 
   illustrationsDisclosure.append(illustrationsDisclosureTitle, illustrationsDisclosureList);
 
+  const illustrationsModelListStatus = document.createElement('p');
+  illustrationsModelListStatus.id = 'ai-illustrations-model-list-status';
+  illustrationsModelListStatus.className = 'ai-model-status';
+  illustrationsModelListStatus.setAttribute('role', 'status');
+  illustrationsModelListStatus.setAttribute('aria-live', 'polite');
+  illustrationsModelListStatus.setAttribute('aria-atomic', 'true');
+  illustrationsModelListStatus.hidden = true;
+
+  const illustrationsModelCustomField = document.createElement('div');
+  illustrationsModelCustomField.id = 'ai-illustrations-model-custom-field';
+  illustrationsModelCustomField.className = 'ai-model-custom-field';
+  illustrationsModelCustomField.hidden = true;
+
+  const illustrationsModelCustomLabel = document.createElement('label');
+  illustrationsModelCustomLabel.htmlFor = 'ai-illustrations-model-input';
+  illustrationsModelCustomLabel.className = 'typography-label';
+  illustrationsModelCustomLabel.textContent = 'Custom image model ID';
+
+  const illustrationsModelInput = document.createElement('input');
+  illustrationsModelInput.id = 'ai-illustrations-model-input';
+  illustrationsModelInput.type = 'text';
+  illustrationsModelInput.className = 'ai-key-input ai-model-input';
+  illustrationsModelInput.setAttribute('autocomplete', 'off');
+  illustrationsModelInput.setAttribute('spellcheck', 'false');
+  illustrationsModelInput.setAttribute('autocapitalize', 'off');
+  illustrationsModelInput.value = DEFAULT_IMAGE_MODEL;
+
+  illustrationsModelCustomField.append(illustrationsModelCustomLabel, illustrationsModelInput);
+
   const populateIllustrationModels = (
     select: HTMLSelectElement,
     provider: SelectableImageProviderId,
     selectedModel: string,
+    modelListState: AiModelListViewState,
   ): void => {
-    const models = getImageModelsForProvider(provider);
-    const optionNodes = models.map((m) => {
+    const supportsDynamicList = provider !== 'stability';
+    const hasFetchedModels =
+      supportsDynamicList &&
+      Array.isArray(modelListState.models) &&
+      modelListState.models.length > 0;
+    const baseModels = hasFetchedModels ? modelListState.models! : getImageModelsForProvider(provider);
+    const normalizedModel = normalizeSelectableImageModel(provider, selectedModel);
+    const optionNodes: HTMLOptionElement[] = [];
+
+    if (supportsDynamicList && !baseModels.some((m) => m.id === normalizedModel) && normalizedModel.length > 0) {
+      const currentOpt = document.createElement('option');
+      currentOpt.value = normalizedModel;
+      currentOpt.textContent = normalizedModel;
+      optionNodes.push(currentOpt);
+    }
+
+    for (const m of baseModels) {
       const opt = document.createElement('option');
       opt.value = m.id;
       opt.textContent = m.label;
-      return opt;
-    });
-    if (typeof select.replaceChildren === 'function') {
-      select.replaceChildren(...optionNodes);
-    } else {
-      const stubChildren = (select as unknown as { children?: unknown[] }).children;
-      if (Array.isArray(stubChildren)) {
-        stubChildren.length = 0;
-      }
-      select.append(...optionNodes);
+      optionNodes.push(opt);
     }
-    select.value = normalizeImageModelForProvider(provider, selectedModel);
+
+    if (supportsDynamicList) {
+      const otherOpt = document.createElement('option');
+      otherOpt.value = OTHER_MODEL_OPTION_VALUE;
+      otherOpt.textContent = OTHER_MODEL_OPTION_LABEL;
+      optionNodes.push(otherOpt);
+    } else {
+      illustrationCustomModelEntryOpen = false;
+    }
+
+    replaceElementChildren(select, optionNodes);
+    select.value =
+      supportsDynamicList && illustrationCustomModelEntryOpen
+        ? OTHER_MODEL_OPTION_VALUE
+        : normalizedModel;
+    illustrationsModelCustomField.hidden = !(supportsDynamicList && illustrationCustomModelEntryOpen);
+    illustrationsModelInput.value = normalizedModel;
+    illustrationsModelInput.setAttribute('placeholder', getImageProviderOption(provider).defaultModel);
+
+    if (!supportsDynamicList) {
+      illustrationsModelListStatus.textContent = '';
+      illustrationsModelListStatus.hidden = true;
+    } else if (modelListState.status === 'loading') {
+      illustrationsModelListStatus.textContent = modelListState.message || 'Loading models...';
+      illustrationsModelListStatus.hidden = false;
+    } else if (modelListState.status === 'error') {
+      const providerName = getImageProviderDisplayName(provider);
+      illustrationsModelListStatus.textContent =
+        modelListState.message ||
+        `Couldn't load the model list from ${providerName}; showing Katha's defaults.`;
+      illustrationsModelListStatus.hidden = false;
+    } else {
+      illustrationsModelListStatus.textContent = '';
+      illustrationsModelListStatus.hidden = true;
+    }
   };
 
   const illustrationProviderField = createSelectField(
@@ -1096,7 +1276,7 @@ export function createTypographyPanel(
     DEFAULT_IMAGE_PROVIDER,
     (provider) => {
       const normalizedProvider = normalizeImageProvider(provider);
-      const nextModel = normalizeImageModelForProvider(normalizedProvider, undefined);
+      const nextModel = normalizeSelectableImageModel(normalizedProvider, undefined);
       const providerChanged = normalizedProvider !== illustrationState.provider;
       illustrationState = {
         ...illustrationState,
@@ -1108,9 +1288,13 @@ export function createTypographyPanel(
               hasKey: false,
               maskedKey: '',
               testState: { status: 'idle', message: '' },
+              modelListState: { status: 'idle' },
             }
           : {}),
       };
+      if (providerChanged) {
+        illustrationCustomModelEntryOpen = false;
+      }
       syncIllustrationStates();
       callbacks.onSelectIllustrationProvider?.(normalizedProvider);
     },
@@ -1125,14 +1309,49 @@ export function createTypographyPanel(
     })),
     DEFAULT_IMAGE_MODEL,
     (model) => {
-      const normalizedModel = normalizeImageModelForProvider(illustrationState.provider, model);
+      if (illustrationState.provider !== 'stability' && model === OTHER_MODEL_OPTION_VALUE) {
+        illustrationCustomModelEntryOpen = true;
+        illustrationsModelCustomField.hidden = false;
+        illustrationsModelInput.value = normalizeSelectableImageModel(
+          illustrationState.provider,
+          illustrationState.model,
+        );
+        illustrationsModelInput.focus();
+        return;
+      }
+      illustrationCustomModelEntryOpen = false;
+      illustrationsModelCustomField.hidden = true;
+      const normalizedModel = normalizeSelectableImageModel(illustrationState.provider, model);
       illustrationState = {
         ...illustrationState,
         model: normalizedModel,
       };
+      illustrationsModelInput.value = normalizedModel;
       callbacks.onSelectIllustrationModel?.(normalizedModel);
     },
   );
+
+  illustrationsModelInput.addEventListener('change', () => {
+    const normalizedModel = normalizeSelectableImageModel(
+      illustrationState.provider,
+      illustrationsModelInput.value,
+    );
+    illustrationState = {
+      ...illustrationState,
+      model: normalizedModel,
+    };
+    illustrationsModelInput.value = normalizedModel;
+    illustrationCustomModelEntryOpen = false;
+    populateIllustrationModels(
+      illustrationModelField.select,
+      illustrationState.provider,
+      normalizedModel,
+      illustrationState.modelListState,
+    );
+    callbacks.onSelectIllustrationModel?.(normalizedModel);
+  });
+
+  illustrationModelField.group.append(illustrationsModelCustomField, illustrationsModelListStatus);
 
   const illustrationsSavedKeyBox = document.createElement('div');
   illustrationsSavedKeyBox.id = 'ai-illustrations-saved-key-box';
@@ -1389,8 +1608,7 @@ export function createTypographyPanel(
       }
     }
 
-    populateAiModelSuggestions(aiState.provider);
-    aiModelInput.value = normalizeTextAiModel(aiState.provider, aiState.model);
+    populateAiModelControl(aiState.provider, aiState.model, aiState.modelListState);
     aiRequestCount.textContent = `AI requests this session: ${aiState.requestCount}`;
 
     const hostLabel = getTextAiHostLabel(aiState.provider, {
@@ -1533,7 +1751,7 @@ export function createTypographyPanel(
 
   const syncIllustrationStates = (): void => {
     const providerOption = getImageProviderOption(illustrationState.provider);
-    const normalizedModel = normalizeImageModelForProvider(illustrationState.provider, illustrationState.model);
+    const normalizedModel = normalizeSelectableImageModel(illustrationState.provider, illustrationState.model);
     illustrationState = { ...illustrationState, model: normalizedModel };
 
     const effectiveEnabled = illustrationState.hasKey && illustrationState.enabled;
@@ -1541,7 +1759,12 @@ export function createTypographyPanel(
     illustrationsEnableCheckbox.disabled = !illustrationState.hasKey;
 
     illustrationProviderField.select.value = illustrationState.provider;
-    populateIllustrationModels(illustrationModelField.select, illustrationState.provider, normalizedModel);
+    populateIllustrationModels(
+      illustrationModelField.select,
+      illustrationState.provider,
+      normalizedModel,
+      illustrationState.modelListState,
+    );
     illustrationsKeyInput.setAttribute('placeholder', providerOption.keyPlaceholder);
     illustrationsRecipientDetail.textContent = `Directly from this browser to ${providerOption.hostLabel}. Katha has no server.`;
 
@@ -1895,12 +2118,16 @@ export function createTypographyPanel(
           (canEnable && !providerChanged && !customUrlChanged
             ? aiState.testState
             : { status: 'idle', message: '' }),
+        modelListState:
+          state.modelListState ??
+          (!providerChanged && !customUrlChanged ? aiState.modelListState : { status: 'idle' }),
         requestCount:
           typeof state.requestCount === 'number' && Number.isFinite(state.requestCount) && state.requestCount >= 0
             ? Math.floor(state.requestCount)
             : aiState.requestCount,
       };
       if (providerChanged) {
+        aiCustomModelEntryOpen = false;
         clearAiKeyError();
         clearAiLocalPortError();
         clearAiCustomUrlError();
@@ -1908,13 +2135,14 @@ export function createTypographyPanel(
         aiCustomOriginPreview.hidden = true;
         aiCustomUrlInput.value = customBaseUrl;
       } else if (customUrlChanged) {
+        aiCustomModelEntryOpen = false;
         aiCustomUrlInput.value = customBaseUrl;
       }
       syncAiStates();
     },
     setIllustrationSettings(state: IllustrationSettingsViewState): void {
       const provider = normalizeImageProvider(state.provider ?? illustrationState.provider);
-      const model = normalizeImageModelForProvider(provider, state.model ?? illustrationState.model);
+      const model = normalizeSelectableImageModel(provider, state.model ?? illustrationState.model);
       const providerChanged = provider !== illustrationState.provider;
       illustrationState = {
         enabled: state.hasKey && state.enabled,
@@ -1925,7 +2153,13 @@ export function createTypographyPanel(
         testState:
           state.testState ??
           (state.hasKey && !providerChanged ? illustrationState.testState : { status: 'idle', message: '' }),
+        modelListState:
+          state.modelListState ??
+          (!providerChanged ? illustrationState.modelListState : { status: 'idle' }),
       };
+      if (providerChanged) {
+        illustrationCustomModelEntryOpen = false;
+      }
       syncIllustrationStates();
     },
     setTypographyDisabled(disabled: boolean): void {

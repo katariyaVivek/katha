@@ -9,6 +9,8 @@ import {
   OPENAI_COMPATIBLE_PRESET_IDS,
   TEXT_AI_PROVIDER_OPTIONS,
   buildLocalChatCompletionsUrl,
+  buildLocalModelsUrl,
+  getTextAiModelsUrl,
   getTextAiProviderOption,
   isValidLocalAiPort,
   normalizeLocalAiHost,
@@ -28,6 +30,7 @@ import {
   createOpenAiCompatibleTextProvider,
   createOpenAiTextProvider,
   createTextAiProvider,
+  listTextAiModels,
   parseAndValidateGeminiStoryResponse,
   redactApiKey,
   testTextAiProviderConnection,
@@ -1140,3 +1143,358 @@ describe('multi-provider text AI adapters (recorded fixtures)', () => {
     expect((keyTestMaxTokensErr as TextAiProviderError).message).not.toContain(secretKey);
   });
 });
+
+describe('listTextAiModels', () => {
+  it('builds expected /models URLs for local and fixed providers', () => {
+    expect(buildLocalModelsUrl('localhost', 11434)).toBe('http://localhost:11434/v1/models');
+    expect(buildLocalModelsUrl('127.0.0.1', 1234)).toBe('http://127.0.0.1:1234/v1/models');
+    expect(getTextAiModelsUrl('anthropic')).toBe('https://api.anthropic.com/v1/models');
+    expect(getTextAiModelsUrl('openai')).toBe('https://api.openai.com/v1/models');
+    expect(getTextAiModelsUrl('google')).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models',
+    );
+    expect(getTextAiModelsUrl('groq')).toBe('https://api.groq.com/openai/v1/models');
+  });
+
+  it('Google Gemini: sends key strictly in x-goog-api-key header, follows nextPageToken, strips models/ prefix, and filters to generateContent', async () => {
+    const secretKey = ['test', 'key', 'gemini-list', '1001'].join('-');
+    const captured: { url: string; init: RequestInit }[] = [];
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      captured.push({ url, init: init ?? {} });
+      if (!url.includes('pageToken=')) {
+        return makeJsonResponse({
+          models: [
+            {
+              name: 'models/gemini-2.5-pro',
+              displayName: 'Gemini 2.5 Pro',
+              supportedGenerationMethods: ['generateContent', 'countTokens'],
+            },
+            {
+              name: 'models/text-embedding-004',
+              displayName: 'Text Embedding 004',
+              supportedGenerationMethods: ['embedContent'],
+            },
+            {
+              name: 'models/imagen-3.0-generate-002',
+              displayName: 'Imagen 3',
+              supportedGenerationMethods: ['predict'],
+            },
+          ],
+          nextPageToken: 'page-2-token',
+        });
+      }
+      return makeJsonResponse({
+        models: [
+          {
+            name: 'models/gemini-2.5-flash',
+            displayName: 'Gemini 2.5 Flash',
+            supportedGenerationMethods: ['generateContent'],
+          },
+          // Duplicate across pages should be deduped
+          {
+            name: 'models/gemini-2.5-pro',
+            displayName: 'Gemini 2.5 Pro',
+            supportedGenerationMethods: ['generateContent'],
+          },
+        ],
+      });
+    });
+
+    const models = await listTextAiModels({
+      provider: 'google',
+      apiKey: secretKey,
+      fetch: mockFetch,
+    });
+
+    expect(captured).toHaveLength(2);
+    expect(captured[0]!.url).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+    expect(captured[1]!.url).toBe(
+      'https://generativelanguage.googleapis.com/v1beta/models?pageToken=page-2-token',
+    );
+    for (const call of captured) {
+      expect(call.url).not.toContain(secretKey);
+      expect(call.url).not.toContain('key=');
+      expect(call.init.method).toBe('GET');
+      expect(call.init.redirect).toBe('error');
+      expect((call.init.headers as Record<string, string>)['x-goog-api-key']).toBe(secretKey);
+    }
+
+    expect(models).toEqual([
+      { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash' },
+      { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' },
+    ]);
+  });
+
+  it('Google Gemini: caps nextPageToken pagination at 10 pages', async () => {
+    let pageCalls = 0;
+    const mockFetch: typeof fetch = vi.fn(async () => {
+      pageCalls += 1;
+      return makeJsonResponse({
+        models: [
+          {
+            name: `models/gemini-page-${pageCalls}`,
+            displayName: `Gemini Page ${pageCalls}`,
+            supportedGenerationMethods: ['generateContent'],
+          },
+        ],
+        nextPageToken: `token-${pageCalls + 1}`,
+      });
+    });
+
+    const models = await listTextAiModels({
+      provider: 'google',
+      apiKey: ['test', 'key', 'gemini-cap', '1002'].join('-'),
+      fetch: mockFetch,
+    });
+
+    expect(pageCalls).toBe(10);
+    expect(models).toHaveLength(10);
+  });
+
+  it('OpenAI: fetches /v1/models with Bearer auth and keeps only chat-capable models', async () => {
+    const secretKey = ['test', 'key', 'openai-list', '2001'].join('-');
+    const captured: { url: string; init: RequestInit }[] = [];
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      captured.push({ url: String(input), init: init ?? {} });
+      return makeJsonResponse({
+        data: [
+          { id: 'gpt-4.1-mini' },
+          { id: 'gpt-4.1' },
+          { id: 'o4-mini' },
+          { id: 'o3' },
+          { id: 'chatgpt-4o-latest' },
+          { id: 'text-embedding-3-large' },
+          { id: 'tts-1-hd' },
+          { id: 'whisper-1' },
+          { id: 'dall-e-3' },
+          { id: 'gpt-image-1' },
+          { id: 'omni-moderation-latest' },
+          { id: 'gpt-4o-audio-preview' },
+          { id: 'gpt-4o-realtime-preview' },
+          { id: 'gpt-4o-transcribe' },
+          { id: 'gpt-4.1-mini' },
+        ],
+      });
+    });
+
+    const models = await listTextAiModels({
+      provider: 'openai',
+      apiKey: secretKey,
+      fetch: mockFetch,
+    });
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toBe('https://api.openai.com/v1/models');
+    expect(captured[0]!.init.method).toBe('GET');
+    expect((captured[0]!.init.headers as Record<string, string>).authorization).toBe(
+      `Bearer ${secretKey}`,
+    );
+    expect(models.map((m) => m.id)).toEqual([
+      'chatgpt-4o-latest',
+      'gpt-4.1',
+      'gpt-4.1-mini',
+      'o3',
+      'o4-mini',
+    ]);
+  });
+
+  it('Anthropic: fetches /v1/models with x-api-key, anthropic-version, and direct-browser header', async () => {
+    const secretKey = ['test', 'key', 'anthropic-list', '3001'].join('-');
+    const captured: { url: string; init: RequestInit }[] = [];
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      captured.push({ url: String(input), init: init ?? {} });
+      return makeJsonResponse({
+        data: [
+          { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+          { id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
+        ],
+      });
+    });
+
+    const models = await listTextAiModels({
+      provider: 'anthropic',
+      apiKey: secretKey,
+      fetch: mockFetch,
+    });
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toBe('https://api.anthropic.com/v1/models');
+    const headers = captured[0]!.init.headers as Record<string, string>;
+    expect(headers['x-api-key']).toBe(secretKey);
+    expect(headers['anthropic-version']).toBe('2023-06-01');
+    expect(headers['anthropic-dangerous-direct-browser-access']).toBe('true');
+    expect(models).toEqual([
+      { id: 'claude-haiku-4-5', label: 'Claude Haiku 4.5' },
+      { id: 'claude-sonnet-5-6', label: 'Claude Sonnet 5.6' },
+    ]);
+  });
+
+  it.each(OPENAI_COMPATIBLE_PRESET_IDS)(
+    'OpenAI-compatible preset %s fetches <base>/models with Bearer auth',
+    async (presetId) => {
+      const secretKey = ['test', 'key', presetId, '4001'].join('-');
+      const captured: { url: string; init: RequestInit }[] = [];
+      const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+        captured.push({ url: String(input), init: init ?? {} });
+        if (presetId === 'together') {
+          // Together returns a top-level array of model objects
+          return makeJsonResponse([
+            { id: 'meta-llama/Llama-3.3-70B-Instruct-Turbo', display_name: 'Llama 3.3 70B' },
+            { id: 'Qwen/Qwen2.5-72B-Instruct-Turbo' },
+          ]);
+        }
+        return makeJsonResponse({
+          data: [
+            { id: `${presetId}-model-b`, name: `${presetId} Model B` },
+            { id: `${presetId}-model-a` },
+          ],
+        });
+      });
+
+      const models = await listTextAiModels({
+        provider: presetId,
+        apiKey: secretKey,
+        fetch: mockFetch,
+      });
+
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.url).toBe(getTextAiModelsUrl(presetId));
+      expect((captured[0]!.init.headers as Record<string, string>).authorization).toBe(
+        `Bearer ${secretKey}`,
+      );
+      expect(models.length).toBe(2);
+    },
+  );
+
+  it('Local: fetches <host>:<port>/v1/models without a key or with optional Bearer key', async () => {
+    const captured: { url: string; init: RequestInit }[] = [];
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      captured.push({ url: String(input), init: init ?? {} });
+      return makeJsonResponse({
+        data: [{ id: 'qwen2.5:7b' }, { id: 'llama3.2' }],
+      });
+    });
+
+    const modelsNoKey = await listTextAiModels({
+      provider: 'local',
+      apiKey: null,
+      localHost: 'localhost',
+      localPort: 11434,
+      fetch: mockFetch,
+    });
+    expect(captured[0]!.url).toBe('http://localhost:11434/v1/models');
+    expect((captured[0]!.init.headers as Record<string, string>).authorization).toBeUndefined();
+    expect(modelsNoKey).toEqual([
+      { id: 'llama3.2', label: 'llama3.2' },
+      { id: 'qwen2.5:7b', label: 'qwen2.5:7b' },
+    ]);
+
+    await listTextAiModels({
+      provider: 'local',
+      apiKey: 'local-opt-token',
+      localHost: '127.0.0.1',
+      localPort: 1234,
+      fetch: mockFetch,
+    });
+    expect(captured[1]!.url).toBe('http://127.0.0.1:1234/v1/models');
+    expect((captured[1]!.init.headers as Record<string, string>).authorization).toBe(
+      'Bearer local-opt-token',
+    );
+  });
+
+  it('Custom: enforces ORIGIN_MISMATCH and INVALID_URL before fetch, and lists models when origin matches', async () => {
+    const customKey = ['test', 'key', 'custom-list', '5001'].join('-');
+    const neverCalled = vi.fn();
+
+    await expect(
+      listTextAiModels({
+        provider: 'custom',
+        customBaseUrl: 'https://other.example.test/v1',
+        apiKey: customKey,
+        apiKeyOrigin: 'https://saved.example.test',
+        fetch: neverCalled as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'ORIGIN_MISMATCH', provider: 'custom' });
+
+    await expect(
+      listTextAiModels({
+        provider: 'custom',
+        customBaseUrl: 'http://remote.example.test/v1',
+        apiKey: customKey,
+        fetch: neverCalled as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'INVALID_URL', provider: 'custom' });
+
+    expect(neverCalled).not.toHaveBeenCalled();
+
+    const captured: { url: string; init: RequestInit }[] = [];
+    const okFetch: typeof fetch = vi.fn(async (input, init) => {
+      captured.push({ url: String(input), init: init ?? {} });
+      return makeJsonResponse({
+        data: [{ id: 'custom-chat-2' }, { id: 'custom-chat-1' }],
+      });
+    });
+
+    const models = await listTextAiModels({
+      provider: 'custom',
+      customBaseUrl: 'https://saved.example.test/v1/chat/completions',
+      apiKey: customKey,
+      apiKeyOrigin: 'https://saved.example.test',
+      fetch: okFetch,
+    });
+
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.url).toBe('https://saved.example.test/v1/models');
+    expect((captured[0]!.init.headers as Record<string, string>).authorization).toBe(
+      `Bearer ${customKey}`,
+    );
+    expect(models).toEqual([
+      { id: 'custom-chat-1', label: 'custom-chat-1' },
+      { id: 'custom-chat-2', label: 'custom-chat-2' },
+    ]);
+  });
+
+  it('redacts API keys on HTTP errors, blocks redirects, and rejects missing keys with zero network calls', async () => {
+    const secretKey = ['test', 'key', 'redact-list', '6001'].join('-');
+    const neverCalled = vi.fn();
+
+    await expect(
+      listTextAiModels({
+        provider: 'openai',
+        apiKey: '  ',
+        fetch: neverCalled as unknown as typeof fetch,
+      }),
+    ).rejects.toMatchObject({ code: 'MISSING_API_KEY', provider: 'openai' });
+    expect(neverCalled).not.toHaveBeenCalled();
+
+    const authErrFetch: typeof fetch = vi.fn(async () =>
+      makeJsonResponse({ error: { message: `Invalid key ${secretKey}` } }, 401),
+    );
+    let caught: unknown;
+    try {
+      await listTextAiModels({
+        provider: 'google',
+        apiKey: secretKey,
+        fetch: authErrFetch,
+      });
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(TextAiProviderError);
+    expect((caught as TextAiProviderError).code).toBe('BAD_KEY');
+    expect((caught as TextAiProviderError).message).not.toContain(secretKey);
+
+    const redirectFetch: typeof fetch = vi.fn(async () => {
+      throw new TypeError('Failed to fetch: redirect mode is error');
+    });
+    await expect(
+      listTextAiModels({
+        provider: 'anthropic',
+        apiKey: secretKey,
+        fetch: redirectFetch,
+      }),
+    ).rejects.toMatchObject({ code: 'REDIRECT_BLOCKED', provider: 'anthropic' });
+  });
+});
+
