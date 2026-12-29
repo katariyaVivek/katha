@@ -1,7 +1,9 @@
 import type {
   AiProvider,
+  AiProviderId,
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
+  SelectableAiProviderId,
 } from '../src/ai/types.ts';
 import type { AnalyzeStoryInput, StoryAnalysisResult } from '../src/analysis/types.ts';
 import type { PdncCharacterRecord, PdncQuotationRecord, PdncSplit } from './pdnc-run.d.mts';
@@ -30,6 +32,28 @@ export interface RecordedPdncNovelFixtureFile {
   schemaVersion: number;
   novel: string;
   chapters: RecordedPdncChapterFixture[];
+}
+
+export interface PdncFixtureProvenanceOptions {
+  expectedProvider?: AiProviderId | null;
+  expectedModel?: string | null;
+  requireSelectableProvider?: boolean;
+}
+
+export interface PdncFixtureManifestOptions {
+  expectedProvider?: SelectableAiProviderId | null;
+  expectedModel?: string | null;
+  requireRecorded?: boolean;
+  required?: boolean;
+}
+
+export interface PdncFixtureManifest {
+  schemaVersion: number;
+  provider: SelectableAiProviderId;
+  model: string | null;
+  recordedAt: string | null;
+  note?: string;
+  novels: Record<string, Record<string, unknown>>;
 }
 
 export interface PdncAiChapterCallbackPayload {
@@ -96,10 +120,26 @@ export function splitNovelIntoChapters(
   options?: { maxChapterChars?: number },
 ): NovelChapterSlice[];
 
+export function parsePdncFixtureManifest(
+  rawJson: string,
+  source?: string,
+  options?: PdncFixtureManifestOptions,
+): PdncFixtureManifest;
+
+export function loadPdncFixtureManifest(
+  fixturesDir: string,
+  options?: PdncFixtureManifestOptions & { required: true },
+): PdncFixtureManifest;
+export function loadPdncFixtureManifest(
+  fixturesDir: string,
+  options?: PdncFixtureManifestOptions,
+): PdncFixtureManifest | null;
+
 export function parseNovelAiFixtureFile(
   rawJson: string,
   source?: string,
   expectedSlug?: string | null,
+  options?: PdncFixtureProvenanceOptions,
 ): RecordedPdncNovelFixtureFile;
 
 export function hasRecordedPdncFixtures(fixturesDir: string): boolean;
@@ -107,6 +147,7 @@ export function hasRecordedPdncFixtures(fixturesDir: string): boolean;
 export function loadNovelAiFixtures(
   fixturesDir: string,
   slug: string,
+  options?: PdncFixtureProvenanceOptions,
 ): RecordedPdncNovelFixtureFile | null;
 
 export function writeNovelAiFixtures(
@@ -127,6 +168,7 @@ export function writePdncFixtureManifest(
 export function createPdncFixtureProviderForNovel(
   fixturesDir: string,
   slug: string,
+  options?: PdncFixtureProvenanceOptions,
 ): AiProvider | null;
 
 export function evaluateNovelWithAi(

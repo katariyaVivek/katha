@@ -28,6 +28,7 @@ import {
   buildPdncFixtureId,
   evaluateNovelWithAi,
   loadNovelAiFixtures,
+  loadPdncFixtureManifest,
   verifyFilesContainNoSecrets,
   writeNovelAiFixtures,
   writePdncFixtureManifest,
@@ -69,6 +70,20 @@ function defaultSleep(ms) {
   return new Promise((resolvePromise) => {
     setTimeout(resolvePromise, ms);
   });
+}
+
+function mergeRecordedWithRemainingCachedChapters(recordedChapters, existingByRequestKey) {
+  if (!existingByRequestKey || existingByRequestKey.size === 0) {
+    return recordedChapters;
+  }
+  const recordedKeys = new Set(recordedChapters.map((entry) => entry.requestKey));
+  const merged = [...recordedChapters];
+  for (const [requestKey, cachedEntry] of existingByRequestKey) {
+    if (!recordedKeys.has(requestKey)) {
+      merged.push(cachedEntry);
+    }
+  }
+  return merged;
 }
 
 function createRetryingProvider(baseProvider, retryOptions) {
@@ -460,6 +475,12 @@ export async function recordPdncAiFixtures(options = {}) {
     apiKey: apiKey || null,
   });
 
+  if (!isSelectableAiProviderId(provider.id)) {
+    throw new Error(
+      `Refusing to record PDNC AI fixtures with non-selectable provider "${String(provider.id)}".`,
+    );
+  }
+
   const allSlugs = listPdncNovels(corpusDir);
   const selectedSlugs =
     Array.isArray(options.novels) && options.novels.length > 0
@@ -473,22 +494,34 @@ export async function recordPdncAiFixtures(options = {}) {
   }
 
   const manifestNovels = {};
+  const preloadedExistingBySlug = new Map();
   if (resume) {
-    const existingManifestPath = join(fixturesDir, 'manifest.json');
-    if (existsSync(existingManifestPath)) {
-      try {
-        const parsedManifest = JSON.parse(readFileSync(existingManifestPath, 'utf8'));
-        if (
-          parsedManifest &&
-          typeof parsedManifest === 'object' &&
-          parsedManifest.novels &&
-          typeof parsedManifest.novels === 'object' &&
-          !Array.isArray(parsedManifest.novels)
-        ) {
-          Object.assign(manifestNovels, parsedManifest.novels);
+    const existingManifest = loadPdncFixtureManifest(fixturesDir, {
+      expectedProvider: provider.id,
+      expectedModel: model,
+      requireRecorded: false,
+    });
+    if (existingManifest) {
+      Object.assign(manifestNovels, existingManifest.novels);
+    }
+    for (const slug of selectedSlugs) {
+      const existingFixture = loadNovelAiFixtures(fixturesDir, slug, {
+        expectedProvider: provider.id,
+        expectedModel: model,
+        requireSelectableProvider: true,
+      });
+      if (existingFixture) {
+        const byKey = new Map();
+        for (const entry of existingFixture.chapters) {
+          if (entry.response.provider !== provider.id || entry.response.model !== model) {
+            throw new Error(
+              `Cached fixture for novel "${slug}" chapter ${entry.chapter} (${entry.requestKey}) has provenance ` +
+                `"${entry.response.provider}/${entry.response.model}", expected "${provider.id}/${model}".`,
+            );
+          }
+          byKey.set(entry.requestKey, entry);
         }
-      } catch {
-        // Ignore unreadable existing manifest and rebuild from recorded novels.
+        preloadedExistingBySlug.set(slug, byKey);
       }
     }
   }
@@ -542,15 +575,7 @@ export async function recordPdncAiFixtures(options = {}) {
       quotationInfoPath,
     );
 
-    const existingByRequestKey = new Map();
-    if (resume) {
-      const existingFixture = loadNovelAiFixtures(fixturesDir, slug);
-      if (existingFixture) {
-        for (const entry of existingFixture.chapters) {
-          existingByRequestKey.set(entry.requestKey, entry);
-        }
-      }
-    }
+    const existingByRequestKey = preloadedExistingBySlug.get(slug) ?? new Map();
 
     let novelChaptersSkipped = 0;
     const novelProvider =
@@ -562,6 +587,12 @@ export async function recordPdncAiFixtures(options = {}) {
               const key = computeAiRequestKey(request);
               const cached = existingByRequestKey.get(key);
               if (cached) {
+                if (cached.response.provider !== provider.id || cached.response.model !== model) {
+                  throw new Error(
+                    `Cached fixture for novel "${slug}" (${key}) has provenance ` +
+                      `"${cached.response.provider}/${cached.response.model}", expected "${provider.id}/${model}".`,
+                  );
+                }
                 novelChaptersSkipped += 1;
                 return cached.response;
               }
@@ -596,7 +627,13 @@ export async function recordPdncAiFixtures(options = {}) {
           if (!existingByRequestKey.has(chapterInfo.requestKey)) {
             writeNovelAiFixtures(
               fixturesDir,
-              { novel: slug, chapters: recordedChapters },
+              {
+                novel: slug,
+                chapters: mergeRecordedWithRemainingCachedChapters(
+                  recordedChapters,
+                  existingByRequestKey,
+                ),
+              },
               { apiKey: apiKey || null },
             );
           }
@@ -604,9 +641,13 @@ export async function recordPdncAiFixtures(options = {}) {
       },
     });
 
+    const finalChapters =
+      maxChapters !== null
+        ? mergeRecordedWithRemainingCachedChapters(recordedChapters, existingByRequestKey)
+        : recordedChapters;
     writeNovelAiFixtures(
       fixturesDir,
-      { novel: slug, chapters: recordedChapters },
+      { novel: slug, chapters: finalChapters },
       { apiKey: apiKey || null },
     );
 

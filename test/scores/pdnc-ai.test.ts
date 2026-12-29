@@ -13,7 +13,9 @@ import {
   createPdncFixtureProviderForNovel,
   evaluateNovelWithAi,
   loadNovelAiFixtures,
+  loadPdncFixtureManifest,
   parseNovelAiFixtureFile,
+  parsePdncFixtureManifest,
   splitNovelIntoChapters,
   verifyFilesContainNoSecrets,
 } from '../../scripts/pdnc-ai.mjs';
@@ -1164,15 +1166,15 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
     );
 
     const mockProvider: AiProvider = {
-      id: 'fixture',
+      id: 'anthropic',
       displayName: 'Mock Addressee Provider',
       suggestStoryAnalysis: async (req: AiStoryAnalysisRequest): Promise<AiStoryAnalysisResponse> => {
         const clara = req.ruleBasedCharacters.find((c) => c.mainName.includes('Clara'))!;
         const orlov = req.ruleBasedCharacters.find((c) => c.mainName.includes('Orlov'))!;
         const quotes = req.quotations ?? [];
         return {
-          provider: 'fixture',
-          model: 'mock-v1',
+          provider: 'anthropic',
+          model: 'claude-sonnet-5-6',
           source: 'ai',
           speakerSuggestions: [
             {
@@ -1312,6 +1314,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
     const recorded = await recordPdncAiFixtures({
       corpusDir,
       providerId: 'openai',
+      model: 'gpt-4.1-mini',
       fixturesDir: join(fixturesDir, 'openai'),
       apiKey: ['test', 'key', 'pdnc', 'openai'].join('-'),
       fetch: mockOpenAiFetch,
@@ -1410,6 +1413,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       corpusDir,
       fixturesDir,
       providerId: 'anthropic',
+      model: 'anthropic-test',
       provider: stubProvider('anthropic'),
       quiet: true,
     });
@@ -1417,6 +1421,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       corpusDir,
       fixturesDir: join(fixturesDir, 'openai'),
       providerId: 'openai',
+      model: 'openai-test',
       novels: ['HarborOne'],
       provider: stubProvider('openai'),
       quiet: true,
@@ -1476,6 +1481,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       corpusDir,
       fixturesDir: staleFixturesDir,
       providerId: 'anthropic',
+      model: 'anthropic-test',
       provider: stubProvider('anthropic'),
       quiet: true,
     });
@@ -1505,6 +1511,7 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
       corpusDir,
       fixturesDir: join(openAiOnlyFixturesDir, 'openai'),
       providerId: 'openai',
+      model: 'openai-test',
       provider: stubProvider('openai'),
       quiet: true,
     });
@@ -1522,5 +1529,376 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
     expect(strictOpenAi.scores['pdnc.mapEdgeAgreement.ai.openai']).toBeDefined();
     expect(strictOpenAi.scores['pdnc.speakerAccuracy.ai']).toBeUndefined();
     expect(strictOpenAi.scores['pdnc.mapEdgeAgreement.ai']).toBeUndefined();
+  });
+});
+
+describe('PDNC fixture provenance validation and --resume safety', () => {
+  function makeChapterEntry(
+    novel: string,
+    chapter: number,
+    requestKey: string,
+    provider: 'anthropic' | 'openai' | 'fixture',
+    model: string,
+  ) {
+    return {
+      id: buildPdncFixtureId(novel, chapter, requestKey),
+      novel,
+      chapter,
+      requestKey,
+      response: {
+        provider,
+        model,
+        source: 'ai',
+        speakerSuggestions: [],
+        characterSuggestions: [],
+      },
+    };
+  }
+
+  it('validates manifest.json schema, selectable provider, placeholder state, and expected provenance', () => {
+    // Valid placeholder manifest (model: null, novels: {})
+    const placeholder = parsePdncFixtureManifest(
+      JSON.stringify({
+        schemaVersion: 1,
+        provider: 'anthropic',
+        model: null,
+        recordedAt: null,
+        novels: {},
+      }),
+      'manifest.json',
+      { expectedProvider: 'anthropic', expectedModel: 'claude-sonnet-5-6', requireRecorded: false },
+    );
+    expect(placeholder.provider).toBe('anthropic');
+    expect(placeholder.model).toBeNull();
+    expect(placeholder.novels).toEqual({});
+
+    // Rejects placeholder when requireRecorded is true
+    expect(() =>
+      parsePdncFixtureManifest(
+        JSON.stringify({
+          schemaVersion: 1,
+          provider: 'anthropic',
+          model: null,
+          recordedAt: null,
+          novels: {},
+        }),
+        'manifest.json',
+        { expectedProvider: 'anthropic', requireRecorded: true },
+      ),
+    ).toThrow(/"model" must be a non-empty string for recorded fixtures/);
+
+    // Rejects model: null when novels is non-empty
+    expect(() =>
+      parsePdncFixtureManifest(
+        JSON.stringify({
+          schemaVersion: 1,
+          provider: 'anthropic',
+          model: null,
+          recordedAt: null,
+          novels: { ClockworkHarbor: { split: 'dev' } },
+        }),
+      ),
+    ).toThrow(/"model" must be a non-empty string when novels are recorded/);
+
+    // Rejects synthetic 'fixture' provider
+    expect(() =>
+      parsePdncFixtureManifest(
+        JSON.stringify({
+          schemaVersion: 1,
+          provider: 'fixture',
+          model: 'mock-v1',
+          recordedAt: null,
+          novels: {},
+        }),
+      ),
+    ).toThrow(/selectable AI provider ID/);
+
+    // Rejects provider and model mismatches
+    expect(() =>
+      parsePdncFixtureManifest(
+        JSON.stringify({
+          schemaVersion: 1,
+          provider: 'openai',
+          model: 'gpt-4.1',
+          recordedAt: '2026-01-01T00:00:00.000Z',
+          novels: {},
+        }),
+        'manifest.json',
+        { expectedProvider: 'anthropic' },
+      ),
+    ).toThrow(/provider mismatch/);
+
+    expect(() =>
+      parsePdncFixtureManifest(
+        JSON.stringify({
+          schemaVersion: 1,
+          provider: 'anthropic',
+          model: 'claude-haiku-4-5',
+          recordedAt: '2026-01-01T00:00:00.000Z',
+          novels: {},
+        }),
+        'manifest.json',
+        { expectedProvider: 'anthropic', expectedModel: 'claude-sonnet-5-6' },
+      ),
+    ).toThrow(/model mismatch/);
+
+    // Missing manifest returns null by default and throws when required: true
+    const emptyDir = createTempDir();
+    expect(loadPdncFixtureManifest(emptyDir)).toBeNull();
+    expect(() => loadPdncFixtureManifest(emptyDir, { required: true })).toThrow(
+      /Missing PDNC fixture manifest/,
+    );
+  });
+
+  it('rejects synthetic fixture provider, mismatched provider/model, and mixed models in parseNovelAiFixtureFile and createPdncFixtureProviderForNovel', () => {
+    const dir = createTempDir();
+
+    // 1. Synthetic 'fixture' provider rejected by default
+    const syntheticJson = JSON.stringify({
+      schemaVersion: 1,
+      novel: 'ClockworkHarbor',
+      chapters: [makeChapterEntry('ClockworkHarbor', 1, 'req-1111111111111111', 'fixture', 'mock-v1')],
+    });
+    expect(() => parseNovelAiFixtureFile(syntheticJson, 'ClockworkHarbor.json', 'ClockworkHarbor')).toThrow(
+      /not a selectable AI provider/,
+    );
+
+    writeFileSync(join(dir, 'SyntheticNovel.json'), JSON.stringify({
+      schemaVersion: 1,
+      novel: 'SyntheticNovel',
+      chapters: [makeChapterEntry('SyntheticNovel', 1, 'req-1111111111111111', 'fixture', 'mock-v1')],
+    }));
+    expect(() => createPdncFixtureProviderForNovel(dir, 'SyntheticNovel')).toThrow(
+      /not a selectable AI provider/,
+    );
+
+    // 2. Mixed models across chapters rejected even without explicit expectedModel
+    const mixedModelJson = JSON.stringify({
+      schemaVersion: 1,
+      novel: 'ClockworkHarbor',
+      chapters: [
+        makeChapterEntry('ClockworkHarbor', 1, 'req-1111111111111111', 'anthropic', 'claude-sonnet-5-6'),
+        makeChapterEntry('ClockworkHarbor', 2, 'req-2222222222222222', 'anthropic', 'claude-haiku-4-5'),
+      ],
+    });
+    expect(() => parseNovelAiFixtureFile(mixedModelJson, 'ClockworkHarbor.json', 'ClockworkHarbor')).toThrow(
+      /chapters\[1\] model mismatch/,
+    );
+
+    // 3. Mismatched expectedProvider / expectedModel rejected
+    const validAnthropicJson = JSON.stringify({
+      schemaVersion: 1,
+      novel: 'ClockworkHarbor',
+      chapters: [
+        makeChapterEntry('ClockworkHarbor', 1, 'req-1111111111111111', 'anthropic', 'claude-sonnet-5-6'),
+      ],
+    });
+    expect(() =>
+      parseNovelAiFixtureFile(validAnthropicJson, 'ClockworkHarbor.json', 'ClockworkHarbor', {
+        expectedProvider: 'openai',
+      }),
+    ).toThrow(/provider mismatch/);
+    expect(() =>
+      parseNovelAiFixtureFile(validAnthropicJson, 'ClockworkHarbor.json', 'ClockworkHarbor', {
+        expectedProvider: 'anthropic',
+        expectedModel: 'claude-opus-4-6',
+      }),
+    ).toThrow(/model mismatch/);
+  });
+
+  it('allows --resume onto the placeholder manifest, fails fast on manifest or cached chapter mismatch without overwriting files, and preserves later cached chapters on mid-novel abort', async () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const ch1 =
+      'CHAPTER I\n\n' +
+      'Captain Orlov stood beside Clara Vane on the pier. '.repeat(6) +
+      '\n"Hold the lantern steady."\n\n';
+    const ch2 =
+      'CHAPTER II\n\n' +
+      'Captain Orlov checked the brass compass beside Clara Vane. '.repeat(6) +
+      '\n"We sail before dawn."\n\n';
+    const ch3 =
+      'CHAPTER III\n\n' +
+      'Clara Vane signaled the harbor pilot beside Captain Orlov. '.repeat(6) +
+      '\n"Drop the anchor now."\n';
+    const novelText = ch1 + ch2 + ch3;
+
+    const q1Start = novelText.indexOf('Hold the lantern steady.');
+    const q1End = q1Start + 'Hold the lantern steady.'.length;
+    const q2Start = novelText.indexOf('We sail before dawn.');
+    const q2End = q2Start + 'We sail before dawn.'.length;
+    const q3Start = novelText.indexOf('Drop the anchor now.');
+    const q3End = q3Start + 'Drop the anchor now.'.length;
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text: novelText,
+      characterRows: [
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+      ],
+      quotationRows: [
+        `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${q1Start}, ${q1End}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+        `Q1,"We sail before dawn.","['We sail before dawn.']","[[${q2Start}, ${q2End}]]",Clara Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+        `Q2,"Drop the anchor now.","['Drop the anchor now.']","[[${q3Start}, ${q3End}]]",Clara Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+      ],
+    });
+
+    const makeStubProvider = (
+      providerId: 'anthropic' | 'openai',
+      modelName: string,
+    ): AiProvider => ({
+      id: providerId,
+      displayName: `Stub ${providerId}`,
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        return {
+          provider: providerId,
+          model: modelName,
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [],
+        };
+      },
+    });
+
+    // 1. Resuming onto the unrecorded placeholder manifest succeeds cleanly
+    const placeholderDir = join(dir, 'placeholder-fixtures');
+    mkdirSync(placeholderDir, { recursive: true });
+    writeFileSync(
+      join(placeholderDir, 'manifest.json'),
+      JSON.stringify(
+        {
+          schemaVersion: 1,
+          provider: 'anthropic',
+          model: null,
+          recordedAt: null,
+          novels: {},
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+
+    const resumedPlaceholder = await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir: placeholderDir,
+      providerId: 'anthropic',
+      model: 'claude-sonnet-5-6',
+      provider: makeStubProvider('anthropic', 'claude-sonnet-5-6'),
+      resume: true,
+      quiet: true,
+    });
+    expect(resumedPlaceholder.chaptersRecorded).toBe(3);
+
+    // 2. Resuming with a different model or provider fails fast BEFORE overwriting manifest or novel files
+    const originalManifestRaw = readFileSync(join(placeholderDir, 'manifest.json'), 'utf8');
+    const originalNovelRaw = readFileSync(join(placeholderDir, 'ClockworkHarbor.json'), 'utf8');
+
+    await expect(
+      recordPdncAiFixtures({
+        corpusDir,
+        fixturesDir: placeholderDir,
+        providerId: 'anthropic',
+        model: 'claude-haiku-4-5',
+        provider: makeStubProvider('anthropic', 'claude-haiku-4-5'),
+        resume: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/model mismatch/);
+    expect(readFileSync(join(placeholderDir, 'manifest.json'), 'utf8')).toBe(originalManifestRaw);
+    expect(readFileSync(join(placeholderDir, 'ClockworkHarbor.json'), 'utf8')).toBe(originalNovelRaw);
+
+    await expect(
+      recordPdncAiFixtures({
+        corpusDir,
+        fixturesDir: placeholderDir,
+        providerId: 'openai',
+        model: 'gpt-4.1',
+        provider: makeStubProvider('openai', 'gpt-4.1'),
+        resume: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/provider mismatch/);
+    expect(readFileSync(join(placeholderDir, 'manifest.json'), 'utf8')).toBe(originalManifestRaw);
+    expect(readFileSync(join(placeholderDir, 'ClockworkHarbor.json'), 'utf8')).toBe(originalNovelRaw);
+
+    // 3. Cached chapter belonging to a different model fails fast BEFORE overwriting files
+    const mismatchedChapterDir = join(dir, 'mismatched-chapter-fixtures');
+    mkdirSync(mismatchedChapterDir, { recursive: true });
+    writeFileSync(join(mismatchedChapterDir, 'manifest.json'), originalManifestRaw);
+    const parsedOriginal = JSON.parse(originalNovelRaw) as {
+      schemaVersion: number;
+      novel: string;
+      chapters: Array<{ response: { model: string; provider: string } }>;
+    };
+    const tamperedNovel = structuredClone(parsedOriginal);
+    tamperedNovel.chapters[0]!.response.model = 'claude-haiku-4-5';
+    const tamperedNovelRaw = JSON.stringify(tamperedNovel, null, 2) + '\n';
+    writeFileSync(join(mismatchedChapterDir, 'ClockworkHarbor.json'), tamperedNovelRaw);
+
+    await expect(
+      recordPdncAiFixtures({
+        corpusDir,
+        fixturesDir: mismatchedChapterDir,
+        providerId: 'anthropic',
+        model: 'claude-sonnet-5-6',
+        provider: makeStubProvider('anthropic', 'claude-sonnet-5-6'),
+        resume: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/model mismatch/);
+    expect(readFileSync(join(mismatchedChapterDir, 'ClockworkHarbor.json'), 'utf8')).toBe(
+      tamperedNovelRaw,
+    );
+
+    // 4. Mid-novel abort during --resume preserves later previously cached chapters (e.g. chapter 3)
+    const midAbortDir = join(dir, 'mid-abort-fixtures');
+    mkdirSync(midAbortDir, { recursive: true });
+    writeFileSync(join(midAbortDir, 'manifest.json'), originalManifestRaw);
+    // Seed only chapter 3 as previously cached (chapters 1 and 2 missing)
+    const ch3Only = {
+      schemaVersion: 1,
+      novel: 'ClockworkHarbor',
+      chapters: [parsedOriginal.chapters[2]!],
+    };
+    writeFileSync(join(midAbortDir, 'ClockworkHarbor.json'), JSON.stringify(ch3Only, null, 2) + '\n');
+
+    let abortRunCalls = 0;
+    const abortingProvider: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Mid-Novel Aborting Provider',
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        abortRunCalls += 1;
+        if (abortRunCalls === 1) {
+          // Chapter 1 succeeds
+          return {
+            provider: 'anthropic',
+            model: 'claude-sonnet-5-6',
+            source: 'ai',
+            speakerSuggestions: [],
+            characterSuggestions: [],
+          };
+        }
+        // Chapter 2 aborts unexpectedly
+        throw new Error('Simulated mid-novel abort on chapter 2');
+      },
+    };
+
+    await expect(
+      recordPdncAiFixtures({
+        corpusDir,
+        fixturesDir: midAbortDir,
+        providerId: 'anthropic',
+        model: 'claude-sonnet-5-6',
+        provider: abortingProvider,
+        resume: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/Simulated mid-novel abort on chapter 2/);
+
+    const preserved = loadNovelAiFixtures(midAbortDir, 'ClockworkHarbor', {
+      expectedProvider: 'anthropic',
+      expectedModel: 'claude-sonnet-5-6',
+    });
+    expect(preserved?.chapters.map((c) => c.chapter)).toEqual([1, 3]);
   });
 });
