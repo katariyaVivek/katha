@@ -887,10 +887,57 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
     }
   });
 
-  test('secondary buttons and select controls maintain >= 3.0:1 border contrast across light, sepia, dark, and high-contrast themes', async ({
+  test('secondary buttons and select controls maintain >= 3.0:1 border contrast across light, sepia, dark, high-contrast, and prefers-contrast: more modes', async ({
     page,
   }) => {
     const explicitThemes = THEME_MATRIX_MODES.filter((mode) => mode.theme !== undefined);
+    const contrastModes = [
+      ...explicitThemes.map((mode) => ({
+        name: mode.name,
+        theme: mode.theme,
+        colorScheme: mode.colorScheme,
+        contrast: 'no-preference' as const,
+      })),
+      {
+        name: 'prefers-contrast: more (light)',
+        theme: undefined,
+        colorScheme: 'light' as const,
+        contrast: 'more' as const,
+      },
+      {
+        name: 'prefers-contrast: more (dark)',
+        theme: undefined,
+        colorScheme: 'dark' as const,
+        contrast: 'more' as const,
+      },
+    ];
+
+    const applyBorderContrastMode = async (mode: (typeof contrastModes)[number]): Promise<void> => {
+      await page.emulateMedia({
+        colorScheme: mode.colorScheme,
+        contrast: mode.contrast,
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+      if (mode.theme === undefined) {
+        await page.evaluate(() => {
+          document.documentElement.removeAttribute('data-theme');
+        });
+        await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+        return;
+      }
+      await page.evaluate((theme) => {
+        const readerView = document.getElementById('reader-view');
+        const themeSelect = document.getElementById('typography-theme') as HTMLSelectElement | null;
+        if (readerView && !readerView.hidden && themeSelect && !themeSelect.disabled) {
+          themeSelect.value = theme;
+          themeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+          return;
+        }
+        document.documentElement.setAttribute('data-theme', theme);
+      }, mode.theme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', mode.theme);
+    };
 
     const parseRgba = (cssColor: string): [number, number, number, number] => {
       const match = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/.exec(cssColor);
@@ -973,19 +1020,47 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
     }
 
     // Also verify system dark preference without explicit data-theme attribute
-    await page.emulateMedia({ colorScheme: 'dark', forcedColors: 'none', reducedMotion: 'no-preference' });
+    await page.emulateMedia({ colorScheme: 'dark', contrast: 'no-preference', forcedColors: 'none', reducedMotion: 'no-preference' });
     await page.evaluate(() => {
       document.documentElement.removeAttribute('data-theme');
     });
     await assertBorderContrast('#typography-reset', 'prefers-color-scheme: dark (no data-theme)');
     await assertBorderContrast('#typography-theme', 'prefers-color-scheme: dark (no data-theme)');
 
-    // Verify library card secondary .button and .book-actions .primary-button border contrast across themes
+    // Verify mobile reader chrome toggle and bottom sheet action buttons across all themes and prefers-contrast: more
     await closeReadingSettings(page);
+    await page.setViewportSize({ width: 375, height: 667 });
+    await selectReadingLayout(page, 'paginated');
+    await expect(page.locator('#reader-chrome-toggle')).toBeVisible();
+
+    for (const mode of contrastModes) {
+      await applyBorderContrastMode(mode);
+      await assertBorderContrast('#reader-chrome-toggle', `mobile ${mode.name}`);
+    }
+
+    await openReadingSettings(page);
+    await expect(page.locator('#bottom-sheet-expand')).toBeVisible();
+    await expect(page.locator('#bottom-sheet-close')).toBeVisible();
+
+    for (const mode of contrastModes) {
+      await applyBorderContrastMode(mode);
+      await assertBorderContrast('#bottom-sheet-expand', `mobile ${mode.name}`);
+      await assertBorderContrast('#bottom-sheet-close', `mobile ${mode.name}`);
+    }
+
+    // Verify library card secondary .button and .book-actions .primary-button border contrast on mobile and desktop
+    await page.locator('#bottom-sheet-close').click();
     await page.getByRole('button', { name: 'Back to library' }).click();
     await expect(page.locator('#book-list .book-actions .primary-button')).toBeVisible();
     await expect(page.locator('#book-list .book-actions .button:not(.primary-button)')).toBeVisible();
 
+    for (const mode of contrastModes) {
+      await applyBorderContrastMode(mode);
+      await assertBorderContrast('#book-list .book-actions .button:not(.primary-button)', `mobile ${mode.name}`);
+    }
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference', forcedColors: 'none', reducedMotion: 'no-preference' });
     for (const mode of explicitThemes) {
       await applyThemeMatrixMode(page, mode);
       await assertBorderContrast('#book-list .book-actions .primary-button', mode.name);
