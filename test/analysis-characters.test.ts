@@ -1118,4 +1118,31 @@ describe('no-spoiler property for character discovery', () => {
     expect(fullNames.has('the butler')).toBe(true);
     expect(fullNames.has('valoria')).toBe(false);
   });
+
+  it('corroborates untitled multi-word names via interpersonal verbs and transitive actions without promoting bare participles', () => {
+    const text = [
+      'Orson Fenwick swept the quay before dawn and then Orson Fenwick departed for the hills.',
+      'Doria Lockridge walked past Vespera Dunstan and Theron Kettlewell near the customs house.',
+      'Doria Lockridge nodded to Vespera Dunstan while Theron Kettlewell locked the shutter.',
+      'Sabine Redfern greeted Caleb Tarrant and handed Caleb Tarrant a sealed chart.',
+      'Gareth Whitmore stood beside Linnea Lindholm and Darius Greaves at the boathouse.',
+      'Gareth Whitmore called to Linnea Lindholm and Darius Greaves as the skiff landed.',
+      'Opal Merrick welcomed Kieran Calloway and spoke quietly with Alaric Mercer.',
+      'Opal Merrick poured tea for Kieran Calloway while Alaric Mercer watched the harbor.',
+      'Shutter locked, he noted. Shutter locked, she agreed.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const names = new Set(characters.flatMap((c) => Array.from(allNamesOf(c))));
+
+    expect(names.has('orson fenwick')).toBe(true);
+    expect(names.has('vespera dunstan')).toBe(true);
+    expect(names.has('theron kettlewell')).toBe(true);
+    expect(names.has('caleb tarrant')).toBe(true);
+    expect(names.has('linnea lindholm')).toBe(true);
+    expect(names.has('darius greaves')).toBe(true);
+    expect(names.has('kieran calloway')).toBe(true);
+    expect(names.has('alaric mercer')).toBe(true);
+    expect(names.has('shutter')).toBe(false);
+  });
 });

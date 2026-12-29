@@ -585,6 +585,82 @@ function isPrecededByKinshipAppositive(tokens: readonly Token[], index: number):
   return false;
 }
 
+// Transitive interpersonal verbs whose direct object is typically a person
+// (e.g. "greeted Caleb Tarrant", "welcomed Kieran Calloway", "handed Caleb Tarrant").
+const PERSON_OBJECT_VERBS: ReadonlySet<string> = new Set([
+  'greeted', 'welcomed', 'handed', 'thanked', 'kissed', 'embraced', 'married',
+  'introduced', 'congratulated', 'forgave', 'scolded', 'praised',
+  'invited', 'accompanied', 'reminded', 'persuaded', 'convinced',
+  'comforted', 'reassured',
+]);
+
+// Speech and gesture verbs that take a person recipient via "to" or "with"
+// (e.g. "nodded to Vespera Dunstan", "called to Linnea Lindholm", "spoke quietly with Alaric Mercer").
+const PERSON_PREP_VERBS: ReadonlySet<string> = new Set([
+  'nodded', 'bowed', 'waved', 'called', 'spoke', 'talked', 'whispered',
+  'murmured', 'muttered', 'shouted', 'replied', 'listened', 'chatted',
+  'signalled', 'signaled',
+]);
+
+const PERSON_INTERACTION_PREPS: ReadonlySet<string> = new Set(['to', 'with']);
+
+function isDirectlyPrecededByPersonInteractionVerb(tokens: readonly Token[], index: number): boolean {
+  if (index <= 0) return false;
+  const prev = tokens[index - 1]!;
+  if (!prev.isWord || prev.newlineBreakBefore) return false;
+
+  // Direct transitive interpersonal verb: "greeted <Name>", "handed <Name>", "welcomed <Name>"
+  if (PERSON_OBJECT_VERBS.has(prev.lower)) {
+    return true;
+  }
+
+  // Prepositional interpersonal verb: "nodded to <Name>", "called to <Name>", "spoke quietly with <Name>"
+  if (PERSON_INTERACTION_PREPS.has(prev.lower) && index >= 2) {
+    const beforePrep = tokens[index - 2]!;
+    if (beforePrep.isWord && !beforePrep.newlineBreakBefore) {
+      if (PERSON_PREP_VERBS.has(beforePrep.lower)) {
+        return true;
+      }
+      // Allow a single manner adverb between verb and preposition (e.g. "spoke quietly with <Name>")
+      if (beforePrep.lower.endsWith('ly') && index >= 3) {
+        const beforeAdv = tokens[index - 3]!;
+        if (beforeAdv.isWord && !beforeAdv.newlineBreakBefore && PERSON_PREP_VERBS.has(beforeAdv.lower)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function isPrecededByPersonInteractionVerb(tokens: readonly Token[], index: number): boolean {
+  if (isDirectlyPrecededByPersonInteractionVerb(tokens, index)) {
+    return true;
+  }
+  // Coordinated recipient of an interpersonal verb: "called to <Name1> and <Name2>"
+  if (index >= 3) {
+    const conj = tokens[index - 1]!;
+    if (conj.isWord && !conj.newlineBreakBefore && conj.lower === 'and') {
+      let scan = index - 2;
+      if (scan >= 1 && !tokens[scan]!.isWord && tokens[scan]!.raw === ',') {
+        scan -= 1;
+      }
+      let capWords = 0;
+      while (scan >= 0 && capWords < 3) {
+        const t = tokens[scan]!;
+        if (!t.isWord || !t.isCapitalized || t.newlineBreakBefore) break;
+        capWords += 1;
+        scan -= 1;
+      }
+      if (capWords >= 1 && isDirectlyPrecededByPersonInteractionVerb(tokens, scan + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function isNextTokenVerb(tokens: readonly Token[], endIndex: number, verbSet: ReadonlySet<string>): boolean {
   if (endIndex >= tokens.length) return false;
   const next = tokens[endIndex]!;
@@ -595,6 +671,33 @@ function isNextTokenPersonSignalVerb(tokens: readonly Token[], endIndex: number)
   if (endIndex >= tokens.length) return false;
   const next = tokens[endIndex]!;
   return next.isWord && (PERSON_SIGNAL_VERBS.has(next.lower) || EXTRA_PERSON_ACTION_VERBS.has(next.lower));
+}
+
+// Narrative action verbs checked only on multi-word proper names (Pattern 3)
+// so they do not promote generic role phrases or bare single-word nouns.
+const MULTI_WORD_PERSON_ACTION_VERBS: ReadonlySet<string> = new Set([
+  'departed', 'greeted', 'welcomed', 'handed', 'thanked',
+  'bowed', 'waved', 'embraced', 'kissed',
+]);
+
+// Transitive human action verbs that can also appear as bare past participles ("Door locked,").
+// Only count them as person signals on multi-word names when followed by a direct-object word.
+const TRANSITIVE_PERSON_ACTION_VERBS: ReadonlySet<string> = new Set([
+  'locked', 'unlocked', 'poured', 'swept', 'opened', 'closed',
+]);
+
+function isNextTokenMultiWordPersonActionVerb(tokens: readonly Token[], endIndex: number): boolean {
+  if (endIndex >= tokens.length) return false;
+  const verb = tokens[endIndex]!;
+  if (!verb.isWord || verb.newlineBreakBefore) return false;
+  if (MULTI_WORD_PERSON_ACTION_VERBS.has(verb.lower)) {
+    return true;
+  }
+  if (TRANSITIVE_PERSON_ACTION_VERBS.has(verb.lower) && endIndex + 1 < tokens.length) {
+    const obj = tokens[endIndex + 1]!;
+    return obj.isWord && !obj.newlineBreakBefore;
+  }
+  return false;
 }
 
 function isNextTokenRoleVerb(tokens: readonly Token[], endIndex: number): boolean {
@@ -2791,9 +2894,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           const hasPersonSignalVerb =
             hasSpeechVerb ||
             isNextTokenPersonSignalVerb(tokens, endIdx) ||
+            isNextTokenMultiWordPersonActionVerb(tokens, endIdx) ||
             isPrecededByPersonNamingObject(tokens, i) ||
             isCoordinatedWithKnownGivenName(tokens, i) ||
-            isPrecededByKinshipAppositive(tokens, i);
+            isPrecededByKinshipAppositive(tokens, i) ||
+            isPrecededByPersonInteractionVerb(tokens, i);
           const targetCluster = registerMention(
             buildParsedMention(
               surface,
