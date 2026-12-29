@@ -185,6 +185,70 @@ describe('createBottomSheet', () => {
     expect(restoreHost).toHaveBeenCalledTimes(1);
   });
 
+  it('skips live-region background elements when applying inert while still marking normal containers inert', () => {
+    const { createStubElement } = installStubDom();
+    const bgToolbar = createStubElement('div');
+    const bgPreInert = createStubElement('div');
+    bgPreInert.inert = true;
+    bgPreInert.setAttribute('inert', '');
+
+    // Container wrapping a descendant live region (like #reader-body) must still become inert
+    const bgReaderBody = createStubElement('div');
+    const nestedLiveRegion = createStubElement('p');
+    nestedLiveRegion.setAttribute('role', 'status');
+    nestedLiveRegion.setAttribute('aria-live', 'polite');
+    bgReaderBody.append(nestedLiveRegion);
+
+    const statusRegion = createStubElement('p');
+    statusRegion.setAttribute('role', 'status');
+    const alertRegion = createStubElement('p');
+    alertRegion.setAttribute('role', 'alert');
+    const politeRegion = createStubElement('div');
+    politeRegion.setAttribute('aria-live', 'polite');
+    const assertiveRegion = createStubElement('div');
+    assertiveRegion.setAttribute('aria-live', 'assertive');
+
+    const panelEl = createStubElement('aside');
+    const sheet = createBottomSheet({
+      getBackgroundElements: () => [
+        bgToolbar as unknown as HTMLElement,
+        bgPreInert as unknown as HTMLElement,
+        bgReaderBody as unknown as HTMLElement,
+        statusRegion as unknown as HTMLElement,
+        alertRegion as unknown as HTMLElement,
+        politeRegion as unknown as HTMLElement,
+        assertiveRegion as unknown as HTMLElement,
+      ],
+      onRequestClose: () => undefined,
+    });
+
+    sheet.open(panelEl as unknown as HTMLElement, 'Table of contents', () => undefined);
+
+    expect(bgToolbar.inert).toBe(true);
+    expect(bgToolbar.getAttribute('inert')).toBe('');
+    expect(bgPreInert.inert).toBe(true);
+    expect(bgReaderBody.inert).toBe(true);
+    expect(bgReaderBody.getAttribute('inert')).toBe('');
+
+    for (const liveEl of [statusRegion, alertRegion, politeRegion, assertiveRegion]) {
+      expect(liveEl.inert).toBe(false);
+      expect(liveEl.getAttribute('inert')).toBeNull();
+    }
+
+    sheet.close();
+
+    expect(bgToolbar.inert).toBe(false);
+    expect(bgToolbar.getAttribute('inert')).toBeNull();
+    expect(bgPreInert.inert).toBe(true);
+    expect(bgPreInert.getAttribute('inert')).toBe('');
+    expect(bgReaderBody.inert).toBe(false);
+    expect(bgReaderBody.getAttribute('inert')).toBeNull();
+    for (const liveEl of [statusRegion, alertRegion, politeRegion, assertiveRegion]) {
+      expect(liveEl.inert).toBe(false);
+      expect(liveEl.getAttribute('inert')).toBeNull();
+    }
+  });
+
   it('toggles half/expanded height via Expand button and closes on Close button, backdrop click, or swipe down', () => {
     const { createStubElement } = installStubDom();
     const panelEl = createStubElement('aside');

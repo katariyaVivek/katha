@@ -955,16 +955,18 @@ export function createReaderView(
         }
         for (const child of Array.from(container.children ?? [])) {
           const isElement = typeof HTMLElement === 'undefined' ? Boolean(child) : child instanceof HTMLElement;
+          const childEl = child as HTMLElement;
+          const isTopLevelLiveRegion = childEl.id === 'status-bar' || childEl.id === 'error-region';
           const containsSheet =
-            typeof (child as HTMLElement).contains === 'function' &&
-            (child as HTMLElement).contains(bottomSheet.root);
+            typeof childEl.contains === 'function' && childEl.contains(bottomSheet.root);
           if (
             isElement &&
+            !isTopLevelLiveRegion &&
             child !== bottomSheet.root &&
             child !== bottomSheet.backdrop &&
             !containsSheet
           ) {
-            elements.push(child as HTMLElement);
+            elements.push(childEl);
           }
         }
       };
