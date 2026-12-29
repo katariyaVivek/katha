@@ -110,6 +110,18 @@ async function waitForChapterFrameWithText(page: Page, expectedText: string): Pr
 }
 
 async function installRecordedFixtureHook(page: Page, mode: 'success' | 'empty-fail' = 'success'): Promise<void> {
+  await page.route('https://api.anthropic.com/v1/models', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: [
+          { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+          { id: 'claude-haiku-4-5', display_name: 'Claude Haiku 4.5' },
+        ],
+      }),
+    });
+  });
   await page.addInitScript((fixtureMode: 'success' | 'empty-fail') => {
     const capturedRequests: unknown[] = [];
     (window as unknown as Record<string, unknown>).__kathaAiCapturedRequests = capturedRequests;

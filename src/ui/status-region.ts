@@ -4,6 +4,7 @@ import type { TextDirection } from '../renderer';
 export interface StatusUndoAction {
   readonly ariaLabel: string;
   readonly label?: string;
+  readonly onClick?: () => void;
 }
 
 export interface StatusAnnouncementOptions {
@@ -49,6 +50,8 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
   statusRegion.setAttribute('aria-live', 'polite');
   statusRegion.setAttribute('aria-atomic', 'true');
 
+  let activeActionHandler: (() => void) | null = null;
+
   const undoButton = document.createElement('button');
   undoButton.id = 'undo-remove-button';
   undoButton.type = 'button';
@@ -56,7 +59,11 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
   undoButton.textContent = 'Undo';
   undoButton.hidden = true;
   undoButton.addEventListener('click', () => {
-    options?.onUndo?.();
+    if (activeActionHandler) {
+      activeActionHandler();
+    } else {
+      options?.onUndo?.();
+    }
   });
 
   statusBar.append(statusRegion, undoButton);
@@ -81,6 +88,7 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
   };
 
   const hideUndoAction = (): void => {
+    activeActionHandler = null;
     undoButton.hidden = true;
     undoButton.removeAttribute('aria-label');
   };
@@ -107,6 +115,7 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
     statusRegion.textContent = message;
     statusBar.hidden = message.length === 0;
     if (message.length > 0 && undoAction) {
+      activeActionHandler = undoAction.onClick ?? null;
       undoButton.textContent = undoAction.label ?? 'Undo';
       undoButton.setAttribute('aria-label', undoAction.ariaLabel);
       undoButton.hidden = false;

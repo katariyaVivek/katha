@@ -1527,8 +1527,41 @@ main#app:focus-visible {
   display: none;
 }
 
+.ai-test-reload-button {
+  margin-top: 0.35rem;
+  align-self: flex-start;
+}
+
+.ai-test-reload-button[hidden] {
+  display: none;
+}
+
 .ai-test-error {
   margin-top: 0.3rem;
+}
+
+.ai-model-custom-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  margin-top: 0.35rem;
+}
+
+.ai-model-custom-field[hidden] {
+  display: none;
+}
+
+.ai-model-status {
+  margin: 0.25rem 0 0;
+  font-size: var(--type-micro);
+  line-height: 1.4;
+  color: var(--muted);
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.ai-model-status[hidden] {
+  display: none;
 }
 
 .ai-key-form {

@@ -4,14 +4,18 @@ import {
   MAX_IMAGE_AI_RESPONSE_BYTES,
   MAX_TEXT_AI_RESPONSE_BYTES,
   fetchBoundedJson,
+  sanitizeAiModelName,
 } from './http-transport.ts';
 import {
   MAX_SCENE_ILLUSTRATION_BYTES,
+  getImageModelsForProvider,
   getImageProviderDisplayName,
   isSceneIllustrationMimeType,
   matchesIllustrationMagicBytes,
   normalizeImageModelForProvider,
   normalizeImageProvider,
+  normalizeSelectableImageModel,
+  type ImageModelOption,
   type ImageProvider,
   type SceneIllustrationMimeType,
   type SceneIllustrationRequest,
@@ -132,6 +136,14 @@ export interface TestImageProviderApiKeyResult {
   readonly ok: true;
   readonly provider: SelectableImageProviderId;
   readonly model: string;
+}
+
+export interface ListImageProviderModelsOptions {
+  readonly provider: SelectableImageProviderId;
+  readonly apiKey: string | null;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetch?: typeof globalThis.fetch;
 }
 
 function normalizePositiveInt(value: number | undefined, fallback: number, max: number): number {
@@ -505,7 +517,7 @@ function decodeImageBytesOrThrow(
  * Uses `Authorization: Bearer <key>` header and returns base64-decoded image bytes.
  */
 export function createOpenAiImageProvider(options: BrowserImageProviderBaseOptions): ImageProvider {
-  const model = normalizeImageModelForProvider('openai', options.model);
+  const model = normalizeSelectableImageModel('openai', options.model);
   const timeoutMs = normalizePositiveInt(options.timeoutMs, DEFAULT_IMAGE_REQUEST_TIMEOUT_MS, 180_000);
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
@@ -587,7 +599,7 @@ export function createOpenAiImageProvider(options: BrowserImageProviderBaseOptio
  * Sends the API key strictly in the `x-goog-api-key` header (never in URLs).
  */
 export function createGoogleImagenProvider(options: BrowserImageProviderBaseOptions): ImageProvider {
-  const model = normalizeImageModelForProvider('google', options.model);
+  const model = normalizeSelectableImageModel('google', options.model);
   const timeoutMs = normalizePositiveInt(options.timeoutMs, DEFAULT_IMAGE_REQUEST_TIMEOUT_MS, 180_000);
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
@@ -780,7 +792,7 @@ export async function testImageProviderApiKey(
     );
   }
 
-  const model = normalizeImageModelForProvider(provider, options.model);
+  const model = normalizeSelectableImageModel(provider, options.model);
   const timeoutMs = normalizePositiveInt(options.timeoutMs, DEFAULT_IMAGE_TEST_KEY_TIMEOUT_MS, 60_000);
   const fetchImpl = options.fetch ?? globalThis.fetch;
 
@@ -867,4 +879,183 @@ export async function testImageProviderApiKey(
     );
   }
   return { ok: true, provider: 'stability', model };
+}
+
+const MAX_GOOGLE_IMAGE_MODEL_PAGES = 10;
+const OPENAI_IMAGE_MODEL_PATTERN = /^(?:gpt-image-|dall-e-)/i;
+
+function finalizeImageModelList(entries: ReadonlyArray<ImageModelOption>): ImageModelOption[] {
+  const byId = new Map<string, ImageModelOption>();
+  for (const entry of entries) {
+    if (entry.id.length === 0) {
+      continue;
+    }
+    const existing = byId.get(entry.id);
+    if (!existing || (existing.label === existing.id && entry.label !== entry.id)) {
+      byId.set(entry.id, {
+        id: entry.id,
+        label: entry.label.length > 0 ? entry.label : entry.id,
+      });
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function isGoogleImageModelEntry(id: string, entry: Record<string, unknown>): boolean {
+  const lowerId = id.toLowerCase();
+  const methods = Array.isArray(entry.supportedGenerationMethods)
+    ? entry.supportedGenerationMethods.filter((m): m is string => typeof m === 'string')
+    : [];
+  const outputModalities = Array.isArray(entry.outputModalities)
+    ? entry.outputModalities.filter((m): m is string => typeof m === 'string').map((m) => m.toUpperCase())
+    : [];
+
+  if (lowerId.startsWith('imagen-')) {
+    return methods.length === 0 || methods.includes('predict') || methods.includes('generateImages');
+  }
+
+  if (methods.includes('generateContent')) {
+    if (outputModalities.includes('IMAGE')) {
+      return true;
+    }
+    if (lowerId.startsWith('gemini-') && lowerId.includes('image')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Fetches available image models for providers that expose a list endpoint
+ * (`openai`, `google`). `stability` has no list endpoint and returns its static list
+ * without making any network request.
+ */
+export async function listImageProviderModels(
+  options: ListImageProviderModelsOptions,
+): Promise<ImageModelOption[]> {
+  const provider = normalizeImageProvider(options.provider);
+  if (provider === 'stability') {
+    return [...getImageModelsForProvider('stability')];
+  }
+
+  const providerName = getImageProviderDisplayName(provider);
+  const apiKey = typeof options.apiKey === 'string' ? options.apiKey.trim() : '';
+  if (apiKey.length === 0) {
+    throw new ImageProviderError(
+      'MISSING_API_KEY',
+      `Save a ${providerName} API key before loading available models.`,
+      { provider },
+    );
+  }
+
+  const timeoutMs = normalizePositiveInt(
+    options.timeoutMs,
+    DEFAULT_IMAGE_TEST_KEY_TIMEOUT_MS,
+    60_000,
+  );
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+
+  if (provider === 'openai') {
+    const envelope = await performProviderJsonFetch({
+      provider: 'openai',
+      url: OPENAI_MODELS_URL,
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${apiKey}`,
+      },
+      apiKey,
+      timeoutMs,
+      signal: options.signal,
+      fetchImpl,
+    });
+    if (
+      !envelope ||
+      typeof envelope !== 'object' ||
+      Array.isArray(envelope) ||
+      !Array.isArray((envelope as Record<string, unknown>).data)
+    ) {
+      throw new ImageProviderError(
+        'INVALID_RESPONSE',
+        'OpenAI returned an unexpected model list format.',
+        { provider: 'openai', apiKey },
+      );
+    }
+    const items = (envelope as Record<string, unknown>).data as unknown[];
+    const models: ImageModelOption[] = [];
+    for (const item of items) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        continue;
+      }
+      const id = sanitizeAiModelName((item as Record<string, unknown>).id, apiKey);
+      if (id.length === 0 || !OPENAI_IMAGE_MODEL_PATTERN.test(id)) {
+        continue;
+      }
+      models.push({ id, label: id });
+    }
+    return finalizeImageModelList(models);
+  }
+
+  const collected: ImageModelOption[] = [];
+  const seenTokens = new Set<string>();
+  let pageToken: string | null = null;
+
+  for (let page = 0; page < MAX_GOOGLE_IMAGE_MODEL_PAGES; page += 1) {
+    const url =
+      pageToken !== null
+        ? `${GOOGLE_IMAGEN_API_BASE}?pageToken=${encodeURIComponent(pageToken)}`
+        : GOOGLE_IMAGEN_API_BASE;
+    const envelope = await performProviderJsonFetch({
+      provider: 'google',
+      url,
+      method: 'GET',
+      headers: {
+        'x-goog-api-key': apiKey,
+      },
+      apiKey,
+      timeoutMs,
+      signal: options.signal,
+      fetchImpl,
+    });
+    if (
+      !envelope ||
+      typeof envelope !== 'object' ||
+      Array.isArray(envelope) ||
+      !Array.isArray((envelope as Record<string, unknown>).models)
+    ) {
+      throw new ImageProviderError(
+        'INVALID_RESPONSE',
+        'Google Imagen returned an unexpected model list format.',
+        { provider: 'google', apiKey },
+      );
+    }
+    const record = envelope as Record<string, unknown>;
+    const items = record.models as unknown[];
+    for (const item of items) {
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        continue;
+      }
+      const entry = item as Record<string, unknown>;
+      const rawName = typeof entry.name === 'string' ? entry.name.trim() : '';
+      const strippedId = sanitizeAiModelName(rawName.replace(/^models\//, ''), apiKey);
+      if (strippedId.length === 0 || !isGoogleImageModelEntry(strippedId, entry)) {
+        continue;
+      }
+      const rawDisplayName =
+        typeof entry.displayName === 'string' && entry.displayName.trim().length > 0
+          ? entry.displayName
+          : strippedId;
+      const label = sanitizeAiModelName(rawDisplayName, apiKey) || strippedId;
+      collected.push({ id: strippedId, label });
+    }
+    const nextToken =
+      typeof record.nextPageToken === 'string' ? record.nextPageToken.trim() : '';
+    if (nextToken.length === 0 || seenTokens.has(nextToken)) {
+      break;
+    }
+    seenTokens.add(nextToken);
+    pageToken = nextToken;
+  }
+
+  return finalizeImageModelList(collected);
 }

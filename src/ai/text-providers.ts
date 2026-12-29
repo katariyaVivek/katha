@@ -3,6 +3,7 @@
 // Pure, erasable TypeScript so Node 22 can import it directly without a build step.
 
 import {
+  ANTHROPIC_API_VERSION,
   DEFAULT_ANTHROPIC_MAX_TOKENS,
   DEFAULT_ANTHROPIC_TIMEOUT_MS,
   TEST_KEY_MAX_TOKENS,
@@ -16,14 +17,17 @@ import {
   STORY_ANALYSIS_OPENAI_JSON_SCHEMA,
   TextAiProviderError,
   buildStoryAnalysisPrompt,
+  getTextAiJson,
   normalizePositiveInt,
   parseAndValidateStoryAnalysisJson,
   postTextAiJson,
 } from './story-prompt.ts';
 import {
+  ANTHROPIC_MODELS_URL,
   GOOGLE_GEMINI_API_BASE,
   OPENAI_CHAT_COMPLETIONS_URL,
   buildLocalChatCompletionsUrl,
+  getTextAiModelsUrl,
   getTextAiProviderDisplayName,
   getTextAiProviderOption,
   isOpenAiCompatiblePresetId,
@@ -33,6 +37,7 @@ import {
   normalizeTextAiProvider,
   validateAndNormalizeCustomBaseUrl,
   type LocalAiHost,
+  type TextAiModelSuggestion,
 } from './text-provider-catalog.ts';
 import type {
   AiProvider,
@@ -112,6 +117,285 @@ export interface TestTextAiConnectionResult {
   readonly ok: true;
   readonly provider: SelectableAiProviderId;
   readonly model: string;
+}
+
+export interface ListTextAiModelsOptions {
+  readonly provider: SelectableAiProviderId;
+  readonly apiKey: string | null;
+  readonly customBaseUrl?: string;
+  readonly apiKeyOrigin?: string | null;
+  readonly localHost?: LocalAiHost | string;
+  readonly localPort?: number | string;
+  readonly maxResponseBytes?: number;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+  readonly fetch?: typeof globalThis.fetch;
+}
+
+const MAX_GEMINI_MODEL_PAGES = 10;
+const OPENAI_CHAT_MODEL_INCLUDE_PATTERN = /^(?:gpt-|o\d|chatgpt-)/i;
+const OPENAI_CHAT_MODEL_EXCLUDE_PATTERN =
+  /(?:embedding|tts|whisper|dall-e|moderation|image|audio|transcribe|realtime)/i;
+
+function isOpenAiChatCapableModelId(modelId: string): boolean {
+  return (
+    OPENAI_CHAT_MODEL_INCLUDE_PATTERN.test(modelId) &&
+    !OPENAI_CHAT_MODEL_EXCLUDE_PATTERN.test(modelId)
+  );
+}
+
+function finalizeModelList(entries: ReadonlyArray<TextAiModelSuggestion>): TextAiModelSuggestion[] {
+  const byId = new Map<string, TextAiModelSuggestion>();
+  for (const entry of entries) {
+    if (entry.id.length === 0) {
+      continue;
+    }
+    const existing = byId.get(entry.id);
+    if (!existing || (existing.label === existing.id && entry.label !== entry.id)) {
+      byId.set(entry.id, {
+        id: entry.id,
+        label: entry.label.length > 0 ? entry.label : entry.id,
+      });
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
+}
+
+function parseOpenAiStyleModelList(
+  provider: SelectableAiProviderId,
+  envelope: unknown,
+  apiKey: string | null,
+  filterFn?: (id: string) => boolean,
+): TextAiModelSuggestion[] {
+  const providerName = getTextAiProviderDisplayName(provider);
+  let items: unknown[] | null = null;
+  if (Array.isArray(envelope)) {
+    items = envelope;
+  } else if (envelope && typeof envelope === 'object') {
+    const data = (envelope as Record<string, unknown>).data;
+    if (Array.isArray(data)) {
+      items = data;
+    }
+  }
+  if (!items) {
+    throw new TextAiProviderError(
+      'INVALID_RESPONSE',
+      `${providerName} returned an unexpected model list format.`,
+      { provider, apiKey },
+    );
+  }
+
+  const parsed: TextAiModelSuggestion[] = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      continue;
+    }
+    const record = item as Record<string, unknown>;
+    const id = sanitizeAiModelName(record.id, apiKey);
+    if (id.length === 0) {
+      continue;
+    }
+    if (filterFn && !filterFn(id)) {
+      continue;
+    }
+    const rawLabel =
+      typeof record.display_name === 'string' && record.display_name.trim().length > 0
+        ? record.display_name
+        : typeof record.name === 'string' && record.name.trim().length > 0
+          ? record.name
+          : id;
+    const label = sanitizeAiModelName(rawLabel, apiKey) || id;
+    parsed.push({ id, label });
+  }
+
+  return finalizeModelList(parsed);
+}
+
+/**
+ * Fetches available chat/text models for the chosen provider using Katha's
+ * bounded JSON transport (redirect-blocked, size-capped, timeout-bounded, and redacted).
+ *
+ * Returns a sorted, deduplicated list of `{ id, label }` entries.
+ * Throws `TextAiProviderError` on failure with the same redacted error messages
+ * as `testTextAiProviderConnection`.
+ */
+export async function listTextAiModels(
+  options: ListTextAiModelsOptions,
+): Promise<TextAiModelSuggestion[]> {
+  const provider = normalizeTextAiProvider(options.provider);
+  const providerOption = getTextAiProviderOption(provider);
+  const apiKey = typeof options.apiKey === 'string' ? options.apiKey.trim() : '';
+
+  if (providerOption.requiresApiKey && apiKey.length === 0) {
+    throw new TextAiProviderError(
+      'MISSING_API_KEY',
+      `Save a ${providerOption.shortLabel} API key before loading available models.`,
+      { provider },
+    );
+  }
+
+  const timeoutMs = normalizePositiveInt(
+    options.timeoutMs,
+    DEFAULT_TEXT_AI_TEST_KEY_TIMEOUT_MS,
+    60_000,
+  );
+  const fetchImpl = options.fetch ?? globalThis.fetch;
+  const maxResponseBytesArg =
+    options.maxResponseBytes !== undefined ? { maxResponseBytes: options.maxResponseBytes } : {};
+
+  if (provider === 'google') {
+    const collected: TextAiModelSuggestion[] = [];
+    const seenTokens = new Set<string>();
+    let pageToken: string | null = null;
+
+    for (let page = 0; page < MAX_GEMINI_MODEL_PAGES; page += 1) {
+      const url =
+        pageToken !== null
+          ? `${GOOGLE_GEMINI_API_BASE}?pageToken=${encodeURIComponent(pageToken)}`
+          : GOOGLE_GEMINI_API_BASE;
+      const envelope = await getTextAiJson({
+        provider: 'google',
+        url,
+        headers: {
+          'x-goog-api-key': apiKey,
+        },
+        apiKey,
+        timeoutMs,
+        ...maxResponseBytesArg,
+        signal: options.signal,
+        fetchImpl,
+      });
+
+      if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+        throw new TextAiProviderError(
+          'INVALID_RESPONSE',
+          'Google Gemini returned an unexpected model list format.',
+          { provider: 'google', apiKey },
+        );
+      }
+
+      const record = envelope as Record<string, unknown>;
+      const models = record.models;
+      if (!Array.isArray(models)) {
+        throw new TextAiProviderError(
+          'INVALID_RESPONSE',
+          'Google Gemini returned an unexpected model list format.',
+          { provider: 'google', apiKey },
+        );
+      }
+
+      for (const item of models) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          continue;
+        }
+        const entry = item as Record<string, unknown>;
+        const methods = entry.supportedGenerationMethods;
+        if (!Array.isArray(methods) || !methods.includes('generateContent')) {
+          continue;
+        }
+        const rawName = typeof entry.name === 'string' ? entry.name.trim() : '';
+        const strippedId = sanitizeAiModelName(rawName.replace(/^models\//, ''), apiKey);
+        if (strippedId.length === 0) {
+          continue;
+        }
+        const rawDisplayName =
+          typeof entry.displayName === 'string' && entry.displayName.trim().length > 0
+            ? entry.displayName
+            : strippedId;
+        const label = sanitizeAiModelName(rawDisplayName, apiKey) || strippedId;
+        collected.push({ id: strippedId, label });
+      }
+
+      const nextToken =
+        typeof record.nextPageToken === 'string' ? record.nextPageToken.trim() : '';
+      if (nextToken.length === 0 || seenTokens.has(nextToken)) {
+        break;
+      }
+      seenTokens.add(nextToken);
+      pageToken = nextToken;
+    }
+
+    return finalizeModelList(collected);
+  }
+
+  if (provider === 'anthropic') {
+    const envelope = await getTextAiJson({
+      provider: 'anthropic',
+      url: ANTHROPIC_MODELS_URL,
+      headers: {
+        'x-api-key': apiKey,
+        'anthropic-version': ANTHROPIC_API_VERSION,
+        'anthropic-dangerous-direct-browser-access': 'true',
+      },
+      apiKey,
+      timeoutMs,
+      ...maxResponseBytesArg,
+      signal: options.signal,
+      fetchImpl,
+    });
+    return parseOpenAiStyleModelList('anthropic', envelope, apiKey);
+  }
+
+  if (provider === 'custom') {
+    const validated = validateAndNormalizeCustomBaseUrl(options.customBaseUrl);
+    if (!validated.ok) {
+      throw new TextAiProviderError('INVALID_URL', validated.message, {
+        provider: 'custom',
+        apiKey: apiKey.length > 0 ? apiKey : null,
+      });
+    }
+    if (
+      apiKey.length > 0 &&
+      options.apiKeyOrigin !== undefined &&
+      options.apiKeyOrigin !== validated.origin
+    ) {
+      throw new TextAiProviderError(
+        'ORIGIN_MISMATCH',
+        `Refused to send an API key saved for a different origin to ${validated.origin}.`,
+        { provider: 'custom', apiKey },
+      );
+    }
+    const url = getTextAiModelsUrl('custom', { customBaseUrl: validated.normalizedBaseUrl })!;
+    const headers: Record<string, string> = {};
+    if (apiKey.length > 0) {
+      headers.authorization = `Bearer ${apiKey}`;
+    }
+    const envelope = await getTextAiJson({
+      provider: 'custom',
+      url,
+      headers,
+      apiKey: apiKey.length > 0 ? apiKey : null,
+      timeoutMs,
+      ...maxResponseBytesArg,
+      signal: options.signal,
+      fetchImpl,
+    });
+    return parseOpenAiStyleModelList('custom', envelope, apiKey.length > 0 ? apiKey : null);
+  }
+
+  const url = getTextAiModelsUrl(provider, {
+    localHost: options.localHost,
+    localPort: options.localPort,
+  })!;
+  const headers: Record<string, string> = {};
+  if (apiKey.length > 0) {
+    headers.authorization = `Bearer ${apiKey}`;
+  }
+  const envelope = await getTextAiJson({
+    provider,
+    url,
+    headers,
+    apiKey: apiKey.length > 0 ? apiKey : null,
+    timeoutMs,
+    ...maxResponseBytesArg,
+    signal: options.signal,
+    fetchImpl,
+  });
+
+  if (provider === 'openai') {
+    return parseOpenAiStyleModelList('openai', envelope, apiKey, isOpenAiChatCapableModelId);
+  }
+  return parseOpenAiStyleModelList(provider, envelope, apiKey.length > 0 ? apiKey : null);
 }
 
 function extractOpenAiChatTextContent(

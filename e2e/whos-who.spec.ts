@@ -2388,6 +2388,16 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       };
     });
 
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' }],
+        }),
+      });
+    });
+
     await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-multi-ai.epub');
 
     // Enable AI with a synthetic placeholder key (intercepted offline by fixture hook)

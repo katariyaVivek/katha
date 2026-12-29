@@ -1,3 +1,4 @@
+import { lazyImport } from '../ui/lazy-import';
 import type { BookMetadata, BookRenderer, BookSession, BookSource, OpenBookOptions } from './contract';
 import type { FoliateRendererOptions } from './foliate-adapter';
 
@@ -5,9 +6,12 @@ export function createBookRenderer(options?: FoliateRendererOptions): BookRender
   let innerPromise: Promise<BookRenderer> | null = null;
   const loadInner = (): Promise<BookRenderer> => {
     if (!innerPromise) {
-      innerPromise = import('./foliate-adapter').then(
-        ({ FoliateBookRenderer }) => new FoliateBookRenderer(options),
-      );
+      innerPromise = lazyImport(() => import('./foliate-adapter'))
+        .then(({ FoliateBookRenderer }) => new FoliateBookRenderer(options))
+        .catch((err) => {
+          innerPromise = null;
+          throw err;
+        });
     }
     return innerPromise;
   };
@@ -21,6 +25,6 @@ export function createBookRenderer(options?: FoliateRendererOptions): BookRender
 }
 
 export async function inspectEpubMetadata(source: BookSource): Promise<BookMetadata> {
-  const { inspectEpubMetadata: load } = await import('./foliate-loader');
+  const { inspectEpubMetadata: load } = await lazyImport(() => import('./foliate-loader'));
   return load(source);
 }
