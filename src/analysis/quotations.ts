@@ -1251,31 +1251,139 @@ function resolveThirdPersonPronoun(
   }
 
   // 1. Check narrative mentions between prevQuoteEnd and quoteStart (immediate pre-quote context),
-  //    preferring grammatical subject mentions (not preceded by a blocking preposition)
+  //    splitting into clauses and ranking same-sex candidates by immediate action-beat / clause
+  //    proximity and syntactic subject role (before the clause verb and not preceded by a blocking
+  //    preposition) rather than letting direct/prepositional objects overwrite subjects.
+  let preAnyExact: number | null = null;
+  let preSubjectUnknown: number | null = null;
   if (quoteStart > prevQuoteEnd) {
     const preSliceStart = Math.max(0, prevQuoteEnd, quoteStart - 300);
     const preItems = tokenizeClause(text, preSliceStart, quoteStart, mentions);
-    let subjectExact: number | null = null;
-    let anyExact: number | null = null;
-    let subjectUnknown: number | null = null;
-
-    for (let i = 0; i < preItems.length; i += 1) {
-      const item = preItems[i]!;
-      if (item.kind !== 'mention' || item.isPossessive || vocativeSet.has(item.clusterIndex)) {
+    const clauses: { items: ClauseItem[]; isCoordinatedVp: boolean }[] = [];
+    let currentClause: ClauseItem[] = [];
+    let nextIsCoordinated = false;
+    for (let pIdx = 0; pIdx < preItems.length; pIdx += 1) {
+      const item = preItems[pIdx]!;
+      const nextItem = preItems[pIdx + 1];
+      const next2Item = preItems[pIdx + 2];
+      const isRelativeWord = (it: ClauseItem | undefined): boolean =>
+        it !== undefined &&
+        it.kind === 'word' &&
+        (it.lower === 'who' ||
+          it.lower === 'whom' ||
+          it.lower === 'whose' ||
+          it.lower === 'which' ||
+          it.lower === 'that');
+      const isRelativeComma =
+        item.kind === 'punct' &&
+        item.raw === ',' &&
+        (isRelativeWord(nextItem) ||
+          ((nextItem?.kind === 'prep' ||
+            (nextItem?.kind === 'word' &&
+              (nextItem.lower === 'during' || nextItem.lower === 'through' || nextItem.lower === 'under'))) &&
+            isRelativeWord(next2Item)));
+      if (
+        item.kind === 'punct' &&
+        (item.raw === '.' ||
+          item.raw === '!' ||
+          item.raw === '?' ||
+          item.raw === ';' ||
+          item.raw === ':' ||
+          (item.raw === ',' && !isRelativeComma))
+      ) {
+        currentClause.push(item);
+        clauses.push({ items: currentClause, isCoordinatedVp: nextIsCoordinated });
+        currentClause = [];
+        nextIsCoordinated = item.raw === ',';
         continue;
       }
-      const fit = fitsGender(item.clusterIndex);
-      const isSubj = !isPrecededByBlockingPrep(preItems, i);
-      if (fit === 'exact') {
-        anyExact = item.clusterIndex;
-        if (isSubj) subjectExact = item.clusterIndex;
-      } else if (fit === 'unknown' && isSubj) {
-        subjectUnknown = item.clusterIndex;
+      if (
+        item.kind === 'word' &&
+        (item.lower === 'and' ||
+          item.lower === 'but' ||
+          item.lower === 'while' ||
+          item.lower === 'when' ||
+          item.lower === 'then')
+      ) {
+        if (currentClause.length > 0) {
+          clauses.push({ items: currentClause, isCoordinatedVp: nextIsCoordinated });
+          currentClause = [];
+        }
+        nextIsCoordinated = item.lower === 'and' || item.lower === 'but';
+        continue;
+      }
+      currentClause.push(item);
+    }
+    if (currentClause.length > 0) {
+      clauses.push({ items: currentClause, isCoordinatedVp: nextIsCoordinated });
+    }
+
+    let subjectExact: number | null = null;
+    for (let cIdx = clauses.length - 1; cIdx >= 0; cIdx -= 1) {
+      const { items: clause, isCoordinatedVp } = clauses[cIdx]!;
+      const firstToken = clause[0];
+      const startsWithCoordinatedVerb =
+        isCoordinatedVp &&
+        firstToken !== undefined &&
+        (firstToken.kind === 'actionVerb' || firstToken.kind === 'speechVerb');
+      let seenSubjectBeforeVerb = startsWithCoordinatedVerb;
+      let seenVerbAfterSubject = false;
+      let clauseSubjectExact: number | null = null;
+      let clauseSubjectUnknown: number | null = null;
+      let clauseAnyExact: number | null = null;
+
+      for (let i = 0; i < clause.length; i += 1) {
+        const item = clause[i]!;
+        if (item.kind === 'actionVerb' || item.kind === 'speechVerb') {
+          if (seenSubjectBeforeVerb) {
+            seenVerbAfterSubject = true;
+          }
+          continue;
+        }
+        if (
+          (item.kind === 'pronoun' ||
+            (item.kind === 'word' && (item.lower === 'who' || item.lower === 'that' || item.lower === 'which'))) &&
+          !isPrecededByBlockingPrep(clause, i)
+        ) {
+          if (!seenVerbAfterSubject) {
+            seenSubjectBeforeVerb = true;
+          }
+          continue;
+        }
+        if (item.kind !== 'mention' || item.isPossessive || vocativeSet.has(item.clusterIndex)) {
+          continue;
+        }
+        const fit = fitsGender(item.clusterIndex);
+        const isBlockingPrep = isPrecededByBlockingPrep(clause, i);
+        const isSubj = !seenVerbAfterSubject && !isBlockingPrep;
+        if (isSubj) {
+          seenSubjectBeforeVerb = true;
+        }
+        if (fit === 'exact') {
+          clauseAnyExact = item.clusterIndex;
+          if (isSubj && clauseSubjectExact === null) {
+            clauseSubjectExact = item.clusterIndex;
+          }
+        } else if (fit === 'unknown' && isSubj && clauseSubjectUnknown === null) {
+          clauseSubjectUnknown = item.clusterIndex;
+        }
+      }
+
+      if (subjectExact === null && clauseSubjectExact !== null) {
+        subjectExact = clauseSubjectExact;
+        break;
+      }
+      if (preAnyExact === null && clauseAnyExact !== null) {
+        preAnyExact = clauseAnyExact;
+      }
+      if (preSubjectUnknown === null && clauseSubjectUnknown !== null) {
+        preSubjectUnknown = clauseSubjectUnknown;
       }
     }
+
     if (subjectExact !== null) return subjectExact;
-    if (anyExact !== null) return anyExact;
-    if (subjectUnknown !== null && sameParagraphAsPrev) return subjectUnknown;
+    if (preAnyExact !== null) return preAnyExact;
+    if (preSubjectUnknown !== null && sameParagraphAsPrev) return preSubjectUnknown;
   }
 
   // 2. If starting a new paragraph closely after previous quote, prefer the turn-taking partner
@@ -2010,6 +2118,12 @@ export function attributeQuotationsWithPairs(
           attributedCluster = narrator;
         }
       } else {
+        const excludedForPronoun =
+          detectedAddressee !== null &&
+          detectedAddresseeIsDirectExplicit &&
+          !vocativeSet.has(detectedAddressee)
+            ? new Set<number>([...vocativeSet, detectedAddressee])
+            : vocativeSet;
         attributedCluster = resolveThirdPersonPronoun(
           text,
           explicitPronoun,
@@ -2020,7 +2134,7 @@ export function attributeQuotationsWithPairs(
           lastSpeaker,
           lastAddressee,
           activePair,
-          vocativeSet,
+          excludedForPronoun,
           mentions,
           clusters,
           windowEnd,
@@ -2120,6 +2234,12 @@ export function attributeQuotationsWithPairs(
             attributedCluster = narrator;
           }
         } else {
+          const excludedForBeatPronoun =
+            detectedAddressee !== null &&
+            detectedAddresseeIsDirectExplicit &&
+            !vocativeSet.has(detectedAddressee)
+              ? new Set<number>([...vocativeSet, detectedAddressee])
+              : vocativeSet;
           attributedCluster = resolveThirdPersonPronoun(
             text,
             beatPronoun,
@@ -2130,7 +2250,7 @@ export function attributeQuotationsWithPairs(
             lastSpeaker,
             lastAddressee,
             activePair,
-            vocativeSet,
+            excludedForBeatPronoun,
             mentions,
             clusters,
             windowEnd,
@@ -2753,12 +2873,15 @@ export function attributeQuotationsWithPairs(
       }
 
       // Update speaker-attribution activePair:
-      // - Low-confidence bootstrap attributions do not lock activePair in multi-party scenes
+      // - Low-confidence bootstrap attributions do not lock activePair in multi-party scenes,
+      //   and pairs formed with a prior bootstrap speaker remain marked as bootstrap
       const distinctRecentNow = new Set<number>(recentTurnSpeakers).size;
       if (lastSpeaker !== null && lastSpeaker !== resolvedState.clusterIndex && !sceneBreak) {
         if (!attributedBySceneBootstrap || (activePair === null && distinctRecentNow < 3)) {
           activePair = [lastSpeaker, resolvedState.clusterIndex];
-          activePairIsBootstrap = attributedBySceneBootstrap;
+          activePairIsBootstrap =
+            attributedBySceneBootstrap ||
+            (lastSpeakerWasBootstrap && attributionConfidence === 'low');
         }
       } else if (
         effectiveLastAddressee !== null &&

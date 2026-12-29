@@ -616,4 +616,39 @@ describe('no-spoiler property for speaker attribution', () => {
     // resolve "I" to Victor Hale.
     expect(result.quotations[3]!.characterId).toBeNull();
   });
+
+  it('ranks same-sex third-person pronoun candidates by syntactic subject, immediate clause ownership, and explicit addressee exclusion with strict prefix invariance', () => {
+    const segments = [
+      'Miss Clara Vance and Miss Elena Reyes waited in the conservatory. Miss Clara Vance adjusted her shawl while Miss Elena Reyes watched the garden.\n\n',
+      'Miss Clara Vance watched Miss Elena Reyes across the room. "We should leave before dusk," she said.\n\n',
+      'Miss Clara Vance sat down, and Miss Elena Reyes rose. "Wait a moment longer," she replied.\n\n',
+      'Mr. Julian Novak and Mr. Victor Hale arrived by the gate. Mr. Julian Novak stepped inside the hall and found Mr. Victor Hale near the stairs. "The carriage is ready," he said to Mr. Victor Hale.\n\n',
+      'Later, Miss Clara Vance, who had just met Miss Elena Reyes, smiled. "The rain has stopped," she added.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(4);
+    // 1. Transitive subject beats direct object ("Miss Clara Vance watched Miss Elena Reyes")
+    expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('miss clara vance')).toBe(true);
+    // 2. Immediate coordinated clause subject beats earlier clause subject ("... and Miss Elena Reyes rose")
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('miss elena reyes')).toBe(true);
+    // 3. Coordinated VP subject beats direct object and excludes explicit addressee ("said to Mr. Victor Hale")
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    // 4. Main-clause subject beats object inside relative clause ("who had just met Miss Elena Reyes")
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('miss clara vance')).toBe(true);
+
+    // Strict no-spoiler prefix invariance across every segment boundary
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
 });
