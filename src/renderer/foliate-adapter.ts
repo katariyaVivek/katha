@@ -47,9 +47,9 @@ import { createSearchController, type CreateOverlayerDetail } from './foliate-se
 import { createSemanticsController } from './foliate-semantics';
 import { Overlayer } from './vendor/foliate-js/overlayer.js';
 import {
+  buildFixedLayoutContentStyles,
   buildReaderContentStyles,
   createReaderStylesManager,
-  FIXED_LAYOUT_CONTENT_STYLES,
   getPaginatorMarginAttributes,
   isNarrowReaderViewport,
   normalizeTheme,
@@ -255,7 +255,7 @@ export class FoliateBookRenderer implements BookRenderer {
     const initialSectionIsFixed = isSectionFixed(initialIndex);
     const styles = createReaderStylesManager(
       initialSectionIsFixed || isRollLayout
-        ? FIXED_LAYOUT_CONTENT_STYLES
+        ? buildFixedLayoutContentStyles(activeReadAloudHighlightStyle)
         : buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
     );
 
@@ -432,7 +432,7 @@ export class FoliateBookRenderer implements BookRenderer {
 
         styles.updateStyles(
           targetIsFixed || isRollLayout
-            ? FIXED_LAYOUT_CONTENT_STYLES
+            ? buildFixedLayoutContentStyles(activeReadAloudHighlightStyle)
             : buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
         );
 
@@ -725,11 +725,10 @@ export class FoliateBookRenderer implements BookRenderer {
           return;
         }
         activeReadAloudHighlightStyle = style;
-        if (isRollLayout || isCurrentSectionFixed()) {
-          return;
-        }
         styles.updateStyles(
-          buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
+          isRollLayout || isCurrentSectionFixed()
+            ? buildFixedLayoutContentStyles(activeReadAloudHighlightStyle)
+            : buildReaderContentStyles(activeTypography, activeTheme, activeReadAloudHighlightStyle),
           getLoadedDocuments(),
         );
       },
