@@ -677,4 +677,74 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
 
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('rejects oversized 513-character API keys without deleting an existing saved key', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await openSampleBookAndAiTab(page);
+
+    const aiKeyInput = page.locator('#ai-api-key-input');
+    const aiKeyError = page.locator('#ai-key-error');
+
+    // Save an initial valid key and enable AI assistance
+    const initialKey = 'example-key-preserve-existing-5678';
+    await aiKeyInput.fill(initialKey);
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(page.locator('#ai-saved-key-mask')).toHaveText('Saved key: ••••••••5678');
+
+    await page.locator('#ai-enabled-toggle').check();
+    await expect(page.locator('#ai-settings-status')).toContainText('On — Anthropic (••••••••5678)');
+
+    // Submitting a 513-character key shows #ai-key-error, keeps focus and input value, and preserves saved key + enabled state
+    const oversizedKey = 'k'.repeat(513);
+    await aiKeyInput.fill(oversizedKey);
+    await page.getByRole('button', { name: 'Save key' }).click();
+
+    await expect(aiKeyError).toBeVisible();
+    await expect(aiKeyError).toContainText('512');
+    await expect(aiKeyInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(aiKeyInput).toBeFocused();
+    await expect(aiKeyInput).toHaveValue(oversizedKey);
+
+    await expect(page.locator('#ai-saved-key-mask')).toHaveText('Saved key: ••••••••5678');
+    await expect(page.locator('#ai-enabled-toggle')).toBeChecked();
+    await expect(page.locator('#ai-settings-status')).toContainText('On — Anthropic (••••••••5678)');
+
+    // Keeping input oversized retains the error; trimming to 512 characters clears it
+    await aiKeyInput.fill('k'.repeat(514));
+    await expect(aiKeyError).toBeVisible();
+    await expect(aiKeyInput).toHaveAttribute('aria-invalid', 'true');
+
+    await aiKeyInput.fill('k'.repeat(512));
+    await expect(aiKeyError).toBeHidden();
+    await expect(aiKeyInput).not.toHaveAttribute('aria-invalid', 'true');
+
+    // Verify IndexedDB still holds the original saved key with enabled: true
+    const storedRecord = await page.evaluate(
+      () =>
+        new Promise<Record<string, unknown> | null>((resolve, reject) => {
+          const req = indexedDB.open('katha-library');
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const db = req.result;
+            const tx = db.transaction('aiSettings', 'readonly');
+            const getReq = tx.objectStore('aiSettings').get('ai');
+            getReq.onsuccess = () => {
+              const record = (getReq.result as Record<string, unknown> | undefined) ?? null;
+              db.close();
+              resolve(record);
+            };
+            getReq.onerror = () => {
+              db.close();
+              reject(getReq.error);
+            };
+          };
+        }),
+    );
+    expect(storedRecord?.apiKey).toBe(initialKey);
+    expect(storedRecord?.enabled).toBe(true);
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });

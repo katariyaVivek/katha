@@ -5,6 +5,7 @@ import {
   FONT_SIZE_MIN,
   type ReadingTypography,
 } from '../renderer';
+import { AI_SETTINGS_LIMITS } from '../storage/library-db';
 import { createTypographyPanel } from './typography-panel';
 
 const EXPECTED_HINT_TEXT = 'Fixed-layout book: typography settings are unavailable. Theme still applies.';
@@ -1027,5 +1028,105 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(decreaseButton.disabled).toBe(false);
     expect(increaseButton.disabled).toBe(false);
     assertLabels();
+  });
+
+  it('rejects oversized AI and illustration API keys above 512 chars, keeps input focused and intact, and accepts 512-char keys', () => {
+    const dom = installStubDocument();
+    const onSaveAiKey = vi.fn();
+    const onSaveIllustrationKey = vi.fn();
+
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onThemeChange: vi.fn(),
+      onReset: vi.fn(),
+      onSaveAiKey,
+      onSaveIllustrationKey,
+    });
+    panel.setActiveTab('ai');
+
+    const maxLen = AI_SETTINGS_LIMITS.maxApiKeyLength;
+    const exactKey = 'a'.repeat(maxLen);
+    const oversizedKey = 'b'.repeat(maxLen + 1);
+    const stillOversizedKey = 'c'.repeat(maxLen + 2);
+
+    // Text AI key form: 513-char key is rejected without calling callback or clearing input
+    const aiKeyForm = dom.elementsById.get('ai-key-form')!;
+    const aiKeyInput = dom.elementsById.get('ai-api-key-input')!;
+    const aiKeyError = dom.elementsById.get('ai-key-error')!;
+
+    expect(aiKeyInput.getAttribute('maxlength')).toBeNull();
+    aiKeyInput.value = oversizedKey;
+    aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveAiKey).not.toHaveBeenCalled();
+    expect(aiKeyInput.value).toBe(oversizedKey);
+    expect(aiKeyError.hidden).toBe(false);
+    expect(aiKeyError.textContent).toContain(String(maxLen));
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(dom.getActiveElement()).toBe(aiKeyInput);
+
+    // Editing to another oversized value or whitespace-only keeps the error visible
+    aiKeyInput.value = stillOversizedKey;
+    aiKeyInput.dispatch('input');
+    expect(aiKeyError.hidden).toBe(false);
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBe('true');
+
+    aiKeyInput.value = '   ';
+    aiKeyInput.dispatch('input');
+    expect(aiKeyError.hidden).toBe(false);
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBe('true');
+
+    // Editing to a valid 512-char key (even with surrounding whitespace) clears the error and submits cleanly
+    aiKeyInput.value = `  ${exactKey}  `;
+    aiKeyInput.dispatch('input');
+    expect(aiKeyError.hidden).toBe(true);
+    expect(aiKeyError.textContent).toBe('');
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBeNull();
+
+    aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveAiKey).toHaveBeenCalledTimes(1);
+    expect(onSaveAiKey).toHaveBeenCalledWith(exactKey);
+    expect(aiKeyInput.value).toBe('');
+    expect(aiKeyError.hidden).toBe(true);
+    expect(aiKeyInput.getAttribute('aria-invalid')).toBeNull();
+
+    // Illustration key form: 513-char key is rejected without calling callback or clearing input
+    const illustrationsKeyForm = dom.elementsById.get('ai-illustrations-key-form')!;
+    const illustrationsKeyInput = dom.elementsById.get('ai-illustrations-api-key-input')!;
+    const illustrationsKeyError = dom.elementsById.get('ai-illustrations-key-error')!;
+
+    expect(illustrationsKeyInput.getAttribute('maxlength')).toBeNull();
+    illustrationsKeyInput.value = oversizedKey;
+    illustrationsKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveIllustrationKey).not.toHaveBeenCalled();
+    expect(illustrationsKeyInput.value).toBe(oversizedKey);
+    expect(illustrationsKeyError.hidden).toBe(false);
+    expect(illustrationsKeyError.textContent).toContain(String(maxLen));
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(dom.getActiveElement()).toBe(illustrationsKeyInput);
+
+    // Editing to another oversized value or whitespace-only keeps the error visible
+    illustrationsKeyInput.value = stillOversizedKey;
+    illustrationsKeyInput.dispatch('input');
+    expect(illustrationsKeyError.hidden).toBe(false);
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBe('true');
+
+    illustrationsKeyInput.value = '   ';
+    illustrationsKeyInput.dispatch('input');
+    expect(illustrationsKeyError.hidden).toBe(false);
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBe('true');
+
+    // Editing to a valid 512-char key (with surrounding whitespace) clears the error and submits cleanly
+    illustrationsKeyInput.value = ` ${exactKey} `;
+    illustrationsKeyInput.dispatch('input');
+    expect(illustrationsKeyError.hidden).toBe(true);
+    expect(illustrationsKeyError.textContent).toBe('');
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBeNull();
+
+    illustrationsKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(onSaveIllustrationKey).toHaveBeenCalledTimes(1);
+    expect(onSaveIllustrationKey).toHaveBeenCalledWith(exactKey);
+    expect(illustrationsKeyInput.value).toBe('');
+    expect(illustrationsKeyError.hidden).toBe(true);
+    expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBeNull();
   });
 });
