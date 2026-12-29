@@ -24,6 +24,7 @@ import {
   createMalformedOpfPrefixEpub,
   createOpfManifestTraversalEpub,
   createOpfRefinesDagEpub,
+  createOversizedSmilFragmentEpub,
   createPathTraversalEpub,
   createRemoteResourceEpub,
   createRemoteSrcsetEpub,
@@ -246,6 +247,12 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(validateZipArchive(prefixEpub).ok).toBe(true);
     const prefixOpf = readEntryText(prefixEpub, 'OEBPS/content.opf');
     expect(prefixOpf).toContain('prefix="a: a: a: ');
+
+    const smilFragmentEpub = createOversizedSmilFragmentEpub();
+    expect(validateZipArchive(smilFragmentEpub).ok).toBe(true);
+    const smilXml = readEntryText(smilFragmentEpub, 'OEBPS/chapter1.smil');
+    expect(smilXml).toContain('<text src="chapter1.xhtml#frag-');
+    expect(smilXml.length).toBeGreaterThan(64 * 1024);
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {

@@ -6,6 +6,7 @@ import {
   type LibraryStore,
   type StoredReadingPosition,
 } from './library-db';
+import { pruneOrphanedMediaOverlayFragments } from './media-overlay-store';
 
 /** Schema version for the compact synchronous localStorage crash journal. */
 export const READING_POSITION_JOURNAL_VERSION = 1 as const;
@@ -17,6 +18,9 @@ export const READING_POSITION_JOURNAL_KEY = 'katha:reading-position-journal';
 export interface JournalStorageLike {
   getItem(key: string): string | null;
   setItem(key: string, value: string): void;
+  removeItem?(key: string): void;
+  key?(index: number): string | null;
+  readonly length?: number;
 }
 
 export interface ReadingPositionJournal {
@@ -345,6 +349,7 @@ export function createReadingPositionStore(
         if (typeof libraryStore.pruneOrphanedRecords === 'function') {
           await libraryStore.pruneOrphanedRecords().catch(() => {});
         }
+        pruneOrphanedMediaOverlayFragments(existingBookIds, storage);
         const filtered: Record<string, StoredReadingPosition> = {};
         for (const [bookId, pos] of Object.entries(workingPositions)) {
           if (existingBookIds.has(bookId)) {
