@@ -105,14 +105,20 @@ export function analyzeStoryWithQuotations(
   });
   const characterPass = analyzeCharactersPass(maskedText);
   const inputQuotations = input.quotations ?? extractQuotations(maskedText);
-  const { attributions: quotations, dialoguePairs, conversationTurns, firstHighSpokeOffsets } =
-    attributeQuotationsWithPairs(maskedText, inputQuotations, characterPass);
+  const {
+    attributions: quotations,
+    dialoguePairs,
+    conversationTurns,
+    firstNonLowSpokeOffsets,
+    firstHighSpokeOffsets,
+  } = attributeQuotationsWithPairs(maskedText, inputQuotations, characterPass);
   const relations = extractCharacterRelations(
     maskedText,
     characterPass,
     dialoguePairs,
     firstHighSpokeOffsets,
     conversationTurns,
+    firstNonLowSpokeOffsets,
   );
 
   const speakingCountById = new Map<string, number>();

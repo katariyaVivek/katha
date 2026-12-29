@@ -873,6 +873,7 @@ export function extractCharacterRelations(
   dialoguePairs: readonly DialoguePairEvidence[],
   firstSpokeOffsets?: ReadonlyMap<number, number>,
   conversationTurns?: readonly ResolvedConversationTurn[],
+  fallbackFirstSpokeOffsets?: ReadonlyMap<number, number>,
 ): CharacterRelation[] {
   const { mentions, clusters } = characterPass;
   if (!text || clusters.length === 0) {
@@ -941,17 +942,59 @@ export function extractCharacterRelations(
   }
 
   // 1b. Existing vocative, addressee, and scene dialogue pairs (`talks-to`, second source)
+  const pairTotalCounts = new Map<string, number>();
+  const pairLexicalAddrCounts = new Map<string, number>();
   for (const pair of dialoguePairs) {
     const speakerCluster = clusters[pair.speakerClusterIndex];
     const addresseeCluster = clusters[pair.addresseeClusterIndex];
     let effectiveOffset = pair.evidenceOffset;
+    const loCluster = Math.min(pair.speakerClusterIndex, pair.addresseeClusterIndex);
+    const hiCluster = Math.max(pair.speakerClusterIndex, pair.addresseeClusterIndex);
+    const pairKey = `${loCluster}|${hiCluster}`;
+    const totalCount = (pairTotalCounts.get(pairKey) ?? 0) + 1;
+    pairTotalCounts.set(pairKey, totalCount);
+
+    let lexicalAddrCount = pairLexicalAddrCounts.get(pairKey) ?? 0;
+    const isLexicalAddr = pair.source === 'vocative' || pair.source === 'explicit';
+    if (isLexicalAddr) {
+      lexicalAddrCount += 1;
+      pairLexicalAddrCounts.set(pairKey, lexicalAddrCount);
+    }
+    if (
+      (pair.source === 'vocative' || pair.source === 'speculative') &&
+      !pair.speakerVerified &&
+      totalCount < 2
+    ) {
+      // Require corroboration (>= 2 total dialoguePair signals) before emitting a vocative-only
+      // or speculative talks-to edge from a non-explicitly-verified speaker so isolated
+      // low/medium-confidence exclamations and guesses do not create spurious edges.
+      continue;
+    }
+
     if (!pair.isDirectExplicit && firstSpokeOffsets !== undefined) {
       const speakerFirstSpoke = firstSpokeOffsets.get(pair.speakerClusterIndex);
       const addresseeFirstSpoke = firstSpokeOffsets.get(pair.addresseeClusterIndex);
       if (speakerFirstSpoke === undefined || addresseeFirstSpoke === undefined) {
-        continue;
+        // Relax the high-confidence speaking gate for corroborated lexical-addressee pairs
+        // (>= 2 vocative or explicit-addressee turns) where both characters have causally
+        // spoken with non-low confidence.
+        if (
+          isLexicalAddr &&
+          lexicalAddrCount >= 2 &&
+          fallbackFirstSpokeOffsets !== undefined
+        ) {
+          const speakerNonLow = fallbackFirstSpokeOffsets.get(pair.speakerClusterIndex);
+          const addresseeNonLow = fallbackFirstSpokeOffsets.get(pair.addresseeClusterIndex);
+          if (speakerNonLow === undefined || addresseeNonLow === undefined) {
+            continue;
+          }
+          effectiveOffset = Math.max(effectiveOffset, speakerNonLow, addresseeNonLow);
+        } else {
+          continue;
+        }
+      } else {
+        effectiveOffset = Math.max(effectiveOffset, speakerFirstSpoke, addresseeFirstSpoke);
       }
-      effectiveOffset = Math.max(effectiveOffset, speakerFirstSpoke, addresseeFirstSpoke);
     }
     if (
       !speakerCluster?.id ||

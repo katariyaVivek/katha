@@ -842,16 +842,30 @@ function extractAddresseeFromClause(
   // 2. Prepositional addressee ("said to Julian", "turning to him", "spoke with Julian", "asked of him")
   const includeSpecial = options?.includeSpecialPreps === true;
   const requireLicensed = options?.requireLicensedPrep === true;
+  let sameSentenceStart = 0;
+  if (verbIndex !== null) {
+    for (let s = verbIndex - 1; s >= 0; s -= 1) {
+      const it = items[s]!;
+      if (it.kind === 'punct' && (it.raw === '.' || it.raw === '!' || it.raw === '?' || it.raw === ';')) {
+        sameSentenceStart = s + 1;
+        break;
+      }
+    }
+  }
   let pronounFallback: AddresseePronoun | null = null;
   let pronounFallbackLicensed = false;
+  let crossSentenceFallback: { clusterIndex: number; pronoun: null; isDirectExplicit: false } | null = null;
   for (let j = 0; j < items.length - 1; j += 1) {
     const cur = items[j]!;
     const isStandardPrep = cur.kind === 'prep' && cur.isAddresseePrep;
     const isSpecialPrep = includeSpecial && cur.kind === 'prep' && (cur.prep === 'with' || cur.prep === 'of');
     if (isStandardPrep || isSpecialPrep) {
-      const licensed = isStandardPrep
-        ? isAddresseePrepositionLicensed(items, j)
-        : isSpecialAddresseePrepLicensed(items, j, cur.prep);
+      const inSameSentence = j >= sameSentenceStart;
+      const licensed =
+        inSameSentence &&
+        (isStandardPrep
+          ? isAddresseePrepositionLicensed(items, j)
+          : isSpecialAddresseePrepLicensed(items, j, cur.prep));
       if (requireLicensed && !licensed) {
         continue;
       }
@@ -862,7 +876,13 @@ function extractAddresseeFromClause(
         const target = items[k]!;
         if (target.kind === 'mention' && !target.isPossessive && target.clusterIndex !== speakerClusterIndex) {
           if (getCausalClusterState(clusters, target.clusterIndex, windowEnd) !== null) {
-            return { clusterIndex: target.clusterIndex, pronoun: null, isDirectExplicit: licensed };
+            if (inSameSentence) {
+              return { clusterIndex: target.clusterIndex, pronoun: null, isDirectExplicit: licensed };
+            }
+            if (crossSentenceFallback === null) {
+              crossSentenceFallback = { clusterIndex: target.clusterIndex, pronoun: null, isDirectExplicit: false };
+            }
+            break;
           }
         }
         if (target.kind === 'objPronoun' && isObjectPronounUse(items, k) && pronounFallback === null) {
@@ -877,6 +897,9 @@ function extractAddresseeFromClause(
     }
   }
 
+  if (crossSentenceFallback !== null) {
+    return crossSentenceFallback;
+  }
   return { clusterIndex: null, pronoun: pronounFallback, isDirectExplicit: pronounFallbackLicensed };
 }
 
@@ -1319,8 +1342,18 @@ function resolveThirdPersonPronoun(
     }
 
     let subjectExact: number | null = null;
+    let crossedSentenceBoundary = false;
     for (let cIdx = clauses.length - 1; cIdx >= 0; cIdx -= 1) {
       const { items: clause, isCoordinatedVp } = clauses[cIdx]!;
+      const lastToken = clause[clause.length - 1];
+      if (
+        cIdx < clauses.length - 1 &&
+        lastToken !== undefined &&
+        lastToken.kind === 'punct' &&
+        (lastToken.raw === '.' || lastToken.raw === '!' || lastToken.raw === '?')
+      ) {
+        crossedSentenceBoundary = true;
+      }
       const firstToken = clause[0];
       const startsWithCoordinatedVerb =
         isCoordinatedVp &&
@@ -1360,7 +1393,9 @@ function resolveThirdPersonPronoun(
           seenSubjectBeforeVerb = true;
         }
         if (fit === 'exact') {
-          clauseAnyExact = item.clusterIndex;
+          if (!crossedSentenceBoundary || !isBlockingPrep || !sameParagraphAsPrev) {
+            clauseAnyExact = item.clusterIndex;
+          }
           if (isSubj && clauseSubjectExact === null) {
             clauseSubjectExact = item.clusterIndex;
           }
@@ -1573,11 +1608,23 @@ function resolveAddresseePronoun(
   return fallbackQuoteExact ?? fallbackUnknown;
 }
 
+export type DialoguePairSource =
+  | 'direct'
+  | 'explicit'
+  | 'vocative'
+  | 'turn'
+  | 'speculative'
+  | 'highCoSpeak'
+  | 'sceneCoSpeak'
+  | 'paraNarr';
+
 export interface DialoguePairEvidence {
   readonly speakerClusterIndex: number;
   readonly addresseeClusterIndex: number;
   readonly evidenceOffset: number;
   readonly isDirectExplicit?: boolean;
+  readonly source?: DialoguePairSource;
+  readonly speakerVerified?: boolean;
 }
 
 export interface ResolvedConversationTurn {
@@ -1593,6 +1640,7 @@ export interface QuotationAttributionPassResult {
   readonly dialoguePairs: readonly DialoguePairEvidence[];
   readonly conversationTurns?: readonly ResolvedConversationTurn[];
   readonly firstSpokeOffsets?: ReadonlyMap<number, number>;
+  readonly firstNonLowSpokeOffsets?: ReadonlyMap<number, number>;
   readonly firstHighSpokeOffsets?: ReadonlyMap<number, number>;
 }
 
@@ -1655,6 +1703,7 @@ export function attributeQuotationsWithPairs(
   const activeSpeakersAndAddressees = new Set<number>();
   let sceneMentionCursor = 0;
   const firstSpokeOffsets = new Map<number, number>();
+  const firstNonLowSpokeOffsets = new Map<number, number>();
   const firstHighSpokeOffsets = new Map<number, number>();
   const explicitThirdPersonSpeakers = new Set<number>();
   const recentSceneSpeakers: Array<{
@@ -2632,6 +2681,12 @@ export function attributeQuotationsWithPairs(
       if (!firstSpokeOffsets.has(resolvedState.clusterIndex)) {
         firstSpokeOffsets.set(resolvedState.clusterIndex, causalSpeakerOffset);
       }
+      if (
+        (attributionConfidence === 'high' || attributionConfidence === 'medium') &&
+        !firstNonLowSpokeOffsets.has(resolvedState.clusterIndex)
+      ) {
+        firstNonLowSpokeOffsets.set(resolvedState.clusterIndex, causalSpeakerOffset);
+      }
       if (attributionConfidence === 'high') {
         explicitThirdPersonSpeakers.add(resolvedState.clusterIndex);
         if (
@@ -2683,11 +2738,22 @@ export function attributeQuotationsWithPairs(
             addresseeClusterIndex === extraAddressee &&
             extraAddresseeIsDirectExplicit &&
             (!resolvedFromPronoun || extraAddresseeIsDirectObject);
+          const pairSource: DialoguePairSource = isDirectExplicit
+            ? 'direct'
+            : vocativeSet.has(addresseeClusterIndex)
+              ? 'vocative'
+              : addresseeClusterIndex === extraAddressee
+                ? 'explicit'
+                : speculativeAddressee
+                  ? 'speculative'
+                  : 'turn';
           dialoguePairs.push({
             speakerClusterIndex: resolvedState.clusterIndex,
             addresseeClusterIndex,
             evidenceOffset,
             ...(isDirectExplicit ? { isDirectExplicit: true } : {}),
+            source: pairSource,
+            ...(isVerifiedExplicitSpeaker ? { speakerVerified: true } : {}),
           });
         }
         sceneParticipants.set(addresseeClusterIndex, windowEnd);
@@ -2730,6 +2796,7 @@ export function attributeQuotationsWithPairs(
               speakerClusterIndex: resolvedState.clusterIndex,
               addresseeClusterIndex: prev.clusterIndex,
               evidenceOffset: coEvidenceOffset,
+              source: 'highCoSpeak',
             });
             emittedCoSpeakThisTurn.add(prev.clusterIndex);
           }
@@ -2778,6 +2845,7 @@ export function attributeQuotationsWithPairs(
               speakerClusterIndex: resolvedState.clusterIndex,
               addresseeClusterIndex: prev.clusterIndex,
               evidenceOffset: coEvidenceOffset,
+              source: 'sceneCoSpeak',
             });
           }
         }
@@ -2831,6 +2899,7 @@ export function attributeQuotationsWithPairs(
               speakerClusterIndex: resolvedState.clusterIndex,
               addresseeClusterIndex: pm.clusterIndex,
               evidenceOffset: paraEvidenceOffset,
+              source: 'paraNarr',
             });
           }
         }
@@ -2953,6 +3022,7 @@ export function attributeQuotationsWithPairs(
     dialoguePairs,
     conversationTurns,
     firstSpokeOffsets,
+    firstNonLowSpokeOffsets,
     firstHighSpokeOffsets,
   };
 }
