@@ -207,8 +207,8 @@ test.describe('typography settings disclosure panel', () => {
     const panelSnapshot = await settingsPanel.ariaSnapshot();
     expect(panelSnapshot).toContain('combobox "Theme"');
     expect(panelSnapshot).toContain('combobox "Font"');
-    expect(panelSnapshot).toContain('button "Decrease font size"');
-    expect(panelSnapshot).toContain('button "Increase font size"');
+    expect(panelSnapshot).toContain('button "A- Decrease font size"');
+    expect(panelSnapshot).toContain('button "A+ Increase font size"');
     expect(panelSnapshot).toContain('combobox "Line spacing"');
     expect(panelSnapshot).toContain('combobox "Margins"');
     expect(panelSnapshot).toContain('button "Reset defaults"');

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { TOC_LIMITS, type SectionInfo, type TocItem } from '../renderer';
-import { findActiveTocHref, renderTocList, stripHrefFragment } from './toc-panel';
+import { createTocPanel, findActiveTocHref, renderTocList, stripHrefFragment } from './toc-panel';
 
 const sections: readonly SectionInfo[] = [
   { index: 0, id: 'OEBPS/ch1.xhtml', href: 'OEBPS/ch1.xhtml', title: 'Chapter 1', linear: true },
@@ -141,6 +141,182 @@ describe('renderTocList defensive DOM bounds', () => {
       renderTocList(deepRoot as unknown as HTMLOListElement, [deep], () => {});
       expect(measureOlDepth(deepRoot)).toBe(TOC_LIMITS.maxDepth);
       expect(countListItems(deepRoot)).toBe(TOC_LIMITS.maxDepth);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('createTocPanel page jump inline error state', () => {
+  class DomStubElement {
+    readonly tagName: string;
+    id = '';
+    className = '';
+    type = '';
+    textContent = '';
+    htmlFor = '';
+    placeholder = '';
+    value = '';
+    hidden = false;
+    tabIndex = 0;
+    readonly dataset: Record<string, string> = {};
+    readonly children: DomStubElement[] = [];
+    readonly attributes = new Map<string, string>();
+    readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+    readonly focus = vi.fn();
+
+    constructor(tagName: string) {
+      this.tagName = tagName;
+    }
+
+    append(...nodes: DomStubElement[]): void {
+      this.children.push(...nodes);
+    }
+
+    replaceChildren(...nodes: DomStubElement[]): void {
+      this.children.length = 0;
+      this.children.push(...nodes);
+    }
+
+    setAttribute(name: string, value: string): void {
+      this.attributes.set(name, value);
+    }
+
+    getAttribute(name: string): string | null {
+      return this.attributes.get(name) ?? null;
+    }
+
+    removeAttribute(name: string): void {
+      this.attributes.delete(name);
+    }
+
+    hasAttribute(name: string): boolean {
+      return this.attributes.has(name);
+    }
+
+    addEventListener(type: string, listener: (event: unknown) => void): void {
+      const existing = this.listeners.get(type) ?? [];
+      existing.push(listener);
+      this.listeners.set(type, existing);
+    }
+
+    dispatch(type: string, event: unknown = {}): void {
+      for (const listener of this.listeners.get(type) ?? []) {
+        listener(event);
+      }
+    }
+
+    querySelectorAll(): DomStubElement[] {
+      return [];
+    }
+  }
+
+  const findById = (root: DomStubElement, id: string): DomStubElement | null => {
+    if (root.id === id) {
+      return root;
+    }
+    for (const child of root.children) {
+      const found = findById(child, id);
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  };
+
+  it('wires aria-describedby and toggles aria-invalid and alert visibility via setPageJumpError', () => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => new DomStubElement(tag),
+    });
+
+    try {
+      const panel = createTocPanel();
+      panel.setPageList([{ label: '12', href: 'OEBPS/ch1.xhtml#p12' }]);
+      panel.setHidden(false);
+      panel.setActiveTab('pages');
+
+      const root = panel.root as unknown as DomStubElement;
+      const input = findById(root, 'page-jump-input');
+      const error = findById(root, 'page-jump-error');
+
+      expect(input).not.toBeNull();
+      expect(error).not.toBeNull();
+      expect(input!.getAttribute('aria-describedby')).toBe('page-jump-error');
+      expect(input!.getAttribute('aria-invalid')).toBeNull();
+      expect(error!.getAttribute('role')).toBe('alert');
+      expect(error!.className).toContain('ai-key-error');
+      expect(error!.className).toContain('page-jump-error');
+      expect(error!.hidden).toBe(true);
+      expect(error!.textContent).toBe('');
+
+      // Setting an error shows the inline alert and marks the input invalid
+      panel.setPageJumpError('Print page "999" not found.');
+      expect(input!.getAttribute('aria-invalid')).toBe('true');
+      expect(error!.hidden).toBe(false);
+      expect(error!.textContent).toBe('Print page "999" not found.');
+
+      // Repeated invalid submissions keep aria-invalid and visible alert text
+      panel.setPageJumpError('Print page "999" not found.');
+      expect(input!.getAttribute('aria-invalid')).toBe('true');
+      expect(error!.hidden).toBe(false);
+      expect(error!.textContent).toBe('Print page "999" not found.');
+
+      // Clearing with null resets the alert and removes aria-invalid
+      panel.setPageJumpError(null);
+      expect(input!.getAttribute('aria-invalid')).toBeNull();
+      expect(error!.hidden).toBe(true);
+      expect(error!.textContent).toBe('');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('clears the page jump error on input, tab switches away from pages, setHidden(true), and clear()', () => {
+    vi.stubGlobal('document', {
+      createElement: (tag: string) => new DomStubElement(tag),
+    });
+
+    try {
+      const panel = createTocPanel();
+      panel.setPageList([{ label: '12', href: 'OEBPS/ch1.xhtml#p12' }]);
+      panel.setHidden(false);
+      panel.setActiveTab('pages');
+
+      const root = panel.root as unknown as DomStubElement;
+      const input = findById(root, 'page-jump-input')!;
+      const error = findById(root, 'page-jump-error')!;
+
+      // 1. Typing in #page-jump-input clears the error
+      panel.setPageJumpError('Enter a print page number or label.');
+      input.value = '1';
+      input.dispatch('input');
+      expect(input.getAttribute('aria-invalid')).toBeNull();
+      expect(error.hidden).toBe(true);
+      expect(error.textContent).toBe('');
+
+      // 2. Switching tabs away from pages clears the error
+      panel.setPageJumpError('Print page "999" not found.');
+      panel.setActiveTab('contents');
+      expect(input.getAttribute('aria-invalid')).toBeNull();
+      expect(error.hidden).toBe(true);
+      expect(error.textContent).toBe('');
+
+      // 3. Hiding the panel clears the error
+      panel.setActiveTab('pages');
+      panel.setPageJumpError('Print page "999" not found.');
+      panel.setHidden(true);
+      expect(input.getAttribute('aria-invalid')).toBeNull();
+      expect(error.hidden).toBe(true);
+      expect(error.textContent).toBe('');
+
+      // 4. clear() resets the error
+      panel.setHidden(false);
+      panel.setActiveTab('pages');
+      panel.setPageJumpError('Print page "999" not found.');
+      panel.clear();
+      expect(input.getAttribute('aria-invalid')).toBeNull();
+      expect(error.hidden).toBe(true);
+      expect(error.textContent).toBe('');
     } finally {
       vi.unstubAllGlobals();
     }
