@@ -3126,16 +3126,21 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const pageList = activeSession.pageList ?? [];
     const trimmed = query.trim();
     if (trimmed.length === 0) {
-      announceStatus('Enter a print page number or label.', { userAction: true });
+      const message = 'Enter a print page number or label.';
+      readerView.tocPanel.setPageJumpError(message);
+      announceStatus(message, { userAction: true });
       readerView.tocPanel.focusPageJumpInput();
       return;
     }
     const match = findPageListItem(pageList, trimmed);
     if (!match) {
-      announceStatus(`Print page "${trimmed}" not found.`, { userAction: true });
+      const message = `Print page "${trimmed}" not found.`;
+      readerView.tocPanel.setPageJumpError(message);
+      announceStatus(message, { userAction: true });
       readerView.tocPanel.focusPageJumpInput();
       return;
     }
+    readerView.tocPanel.setPageJumpError(null);
     await handleSelectPageListItem(match);
   };
 
