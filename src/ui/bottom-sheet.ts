@@ -58,6 +58,18 @@ function isVisibleFocusable(el: HTMLElement): boolean {
   return true;
 }
 
+function isLiveRegionElement(el: HTMLElement): boolean {
+  if (typeof el.getAttribute !== 'function') {
+    return false;
+  }
+  const role = el.getAttribute('role')?.trim().toLowerCase();
+  if (role === 'status' || role === 'alert') {
+    return true;
+  }
+  const ariaLive = el.getAttribute('aria-live')?.trim().toLowerCase();
+  return ariaLive === 'polite' || ariaLive === 'assertive';
+}
+
 function prefersReducedMotion(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -152,6 +164,9 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
         continue;
       }
       if (typeof el.contains === 'function' && el.contains(root)) {
+        continue;
+      }
+      if (isLiveRegionElement(el)) {
         continue;
       }
       const prevInert = Boolean((el as HTMLElement & { inert?: boolean }).inert);
