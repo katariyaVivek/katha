@@ -498,6 +498,135 @@ describe('createReadAloudHighlightController', () => {
     resolveScroll(false);
     expect(await closedPromise).toBe(false);
     expect(onSentencePosition).not.toHaveBeenCalled();
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+  });
+
+  it('keeps the newer sentence highlight, word highlight, and position intact when an older scroll resolves late', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('First sentence on the pier. Second sentence by the lighthouse!'));
+    const { doc, body } = createFakeDocument([p]);
+    const sentences = extractSectionSentences(0, body.textContent.trim(), 0, 'en');
+    const firstSentence = sentences[0]!;
+    const secondSentence = sentences[1]!;
+
+    const scrollResolvers: Array<(value: boolean) => void> = [];
+    const emittedPositions: BookPosition[] = [];
+    const controller = createReadAloudHighlightController({
+      getRendererEl: () =>
+        ({
+          getContents: () => [{ index: 0, doc }],
+          scrollRangeIntoView: () =>
+            new Promise<boolean>((resolve) => {
+              scrollResolvers.push(resolve);
+            }),
+        }) as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => false,
+      getSectionCfi: () => 'epubcfi(/6/4[ch1])',
+      getLanguage: () => 'en',
+      onSentencePosition: (pos) => {
+        emittedPositions.push(pos);
+      },
+    });
+
+    // Start first highlight, then start second highlight before first scroll resolves
+    const firstPromise = controller.highlightSentence(firstSentence);
+    const secondPromise = controller.highlightSentence(secondSentence);
+    expect(scrollResolvers).toHaveLength(2);
+
+    // Resolve older scroll first while second is still pending
+    scrollResolvers[0]!(true);
+    expect(await firstPromise).toBe(false);
+    expect(emittedPositions).toHaveLength(0);
+    expect(collectHighlightedSpans(body).map((s) => s.textContent).join('')).toBe(
+      'Second sentence by the lighthouse!',
+    );
+
+    // Word highlighting on the newer sentence still works
+    expect(controller.highlightWord(secondSentence, { charIndex: 7, charLength: 8 })).toBe(true);
+
+    // Resolve newer scroll
+    scrollResolvers[1]!(true);
+    expect(await secondPromise).toBe(true);
+    expect(collectHighlightedSpans(body).map((s) => s.textContent).join('')).toBe(
+      'Second sentence by the lighthouse!',
+    );
+    expect(emittedPositions).toHaveLength(1);
+    expect(emittedPositions[0]!.characterOffset).toBeGreaterThan(0);
+
+    // Also verify the reverse resolution order: newer scroll finishes before older scroll resolves
+    scrollResolvers.length = 0;
+    emittedPositions.length = 0;
+    const thirdPromise = controller.highlightSentence(firstSentence);
+    const fourthPromise = controller.highlightSentence(secondSentence);
+    expect(scrollResolvers).toHaveLength(2);
+
+    scrollResolvers[1]!(true);
+    expect(await fourthPromise).toBe(true);
+    expect(emittedPositions).toHaveLength(1);
+
+    scrollResolvers[0]!(true);
+    expect(await thirdPromise).toBe(false);
+    expect(emittedPositions).toHaveLength(1);
+    expect(collectHighlightedSpans(body).map((s) => s.textContent).join('')).toBe(
+      'Second sentence by the lighthouse!',
+    );
+    expect(controller.highlightWord(secondSentence, { charIndex: 0, charLength: 6 })).toBe(true);
+  });
+
+  it('clears highlight spans cleanly on clearHighlight(), destroy(), and isClosed() during pending scroll', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('Alpha sentence. Beta sentence.'));
+    const { doc, body } = createFakeDocument([p]);
+    const sentences = extractSectionSentences(0, body.textContent.trim(), 0, 'en');
+
+    let resolveScroll!: (value: boolean) => void;
+    let closed = false;
+    const onSentencePosition = vi.fn();
+    const controller = createReadAloudHighlightController({
+      getRendererEl: () =>
+        ({
+          getContents: () => [{ index: 0, doc }],
+          scrollRangeIntoView: () =>
+            new Promise<boolean>((resolve) => {
+              resolveScroll = resolve;
+            }),
+        }) as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => closed,
+      getSectionCfi: () => 'epubcfi(/6/4[ch1])',
+      getLanguage: () => 'en',
+      onSentencePosition,
+    });
+
+    // 1. clearHighlight() during pending scroll
+    const clearPromise = controller.highlightSentence(sentences[0]!);
+    expect(collectHighlightedSpans(body)).toHaveLength(1);
+    controller.clearHighlight();
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    resolveScroll(true);
+    expect(await clearPromise).toBe(false);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    expect(onSentencePosition).not.toHaveBeenCalled();
+
+    // 2. destroy() during pending scroll
+    const destroyPromise = controller.highlightSentence(sentences[0]!);
+    expect(collectHighlightedSpans(body)).toHaveLength(1);
+    controller.destroy();
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    resolveScroll(true);
+    expect(await destroyPromise).toBe(false);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    expect(onSentencePosition).not.toHaveBeenCalled();
+
+    // 3. isClosed() turns true during pending scroll without clearHighlight()/destroy()
+    const closedPromise = controller.highlightSentence(sentences[1]!);
+    expect(collectHighlightedSpans(body)).toHaveLength(1);
+    closed = true;
+    resolveScroll(true);
+    expect(await closedPromise).toBe(false);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    expect(onSentencePosition).not.toHaveBeenCalled();
   });
 });
 
