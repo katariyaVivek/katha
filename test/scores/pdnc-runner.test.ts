@@ -19,8 +19,11 @@ import {
   parseQuoteByteSpans,
   roundScore,
   runPdncScoring,
+  runPdncScoringWithAi,
   scoreNovel,
 } from '../../scripts/pdnc-run.mjs';
+import { recordPdncAiFixtures } from '../../scripts/pdnc-record-ai.mjs';
+import type { AiProvider, AiStoryAnalysisResponse } from '../../src/ai/types.ts';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..', '..');
 const RUN_SCRIPT = join(REPO_ROOT, 'scripts', 'pdnc-run.mjs');
@@ -1367,5 +1370,184 @@ describe('scripts/pdnc-offline-preload.mjs and strict PDNC corpus completeness',
     for (const slug of EXPECTED_PDNC_NOVEL_SLUGS) {
       expect(parsed[`pdnc.speakerAccuracy.${slug}`]).toBeDefined();
     }
+  });
+
+  it('fails runPdncScoringWithAi before writing .scores/pdnc.json on missing/mismatched manifest, synthetic fixture provider, wrong provider, or mixed models', async () => {
+    const dir = createTempDir();
+    const corpusDir = join(dir, 'corpus');
+    const ch1 =
+      'CHAPTER I\n\n' +
+      'Captain Orlov stood beside Clara Vane on the pier. '.repeat(6) +
+      '\n"Hold the lantern steady."\n\n';
+    const ch2 =
+      'CHAPTER II\n\n' +
+      'Captain Orlov checked the brass compass beside Clara Vane. '.repeat(6) +
+      '\n"We sail before dawn."\n';
+    const novelText = ch1 + ch2;
+    const q1Start = novelText.indexOf('Hold the lantern steady.');
+    const q1End = q1Start + 'Hold the lantern steady.'.length;
+    const q2Start = novelText.indexOf('We sail before dawn.');
+    const q2End = q2Start + 'We sail before dawn.'.length;
+
+    writeSyntheticNovel(corpusDir, 'ClockworkHarbor', {
+      text: novelText,
+      characterRows: [
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+      ],
+      quotationRows: [
+        `Q0,"Hold the lantern steady.","['Hold the lantern steady.']","[[${q1Start}, ${q1End}]]",Captain Orlov,"['Clara Vane']",Implicit,nan,[[]],[[]],[[]]`,
+        `Q1,"We sail before dawn.","['We sail before dawn.']","[[${q2Start}, ${q2End}]]",Clara Vane,"['Captain Orlov']",Implicit,nan,[[]],[[]],[[]]`,
+      ],
+    });
+
+    const makeProvider = (
+      providerId: 'anthropic' | 'openai',
+      modelName: string,
+    ): AiProvider => ({
+      id: providerId,
+      displayName: `Stub ${providerId}`,
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        return {
+          provider: providerId,
+          model: modelName,
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [],
+        };
+      },
+    });
+
+    const seedValidAnthropic = async (targetDir: string) => {
+      await recordPdncAiFixtures({
+        corpusDir,
+        fixturesDir: targetDir,
+        providerId: 'anthropic',
+        model: 'claude-sonnet-5-6',
+        provider: makeProvider('anthropic', 'claude-sonnet-5-6'),
+        quiet: true,
+      });
+    };
+
+    const seedValidOpenAi = async (targetDir: string) => {
+      await recordPdncAiFixtures({
+        corpusDir,
+        fixturesDir: join(targetDir, 'openai'),
+        providerId: 'openai',
+        model: 'gpt-4.1',
+        provider: makeProvider('openai', 'gpt-4.1'),
+        quiet: true,
+      });
+    };
+
+    // 1. Missing manifest.json in default fixture directory
+    const missingManifestDir = join(dir, 'missing-manifest');
+    await seedValidAnthropic(missingManifestDir);
+    rmSync(join(missingManifestDir, 'manifest.json'));
+    const missingManifestScore = join(dir, 'missing-manifest.json');
+    writeFileSync(missingManifestScore, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+    await expect(
+      runPdncScoringWithAi({
+        corpusDir,
+        fixturesDir: missingManifestDir,
+        scoreFile: missingManifestScore,
+        allowPartialCorpus: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/Missing PDNC fixture manifest/);
+    expect(existsSync(missingManifestScore)).toBe(false);
+
+    // 2. Mismatched manifest.json provider in default directory
+    const wrongManifestDir = join(dir, 'wrong-manifest');
+    await seedValidAnthropic(wrongManifestDir);
+    const manifestObj = JSON.parse(readFileSync(join(wrongManifestDir, 'manifest.json'), 'utf8')) as {
+      provider: string;
+    };
+    manifestObj.provider = 'openai';
+    writeFileSync(join(wrongManifestDir, 'manifest.json'), JSON.stringify(manifestObj, null, 2) + '\n');
+    const wrongManifestScore = join(dir, 'wrong-manifest.json');
+    writeFileSync(wrongManifestScore, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+    await expect(
+      runPdncScoringWithAi({
+        corpusDir,
+        fixturesDir: wrongManifestDir,
+        scoreFile: wrongManifestScore,
+        allowPartialCorpus: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/provider mismatch/);
+    expect(existsSync(wrongManifestScore)).toBe(false);
+
+    // 3. Synthetic 'fixture' provider inside chapter response
+    const syntheticChapterDir = join(dir, 'synthetic-chapter');
+    await seedValidAnthropic(syntheticChapterDir);
+    const synNovel = JSON.parse(
+      readFileSync(join(syntheticChapterDir, 'ClockworkHarbor.json'), 'utf8'),
+    ) as { chapters: Array<{ response: { provider: string } }> };
+    synNovel.chapters[0]!.response.provider = 'fixture';
+    writeFileSync(
+      join(syntheticChapterDir, 'ClockworkHarbor.json'),
+      JSON.stringify(synNovel, null, 2) + '\n',
+    );
+    const syntheticScore = join(dir, 'synthetic-chapter.json');
+    writeFileSync(syntheticScore, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+    await expect(
+      runPdncScoringWithAi({
+        corpusDir,
+        fixturesDir: syntheticChapterDir,
+        scoreFile: syntheticScore,
+        allowPartialCorpus: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/not a selectable AI provider/);
+    expect(existsSync(syntheticScore)).toBe(false);
+
+    // 4. Mixed-model chapters in default directory
+    const mixedModelDir = join(dir, 'mixed-model');
+    await seedValidAnthropic(mixedModelDir);
+    const mixedNovel = JSON.parse(
+      readFileSync(join(mixedModelDir, 'ClockworkHarbor.json'), 'utf8'),
+    ) as { chapters: Array<{ response: { model: string } }> };
+    mixedNovel.chapters[1]!.response.model = 'claude-haiku-4-5';
+    writeFileSync(
+      join(mixedModelDir, 'ClockworkHarbor.json'),
+      JSON.stringify(mixedNovel, null, 2) + '\n',
+    );
+    const mixedScore = join(dir, 'mixed-model.json');
+    writeFileSync(mixedScore, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+    await expect(
+      runPdncScoringWithAi({
+        corpusDir,
+        fixturesDir: mixedModelDir,
+        scoreFile: mixedScore,
+        allowPartialCorpus: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/model mismatch/);
+    expect(existsSync(mixedScore)).toBe(false);
+
+    // 5. Per-provider subdirectory (openai/) with wrong provider response fails before writing score file
+    const subWrongProviderDir = join(dir, 'sub-wrong-provider');
+    await seedValidOpenAi(subWrongProviderDir);
+    const subNovel = JSON.parse(
+      readFileSync(join(subWrongProviderDir, 'openai', 'ClockworkHarbor.json'), 'utf8'),
+    ) as { chapters: Array<{ response: { provider: string } }> };
+    subNovel.chapters[0]!.response.provider = 'anthropic';
+    writeFileSync(
+      join(subWrongProviderDir, 'openai', 'ClockworkHarbor.json'),
+      JSON.stringify(subNovel, null, 2) + '\n',
+    );
+    const subScore = join(dir, 'sub-wrong-provider.json');
+    writeFileSync(subScore, JSON.stringify({ stale: { value: 1, better: 'higher' } }));
+    await expect(
+      runPdncScoringWithAi({
+        corpusDir,
+        fixturesDir: subWrongProviderDir,
+        scoreFile: subScore,
+        allowPartialCorpus: true,
+        quiet: true,
+      }),
+    ).rejects.toThrow(/provider mismatch/);
+    expect(existsSync(subScore)).toBe(false);
   });
 });

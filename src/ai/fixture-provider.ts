@@ -1,13 +1,20 @@
-import { isAiProviderId } from './text-provider-catalog.ts';
+import { isAiProviderId, isSelectableAiProviderId } from './text-provider-catalog.ts';
 import type {
   AiCharacterSuggestion,
   AiProvider,
+  AiProviderId,
   AiProviderRequestOptions,
   AiSpeakerSuggestion,
   AiStoryAnalysisRequest,
   AiStoryAnalysisResponse,
   AiSuggestionConfidence,
 } from './types.ts';
+
+export interface ValidateAiStoryAnalysisResponseOptions {
+  readonly expectedProvider?: AiProviderId | null;
+  readonly expectedModel?: string | null;
+  readonly requireSelectableProvider?: boolean;
+}
 
 export interface RecordedAiFixture {
   readonly id: string;
@@ -16,7 +23,7 @@ export interface RecordedAiFixture {
   readonly response: AiStoryAnalysisResponse;
 }
 
-export interface FixtureAiProviderOptions {
+export interface FixtureAiProviderOptions extends ValidateAiStoryAnalysisResponseOptions {
   readonly displayName?: string;
 }
 
@@ -176,7 +183,10 @@ function validateCharacterSuggestion(value: unknown, index: number): AiCharacter
  * Validates and clones an AI story analysis response so malformed fixtures or
  * future provider payloads fail loudly with clear errors.
  */
-export function validateAiStoryAnalysisResponse(value: unknown): AiStoryAnalysisResponse {
+export function validateAiStoryAnalysisResponse(
+  value: unknown,
+  options: ValidateAiStoryAnalysisResponseOptions = {},
+): AiStoryAnalysisResponse {
   if (!value || typeof value !== 'object') {
     throw new Error('Invalid AI story analysis response: expected an object.');
   }
@@ -184,8 +194,31 @@ export function validateAiStoryAnalysisResponse(value: unknown): AiStoryAnalysis
   if (!isAiProviderId(record.provider)) {
     throw new Error('Invalid AI story analysis response: unsupported provider.');
   }
+  if (options.requireSelectableProvider && !isSelectableAiProviderId(record.provider)) {
+    throw new Error(
+      `Invalid AI story analysis response: provider "${record.provider}" is not a selectable AI provider.`,
+    );
+  }
+  if (
+    typeof options.expectedProvider === 'string' &&
+    options.expectedProvider.length > 0 &&
+    record.provider !== options.expectedProvider
+  ) {
+    throw new Error(
+      `Invalid AI story analysis response: provider mismatch (got "${record.provider}", expected "${options.expectedProvider}").`,
+    );
+  }
   if (typeof record.model !== 'string' || record.model.trim().length === 0) {
     throw new Error('Invalid AI story analysis response: model must be a non-empty string.');
+  }
+  if (
+    typeof options.expectedModel === 'string' &&
+    options.expectedModel.trim().length > 0 &&
+    record.model !== options.expectedModel
+  ) {
+    throw new Error(
+      `Invalid AI story analysis response: model mismatch (got "${record.model}", expected "${options.expectedModel}").`,
+    );
   }
   if (record.source !== 'ai') {
     throw new Error('Invalid AI story analysis response: source must be "ai".');
@@ -222,6 +255,14 @@ export function createFixtureAiProvider(
 ): AiProvider {
   const byRequestKey = new Map<string, AiStoryAnalysisResponse>();
 
+  const validationOptions: ValidateAiStoryAnalysisResponseOptions = {
+    ...(options.expectedProvider !== undefined ? { expectedProvider: options.expectedProvider } : {}),
+    ...(options.expectedModel !== undefined ? { expectedModel: options.expectedModel } : {}),
+    ...(options.requireSelectableProvider !== undefined
+      ? { requireSelectableProvider: options.requireSelectableProvider }
+      : {}),
+  };
+
   for (const fixture of fixtures) {
     if (!fixture || typeof fixture.requestKey !== 'string' || fixture.requestKey.trim().length === 0) {
       throw new Error('Recorded AI fixture must have a non-empty requestKey.');
@@ -229,7 +270,10 @@ export function createFixtureAiProvider(
     if (byRequestKey.has(fixture.requestKey)) {
       throw new Error(`Duplicate recorded AI fixture for requestKey "${fixture.requestKey}".`);
     }
-    byRequestKey.set(fixture.requestKey, validateAiStoryAnalysisResponse(fixture.response));
+    byRequestKey.set(
+      fixture.requestKey,
+      validateAiStoryAnalysisResponse(fixture.response, validationOptions),
+    );
   }
 
   return {
@@ -247,7 +291,7 @@ export function createFixtureAiProvider(
       if (!matched) {
         throw new Error(`No recorded AI fixture found for request key "${key}".`);
       }
-      return validateAiStoryAnalysisResponse(matched);
+      return validateAiStoryAnalysisResponse(matched, validationOptions);
     },
   };
 }

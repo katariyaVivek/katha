@@ -13,6 +13,7 @@ import {
   createFixtureAiProvider,
   validateAiStoryAnalysisResponse,
 } from '../src/ai/fixture-provider.ts';
+import { isSelectableAiProviderId } from '../src/ai/text-provider-catalog.ts';
 import {
   buildChapterAiAnalysisRequest,
   getTargetAddresseeQuotationsForAi,
@@ -258,9 +259,122 @@ export function splitNovelIntoChapters(novelText, options = {}) {
 }
 
 /**
+ * Parses and validates a PDNC fixture directory `manifest.json`.
+ */
+export function parsePdncFixtureManifest(rawJson, source = 'manifest.json', options = {}) {
+  assertFixtureContainsNoSecrets(rawJson);
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    throw new Error(
+      `${source}: invalid JSON (${err instanceof Error ? err.message : String(err)})`,
+    );
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`${source}: expected a JSON object`);
+  }
+  if (parsed.schemaVersion !== PDNC_FIXTURE_SCHEMA_VERSION) {
+    throw new Error(
+      `${source}: unsupported schemaVersion "${String(parsed.schemaVersion)}" (expected ${PDNC_FIXTURE_SCHEMA_VERSION})`,
+    );
+  }
+  if (!isSelectableAiProviderId(parsed.provider)) {
+    throw new Error(
+      `${source}: "provider" must be a selectable AI provider ID (got "${String(parsed.provider)}")`,
+    );
+  }
+  if (
+    typeof options.expectedProvider === 'string' &&
+    options.expectedProvider.length > 0 &&
+    parsed.provider !== options.expectedProvider
+  ) {
+    throw new Error(
+      `${source}: provider mismatch (manifest has "${parsed.provider}", expected "${options.expectedProvider}")`,
+    );
+  }
+  if (!parsed.novels || typeof parsed.novels !== 'object' || Array.isArray(parsed.novels)) {
+    throw new Error(`${source}: "novels" must be a JSON object`);
+  }
+  for (const [slug, entry] of Object.entries(parsed.novels)) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw new Error(`${source}: novels["${slug}"] must be a JSON object`);
+    }
+  }
+
+  const novelCount = Object.keys(parsed.novels).length;
+  const requireRecorded = options.requireRecorded === true;
+
+  let normalizedModel = null;
+  if (parsed.model === null) {
+    if (requireRecorded) {
+      throw new Error(
+        `${source}: "model" must be a non-empty string for recorded fixtures (found null)`,
+      );
+    }
+    if (novelCount > 0) {
+      throw new Error(`${source}: "model" must be a non-empty string when novels are recorded`);
+    }
+  } else if (typeof parsed.model === 'string' && parsed.model.trim().length > 0) {
+    normalizedModel = parsed.model;
+    if (
+      typeof options.expectedModel === 'string' &&
+      options.expectedModel.trim().length > 0 &&
+      normalizedModel !== options.expectedModel
+    ) {
+      throw new Error(
+        `${source}: model mismatch (manifest has "${normalizedModel}", expected "${options.expectedModel}")`,
+      );
+    }
+  } else {
+    throw new Error(`${source}: "model" must be a non-empty string or null`);
+  }
+
+  if (
+    parsed.recordedAt !== undefined &&
+    parsed.recordedAt !== null &&
+    (typeof parsed.recordedAt !== 'string' || parsed.recordedAt.trim().length === 0)
+  ) {
+    throw new Error(`${source}: "recordedAt" must be a non-empty string or null`);
+  }
+
+  return {
+    schemaVersion: PDNC_FIXTURE_SCHEMA_VERSION,
+    provider: parsed.provider,
+    model: normalizedModel,
+    recordedAt: parsed.recordedAt ?? null,
+    ...(typeof parsed.note === 'string' ? { note: parsed.note } : {}),
+    novels: { ...parsed.novels },
+  };
+}
+
+/**
+ * Loads and validates `<fixturesDir>/manifest.json`.
+ * Returns `null` when missing unless `options.required` is true.
+ */
+export function loadPdncFixtureManifest(fixturesDir, options = {}) {
+  const filePath = join(fixturesDir, 'manifest.json');
+  if (!existsSync(filePath)) {
+    if (options.required) {
+      throw new Error(`Missing PDNC fixture manifest "${filePath}".`);
+    }
+    return null;
+  }
+  const raw = readFileSync(filePath, 'utf8');
+  return parsePdncFixtureManifest(raw, filePath, options);
+}
+
+/**
  * Parses and validates a per-novel recorded PDNC AI fixture file.
  */
-export function parseNovelAiFixtureFile(rawJson, source = 'pdnc-ai-fixture.json', expectedSlug = null) {
+export function parseNovelAiFixtureFile(
+  rawJson,
+  source = 'pdnc-ai-fixture.json',
+  expectedSlug = null,
+  options = {},
+) {
   assertFixtureContainsNoSecrets(rawJson);
 
   let parsed;
@@ -292,6 +406,14 @@ export function parseNovelAiFixtureFile(rawJson, source = 'pdnc-ai-fixture.json'
     throw new Error(`${source}: "chapters" must be an array`);
   }
 
+  const provenanceOptions = {
+    expectedProvider: options.expectedProvider ?? null,
+    expectedModel: options.expectedModel ?? null,
+    requireSelectableProvider: options.requireSelectableProvider ?? true,
+  };
+  let consistentProvider = null;
+  let consistentModel = null;
+
   const chapters = parsed.chapters.map((entry, index) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw new Error(`${source}: chapters[${index}] must be an object`);
@@ -308,7 +430,27 @@ export function parseNovelAiFixtureFile(rawJson, source = 'pdnc-ai-fixture.json'
     if (typeof entry.requestKey !== 'string' || entry.requestKey.trim().length === 0) {
       throw new Error(`${source}: chapters[${index}].requestKey must be a non-empty string`);
     }
-    const validatedResponse = validateAiStoryAnalysisResponse(entry.response);
+    let validatedResponse;
+    try {
+      validatedResponse = validateAiStoryAnalysisResponse(entry.response, provenanceOptions);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(`${source}: chapters[${index}]: ${reason}`);
+    }
+    if (consistentProvider === null) {
+      consistentProvider = validatedResponse.provider;
+    } else if (validatedResponse.provider !== consistentProvider) {
+      throw new Error(
+        `${source}: chapters[${index}] provider mismatch (got "${validatedResponse.provider}", expected "${consistentProvider}" to match earlier chapters)`,
+      );
+    }
+    if (consistentModel === null) {
+      consistentModel = validatedResponse.model;
+    } else if (validatedResponse.model !== consistentModel) {
+      throw new Error(
+        `${source}: chapters[${index}] model mismatch (got "${validatedResponse.model}", expected "${consistentModel}" to match earlier chapters)`,
+      );
+    }
     return {
       id: entry.id,
       novel: entry.novel,
@@ -367,13 +509,13 @@ export function hasRecordedPdncFixtures(fixturesDir) {
  * Loads recorded AI fixtures for one PDNC novel from `<fixturesDir>/<slug>.json`.
  * Returns `null` when no fixture file exists for that novel.
  */
-export function loadNovelAiFixtures(fixturesDir, slug) {
+export function loadNovelAiFixtures(fixturesDir, slug, options = {}) {
   const filePath = join(fixturesDir, `${slug}.json`);
   if (!existsSync(filePath)) {
     return null;
   }
   const raw = readFileSync(filePath, 'utf8');
-  return parseNovelAiFixtureFile(raw, filePath, slug);
+  return parseNovelAiFixtureFile(raw, filePath, slug, options);
 }
 
 /**
@@ -424,8 +566,13 @@ export function writePdncFixtureManifest(fixturesDir, manifest, options = {}) {
  * Creates a deterministic offline `AiProvider` backed by the recorded fixtures
  * for a single PDNC novel. Returns `null` when no fixtures exist for that novel.
  */
-export function createPdncFixtureProviderForNovel(fixturesDir, slug) {
-  const loaded = loadNovelAiFixtures(fixturesDir, slug);
+export function createPdncFixtureProviderForNovel(fixturesDir, slug, options = {}) {
+  const provenanceOptions = {
+    expectedProvider: options.expectedProvider ?? null,
+    expectedModel: options.expectedModel ?? null,
+    requireSelectableProvider: options.requireSelectableProvider ?? true,
+  };
+  const loaded = loadNovelAiFixtures(fixturesDir, slug, provenanceOptions);
   if (!loaded || loaded.chapters.length === 0) {
     return null;
   }
@@ -439,6 +586,7 @@ export function createPdncFixtureProviderForNovel(fixturesDir, slug) {
 
   return createFixtureAiProvider(fixtures, {
     displayName: `Recorded PDNC Fixture (${slug})`,
+    ...provenanceOptions,
   });
 }
 

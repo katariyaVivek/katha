@@ -131,4 +131,51 @@ describe('RecordedFixtureAiProvider', () => {
       }),
     ).toThrow(/quoteId must be a non-empty string/);
   });
+
+  it('enforces optional selectable provider, expectedProvider, and expectedModel provenance constraints without breaking synthetic fixtures', () => {
+    const syntheticResponse = SAMPLE_FIXTURES[0]!.response;
+    expect(syntheticResponse.provider).toBe('fixture');
+
+    // Backward compatible: synthetic 'fixture' passes when requireSelectableProvider is not enabled
+    expect(validateAiStoryAnalysisResponse(syntheticResponse).provider).toBe('fixture');
+
+    // Rejects synthetic 'fixture' when requireSelectableProvider is true
+    expect(() =>
+      validateAiStoryAnalysisResponse(syntheticResponse, { requireSelectableProvider: true }),
+    ).toThrow(/not a selectable AI provider/);
+    expect(() =>
+      createFixtureAiProvider(SAMPLE_FIXTURES, { requireSelectableProvider: true }),
+    ).toThrow(/not a selectable AI provider/);
+
+    const validAnthropicResponse = {
+      provider: 'anthropic' as const,
+      model: 'claude-sonnet-5-6',
+      source: 'ai' as const,
+      speakerSuggestions: [],
+      characterSuggestions: [],
+    };
+
+    expect(
+      validateAiStoryAnalysisResponse(validAnthropicResponse, {
+        requireSelectableProvider: true,
+        expectedProvider: 'anthropic',
+        expectedModel: 'claude-sonnet-5-6',
+      }),
+    ).toEqual(validAnthropicResponse);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse(validAnthropicResponse, {
+        requireSelectableProvider: true,
+        expectedProvider: 'openai',
+      }),
+    ).toThrow(/provider mismatch \(got "anthropic", expected "openai"\)/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse(validAnthropicResponse, {
+        requireSelectableProvider: true,
+        expectedProvider: 'anthropic',
+        expectedModel: 'claude-haiku-4-5',
+      }),
+    ).toThrow(/model mismatch \(got "claude-sonnet-5-6", expected "claude-haiku-4-5"\)/);
+  });
 });
