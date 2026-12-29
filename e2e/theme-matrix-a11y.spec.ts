@@ -1230,4 +1230,101 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
       await expect(heading).toHaveAttribute('aria-expanded', 'false');
     }
   });
+
+  test('highlight note input placeholder uses var(--muted) with opacity 1 and >= 4.5:1 contrast across light, sepia, dark, and high-contrast themes', async ({
+    page,
+  }) => {
+    const explicitThemes = THEME_MATRIX_MODES.filter((mode) => mode.theme !== undefined);
+
+    const parseRgba = (cssColor: string): [number, number, number, number] => {
+      const match = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/.exec(cssColor);
+      if (!match) {
+        throw new Error(`Expected rgb()/rgba() color, got "${cssColor}"`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+    };
+
+    const compositeOver = (
+      [fr, fg, fb, fa]: [number, number, number, number],
+      [br, bg, bb]: [number, number, number, number],
+      opacity = 1,
+    ): [number, number, number] => {
+      const alpha = Math.max(0, Math.min(1, fa * opacity));
+      return [fr * alpha + br * (1 - alpha), fg * alpha + bg * (1 - alpha), fb * alpha + bb * (1 - alpha)];
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (channel: number): number => {
+        const srgb = channel / 255;
+        return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const compositedContrastRatio = (fgCss: string, bgCss: string, opacity = 1): number => {
+      const bg = parseRgba(bgCss);
+      const fg = compositeOver(parseRgba(fgCss), bg, opacity);
+      const l1 = relativeLuminance(fg);
+      const l2 = relativeLuminance([bg[0], bg[1], bg[2]]);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const resolveTokenRgb = async (tokenName: string): Promise<string> =>
+      page.evaluate((token) => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(${token})`;
+        document.body.appendChild(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      }, tokenName);
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'highlight-placeholder-contrast-matrix.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    await page.locator('#notes-toggle').click();
+    await expect(page.locator('#notes-panel')).toBeVisible();
+    await page.locator('#notes-tab-highlights').click();
+    await expect(page.locator('#notes-tab-highlights')).toHaveAttribute('aria-selected', 'true');
+
+    const noteInput = page.locator('#highlight-note-input');
+    await expect(noteInput).toBeVisible();
+
+    for (const mode of explicitThemes) {
+      await applyThemeMatrixMode(page, mode);
+
+      const expectedMuted = await resolveTokenRgb('--muted');
+      const { placeholderColor, placeholderOpacity, backgroundColor } = await noteInput.evaluate((el) => {
+        const inputStyle = getComputedStyle(el);
+        const placeholderStyle = getComputedStyle(el, '::placeholder');
+        return {
+          placeholderColor: placeholderStyle.color,
+          placeholderOpacity: Number.parseFloat(placeholderStyle.opacity || '1'),
+          backgroundColor: inputStyle.backgroundColor,
+        };
+      });
+
+      expect(
+        placeholderColor,
+        `expected #highlight-note-input::placeholder color in ${mode.name} to match var(--muted)`,
+      ).toBe(expectedMuted);
+      expect(
+        placeholderOpacity,
+        `expected #highlight-note-input::placeholder opacity in ${mode.name} to be 1`,
+      ).toBe(1);
+
+      const ratio = compositedContrastRatio(placeholderColor, backgroundColor, placeholderOpacity);
+      expect(
+        ratio,
+        `expected #highlight-note-input::placeholder contrast in ${mode.name} (${placeholderColor} on ${backgroundColor}) to be >= 4.5:1`,
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
 });
