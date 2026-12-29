@@ -938,6 +938,191 @@ describe("Who's who panel", () => {
     expect(dom.getActiveElement()).toBe(panel.heading as unknown as StubElement);
   });
 
+  it('preserves keyboard focus in Map view across AI character removals, undo-merge, connection removals, last-character removal, and non-destructive re-renders', () => {
+    const dom = installStubDom();
+    const onSelectAppearance = vi.fn();
+    let characters: WhosWhoCharacter[] = [
+      {
+        id: 'char-1',
+        mainName: 'Clara Vance',
+        aliases: [],
+        source: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 60,
+        mentionCount: 5,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 60, sectionTitle: 'Chapter 1' },
+        relations: [
+          {
+            targetCharacterId: 'char-2',
+            targetName: 'Captain Rowan',
+            kind: 'talks-to',
+            label: 'talks to',
+            count: 2,
+            evidenceOffset: 10,
+            passage: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+          },
+          {
+            targetCharacterId: 'char-2',
+            targetName: 'Captain Rowan',
+            kind: 'explicit',
+            label: 'ally of',
+            count: 1,
+            evidenceOffset: 20,
+            source: 'ai',
+            passage: { sectionIndex: 0, characterOffset: 20, sectionTitle: 'Chapter 1' },
+          },
+          {
+            targetCharacterId: 'char-3',
+            targetName: 'Mira Solis',
+            kind: 'explicit',
+            label: 'sister of',
+            count: 1,
+            evidenceOffset: 30,
+            source: 'ai',
+            passage: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+          },
+        ],
+      },
+      {
+        id: 'char-2',
+        mainName: 'Captain Rowan',
+        aliases: ['Rowan'],
+        aiMergedFrom: ['char-rowan-alt'],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 80,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 80, sectionTitle: 'Chapter 1' },
+      },
+      {
+        id: 'char-3',
+        mainName: 'Mira Solis',
+        aliases: [],
+        source: 'ai',
+        firstAppearanceOffset: 25,
+        lastAppearanceOffset: 90,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 0, characterOffset: 25, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 90, sectionTitle: 'Chapter 1' },
+      },
+    ];
+
+    const panel = createWhosWhoPanel({
+      onSelectAppearance,
+      onRemoveAiCharacter(character) {
+        characters = characters.filter((c) => c.id !== character.id);
+        panel.setCharacters(characters);
+      },
+      onUndoAiMerge(character) {
+        characters = characters.map((c) => {
+          if (c.id !== character.id) return c;
+          const { aiMergedFrom: _m, ...rest } = c;
+          return rest;
+        });
+        panel.setCharacters(characters);
+      },
+      onRemoveAiRelation(character, relation) {
+        characters = characters.map((c) =>
+          c.id === character.id
+            ? { ...c, relations: (c.relations ?? []).filter((r) => r !== relation) }
+            : c,
+        );
+        panel.setCharacters(characters);
+      },
+    });
+
+    panel.setHidden(false);
+    panel.setActiveTab('map');
+    panel.setCharacters(characters);
+
+    const mapListEl = panel.mapList as unknown as StubElement;
+    const findMapBtn = (label: string): StubElement =>
+      findElementsByTag(mapListEl, 'BUTTON').find((b) => b.attributes['aria-label'] === label)!;
+
+    // 1. Non-destructive re-render preserves focus on Remove AI character button
+    const removeClaraBtn = findMapBtn('Remove AI character Clara Vance from map');
+    removeClaraBtn.focus();
+    characters = characters.map((c) => (c.id === 'char-3' ? { ...c, mentionCount: 3 } : c));
+    panel.setCharacters(characters);
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Remove AI character Clara Vance from map');
+    expect(dom.getActiveElement()).not.toBe(removeClaraBtn);
+
+    // 2. Non-destructive re-render preserves focus on Undo merge button
+    const undoRowanBtn = findMapBtn('Undo AI merge for Captain Rowan');
+    undoRowanBtn.focus();
+    characters = characters.map((c) => (c.id === 'char-3' ? { ...c, mentionCount: 2 } : c));
+    panel.setCharacters(characters);
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Undo AI merge for Captain Rowan');
+    expect(dom.getActiveElement()).not.toBe(undoRowanBtn);
+
+    // 3. Non-destructive re-render preserves focus on index-aligned Remove AI connection button (index 1, after non-AI index 0)
+    const removeAllyRelBtn = findElementsByTag(mapListEl, 'BUTTON').find((b) =>
+      b.attributes['aria-label']?.startsWith('Remove AI connection Ally of Captain Rowan'),
+    )!;
+    removeAllyRelBtn.focus();
+    characters = characters.map((c) => (c.id === 'char-3' ? { ...c, mentionCount: 3 } : c));
+    panel.setCharacters(characters);
+    expect(dom.getActiveElement()?.attributes['aria-label']).toMatch(
+      /^Remove AI connection Ally of Captain Rowan/,
+    );
+    expect(dom.getActiveElement()).not.toBe(removeAllyRelBtn);
+
+    // 4. Removing an AI connection shifts the next AI connection into the same index and focuses its Remove button
+    const removeAllyRelBtn2 = dom.getActiveElement()!;
+    removeAllyRelBtn2.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.attributes['aria-label']).toMatch(
+      /^Remove AI connection Sister of Mira Solis/,
+    );
+
+    // 5. Removing the last AI connection at that index falls back to the character's map heading
+    const removeSisterRelBtn = dom.getActiveElement()!;
+    removeSisterRelBtn.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.tagName).toBe('H4');
+    expect(collectText(dom.getActiveElement()!)).toBe('Clara Vance');
+
+    // 6. Undo merge in Map view falls back to the character's map heading
+    const undoRowanBtn2 = findMapBtn('Undo AI merge for Captain Rowan');
+    undoRowanBtn2.focus();
+    undoRowanBtn2.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.tagName).toBe('H4');
+    expect(collectText(dom.getActiveElement()!)).toBe('Captain Rowan');
+
+    // 7. Removing a non-final AI character (row 0) falls back to the next remaining row's map heading
+    const removeClaraBtn2 = findMapBtn('Remove AI character Clara Vance from map');
+    removeClaraBtn2.focus();
+    removeClaraBtn2.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.tagName).toBe('H4');
+    expect(collectText(dom.getActiveElement()!)).toBe('Captain Rowan');
+
+    // 8. Removing the final row in a multi-row map list clamps rowIndex to the previous row's map heading
+    const removeMiraBtn = findMapBtn('Remove AI character Mira Solis from map');
+    removeMiraBtn.focus();
+    removeMiraBtn.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()?.tagName).toBe('H4');
+    expect(collectText(dom.getActiveElement()!)).toBe('Captain Rowan');
+
+    // 9. Removing the last remaining AI character via Map Remove button focuses panel.heading
+    characters = [
+      {
+        id: 'char-last',
+        mainName: 'Last AI Character',
+        aliases: [],
+        source: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 10,
+        mentionCount: 1,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+      },
+    ];
+    panel.setCharacters(characters);
+    const removeLastBtn = findMapBtn('Remove AI character Last AI Character from map');
+    removeLastBtn.focus();
+    removeLastBtn.listeners.click?.[0]?.({});
+    expect(dom.getActiveElement()).toBe(panel.heading as unknown as StubElement);
+  });
+
   it('announces loading via a polite status region and keeps #whos-who-empty inside the active visible tabpanel', () => {
     installStubDom();
     const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });

@@ -47,12 +47,15 @@ function createReflowableWithExternalLinkEpub(): Buffer {
 </html>`;
 
   const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
   <head><title>Chapter 1</title></head>
   <body>
     <h1>Chapter 1: Fog at the Pier</h1>
     <p id="opening">The harbor bells rang softly across the water at dusk. A warm lantern glowed above the pier.</p>
-    <p>See the <a id="ext-link" href="https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links">EPUB specification</a> for details.</p>
+    <p>See the <a id="ext-link" href="https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links">EPUB specification</a> for details.<a id="fn-ref" href="#fn1" epub:type="noteref">[1]</a></p>
+    <aside id="fn1" epub:type="footnote">
+      <p>Harbor log footnote: the bronze bells were cast in 1882 with heavy oak yokes and rang every half-hour across the outer breakwater whenever coastal fog rolled in.</p>
+    </aside>
   </body>
 </html>`;
 
@@ -398,10 +401,62 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       expect(dialogMetrics.scrollWidth).toBeLessThanOrEqual(640);
       expect(dialogMetrics.viewportBottom).toBeLessThanOrEqual(360);
       expect(dialogMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
+      const extDialogGeometry = await page.evaluate(() => {
+        const dialog = document.getElementById('external-link-dialog');
+        const body = document.getElementById('external-link-dialog-body');
+        const actions = dialog?.querySelector<HTMLElement>('.external-link-dialog-actions');
+        if (!dialog || !body || !actions) {
+          throw new Error('Expected external link dialog, body, and actions to be present');
+        }
+        const dialogRect = dialog.getBoundingClientRect();
+        const bodyRect = body.getBoundingClientRect();
+        const actionsRect = actions.getBoundingClientRect();
+        return {
+          dialogTop: dialogRect.top,
+          dialogBottom: dialogRect.bottom,
+          bodyHeight: bodyRect.height,
+          actionsTop: actionsRect.top,
+          actionsBottom: actionsRect.bottom,
+        };
+      });
+      expect(extDialogGeometry.dialogTop).toBeGreaterThanOrEqual(0);
+      expect(extDialogGeometry.dialogBottom).toBeLessThanOrEqual(360);
+      expect(extDialogGeometry.actionsTop).toBeGreaterThanOrEqual(extDialogGeometry.dialogTop);
+      expect(extDialogGeometry.actionsBottom).toBeLessThanOrEqual(extDialogGeometry.dialogBottom);
+      expect(extDialogGeometry.actionsBottom).toBeLessThanOrEqual(360);
+      expect(extDialogGeometry.bodyHeight).toBeGreaterThan(28);
       await runAxeScan(page, testInfo, '640x360 external link dialog');
 
       await page.locator('#external-link-cancel-button').click();
       await expect(page.locator('#external-link-dialog')).toBeHidden();
+
+      // 3b. Footnote dialog open
+      await chapterFrame.locator('#fn-ref').click();
+      await expect(page.locator('#footnote-dialog')).toBeVisible();
+      const footnoteMetrics = await measureReaderLayout(page);
+      expect(footnoteMetrics.scrollWidth).toBeLessThanOrEqual(640);
+      expect(footnoteMetrics.viewportBottom).toBeLessThanOrEqual(360);
+      expect(footnoteMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
+      const footnoteDialogGeometry = await page.evaluate(() => {
+        const dialog = document.getElementById('footnote-dialog');
+        const body = document.getElementById('footnote-dialog-body');
+        if (!dialog || !body) {
+          throw new Error('Expected footnote dialog and body to be present');
+        }
+        const dialogRect = dialog.getBoundingClientRect();
+        const bodyRect = body.getBoundingClientRect();
+        return {
+          dialogTop: dialogRect.top,
+          dialogBottom: dialogRect.bottom,
+          bodyHeight: bodyRect.height,
+        };
+      });
+      expect(footnoteDialogGeometry.dialogTop).toBeGreaterThanOrEqual(0);
+      expect(footnoteDialogGeometry.dialogBottom).toBeLessThanOrEqual(360);
+      expect(footnoteDialogGeometry.bodyHeight).toBeGreaterThan(28);
+
+      await page.locator('#footnote-close-button').click();
+      await expect(page.locator('#footnote-dialog')).toBeHidden();
 
       // 4. Fixed-layout portrait EPUB in landscape 640x360 -> orientation banner + zoom controls
       await page.locator('#back-to-library').click();
