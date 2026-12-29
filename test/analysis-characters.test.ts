@@ -1003,4 +1003,119 @@ describe('no-spoiler property for character discovery', () => {
     expect(merged).toBeDefined();
     expect(allNamesOf(merged!).has('arthur hale')).toBe(true);
   });
+
+  it('requires a valid vocative boundary and rejects spatial prepositions, articles, and determiners inside quotes', () => {
+    const text = [
+      '"We stayed in Valoria, then travelled from Valoria, and admired the Valoria, near a Valoria, beyond this Valoria," said Clara Vance.',
+      '"Zorina, bring the lantern!" called Clara Vance.',
+      '"Come quickly, Zorina, before the tide turns," she added.',
+      '"Oh Kestrel, wait by the gate!" cried Clara Vance.',
+      '"Dear Kestrel, keep the ledger safe," murmured Clara Vance.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const names = new Set(characters.flatMap((c) => Array.from(allNamesOf(c))));
+
+    expect(names.has('clara vance')).toBe(true);
+    expect(names.has('zorina')).toBe(true);
+    expect(names.has('kestrel')).toBe(true);
+    expect(names.has('valoria')).toBe(false);
+  });
+
+  it('requires corroboration and spatial guards for untitled multi-word names without a known given name', () => {
+    const text = [
+      'Clara Vance stayed in Cresthaven Ridge and wrote postcards from Cresthaven Ridge.',
+      'She also walked past the Cresthaven Ridge and visited Hotel Astoria twice.',
+      'At dusk, Hotel Astoria glowed above Boulevard Montclair while Boulevard Montclair emptied.',
+      'Meanwhile, Zorina Valen appeared in a footnote, and Zorina Valen was listed on a plaque.',
+      'Across the square, Tamsin Rowan walked past the pier.',
+      'Later, Tamsin Rowan smiled and greeted Clara Vance.',
+      'Nearby, Bramwell Halstead stood with his sister, Maren Halstead.',
+      'Bramwell Halstead nodded while Maren Halstead opened the satchel.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const names = new Set(characters.flatMap((c) => Array.from(allNamesOf(c))));
+
+    expect(names.has('clara vance')).toBe(true);
+    expect(names.has('tamsin rowan')).toBe(true);
+    expect(names.has('bramwell halstead')).toBe(true);
+    expect(names.has('maren halstead')).toBe(true);
+
+    expect(names.has('cresthaven ridge')).toBe(false);
+    expect(names.has('hotel astoria')).toBe(false);
+    expect(names.has('boulevard montclair')).toBe(false);
+    expect(names.has('zorina valen')).toBe(false);
+  });
+
+  it('rejects non-speaking copular/auxiliary role phrases while promoting speaking and action-bearing role characters', () => {
+    const text = [
+      'The butler was tall and the butler had a silver tray.',
+      'The butler would wait near the stairs and the butler could hear the clock.',
+      'The servant was quiet and the servant had a lantern.',
+      'Meanwhile, the gardener walked through the courtyard.',
+      'The gardener paused by the fountain and looked toward the gate.',
+      '"Hold the door," said the coachman.',
+      'The coachman waited beside the carriage.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const names = new Set(characters.flatMap((c) => Array.from(allNamesOf(c))));
+
+    expect(names.has('the butler')).toBe(false);
+    expect(names.has('the servant')).toBe(false);
+    expect(names.has('the gardener')).toBe(true);
+    expect(names.has('the coachman')).toBe(true);
+  });
+
+  it('preserves strict causal prefix monotonicity across tightened vocative, multi-word, and role-phrase gates', () => {
+    const segments = [
+      '"We stayed in Valoria, near the Valoria," said Clara Vance. ',
+      'The butler was silent and the butler had a tray. ',
+      'Zorina Valen appeared on a notice, and Zorina Valen appeared on a ledger. ',
+      '"Zorina, bring the map!" called Clara Vance. ',
+      'Soon Zorina Valen walked into the hall and smiled. ',
+      '"Dinner is served," said the butler. ',
+      'The butler bowed and left the parlor.',
+    ];
+
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefix = fullText.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+
+      for (const prefixChar of prefixResult.characters) {
+        expect(prefixChar.firstAppearanceOffset).toBeLessThan(prefix.length);
+        expect(prefixChar.lastAppearanceOffset).toBeLessThan(prefix.length);
+
+        const fullChar = fullById.get(prefixChar.id);
+        expect(fullChar, `missing ${prefixChar.id} (${prefixChar.mainName}) in full result`).toBeDefined();
+        expect(fullChar!.firstAppearanceOffset).toBe(prefixChar.firstAppearanceOffset);
+        expect(fullChar!.lastAppearanceOffset).toBeGreaterThanOrEqual(prefixChar.lastAppearanceOffset);
+        expect(fullChar!.mentionCount).toBeGreaterThanOrEqual(prefixChar.mentionCount);
+        for (const name of allNamesOf(prefixChar)) {
+          expect(allNamesOf(fullChar!).has(name)).toBe(true);
+        }
+      }
+    }
+
+    // Confirm non-speaking butler was not promoted before speaking, then promoted once speaking
+    const beforeButlerSpoke = segments.slice(0, 5).join('');
+    const beforeNames = new Set(
+      discoverCharacters(beforeButlerSpoke).flatMap((c) => Array.from(allNamesOf(c))),
+    );
+    expect(beforeNames.has('the butler')).toBe(false);
+    expect(beforeNames.has('valoria')).toBe(false);
+
+    const fullNames = new Set(
+      fullResult.characters.flatMap((c) => Array.from(allNamesOf(c))),
+    );
+    expect(fullNames.has('the butler')).toBe(true);
+    expect(fullNames.has('valoria')).toBe(false);
+  });
 });
