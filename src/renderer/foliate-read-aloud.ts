@@ -411,7 +411,11 @@ export function createReadAloudHighlightController(
       // Non-fatal: keep highlight visible even if scroll-into-view fails in minimal DOM environments
     }
 
-    if (token !== highlightToken || isClosed()) {
+    if (token !== highlightToken) {
+      return false;
+    }
+
+    if (isClosed()) {
       clearHighlightInternal();
       return false;
     }
