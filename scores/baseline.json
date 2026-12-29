@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.639627,
+    "value": 0.641001,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.632182,
+    "value": 0.633681,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -36,7 +36,7 @@
     "better": "higher"
   },
   "pdnc.characterRecall": {
-    "value": 0.666938,
+    "value": 0.667752,
     "better": "higher"
   },
   "pdnc.characterRecall.dev": {
@@ -44,43 +44,43 @@
     "better": "higher"
   },
   "pdnc.characterRecall.heldOut": {
-    "value": 0.635135,
+    "value": 0.63964,
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.34969,
+    "value": 0.353053,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.334412,
+    "value": 0.337983,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
-    "value": 0.465306,
+    "value": 0.465863,
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.458814,
+    "value": 0.461894,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.447017,
+    "value": 0.450196,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
-    "value": 0.537116,
+    "value": 0.539093,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.444561,
+    "value": 0.460948,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.453723,
+    "value": 0.470995,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
-    "value": 0.354717,
+    "value": 0.362264,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
@@ -88,7 +88,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
-    "value": 0.444183,
+    "value": 0.449364,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
@@ -108,7 +108,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Emma": {
-    "value": 0.622097,
+    "value": 0.623352,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
@@ -116,19 +116,19 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
-    "value": 0.628166,
+    "value": 0.629317,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.MansfieldPark": {
-    "value": 0.60242,
+    "value": 0.625756,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NightAndDay": {
-    "value": 0.758489,
+    "value": 0.759445,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NorthangerAbbey": {
-    "value": 0.647268,
+    "value": 0.653207,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.OliverTwist": {
@@ -144,7 +144,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.SenseAndSensibility": {
-    "value": 0.661751,
+    "value": 0.662673,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {

@@ -1248,4 +1248,136 @@ describe('no-spoiler property for character discovery', () => {
     expect(beaumont).toHaveLength(1);
     expect(valois).toHaveLength(1);
   });
+
+  it('keeps distinct Mrs. <HusbandGiven> <Surname> wives and matriarch Mrs. <Surname> separate', () => {
+    const text = [
+      'Mrs. Mercer welcomed the guests into the drawing room and Mrs. Mercer rang for tea.',
+      'Mrs. Julian Mercer arrived from London, and Mrs. Julian Mercer removed her gloves.',
+      'Mrs. Arthur Mercer followed behind her, and Mrs. Arthur Mercer smiled at the fire.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const matriarch = chars.find((c) => allNamesOf(c).has('mrs. mercer'));
+    const julianWife = chars.find((c) => allNamesOf(c).has('mrs. julian mercer'));
+    const arthurWife = chars.find((c) => allNamesOf(c).has('mrs. arthur mercer'));
+
+    expect(matriarch).toBeDefined();
+    expect(julianWife).toBeDefined();
+    expect(arthurWife).toBeDefined();
+    expect(new Set([matriarch!.id, julianWife!.id, arthurWife!.id]).size).toBe(3);
+  });
+
+  it('keeps promoted untitled full names separate from Mrs. and military titles while preserving sole-wife merges', () => {
+    // 1. Mother (Mrs. Vance) and daughter (Nora Vance) introduced by full name stay separate when they interact
+    const motherDaughter = [
+      'Nora Vance opened the garden gate and Nora Vance waved to the carriage.',
+      'Nora Vance greeted Mrs. Vance on the steps, and Mrs. Vance handed Nora Vance a basket.',
+      'Later, Mrs. Vance spoke softly in the hall.',
+    ].join(' ');
+    const mdChars = discoverCharacters(motherDaughter);
+    const nora = mdChars.find((c) => allNamesOf(c).has('nora vance'));
+    const mrsVance = mdChars.find((c) => allNamesOf(c).has('mrs. vance'));
+    expect(nora).toBeDefined();
+    expect(mrsVance).toBeDefined();
+    expect(nora!.id).not.toBe(mrsVance!.id);
+
+    // 2. Untitled son (Arthur Sterling) and military father (Colonel Sterling) stay separate when distinct
+    const militaryFamily = [
+      'Arthur Sterling arrived at the station and Arthur Sterling checked his watch.',
+      'Arthur Sterling greeted Colonel Sterling at the platform, and Colonel Sterling nodded.',
+      'Later, Colonel Sterling read the telegram aloud.',
+    ].join(' ');
+    const milChars = discoverCharacters(militaryFamily);
+    const arthur = milChars.find((c) => allNamesOf(c).has('arthur sterling'));
+    const colonel = milChars.find((c) => allNamesOf(c).has('colonel sterling'));
+    expect(arthur).toBeDefined();
+    expect(colonel).toBeDefined();
+    expect(arthur!.id).not.toBe(colonel!.id);
+
+    // 3. Negative case: sole female character with surname (Elena Haldane + Mrs. Haldane, never distinct) still merges via Pass 3
+    const soleWife = [
+      'Elena Haldane entered the library and Elena Haldane lit the lamp.',
+      'The next morning, Mrs. Haldane wrote a letter and Mrs. Haldane sealed the envelope.',
+    ].join(' ');
+    const swChars = discoverCharacters(soleWife);
+    const elena = swChars.find((c) => allNamesOf(c).has('elena haldane'));
+    const mrsHaldane = swChars.find((c) => allNamesOf(c).has('mrs. haldane'));
+    expect(elena).toBeDefined();
+    expect(mrsHaldane).toBeDefined();
+    expect(elena!.id).toBe(mrsHaldane!.id);
+  });
+
+  it('prevents untitled diminutives from merging into Sir <Given> while allowing exact matches and Lord <Given> diminutives', () => {
+    const text = [
+      'Sir Samuel Novak stood by the hearth and Sir Samuel Novak addressed the assembly.',
+      'Sir Samuel frowned while Samuel signed the ledger.',
+      'Across the hall, Sam laughed loudly and Sam Novak poured the wine.',
+      'Sam Novak walked outside while Sam whistled.',
+      'Meanwhile, Lord Robert Sterling entered the gallery and Lord Robert Sterling bowed.',
+      'Bob smiled at the portrait and Bob adjusted his coat.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const sirSamuel = chars.find((c) => allNamesOf(c).has('sir samuel novak'));
+    const samNovak = chars.find((c) => allNamesOf(c).has('sam novak'));
+    const lordRobert = chars.find((c) => allNamesOf(c).has('lord robert sterling'));
+
+    expect(sirSamuel).toBeDefined();
+    expect(samNovak).toBeDefined();
+    expect(sirSamuel!.id).not.toBe(samNovak!.id);
+    expect(allNamesOf(sirSamuel!).has('samuel')).toBe(true);
+    expect(allNamesOf(sirSamuel!).has('sam')).toBe(false);
+    expect(allNamesOf(samNovak!).has('sam')).toBe(true);
+
+    // Negative case: courtesy peer "Lord Robert Sterling" still merges with diminutive "Bob"
+    expect(lordRobert).toBeDefined();
+    expect(allNamesOf(lordRobert!).has('bob')).toBe(true);
+  });
+
+  it('prevents female titles and full names from absorbing promoted bare surnames while preserving known given-name titles and causal prefix invariance', () => {
+    const seg1 = [
+      'Haldane stepped onto the quay and Haldane shouted to the crew.',
+      'Haldane checked the rigging before Mrs. Haldane arrived at the pier.',
+      'Mrs. Haldane spoke quietly while Miss Clara Haldane watched the harbor.',
+      'Miss Clara Haldane adjusted her scarf.',
+    ].join(' ');
+    const seg2 = [
+      ' Later, Sir Arthur Mercer arrived early and Sir Arthur Mercer inspected the library.',
+      ' Lady Mercer greeted the guests and Lady Mercer poured tea.',
+      ' Mercer waited in the courtyard while Mercer examined the carriage.',
+      ' Nearby, Miss Nora smiled at the window and Nora opened the shutters.',
+    ].join('');
+
+    const fullChars = discoverCharacters(seg1 + seg2);
+
+    // Promoted bare surname "Haldane" is not absorbed by "Mrs. Haldane" or "Miss Clara Haldane"
+    const haldane = fullChars.find((c) => allNamesOf(c).has('haldane'));
+    const mrsHaldane = fullChars.find((c) => allNamesOf(c).has('mrs. haldane'));
+    const claraHaldane = fullChars.find((c) => allNamesOf(c).has('miss clara haldane'));
+    expect(haldane).toBeDefined();
+    expect(mrsHaldane).toBeDefined();
+    expect(claraHaldane).toBeDefined();
+    expect(haldane!.id).not.toBe(mrsHaldane!.id);
+    expect(haldane!.id).not.toBe(claraHaldane!.id);
+
+    // Surname-only "Lady Mercer" does not hijack bare surname "Mercer" as a given name when a male relative exists
+    const ladyMercer = fullChars.find((c) => allNamesOf(c).has('lady mercer'));
+    const sirArthurMercer = fullChars.find((c) => allNamesOf(c).has('sir arthur mercer'));
+    expect(ladyMercer).toBeDefined();
+    expect(sirArthurMercer).toBeDefined();
+    expect(ladyMercer!.id).not.toBe(sirArthurMercer!.id);
+    expect(allNamesOf(ladyMercer!).has('mercer')).toBe(false);
+    expect(allNamesOf(sirArthurMercer!).has('mercer')).toBe(true);
+
+    // Negative case: known given name "Miss Nora" still merges with bare "Nora"
+    const nora = fullChars.filter((c) => allNamesOf(c).has('miss nora') || allNamesOf(c).has('nora'));
+    expect(nora).toHaveLength(1);
+
+    // Causal prefix invariance: prefix characters in seg1 remain unchanged when seg2 is appended
+    const prefixChars = discoverCharacters(seg1);
+    for (const pChar of prefixChars) {
+      const match = fullChars.find((c) => c.id === pChar.id);
+      expect(match).toEqual(pChar);
+    }
+  });
 });
