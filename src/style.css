@@ -5558,6 +5558,17 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     outline: 2px solid Highlight;
     outline-offset: 3px;
   }
+  .ai-subsection-heading::after {
+    color: ButtonText;
+    background: ButtonFace;
+    border: 1.5px solid ButtonText;
+  }
+  .ai-subsection-heading[aria-expanded='true']::after {
+    color: HighlightText;
+    background: Highlight;
+    background: rgb(from Highlight r g b / 1);
+    border: 1.5px solid HighlightText;
+  }
   .button[aria-pressed='mixed'],
   .button[aria-pressed='mixed']:hover:not(:disabled) {
     forced-color-adjust: none;
