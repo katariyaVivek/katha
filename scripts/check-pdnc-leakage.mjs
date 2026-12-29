@@ -21,7 +21,7 @@ export const DEFAULT_EXCLUDED_PATHS = Object.freeze([
   'e2e/scores/',
 ]);
 
-export const DEFAULT_STRICT_PATH_PREFIXES = Object.freeze(['src/analysis/']);
+export const DEFAULT_STRICT_PATH_PREFIXES = Object.freeze(['src/analysis/', 'src/ai/']);
 
 export const STRICT_DATA_EXTENSIONS = Object.freeze([
   '.json',

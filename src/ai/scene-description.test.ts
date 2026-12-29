@@ -72,7 +72,7 @@ describe('buildSceneDescription', () => {
       '\n\nSuddenly Admiral Thorne betrayed the crew and revealed the hidden treasure map!',
       ' SPOILER_TOKEN_ALPHA_9999 Captain Rowan was actually the missing prince all along.',
       '\n\nChapter 99: Epilogue\n\nEveryone returned to Zylphoria with the emerald crown.',
-      '!!!??? Final twist: Clara Vance had been the lighthouse keeper for twenty years.',
+      '!!!??? Final reveal: Clara Vance had been the lighthouse keeper for twenty years.',
     ];
 
     // Check across every sentence/paragraph/mid-word boundary in baseBook
