@@ -46,7 +46,7 @@ rejected if used as runtime dependencies.
 npm ci
 npm run check         # typecheck, unit tests, license check, build: what CI's first job runs
 npm run deps:licenses # offline package-lock.json license check (run by check)
-npm run deps:audit    # npm audit --audit-level=moderate (needs network; run in CI)
+npm run deps:audit    # npm audit --audit-level=low (needs network; run in CI)
 npm run e2e           # Playwright and axe on the built app
 npm run samples:fetch # Project Gutenberg sample EPUBs into .samples/ (needs network; -- --force to re-fetch)
 npm run suites:fetch  # outside suites into .suites/ (needs network)
