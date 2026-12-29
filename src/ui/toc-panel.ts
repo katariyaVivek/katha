@@ -223,6 +223,7 @@ export interface TocPanel {
   setHeadings(headings: readonly BookHeading[], activeHeadingIndex?: number | null): void;
   setPageList(items: readonly PageListItem[], activeHref?: string | null): void;
   setActivePageHref(href: string | null): void;
+  focusHeading(): void;
   setPageJumpError(message: string | null): void;
   focusPageJumpInput(): void;
   clear(): void;
@@ -245,7 +246,9 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
   root.hidden = true;
 
   const heading = document.createElement('h2');
+  heading.id = 'toc-heading';
   heading.className = 'toc-heading';
+  heading.tabIndex = -1;
   heading.textContent = 'Table of contents';
 
   const tablist = document.createElement('div');
@@ -581,6 +584,9 @@ export function createTocPanel(callbacks: TocPanelCallbacks = {}): TocPanel {
     setPageList,
     setActivePageHref(href: string | null): void {
       syncActivePageItem(href);
+    },
+    focusHeading(): void {
+      heading.focus();
     },
     setPageJumpError,
     focusPageJumpInput(): void {
