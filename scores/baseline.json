@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.632275,
+    "value": 0.63618,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.624805,
+    "value": 0.629067,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -124,11 +124,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NightAndDay": {
-    "value": 0.728838,
+    "value": 0.756098,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NorthangerAbbey": {
-    "value": 0.627078,
+    "value": 0.640143,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.OliverTwist": {
@@ -136,7 +136,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Persuasion": {
-    "value": 0.594262,
+    "value": 0.620902,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.PrideAndPrejudice": {
@@ -168,7 +168,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheMysteriousAffairAtStyles": {
-    "value": 0.481462,
+    "value": 0.494895,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ThePictureOfDorianGray": {
@@ -180,11 +180,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSportOfTheGods": {
-    "value": 0.53125,
+    "value": 0.535938,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSunAlsoRises": {
-    "value": 0.524138,
+    "value": 0.5341,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WhereAngelsFearToTread": {
@@ -192,7 +192,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WinnieThePooh": {
-    "value": 0.697383,
+    "value": 0.70876,
     "better": "higher"
   },
   "lighthouse.performance.min95": {
