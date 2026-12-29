@@ -14,7 +14,14 @@ import {
   ANALYSIS_CACHE_VERSION,
   LibraryStorageError,
 } from '../storage/library-db';
-import type { LibraryStore, ReadingPositionStore, StoredAiSettings, StoredBookRecord } from '../storage';
+import {
+  getMediaOverlayStorageKey,
+  MAX_MEDIA_OVERLAY_FRAGMENT_LENGTH,
+  type LibraryStore,
+  type ReadingPositionStore,
+  type StoredAiSettings,
+  type StoredBookRecord,
+} from '../storage';
 
 const { createBookRendererMock } = vi.hoisted(() => ({
   createBookRendererMock: vi.fn(),
@@ -5170,5 +5177,177 @@ describe('initKathaApp search coordination', () => {
     });
     expect(suppressionStates.at(-1)).toBe(false);
     expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+  });
+
+  it('drops oversized SMIL fragments, persists and resumes valid fragments, and cleans up media overlay storage on book deletion', async () => {
+    setupControllerDom();
+
+    const backing = new Map<string, string>();
+    const fakeLocalStorage = {
+      get length() {
+        return backing.size;
+      },
+      key(index: number) {
+        return Array.from(backing.keys())[index] ?? null;
+      },
+      getItem(key: string) {
+        return backing.get(key) ?? null;
+      },
+      setItem(key: string, value: string) {
+        backing.set(key, value);
+      },
+      removeItem(key: string) {
+        backing.delete(key);
+      },
+    };
+    const originalLocalStorage = globalThis.localStorage;
+    Object.defineProperty(globalThis, 'localStorage', {
+      value: fakeLocalStorage,
+      configurable: true,
+      writable: true,
+    });
+
+    try {
+      let mediaOverlayListener:
+        | ((snapshot: { state: 'idle' | 'playing' | 'paused'; sectionIndex: number; activeHref: string | null }) => void)
+        | null = null;
+      let moState: 'idle' | 'playing' | 'paused' = 'idle';
+      const startMock = vi.fn(async () => true);
+
+      const session = {
+        metadata: { title: 'Audio Book', authors: ['Author'], language: 'en' },
+        sections: [{ index: 0, title: 'Chapter 1', href: 'ch1.xhtml' }],
+        toc: [{ label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] }],
+        pageList: [],
+        supportsLayoutSwitching: true,
+        hasMediaOverlays: true,
+        mediaOverlay: {
+          setRate: vi.fn(),
+          setVoiceURI: vi.fn(),
+          getSnapshot: () => ({ state: moState, sectionIndex: 0, activeHref: null }),
+          subscribe: vi.fn(
+            (
+              cb: (snapshot: {
+                state: 'idle' | 'playing' | 'paused';
+                sectionIndex: number;
+                activeHref: string | null;
+              }) => void,
+            ) => {
+              mediaOverlayListener = cb;
+              return () => {
+                mediaOverlayListener = null;
+              };
+            },
+          ),
+          start: startMock,
+          pause: vi.fn(),
+          resume: vi.fn(),
+          stop: vi.fn(),
+        },
+        sectionCount: 1,
+        currentLayout: () => 'scrolled' as const,
+        currentPosition: () => ({
+          sectionIndex: 0,
+          sectionCount: 1,
+          sectionTitle: 'Chapter 1',
+          characterOffset: 0,
+        }),
+        goToSection: vi.fn(async () => null),
+        goToHref: vi.fn(async () => null),
+        nextSection: vi.fn(async () => null),
+        prevSection: vi.fn(async () => null),
+        nextPage: vi.fn(async () => null),
+        prevPage: vi.fn(async () => null),
+        setLayout: vi.fn(async () => {}),
+        setTypography: vi.fn(),
+        onPositionChange: vi.fn(() => () => {}),
+        onContentKeydown: vi.fn(() => () => {}),
+        readPrefixText: vi.fn(async () => ''),
+        close: vi.fn(async () => {}),
+        destroy: vi.fn(),
+      } as unknown as BookSession;
+
+      createBookRendererMock.mockReturnValue({
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer);
+
+      const bookMeta = {
+        id: 'mo-bound-book',
+        title: 'Audio Book',
+        authors: ['Author'],
+        fileName: 'audio.epub',
+        byteSize: 1024,
+        addedAt: 1,
+        lastOpenedAt: 1,
+      };
+      const bookRecord: StoredBookRecord = { metadata: bookMeta, data: new ArrayBuffer(16) };
+      let storedBooks = [bookMeta];
+
+      const store = {
+        listBooks: vi.fn(async () => [...storedBooks]),
+        getBook: vi.fn(async (id: string) => (id === bookMeta.id ? bookRecord : null)),
+        saveBook: vi.fn(),
+        touchBook: vi.fn(async () => {}),
+        deleteBook: vi.fn(async (id: string) => {
+          storedBooks = storedBooks.filter((b) => b.id !== id);
+        }),
+        listBookmarks: vi.fn(async () => []),
+        listHighlights: vi.fn(async () => []),
+        listIllustrations: vi.fn(async () => []),
+      } as unknown as LibraryStore;
+
+      const positionStore = {
+        reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+        getPosition: vi.fn(async () => null),
+        savePosition: vi.fn(async () => {}),
+        setActiveBook: vi.fn(async () => {}),
+        removeBookPosition: vi.fn(async () => {}),
+      } as unknown as ReadingPositionStore;
+
+      initKathaApp({ store, positionStore });
+      capturedLibraryHandlers!.onReadBook(bookMeta.id);
+      await vi.waitFor(() => {
+        expect(mediaOverlayListener).not.toBeNull();
+      });
+
+      // Oversized SMIL fragment must be dropped and not written to localStorage
+      const oversizedHref = `ch1.xhtml#${'x'.repeat(MAX_MEDIA_OVERLAY_FRAGMENT_LENGTH + 100)}`;
+      mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: oversizedHref });
+      expect(backing.get(getMediaOverlayStorageKey(bookMeta.id))).toBeUndefined();
+
+      // Valid SMIL fragment is persisted and used to resume playback
+      mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'ch1.xhtml#s12' });
+      const storedRaw = backing.get(getMediaOverlayStorageKey(bookMeta.id));
+      expect(storedRaw).toBeDefined();
+      expect(JSON.parse(storedRaw!)).toMatchObject({ sectionIndex: 0, fragment: 's12' });
+
+      moState = 'idle';
+      capturedReaderHandlers!.onToggleReadAloud?.();
+      await vi.waitFor(() => {
+        expect(startMock).toHaveBeenCalledWith(0, 's12');
+      });
+
+      // Deleting the book removes katha:media-overlay:${bookId} and clears in-memory lastMediaOverlayFragment
+      capturedLibraryHandlers!.onRemoveBook(bookMeta);
+      await vi.waitFor(() => {
+        expect(store.deleteBook).toHaveBeenCalledWith(bookMeta.id);
+        expect(positionStore.removeBookPosition).toHaveBeenCalledWith(bookMeta.id);
+      });
+      expect(backing.get(getMediaOverlayStorageKey(bookMeta.id))).toBeUndefined();
+
+      // Starting playback again does not reuse the cleared in-memory fragment
+      startMock.mockClear();
+      capturedReaderHandlers!.onToggleReadAloud?.();
+      await vi.waitFor(() => {
+        expect(startMock).toHaveBeenCalledWith(0, undefined);
+      });
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', {
+        value: originalLocalStorage,
+        configurable: true,
+        writable: true,
+      });
+    }
   });
 });

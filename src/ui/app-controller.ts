@@ -83,12 +83,17 @@ import {
   DEFAULT_READ_ALOUD_HIGHLIGHT_STYLE,
   DEFAULT_READ_ALOUD_RATE,
   downloadMarkdownFile,
+  extractHrefFragment,
   formatAnnotationsMarkdown,
   LibraryStorageError,
   loadExplicitLayoutPreference,
+  loadMediaOverlayFragment as loadStoredMediaOverlayFragment,
   loadReadingPreferences,
   maskApiKey,
   MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK,
+  normalizeMediaOverlayFragment,
+  removeMediaOverlayFragment,
+  saveMediaOverlayFragment as saveStoredMediaOverlayFragment,
   saveReadingPreferences,
   type LibraryStore,
   type ReadingPositionStore,
@@ -230,7 +235,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let readAloudRequestToken = 0;
   let readAloudNavigatingSection = false;
   let unsubscribeMediaOverlay: (() => void) | null = null;
-  let lastMediaOverlayFragment: { sectionIndex: number; fragment: string } | null = null;
+  let lastMediaOverlayFragment: { bookId: string | null; sectionIndex: number; fragment: string } | null = null;
   let activeSearchAbort: AbortController | null = null;
   const initialPrefs = loadReadingPreferences();
   let preferredLayout: ReadingLayout = initialPrefs.layout;
@@ -433,62 +438,27 @@ export function initKathaApp(options?: AppControllerOptions): void {
     readerView.setHistoryBackVisible?.(false);
   };
 
-  const extractHrefFragment = (href: string | null | undefined): string | undefined => {
-    if (!href) {
-      return undefined;
-    }
-    const hashIdx = href.indexOf('#');
-    if (hashIdx === -1) {
-      return undefined;
-    }
-    const raw = href.slice(hashIdx + 1).trim();
-    if (!raw) {
-      return undefined;
-    }
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw;
-    }
-  };
-
-  const getMediaOverlayStorageKey = (bookId: string): string => `katha:media-overlay:${bookId}`;
-
   const saveMediaOverlayFragment = (bookId: string | null, sectionIndex: number, fragment: string): void => {
-    lastMediaOverlayFragment = { sectionIndex, fragment };
-    if (!bookId || typeof localStorage === 'undefined') {
+    const safeFragment = normalizeMediaOverlayFragment(fragment);
+    if (!safeFragment) {
       return;
     }
-    try {
-      localStorage.setItem(getMediaOverlayStorageKey(bookId), JSON.stringify({ sectionIndex, fragment }));
-    } catch {
-      // Ignore storage quota / private mode errors
-    }
+    lastMediaOverlayFragment = { bookId, sectionIndex, fragment: safeFragment };
+    saveStoredMediaOverlayFragment(bookId, sectionIndex, safeFragment);
   };
 
   const loadMediaOverlayFragment = (
     bookId: string | null,
     sectionIndex: number,
   ): string | undefined => {
-    if (lastMediaOverlayFragment && lastMediaOverlayFragment.sectionIndex === sectionIndex) {
+    if (
+      lastMediaOverlayFragment &&
+      lastMediaOverlayFragment.bookId === bookId &&
+      lastMediaOverlayFragment.sectionIndex === sectionIndex
+    ) {
       return lastMediaOverlayFragment.fragment;
     }
-    if (!bookId || typeof localStorage === 'undefined') {
-      return undefined;
-    }
-    try {
-      const raw = localStorage.getItem(getMediaOverlayStorageKey(bookId));
-      if (!raw) {
-        return undefined;
-      }
-      const parsed = JSON.parse(raw) as { sectionIndex?: unknown; fragment?: unknown };
-      if (parsed.sectionIndex === sectionIndex && typeof parsed.fragment === 'string' && parsed.fragment.length > 0) {
-        return parsed.fragment;
-      }
-    } catch {
-      // Ignore malformed JSON
-    }
-    return undefined;
+    return loadStoredMediaOverlayFragment(bookId, sectionIndex);
   };
 
   const libraryView = createLibraryView({
@@ -3748,6 +3718,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         return;
       }
       if (!record) {
+        removeMediaOverlayFragment(id);
         await positionStore.removeBookPosition(id).catch(() => {});
         if (requestToken !== openRequestToken) {
           return;
@@ -3835,6 +3806,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
         currentBookCorrectionsBookId = null;
         currentBookCorrections = EMPTY_AI_BOOK_CORRECTIONS;
       }
+      if (lastMediaOverlayFragment?.bookId === book.id) {
+        lastMediaOverlayFragment = null;
+      }
+      for (const bm of savedBookmarks) {
+        bookmarkMediaOverlayFragments.delete(bm.id);
+      }
+      removeMediaOverlayFragment(book.id);
       await positionStore.removeBookPosition(book.id).catch(() => {});
       const remaining = await refreshLibraryList();
       if (record) {

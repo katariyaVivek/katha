@@ -7,6 +7,11 @@ import {
   type StoredBookMetadata,
   type StoredReadingPosition,
 } from './library-db';
+import {
+  getMediaOverlayStorageKey,
+  MAX_MEDIA_OVERLAY_FRAGMENT_LENGTH,
+  saveMediaOverlayFragment,
+} from './media-overlay-store';
 import { loadReadingPreferences, saveReadingPreferences } from './reading-preferences';
 import {
   createReadingPositionStore,
@@ -19,11 +24,20 @@ function createMemoryStorage(): JournalStorageLike & { readonly data: Map<string
   const data = new Map<string, string>();
   return {
     data,
+    get length() {
+      return data.size;
+    },
+    key(index: number) {
+      return Array.from(data.keys())[index] ?? null;
+    },
     getItem(key: string) {
       return data.get(key) ?? null;
     },
     setItem(key: string, value: string) {
       data.set(key, value);
+    },
+    removeItem(key: string) {
+      data.delete(key);
     },
   };
 }
@@ -570,9 +584,39 @@ describe('dual-layer ReadingPositionStore', () => {
     };
     vi.spyOn(idb, 'listBooks').mockRejectedValue(new Error('IndexedDB unavailable'));
     const storage = createMemoryStorage();
+    saveMediaOverlayFragment('book-1', 0, 's1', { updatedAt: 1000, storage });
     const store = createReadingPositionStore(idb, storage);
 
     await store.reconcileOnStartup();
     expect(pruneOrphanedRecords).not.toHaveBeenCalled();
+    // Media overlay key must not be erased when listBooks rejects
+    expect(storage.getItem(getMediaOverlayStorageKey('book-1'))).not.toBeNull();
+  });
+
+  it('prunes orphaned, malformed, and oversized katha:media-overlay:* keys on reconcileOnStartup when listBooks succeeds', async () => {
+    const idb = createFakeLibraryStore([
+      createStoredBook('book-valid'),
+      createStoredBook('book-corrupt'),
+      createStoredBook('book-oversized'),
+    ]);
+    const storage = createMemoryStorage();
+
+    saveMediaOverlayFragment('book-valid', 1, 'p4', { updatedAt: 1000, storage });
+    saveMediaOverlayFragment('book-deleted', 0, 'p1', { updatedAt: 2000, storage });
+    storage.setItem(getMediaOverlayStorageKey('book-corrupt'), 'not-json');
+    storage.setItem(
+      getMediaOverlayStorageKey('book-oversized'),
+      JSON.stringify({ sectionIndex: 0, fragment: 'x'.repeat(MAX_MEDIA_OVERLAY_FRAGMENT_LENGTH + 1) }),
+    );
+    storage.setItem('katha:unrelated', 'keep');
+
+    const store = createReadingPositionStore(idb, storage);
+    await store.reconcileOnStartup();
+
+    expect(storage.getItem(getMediaOverlayStorageKey('book-valid'))).not.toBeNull();
+    expect(storage.getItem(getMediaOverlayStorageKey('book-deleted'))).toBeNull();
+    expect(storage.getItem(getMediaOverlayStorageKey('book-corrupt'))).toBeNull();
+    expect(storage.getItem(getMediaOverlayStorageKey('book-oversized'))).toBeNull();
+    expect(storage.getItem('katha:unrelated')).toBe('keep');
   });
 });
