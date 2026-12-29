@@ -3984,7 +3984,7 @@ foliate-fxl.katha-foliate-view {
   padding: 0.35rem 0.75rem;
   font-size: 0.875rem;
   background: var(--surface-elevated, var(--surface));
-  border: var(--hairline-width, 1px) solid var(--hairline, var(--border));
+  border: var(--border-width) solid var(--button-border);
 }
 
 .bottom-sheet-content {
@@ -4161,7 +4161,7 @@ main.is-reading.is-chrome-hidden .status-bar {
   font-size: 0.85rem;
   background: var(--surface-elevated, var(--surface));
   color: var(--fg);
-  border: var(--hairline-width, 1px) solid var(--hairline, var(--border));
+  border: var(--border-width) solid var(--button-border);
   border-radius: 0.5rem;
   box-shadow: var(--floating-shadow, 0 4px 16px rgba(0, 0, 0, 0.12));
 }
@@ -4487,10 +4487,6 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 
   .book-actions .button {
     width: 100%;
-  }
-
-  .book-actions .button:not(.primary-button) {
-    border: var(--hairline-width, 1px) solid var(--hairline, var(--border));
   }
 }
 
@@ -5365,6 +5361,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     --search-mark-bg: #ffeb3b;
     --search-mark-fg: #000000;
     --focus-ring: #000000;
+    --hairline: var(--border);
 
     color: var(--fg);
     background: var(--bg);
@@ -5403,6 +5400,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     --search-mark-bg: #ffff00;
     --search-mark-fg: #000000;
     --focus-ring: #ffff00;
+    --hairline: var(--border);
 
     color: var(--fg);
     background: var(--bg);

@@ -1737,5 +1737,78 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(chromeToggle.getAttribute('aria-label')).toBeNull();
     expect(chromeToggle.getAttribute('aria-pressed')).toBe('false');
   });
+
+  it('focuses #toc-heading when opening TOC on desktop, restores #toc-toggle on close, and keeps #page-jump-input focus for openPagesTab', () => {
+    const dom = installStubDom({ width: 1280, height: 800 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('scrolled');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+    readerView.tocPanel.setPageList([{ label: '1', href: 'ch1.xhtml#p1' }]);
+
+    const tocToggle = dom.elementsById.get('toc-toggle')!;
+    const tocHeading = dom.elementsById.get('toc-heading')!;
+    const pageJumpInput = dom.elementsById.get('page-jump-input')!;
+
+    expect(tocHeading.tabIndex).toBe(-1);
+
+    // 1. Direct setTocOpen(true) on desktop focuses #toc-heading
+    readerView.setTocOpen(true);
+    expect(readerView.isTocOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(tocHeading);
+
+    // 2. Closing via Escape restores focus to #toc-toggle
+    const escapeEvt = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escapeEvt.event);
+    expect(escapeEvt.isDefaultPrevented()).toBe(true);
+    expect(readerView.isTocOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(tocToggle);
+
+    // 3. Opening and closing via #toc-toggle focuses #toc-heading and restores #toc-toggle
+    tocToggle.listeners.click?.[0]?.({});
+    expect(readerView.isTocOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(tocHeading);
+
+    tocToggle.listeners.click?.[0]?.({});
+    expect(readerView.isTocOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(tocToggle);
+
+    // 4. openPagesTab still ends with focus on #page-jump-input
+    readerView.openPagesTab?.();
+    expect(readerView.isTocOpen()).toBe(true);
+    expect(readerView.tocPanel.getActiveTab()).toBe('pages');
+    expect(dom.getActiveElement()).toBe(pageJumpInput);
+  });
+
+  it('preserves bottom-sheet focus instead of focusing #toc-heading when opening TOC on narrow viewports', () => {
+    const dom = installStubDom({ width: 390, height: 844 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('scrolled');
+    readerView.showSession(session);
+
+    const tocToggle = dom.elementsById.get('toc-toggle')!;
+    const tocHeading = dom.elementsById.get('toc-heading')!;
+    const bottomSheetRoot = dom.elementsById.get('reader-bottom-sheet')!;
+
+    tocToggle.listeners.click?.[0]?.({});
+    expect(readerView.isTocOpen()).toBe(true);
+    expect(bottomSheetRoot.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(bottomSheetRoot);
+    expect(dom.getActiveElement()).not.toBe(tocHeading);
+  });
 });
 
