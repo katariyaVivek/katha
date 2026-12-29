@@ -850,4 +850,138 @@ describe('turn-based talks-to edge builder and vocative/addressee merge', () => 
     expect(julianOrlov).toBeDefined();
     expect(julianOrlov!.count).toBe(1);
   });
+
+  it('prunes isolated unverified vocative/speculative pairs and relaxes the high-confidence gate for corroborated lexical-addressee pairs with non-low speakers', () => {
+    const text = [
+      'Clara Vance, Julian Novak, Captain Orlov, and Inspector Hale met in the cabin.',
+      'Clara Vance opened the logbook while Julian Novak, Captain Orlov, and Inspector Hale waited.',
+      'Clara Vance checked the tide chart while Julian Novak, Captain Orlov, and Inspector Hale looked on.',
+    ].join('\n');
+
+    const charPass = analyzeCharactersPass(text);
+    const clara = findCharByName(charPass.characters, 'clara vance');
+    const julian = findCharByName(charPass.characters, 'julian novak');
+    const orlov = findCharByName(charPass.characters, 'captain orlov');
+    const hale = findCharByName(charPass.characters, 'inspector hale');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+    expect(hale).toBeDefined();
+
+    const claraIdx = charPass.clusters.findIndex((c) => c.id === clara!.id);
+    const julianIdx = charPass.clusters.findIndex((c) => c.id === julian!.id);
+    const orlovIdx = charPass.clusters.findIndex((c) => c.id === orlov!.id);
+    const haleIdx = charPass.clusters.findIndex((c) => c.id === hale!.id);
+
+    // Clara and Orlov have high-confidence speaking offsets; Julian only has a medium-confidence
+    // speaking offset (in fallbackFirstSpokeOffsets); Inspector Hale never spoke at all.
+    const firstHigh = new Map<number, number>([
+      [claraIdx, 180],
+      [orlovIdx, 185],
+    ]);
+    const firstNonLow = new Map<number, number>([
+      [claraIdx, 180],
+      [orlovIdx, 185],
+      [julianIdx, 210],
+    ]);
+
+    const relations = extractCharacterRelations(
+      text,
+      charPass,
+      [
+        // 1. Isolated unverified vocative & speculative pairs between high-confidence speakers -> pruned
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: orlovIdx,
+          evidenceOffset: 200,
+          source: 'vocative',
+        },
+        // 2. Corroborated lexical-addressee pair (Clara <-> Julian, 2 vocatives) where Julian is non-low only -> admitted
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: julianIdx,
+          evidenceOffset: 200,
+          source: 'vocative',
+          speakerVerified: true,
+        },
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: julianIdx,
+          evidenceOffset: 220,
+          source: 'vocative',
+          speakerVerified: true,
+        },
+        // 3. Corroborated vocatives toward non-speaker Inspector Hale -> still blocked
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: haleIdx,
+          evidenceOffset: 205,
+          source: 'vocative',
+          speakerVerified: true,
+        },
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: haleIdx,
+          evidenceOffset: 225,
+          source: 'vocative',
+          speakerVerified: true,
+        },
+      ],
+      firstHigh,
+      undefined,
+      firstNonLow,
+    );
+
+    expect(findRelation(relations, clara!.id, orlov!.id, 'talks-to')).toBeUndefined();
+    const claraJulian = findRelation(relations, clara!.id, julian!.id, 'talks-to');
+    expect(claraJulian).toBeDefined();
+    expect(claraJulian!.evidenceOffset).toBeGreaterThanOrEqual(220);
+    expect(findRelation(relations, clara!.id, hale!.id, 'talks-to')).toBeUndefined();
+  });
+
+  it('maintains strict no-spoiler prefix invariance for corroborated vocative gate relaxation and cross-sentence prepositions', () => {
+    const story = [
+      'Clara Vance lit the brass lamp while Julian Novak watched the harbor.\n',
+      'Clara Vance turned to Julian Novak and closed the ledger.\n',
+      'Julian Novak nodded slowly. "The fog is lifting, Clara."\n',
+      '"Bring the compass, Julian," said Clara Vance.\n',
+      '"Wait by the stern, Julian," added Clara Vance.\n',
+      'Julian Novak leaned over the rail. "I have it right here, Clara."\n',
+    ].join('');
+
+    const fullResult = analyzeStory({ text: story });
+    const clara = findCharByName(fullResult.characters, 'clara vance');
+    const julian = findCharByName(fullResult.characters, 'julian novak');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(findRelation(fullResult.relations, clara!.id, julian!.id, 'talks-to')).toBeDefined();
+
+    const keyOf = (r: CharacterRelation): string =>
+      `${r.sourceCharacterId}|${r.targetCharacterId}|${r.kind}|${r.label}`;
+    const fullByKey = new Map((fullResult.relations ?? []).map((r) => [keyOf(r), r]));
+
+    // Check every line boundary (completed sentence/paragraph unit) for strict bidirectional invariance
+    let pos = 0;
+    for (const line of story.split('\n')) {
+      if (!line) continue;
+      pos += line.length + 1;
+      const cut = Math.min(pos, story.length);
+      const prefix = story.slice(0, cut);
+      const prefixResult = analyzeStory({ text: prefix });
+      const prefixByKey = new Map((prefixResult.relations ?? []).map((r) => [keyOf(r), r]));
+
+      for (const prefixRel of prefixResult.relations ?? []) {
+        expect(prefixRel.evidenceOffset).toBeLessThan(prefix.length);
+        const fullRel = fullByKey.get(keyOf(prefixRel));
+        expect(fullRel).toBeDefined();
+        expect(fullRel!.evidenceOffset).toBe(prefixRel.evidenceOffset);
+        expect(fullRel!.count).toBeGreaterThanOrEqual(prefixRel.count);
+      }
+      for (const fullRel of fullResult.relations ?? []) {
+        if (!prefixByKey.has(keyOf(fullRel))) {
+          expect(fullRel.evidenceOffset).toBeGreaterThanOrEqual(prefix.length);
+        }
+      }
+    }
+  });
 });
