@@ -622,4 +622,50 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
       await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
     });
   }
+
+  test('syncs #reader-chrome-toggle with paginated mobile auto-hide and restores chrome on first click', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 360, height: 640 });
+    await openMobileBook(page);
+
+    await selectReadingLayout(page, 'paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+
+    const readerView = page.locator('#reader-view');
+    const mainEl = page.locator('main#app');
+    const chromeToggle = page.locator('#reader-chrome-toggle');
+
+    await expect(chromeToggle).toBeVisible();
+    await expect(chromeToggle).toHaveText('Hide controls');
+    await expect(chromeToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(chromeToggle).not.toHaveAttribute('aria-label', /.+/);
+
+    // Forward page turn triggers mobile auto-hide and syncs #reader-chrome-toggle
+    await page.locator('#reader-viewport').focus();
+    await page.keyboard.press('ArrowRight');
+    await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(mainEl).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(chromeToggle).toHaveText('Show controls');
+    await expect(chromeToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.querySelector('.reader-toolbar')!).opacity)))
+      .toBe(0);
+
+    // Focusing #reader-chrome-toggle keeps chrome hidden so users see accurate state before activation
+    await chromeToggle.focus();
+    await expect(readerView).toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(chromeToggle).toHaveText('Show controls');
+    await expect(chromeToggle).toHaveAttribute('aria-pressed', 'true');
+
+    // A single click restores chrome and resets #reader-chrome-toggle
+    await chromeToggle.click();
+    await expect(readerView).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(mainEl).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(chromeToggle).toHaveText('Hide controls');
+    await expect(chromeToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect
+      .poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.querySelector('.reader-toolbar')!).opacity)))
+      .toBe(1);
+  });
 });

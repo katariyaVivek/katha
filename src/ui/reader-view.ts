@@ -880,16 +880,17 @@ export function createReaderView(
       chromeHidden = false;
     }
     const mobileHidden = mobileChrome?.isChromeHidden() ?? false;
+    const effectiveHidden = chromeHidden || mobileHidden;
     const wasMainChromeHidden =
       typeof mainEl.classList?.contains === 'function' && mainEl.classList.contains('is-chrome-hidden');
-    root.classList.toggle('is-chrome-hidden', chromeHidden || mobileHidden);
+    root.classList.toggle('is-chrome-hidden', effectiveHidden);
     mainEl.classList.toggle('is-chrome-hidden', chromeHidden);
     if (wasMainChromeHidden && !chromeHidden) {
       suppressRelocateAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     }
     chromeToggleButton.hidden = root.hidden || (!chromeHidden && !isPaginated);
-    chromeToggleButton.setAttribute('aria-pressed', String(chromeHidden));
-    chromeToggleButton.textContent = chromeHidden ? 'Show controls' : 'Hide controls';
+    chromeToggleButton.setAttribute('aria-pressed', String(effectiveHidden));
+    chromeToggleButton.textContent = effectiveHidden ? 'Show controls' : 'Hide controls';
   };
 
   const setChromeHidden = (hidden: boolean, announce = true): void => {
@@ -1410,8 +1411,8 @@ export function createReaderView(
         toolbar.floatingBar.contains(activeEl)
       );
     },
-    onChromeHiddenChange: (hidden) => {
-      root.classList?.toggle('is-chrome-hidden', chromeHidden || hidden);
+    onChromeHiddenChange: () => {
+      syncChromeVisibility();
     },
     onKeyboardStateChange: ({ open, insetPx }) => {
       root.classList?.toggle('is-keyboard-open', open);
@@ -1427,7 +1428,6 @@ export function createReaderView(
   toolbar.root.addEventListener('focusin', handleChromeFocusIn);
   toolbar.floatingBar.addEventListener('focusin', handleChromeFocusIn);
   toolbar.footer.addEventListener('focusin', handleChromeFocusIn);
-  chromeToggleButton.addEventListener('focusin', handleChromeFocusIn);
 
   const syncVisualViewport = (): void => {
     if (typeof window === 'undefined' || !window.visualViewport) {

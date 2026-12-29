@@ -1737,5 +1737,71 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(chromeToggle.getAttribute('aria-label')).toBeNull();
     expect(chromeToggle.getAttribute('aria-pressed')).toBe('false');
   });
+
+  it('syncs #reader-chrome-toggle with paginated mobile auto-hide and restores chrome on first click', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+      const dom = installStubDom({ width: 360, height: 640 });
+      const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+        onBackToLibrary: vi.fn(),
+        onLayoutChange: vi.fn(),
+        onNavigatePrevious: vi.fn(),
+        onNavigateNext: vi.fn(),
+        onSelectTocItem: vi.fn(),
+      });
+
+      const readerViewEl = dom.elementsById.get('reader-view')!;
+      const chromeToggle = dom.elementsById.get('reader-chrome-toggle')!;
+      const session = createFakeSession('paginated');
+      readerView.showSession(session);
+
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(false);
+      expect(dom.mainEl.classes.has('is-chrome-hidden')).toBe(false);
+      expect(chromeToggle.hidden).toBe(false);
+      expect(chromeToggle.textContent).toBe('Hide controls');
+      expect(chromeToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(chromeToggle.getAttribute('aria-label')).toBeNull();
+
+      // Advance past initial session-restore suppression and page forward to trigger mobile auto-hide
+      vi.advanceTimersByTime(350);
+      readerView.updateSectionControls(session, {
+        sectionIndex: 0,
+        characterOffset: 0,
+        sectionFraction: 0.25,
+      });
+
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(true);
+      expect(dom.mainEl.classes.has('is-chrome-hidden')).toBe(false);
+      expect(chromeToggle.hidden).toBe(false);
+      expect(chromeToggle.textContent).toBe('Show controls');
+      expect(chromeToggle.getAttribute('aria-pressed')).toBe('true');
+      expect(chromeToggle.getAttribute('aria-label')).toBeNull();
+
+      // Focusing #reader-chrome-toggle before click must not clear mobile auto-hide
+      expect(chromeToggle.listeners.focusin ?? []).toHaveLength(0);
+      chromeToggle.focus();
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(true);
+      expect(chromeToggle.textContent).toBe('Show controls');
+      expect(chromeToggle.getAttribute('aria-pressed')).toBe('true');
+
+      // Single click restores chrome and resets #reader-chrome-toggle
+      chromeToggle.listeners.click?.[0]?.({});
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(false);
+      expect(dom.mainEl.classes.has('is-chrome-hidden')).toBe(false);
+      expect(chromeToggle.textContent).toBe('Hide controls');
+      expect(chromeToggle.getAttribute('aria-pressed')).toBe('false');
+      expect(chromeToggle.getAttribute('aria-label')).toBeNull();
+
+      // Subsequent click explicitly hides chrome
+      chromeToggle.listeners.click?.[0]?.({});
+      expect(readerViewEl.classes.has('is-chrome-hidden')).toBe(true);
+      expect(dom.mainEl.classes.has('is-chrome-hidden')).toBe(true);
+      expect(chromeToggle.textContent).toBe('Show controls');
+      expect(chromeToggle.getAttribute('aria-pressed')).toBe('true');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
