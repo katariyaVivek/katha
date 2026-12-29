@@ -53,6 +53,21 @@ export {
   type StoredStoryAnalysisEntry,
 } from './library-db';
 export {
+  extractHrefFragment,
+  getMediaOverlayStorageKey,
+  loadMediaOverlayFragment,
+  MAX_MEDIA_OVERLAY_ENTRIES,
+  MAX_MEDIA_OVERLAY_FRAGMENT_LENGTH,
+  MAX_MEDIA_OVERLAY_RAW_FRAGMENT_LENGTH,
+  MEDIA_OVERLAY_STORAGE_KEY_PREFIX,
+  normalizeMediaOverlayFragment,
+  pruneOrphanedMediaOverlayFragments,
+  removeMediaOverlayFragment,
+  saveMediaOverlayFragment,
+  type MediaOverlayStorageLike,
+  type SaveMediaOverlayFragmentOptions,
+} from './media-overlay-store';
+export {
   createReadingPositionStore,
   READING_POSITION_JOURNAL_KEY,
   READING_POSITION_JOURNAL_VERSION,
