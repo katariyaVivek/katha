@@ -12,7 +12,13 @@ let epubConstructorCalls = 0;
 let epubDestroyCalls = 0;
 let mockToc: FoliateTocItem[] | undefined;
 let mockSectionsOverride:
-  | Array<{ id: string; cfi: string; linear: string; createDocument: () => Promise<{ body: { textContent: string } }> }>
+  | Array<{
+      id: string;
+      cfi: string;
+      linear: string;
+      rendition?: { layout?: string; flow?: string };
+      createDocument: () => Promise<{ body: { textContent: string } }>;
+    }>
   | undefined;
 let mockResolveCfiImpl:
   | ((cfi: string) => { index: number; anchor: (doc: Document) => Element | Range | null } | null)
@@ -97,7 +103,12 @@ import {
   normalizeRenditionOrientation,
 } from './foliate-adapter';
 import { METADATA_LIMITS, normalizeMetadata } from './foliate-loader';
-import { FIXED_LAYOUT_CONTENT_STYLES, READER_CONTENT_STYLES } from './foliate-styles';
+import {
+  buildFixedLayoutContentStyles,
+  buildReaderContentStyles,
+  FIXED_LAYOUT_CONTENT_STYLES,
+  READER_CONTENT_STYLES,
+} from './foliate-styles';
 import { EPUB_ARCHIVE_LIMITS, UnsafeEpubArchiveError } from './zip-validator';
 
 function createValidEpubBytes(): Uint8Array {
@@ -2277,5 +2288,268 @@ describe('FoliateBookRenderer read-aloud relocate preservation', () => {
     expect(pos.atEnd).toBe(true);
 
     await session.close();
+  });
+});
+
+describe('FoliateBookRenderer fixed-layout, roll, and mixed-layout read-aloud highlight styles', () => {
+  function createFakeStyleDoc() {
+    type FakeNode = {
+      nodeType: number;
+      localName: string;
+      attrs: Map<string, string>;
+      nextSibling: FakeNode | null;
+      getAttribute(name: string): string | null;
+      setAttribute(name: string, value: string): void;
+    };
+    const headChildren: FakeNode[] = [];
+    const doc = {
+      title: 'Section',
+      head: {
+        get firstChild() {
+          return headChildren[0] ?? null;
+        },
+        querySelector(sel: string) {
+          if (sel === 'link[data-katha-reader-styles]') {
+            return headChildren.find((c) => c.attrs.has('data-katha-reader-styles')) ?? null;
+          }
+          return null;
+        },
+        insertBefore(node: FakeNode, ref: FakeNode | null) {
+          const idx = ref ? headChildren.indexOf(ref) : -1;
+          if (idx === -1) headChildren.push(node);
+          else headChildren.splice(idx, 0, node);
+          return node;
+        },
+      },
+      createElementNS(_ns: string, tagName: string): FakeNode {
+        const attrs = new Map<string, string>();
+        return {
+          nodeType: 1,
+          localName: tagName,
+          attrs,
+          nextSibling: null,
+          getAttribute(name: string) {
+            return attrs.get(name.toLowerCase()) ?? null;
+          },
+          setAttribute(name: string, value: string) {
+            attrs.set(name.toLowerCase(), value);
+          },
+        };
+      },
+      addEventListener: () => {},
+    } as unknown as Document;
+
+    return { doc, headChildren };
+  }
+
+  it('applies initial readAloudHighlightStyle and updates loaded documents live in fixed-layout sessions', async () => {
+    mockRenditionLayout = 'pre-paginated';
+    const createdElements: Array<FakeRendererElement & { getContents?: () => Array<{ index: number; doc: Document }> }> = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const createdBlobs: Blob[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) {
+        createdBlobs.push(obj);
+      }
+      return `blob:fxl-hl-${createdBlobs.length - 1}`;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    try {
+      const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+      const renderer = new FoliateBookRenderer({ container });
+      const session = await renderer.open(createValidEpubBytes(), { readAloudHighlightStyle: 'blue' });
+      const fxl = createdElements[0]!;
+      expect(fxl.tagName).toBe('foliate-fxl');
+      expect(createdBlobs).toHaveLength(1);
+      expect(await createdBlobs[0]!.text()).toBe(buildFixedLayoutContentStyles('blue'));
+
+      const { doc: fakeDoc, headChildren } = createFakeStyleDoc();
+      fxl.getContents = () => [{ index: 0, doc: fakeDoc }];
+      fxl.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+      expect(headChildren[0]!.getAttribute('href')).toBe('blob:fxl-hl-0');
+
+      session.setReadAloudHighlightStyle!('green');
+      expect(createdBlobs).toHaveLength(2);
+      expect(await createdBlobs[1]!.text()).toBe(buildFixedLayoutContentStyles('green'));
+      expect(headChildren[0]!.getAttribute('href')).toBe('blob:fxl-hl-1');
+      expect(revokedUrls).toEqual(['blob:fxl-hl-0']);
+
+      session.setReadAloudHighlightStyle!('none');
+      expect(createdBlobs).toHaveLength(3);
+      expect(await createdBlobs[2]!.text()).toBe(buildFixedLayoutContentStyles('none'));
+      expect(headChildren[0]!.getAttribute('href')).toBe('blob:fxl-hl-2');
+      expect(revokedUrls).toEqual(['blob:fxl-hl-0', 'blob:fxl-hl-1']);
+
+      // Setting the same style again is a no-op, and setTheme remains a no-op for fixed-layout
+      session.setReadAloudHighlightStyle!('none');
+      session.setTheme('dark');
+      expect(createdBlobs).toHaveLength(3);
+
+      await session.close();
+      expect(revokedUrls).toEqual(['blob:fxl-hl-0', 'blob:fxl-hl-1', 'blob:fxl-hl-2']);
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it('applies initial readAloudHighlightStyle and updates loaded documents live in vertical-roll sessions', async () => {
+    mockRenditionLayout = 'roll';
+    const createdElements: Array<FakeRendererElement & { getContents?: () => Array<{ index: number; doc: Document }> }> = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const createdBlobs: Blob[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) {
+        createdBlobs.push(obj);
+      }
+      return `blob:roll-hl-${createdBlobs.length - 1}`;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    try {
+      const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+      const renderer = new FoliateBookRenderer({ container });
+      const session = await renderer.open(createValidEpubBytes(), { readAloudHighlightStyle: 'green' });
+      const rollEl = createdElements[0]!;
+      expect(rollEl.tagName).toBe('foliate-roll');
+      expect(rollEl.attributes.get('mode')).toBe('roll');
+      expect(createdBlobs).toHaveLength(1);
+      expect(await createdBlobs[0]!.text()).toBe(buildFixedLayoutContentStyles('green'));
+
+      const { doc: fakeDoc, headChildren } = createFakeStyleDoc();
+      rollEl.getContents = () => [{ index: 0, doc: fakeDoc }];
+      rollEl.dispatchEvent(new CustomEvent('load', { detail: { index: 0, doc: fakeDoc } }));
+      expect(headChildren[0]!.getAttribute('href')).toBe('blob:roll-hl-0');
+
+      session.setReadAloudHighlightStyle!('none');
+      expect(createdBlobs).toHaveLength(2);
+      expect(await createdBlobs[1]!.text()).toBe(buildFixedLayoutContentStyles('none'));
+      expect(headChildren[0]!.getAttribute('href')).toBe('blob:roll-hl-1');
+      expect(revokedUrls).toEqual(['blob:roll-hl-0']);
+
+      session.setReadAloudHighlightStyle!('default');
+      expect(createdBlobs).toHaveLength(3);
+      expect(await createdBlobs[2]!.text()).toBe(buildFixedLayoutContentStyles('default'));
+      expect(headChildren[0]!.getAttribute('href')).toBe('blob:roll-hl-2');
+
+      await session.close();
+      expect(revokedUrls).toEqual(['blob:roll-hl-0', 'blob:roll-hl-1', 'blob:roll-hl-2']);
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it('retains activeReadAloudHighlightStyle across mixed-layout switches without leaking reflow rules into fixed sections', async () => {
+    mockRenditionLayout = 'reflowable';
+    mockSectionsOverride = [
+      {
+        id: 'reflow-ch1',
+        cfi: 'epubcfi(/6/4[reflow-ch1])',
+        linear: 'yes',
+        rendition: { layout: 'reflowable' },
+        createDocument: async () => ({ body: { textContent: 'Reflowable chapter' } }),
+      },
+      {
+        id: 'fixed-plate',
+        cfi: 'epubcfi(/6/6[fixed-plate])',
+        linear: 'yes',
+        rendition: { layout: 'pre-paginated' },
+        createDocument: async () => ({ body: { textContent: 'Fixed plate' } }),
+      },
+    ];
+
+    const createdElements: Array<FakeRendererElement & { getContents?: () => Array<{ index: number; doc: Document }> }> = [];
+    vi.stubGlobal('document', {
+      createElement(tag: string) {
+        const el = createFakeRendererElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+    });
+
+    const createdBlobs: Blob[] = [];
+    const createdUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      if (obj instanceof Blob) {
+        createdBlobs.push(obj);
+      }
+      const url = `blob:mixed-hl-${createdBlobs.length - 1}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    try {
+      const container = { replaceChildren: vi.fn() } as unknown as HTMLElement;
+      const renderer = new FoliateBookRenderer({ container });
+      const session = await renderer.open(createValidEpubBytes(), {
+        readAloudHighlightStyle: 'blue',
+        theme: 'dark',
+      });
+
+      // Starts in reflowable section 0 with dark theme + blue highlight
+      expect(createdElements[0]!.tagName).toBe('foliate-paginator');
+      expect(createdBlobs).toHaveLength(1);
+      expect(await createdBlobs[0]!.text()).toBe(
+        buildReaderContentStyles(undefined, 'dark', 'blue'),
+      );
+
+      // Navigate to fixed-layout section 1: switches to foliate-fxl and retains 'blue' without reflow rules
+      await session.goToSection(1);
+      expect(createdElements).toHaveLength(2);
+      const fxl = createdElements[1]!;
+      expect(fxl.tagName).toBe('foliate-fxl');
+      const fixedBlueCss = await createdBlobs.at(-1)!.text();
+      expect(fixedBlueCss).toBe(buildFixedLayoutContentStyles('blue'));
+      expect(fixedBlueCss).not.toContain('font-family');
+      expect(fixedBlueCss).not.toContain('line-height');
+
+      // Update highlight style live while on the fixed-layout section
+      const { doc: fixedDoc, headChildren: fixedHead } = createFakeStyleDoc();
+      fxl.getContents = () => [{ index: 1, doc: fixedDoc }];
+      fxl.dispatchEvent(new CustomEvent('load', { detail: { index: 1, doc: fixedDoc } }));
+      expect(fixedHead[0]!.getAttribute('href')).toBe(createdUrls.at(-1));
+
+      const blobsBeforeLiveUpdate = createdBlobs.length;
+      session.setReadAloudHighlightStyle!('none');
+      expect(createdBlobs).toHaveLength(blobsBeforeLiveUpdate + 1);
+      expect(await createdBlobs.at(-1)!.text()).toBe(buildFixedLayoutContentStyles('none'));
+      expect(fixedHead[0]!.getAttribute('href')).toBe(createdUrls.at(-1));
+
+      // Navigate back to reflowable section 0: switches to foliate-paginator and retains 'none'
+      await session.goToSection(0);
+      expect(createdElements).toHaveLength(3);
+      expect(createdElements[2]!.tagName).toBe('foliate-paginator');
+      expect(await createdBlobs.at(-1)!.text()).toBe(
+        buildReaderContentStyles(undefined, 'dark', 'none'),
+      );
+
+      await session.close();
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
   });
 });
