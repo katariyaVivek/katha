@@ -27,6 +27,7 @@ export {
   validateAiStoryAnalysisResponse,
   type FixtureAiProviderOptions,
   type RecordedAiFixture,
+  type ValidateAiStoryAnalysisResponseOptions,
 } from './fixture-provider';
 export {
   base64ToBytes,

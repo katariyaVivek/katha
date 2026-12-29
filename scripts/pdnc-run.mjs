@@ -16,6 +16,7 @@ import {
   createPdncFixtureProviderForNovel,
   evaluateNovelWithAi,
   hasRecordedPdncFixtures,
+  loadPdncFixtureManifest,
 } from './pdnc-ai.mjs';
 import { installPdncOfflineGuard } from './pdnc-offline-guard.mjs';
 import { validateScoreMap } from './score-schema.mjs';
@@ -865,10 +866,31 @@ export async function runPdncScoringWithAi(options = {}) {
   const shouldEvaluateDefaultAi =
     defaultHasFixtures || strictAnthropicFixtures || Boolean(options.providerForNovel);
 
+  let defaultManifest = null;
+  if (!options.providerForNovel) {
+    if (defaultHasFixtures) {
+      defaultManifest = loadPdncFixtureManifest(fixturesDir, {
+        required: true,
+        requireRecorded: true,
+        expectedProvider: DEFAULT_TEXT_AI_PROVIDER,
+      });
+    } else if (existsSync(join(fixturesDir, 'manifest.json'))) {
+      loadPdncFixtureManifest(fixturesDir, {
+        expectedProvider: DEFAULT_TEXT_AI_PROVIDER,
+        requireRecorded: false,
+      });
+    }
+  }
+
   const analyze = options.analyze ?? analyzeStory;
   const providerForNovel =
     options.providerForNovel ??
-    ((slug) => createPdncFixtureProviderForNovel(fixturesDir, slug));
+    ((slug) =>
+      createPdncFixtureProviderForNovel(fixturesDir, slug, {
+        expectedProvider: DEFAULT_TEXT_AI_PROVIDER,
+        expectedModel: defaultManifest?.model ?? null,
+        requireSelectableProvider: true,
+      }));
   const quiet = options.quiet ?? false;
 
   // Run rule-based scoring first without writing scoreFile so `.scores/pdnc.json`
@@ -1027,6 +1049,11 @@ export async function runPdncScoringWithAi(options = {}) {
     );
   }
   for (const { providerId, dir } of additionalProviderDirs) {
+    const providerManifest = loadPdncFixtureManifest(dir, {
+      required: true,
+      requireRecorded: true,
+      expectedProvider: providerId,
+    });
     const strictForProvider = !allowFixtureFallback;
     const providerTotals = {
       overall: {
@@ -1062,7 +1089,11 @@ export async function runPdncScoringWithAi(options = {}) {
         corpusDir,
         slug,
       );
-      const provider = createPdncFixtureProviderForNovel(dir, slug);
+      const provider = createPdncFixtureProviderForNovel(dir, slug, {
+        expectedProvider: providerId,
+        expectedModel: providerManifest.model,
+        requireSelectableProvider: true,
+      });
       const result = await evaluateNovelWithAi({
         slug,
         novelText,
