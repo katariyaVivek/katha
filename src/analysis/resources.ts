@@ -237,6 +237,8 @@ export const GIVEN_NAME_COMPATIBLE_TITLES: ReadonlySet<string> = new Set([
   'lady',
   'lord',
   'miss',
+  'mademoiselle',
+  'signorina',
   'master',
   'mistress',
   'prince',

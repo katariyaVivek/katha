@@ -1145,4 +1145,107 @@ describe('no-spoiler property for character discovery', () => {
     expect(names.has('alaric mercer')).toBe(true);
     expect(names.has('shutter')).toBe(false);
   });
+
+  it('merges sole-surname titled and bare-surname clusters into unique full-name clusters while keeping family members separate', () => {
+    // 1. Male titled cluster established first + later bare-first-name & single full-name mention (sole surname holder)
+    const maleSoleText = [
+      'Mr. Aldridge entered the study and examined the ledger.',
+      'Mr. Aldridge folded the map carefully.',
+      'Later, Julian arrived at the harbor and Julian spoke with the clerk.',
+      'Everyone knew Julian Aldridge from the coast.',
+    ].join(' ');
+    const maleSoleChars = discoverCharacters(maleSoleText);
+    const aldridgeClusters = maleSoleChars.filter(
+      (c) => allNamesOf(c).has('mr. aldridge') || allNamesOf(c).has('julian aldridge'),
+    );
+    expect(aldridgeClusters).toHaveLength(1);
+    expect(allNamesOf(aldridgeClusters[0]!).has('mr. aldridge')).toBe(true);
+    expect(allNamesOf(aldridgeClusters[0]!).has('julian aldridge')).toBe(true);
+
+    // 2. Bare surname alone merges into unique corroborated full-name cluster, but NOT when two family members share it
+    const bareUniqueText = [
+      'Kestrel waited by the gate while Kestrel checked the watch.',
+      'Later, Marcus Kestrel spoke to the steward and Marcus Kestrel signed the book.',
+    ].join(' ');
+    const bareUniqueChars = discoverCharacters(bareUniqueText);
+    const kestrelClusters = bareUniqueChars.filter(
+      (c) => allNamesOf(c).has('kestrel') || allNamesOf(c).has('marcus kestrel'),
+    );
+    expect(kestrelClusters).toHaveLength(1);
+    expect(allNamesOf(kestrelClusters[0]!).has('marcus kestrel')).toBe(true);
+    expect(allNamesOf(kestrelClusters[0]!).has('kestrel')).toBe(true);
+
+    const bareFamilyText = [
+      'Marcus stood by the fire while Marcus read the letter.',
+      'Arthur waited on the porch while Arthur watched the road.',
+      '"Wait," Kestrel said, and Kestrel replied softly.',
+      'Later, Marcus Kestrel greeted Arthur Kestrel in the hall.',
+      'Marcus Kestrel nodded while Arthur Kestrel closed the door.',
+    ].join(' ');
+    const bareFamilyChars = discoverCharacters(bareFamilyText);
+    const marcus = bareFamilyChars.find((c) => allNamesOf(c).has('marcus kestrel'));
+    const arthur = bareFamilyChars.find((c) => allNamesOf(c).has('arthur kestrel'));
+    const bareKestrel = bareFamilyChars.find(
+      (c) => allNamesOf(c).has('kestrel') && !allNamesOf(c).has('marcus kestrel') && !allNamesOf(c).has('arthur kestrel'),
+    );
+    expect(marcus).toBeDefined();
+    expect(arthur).toBeDefined();
+    expect(bareKestrel).toBeDefined();
+    expect(new Set([marcus!.id, arthur!.id, bareKestrel!.id]).size).toBe(3);
+
+    // 3. Married-female sole-surname pair (Mrs. + corroborated full name) merges even when husband exists if no other female shares the surname
+    const wifeSoleText = [
+      'Mr. Haldane greeted the guests at the door while Mrs. Haldane arranged the flowers.',
+      'Mr. Haldane stepped outside and Mrs. Haldane smiled warmly.',
+      'Later, Nora opened the window and Nora read the letter.',
+      'Nora Haldane walked down the lane, and Nora Haldane paused by the gate.',
+    ].join(' ');
+    const wifeSoleChars = discoverCharacters(wifeSoleText);
+    const mrsHaldane = wifeSoleChars.find((c) => allNamesOf(c).has('mrs. haldane'));
+    const noraHaldane = wifeSoleChars.find((c) => allNamesOf(c).has('nora haldane'));
+    const mrHaldane = wifeSoleChars.find((c) => allNamesOf(c).has('mr. haldane'));
+    expect(mrsHaldane).toBeDefined();
+    expect(noraHaldane).toBeDefined();
+    expect(mrHaldane).toBeDefined();
+    expect(mrsHaldane!.id).toBe(noraHaldane!.id);
+    expect(mrsHaldane!.id).not.toBe(mrHaldane!.id);
+
+    // 4. Negative family guard: when a daughter uses Miss <FirstName> alongside a parent couple, Mrs. must NOT merge into the daughter
+    const motherDaughterText = [
+      'Mr. Haldane greeted the guests while Mrs. Haldane poured tea.',
+      'Mr. Haldane nodded and Mrs. Haldane smiled.',
+      'Later, Clara entered the parlor and Clara folded her shawl.',
+      'Miss Clara smiled as Clara Haldane thanked everyone and Clara Haldane sat down.',
+    ].join(' ');
+    const mdChars = discoverCharacters(motherDaughterText);
+    const mdMrs = mdChars.find((c) => allNamesOf(c).has('mrs. haldane'));
+    const mdClara = mdChars.find((c) => allNamesOf(c).has('clara haldane'));
+    expect(mdMrs).toBeDefined();
+    expect(mdClara).toBeDefined();
+    expect(mdMrs!.id).not.toBe(mdClara!.id);
+  });
+
+  it('merges multilingual given-name titles and French courtesy-noble titles when sharing a unique identity', () => {
+    const text = [
+      'Mademoiselle Claire Delacroix stepped into the salon and greeted the host.',
+      'Mademoiselle Claire spoke softly while Claire Delacroix poured coffee.',
+      'Signorina Elena Moretti arrived by carriage and Signorina Elena smiled.',
+      'Elena Moretti opened the shutters.',
+      'Madame Beaumont entered the hall and Madame Beaumont surveyed the guests.',
+      'Countess Beaumont sat by the fire, and Countess Beaumont nodded calmly.',
+      'Monsieur Valois waited near the terrace while Monsieur Valois read the dispatch.',
+      'Marquis Valois stepped forward and Marquis Valois greeted the envoy.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const claire = chars.filter((c) => allNamesOf(c).has('claire delacroix') || allNamesOf(c).has('mademoiselle claire'));
+    const elena = chars.filter((c) => allNamesOf(c).has('elena moretti') || allNamesOf(c).has('signorina elena'));
+    const beaumont = chars.filter((c) => allNamesOf(c).has('madame beaumont') || allNamesOf(c).has('countess beaumont'));
+    const valois = chars.filter((c) => allNamesOf(c).has('monsieur valois') || allNamesOf(c).has('marquis valois'));
+
+    expect(claire).toHaveLength(1);
+    expect(elena).toHaveLength(1);
+    expect(beaumont).toHaveLength(1);
+    expect(valois).toHaveLength(1);
+  });
 });

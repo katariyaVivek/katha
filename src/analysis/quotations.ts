@@ -114,6 +114,8 @@ const SCENE_BREAK_RE =
 const SECOND_PERSON_RE =
   /\b(?:you|your|yours|yourself|yourselves|you['\u2019](?:re|ve|ll|d)|ye|thou|thee|thy|thine)\b/i;
 const NARRATOR_SENTINEL = -1;
+const FIRST_PERSON_REACTION_RE =
+  /\bI\s+(?:nodded|shrugged|smiled|laughed|sighed|frowned|stared|looked|turned|hesitated|paused|waited|bowed|blushed|started|flushed|trembled|felt|thought|knew|saw|heard|understood|realized|wondered|replied|answered|said|asked|could|did|was|had)\b/;
 const SELF_INTRO_PREFIX_RE =
   /(?:^|[^A-Za-z\u00C0-\u00FF])(?:my\s+name(?:\s+(?:is|was)|['\u2019]s)|(?:i\s+am|i['\u2019]m)(?:\s+(?:called|named|known\s+as))?|i\s+was\s+(?:called|named|known\s+as)|(?:call|calls|called|calling)\s+me|(?:introduce|introduced|introducing)\s+myself\s+as|(?:address|addressed|addresses)\s+me\s+as)\s+$/i;
 const NEGATED_CALL_ME_RE =
@@ -1691,6 +1693,8 @@ export function attributeQuotationsWithPairs(
   let lastAddressee: number | null = null;
   let lastAddresseeIsDirectExplicit = false;
   let lastAddresseeVotedForNarrator = false;
+  let lastQuoteVocative: number | null = null;
+  let explicitFirstPersonTurnCount = 0;
   let lastTurnAddressee: number | null = null;
   let activePair: [number, number] | null = null;
   let activePairIsBootstrap = false;
@@ -1914,6 +1918,7 @@ export function attributeQuotationsWithPairs(
       lastAddressee = null;
       lastAddresseeIsDirectExplicit = false;
       lastAddresseeVotedForNarrator = false;
+      lastQuoteVocative = null;
       lastTurnAddressee = null;
       activePair = null;
       activePairIsBootstrap = false;
@@ -1946,6 +1951,26 @@ export function attributeQuotationsWithPairs(
       scanNarrativeSelfIntros(Math.max(narratorScanOffset, postScanStart), windowEnd);
     }
     narratorScanOffset = Math.max(narratorScanOffset, windowEnd);
+
+    // Causal narrative "I <reaction>" following a third-person quote that used a vocative:
+    // gated on explicitFirstPersonTurnCount >= 2 so third-person novels with quoted letters are unaffected.
+    if (
+      explicitFirstPersonTurnCount >= 2 &&
+      !sceneBreak &&
+      idx > 0 &&
+      lastQuoteVocative !== null &&
+      !lastAddresseeVotedForNarrator &&
+      lastSpeaker !== null &&
+      lastSpeaker !== NARRATOR_SENTINEL &&
+      gapSincePrev <= 250 &&
+      firstStart > lastAttributionEnd &&
+      !explicitThirdPersonSpeakers.has(lastQuoteVocative) &&
+      getCausalClusterState(clusters, lastQuoteVocative, windowEnd) !== null &&
+      FIRST_PERSON_REACTION_RE.test(text.slice(lastAttributionEnd, firstStart))
+    ) {
+      recordFirstPersonVote(lastQuoteVocative, 1, false);
+      lastAddresseeVotedForNarrator = true;
+    }
 
     // If narrator identity is now causally established, map any sentinel in turn-taking state
     const knownNarratorAtStart = getFirstPersonNarrator(windowEnd);
@@ -2125,6 +2150,7 @@ export function attributeQuotationsWithPairs(
     if (attributedCluster === null && explicitPronoun !== null) {
       if (explicitPronoun === 'i') {
         isFirstPersonTurn = true;
+        explicitFirstPersonTurnCount += 1;
         // Record causal evidence if previous turn addressed a specific character right before "I" replied
         if (
           !sameParagraphAsPrev &&
@@ -2515,9 +2541,30 @@ export function attributeQuotationsWithPairs(
         }
       }
 
-      // If this turn is addressed to pronoun "me" and includes a vocative,
+      // If this turn is addressed to pronoun "me" and includes a vocative, or is a close
+      // new-paragraph reply immediately following an unnamed first-person narrator turn,
       // vote that vocative as an indirect narrator candidate.
       if (addressedToMe && vocatives.length > 0) {
+        const primaryVocative = vocatives[0]!;
+        if (
+          primaryVocative !== resolvedState.clusterIndex &&
+          !explicitThirdPersonSpeakers.has(primaryVocative) &&
+          getCausalClusterState(clusters, primaryVocative, windowEnd) !== null
+        ) {
+          recordFirstPersonVote(primaryVocative, 1, false);
+          votedAddresseeForNarrator = true;
+          const newlyKnownNarrator = getFirstPersonNarrator(windowEnd);
+          if (newlyKnownNarrator !== null) {
+            promoteNarratorSentinel(newlyKnownNarrator);
+          }
+        }
+      } else if (
+        !sceneBreak &&
+        closeToPrev &&
+        !sameParagraphAsPrev &&
+        lastSpeaker === NARRATOR_SENTINEL &&
+        vocatives.length > 0
+      ) {
         const primaryVocative = vocatives[0]!;
         if (
           primaryVocative !== resolvedState.clusterIndex &&
@@ -3011,6 +3058,7 @@ export function attributeQuotationsWithPairs(
     lastAddressee = effectiveLastAddressee;
     lastAddresseeIsDirectExplicit = detectedAddresseeIsDirectExplicit;
     lastAddresseeVotedForNarrator = votedAddresseeForNarrator;
+    lastQuoteVocative = vocatives[0] ?? null;
     lastTurnAddressee = resolvedTurnPrimaryAddressee ?? effectiveLastAddressee;
     lastQuoteEnd = lastEnd;
     lastAttributionEnd = windowEnd;
