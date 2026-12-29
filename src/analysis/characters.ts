@@ -161,6 +161,17 @@ const PLACE_PRONE_TITLES: ReadonlySet<string> = new Set([
   'saint', 'st', 'count', 'baron', 'earl',
 ]);
 
+// Generic geographic, street, and building head words that signal a following capitalized
+// phrase is a place or institution rather than a person (e.g. "Hotel Grand", "Boulevard North",
+// "Lake Como", "Mount Blanc", "Rue Royale", "Villa Rosa").
+const NON_PERSON_PREFIXES: ReadonlySet<string> = new Set([
+  'hotel', 'boulevard', 'avenue', 'street', 'road', 'rue', 'piazza', 'plaza', 'quai', 'quay',
+  'parc', 'park', 'cafe', 'mount', 'lake', 'river', 'fort', 'camp', 'port', 'cape',
+  'villa', 'palace', 'castle', 'abbey', 'cathedral', 'chapel', 'temple',
+  'university', 'college', 'hospital', 'museum', 'theatre', 'theater', 'library', 'station',
+  'island', 'bay', 'gulf', 'valley', 'club', 'inn', 'tavern',
+]);
+
 const ROLE_COPULAR_AUX_VERBS: ReadonlySet<string> = new Set([
   'had', 'was', 'were', 'could', 'would', 'should', 'did',
 ]);
@@ -172,6 +183,8 @@ const EXTRA_PERSON_ACTION_VERBS: ReadonlySet<string> = new Set([
   'guessed', 'supposed', 'imagined', 'realized', 'noticed', 'recognized',
   'understood', 'forgot', 'chatted', 'chuckled', 'giggled', 'blinked',
   'shivered', 'trembled', 'strolled',
+  'sent', 'brought', 'paid', 'drank', 'ate', 'slept', 'woke',
+  'sang', 'danced', 'helped', 'offered', 'accepted', 'received',
 ]);
 
 const WORD_CHAR_RE = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/;
@@ -426,24 +439,226 @@ function buildParsedMention(
   };
 }
 
-function isPrevTokenSpatialPrep(tokens: readonly Token[], index: number, isPossessive = false): boolean {
+function isPrevTokenSpatialPrep(
+  tokens: readonly Token[],
+  index: number,
+  isPossessive = false,
+  allowInterveningThe = false,
+): boolean {
   if (isPossessive || index <= 0) return false;
   const prev = tokens[index - 1]!;
-  return prev.isWord && !prev.newlineBreakBefore && SPATIAL_PREPOSITIONS.has(prev.lower);
+  if (!prev.isWord || prev.newlineBreakBefore) return false;
+  if (SPATIAL_PREPOSITIONS.has(prev.lower)) return true;
+  if (allowInterveningThe && prev.lower === 'the' && index >= 2) {
+    const beforeThe = tokens[index - 2]!;
+    if (beforeThe.isWord && !beforeThe.newlineBreakBefore && SPATIAL_PREPOSITIONS.has(beforeThe.lower)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Words that genuinely introduce a vocative address inside quotes without including
+// spatial prepositions, articles, determiners, or coordinating conjunctions.
+const VOCATIVE_PRECEDING_INTERJECTIONS: ReadonlySet<string> = new Set([
+  'oh', 'ah', 'aha', 'alas', 'hey', 'hi', 'hello', 'hallo', 'hullo', 'ahoy',
+  'goodbye', 'good-bye', 'good-by', 'farewell',
+  'dear', 'dearest', 'darling', 'sweetheart', 'beloved', 'precious',
+  'please', 'well', 'yes', 'no', 'nay', 'aye',
+  'come', 'look', 'listen', 'wait', 'hark', 'hush',
+  'pardon', 'excuse', 'thank', 'thanks', 'bravo', 'hurrah',
+]);
+
+function isVocativeBoundaryPunctuation(raw: string): boolean {
+  return (
+    isQuoteChar(raw) ||
+    raw === "'" ||
+    raw === '\u2018' ||
+    raw === ',' ||
+    raw === '.' ||
+    raw === '!' ||
+    raw === '?' ||
+    raw === ';' ||
+    raw === ':' ||
+    raw === '\u2014' ||
+    raw === '\u2013' ||
+    raw === '-'
+  );
 }
 
 function isVocativeContext(tokens: readonly Token[], startIndex: number, endIndex: number): boolean {
   const startTok = tokens[startIndex];
-  if (!startTok || !startTok.insideQuotes) return false;
+  if (!startTok || !startTok.insideQuotes || startIndex <= 0) return false;
   if (isVocativeLeadIn(startTok.lower) || STOPWORDS.has(startTok.lower)) return false;
   const nextTok = endIndex < tokens.length ? tokens[endIndex] : undefined;
-  return nextTok !== undefined && !nextTok.isWord && (nextTok.raw === ',' || nextTok.raw === '!');
+  if (nextTok === undefined || nextTok.isWord || (nextTok.raw !== ',' && nextTok.raw !== '!')) {
+    return false;
+  }
+  const prevTok = tokens[startIndex - 1]!;
+  if (!prevTok.isWord) {
+    return isVocativeBoundaryPunctuation(prevTok.raw);
+  }
+  return VOCATIVE_PRECEDING_INTERJECTIONS.has(prevTok.lower);
 }
 
 function isPrevTokenSpeechVerb(tokens: readonly Token[], index: number): boolean {
   if (index <= 0) return false;
   const prev = tokens[index - 1]!;
   return prev.isWord && SPEECH_VERBS_FOR_ROLE.has(prev.lower);
+}
+
+const PERSON_NAMING_VERBS: ReadonlySet<string> = new Set([
+  'call', 'calls', 'called', 'calling',
+  'name', 'names', 'named', 'naming',
+  'christen', 'christens', 'christened',
+  'nickname', 'nicknames', 'nicknamed',
+]);
+
+function isPrecededByPersonNamingObject(tokens: readonly Token[], index: number): boolean {
+  if (index < 2) return false;
+  const pron = tokens[index - 1]!;
+  const verb = tokens[index - 2]!;
+  return (
+    pron.isWord &&
+    !pron.newlineBreakBefore &&
+    (pron.lower === 'him' || pron.lower === 'her') &&
+    verb.isWord &&
+    !verb.newlineBreakBefore &&
+    PERSON_NAMING_VERBS.has(verb.lower)
+  );
+}
+
+function isCoordinatedWithKnownGivenName(tokens: readonly Token[], index: number): boolean {
+  if (index < 2) return false;
+  const conj = tokens[index - 1]!;
+  const prevName = tokens[index - 2]!;
+  return (
+    conj.isWord &&
+    !conj.newlineBreakBefore &&
+    conj.lower === 'and' &&
+    prevName.isWord &&
+    !prevName.newlineBreakBefore &&
+    prevName.isCapitalized &&
+    isKnownGivenWord(prevName.lower)
+  );
+}
+
+const KINSHIP_APPOSITIVE_NOUNS: ReadonlySet<string> = new Set([
+  'father', 'mother', 'brother', 'sister', 'uncle', 'aunt', 'cousin',
+  'grandfather', 'grandmother', 'husband', 'wife', 'son', 'daughter',
+  'nephew', 'niece', 'friend', 'companion', 'partner', 'widow', 'bride', 'groom',
+]);
+
+const POSSESSIVE_DETERMINERS: ReadonlySet<string> = new Set([
+  'his', 'her', 'my', 'our', 'your', 'their', 'whose',
+]);
+
+function isPrecededByKinshipAppositive(tokens: readonly Token[], index: number): boolean {
+  if (index < 2) return false;
+  const prev = tokens[index - 1]!;
+  // "his sister, Maren Halstead"
+  if (!prev.isWord && prev.raw === ',' && index >= 3) {
+    const noun = tokens[index - 2]!;
+    const det = tokens[index - 3]!;
+    if (
+      noun.isWord &&
+      !noun.newlineBreakBefore &&
+      KINSHIP_APPOSITIVE_NOUNS.has(noun.lower) &&
+      det.isWord &&
+      !det.newlineBreakBefore &&
+      (POSSESSIVE_DETERMINERS.has(det.lower) || det.isPossessive)
+    ) {
+      return true;
+    }
+  }
+  // "his sister Maren Halstead"
+  if (prev.isWord && !prev.newlineBreakBefore && KINSHIP_APPOSITIVE_NOUNS.has(prev.lower)) {
+    const det = tokens[index - 2]!;
+    if (
+      det.isWord &&
+      !det.newlineBreakBefore &&
+      (POSSESSIVE_DETERMINERS.has(det.lower) || det.isPossessive)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// Transitive interpersonal verbs whose direct object is typically a person
+// (e.g. "greeted Caleb Tarrant", "welcomed Kieran Calloway", "handed Caleb Tarrant").
+const PERSON_OBJECT_VERBS: ReadonlySet<string> = new Set([
+  'greeted', 'welcomed', 'handed', 'thanked', 'kissed', 'embraced', 'married',
+  'introduced', 'congratulated', 'forgave', 'scolded', 'praised',
+  'invited', 'accompanied', 'reminded', 'persuaded', 'convinced',
+  'comforted', 'reassured',
+]);
+
+// Speech and gesture verbs that take a person recipient via "to" or "with"
+// (e.g. "nodded to Vespera Dunstan", "called to Linnea Lindholm", "spoke quietly with Alaric Mercer").
+const PERSON_PREP_VERBS: ReadonlySet<string> = new Set([
+  'nodded', 'bowed', 'waved', 'called', 'spoke', 'talked', 'whispered',
+  'murmured', 'muttered', 'shouted', 'replied', 'listened', 'chatted',
+  'signalled', 'signaled',
+]);
+
+const PERSON_INTERACTION_PREPS: ReadonlySet<string> = new Set(['to', 'with']);
+
+function isDirectlyPrecededByPersonInteractionVerb(tokens: readonly Token[], index: number): boolean {
+  if (index <= 0) return false;
+  const prev = tokens[index - 1]!;
+  if (!prev.isWord || prev.newlineBreakBefore) return false;
+
+  // Direct transitive interpersonal verb: "greeted <Name>", "handed <Name>", "welcomed <Name>"
+  if (PERSON_OBJECT_VERBS.has(prev.lower)) {
+    return true;
+  }
+
+  // Prepositional interpersonal verb: "nodded to <Name>", "called to <Name>", "spoke quietly with <Name>"
+  if (PERSON_INTERACTION_PREPS.has(prev.lower) && index >= 2) {
+    const beforePrep = tokens[index - 2]!;
+    if (beforePrep.isWord && !beforePrep.newlineBreakBefore) {
+      if (PERSON_PREP_VERBS.has(beforePrep.lower)) {
+        return true;
+      }
+      // Allow a single manner adverb between verb and preposition (e.g. "spoke quietly with <Name>")
+      if (beforePrep.lower.endsWith('ly') && index >= 3) {
+        const beforeAdv = tokens[index - 3]!;
+        if (beforeAdv.isWord && !beforeAdv.newlineBreakBefore && PERSON_PREP_VERBS.has(beforeAdv.lower)) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+function isPrecededByPersonInteractionVerb(tokens: readonly Token[], index: number): boolean {
+  if (isDirectlyPrecededByPersonInteractionVerb(tokens, index)) {
+    return true;
+  }
+  // Coordinated recipient of an interpersonal verb: "called to <Name1> and <Name2>"
+  if (index >= 3) {
+    const conj = tokens[index - 1]!;
+    if (conj.isWord && !conj.newlineBreakBefore && conj.lower === 'and') {
+      let scan = index - 2;
+      if (scan >= 1 && !tokens[scan]!.isWord && tokens[scan]!.raw === ',') {
+        scan -= 1;
+      }
+      let capWords = 0;
+      while (scan >= 0 && capWords < 3) {
+        const t = tokens[scan]!;
+        if (!t.isWord || !t.isCapitalized || t.newlineBreakBefore) break;
+        capWords += 1;
+        scan -= 1;
+      }
+      if (capWords >= 1 && isDirectlyPrecededByPersonInteractionVerb(tokens, scan + 1)) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 function isNextTokenVerb(tokens: readonly Token[], endIndex: number, verbSet: ReadonlySet<string>): boolean {
@@ -456,6 +671,33 @@ function isNextTokenPersonSignalVerb(tokens: readonly Token[], endIndex: number)
   if (endIndex >= tokens.length) return false;
   const next = tokens[endIndex]!;
   return next.isWord && (PERSON_SIGNAL_VERBS.has(next.lower) || EXTRA_PERSON_ACTION_VERBS.has(next.lower));
+}
+
+// Narrative action verbs checked only on multi-word proper names (Pattern 3)
+// so they do not promote generic role phrases or bare single-word nouns.
+const MULTI_WORD_PERSON_ACTION_VERBS: ReadonlySet<string> = new Set([
+  'departed', 'greeted', 'welcomed', 'handed', 'thanked',
+  'bowed', 'waved', 'embraced', 'kissed',
+]);
+
+// Transitive human action verbs that can also appear as bare past participles ("Door locked,").
+// Only count them as person signals on multi-word names when followed by a direct-object word.
+const TRANSITIVE_PERSON_ACTION_VERBS: ReadonlySet<string> = new Set([
+  'locked', 'unlocked', 'poured', 'swept', 'opened', 'closed',
+]);
+
+function isNextTokenMultiWordPersonActionVerb(tokens: readonly Token[], endIndex: number): boolean {
+  if (endIndex >= tokens.length) return false;
+  const verb = tokens[endIndex]!;
+  if (!verb.isWord || verb.newlineBreakBefore) return false;
+  if (MULTI_WORD_PERSON_ACTION_VERBS.has(verb.lower)) {
+    return true;
+  }
+  if (TRANSITIVE_PERSON_ACTION_VERBS.has(verb.lower) && endIndex + 1 < tokens.length) {
+    const obj = tokens[endIndex + 1]!;
+    return obj.isWord && !obj.newlineBreakBefore;
+  }
+  return false;
 }
 
 function isNextTokenRoleVerb(tokens: readonly Token[], endIndex: number): boolean {
@@ -856,6 +1098,11 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
   if (cluster.promoted) return false;
 
   const hasRolePhrase = cluster.rolePhrases.size > 0;
+  const isPureRoleCluster =
+    hasRolePhrase &&
+    cluster.givens.size === 0 &&
+    cluster.surnames.size === 0 &&
+    cluster.singleWords.size === 0;
 
   // Causal 1-mention speaking-character promotion: promote a full name (given + surname)
   // immediately when directly supported by an adjacent speech verb, avoiding premature
@@ -868,26 +1115,62 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
     return false;
   }
 
-  // Clusters with explicit person structure (title, full name, known given name, or role phrase)
-  // promote normally at MIN_MENTIONS_FOR_PROMOTION.
-  if (cluster.titles.size > 0 || cluster.hasFullName || cluster.hasKnownGivenName || hasRolePhrase) {
-    return true;
-  }
-
-  // For untitled single-word clusters with an unknown given name (the main source of bare-word
-  // place/institution noise), require causal speech, strong person-signal-verb, or valid vocative
-  // evidence (with a passing spatial ratio), or strong repeated strictly non-spatial evidence
-  // rather than promoting on two bare non-spatial mentions.
-  if (cluster.speechVerbCount >= 1) {
-    return true;
-  }
   const spatialRatioOk =
     cluster.spatialPrepCount >= 2
       ? cluster.spatialPrepCount * 2 < cluster.nonSpatialCount
       : cluster.spatialPrepCount <= cluster.nonSpatialCount;
+
+  // Named clusters with an honorific title or a known given name promote at MIN_MENTIONS_FOR_PROMOTION.
+  // "Saint / St." place names preceded by spatial prepositions without speech/action verbs are excluded.
+  if ((cluster.titles.size > 0 && !isPureRoleCluster) || cluster.hasKnownGivenName) {
+    if (
+      cluster.titles.size === 1 &&
+      cluster.titles.has('saint') &&
+      cluster.spatialPrepCount > 0 &&
+      cluster.speechVerbCount === 0 &&
+      cluster.personSignalVerbCount === 0
+    ) {
+      return false;
+    }
+    return true;
+  }
+
   const hasGenderedPronoun =
     cluster.spatialPrepCount === 0 && cluster.malePronounVotes + cluster.femalePronounVotes >= 2;
+
+  // Pure role-phrase clusters ("the doctor", "the old man") require dialogue, human-action, or
+  // gendered-pronoun corroboration rather than promoting from copular/auxiliary verbs alone.
+  // Capitalized role titles ("the Colonel", "the Duchess") with repeated strictly non-spatial
+  // mentions or a person-signal verb are also treated as named role characters.
+  if (isPureRoleCluster) {
+    if (cluster.speechVerbCount >= 1) {
+      return true;
+    }
+    const hasCapitalizedRole = Array.from(cluster.surfaceCounts.values()).some(
+      (entry) => entry.isRolePhrase && entry.display.length > 4 && UPPER_START_RE.test(entry.display.slice(4)),
+    );
+    if (hasCapitalizedRole) {
+      if (cluster.titles.size > 0) {
+        return spatialRatioOk;
+      }
+      return (
+        ((cluster.personSignalVerbCount >= 1 || hasGenderedPronoun) && spatialRatioOk) ||
+        (cluster.nonSpatialCount >= 3 && cluster.spatialPrepCount === 0)
+      );
+    }
+    return (cluster.personSignalVerbCount >= 1 || hasGenderedPronoun) && spatialRatioOk;
+  }
+
+  // Untitled multi-word clusters without a known given name and bare unknown single-word clusters
+  // require causal speech, person-signal verb, valid vocative, or gendered pronoun corroboration
+  // (with a passing spatial ratio), or strong strictly non-spatial repetition.
+  if (cluster.speechVerbCount >= 1) {
+    return true;
+  }
   if ((cluster.personSignalVerbCount >= 1 || cluster.vocativeCount >= 1 || hasGenderedPronoun) && spatialRatioOk) {
+    return true;
+  }
+  if (cluster.hasFullName && cluster.nonSpatialCount >= 3 && cluster.spatialPrepCount === 0) {
     return true;
   }
   return cluster.nonSpatialCount >= 5 && cluster.spatialPrepCount === 0;
@@ -909,7 +1192,10 @@ function addMentionToCluster(cluster: CharacterCluster, mention: ParsedMention):
   const mentionHasFullName =
     (mention.given !== null && mention.surname !== null) ||
     (mention.titleGroup === 'female-married' && mention.nameWords.length >= 2 && mention.surname !== null);
-  if (mentionHasFullName) {
+  if (
+    mentionHasFullName &&
+    (!mention.precededBySpatialPrep || mention.hasSpeechVerb || mention.hasPersonSignalVerb)
+  ) {
     cluster.hasFullName = true;
   }
   if (mention.start > cluster.lastAppearanceOffset) {
@@ -2195,12 +2481,13 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             const isKnownRole = GENERIC_ROLE_NOUNS.has(lastLower);
             const hasSpeechVerb =
               isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE);
-            const hasPersonSignalVerb = hasSpeechVerb || isNextTokenRoleVerb(tokens, endIdx);
+            const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, endIdx);
+            const hasRoleVerb = hasPersonSignalVerb || isNextTokenRoleVerb(tokens, endIdx);
             const surface = `the ${roleWords.join(' ')}`;
             const normKey = normalizeSurfaceKey(surface);
             const alreadyKnown = clusters.some((c) => c.normalizedKeys.has(normKey));
 
-            if (!NON_PERSON_SUFFIXES.has(lastLower) && (isKnownRole || hasPersonSignalVerb || alreadyKnown)) {
+            if (!NON_PERSON_SUFFIXES.has(lastLower) && (isKnownRole || hasRoleVerb || alreadyKnown)) {
               const canonTitle = HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
               const lastTok = tokens[endIdx - 1]!;
@@ -2234,6 +2521,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             ) {
               const hasSpeechVerb =
                 isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, i + 2, SPEECH_VERBS_FOR_ROLE);
+              const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, i + 2);
               const surface = `the ${next.base}`;
               const canonTitle = HONORIFIC_GROUPS.has(next.lower) ? canonicalizeTitle(next.lower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
@@ -2249,7 +2537,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                   [],
                   true,
                   hasSpeechVerb,
-                  true,
+                  hasPersonSignalVerb,
                   false,
                   isPrevTokenSpatialPrep(tokens, i),
                 ),
@@ -2271,6 +2559,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               ) {
                 const hasSpeechVerb =
                   isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, i + 3, SPEECH_VERBS_FOR_ROLE);
+                const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, i + 3);
                 const surface = `the ${next.base} ${roleTok.base}`;
                 registerMention(
                   buildParsedMention(
@@ -2284,7 +2573,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                     [],
                     true,
                     hasSpeechVerb,
-                    true,
+                    hasPersonSignalVerb,
                     false,
                     isPrevTokenSpatialPrep(tokens, i),
                   ),
@@ -2337,14 +2626,15 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           const lastLower = roleWords[roleWords.length - 1]!.toLowerCase();
           const isKnownRole = GENERIC_ROLE_NOUNS.has(lastLower);
           const hasSpeechVerb = isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE);
-          const hasPersonSignalVerb = hasSpeechVerb || isNextTokenRoleVerb(tokens, endIdx);
+          const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, endIdx);
+          const hasRoleVerb = hasPersonSignalVerb || isNextTokenRoleVerb(tokens, endIdx);
           const surface = `The ${roleWords.join(' ')}`;
           const normKey = normalizeSurfaceKey(surface);
           const alreadyKnown = clusters.some((c) => c.normalizedKeys.has(normKey));
 
           if (
             !NON_PERSON_SUFFIXES.has(lastLower) &&
-            (alreadyKnown || (isKnownRole && hasPersonSignalVerb))
+            (alreadyKnown || (isKnownRole && hasRoleVerb))
           ) {
             const canonTitle = HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
             const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
@@ -2375,6 +2665,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             isNextTokenRoleVerb(tokens, i + 2)
           ) {
             const hasSpeechVerb = isNextTokenVerb(tokens, i + 2, SPEECH_VERBS_FOR_ROLE);
+            const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, i + 2);
             const surface = `the ${next.base}`;
             const canonTitle = HONORIFIC_GROUPS.has(next.lower) ? canonicalizeTitle(next.lower) : null;
             const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
@@ -2390,7 +2681,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                 [],
                 true,
                 hasSpeechVerb,
-                true,
+                hasPersonSignalVerb,
                 false,
                 false,
               ),
@@ -2410,6 +2701,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               isNextTokenRoleVerb(tokens, i + 3)
             ) {
               const hasSpeechVerb = isNextTokenVerb(tokens, i + 3, SPEECH_VERBS_FOR_ROLE);
+              const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, i + 3);
               const surface = `the ${next.base} ${roleTok.base}`;
               registerMention(
                 buildParsedMention(
@@ -2423,7 +2715,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                   [],
                   true,
                   hasSpeechVerb,
-                  true,
+                  hasPersonSignalVerb,
                   false,
                   false,
                 ),
@@ -2485,7 +2777,21 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
 
       if (nameWords.length >= 1) {
         const lastWord = nameWords[nameWords.length - 1]!;
-        const isPlace = PLACE_PRONE_TITLES.has(canonTitle) && NON_PERSON_SUFFIXES.has(lastWord);
+        const prevTitleTok = i > 0 ? tokens[i - 1] : undefined;
+        const precededByPlacePrefix =
+          prevTitleTok !== undefined &&
+          prevTitleTok.isWord &&
+          !prevTitleTok.newlineBreakBefore &&
+          (NON_PERSON_PREFIXES.has(prevTitleTok.lower) ||
+            prevTitleTok.lower === 'ile' ||
+            prevTitleTok.lower === '\u00eele' ||
+            prevTitleTok.lower === 'pont' ||
+            prevTitleTok.lower === 'place' ||
+            prevTitleTok.lower === 'square' ||
+            prevTitleTok.lower === 'bridge');
+        const isPlace =
+          PLACE_PRONE_TITLES.has(canonTitle) &&
+          (NON_PERSON_SUFFIXES.has(lastWord) || precededByPlacePrefix);
         if (!isPlace) {
           const surface = displayParts.join(' ');
           const lastTok = tokens[endIdx - 1]!;
@@ -2580,13 +2886,19 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           continue;
         }
         // Multi-word capitalized name (e.g. "Clara Vance", "Julian H. Novak")
-        if (!NON_PERSON_SUFFIXES.has(lastWord)) {
+        if (!NON_PERSON_SUFFIXES.has(lastWord) && !NON_PERSON_PREFIXES.has(nameWords[0]!)) {
           const surface = displayParts.join(' ');
           const lastTok = tokens[endIdx - 1]!;
           const hasSpeechVerb =
             isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, i);
           const hasPersonSignalVerb =
-            hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, endIdx);
+            hasSpeechVerb ||
+            isNextTokenPersonSignalVerb(tokens, endIdx) ||
+            isNextTokenMultiWordPersonActionVerb(tokens, endIdx) ||
+            isPrecededByPersonNamingObject(tokens, i) ||
+            isCoordinatedWithKnownGivenName(tokens, i) ||
+            isPrecededByKinshipAppositive(tokens, i) ||
+            isPrecededByPersonInteractionVerb(tokens, i);
           const targetCluster = registerMention(
             buildParsedMention(
               surface,
@@ -2601,7 +2913,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               hasSpeechVerb,
               hasPersonSignalVerb,
               isVocativeContext(tokens, i, endIdx),
-              isPrevTokenSpatialPrep(tokens, i, lastTok.isPossessive),
+              isPrevTokenSpatialPrep(tokens, i, lastTok.isPossessive, true),
             ),
           );
           i = applyExplicitAliasIfPresent(targetCluster, endIdx);
@@ -2629,10 +2941,23 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, i);
       const isCommonLowercase = seenLowercase.has(word) && !isKnownWord && !hasSpeechVerb;
 
-      if (!isCommonLowercase && !NON_PERSON_SUFFIXES.has(word)) {
+      // Skip place-name compounds headed by capitalized "San" or "Santa" (e.g. "San Francisco", "Santa Fe")
+      const prevTokForSingle = i > 0 ? tokens[i - 1] : undefined;
+      const precededBySanSanta =
+        prevTokForSingle !== undefined &&
+        prevTokForSingle.isWord &&
+        !prevTokForSingle.newlineBreakBefore &&
+        prevTokForSingle.isCapitalized &&
+        (prevTokForSingle.lower === 'san' || prevTokForSingle.lower === 'santa');
+
+      if (!isCommonLowercase && !NON_PERSON_SUFFIXES.has(word) && !precededBySanSanta) {
         const isVocativeInQuotes = isVocativeContext(tokens, i, endIdx);
         const hasSignalVerb =
-          hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, endIdx);
+          hasSpeechVerb ||
+          isNextTokenPersonSignalVerb(tokens, endIdx) ||
+          isPrecededByPersonNamingObject(tokens, i) ||
+          isCoordinatedWithKnownGivenName(tokens, i) ||
+          isPrecededByKinshipAppositive(tokens, i);
         const hasSentenceStartSubjectVerb =
           hasSignalVerb || isNextTokenVerb(tokens, endIdx, ROLE_COPULAR_AUX_VERBS);
 
