@@ -23,6 +23,7 @@ function createSyntheticEpub(opts: {
   readonly author: string;
   readonly language: string;
   readonly chapters: readonly SimpleChapter[];
+  readonly pageList?: readonly { readonly href: string; readonly label: string }[];
 }): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -55,6 +56,13 @@ ${spineItems}
   </spine>
 </package>`;
 
+  const pageListNav =
+    opts.pageList && opts.pageList.length > 0
+      ? `\n    <nav epub:type="page-list">\n      <h1>Pages</h1>\n      <ol>\n${opts.pageList
+          .map((p) => `        <li><a href="${p.href}">${p.label}</a></li>`)
+          .join('\n')}\n      </ol>\n    </nav>`
+      : '';
+
   const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="${opts.language}">
   <head><title>Table of Contents</title></head>
@@ -64,7 +72,7 @@ ${spineItems}
       <ol>
 ${navItems}
       </ol>
-    </nav>
+    </nav>${pageListNav}
   </body>
 </html>`;
 
@@ -632,6 +640,101 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       guard.assertNoBlockedRequests();
     } finally {
       await context.close();
+    }
+  });
+
+  test('keeps #status-bar and #error-region non-inert and exposes status announcements while bottom sheet is open at 360x640 and 640x360', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const epub = createSyntheticEpub({
+      title: 'The Lantern Harbor',
+      author: 'Mira Solis',
+      language: 'en',
+      chapters: [
+        {
+          id: 'ch1',
+          href: 'ch1.xhtml',
+          title: 'Chapter 1: Fog at the Pier',
+          bodyHtml: `
+            <span epub:type="pagebreak" id="p1" title="1"></span>
+            <h1>Chapter 1: Fog at the Pier</h1>
+            <p>Harbor lanterns flickered along the wet stone breakwater.</p>
+            <span epub:type="pagebreak" id="p2" title="2"></span>
+            <p>The tide bell rang twice across the channel.</p>
+          `,
+        },
+        {
+          id: 'ch2',
+          href: 'ch2.xhtml',
+          title: 'Chapter 2: The Bell Buoy',
+          bodyHtml: `
+            <span epub:type="pagebreak" id="p3" title="3"></span>
+            <h1>Chapter 2: The Bell Buoy</h1>
+            <p>A steady south wind cleared the morning mist.</p>
+          `,
+        },
+      ],
+      pageList: [
+        { href: 'ch1.xhtml#p1', label: '1' },
+        { href: 'ch1.xhtml#p2', label: '2' },
+        { href: 'ch2.xhtml#p3', label: '3' },
+      ],
+    });
+
+    for (const vp of [
+      { width: 360, height: 640 },
+      { width: 640, height: 360 },
+    ]) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: vp,
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+        await uploadAndOpenBook(page, epub, 'lantern-harbor-pages.epub');
+
+        await page.locator('#toc-toggle').click();
+        const sheet = page.locator('#reader-bottom-sheet');
+        await expect(sheet).toBeVisible();
+
+        // Background toolbar and reader body are inert, while top-level live regions stay active
+        await expect(page.locator('.reader-toolbar')).toHaveAttribute('inert', '');
+        await expect(page.locator('#reader-body')).toHaveAttribute('inert', '');
+        await expect(page.locator('#status-bar')).not.toHaveAttribute('inert', '');
+        await expect(page.locator('#error-region')).not.toHaveAttribute('inert', '');
+
+        const liveRegionInertState = await page.evaluate(() => ({
+          statusBarInert: (document.getElementById('status-bar') as HTMLElement & { inert?: boolean })?.inert ?? null,
+          errorRegionInert:
+            (document.getElementById('error-region') as HTMLElement & { inert?: boolean })?.inert ?? null,
+        }));
+        expect(liveRegionInertState.statusBarInert, `${vp.width}x${vp.height} #status-bar inert`).toBe(false);
+        expect(liveRegionInertState.errorRegionInert, `${vp.width}x${vp.height} #error-region inert`).toBe(false);
+
+        // Switch to Pages tab inside the open bottom sheet and submit an invalid print page
+        await page.getByRole('tab', { name: 'Pages' }).click();
+        const pageInput = page.getByLabel('Go to print page');
+        await expect(pageInput).toBeVisible();
+        await pageInput.fill('999');
+        await page.locator('#page-jump-submit').click();
+
+        // Bottom sheet stays open and accessibility tree exposes the status message
+        await expect(sheet).toBeVisible();
+        const statusLocator = page.getByRole('status');
+        await expect(statusLocator).toContainText('Print page "999" not found.');
+        const statusSnapshot = await page.locator('#status-bar').ariaSnapshot();
+        expect(statusSnapshot, `${vp.width}x${vp.height} status ariaSnapshot`).toContain(
+          'status: Print page "999" not found.',
+        );
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
     }
   });
 
