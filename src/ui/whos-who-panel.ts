@@ -77,6 +77,7 @@ export interface WhosWhoPanel {
   setHidden(hidden: boolean): void;
   setLoading(loading: boolean): void;
   setAiStatus?(state: WhosWhoAiStatusState): void;
+  setPoliteAnnouncementsSuppressed?(suppressed: boolean): void;
   setCharacters(characters: readonly WhosWhoCharacter[], activeCharacterId?: string | null): void;
   setIllustrations?(illustrations: readonly StoredSceneIllustration[]): void;
   setFamilyTree?(tree: WhosWhoFamilyTree): void;
@@ -2349,6 +2350,11 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       aiStatus.removeAttribute('data-fallback');
       aiStatus.replaceChildren();
       aiStatus.textContent = formatted;
+    },
+    setPoliteAnnouncementsSuppressed(suppressed: boolean): void {
+      const liveValue = suppressed ? 'off' : 'polite';
+      loadingState.setAttribute('aria-live', liveValue);
+      aiStatus.setAttribute('aria-live', liveValue);
     },
     setFamilyTree(tree: WhosWhoFamilyTree): void {
       renderFamilyView(tree);

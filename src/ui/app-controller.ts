@@ -964,11 +964,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
-  const continueReadAloudToNextChapter = async (fromSectionIndex?: number): Promise<boolean> => {
+  const continueReadAloudToNextChapter = async (
+    fromSectionIndex?: number,
+    options?: { readonly onlyWhilePlaying?: boolean },
+  ): Promise<boolean> => {
     const session = activeSession;
     if (!session) {
       return false;
     }
+    const onlyWhilePlaying = options?.onlyWhilePlaying === true;
     const token = ++readAloudRequestToken;
     const currentIdx =
       fromSectionIndex ??
@@ -999,9 +1003,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (speakable.length === 0) {
         continue;
       }
+      if (onlyWhilePlaying && readAloud.getState() !== 'playing') {
+        return true;
+      }
       const navigated = await navigateReadAloudToSection(session, nextIdx, token);
       if (!navigated || activeSession !== session || token !== readAloudRequestToken) {
         return false;
+      }
+      if (onlyWhilePlaying && readAloud.getState() !== 'playing') {
+        return true;
       }
       return readAloud.play(speakable);
     }
@@ -1052,12 +1062,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     return false;
   };
 
+  const setPoliteAnnouncementsSuppressed = (suppressed: boolean): void => {
+    status.setPoliteAnnouncementsSuppressed(suppressed);
+    readerView.whosWhoPanel?.setPoliteAnnouncementsSuppressed?.(suppressed);
+  };
+
   const readAloud = createReadAloudController({
     initialRate: preferredReadAloudRate,
     initialVoiceURI: preferredReadAloudVoiceURI,
     onStateChange: (snapshot) => {
       readerView.setReadAloudState(snapshot.state);
-      status.setPoliteAnnouncementsSuppressed(snapshot.state === 'playing');
+      setPoliteAnnouncementsSuppressed(snapshot.state === 'playing');
       readAloudMediaSession.setPlaybackState(
         snapshot.state === 'playing' ? 'playing' : snapshot.state === 'paused' ? 'paused' : 'none',
       );
@@ -1074,17 +1089,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
     onVoicesChange: (voices) => {
       readerView.setReadAloudVoices?.(voices, preferredReadAloudVoiceURI);
     },
-    onSectionComplete: (completedSectionIndex) => continueReadAloudToNextChapter(completedSectionIndex),
+    onSectionComplete: (completedSectionIndex) =>
+      continueReadAloudToNextChapter(completedSectionIndex, { onlyWhilePlaying: true }),
     onComplete: () => {
       activeSession?.clearReadAloudHighlight?.();
       readAloudMediaSession.setPlaybackState('none');
-      status.setPoliteAnnouncementsSuppressed(false);
+      setPoliteAnnouncementsSuppressed(false);
       announceStatus('Finished reading book.');
     },
     onError: (message) => {
       activeSession?.clearReadAloudHighlight?.();
       readAloudMediaSession.setPlaybackState('none');
-      status.setPoliteAnnouncementsSuppressed(false);
+      setPoliteAnnouncementsSuppressed(false);
       announceError(message);
     },
   });
@@ -1098,6 +1114,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     readAloudRequestToken += 1;
     readAloud.stop();
     activeSession?.mediaOverlay?.stop();
+    setPoliteAnnouncementsSuppressed(false);
   };
 
   const handleStopReadAloud = (): void => {
@@ -3678,6 +3695,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (unsubscribeMediaOverlay) {
       unsubscribeMediaOverlay();
       unsubscribeMediaOverlay = null;
+      setPoliteAnnouncementsSuppressed(false);
     }
     if (session.hasMediaOverlays && session.mediaOverlay) {
       session.mediaOverlay.setRate(preferredReadAloudRate);
@@ -3687,7 +3705,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
           return;
         }
         readerView.setReadAloudState(snapshot.state);
-        status.setPoliteAnnouncementsSuppressed(snapshot.state === 'playing');
+        setPoliteAnnouncementsSuppressed(snapshot.state === 'playing');
         readAloudMediaSession.setPlaybackState(
           snapshot.state === 'playing' ? 'playing' : snapshot.state === 'paused' ? 'paused' : 'none',
         );
