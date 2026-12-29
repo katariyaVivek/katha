@@ -964,11 +964,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
-  const continueReadAloudToNextChapter = async (fromSectionIndex?: number): Promise<boolean> => {
+  const continueReadAloudToNextChapter = async (
+    fromSectionIndex?: number,
+    options?: { readonly onlyWhilePlaying?: boolean },
+  ): Promise<boolean> => {
     const session = activeSession;
     if (!session) {
       return false;
     }
+    const onlyWhilePlaying = options?.onlyWhilePlaying === true;
     const token = ++readAloudRequestToken;
     const currentIdx =
       fromSectionIndex ??
@@ -999,9 +1003,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
       if (speakable.length === 0) {
         continue;
       }
+      if (onlyWhilePlaying && readAloud.getState() !== 'playing') {
+        return true;
+      }
       const navigated = await navigateReadAloudToSection(session, nextIdx, token);
       if (!navigated || activeSession !== session || token !== readAloudRequestToken) {
         return false;
+      }
+      if (onlyWhilePlaying && readAloud.getState() !== 'playing') {
+        return true;
       }
       return readAloud.play(speakable);
     }
@@ -1079,7 +1089,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     onVoicesChange: (voices) => {
       readerView.setReadAloudVoices?.(voices, preferredReadAloudVoiceURI);
     },
-    onSectionComplete: (completedSectionIndex) => continueReadAloudToNextChapter(completedSectionIndex),
+    onSectionComplete: (completedSectionIndex) =>
+      continueReadAloudToNextChapter(completedSectionIndex, { onlyWhilePlaying: true }),
     onComplete: () => {
       activeSession?.clearReadAloudHighlight?.();
       readAloudMediaSession.setPlaybackState('none');

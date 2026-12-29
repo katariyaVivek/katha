@@ -1499,6 +1499,155 @@ describe('initKathaApp search coordination', () => {
     expect(statusCalls).toContain('Switched to paginated mode.');
   });
 
+  it('keeps read aloud paused when toggled during async chapter loading and resumes into chapter two', async () => {
+    setupControllerDom();
+    readAloudStates = [];
+    suppressionStates = [];
+    statusCalls = [];
+    errorCalls = [];
+    shownSessions = [];
+
+    const spoken: Array<{ text: string; lang: string; onend: (() => void) | null; onerror: (() => void) | null }> = [];
+    const synthesisMock = {
+      speak: vi.fn((u: { text: string; lang: string; onend: (() => void) | null; onerror: (() => void) | null }) => {
+        spoken.push(u);
+      }),
+      cancel: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+    };
+    class FakeUtterance {
+      text: string;
+      lang = '';
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      speechSynthesis: synthesisMock,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const session = createFakeSession('The Spoken Sea');
+    (session as { sections: BookSession['sections'] }).sections = [
+      { index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true },
+      { index: 1, id: 'ch2', href: 'ch2.xhtml', title: 'Chapter 2', linear: true },
+    ];
+    let currentPos: BookPosition = { sectionIndex: 0, characterOffset: 0 };
+    session.currentPosition = vi.fn(() => currentPos);
+    const goToSectionMock = vi.fn(async (index: number) => {
+      currentPos = { sectionIndex: index, characterOffset: 0 };
+      return currentPos;
+    });
+    session.goToSection = goToSectionMock;
+
+    const firstChapterTwoLoad = createDeferred<
+      Array<{ sectionIndex: number; startOffset: number; endOffset: number; text: string; language: string }>
+    >();
+    let chapterTwoLoadCount = 0;
+    session.readSectionSentences = vi.fn(async (from?: BookPosition) => {
+      const targetIndex = from?.sectionIndex ?? currentPos.sectionIndex;
+      if (targetIndex === 0) {
+        return [{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.', language: 'en' }];
+      }
+      chapterTwoLoadCount += 1;
+      if (chapterTwoLoadCount === 1) {
+        return firstChapterTwoLoad.promise;
+      }
+      return [{ sectionIndex: 1, startOffset: 0, endOffset: 12, text: 'Chapter two.', language: 'en' }];
+    });
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'sea-async-pause',
+          title: 'The Spoken Sea',
+          authors: ['Mira Solis'],
+          fileName: 'sea.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('sea-async-pause');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // Start chapter one
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(1);
+    });
+    expect(spoken[0]?.text).toBe('Chapter one.');
+
+    // End chapter one -> begins loading chapter two asynchronously
+    spoken[0]?.onend?.();
+    await vi.waitFor(() => {
+      expect(chapterTwoLoadCount).toBe(1);
+    });
+
+    // Pause while chapter two is still loading
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    expect(readAloudStates.at(-1)).toBe('paused');
+    expect(statusCalls).toContain('Read aloud paused.');
+
+    // Resolve chapter two load while paused -> must NOT navigate or start speaking
+    firstChapterTwoLoad.resolve([
+      { sectionIndex: 1, startOffset: 0, endOffset: 12, text: 'Chapter two.', language: 'en' },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(goToSectionMock).not.toHaveBeenCalled();
+    expect(spoken).toHaveLength(1);
+    expect(readAloudStates.at(-1)).toBe('paused');
+    expect(statusCalls).not.toContain('Finished reading book.');
+
+    // Resume -> navigates to chapter two and speaks it
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(2);
+    });
+    expect(goToSectionMock).toHaveBeenCalledWith(1);
+    expect(spoken[1]?.text).toBe('Chapter two.');
+    expect(readAloudStates.at(-1)).toBe('playing');
+    expect(synthesisMock.resume).not.toHaveBeenCalled();
+  });
+
   it('starts read-aloud from session.currentPosition() after stop and same-chapter navigation', async () => {
     setupControllerDom();
 
