@@ -82,30 +82,30 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 64.0% (`0.639627`) | 66.7% (`0.666938`) | 35.0% (`0.34969`) | 45.9% (`0.458814`) | 44.5% (`0.444561`) |
-| Dev | 25 | 63.2% (`0.632182`) | 67.4% (`0.673956`) | 33.4% (`0.334412`) | 44.7% (`0.447017`) | 45.4% (`0.453723`) |
-| Held-out | 3 | 72.1% (`0.721185`) | 63.5% (`0.635135`) | 46.5% (`0.465306`) | 53.7% (`0.537116`) | 35.5% (`0.354717`) |
+| **Overall** | 28 | 64.1% (`0.641001`) | 66.8% (`0.667752`) | 35.3% (`0.353053`) | 46.2% (`0.461894`) | 46.1% (`0.460948`) |
+| Dev | 25 | 63.4% (`0.633681`) | 67.4% (`0.673956`) | 33.8% (`0.337983`) | 45.0% (`0.450196`) | 47.1% (`0.470995`) |
+| Held-out | 3 | 72.1% (`0.721185`) | 64.0% (`0.63964`) | 46.6% (`0.465863`) | 53.9% (`0.539093`) | 36.2% (`0.362264`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
 | Novel | Split | Speaker Accuracy | Score |
 |---|---|---:|---:|
 | A Handful Of Dust (`AHandfulOfDust`) | dev | 55.2% | `0.551562` |
-| A Passage To India (`APassageToIndia`) | dev | 44.4% | `0.444183` |
+| A Passage To India (`APassageToIndia`) | dev | 44.9% | `0.449364` |
 | A Room With A View (`ARoomWithAView`) | dev | 61.1% | `0.611383` |
 | Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 85.7% | `0.856528` |
 | Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 84.9% | `0.849498` |
 | Daisy Miller (`DaisyMiller`) | dev | 80.0% | `0.8` |
-| `Emma` | dev | 62.2% | `0.622097` |
+| `Emma` | dev | 62.3% | `0.623352` |
 | Hard Times (`HardTimes`) | dev | 76.7% | `0.767327` |
-| Howards End (`HowardsEnd`) | dev | 62.8% | `0.628166` |
-| Mansfield Park (`MansfieldPark`) | dev | 60.2% | `0.60242` |
-| Night And Day (`NightAndDay`) | dev | 75.8% | `0.758489` |
-| Northanger Abbey (`NorthangerAbbey`) | dev | 64.7% | `0.647268` |
+| Howards End (`HowardsEnd`) | dev | 62.9% | `0.629317` |
+| Mansfield Park (`MansfieldPark`) | dev | 62.6% | `0.625756` |
+| Night And Day (`NightAndDay`) | dev | 75.9% | `0.759445` |
+| Northanger Abbey (`NorthangerAbbey`) | dev | 65.3% | `0.653207` |
 | Oliver Twist (`OliverTwist`) | dev | 70.0% | `0.700154` |
 | `Persuasion` | dev | 62.5% | `0.625` |
 | Pride And Prejudice (`PrideAndPrejudice`) | held-out | 63.9% | `0.63937` |
-| Sense And Sensibility (`SenseAndSensibility`) | dev | 66.2% | `0.661751` |
+| Sense And Sensibility (`SenseAndSensibility`) | dev | 66.3% | `0.662673` |
 | The Age Of Innocence (`TheAgeOfInnocence`) | dev | 51.8% | `0.518306` |
 | The Awakening (`TheAwakening`) | dev | 76.2% | `0.761986` |
 | The Gambler (`TheGambler`) | dev | 55.4% | `0.554107` |
