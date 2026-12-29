@@ -1281,6 +1281,9 @@ export function createReaderView(
     tocPanel.setHidden(!open);
     toolbar.setTocExpanded(open);
     syncPanelLayoutClasses(open ? 'toc' : null);
+    if (open && !bottomSheet.isOpen()) {
+      tocPanel.focusHeading();
+    }
     if (!open && options?.restoreFocus) {
       toolbar.focusTocToggle();
     }
@@ -1298,7 +1301,7 @@ export function createReaderView(
       if (root.hidden) {
         return;
       }
-      setTocOpen(!tocOpen);
+      setTocOpen(!tocOpen, { restoreFocus: tocOpen });
     },
     onToggleSettings: () => {
       if (root.hidden) {
