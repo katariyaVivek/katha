@@ -24,15 +24,15 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.638739,
+    "value": 0.639627,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.631477,
+    "value": 0.632182,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
-    "value": 0.718287,
+    "value": 0.721185,
     "better": "higher"
   },
   "pdnc.characterRecall": {
@@ -48,11 +48,11 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.348197,
+    "value": 0.34969,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.332797,
+    "value": 0.334412,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
@@ -60,11 +60,11 @@
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.457527,
+    "value": 0.458814,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.445572,
+    "value": 0.447017,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
@@ -72,11 +72,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.443168,
+    "value": 0.444561,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.452157,
+    "value": 0.453723,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -88,7 +88,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
-    "value": 0.43853,
+    "value": 0.444183,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
@@ -124,7 +124,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NightAndDay": {
-    "value": 0.758011,
+    "value": 0.758489,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NorthangerAbbey": {
@@ -176,7 +176,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSignOfTheFour": {
-    "value": 0.629688,
+    "value": 0.64375,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSportOfTheGods": {
@@ -184,11 +184,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSunAlsoRises": {
-    "value": 0.5341,
+    "value": 0.534866,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WhereAngelsFearToTread": {
-    "value": 0.718,
+    "value": 0.727,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WinnieThePooh": {

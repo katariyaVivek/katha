@@ -651,4 +651,39 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('attaches first-person narrator quotes to the named narrator via bidirectional vocative replies and narrative reactions with strict prefix invariance', () => {
+    const segments = [
+      'Dr. Marcus Hale and Owen Vance walked along the quay. Dr. Marcus Hale checked his watch while Owen Vance watched the tide.\n\n',
+      '"We should board soon," I said.\n\n',
+      '"There is no hurry, Owen," Dr. Marcus Hale replied.\n\n',
+      '"The fog is thickening," I said.\n\n',
+      '"Keep your coat closed, Owen," Dr. Marcus Hale warned.\n\n',
+      '"I will," I answered.\n\n',
+      'Dr. Marcus Hale pointed toward the pier. "Look at the lantern, Owen," he said.\n\n',
+      'I nodded in silence.\n\n',
+      '"We leave at dawn," I said.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const owen = fullResult.characters.find((c) => allNamesOf(c).has('owen vance'));
+    expect(owen).toBeDefined();
+
+    // After two bidirectional vocative votes ("We should board soon," I said -> "..., Owen," Hale replied;
+    // "The fog is thickening," I said -> "..., Owen," Hale warned), subsequent "I" turns attach to Owen Vance.
+    expect(fullResult.quotations[4]!.characterId).toBe(owen!.id);
+    expect(fullResult.quotations[6]!.characterId).toBe(owen!.id);
+
+    // Strict no-spoiler prefix invariance across every segment boundary
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
 });

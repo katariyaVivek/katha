@@ -82,16 +82,16 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 63.9% (`0.638739`) | 66.7% (`0.666938`) | 34.8% (`0.348197`) | 45.8% (`0.457527`) | 44.3% (`0.443168`) |
-| Dev | 25 | 63.1% (`0.631477`) | 67.4% (`0.673956`) | 33.3% (`0.332797`) | 44.6% (`0.445572`) | 45.2% (`0.452157`) |
-| Held-out | 3 | 71.8% (`0.718287`) | 63.5% (`0.635135`) | 46.5% (`0.465306`) | 53.7% (`0.537116`) | 35.5% (`0.354717`) |
+| **Overall** | 28 | 64.0% (`0.639627`) | 66.7% (`0.666938`) | 35.0% (`0.34969`) | 45.9% (`0.458814`) | 44.5% (`0.444561`) |
+| Dev | 25 | 63.2% (`0.632182`) | 67.4% (`0.673956`) | 33.4% (`0.334412`) | 44.7% (`0.447017`) | 45.4% (`0.453723`) |
+| Held-out | 3 | 72.1% (`0.721185`) | 63.5% (`0.635135`) | 46.5% (`0.465306`) | 53.7% (`0.537116`) | 35.5% (`0.354717`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
 | Novel | Split | Speaker Accuracy | Score |
 |---|---|---:|---:|
 | A Handful Of Dust (`AHandfulOfDust`) | dev | 55.2% | `0.551562` |
-| A Passage To India (`APassageToIndia`) | dev | 43.9% | `0.43853` |
+| A Passage To India (`APassageToIndia`) | dev | 44.4% | `0.444183` |
 | A Room With A View (`ARoomWithAView`) | dev | 61.1% | `0.611383` |
 | Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 85.7% | `0.856528` |
 | Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 84.9% | `0.849498` |
@@ -100,7 +100,7 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | Hard Times (`HardTimes`) | dev | 76.7% | `0.767327` |
 | Howards End (`HowardsEnd`) | dev | 62.8% | `0.628166` |
 | Mansfield Park (`MansfieldPark`) | dev | 60.2% | `0.60242` |
-| Night And Day (`NightAndDay`) | dev | 75.8% | `0.758011` |
+| Night And Day (`NightAndDay`) | dev | 75.8% | `0.758489` |
 | Northanger Abbey (`NorthangerAbbey`) | dev | 64.7% | `0.647268` |
 | Oliver Twist (`OliverTwist`) | dev | 70.0% | `0.700154` |
 | `Persuasion` | dev | 62.5% | `0.625` |
@@ -113,10 +113,10 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 76.5% | `0.764706` |
 | The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 49.5% | `0.495433` |
 | The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 78.2% | `0.782237` |
-| The Sign Of The Four (`TheSignOfTheFour`) | held-out | 63.0% | `0.629688` |
+| The Sign Of The Four (`TheSignOfTheFour`) | held-out | 64.4% | `0.64375` |
 | The Sport Of The Gods (`TheSportOfTheGods`) | dev | 53.6% | `0.535938` |
-| The Sun Also Rises (`TheSunAlsoRises`) | dev | 53.4% | `0.5341` |
-| Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 71.8% | `0.718` |
+| The Sun Also Rises (`TheSunAlsoRises`) | dev | 53.5% | `0.534866` |
+| Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 72.7% | `0.727` |
 | Winnie The Pooh (`WinnieThePooh`) | dev | 71.1% | `0.711035` |
 
 <!-- pdnc-scores:end -->

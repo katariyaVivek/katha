@@ -738,6 +738,14 @@ const PROFESSIONAL_NEUTRAL_TITLES: ReadonlySet<string> = new Set([
   'rector', 'curate', 'pastor', 'abbot', 'cardinal', 'pope',
 ]);
 
+const COURTESY_FEMALE_NOBLE_TITLES: ReadonlySet<string> = new Set([
+  'countess', 'duchess', 'baroness', 'marchioness',
+]);
+
+const COURTESY_MALE_NOBLE_TITLES: ReadonlySet<string> = new Set([
+  'marquis', 'marquess', 'count', 'duke', 'baron', 'viscount', 'earl',
+]);
+
 function hasTitleConflict(
   titlesA: ReadonlySet<string>,
   titlesB: ReadonlySet<string>,
@@ -747,6 +755,26 @@ function hasTitleConflict(
   if (titlesA.size === 0 || titlesB.size === 0) return false;
   for (const t of titlesA) {
     if (titlesB.has(t)) return false;
+  }
+
+  // Allow French courtesy titles ("Madame"/"Monsieur") to align with same-gender European noble
+  // titles ("Countess"/"Marquis", etc.) when sharing the same surname.
+  if (sharedSurname) {
+    const aHasMadame = titlesA.has('madame') || titlesA.has('madam');
+    const bHasMadame = titlesB.has('madame') || titlesB.has('madam');
+    const aHasFemaleNoble = Array.from(titlesA).some((t) => COURTESY_FEMALE_NOBLE_TITLES.has(t));
+    const bHasFemaleNoble = Array.from(titlesB).some((t) => COURTESY_FEMALE_NOBLE_TITLES.has(t));
+    if ((aHasMadame && bHasFemaleNoble) || (bHasMadame && aHasFemaleNoble)) {
+      return false;
+    }
+
+    const aHasMonsieur = titlesA.has('monsieur');
+    const bHasMonsieur = titlesB.has('monsieur');
+    const aHasMaleNoble = Array.from(titlesA).some((t) => COURTESY_MALE_NOBLE_TITLES.has(t));
+    const bHasMaleNoble = Array.from(titlesB).some((t) => COURTESY_MALE_NOBLE_TITLES.has(t));
+    if ((aHasMonsieur && bHasMaleNoble) || (bHasMonsieur && aHasMaleNoble)) {
+      return false;
+    }
   }
 
   // Never merge a noble/knight title (e.g. "Sir Alden") with a commoner title ("Mr. Alden Mercer")
@@ -1925,8 +1953,8 @@ function reconcileSplitClusters(
     mergePromotedOrLinkedClusters(keep, drop, distinctPairs, absorbedInto, clusters);
   }
 
-  // Pass 2: First name alone (or Title + First name) vs Full name (exact given-name match;
-  // diminutive matching already occurs causally during mention registration via DIMINUTIVE_GROUPS)
+  // Pass 2: First name alone (or Title + First name) vs Full name (exact given-name match first,
+  // then unique diminutive match when no exact match exists)
   let changed = true;
   while (changed) {
     changed = false;
@@ -1975,9 +2003,16 @@ function reconcileSplitClusters(
       const genderA = getEffectiveClusterGender(a);
       const isParentCouple = hasParentCoupleForSurname(promoted, surname, absorbedInto);
       const isUnmarriedMiss = a.titleGroup === 'female-unmarried';
+      const aHasMarriedFemaleTitle = Array.from(a.titles).some((t) => MARRIED_FEMALE_TITLES.has(t));
+      const sameGenderCount = countSameGenderPromotedWithSurname(
+        promoted,
+        surname,
+        genderA,
+        absorbedInto,
+      );
       if (!isUnmarriedMiss) {
-        if (isParentCouple) continue;
-        if (countSameGenderPromotedWithSurname(promoted, surname, genderA, absorbedInto) > 2) continue;
+        if (sameGenderCount > 2) continue;
+        if (isParentCouple && !(aHasMarriedFemaleTitle && sameGenderCount === 2)) continue;
       }
 
       // All compatible promoted clusters sharing this surname (checked BEFORE scene filter so
@@ -1989,17 +2024,42 @@ function reconcileSplitClusters(
 
       const b = compatibleWithSurname[0]!;
       if (b.givens.size === 0 || areDistinct(a, b)) continue;
-      if (isUnmarriedMiss && isParentCouple && hasMissGivenNameSurface(b)) continue;
+      if ((isUnmarriedMiss || aHasMarriedFemaleTitle) && isParentCouple && hasMissGivenNameSurface(b)) {
+        continue;
+      }
 
       // Require confirmed matching gender when the title implies a gender
       const genderB = getEffectiveClusterGender(b);
       if (genderA !== 'unknown' && genderB !== genderA) continue;
 
+      const totalPromotedWithSurname = promoted.filter(
+        (c) =>
+          !absorbedInto.has(c) &&
+          (c.surnames.has(surname) || getTitledSurnameOnlyWord(c) === surname),
+      ).length;
+
       // Do not merge a married-female title ("Mrs. X", "Lady X") into an untitled cluster
-      // that was introduced by bare first name alone (often daughter vs mother).
-      const aHasMarriedFemaleTitle = Array.from(a.titles).some((t) => MARRIED_FEMALE_TITLES.has(t));
+      // that was introduced by bare first name alone (often daughter vs mother) unless
+      // the full name is corroborated (>= 2 mentions) and either no other family member shares
+      // the surname or the married-female cluster appeared first as the sole female with that surname.
       const sharesTitle = Array.from(a.titles).some((t) => b.titles.has(t));
-      if (aHasMarriedFemaleTitle && !sharesTitle && b.titles.size === 0 && wasIntroducedByBareSingleWord(b)) {
+      const isSoleFemaleWifePair =
+        aHasMarriedFemaleTitle &&
+        sameGenderCount === 2 &&
+        getFullNameMentionCount(b) >= 2 &&
+        !hasMissGivenNameSurface(b) &&
+        a.firstAppearanceOffset < b.firstAppearanceOffset;
+      if (
+        aHasMarriedFemaleTitle &&
+        !sharesTitle &&
+        b.titles.size === 0 &&
+        wasIntroducedByBareSingleWord(b) &&
+        (totalPromotedWithSurname > 2 || getFullNameMentionCount(b) < 2) &&
+        !isSoleFemaleWifePair
+      ) {
+        continue;
+      }
+      if (isParentCouple && aHasMarriedFemaleTitle && !isSoleFemaleWifePair) {
         continue;
       }
 
@@ -2012,9 +2072,63 @@ function reconcileSplitClusters(
       });
       if (compatibleTitledForB.length !== 1) continue;
 
-      // Require either corroborated full-name mentions (>= 2) or an explicit titled full name
-      // (e.g. "Miss Clara Vance", "Lady Elena Sterling") before merging a Title + Surname cluster.
-      if (getFullNameMentionCount(b) < 2 && !hasTitledFullNameSurface(b)) {
+      // Require either corroborated full-name mentions (>= 2), an explicit titled full name
+      // (e.g. "Miss Clara Vance", "Lady Elena Sterling"), or sole-surname-holder uniqueness
+      // (only `a` and `b` carry this surname across all promoted clusters, with a known given name,
+      // at least 1 full-name mention, and either a non-bare introduction or a male titled cluster
+      // established prior to the later full-name/first-name introduction).
+      const isSoleSurnamePair =
+        totalPromotedWithSurname === 2 &&
+        b.hasKnownGivenName &&
+        getFullNameMentionCount(b) >= 1 &&
+        (!wasIntroducedByBareSingleWord(b) ||
+          (a.firstAppearanceOffset < b.firstAppearanceOffset && a.titleGroup === 'male'));
+      if (getFullNameMentionCount(b) < 2 && !hasTitledFullNameSurface(b) && !isSoleSurnamePair) {
+        continue;
+      }
+
+      const [keep, drop] = chooseKeepDrop(a, b);
+      mergePromotedOrLinkedClusters(keep, drop, distinctPairs, absorbedInto, clusters);
+      changed = true;
+      break;
+    }
+  }
+
+  // Pass 3b: Bare surname alone -> unique full-name cluster carrying that surname.
+  // Never merges when two or more promoted clusters share the surname (family members).
+  changed = true;
+  while (changed) {
+    changed = false;
+    const promoted = clusters.filter((c) => c.promoted);
+    for (const a of promoted) {
+      if (absorbedInto.has(a)) continue;
+      if (
+        a.titles.size > 0 ||
+        a.givens.size > 0 ||
+        a.surnames.size > 0 ||
+        a.rolePhrases.size > 0 ||
+        a.singleWords.size !== 1
+      ) {
+        continue;
+      }
+      const word = a.singleWords.values().next().value;
+      if (!word || isKnownGivenWord(word)) continue;
+
+      const allSurnameHolders = promoted.filter(
+        (c) =>
+          c !== a &&
+          !absorbedInto.has(c) &&
+          (c.surnames.has(word) || getTitledSurnameOnlyWord(c) === word),
+      );
+      if (allSurnameHolders.length !== 1) continue;
+
+      const b = allSurnameHolders[0]!;
+      if (
+        b.givens.size === 0 ||
+        getFullNameMentionCount(b) < 2 ||
+        !areClustersCompatible(a, b) ||
+        areDistinct(a, b)
+      ) {
         continue;
       }
 
