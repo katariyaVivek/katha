@@ -309,7 +309,7 @@ export function createTypographyPanel(
   decreaseButton.id = 'typography-font-size-decrease';
   decreaseButton.type = 'button';
   decreaseButton.className = 'button typography-stepper-button';
-  decreaseButton.setAttribute('aria-label', 'Decrease font size');
+  decreaseButton.setAttribute('aria-label', 'A- Decrease font size');
   decreaseButton.textContent = 'A-';
 
   const fontSizeReadout = document.createElement('span');
@@ -321,7 +321,7 @@ export function createTypographyPanel(
   increaseButton.id = 'typography-font-size-increase';
   increaseButton.type = 'button';
   increaseButton.className = 'button typography-stepper-button';
-  increaseButton.setAttribute('aria-label', 'Increase font size');
+  increaseButton.setAttribute('aria-label', 'A+ Increase font size');
   increaseButton.textContent = 'A+';
 
   fontSizeStepper.append(decreaseButton, fontSizeReadout, increaseButton);

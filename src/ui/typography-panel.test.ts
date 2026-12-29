@@ -998,4 +998,34 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(customOriginPreview.hidden).toBe(false);
     expect(customOriginPreview.textContent).toContain('Final origin: https://saved.example.test');
   });
+
+  it('includes visible button text at the start of font size stepper aria-labels in enabled and fixed-layout disabled states', () => {
+    const dom = installStubDocument();
+    const panel = createPanel();
+
+    const decreaseButton = dom.elementsById.get('typography-font-size-decrease')!;
+    const increaseButton = dom.elementsById.get('typography-font-size-increase')!;
+
+    const assertLabels = () => {
+      expect(decreaseButton.textContent).toBe('A-');
+      expect(decreaseButton.getAttribute('aria-label')).toBe('A- Decrease font size');
+      expect(decreaseButton.getAttribute('aria-label')?.startsWith(decreaseButton.textContent)).toBe(true);
+
+      expect(increaseButton.textContent).toBe('A+');
+      expect(increaseButton.getAttribute('aria-label')).toBe('A+ Increase font size');
+      expect(increaseButton.getAttribute('aria-label')?.startsWith(increaseButton.textContent)).toBe(true);
+    };
+
+    assertLabels();
+
+    panel.setTypographyDisabled(true);
+    expect(decreaseButton.disabled).toBe(true);
+    expect(increaseButton.disabled).toBe(true);
+    assertLabels();
+
+    panel.setTypographyDisabled(false);
+    expect(decreaseButton.disabled).toBe(false);
+    expect(increaseButton.disabled).toBe(false);
+    assertLabels();
+  });
 });

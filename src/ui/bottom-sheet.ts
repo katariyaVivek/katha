@@ -141,7 +141,7 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
     expandedState = expanded;
     root.classList.toggle('is-expanded', expanded);
     expandButton.setAttribute('aria-expanded', String(expanded));
-    expandButton.setAttribute('aria-label', expanded ? 'Restore sheet height' : 'Expand sheet');
+    expandButton.setAttribute('aria-label', expanded ? 'Half sheet height' : 'Expand sheet');
     expandButton.textContent = expanded ? 'Half' : 'Expand';
   };
 

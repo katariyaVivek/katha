@@ -865,7 +865,6 @@ export function createReaderView(
   chromeToggleButton.type = 'button';
   chromeToggleButton.className = 'button reader-chrome-toggle';
   chromeToggleButton.setAttribute('aria-pressed', 'false');
-  chromeToggleButton.setAttribute('aria-label', 'Hide reader controls');
   chromeToggleButton.textContent = 'Hide controls';
   chromeToggleButton.hidden = true;
 
@@ -889,7 +888,6 @@ export function createReaderView(
     }
     chromeToggleButton.hidden = root.hidden || (!chromeHidden && !isPaginated);
     chromeToggleButton.setAttribute('aria-pressed', String(chromeHidden));
-    chromeToggleButton.setAttribute('aria-label', chromeHidden ? 'Show reader controls' : 'Hide reader controls');
     chromeToggleButton.textContent = chromeHidden ? 'Show controls' : 'Hide controls';
   };
 
