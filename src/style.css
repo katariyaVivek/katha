@@ -1206,6 +1206,10 @@ main#app:focus-visible {
   min-width: 0;
 }
 
+.page-jump-input[aria-invalid='true'] {
+  border-color: var(--error-border);
+}
+
 .page-jump-submit {
   flex: 0 0 auto;
 }
