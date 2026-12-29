@@ -3528,6 +3528,7 @@ foliate-fxl.katha-foliate-view {
   border: var(--border-width) solid var(--divider);
   border-radius: var(--radius);
   box-shadow: var(--shadow-floating);
+  overflow: hidden;
 }
 
 .footnote-dialog[hidden] {
@@ -3608,6 +3609,7 @@ foliate-fxl.katha-foliate-view {
   border: var(--border-width) solid var(--divider);
   border-radius: var(--radius);
   box-shadow: var(--shadow-floating);
+  overflow: hidden;
 }
 
 .illustration-dialog {
@@ -5012,13 +5014,6 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     min-width: 2.5rem;
   }
 
-  .external-link-dialog,
-  .footnote-dialog {
-    max-height: min(11rem, 26dvh);
-    margin-top: 0.35rem;
-    padding: 0.4rem 0.6rem;
-  }
-
   main.is-reading.has-toc-open {
     height: var(--visual-viewport-height, 100dvh);
   }
@@ -5272,7 +5267,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .footnote-dialog,
   .external-link-dialog {
     margin-top: 0.2rem;
-    max-height: min(4.75rem, 22dvh);
+    max-height: min(6.5rem, 29dvh);
     padding: 0.25rem 0.55rem;
   }
 
@@ -5281,10 +5276,6 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .illustration-dialog-header {
     padding-bottom: 0.15rem;
     margin-bottom: 0.15rem;
-  }
-
-  .external-link-dialog-body {
-    min-height: 1.25rem;
   }
 
   .illustration-dialog {
