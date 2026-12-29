@@ -1,3 +1,4 @@
+import { lazyImport } from '../ui/lazy-import';
 import type {
   BookMetadata,
   BookPosition,
@@ -509,13 +510,13 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
   try {
     let rendererEl: FoliateRendererElement;
     if (isFixedLayout) {
-      await import('./vendor/foliate-js/fixed-layout.js');
+      await lazyImport(() => import('./vendor/foliate-js/fixed-layout.js'));
       const fixedLayout = document.createElement('foliate-fxl') as FixedLayout;
       fixedLayout.setAttribute('zoom', String(initialZoom));
       fixedLayout.setFrameTitle(metadata.title);
       rendererEl = fixedLayout;
     } else if (rollMode !== null) {
-      await import('./foliate-roll');
+      await lazyImport(() => import('./foliate-roll'));
       const roll = document.createElement('foliate-roll') as FoliateRoll;
       roll.setAttribute('mode', rollMode);
       if (rollMode === 'continuous') {
@@ -526,7 +527,7 @@ export async function mountFoliateView(options: MountFoliateViewOptions): Promis
       roll.setFrameTitle(metadata.title);
       rendererEl = roll;
     } else {
-      await import('./vendor/foliate-js/paginator.js');
+      await lazyImport(() => import('./vendor/foliate-js/paginator.js'));
       const paginator = document.createElement('foliate-paginator') as Paginator;
       paginator.setAttribute('flow', activeLayout);
       const marginAttrs = getPaginatorMarginAttributes(initialMargins);

@@ -44,7 +44,7 @@ import { AI_SETTINGS_LIMITS } from '../storage/library-db';
 export type SettingsPanelTab = 'display' | 'ai';
 
 export interface AiKeyTestViewState {
-  readonly status: 'idle' | 'testing' | 'success' | 'error';
+  readonly status: 'idle' | 'testing' | 'success' | 'error' | 'reload-required';
   readonly message: string;
 }
 
@@ -90,6 +90,7 @@ export interface TypographyPanelCallbacks {
   readonly onSelectIllustrationProvider?: (provider: SelectableImageProviderId) => void;
   readonly onSelectIllustrationModel?: (model: string) => void;
   readonly onTestIllustrationKey?: () => void;
+  readonly onReloadApp?: () => void;
 }
 
 export interface TypographyPanel {
@@ -863,6 +864,14 @@ export function createTypographyPanel(
 
   aiTestActions.append(aiTestButton);
 
+  const triggerReload = (): void => {
+    if (callbacks.onReloadApp) {
+      callbacks.onReloadApp();
+    } else if (typeof window !== 'undefined' && typeof window.location?.reload === 'function') {
+      window.location.reload();
+    }
+  };
+
   const aiTestStatus = document.createElement('p');
   aiTestStatus.id = 'ai-test-status';
   aiTestStatus.className = 'ai-test-status';
@@ -871,6 +880,14 @@ export function createTypographyPanel(
   aiTestStatus.setAttribute('aria-atomic', 'true');
   aiTestStatus.hidden = true;
 
+  const aiTestReloadButton = document.createElement('button');
+  aiTestReloadButton.id = 'ai-test-reload';
+  aiTestReloadButton.type = 'button';
+  aiTestReloadButton.className = 'button ai-test-reload-button';
+  aiTestReloadButton.textContent = 'Reload';
+  aiTestReloadButton.hidden = true;
+  aiTestReloadButton.addEventListener('click', triggerReload);
+
   const aiTestError = document.createElement('p');
   aiTestError.id = 'ai-test-error';
   aiTestError.className = 'ai-key-error ai-test-error';
@@ -878,7 +895,14 @@ export function createTypographyPanel(
   aiTestError.setAttribute('aria-atomic', 'true');
   aiTestError.hidden = true;
 
-  aiSavedKeyBox.append(aiSavedKeyMask, aiTestKeyNote, aiTestActions, aiTestStatus, aiTestError);
+  aiSavedKeyBox.append(
+    aiSavedKeyMask,
+    aiTestKeyNote,
+    aiTestActions,
+    aiTestStatus,
+    aiTestReloadButton,
+    aiTestError,
+  );
 
   const aiKeyForm = document.createElement('form');
   aiKeyForm.id = 'ai-key-form';
@@ -1144,6 +1168,14 @@ export function createTypographyPanel(
   illustrationsTestStatus.setAttribute('aria-atomic', 'true');
   illustrationsTestStatus.hidden = true;
 
+  const illustrationsTestReloadButton = document.createElement('button');
+  illustrationsTestReloadButton.id = 'ai-illustrations-test-reload';
+  illustrationsTestReloadButton.type = 'button';
+  illustrationsTestReloadButton.className = 'button ai-test-reload-button';
+  illustrationsTestReloadButton.textContent = 'Reload';
+  illustrationsTestReloadButton.hidden = true;
+  illustrationsTestReloadButton.addEventListener('click', triggerReload);
+
   const illustrationsTestError = document.createElement('p');
   illustrationsTestError.id = 'ai-illustrations-test-error';
   illustrationsTestError.className = 'ai-key-error ai-test-error';
@@ -1156,6 +1188,7 @@ export function createTypographyPanel(
     illustrationsTestKeyNote,
     illustrationsTestActions,
     illustrationsTestStatus,
+    illustrationsTestReloadButton,
     illustrationsTestError,
   );
 
@@ -1412,6 +1445,7 @@ export function createTypographyPanel(
       aiTestButton.removeAttribute('aria-busy');
       aiTestStatus.textContent = '';
       aiTestStatus.hidden = true;
+      aiTestReloadButton.hidden = true;
       aiTestError.textContent = '';
       aiTestError.hidden = true;
     } else {
@@ -1450,6 +1484,7 @@ export function createTypographyPanel(
         aiTestButton.setAttribute('aria-busy', 'true');
         aiTestError.textContent = '';
         aiTestError.hidden = true;
+        aiTestReloadButton.hidden = true;
         aiTestStatus.textContent = message || `Testing ${providerName} connection…`;
         aiTestStatus.hidden = false;
       } else if (status === 'success') {
@@ -1459,8 +1494,19 @@ export function createTypographyPanel(
         aiTestButton.removeAttribute('aria-busy');
         aiTestError.textContent = '';
         aiTestError.hidden = true;
+        aiTestReloadButton.hidden = true;
         aiTestStatus.textContent = message;
         aiTestStatus.hidden = message.length === 0;
+      } else if (status === 'reload-required') {
+        aiTestButton.disabled = false;
+        aiTestButton.textContent = testButtonLabel;
+        aiTestButton.removeAttribute('aria-disabled');
+        aiTestButton.removeAttribute('aria-busy');
+        aiTestError.textContent = '';
+        aiTestError.hidden = true;
+        aiTestStatus.textContent = message;
+        aiTestStatus.hidden = message.length === 0;
+        aiTestReloadButton.hidden = message.length === 0;
       } else if (status === 'error') {
         aiTestButton.disabled = false;
         aiTestButton.textContent = testButtonLabel;
@@ -1468,6 +1514,7 @@ export function createTypographyPanel(
         aiTestButton.removeAttribute('aria-busy');
         aiTestStatus.textContent = '';
         aiTestStatus.hidden = true;
+        aiTestReloadButton.hidden = true;
         aiTestError.textContent = message;
         aiTestError.hidden = message.length === 0;
       } else {
@@ -1477,6 +1524,7 @@ export function createTypographyPanel(
         aiTestButton.removeAttribute('aria-busy');
         aiTestStatus.textContent = '';
         aiTestStatus.hidden = true;
+        aiTestReloadButton.hidden = true;
         aiTestError.textContent = '';
         aiTestError.hidden = true;
       }
@@ -1510,6 +1558,7 @@ export function createTypographyPanel(
       illustrationsTestButton.removeAttribute('aria-busy');
       illustrationsTestStatus.textContent = '';
       illustrationsTestStatus.hidden = true;
+      illustrationsTestReloadButton.hidden = true;
       illustrationsTestError.textContent = '';
       illustrationsTestError.hidden = true;
     } else {
@@ -1528,6 +1577,7 @@ export function createTypographyPanel(
         illustrationsTestButton.setAttribute('aria-busy', 'true');
         illustrationsTestError.textContent = '';
         illustrationsTestError.hidden = true;
+        illustrationsTestReloadButton.hidden = true;
         illustrationsTestStatus.textContent = message || `Testing ${providerName} API key…`;
         illustrationsTestStatus.hidden = false;
       } else if (status === 'success') {
@@ -1537,8 +1587,19 @@ export function createTypographyPanel(
         illustrationsTestButton.removeAttribute('aria-busy');
         illustrationsTestError.textContent = '';
         illustrationsTestError.hidden = true;
+        illustrationsTestReloadButton.hidden = true;
         illustrationsTestStatus.textContent = message;
         illustrationsTestStatus.hidden = message.length === 0;
+      } else if (status === 'reload-required') {
+        illustrationsTestButton.disabled = false;
+        illustrationsTestButton.textContent = 'Test key';
+        illustrationsTestButton.removeAttribute('aria-disabled');
+        illustrationsTestButton.removeAttribute('aria-busy');
+        illustrationsTestError.textContent = '';
+        illustrationsTestError.hidden = true;
+        illustrationsTestStatus.textContent = message;
+        illustrationsTestStatus.hidden = message.length === 0;
+        illustrationsTestReloadButton.hidden = message.length === 0;
       } else if (status === 'error') {
         illustrationsTestButton.disabled = false;
         illustrationsTestButton.textContent = 'Test key';
@@ -1546,6 +1607,7 @@ export function createTypographyPanel(
         illustrationsTestButton.removeAttribute('aria-busy');
         illustrationsTestStatus.textContent = '';
         illustrationsTestStatus.hidden = true;
+        illustrationsTestReloadButton.hidden = true;
         illustrationsTestError.textContent = message;
         illustrationsTestError.hidden = message.length === 0;
       } else {
@@ -1555,6 +1617,7 @@ export function createTypographyPanel(
         illustrationsTestButton.removeAttribute('aria-busy');
         illustrationsTestStatus.textContent = '';
         illustrationsTestStatus.hidden = true;
+        illustrationsTestReloadButton.hidden = true;
         illustrationsTestError.textContent = '';
         illustrationsTestError.hidden = true;
       }

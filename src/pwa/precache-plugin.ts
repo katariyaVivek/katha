@@ -159,11 +159,13 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      await Promise.all(
-        keys
-          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
-          .map((key) => caches.delete(key)),
+      const previousShellCaches = keys.filter(
+        (key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME,
       );
+      // Keep the immediately previous precache generation so already-open tabs
+      // can still lazy-load hashed chunks from the previous deploy.
+      const obsoleteCaches = previousShellCaches.slice(0, -1);
+      await Promise.all(obsoleteCaches.map((key) => caches.delete(key)));
       await self.clients.claim();
     })(),
   );
@@ -213,6 +215,21 @@ self.addEventListener('fetch', (event) => {
   }
 
   if (!precacheUrlSet.has(url.href)) {
+    const isHashedAsset =
+      url.href.startsWith(scopeUrl) &&
+      /\\/assets\\/.+-[A-Za-z0-9_-]{8,}\\.(js|css)$/.test(url.pathname);
+    if (!isHashedAsset) {
+      return;
+    }
+    event.respondWith(
+      (async () => {
+        const cached = await caches.match(url.href);
+        if (cached) {
+          return withCacheControlHeader(cached, url.href);
+        }
+        return fetch(request);
+      })(),
+    );
     return;
   }
 

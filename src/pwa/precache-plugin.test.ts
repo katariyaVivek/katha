@@ -266,4 +266,95 @@ describe('kathaPrecachePlugin helpers', () => {
     expect(rootIntercepted).toBe(false);
     expect(matchedUrls).toContain('https://katariyavivek.github.io/katha/assets/index-123.js');
   });
+
+  it('keeps the immediately previous precache generation on activate and serves its hashed chunks to open tabs', async () => {
+    const source = generateServiceWorkerSource({
+      cacheName: `${CACHE_PREFIX}generation03`,
+      precacheUrls: ['./', './assets/index-new12345.js', './index.html'],
+    });
+
+    const listeners = new Map<string, (event: unknown) => void>();
+    const deletedCaches: string[] = [];
+    const oldChunkUrl = 'https://katariyavivek.github.io/katha/assets/text-providers-DLlG9nC0.js';
+    const previousChunkResponse = { url: oldChunkUrl, from: 'previous-cache' };
+    const matchedUrls: string[] = [];
+
+    const mockSelf = {
+      location: {
+        origin: 'https://katariyavivek.github.io',
+        href: 'https://katariyavivek.github.io/katha/sw.js',
+      },
+      registration: { scope: 'https://katariyavivek.github.io/katha/' },
+      addEventListener(type: string, handler: (event: unknown) => void) {
+        listeners.set(type, handler);
+      },
+      skipWaiting: async () => undefined,
+      clients: { claim: async () => undefined },
+    };
+    const mockCaches = {
+      open: async () => ({
+        addAll: async () => undefined,
+        match: async () => undefined,
+      }),
+      keys: async () => [
+        `${CACHE_PREFIX}generation01`,
+        `${CACHE_PREFIX}generation02`,
+        `${CACHE_PREFIX}generation03`,
+        'unrelated-cache',
+      ],
+      delete: async (key: string) => {
+        deletedCaches.push(key);
+        return true;
+      },
+      match: async (url: string) => {
+        matchedUrls.push(url);
+        return url === oldChunkUrl ? previousChunkResponse : undefined;
+      },
+    };
+
+    const runSw = new Function('self', 'caches', source);
+    runSw(mockSelf, mockCaches);
+
+    const activateListener = listeners.get('activate');
+    let activatePromise: Promise<unknown> | undefined;
+    activateListener!({
+      waitUntil(promise: Promise<unknown>) {
+        activatePromise = promise;
+      },
+    });
+    await activatePromise;
+
+    // Only generation01 is deleted; immediately previous generation02 and current generation03 remain
+    expect(deletedCaches).toEqual([`${CACHE_PREFIX}generation01`]);
+
+    // A still-open tab requesting a previous-generation hashed chunk gets it from the kept cache
+    const fetchListener = listeners.get('fetch');
+    let chunkResponse: Promise<unknown> | undefined;
+    fetchListener!({
+      request: {
+        method: 'GET',
+        url: oldChunkUrl,
+        mode: 'cors',
+      },
+      respondWith(promise: Promise<unknown>) {
+        chunkResponse = promise;
+      },
+    });
+    expect(await chunkResponse).toEqual(previousChunkResponse);
+    expect(matchedUrls).toEqual([oldChunkUrl]);
+
+    // Non-asset same-origin GETs are still bypassed
+    let nonAssetIntercepted = false;
+    fetchListener!({
+      request: {
+        method: 'GET',
+        url: 'https://katariyavivek.github.io/katha/some-other-endpoint',
+        mode: 'cors',
+      },
+      respondWith() {
+        nonAssetIntercepted = true;
+      },
+    });
+    expect(nonAssetIntercepted).toBe(false);
+  });
 });
