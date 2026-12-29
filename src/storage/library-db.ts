@@ -10,8 +10,8 @@ import {
   isImageProviderId,
   isSceneIllustrationMimeType,
   matchesIllustrationMagicBytes,
-  normalizeImageModelForProvider,
   normalizeImageProvider,
+  normalizeSelectableImageModel,
   type ImageProviderId,
   type SceneIllustrationMimeType,
   type SelectableImageProviderId,
@@ -3182,7 +3182,7 @@ export function createIndexedDbLibraryStore(
           return null;
         }
         const provider = normalizeImageProvider(record.provider);
-        const model = normalizeImageModelForProvider(provider, record.model);
+        const model = normalizeSelectableImageModel(provider, record.model);
         const apiKeys = extractStoredIllustrationApiKeys(record, provider);
         const apiKey = apiKeys[provider] ?? null;
         const enabled = apiKey !== null && record.enabled === true;
@@ -3207,7 +3207,7 @@ export function createIndexedDbLibraryStore(
     ): Promise<StoredIllustrationSettings> {
       try {
         const provider = normalizeImageProvider(input.provider);
-        const model = normalizeImageModelForProvider(provider, input.model);
+        const model = normalizeSelectableImageModel(provider, input.model);
         const updatedAt =
           typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : Date.now();
         const db = await openDb();

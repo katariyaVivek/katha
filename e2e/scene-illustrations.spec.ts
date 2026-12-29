@@ -132,6 +132,13 @@ async function enableIllustrationsInSettings(
   page: Page,
   apiKey = 'img-demo-placeholder-4321',
 ): Promise<void> {
+  await page.route('https://api.openai.com/v1/models', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ data: [{ id: 'gpt-image-1' }, { id: 'dall-e-3' }] }),
+    });
+  });
   await openReadingSettings(page);
   await page.getByRole('tab', { name: 'AI' }).click();
   const illustrationsHeading = page.locator('#ai-illustrations-heading');
@@ -232,6 +239,26 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await illustrationsKeyInput.fill('');
 
     // Switching provider updates model list and disclosure recipient
+    await page.route('https://generativelanguage.googleapis.com/v1beta/models*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          models: [
+            {
+              name: 'models/imagen-3.0-generate-002',
+              displayName: 'Imagen 3',
+              supportedGenerationMethods: ['predict'],
+            },
+            {
+              name: 'models/imagen-3.0-fast-generate-001',
+              displayName: 'Imagen 3 Fast',
+              supportedGenerationMethods: ['predict'],
+            },
+          ],
+        }),
+      });
+    });
     await page.locator('#ai-illustrations-provider').selectOption('google');
     await expect(page.locator('#ai-illustrations-disclosure')).toContainText('Google (generativelanguage.googleapis.com)');
     await page.locator('#ai-illustrations-model').selectOption('imagen-3.0-fast-generate-001');
@@ -871,9 +898,18 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
     await page.locator('#ai-illustrations-heading').click();
+    await page.route('https://api.openai.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: [{ id: 'gpt-image-1' }, { id: 'dall-e-3' }] }),
+      });
+    });
     await page.locator('#ai-illustrations-api-key-input').fill('img-focus-check-placeholder-4321');
     await page.getByRole('button', { name: 'Save illustration key' }).click();
     await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••4321');
+    await expect(page.locator('#ai-illustrations-model-list-status')).toBeHidden();
+    await page.unroute('https://api.openai.com/v1/models');
 
     let requestCount = 0;
     let releaseResponse: (() => void) | null = null;

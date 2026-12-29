@@ -11,6 +11,7 @@ import {
   resolveApiKeyForOrigin,
   validateAndNormalizeCustomBaseUrl,
   type LocalAiHost,
+  type TextAiModelSuggestion,
 } from '../ai/text-provider-catalog';
 import {
   buildAiRelationCorrectionKey,
@@ -23,8 +24,9 @@ import {
   DEFAULT_IMAGE_PROVIDER,
   DEFAULT_SCENE_ILLUSTRATION_SIZE,
   getImageProviderDisplayName,
-  normalizeImageModelForProvider,
   normalizeImageProvider,
+  normalizeSelectableImageModel,
+  type ImageModelOption,
   type ImageProvider,
   type ImageProviderId,
   type SceneIllustrationMimeType,
@@ -4135,10 +4137,143 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
   let aiTestAbortController: AbortController | null = null;
 
+  type ModelListState = {
+    readonly status: 'idle' | 'loading' | 'loaded' | 'error';
+    readonly models?: readonly { readonly id: string; readonly label: string }[];
+    readonly message?: string;
+  };
+
+  // In-memory-only per-provider model list cache (never persisted to storage).
+  const textAiModelsCache = new Map<string, readonly TextAiModelSuggestion[]>();
+  let aiModelListState: ModelListState = { status: 'idle' };
+  let aiModelsAbortController: AbortController | null = null;
+
+  const getTextAiModelsCacheKey = (
+    provider: SelectableAiProviderId = selectedAiProvider,
+    localHost: LocalAiHost = selectedLocalAiHost,
+    localPort: number = selectedLocalAiPort,
+    customBaseUrl: string = selectedCustomAiBaseUrl,
+  ): string => {
+    if (provider === 'local') {
+      return `local:${localHost}:${localPort}`;
+    }
+    if (provider === 'custom') {
+      const validated = validateAndNormalizeCustomBaseUrl(customBaseUrl);
+      return validated.ok ? `custom:${validated.normalizedBaseUrl}` : 'custom:';
+    }
+    return provider;
+  };
+
+  const cancelInFlightAiModelFetch = (): void => {
+    if (aiModelsAbortController) {
+      aiModelsAbortController.abort();
+      aiModelsAbortController = null;
+    }
+  };
+
+  const syncAiModelListStateFromCache = (): void => {
+    const cached = textAiModelsCache.get(getTextAiModelsCacheKey());
+    aiModelListState = cached ? { status: 'loaded', models: cached } : { status: 'idle' };
+  };
+
   const cancelInFlightAiTest = (): void => {
     if (aiTestAbortController) {
       aiTestAbortController.abort();
       aiTestAbortController = null;
+    }
+  };
+
+  const refreshAiModelList = async (options?: { readonly force?: boolean }): Promise<void> => {
+    const provider = selectedAiProvider;
+    const localHost = selectedLocalAiHost;
+    const localPort = selectedLocalAiPort;
+    const customBaseUrl = selectedCustomAiBaseUrl;
+    const cacheKey = getTextAiModelsCacheKey(provider, localHost, localPort, customBaseUrl);
+
+    if (!options?.force && textAiModelsCache.has(cacheKey)) {
+      aiModelListState = { status: 'loaded', models: textAiModelsCache.get(cacheKey)! };
+      syncAiSettingsView();
+      return;
+    }
+
+    const apiKey = getStoredAiKeyForProvider(currentAiSettings, provider, customBaseUrl);
+    const customValidated =
+      provider === 'custom' ? validateAndNormalizeCustomBaseUrl(customBaseUrl) : null;
+
+    if (provider === 'custom') {
+      if (!customValidated || !customValidated.ok) {
+        return;
+      }
+      if (!isCustomOriginAcknowledged(currentAiSettings, customValidated.normalizedBaseUrl)) {
+        return;
+      }
+    } else if (providerRequiresApiKey(provider) && !apiKey) {
+      return;
+    }
+
+    cancelInFlightAiModelFetch();
+    const controller = new AbortController();
+    aiModelsAbortController = controller;
+    const cachedModels = textAiModelsCache.get(cacheKey);
+    aiModelListState = {
+      status: 'loading',
+      ...(cachedModels ? { models: cachedModels } : {}),
+      message: 'Loading models...',
+    };
+    syncAiSettingsView();
+
+    const providerLabel = getTextAiProviderDisplayName(provider);
+    let textProvidersMod: typeof import('../ai/text-providers') | null = null;
+    try {
+      textProvidersMod = await import('../ai/text-providers');
+      if (aiModelsAbortController !== controller) {
+        return;
+      }
+      const models = await textProvidersMod.listTextAiModels({
+        provider,
+        apiKey,
+        localHost,
+        localPort,
+        ...(provider === 'custom' && customValidated?.ok
+          ? {
+              customBaseUrl: customValidated.normalizedBaseUrl,
+              apiKeyOrigin: apiKey !== null ? customValidated.origin : null,
+            }
+          : {}),
+        signal: controller.signal,
+      });
+      if (
+        aiModelsAbortController !== controller ||
+        getTextAiModelsCacheKey() !== cacheKey
+      ) {
+        return;
+      }
+      aiModelsAbortController = null;
+      textAiModelsCache.set(cacheKey, models);
+      aiModelListState = { status: 'loaded', models };
+      syncAiSettingsView();
+    } catch (err) {
+      if (aiModelsAbortController !== controller) {
+        return;
+      }
+      aiModelsAbortController = null;
+      if (
+        textProvidersMod &&
+        err instanceof textProvidersMod.TextAiProviderError &&
+        err.code === 'ABORTED'
+      ) {
+        syncAiModelListStateFromCache();
+        syncAiSettingsView();
+        return;
+      }
+      if (getTextAiModelsCacheKey() !== cacheKey) {
+        return;
+      }
+      aiModelListState = {
+        status: 'error',
+        message: `Couldn't load the model list from ${providerLabel}; showing Katha's defaults.`,
+      };
+      syncAiSettingsView();
     }
   };
 
@@ -4171,6 +4306,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       customBaseUrl: selectedCustomAiBaseUrl,
       customOriginAcknowledged: customAck,
       testState: canEnable ? aiTestState : { status: 'idle', message: '' },
+      modelListState: aiModelListState,
       requestCount: aiRequestCount,
     });
     const aiActive = isAiAssistanceActive();
@@ -4215,9 +4351,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const nextProvider = normalizeTextAiProvider(provider);
     const providerLabel = getTextAiProviderDisplayName(nextProvider);
     cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
     aiTestState = { status: 'idle', message: '' };
     selectedAiProvider = nextProvider;
     selectedAiModel = getStoredAiModelForProvider(currentAiSettings, nextProvider);
+    syncAiModelListStateFromCache();
 
     if (currentAiSettings && typeof store.saveAiSettings === 'function') {
       const nextKey = getStoredAiKeyForProvider(
@@ -4266,8 +4404,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
       return;
     }
     cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
     aiTestState = { status: 'idle', message: '' };
     selectedCustomAiBaseUrl = validated.normalizedBaseUrl;
+    syncAiModelListStateFromCache();
     if (typeof store.saveAiSettings !== 'function') {
       syncAiSettingsView();
       announceError('Could not save custom endpoint URL because browser storage is unavailable.');
@@ -4354,6 +4494,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
           ? `Confirmed custom endpoint ${validated.origin}.`
           : `Revoked confirmation for ${validated.origin}.`,
       );
+      if (
+        acknowledged &&
+        selectedAiProvider === 'custom' &&
+        getStoredAiKeyForProvider(currentAiSettings, 'custom', selectedCustomAiBaseUrl) !== null
+      ) {
+        void refreshAiModelList({ force: true });
+      }
     } catch {
       syncAiSettingsView();
       announceError('Could not update custom endpoint confirmation in browser storage.');
@@ -4403,7 +4550,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
           scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
         }
       }
-      announceStatus(`Saved ${providerLabel} API key in this browser. No network call was made.`);
+      announceStatus(`Saved ${providerLabel} API key in this browser.`);
+      void refreshAiModelList({ force: true });
     } catch {
       announceError(`Could not save ${providerLabel} API key to browser storage.`);
     }
@@ -4473,7 +4621,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     cancelInFlightAiTest();
     aiTestState = { status: 'idle', message: '' };
     selectedAiModel = normalized;
-    const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
+    const activeKey = getStoredAiKeyForProvider(
+      currentAiSettings,
+      selectedAiProvider,
+      selectedCustomAiBaseUrl,
+    );
     if (!currentAiSettings && providerRequiresApiKey(selectedAiProvider)) {
       syncAiSettingsView();
       return;
@@ -4487,7 +4639,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const nextEnabled =
         currentAiSettings?.enabled === true &&
         normalizeTextAiProvider(currentAiSettings.provider) === selectedAiProvider &&
-        (!providerRequiresApiKey(selectedAiProvider) || activeKey !== null);
+        (selectedAiProvider === 'custom'
+          ? isCustomOriginAcknowledged(currentAiSettings, selectedCustomAiBaseUrl)
+          : !providerRequiresApiKey(selectedAiProvider) || activeKey !== null);
       currentAiSettings = await store.saveAiSettings({
         enabled: nextEnabled,
         provider: selectedAiProvider,
@@ -4495,6 +4649,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         model: normalized,
         localHost: selectedLocalAiHost,
         localPort: selectedLocalAiPort,
+        ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
       });
       selectedAiModel = getStoredAiModelForProvider(currentAiSettings, selectedAiProvider);
       aiFallbackReason = 'none';
@@ -4520,9 +4675,11 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const host = normalizeLocalAiHost(config.host);
     const port = normalizeLocalAiPort(config.port);
     cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
     aiTestState = { status: 'idle', message: '' };
     selectedLocalAiHost = host;
     selectedLocalAiPort = port;
+    syncAiModelListStateFromCache();
     if (typeof store.saveAiSettings === 'function' && (currentAiSettings || selectedAiProvider === 'local')) {
       const activeKey = getStoredAiKeyForProvider(currentAiSettings, selectedAiProvider);
       const nextEnabled =
@@ -4632,6 +4789,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         message: `Connection succeeded with ${result.model}.`,
       };
       syncAiSettingsView();
+      void refreshAiModelList({ force: true });
     } catch (err) {
       if (aiTestAbortController !== controller) {
         return;
@@ -4667,6 +4825,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
   const handleRemoveAiKey = async (): Promise<void> => {
     const providerLabel = getTextAiProviderDisplayName(selectedAiProvider);
     cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
+    textAiModelsCache.delete(getTextAiModelsCacheKey());
+    aiModelListState = { status: 'idle' };
     aiTestState = { status: 'idle', message: '' };
     const otherSavedKeys = Object.entries(currentAiSettings?.apiKeys ?? {}).filter(
       ([keyProvider, val]) =>
@@ -4742,6 +4903,94 @@ export function initKathaApp(options?: AppControllerOptions): void {
   let illustrationTestAbortController: AbortController | null = null;
   let illustrationGenAbortController: AbortController | null = null;
   let illustrationGenTargetPosition: { readonly sectionIndex: number; readonly characterOffset: number } | null = null;
+  // In-memory-only per-provider illustration model list cache (never persisted to storage).
+  const imageModelsCache = new Map<SelectableImageProviderId, readonly ImageModelOption[]>();
+  let illustrationModelListState: ModelListState = { status: 'idle' };
+  let illustrationModelsAbortController: AbortController | null = null;
+
+  const cancelInFlightIllustrationModelFetch = (): void => {
+    if (illustrationModelsAbortController) {
+      illustrationModelsAbortController.abort();
+      illustrationModelsAbortController = null;
+    }
+  };
+
+  const syncIllustrationModelListStateFromCache = (): void => {
+    if (selectedImageProvider === 'stability') {
+      illustrationModelListState = { status: 'idle' };
+      return;
+    }
+    const cached = imageModelsCache.get(selectedImageProvider);
+    illustrationModelListState = cached ? { status: 'loaded', models: cached } : { status: 'idle' };
+  };
+
+  const refreshIllustrationModelList = async (options?: { readonly force?: boolean }): Promise<void> => {
+    const provider = selectedImageProvider;
+    if (provider === 'stability') {
+      illustrationModelListState = { status: 'idle' };
+      syncIllustrationSettingsView();
+      return;
+    }
+    if (!options?.force && imageModelsCache.has(provider)) {
+      illustrationModelListState = { status: 'loaded', models: imageModelsCache.get(provider)! };
+      syncIllustrationSettingsView();
+      return;
+    }
+    const apiKey = getActiveIllustrationApiKey(provider);
+    if (!apiKey) {
+      return;
+    }
+
+    cancelInFlightIllustrationModelFetch();
+    const controller = new AbortController();
+    illustrationModelsAbortController = controller;
+    const cachedModels = imageModelsCache.get(provider);
+    illustrationModelListState = {
+      status: 'loading',
+      ...(cachedModels ? { models: cachedModels } : {}),
+      message: 'Loading models...',
+    };
+    syncIllustrationSettingsView();
+
+    const providerName = getImageProviderDisplayName(provider);
+    let imageMod: typeof import('../ai/image-providers') | null = null;
+    try {
+      [imageMod] = await loadImageModules();
+      if (illustrationModelsAbortController !== controller || selectedImageProvider !== provider) {
+        return;
+      }
+      const models = await imageMod.listImageProviderModels({
+        provider,
+        apiKey,
+        signal: controller.signal,
+      });
+      if (illustrationModelsAbortController !== controller || selectedImageProvider !== provider) {
+        return;
+      }
+      illustrationModelsAbortController = null;
+      imageModelsCache.set(provider, models);
+      illustrationModelListState = { status: 'loaded', models };
+      syncIllustrationSettingsView();
+    } catch (err) {
+      if (illustrationModelsAbortController !== controller) {
+        return;
+      }
+      illustrationModelsAbortController = null;
+      if (imageMod && err instanceof imageMod.ImageProviderError && err.code === 'ABORTED') {
+        syncIllustrationModelListStateFromCache();
+        syncIllustrationSettingsView();
+        return;
+      }
+      if (selectedImageProvider !== provider) {
+        return;
+      }
+      illustrationModelListState = {
+        status: 'error',
+        message: `Couldn't load the model list from ${providerName}; showing Katha's defaults.`,
+      };
+      syncIllustrationSettingsView();
+    }
+  };
 
   const cancelInFlightIllustrationTest = (): void => {
     if (illustrationTestAbortController) {
@@ -4798,6 +5047,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       provider: selectedImageProvider,
       model: selectedImageModel,
       testState: hasKey ? illustrationTestState : { status: 'idle', message: '' },
+      modelListState: illustrationModelListState,
     });
     readerView.setIllustrateSceneEnabled?.(enabled);
   };
@@ -4813,7 +5063,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
     try {
       currentIllustrationSettings = await store.getIllustrationSettings();
       selectedImageProvider = normalizeImageProvider(currentIllustrationSettings?.provider);
-      selectedImageModel = normalizeImageModelForProvider(
+      selectedImageModel = normalizeSelectableImageModel(
         selectedImageProvider,
         currentIllustrationSettings?.model,
       );
@@ -4850,13 +5100,14 @@ export function initKathaApp(options?: AppControllerOptions): void {
         apiKeys: nextApiKeys,
       });
       selectedImageProvider = normalizeImageProvider(currentIllustrationSettings.provider);
-      selectedImageModel = normalizeImageModelForProvider(
+      selectedImageModel = normalizeSelectableImageModel(
         selectedImageProvider,
         currentIllustrationSettings.model,
       );
       syncIllustrationSettingsView();
       const providerName = getImageProviderDisplayName(selectedImageProvider);
-      announceStatus(`Saved ${providerName} illustration key in this browser. No network call was made.`);
+      announceStatus(`Saved ${providerName} illustration key in this browser.`);
+      void refreshIllustrationModelList({ force: true });
     } catch {
       announceError('Could not save illustration API key to browser storage.');
     }
@@ -4899,13 +5150,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const handleSelectIllustrationProvider = async (provider: SelectableImageProviderId): Promise<void> => {
     const normalizedProvider = normalizeImageProvider(provider);
-    const normalizedModel = normalizeImageModelForProvider(normalizedProvider, undefined);
+    const normalizedModel = normalizeSelectableImageModel(normalizedProvider, undefined);
     selectedImageProvider = normalizedProvider;
     selectedImageModel = normalizedModel;
     cancelInFlightIllustrationTest();
+    cancelInFlightIllustrationModelFetch();
     illustrationRequestToken += 1;
     cancelInFlightIllustrationGeneration();
     illustrationTestState = { status: 'idle', message: '' };
+    syncIllustrationModelListStateFromCache();
 
     const apiKeys = getIllustrationApiKeys();
     const nextProviderKey = apiKeys[normalizedProvider] ?? null;
@@ -4940,7 +5193,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
   };
 
   const handleSelectIllustrationModel = async (model: string): Promise<void> => {
-    const normalizedModel = normalizeImageModelForProvider(selectedImageProvider, model);
+    const normalizedModel = normalizeSelectableImageModel(selectedImageProvider, model);
     selectedImageModel = normalizedModel;
     const activeKey = getActiveIllustrationApiKey();
     if (!activeKey) {
@@ -5013,6 +5266,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         message: `Connection succeeded with ${getImageProviderDisplayName(result.provider)} (${result.model}).`,
       };
       syncIllustrationSettingsView();
+      void refreshIllustrationModelList();
     } catch (err) {
       if (illustrationTestAbortController !== controller) {
         return;
@@ -5039,6 +5293,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const handleRemoveIllustrationKey = async (): Promise<void> => {
     cancelInFlightIllustrationTest();
+    cancelInFlightIllustrationModelFetch();
+    imageModelsCache.delete(selectedImageProvider);
+    illustrationModelListState = { status: 'idle' };
     illustrationRequestToken += 1;
     cancelInFlightIllustrationGeneration();
     illustrationTestState = { status: 'idle', message: '' };

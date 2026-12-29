@@ -13,6 +13,7 @@ import {
   createStabilityImageProvider,
   GOOGLE_IMAGEN_API_BASE,
   ImageProviderError,
+  listImageProviderModels,
   OPENAI_IMAGES_URL,
   OPENAI_MODELS_URL,
   redactImageApiKey,
@@ -21,7 +22,7 @@ import {
   STABILITY_GENERATE_ULTRA_URL,
   testImageProviderApiKey,
 } from './image-providers';
-import { MAX_SCENE_ILLUSTRATION_BYTES } from './image-types';
+import { getImageModelsForProvider, MAX_SCENE_ILLUSTRATION_BYTES } from './image-types';
 import { buildSceneDescriptionUpToPosition } from './scene-description';
 
 const RECORDED_PNG_BASE64 = sampleFixtureData.defaultFixture.imageBase64;
@@ -1017,6 +1018,156 @@ describe('browser image providers (OpenAI, Google Imagen, Stability AI)', () => 
         provider: 'google',
       });
       expect(streamCanceled).toBe(true);
+    });
+  });
+
+  describe('listImageProviderModels', () => {
+    it('OpenAI: fetches /v1/models with Bearer auth and keeps only gpt-image-* and dall-e-* models', async () => {
+      const apiKey = ['test', 'key', 'img-openai', '7001'].join('-');
+      let capturedUrl = '';
+      let capturedInit: RequestInit | undefined;
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        capturedUrl = String(input);
+        capturedInit = init;
+        return createMockResponse(200, {
+          data: [
+            { id: 'gpt-image-1.5' },
+            { id: 'gpt-image-1' },
+            { id: 'dall-e-3' },
+            { id: 'dall-e-2' },
+            { id: 'gpt-4.1-mini' },
+            { id: 'text-embedding-3-small' },
+            { id: 'whisper-1' },
+            { id: 'gpt-image-1' },
+          ],
+        });
+      });
+
+      const models = await listImageProviderModels({
+        provider: 'openai',
+        apiKey,
+        fetch: fetchMock,
+      });
+
+      expect(capturedUrl).toBe(OPENAI_MODELS_URL);
+      expect(capturedUrl).not.toContain(apiKey);
+      expect(capturedInit?.method).toBe('GET');
+      expect(getHeader(capturedInit?.headers, 'authorization')).toBe(`Bearer ${apiKey}`);
+      expect(models.map((m) => m.id)).toEqual([
+        'dall-e-2',
+        'dall-e-3',
+        'gpt-image-1',
+        'gpt-image-1.5',
+      ]);
+    });
+
+    it('Google: sends key strictly in x-goog-api-key header, follows nextPageToken, and keeps Imagen and Gemini image models', async () => {
+      const apiKey = ['test', 'key', 'img-google', '7002'].join('-');
+      const capturedUrls: string[] = [];
+      const capturedHeaders: Array<string | undefined> = [];
+      const fetchMock = vi.fn<typeof globalThis.fetch>(async (input, init) => {
+        const url = String(input);
+        capturedUrls.push(url);
+        capturedHeaders.push(getHeader(init?.headers, 'x-goog-api-key'));
+        if (!url.includes('pageToken=')) {
+          return createMockResponse(200, {
+            models: [
+              {
+                name: 'models/imagen-3.0-generate-002',
+                displayName: 'Imagen 3',
+                supportedGenerationMethods: ['predict'],
+              },
+              {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Gemini 2.5 Flash',
+                supportedGenerationMethods: ['generateContent'],
+              },
+            ],
+            nextPageToken: 'img-page-2',
+          });
+        }
+        return createMockResponse(200, {
+          models: [
+            {
+              name: 'models/gemini-2.5-flash-image-preview',
+              displayName: 'Gemini 2.5 Flash Image',
+              supportedGenerationMethods: ['generateContent'],
+            },
+            {
+              name: 'models/imagen-3.0-fast-generate-001',
+              displayName: 'Imagen 3 Fast',
+              supportedGenerationMethods: ['predict'],
+            },
+          ],
+        });
+      });
+
+      const models = await listImageProviderModels({
+        provider: 'google',
+        apiKey,
+        fetch: fetchMock,
+      });
+
+      expect(capturedUrls).toEqual([
+        GOOGLE_IMAGEN_API_BASE,
+        `${GOOGLE_IMAGEN_API_BASE}?pageToken=img-page-2`,
+      ]);
+      for (const url of capturedUrls) {
+        expect(url).not.toContain(apiKey);
+        expect(url).not.toContain('key=');
+      }
+      expect(capturedHeaders).toEqual([apiKey, apiKey]);
+      expect(models).toEqual([
+        { id: 'gemini-2.5-flash-image-preview', label: 'Gemini 2.5 Flash Image' },
+        { id: 'imagen-3.0-fast-generate-001', label: 'Imagen 3 Fast' },
+        { id: 'imagen-3.0-generate-002', label: 'Imagen 3' },
+      ]);
+    });
+
+    it('Stability: returns static built-in model list with zero network calls', async () => {
+      const fetchMock = vi.fn<typeof globalThis.fetch>();
+      const models = await listImageProviderModels({
+        provider: 'stability',
+        apiKey: null,
+        fetch: fetchMock,
+      });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(models).toEqual([...getImageModelsForProvider('stability')]);
+    });
+
+    it('redacts API key from errors and rejects missing key for OpenAI/Google with zero network calls', async () => {
+      const apiKey = ['test', 'key', 'img-redact', '7003'].join('-');
+      const neverCalled = vi.fn<typeof globalThis.fetch>();
+
+      await expect(
+        listImageProviderModels({
+          provider: 'openai',
+          apiKey: null,
+          fetch: neverCalled,
+        }),
+      ).rejects.toMatchObject({ code: 'MISSING_API_KEY', provider: 'openai' });
+      expect(neverCalled).not.toHaveBeenCalled();
+
+      let caught: unknown;
+      try {
+        await listImageProviderModels({
+          provider: 'google',
+          apiKey,
+          fetch: async () =>
+            createMockResponse(400, {
+              error: {
+                code: 400,
+                status: 'INVALID_ARGUMENT',
+                message: `API key not valid: ${apiKey}`,
+              },
+            }),
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ImageProviderError);
+      expect((caught as ImageProviderError).code).toBe('BAD_KEY');
+      expect((caught as ImageProviderError).message).not.toContain(apiKey);
     });
   });
 });
