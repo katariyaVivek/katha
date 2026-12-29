@@ -421,4 +421,196 @@ describe('createReadAloudController', () => {
     expect(spoken[3]?.lang).toBe('en');
     expect(spoken[3]?.voice?.voiceURI).toBe('voice-en');
   });
+
+  it('finishes playback cleanly when paused during async onSectionComplete resolving false', async () => {
+    const harness = createFakeSpeechHarness();
+    const onComplete = vi.fn();
+    let resolveSection!: (continued: boolean) => void;
+    const controller = createReadAloudController({
+      synthesis: harness.synthesis,
+      createUtterance: harness.createUtterance,
+      onSectionComplete: () =>
+        new Promise<boolean>((resolve) => {
+          resolveSection = resolve;
+        }),
+      onComplete,
+    });
+
+    controller.play([{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.' }]);
+    harness.spoken[0]?.onend?.({} as Event);
+
+    expect(controller.pause()).toBe(true);
+    expect(controller.getState()).toBe('paused');
+
+    resolveSection(false);
+    await vi.waitFor(() => {
+      expect(controller.getState()).toBe('idle');
+    });
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(controller.resume()).toBe(false);
+  });
+
+  it('finishes playback cleanly when paused during async onSectionComplete rejecting', async () => {
+    const harness = createFakeSpeechHarness();
+    const onComplete = vi.fn();
+    let rejectSection!: (reason?: unknown) => void;
+    const controller = createReadAloudController({
+      synthesis: harness.synthesis,
+      createUtterance: harness.createUtterance,
+      onSectionComplete: () =>
+        new Promise<boolean>((_, reject) => {
+          rejectSection = reject;
+        }),
+      onComplete,
+    });
+
+    controller.play([{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.' }]);
+    harness.spoken[0]?.onend?.({} as Event);
+
+    expect(controller.pause()).toBe(true);
+    expect(controller.getState()).toBe('paused');
+
+    rejectSection(new Error('load failed'));
+    await vi.waitFor(() => {
+      expect(controller.getState()).toBe('idle');
+    });
+    expect(onComplete).toHaveBeenCalledTimes(1);
+    expect(controller.resume()).toBe(false);
+  });
+
+  it('defers async onSectionComplete when paused before resolving true and resumes into next chapter', async () => {
+    const harness = createFakeSpeechHarness();
+    const onComplete = vi.fn();
+    let resolveFirst!: (continued: boolean) => void;
+    const onSectionComplete = vi.fn((completedSectionIndex: number) => {
+      if (onSectionComplete.mock.calls.length === 1) {
+        return new Promise<boolean>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      controller.play([
+        { sectionIndex: completedSectionIndex + 1, startOffset: 0, endOffset: 12, text: 'Chapter two.' },
+      ]);
+      return true;
+    });
+
+    const controller = createReadAloudController({
+      synthesis: harness.synthesis,
+      createUtterance: harness.createUtterance,
+      onSectionComplete,
+      onComplete,
+    });
+
+    controller.play([{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.' }]);
+    harness.spoken[0]?.onend?.({} as Event);
+
+    expect(controller.pause()).toBe(true);
+    expect(controller.getState()).toBe('paused');
+
+    // Handler saw paused state and returned true without starting chapter two
+    resolveFirst(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.getState()).toBe('paused');
+    expect(onComplete).not.toHaveBeenCalled();
+    expect(harness.spoken).toHaveLength(1);
+
+    // Changing rate while paused at a deferred boundary must not break resume
+    controller.setRate(1.25);
+
+    expect(controller.resume()).toBe(true);
+    expect(harness.synthesis.resume).not.toHaveBeenCalled();
+    expect(onSectionComplete).toHaveBeenCalledTimes(2);
+    expect(onSectionComplete).toHaveBeenNthCalledWith(2, 0);
+    expect(controller.getState()).toBe('playing');
+    expect(harness.spoken).toHaveLength(2);
+    expect(harness.spoken[1]?.text).toBe('Chapter two.');
+    expect((harness.spoken[1] as unknown as { rate: number }).rate).toBe(1.25);
+  });
+
+  it('handles quick pause-then-resume while async onSectionComplete is in flight without duplicating calls', async () => {
+    const harness = createFakeSpeechHarness();
+    const onComplete = vi.fn();
+    let resolveTransition!: () => void;
+    const onSectionComplete = vi.fn(
+      (completedSectionIndex: number) =>
+        new Promise<boolean>((resolve) => {
+          resolveTransition = () => {
+            controller.play([
+              { sectionIndex: completedSectionIndex + 1, startOffset: 0, endOffset: 12, text: 'Chapter two.' },
+            ]);
+            resolve(true);
+          };
+        }),
+    );
+
+    const controller = createReadAloudController({
+      synthesis: harness.synthesis,
+      createUtterance: harness.createUtterance,
+      onSectionComplete,
+      onComplete,
+    });
+
+    controller.play([{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.' }]);
+    harness.spoken[0]?.onend?.({} as Event);
+
+    expect(controller.pause()).toBe(true);
+    expect(controller.getState()).toBe('paused');
+
+    expect(controller.resume()).toBe(true);
+    expect(controller.getState()).toBe('playing');
+    expect(harness.synthesis.resume).not.toHaveBeenCalled();
+    expect(onSectionComplete).toHaveBeenCalledTimes(1);
+
+    resolveTransition();
+    await vi.waitFor(() => {
+      expect(harness.spoken).toHaveLength(2);
+    });
+    expect(harness.spoken[1]?.text).toBe('Chapter two.');
+    expect(controller.getState()).toBe('playing');
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('clears deferred section transition when stepping back or stopping while paused at boundary', async () => {
+    const harness = createFakeSpeechHarness();
+    const onComplete = vi.fn();
+    let resolveFirst!: (continued: boolean) => void;
+    const onSectionComplete = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+
+    const controller = createReadAloudController({
+      synthesis: harness.synthesis,
+      createUtterance: harness.createUtterance,
+      onSectionComplete,
+      onComplete,
+    });
+
+    controller.play([
+      { sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.' },
+      { sectionIndex: 0, startOffset: 13, endOffset: 25, text: 'Last line.' },
+    ]);
+    harness.spoken[0]?.onend?.({} as Event);
+    harness.spoken[1]?.onend?.({} as Event);
+
+    expect(controller.pause()).toBe(true);
+    resolveFirst(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Stepping back while paused at boundary replays the last sentence and clears deferred transition
+    expect(controller.previousSentence()).toBe(true);
+    expect(controller.getState()).toBe('playing');
+    expect(harness.spoken.at(-1)?.text).toBe('Last line.');
+    expect(onSectionComplete).toHaveBeenCalledTimes(1);
+
+    // Stopping while paused at boundary returns to idle cleanly
+    controller.stop();
+    expect(controller.getState()).toBe('idle');
+    expect(onComplete).not.toHaveBeenCalled();
+  });
 });

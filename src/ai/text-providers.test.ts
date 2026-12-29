@@ -19,6 +19,8 @@ import {
   validateAndNormalizeCustomBaseUrl,
 } from './text-provider-catalog';
 import {
+  GEMINI_TEST_KEY_MAX_TOKENS,
+  OPENAI_TEST_KEY_MAX_TOKENS,
   TextAiProviderError,
   createCustomOpenAiTextProvider,
   createGoogleGeminiTextProvider,
@@ -26,6 +28,7 @@ import {
   createOpenAiCompatibleTextProvider,
   createOpenAiTextProvider,
   createTextAiProvider,
+  parseAndValidateGeminiStoryResponse,
   redactApiKey,
   testTextAiProviderConnection,
 } from './text-providers';
@@ -928,5 +931,212 @@ describe('multi-provider text AI adapters (recorded fixtures)', () => {
     expect(geminiRes.model).toContain('[REDACTED]');
     expect(geminiRes.model).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
     expect(geminiRes.model.length).toBeLessThanOrEqual(160);
+  });
+
+  it('uses 1024-token budgets for Gemini and OpenAI/compatible key-test requests without Gemini thinkingConfig', async () => {
+    expect(GEMINI_TEST_KEY_MAX_TOKENS).toBe(1024);
+    expect(OPENAI_TEST_KEY_MAX_TOKENS).toBe(1024);
+
+    const capturedBodies: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch: typeof fetch = vi.fn(async (input, init) => {
+      const url = String(input);
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      capturedBodies.push({ url, body });
+      if (url.includes('generativelanguage.googleapis.com')) {
+        return makeJsonResponse({
+          modelVersion: 'gemini-2.5-pro',
+          candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'OK' }] } }],
+        });
+      }
+      return makeJsonResponse({
+        model: 'test-model',
+        choices: [{ finish_reason: 'stop', message: { content: 'OK' } }],
+      });
+    });
+
+    await testTextAiProviderConnection({
+      provider: 'google',
+      apiKey: ['test', 'key', 'google', 'budget'].join('-'),
+      model: 'gemini-2.5-pro',
+      fetch: mockFetch,
+    });
+    const geminiGenConfig = capturedBodies[0]!.body.generationConfig as Record<string, unknown>;
+    expect(geminiGenConfig.maxOutputTokens).toBe(1024);
+    expect('thinkingConfig' in geminiGenConfig).toBe(false);
+
+    await testTextAiProviderConnection({
+      provider: 'openai',
+      apiKey: ['test', 'key', 'openai', 'budget'].join('-'),
+      model: 'gpt-4.1-mini',
+      fetch: mockFetch,
+    });
+    expect(capturedBodies[1]!.body.max_completion_tokens).toBe(1024);
+    expect('max_tokens' in capturedBodies[1]!.body).toBe(false);
+
+    await testTextAiProviderConnection({
+      provider: 'groq',
+      apiKey: ['test', 'key', 'groq', 'budget'].join('-'),
+      model: 'llama-3.3-70b-versatile',
+      fetch: mockFetch,
+    });
+    expect(capturedBodies[2]!.body.max_tokens).toBe(1024);
+
+    await testTextAiProviderConnection({
+      provider: 'local',
+      apiKey: null,
+      model: 'llama3.2',
+      localHost: 'localhost',
+      localPort: 11434,
+      fetch: mockFetch,
+    });
+    expect(capturedBodies[3]!.body.max_tokens).toBe(1024);
+
+    await testTextAiProviderConnection({
+      provider: 'custom',
+      apiKey: ['test', 'key', 'custom', 'budget'].join('-'),
+      customBaseUrl: 'https://custom-budget.example.test/v1',
+      apiKeyOrigin: 'https://custom-budget.example.test',
+      model: 'custom-model',
+      fetch: mockFetch,
+    });
+    expect(capturedBodies[4]!.body.max_tokens).toBe(1024);
+  });
+
+  it('skips Gemini thought: true parts while keeping visible text in story parsing and key tests', async () => {
+    const jsonPayload = makeRecordedAnalysisJson('google', 'gemini-2.5-flash');
+    const splitIndex = Math.floor(jsonPayload.length / 2);
+
+    const parsed = parseAndValidateGeminiStoryResponse({
+      modelVersion: 'gemini-2.5-flash',
+      candidates: [
+        {
+          finishReason: 'STOP',
+          content: {
+            role: 'model',
+            parts: [
+              { thought: true, text: 'Let me analyze the dialogue before outputting JSON...' },
+              { thought: false, text: jsonPayload.slice(0, splitIndex) },
+              { text: jsonPayload.slice(splitIndex) },
+            ],
+          },
+        },
+      ],
+    });
+    expect(parsed.provider).toBe('google');
+    expect(parsed.model).toBe('gemini-2.5-flash');
+    expect(parsed.speakerSuggestions[0]?.speaker).toBe('Nadia Kestrel');
+
+    const geminiKey = ['test', 'key', 'google', 'thought'].join('-');
+    const mockFetch: typeof fetch = vi.fn(async () =>
+      makeJsonResponse({
+        modelVersion: 'gemini-2.5-flash',
+        candidates: [
+          {
+            finishReason: 'STOP',
+            content: {
+              role: 'model',
+              parts: [
+                { thought: true, text: 'The user wants a brief confirmation.' },
+                { thought: false, text: 'OK' },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+
+    const keyTestRes = await testTextAiProviderConnection({
+      provider: 'google',
+      apiKey: geminiKey,
+      model: 'gemini-2.5-flash',
+      fetch: mockFetch,
+    });
+    expect(keyTestRes).toEqual({
+      ok: true,
+      provider: 'google',
+      model: 'gemini-2.5-flash',
+    });
+  });
+
+  it('throws INVALID_RESPONSE on thought-only Gemini payloads including MAX_TOKENS in story parsing and key tests', async () => {
+    const secretKey = ['test', 'key', 'google', 'thought-only'].join('-');
+
+    const thoughtOnlyStop = {
+      modelVersion: 'gemini-2.5-flash',
+      candidates: [
+        {
+          finishReason: 'STOP',
+          content: {
+            role: 'model',
+            parts: [{ thought: true, text: 'Internal reasoning only, no visible answer.' }],
+          },
+        },
+      ],
+    };
+
+    const thoughtOnlyMaxTokens = {
+      modelVersion: 'gemini-2.5-pro',
+      candidates: [
+        {
+          finishReason: 'MAX_TOKENS',
+          content: {
+            role: 'model',
+            parts: [{ thought: true, text: `Reasoning exhausted token budget for ${secretKey}...` }],
+          },
+        },
+      ],
+    };
+
+    let stopParseErr: unknown;
+    try {
+      parseAndValidateGeminiStoryResponse(thoughtOnlyStop, secretKey);
+    } catch (err) {
+      stopParseErr = err;
+    }
+    expect(stopParseErr).toBeInstanceOf(TextAiProviderError);
+    expect((stopParseErr as TextAiProviderError).code).toBe('INVALID_RESPONSE');
+    expect((stopParseErr as TextAiProviderError).message).toMatch(/no text content/i);
+
+    let maxTokensParseErr: unknown;
+    try {
+      parseAndValidateGeminiStoryResponse(thoughtOnlyMaxTokens, secretKey);
+    } catch (err) {
+      maxTokensParseErr = err;
+    }
+    expect(maxTokensParseErr).toBeInstanceOf(TextAiProviderError);
+    expect((maxTokensParseErr as TextAiProviderError).code).toBe('INVALID_RESPONSE');
+    expect((maxTokensParseErr as TextAiProviderError).message).toMatch(/output token limit/i);
+    expect((maxTokensParseErr as TextAiProviderError).message).not.toContain(secretKey);
+
+    const stopFetch: typeof fetch = vi.fn(async () => makeJsonResponse(thoughtOnlyStop));
+    await expect(
+      testTextAiProviderConnection({
+        provider: 'google',
+        apiKey: secretKey,
+        model: 'gemini-2.5-flash',
+        fetch: stopFetch,
+      }),
+    ).rejects.toMatchObject({
+      code: 'INVALID_RESPONSE',
+      provider: 'google',
+    });
+
+    const maxTokensFetch: typeof fetch = vi.fn(async () => makeJsonResponse(thoughtOnlyMaxTokens));
+    let keyTestMaxTokensErr: unknown;
+    try {
+      await testTextAiProviderConnection({
+        provider: 'google',
+        apiKey: secretKey,
+        model: 'gemini-2.5-pro',
+        fetch: maxTokensFetch,
+      });
+    } catch (err) {
+      keyTestMaxTokensErr = err;
+    }
+    expect(keyTestMaxTokensErr).toBeInstanceOf(TextAiProviderError);
+    expect((keyTestMaxTokensErr as TextAiProviderError).code).toBe('INVALID_RESPONSE');
+    expect((keyTestMaxTokensErr as TextAiProviderError).provider).toBe('google');
+    expect((keyTestMaxTokensErr as TextAiProviderError).message).toMatch(/output token limit/i);
+    expect((keyTestMaxTokensErr as TextAiProviderError).message).not.toContain(secretKey);
   });
 });

@@ -142,6 +142,7 @@ let whosWhoPanelMock = {
   setTimeline: vi.fn(),
   setAiStatus: vi.fn(),
   setLoading: vi.fn(),
+  setPoliteAnnouncementsSuppressed: vi.fn(),
   setActiveCharacter: vi.fn(),
   focusCharacter: vi.fn(),
   clear: vi.fn(),
@@ -1496,6 +1497,155 @@ describe('initKathaApp search coordination', () => {
     expect(readAloudStates.at(-1)).toBe('idle');
     expect(suppressionStates.at(-1)).toBe(false);
     expect(statusCalls).toContain('Switched to paginated mode.');
+  });
+
+  it('keeps read aloud paused when toggled during async chapter loading and resumes into chapter two', async () => {
+    setupControllerDom();
+    readAloudStates = [];
+    suppressionStates = [];
+    statusCalls = [];
+    errorCalls = [];
+    shownSessions = [];
+
+    const spoken: Array<{ text: string; lang: string; onend: (() => void) | null; onerror: (() => void) | null }> = [];
+    const synthesisMock = {
+      speak: vi.fn((u: { text: string; lang: string; onend: (() => void) | null; onerror: (() => void) | null }) => {
+        spoken.push(u);
+      }),
+      cancel: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+    };
+    class FakeUtterance {
+      text: string;
+      lang = '';
+      onend: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      speechSynthesis: synthesisMock,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const session = createFakeSession('The Spoken Sea');
+    (session as { sections: BookSession['sections'] }).sections = [
+      { index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true },
+      { index: 1, id: 'ch2', href: 'ch2.xhtml', title: 'Chapter 2', linear: true },
+    ];
+    let currentPos: BookPosition = { sectionIndex: 0, characterOffset: 0 };
+    session.currentPosition = vi.fn(() => currentPos);
+    const goToSectionMock = vi.fn(async (index: number) => {
+      currentPos = { sectionIndex: index, characterOffset: 0 };
+      return currentPos;
+    });
+    session.goToSection = goToSectionMock;
+
+    const firstChapterTwoLoad = createDeferred<
+      Array<{ sectionIndex: number; startOffset: number; endOffset: number; text: string; language: string }>
+    >();
+    let chapterTwoLoadCount = 0;
+    session.readSectionSentences = vi.fn(async (from?: BookPosition) => {
+      const targetIndex = from?.sectionIndex ?? currentPos.sectionIndex;
+      if (targetIndex === 0) {
+        return [{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.', language: 'en' }];
+      }
+      chapterTwoLoadCount += 1;
+      if (chapterTwoLoadCount === 1) {
+        return firstChapterTwoLoad.promise;
+      }
+      return [{ sectionIndex: 1, startOffset: 0, endOffset: 12, text: 'Chapter two.', language: 'en' }];
+    });
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'sea-async-pause',
+          title: 'The Spoken Sea',
+          authors: ['Mira Solis'],
+          fileName: 'sea.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('sea-async-pause');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // Start chapter one
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(1);
+    });
+    expect(spoken[0]?.text).toBe('Chapter one.');
+
+    // End chapter one -> begins loading chapter two asynchronously
+    spoken[0]?.onend?.();
+    await vi.waitFor(() => {
+      expect(chapterTwoLoadCount).toBe(1);
+    });
+
+    // Pause while chapter two is still loading
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    expect(readAloudStates.at(-1)).toBe('paused');
+    expect(statusCalls).toContain('Read aloud paused.');
+
+    // Resolve chapter two load while paused -> must NOT navigate or start speaking
+    firstChapterTwoLoad.resolve([
+      { sectionIndex: 1, startOffset: 0, endOffset: 12, text: 'Chapter two.', language: 'en' },
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(goToSectionMock).not.toHaveBeenCalled();
+    expect(spoken).toHaveLength(1);
+    expect(readAloudStates.at(-1)).toBe('paused');
+    expect(statusCalls).not.toContain('Finished reading book.');
+
+    // Resume -> navigates to chapter two and speaks it
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(2);
+    });
+    expect(goToSectionMock).toHaveBeenCalledWith(1);
+    expect(spoken[1]?.text).toBe('Chapter two.');
+    expect(readAloudStates.at(-1)).toBe('playing');
+    expect(synthesisMock.resume).not.toHaveBeenCalled();
   });
 
   it('starts read-aloud from session.currentPosition() after stop and same-chapter navigation', async () => {
@@ -4741,5 +4891,284 @@ describe('initKathaApp search coordination', () => {
     });
     expect(showIllustrationMock).not.toHaveBeenCalled();
     expect(statusCalls.some((msg) => /generated ai-made scene illustration/i.test(msg))).toBe(false);
+  });
+
+  it('mirrors polite live-region suppression to whosWhoPanel across read-aloud play, pause, resume, stop, complete, and error', async () => {
+    setupControllerDom();
+    readAloudStates = [];
+    suppressionStates = [];
+    statusCalls = [];
+    errorCalls = [];
+    shownSessions = [];
+    whosWhoPanelMock.setPoliteAnnouncementsSuppressed.mockClear();
+
+    const spoken: Array<{
+      text: string;
+      lang: string;
+      onend: (() => void) | null;
+      onerror: ((ev: { error: string }) => void) | null;
+    }> = [];
+    const synthesisMock = {
+      speak: vi.fn(
+        (u: {
+          text: string;
+          lang: string;
+          onend: (() => void) | null;
+          onerror: ((ev: { error: string }) => void) | null;
+        }) => {
+          spoken.push(u);
+        },
+      ),
+      cancel: vi.fn(),
+      pause: vi.fn(),
+      resume: vi.fn(),
+    };
+    class FakeUtterance {
+      text: string;
+      lang = '';
+      onend: (() => void) | null = null;
+      onerror: ((ev: { error: string }) => void) | null = null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      speechSynthesis: synthesisMock,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const session = createFakeSession('Quiet Harbor');
+    session.readSectionSentences = vi.fn(async () => [
+      { sectionIndex: 0, startOffset: 0, endOffset: 13, text: 'Calm waters.', language: 'en' },
+    ]);
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const storedRecord = {
+      metadata: {
+        id: 'quiet-1',
+        title: 'Quiet Harbor',
+        authors: ['A. Author'],
+        fileName: 'quiet.epub',
+        byteSize: 10,
+        addedAt: 1,
+        lastOpenedAt: 1,
+      },
+      data: new ArrayBuffer(10),
+    };
+    const store = {
+      listBooks: vi.fn(async () => [storedRecord.metadata]),
+      getBook: vi.fn(async () => storedRecord),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+    } as unknown as LibraryStore;
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('quiet-1');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // Play -> suppresses both #status-region and whosWhoPanel
+    whosWhoPanelMock.setPoliteAnnouncementsSuppressed.mockClear();
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(1);
+    });
+    expect(suppressionStates.at(-1)).toBe(true);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+
+    // Pause -> unsuppresses both
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+
+    // Resume -> suppresses both again
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    expect(suppressionStates.at(-1)).toBe(true);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+
+    // Stop -> unsuppresses both
+    capturedReaderHandlers!.onStopReadAloud?.();
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+
+    // Play -> Complete -> unsuppresses both
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(2);
+    });
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    spoken[1]!.onend?.();
+    await vi.waitFor(() => {
+      expect(statusCalls).toContain('Finished reading book.');
+    });
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+
+    // Play -> Error -> unsuppresses both
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(3);
+    });
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    spoken[2]!.onerror?.({ error: 'synthesis-failed' });
+    await vi.waitFor(() => {
+      expect(errorCalls.length).toBeGreaterThan(0);
+    });
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+  });
+
+  it('mirrors polite live-region suppression to whosWhoPanel across media overlay transitions and resets when closing/switching books while playing', async () => {
+    setupControllerDom();
+    readAloudStates = [];
+    suppressionStates = [];
+    statusCalls = [];
+    errorCalls = [];
+    shownSessions = [];
+    whosWhoPanelMock.setPoliteAnnouncementsSuppressed.mockClear();
+
+    let mediaOverlayListener:
+      | ((snapshot: {
+          state: 'idle' | 'playing' | 'paused';
+          sectionIndex: number;
+          activeHref: string | null;
+          rate: number;
+        }) => void)
+      | null = null;
+    const sessionA: BookSession = {
+      ...createFakeSession('Narrated Book A'),
+      hasMediaOverlays: true,
+      mediaOverlay: {
+        getState: () => 'idle',
+        getSnapshot: () => ({ state: 'idle', sectionIndex: -1, activeHref: null, rate: 1 }),
+        subscribe: (
+          cb: (snapshot: {
+            state: 'idle' | 'playing' | 'paused';
+            sectionIndex: number;
+            activeHref: string | null;
+            rate: number;
+          }) => void,
+        ) => {
+          mediaOverlayListener = cb;
+          return () => {
+            mediaOverlayListener = null;
+          };
+        },
+        start: vi.fn(async () => true),
+        pause: vi.fn(() => true),
+        resume: vi.fn(() => true),
+        stop: vi.fn(),
+        nextPhrase: vi.fn(async () => true),
+        previousPhrase: vi.fn(async () => true),
+        setRate: vi.fn(),
+        destroy: vi.fn(),
+      },
+    };
+    const sessionB = createFakeSession('Plain Book B');
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn().mockResolvedValueOnce(sessionA).mockResolvedValueOnce(sessionB),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const recordA = {
+      metadata: {
+        id: 'mo-a',
+        title: 'Narrated Book A',
+        authors: ['A. Author'],
+        fileName: 'a.epub',
+        byteSize: 10,
+        addedAt: 1,
+        lastOpenedAt: 1,
+      },
+      data: new ArrayBuffer(10),
+    };
+    const recordB = {
+      metadata: {
+        id: 'plain-b',
+        title: 'Plain Book B',
+        authors: ['B. Author'],
+        fileName: 'b.epub',
+        byteSize: 10,
+        addedAt: 2,
+        lastOpenedAt: 2,
+      },
+      data: new ArrayBuffer(10),
+    };
+    const store = {
+      listBooks: vi.fn(async () => [recordA.metadata, recordB.metadata]),
+      getBook: vi.fn(async (id: string) => (id === 'mo-a' ? recordA : recordB)),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+    } as unknown as LibraryStore;
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('mo-a');
+    await vi.waitFor(() => {
+      expect(mediaOverlayListener).not.toBeNull();
+    });
+
+    // Media overlay playing -> suppresses both
+    whosWhoPanelMock.setPoliteAnnouncementsSuppressed.mockClear();
+    mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'ch1.xhtml#s1', rate: 1 });
+    expect(suppressionStates.at(-1)).toBe(true);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+
+    // Media overlay paused -> unsuppresses both
+    mediaOverlayListener!({ state: 'paused', sectionIndex: 0, activeHref: 'ch1.xhtml#s1', rate: 1 });
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+
+    // Media overlay playing again -> suppresses both
+    mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'ch1.xhtml#s2', rate: 1 });
+    expect(suppressionStates.at(-1)).toBe(true);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+
+    // Media overlay idle -> unsuppresses both
+    mediaOverlayListener!({ state: 'idle', sectionIndex: -1, activeHref: null, rate: 1 });
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+
+    // Play again, then switch books while playing (note: mock stop() does NOT emit idle)
+    mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'ch1.xhtml#s3', rate: 1 });
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+
+    capturedLibraryHandlers!.onReadBook('plain-b');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(2);
+    });
+    expect(suppressionStates.at(-1)).toBe(false);
+    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
   });
 });
