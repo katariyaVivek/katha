@@ -870,6 +870,7 @@ export function createReaderView(
 
   let mobileChrome: ReturnType<typeof createMobileChromeController> | null = null;
   let suppressRelocateAutoHideUntil = 0;
+  let suppressSessionRestoreAutoHideUntil = 0;
 
   const isChromeCurrentlyHidden = (): boolean => chromeHidden || (mobileChrome?.isChromeHidden() ?? false);
 
@@ -1499,13 +1500,20 @@ export function createReaderView(
           : 0;
     };
 
-    const handleRendererScroll = (): void => {
+    const handleRendererScroll = (event?: Event): void => {
       const offset = readRendererScrollOffset();
-      if (
+      const userInitiated =
+        (event as CustomEvent<{ userInitiated?: boolean }> | undefined)?.detail?.userInitiated === true;
+      if (userInitiated) {
+        suppressSessionRestoreAutoHideUntil = 0;
+      }
+      const now = Date.now();
+      const suppressSessionRestore = !userInitiated && now < suppressSessionRestoreAutoHideUntil;
+      const suppressPaginatedReveal =
         currentSession !== null &&
         isPaginatedNavigation(currentSession) &&
-        Date.now() < suppressRelocateAutoHideUntil
-      ) {
+        now < suppressRelocateAutoHideUntil;
+      if (currentSession !== null && (suppressSessionRestore || suppressPaginatedReveal)) {
         mobileChrome.setInitialScrollOffset(offset);
         return;
       }
@@ -2260,11 +2268,16 @@ export function createReaderView(
   const updateSectionControls = (session: BookSession, position: BookPosition): void => {
     attachActiveRendererChromeListeners();
     const paginated = isPaginatedNavigation(session);
+    if (lastTrackedPosition && lastTrackedPosition.paginated !== paginated) {
+      suppressSessionRestoreAutoHideUntil = 0;
+    }
     const currFraction =
       typeof position.sectionFraction === 'number' && Number.isFinite(position.sectionFraction)
         ? position.sectionFraction
         : 0;
-    const suppressAutoHide = Date.now() < suppressRelocateAutoHideUntil;
+    const now = Date.now();
+    const suppressAutoHide =
+      now < suppressRelocateAutoHideUntil || now < suppressSessionRestoreAutoHideUntil;
     if (!suppressAutoHide && lastTrackedPosition && paginated && lastTrackedPosition.paginated) {
       if (
         position.sectionIndex > lastTrackedPosition.sectionIndex ||
@@ -2381,6 +2394,7 @@ export function createReaderView(
     tocPanel.setActiveTab('contents');
     lastTrackedPosition = null;
     suppressRelocateAutoHideUntil = 0;
+    suppressSessionRestoreAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     mobileChrome.resetForSession();
     attachActiveRendererChromeListeners();
     updateSectionControls(session, session.currentPosition());
@@ -2429,6 +2443,7 @@ export function createReaderView(
     attachedRendererEl = null;
     lastTrackedPosition = null;
     suppressRelocateAutoHideUntil = 0;
+    suppressSessionRestoreAutoHideUntil = 0;
     mobileChrome.resetForSession();
     chromeHidden = false;
     syncChromeVisibility();
