@@ -682,48 +682,34 @@ ${buildCharacterNameHighlightFocusRule(
     wordHighlightColor: '#000000',
     wordHighlightOutline: '#ffffff',
   };
+  const prefersContrastLightHighlight: HighlightPaletteOverride = {
+    highlightBg: '#ffea00',
+    highlightColor: '#000000',
+    highlightOutline: '#000000',
+    highlightUnderline: '#000000',
+    wordHighlightBg: '#ffffff',
+    wordHighlightColor: '#000000',
+    wordHighlightOutline: '#000000',
+  };
+  const prefersContrastDarkHighlight: HighlightPaletteOverride = {
+    highlightBg: '#ffea00',
+    highlightColor: '#000000',
+    highlightOutline: '#ffffff',
+    highlightUnderline: '#000000',
+    wordHighlightBg: '#ffffff',
+    wordHighlightColor: '#000000',
+    wordHighlightOutline: '#000000',
+  };
 
-  const prefersContrastLightHighlightRules =
-    readAloudHighlightStyle === 'none'
-      ? indentCssBlock(buildDisabledReadAloudHighlightRules(), '  ')
-      : `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
-    background-color: #ffea00 !important;
-    color: #000000 !important;
-    outline-color: #000000 !important;
-    text-decoration-color: #000000 !important;
-  }
-  ${READ_ALOUD_HIGHLIGHT_DESCENDANT_SELECTOR} {
-    color: #000000 !important;
-    text-decoration-color: #000000 !important;
-  }
-  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
-    background-color: #ffffff !important;
-    color: #000000 !important;
-    outline-color: #000000 !important;
-    text-decoration-color: #000000 !important;
-  }`;
+  const prefersContrastLightHighlightRules = indentCssBlock(
+    resolveHighlightRules(false, prefersContrastLightHighlight, true),
+    '  ',
+  );
 
-  const prefersContrastDarkHighlightRules =
-    readAloudHighlightStyle === 'none'
-      ? indentCssBlock(buildDisabledReadAloudHighlightRules(), '  ')
-      : `  ${READ_ALOUD_HIGHLIGHT_SELECTOR} {
-    background-color: #ffea00 !important;
-    color: #000000 !important;
-    outline-color: #ffffff !important;
-    text-decoration-color: #000000 !important;
-  }
-  ${READ_ALOUD_HIGHLIGHT_DESCENDANT_SELECTOR} {
-    color: #000000 !important;
-    text-decoration-color: #000000 !important;
-  }
-  ${READ_ALOUD_WORD_HIGHLIGHT_SELECTOR} {
-    background-color: #ffffff !important;
-    color: #000000 !important;
-    outline-color: #000000 !important;
-    text-decoration-color: #000000 !important;
-  }
-${indentCssBlock(buildCharacterNameHighlightFocusRule('#000000', '#ffffff'), '  ')}
-${indentCssBlock(buildCharacterNameHighlightFocusRule('#000000', '#ffffff', READ_ALOUD_WORD_HIGHLIGHT_SELECTOR), '  ')}`;
+  const prefersContrastDarkHighlightRules = indentCssBlock(
+    resolveHighlightRules(true, prefersContrastDarkHighlight, true),
+    '  ',
+  );
 
   const forcedColorsHighlightRules =
     readAloudHighlightStyle === 'none'
