@@ -21,6 +21,7 @@ import {
   NON_PERSON_SUFFIXES,
   NON_TERMINAL_ABBREVIATIONS,
   PERSON_SIGNAL_VERBS,
+  POST_NOMINAL_FEMALE_HONORIFICS,
   ROLE_ADJECTIVES,
   SPATIAL_PREPOSITIONS,
   STOPWORDS,
@@ -483,6 +484,21 @@ function buildParsedMention(
       singleWord = nameWords[0]!;
       if (title !== null && !GIVEN_NAME_COMPATIBLE_TITLES.has(title)) {
         surname = singleWord;
+      }
+    } else if (
+      title === null &&
+      nameWords.length >= 2 &&
+      POST_NOMINAL_FEMALE_HONORIFICS.has(nameWords[nameWords.length - 1]!)
+    ) {
+      title = nameWords[nameWords.length - 1]!;
+      titleGroup = 'female-married';
+      const baseWords = nameWords.slice(0, -1);
+      if (baseWords.length === 1) {
+        singleWord = baseWords[0]!;
+        surname = baseWords[0]!;
+      } else {
+        given = baseWords[0]!;
+        surname = baseWords[baseWords.length - 1]!;
       }
     } else if (nameWords.length >= 2) {
       const candidateGiven = nameWords[0]!;
@@ -2833,6 +2849,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       // 4a. Match by surname first (most common: "Mr. Novak", "Miss Vance", "Mrs. Julian Mercer").
       // Keep promoted Mrs. <HusbandGiven> <Surname> separate from bare Mrs. <Surname> during streaming.
       const mentionHasHusbandGiven = mention.husbandGiven !== null;
+      const isMissSurnameMention = mention.given === null && mention.title === 'miss';
       const surnameMatches = clusters.filter(
         (c) =>
           isClusterCompatibleWithMention(c, mention) &&
@@ -2840,6 +2857,18 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             c.promoted &&
             (c.husbandGivens.size > 0) !== mentionHasHusbandGiven &&
             (c.titleGroup === 'female-married' || mention.titleGroup === 'female-married')
+          ) &&
+          !(
+            isMissSurnameMention &&
+            c.promoted &&
+            c.givens.size > 0 &&
+            hasMissGivenNameSurface(c) &&
+            clusters.some(
+              (other) =>
+                other !== c &&
+                other.promoted &&
+                (other.surnames.has(word) || other.singleWords.has(word)),
+            )
           ) &&
           (c.surnames.has(word) || (c.singleWords.has(word) && c.givens.size === 0 && c.titles.size > 0)),
       );
@@ -2934,6 +2963,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         const surnameMatches = clusters.filter(
           (c) =>
             isClusterCompatibleWithMention(c, mention) &&
+            !Array.from(c.titles).some((t) => POST_NOMINAL_FEMALE_HONORIFICS.has(t)) &&
             (c.surnames.has(word) || c.singleWords.has(word)),
         );
         const hasMrSurnameHolder = surnameMatches.some((c) => c.titles.has('mr'));

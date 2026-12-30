@@ -10,6 +10,16 @@ export type TitleGroup =
   | 'neutral';
 
 /**
+ * Post-nominal female married honorifics (e.g., "X Begum", "X Memsahib", "X Sahiba")
+ * that mark the female spouse/lady rather than a surname shared with a male given name.
+ */
+export const POST_NOMINAL_FEMALE_HONORIFICS: ReadonlySet<string> = new Set([
+  'begum',
+  'memsahib',
+  'sahiba',
+]);
+
+/**
  * Maps canonical lowercase honorifics (without trailing dot) to their compatibility group.
  * Prevents merging e.g. "Mr. Vance" with "Mrs. Vance" or "Miss Vance".
  */
@@ -306,7 +316,7 @@ const DIMINUTIVE_GROUPS: readonly (readonly string[])[] = [
   ['bernard', 'bernie'],
   ['bridget', 'biddy', 'bridie'],
   ['caroline', 'carol', 'carrie', 'caddy', 'lina'],
-  ['catherine', 'katherine', 'katharine', 'kate', 'katie', 'kathy', 'kitty', 'cathy', 'cat', 'kay'],
+  ['catherine', 'katherine', 'katharine', 'kate', 'katie', 'kathy', 'kitty', 'cathy', 'cat', 'kay', 'kit'],
   ['cecilia', 'cecelia', 'cissy', 'celia'],
   ['charles', 'charlie', 'charley', 'chuck', 'chas'],
   ['charlotte', 'lottie', 'charlie', 'lotta'],
@@ -376,7 +386,7 @@ const DIMINUTIVE_GROUPS: readonly (readonly string[])[] = [
   ['lydia', 'lyddy'],
   ['madeline', 'magdalene', 'maddy', 'maddie', 'lena'],
   ['margaret', 'maggie', 'meg', 'peggy', 'peg', 'marge', 'margie', 'greta', 'rita', 'daisy'],
-  ['maria', 'mary', 'polly', 'may', 'mae', 'mamie', 'minnie'],
+  ['maria', 'mary', 'polly', 'may', 'mae', 'mamie'],
   ['martha', 'patty', 'patsy', 'mattie', 'marty'],
   ['martin', 'marty'],
   ['matilda', 'tilly', 'mattie', 'maud', 'maude'],
@@ -1187,7 +1197,7 @@ export const FEMALE_GIVEN_NAMES: ReadonlySet<string> = new Set([
   'trish', 'belinda', 'bella', 'belle', 'bertha', 'bess', 'bessie', 'beth', 'betsy', 'betty',
   'blanche', 'bonnie', 'brenda', 'bridget', 'biddy', 'bridie', 'camilla', 'camille', 'caroline',
   'carol', 'carrie', 'caddy', 'lina', 'catherine', 'katherine', 'katharine', 'kate', 'katie',
-  'kathy', 'kitty', 'cathy', 'cat', 'kay', 'cecilia', 'cecelia', 'cissy', 'celia', 'charlotte',
+  'kathy', 'kitty', 'cathy', 'cat', 'kay', 'kit', 'cecilia', 'cecelia', 'cissy', 'celia', 'charlotte',
   'lottie', 'lotta', 'chloe', 'christina', 'christine', 'chrissie', 'tina', 'clara', 'claire',
   'clare', 'clarissa', 'claudia', 'constance', 'connie', 'cora', 'cordelia', 'cornelia', 'cynthia',
   'daisy', 'daphne', 'deborah', 'deb', 'debbie', 'delia', 'diana', 'diane', 'dinah', 'dolores',
