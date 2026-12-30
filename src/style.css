@@ -4703,15 +4703,18 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
 
   .reader-chrome-toggle {
-    bottom: calc(3.75rem + var(--reader-floating-bar-reserve, 3.9rem) + var(--reader-safe-area-bottom));
+    position: static;
+    top: auto;
+    right: auto;
+    bottom: auto;
+    align-self: flex-end;
+    flex: 0 0 auto;
+    margin: 0.25rem max(0.5rem, env(safe-area-inset-right, 0px)) 0.25rem auto;
   }
 
-  #reader-view:has(#fxl-zoom-group:not([hidden])) .reader-chrome-toggle {
-    bottom: calc(6.75rem + var(--reader-floating-bar-reserve, 3.9rem) + var(--reader-safe-area-bottom));
-  }
-
+  #reader-view:has(#fxl-zoom-group:not([hidden])) .reader-chrome-toggle,
   main.is-reading.is-chrome-hidden .reader-chrome-toggle {
-    top: max(0.5rem, env(safe-area-inset-top, 0px));
+    top: auto;
     bottom: auto;
   }
 

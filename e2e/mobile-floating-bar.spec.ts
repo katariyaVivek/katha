@@ -478,25 +478,55 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
       document.documentElement.style.removeProperty('--reader-safe-area-bottom');
     });
 
-    // 3. Paginated .reader-chrome-toggle stays inside 360px height and clear of .reader-footer and .reader-floating-bar
+    // 3. Paginated .reader-chrome-toggle stays inside 360px height and clear of #reader-viewport, .reader-footer, and .reader-floating-bar
     await selectReadingLayout(page, 'paginated');
     await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
     const chromeToggle = page.locator('#reader-chrome-toggle');
     await expect(chromeToggle).toBeVisible();
-    const toggleGeometry = await page.evaluate(() => {
-      const toggleRect = document.getElementById('reader-chrome-toggle')!.getBoundingClientRect();
-      const footerRect = document.querySelector('.reader-footer')!.getBoundingClientRect();
-      const barRect = document.getElementById('reader-floating-bar')!.getBoundingClientRect();
-      return {
-        toggleTop: toggleRect.top,
-        toggleBottom: toggleRect.bottom,
-        footerTop: footerRect.top,
-        barTop: barRect.top,
-      };
-    });
+    await expect(chromeToggle).toHaveText('Hide controls');
+    const measureToggleGeometry = () =>
+      page.evaluate(() => {
+        const toggleRect = document.getElementById('reader-chrome-toggle')!.getBoundingClientRect();
+        const viewportRect = document.getElementById('reader-viewport')!.getBoundingClientRect();
+        const footerRect = document.querySelector('.reader-footer')!.getBoundingClientRect();
+        const barRect = document.getElementById('reader-floating-bar')!.getBoundingClientRect();
+        const intersectW = Math.max(
+          0,
+          Math.min(toggleRect.right, viewportRect.right) - Math.max(toggleRect.left, viewportRect.left),
+        );
+        const intersectH = Math.max(
+          0,
+          Math.min(toggleRect.bottom, viewportRect.bottom) - Math.max(toggleRect.top, viewportRect.top),
+        );
+        return {
+          toggleTop: toggleRect.top,
+          toggleBottom: toggleRect.bottom,
+          viewportTop: viewportRect.top,
+          footerTop: footerRect.top,
+          barTop: barRect.top,
+          viewportOverlapArea: intersectW * intersectH,
+        };
+      });
+    const toggleGeometry = await measureToggleGeometry();
     expect(toggleGeometry.toggleTop).toBeGreaterThanOrEqual(0);
+    expect(toggleGeometry.toggleBottom).toBeLessThanOrEqual(toggleGeometry.viewportTop + 1);
+    expect(toggleGeometry.viewportOverlapArea).toBe(0);
     expect(toggleGeometry.toggleBottom).toBeLessThanOrEqual(toggleGeometry.footerTop + 1);
     expect(toggleGeometry.toggleBottom).toBeLessThanOrEqual(toggleGeometry.barTop);
+
+    // Chrome-hidden (Show controls) also stays above #reader-viewport with zero overlap
+    await chromeToggle.click();
+    await expect(chromeToggle).toHaveText('Show controls');
+    await expect(page.locator('main#app')).toHaveClass(/\bis-chrome-hidden\b/);
+    const hiddenToggleGeometry = await measureToggleGeometry();
+    expect(hiddenToggleGeometry.toggleTop).toBeGreaterThanOrEqual(0);
+    expect(hiddenToggleGeometry.toggleBottom).toBeLessThanOrEqual(hiddenToggleGeometry.viewportTop + 1);
+    expect(hiddenToggleGeometry.viewportOverlapArea).toBe(0);
+
+    // Restore controls before checking .reader-more-menu
+    await chromeToggle.click();
+    await expect(chromeToggle).toHaveText('Hide controls');
+    await expect(page.locator('main#app')).not.toHaveClass(/\bis-chrome-hidden\b/);
 
     // 4. .reader-more-menu fits inside 360px height without clipping or overlapping .reader-floating-bar
     await openMoreMenu(page);
@@ -636,10 +666,37 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
     const mainEl = page.locator('main#app');
     const chromeToggle = page.locator('#reader-chrome-toggle');
 
+    const assertChromeToggleClearsViewport = async (label: string) => {
+      const metrics = await page.evaluate(() => {
+        const toggleRect = document.getElementById('reader-chrome-toggle')!.getBoundingClientRect();
+        const viewportRect = document.getElementById('reader-viewport')!.getBoundingClientRect();
+        const intersectW = Math.max(
+          0,
+          Math.min(toggleRect.right, viewportRect.right) - Math.max(toggleRect.left, viewportRect.left),
+        );
+        const intersectH = Math.max(
+          0,
+          Math.min(toggleRect.bottom, viewportRect.bottom) - Math.max(toggleRect.top, viewportRect.top),
+        );
+        return {
+          toggleTop: toggleRect.top,
+          toggleBottom: toggleRect.bottom,
+          viewportTop: viewportRect.top,
+          overlapArea: intersectW * intersectH,
+        };
+      });
+      expect(metrics.toggleTop, `${label}: toggle top inside viewport`).toBeGreaterThanOrEqual(0);
+      expect(metrics.toggleBottom, `${label}: toggle above #reader-viewport`).toBeLessThanOrEqual(
+        metrics.viewportTop + 1,
+      );
+      expect(metrics.overlapArea, `${label}: zero overlap with #reader-viewport`).toBe(0);
+    };
+
     await expect(chromeToggle).toBeVisible();
     await expect(chromeToggle).toHaveText('Hide controls');
     await expect(chromeToggle).toHaveAttribute('aria-pressed', 'false');
     await expect(chromeToggle).not.toHaveAttribute('aria-label', /.+/);
+    await assertChromeToggleClearsViewport('360x640 chrome visible');
 
     // Forward page turn triggers mobile auto-hide and syncs #reader-chrome-toggle
     await page.locator('#reader-viewport').focus();
@@ -651,6 +708,7 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
     await expect
       .poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.querySelector('.reader-toolbar')!).opacity)))
       .toBe(0);
+    await assertChromeToggleClearsViewport('360x640 chrome auto-hidden');
 
     // Focusing #reader-chrome-toggle keeps chrome hidden so users see accurate state before activation
     await chromeToggle.focus();
@@ -667,5 +725,14 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
     await expect
       .poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.querySelector('.reader-toolbar')!).opacity)))
       .toBe(1);
+
+    // Manual Hide controls also keeps Show controls above #reader-viewport with zero overlap
+    await chromeToggle.click();
+    await expect(mainEl).toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(chromeToggle).toHaveText('Show controls');
+    await assertChromeToggleClearsViewport('360x640 chrome manually hidden');
+    await chromeToggle.click();
+    await expect(mainEl).not.toHaveClass(/\bis-chrome-hidden\b/);
+    await expect(chromeToggle).toHaveText('Hide controls');
   });
 });
