@@ -865,7 +865,7 @@ describe("Who's who panel", () => {
     const findBtn = (label: string): StubElement =>
       findElementsByTag(listEl, 'BUTTON').find((b) => b.attributes['aria-label'] === label)!;
 
-    // 1. Description empty submit hides form and restores focus to Edit button
+    // 1. Description empty submit keeps form open with inline validation error and focus on input; cancel restores focus
     const editDescBtn1 = findBtn('Edit description for Clara Vance');
     editDescBtn1.listeners.click?.[0]?.({});
     expect(panel.isEditing()).toBe(true);
@@ -873,6 +873,12 @@ describe("Who's who panel", () => {
     const descInput1 = findElementsByTag(descForm1, 'INPUT')[0]! as StubElement & { value: string };
     descInput1.value = '   ';
     descForm1.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(descForm1.hidden).toBe(false);
+    expect(panel.isEditing()).toBe(true);
+    expect(descInput1.attributes['aria-invalid']).toBe('true');
+    expect(dom.getActiveElement()).toBe(descInput1);
+    const descCancelBtn1 = findElementsByTag(descForm1, 'BUTTON').find((b) => b.textContent === 'Cancel')!;
+    descCancelBtn1.listeners.click?.[0]?.({});
     expect(descForm1.hidden).toBe(true);
     expect(panel.isEditing()).toBe(false);
     expect(dom.getActiveElement()).toBe(editDescBtn1);
@@ -891,7 +897,7 @@ describe("Who's who panel", () => {
     expect(dom.getActiveElement()?.tagName).toBe('H3');
     expect(collectText(dom.getActiveElement()!)).toBe('Clara Vance');
 
-    // 4. AI character rename empty submit restores focus to Edit name button
+    // 4. AI character rename empty submit keeps form open with validation error and focus on input; cancel restores focus
     const editNameBtn = findBtn('Edit name for Clara Vance');
     editNameBtn.listeners.click?.[0]?.({});
     expect(panel.isEditing()).toBe(true);
@@ -899,6 +905,11 @@ describe("Who's who panel", () => {
     const renameInput = findElementsByTag(renameForm, 'INPUT')[0]! as StubElement & { value: string };
     renameInput.value = '   ';
     renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(renameForm.hidden).toBe(false);
+    expect(renameInput.attributes['aria-invalid']).toBe('true');
+    expect(dom.getActiveElement()).toBe(renameInput);
+    const renameCancelBtn = findElementsByTag(renameForm, 'BUTTON').find((b) => b.textContent === 'Cancel')!;
+    renameCancelBtn.listeners.click?.[0]?.({});
     expect(renameForm.hidden).toBe(true);
     expect(dom.getActiveElement()).toBe(editNameBtn);
 
@@ -1978,7 +1989,7 @@ describe("Who's who panel", () => {
       (b) => b.attributes['aria-label'] === 'Edit name for Clara V.',
     );
     const removeBtn = findElementsByTag(renamedOnlyItem, 'BUTTON').find(
-      (b) => b.attributes['aria-label'] === 'Remove AI character Clara V.',
+      (b) => b.attributes['aria-label'] === 'Remove character Clara V.',
     );
     expect(editNameBtn).toBeDefined();
     expect(removeBtn).toBeDefined();
@@ -2012,16 +2023,16 @@ describe("Who's who panel", () => {
     ).toBeDefined();
     expect(
       findElementsByTag(renamedMergedItem, 'BUTTON').find(
-        (b) => b.attributes['aria-label'] === 'Remove AI character Captain R.',
+        (b) => b.attributes['aria-label'] === 'Remove character Captain R.',
       ),
     ).toBeDefined();
 
-    // Map view also keeps Remove button for renamed AI character
+    // Map view also keeps Remove button with neutral character wording for renamed AI character
     panel.setActiveTab('map');
     const mapListEl = panel.mapList as unknown as StubElement;
     expect(
       findElementsByTag(mapListEl, 'BUTTON').find(
-        (b) => b.attributes['aria-label'] === 'Remove AI character Clara V. from map',
+        (b) => b.attributes['aria-label'] === 'Remove character Clara V. from map',
       ),
     ).toBeDefined();
 
@@ -2322,5 +2333,210 @@ describe("Who's who panel", () => {
     panel.setActiveTab('family');
     const familyChecked = assertLabelInName('Family', panel.familyList as unknown as StubElement);
     expect(familyChecked).toBeGreaterThanOrEqual(1);
+  });
+
+  it('shows accessible inline validation on empty rename and description submits and clears errors on input, save, cancel, and reopen', () => {
+    const dom = installStubDom();
+    const onRenameAiCharacter = vi.fn();
+    const onCorrectAiDescription = vi.fn();
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+      onRenameAiCharacter,
+      onCorrectAiDescription,
+    });
+
+    panel.setHidden(false);
+    panel.setCharacters([
+      {
+        id: 'char-1',
+        mainName: 'Clara Vance',
+        aliases: [],
+        source: 'ai',
+        descriptionSoFar: 'Harbor keeper at the lantern pier.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 40,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 40, sectionTitle: 'Chapter 1' },
+      },
+    ]);
+
+    const listEl = panel.list as unknown as StubElement;
+    const findBtn = (label: string): StubElement =>
+      findElementsByTag(listEl, 'BUTTON').find((b) => b.attributes['aria-label'] === label)!;
+
+    // Rename form validation
+    const editNameBtn = findBtn('Edit name for Clara Vance');
+    editNameBtn.listeners.click?.[0]?.({});
+    const renameForm = findElementsByTag(listEl, 'FORM').find((f) => f.id.includes('rename-form'))!;
+    const renameInput = findElementsByTag(renameForm, 'INPUT')[0]! as StubElement & { value: string };
+    const renameError = findElementsByTag(renameForm, 'P').find((p) => p.attributes['role'] === 'alert');
+    expect(renameError).toBeDefined();
+    expect(renameError!.hidden).toBe(true);
+    expect(renameInput.attributes['aria-invalid']).toBeUndefined();
+    expect(renameInput.attributes['aria-describedby']).toBeUndefined();
+
+    // Whitespace submit keeps form open, focuses input, sets aria-invalid + aria-describedby, shows alert
+    renameInput.value = '   ';
+    renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onRenameAiCharacter).not.toHaveBeenCalled();
+    expect(renameForm.hidden).toBe(false);
+    expect(editNameBtn.attributes['aria-expanded']).toBe('true');
+    expect(dom.getActiveElement()).toBe(renameInput);
+    expect(renameInput.attributes['aria-invalid']).toBe('true');
+    expect(renameInput.attributes['aria-describedby']).toBe(renameError!.id);
+    expect(renameError!.hidden).toBe(false);
+    expect(renameError!.textContent.trim().length).toBeGreaterThan(0);
+
+    // Typing whitespace keeps error; typing non-empty text clears error, aria-invalid, and aria-describedby
+    renameInput.value = '  ';
+    renameInput.listeners.input?.[0]?.({});
+    expect(renameError!.hidden).toBe(false);
+    expect(renameInput.attributes['aria-invalid']).toBe('true');
+
+    renameInput.value = 'Clara V.';
+    renameInput.listeners.input?.[0]?.({});
+    expect(renameError!.hidden).toBe(true);
+    expect(renameError!.textContent).toBe('');
+    expect(renameInput.attributes['aria-invalid']).toBeUndefined();
+    expect(renameInput.attributes['aria-describedby']).toBeUndefined();
+
+    // Trigger error again then cancel -> clears validation state and restores focus
+    renameInput.value = '';
+    renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(renameInput.attributes['aria-invalid']).toBe('true');
+    const renameCancelBtn = findElementsByTag(renameForm, 'BUTTON').find((b) => b.textContent === 'Cancel')!;
+    renameCancelBtn.listeners.click?.[0]?.({});
+    expect(renameForm.hidden).toBe(true);
+    expect(editNameBtn.attributes['aria-expanded']).toBe('false');
+    expect(renameError!.hidden).toBe(true);
+    expect(renameInput.attributes['aria-invalid']).toBeUndefined();
+    expect(renameInput.attributes['aria-describedby']).toBeUndefined();
+    expect(dom.getActiveElement()).toBe(editNameBtn);
+
+    // Reopening starts clean
+    editNameBtn.listeners.click?.[0]?.({});
+    expect(renameInput.attributes['aria-invalid']).toBeUndefined();
+    expect(renameError!.hidden).toBe(true);
+    renameInput.value = 'Clara Vance-Hale';
+    renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onRenameAiCharacter).toHaveBeenCalledTimes(1);
+    expect(renameForm.hidden).toBe(true);
+
+    // Description form validation
+    const editDescBtn = findBtn('Edit description for Clara Vance');
+    editDescBtn.listeners.click?.[0]?.({});
+    const descForm = findElementsByTag(listEl, 'FORM').find((f) => f.id.includes('desc-form'))!;
+    const descInput = findElementsByTag(descForm, 'INPUT')[0]! as StubElement & { value: string };
+    const descError = findElementsByTag(descForm, 'P').find((p) => p.attributes['role'] === 'alert');
+    expect(descError).toBeDefined();
+    expect(descError!.hidden).toBe(true);
+
+    descInput.value = '   ';
+    descForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(onCorrectAiDescription).not.toHaveBeenCalled();
+    expect(descForm.hidden).toBe(false);
+    expect(editDescBtn.attributes['aria-expanded']).toBe('true');
+    expect(dom.getActiveElement()).toBe(descInput);
+    expect(descInput.attributes['aria-invalid']).toBe('true');
+    expect(descInput.attributes['aria-describedby']).toBe(descError!.id);
+    expect(descError!.hidden).toBe(false);
+    expect(descError!.textContent.trim().length).toBeGreaterThan(0);
+
+    // Typing non-empty text clears error
+    descInput.value = 'Lantern keeper.';
+    descInput.listeners.input?.[0]?.({});
+    expect(descError!.hidden).toBe(true);
+    expect(descError!.textContent).toBe('');
+    expect(descInput.attributes['aria-invalid']).toBeUndefined();
+    expect(descInput.attributes['aria-describedby']).toBeUndefined();
+
+    // Trigger error again then cancelEditing -> clears validation state
+    descInput.value = '';
+    descForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(descInput.attributes['aria-invalid']).toBe('true');
+    expect(panel.cancelEditing({ restoreFocus: false })).toBe(true);
+    expect(descForm.hidden).toBe(true);
+    expect(descError!.hidden).toBe(true);
+    expect(descInput.attributes['aria-invalid']).toBeUndefined();
+    expect(descInput.attributes['aria-describedby']).toBeUndefined();
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
+  });
+
+  it('closes open inline editors and clears validation state on tab switch without moving focus, while preserving editors on same-tab calls', () => {
+    const dom = installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+
+    panel.setHidden(false);
+    panel.setCharacters([
+      {
+        id: 'char-1',
+        mainName: 'Clara Vance',
+        aliases: [],
+        source: 'ai',
+        descriptionSoFar: 'Harbor keeper at the lantern pier.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 40,
+        mentionCount: 3,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 40, sectionTitle: 'Chapter 1' },
+      },
+    ]);
+
+    const listEl = panel.list as unknown as StubElement;
+    const findBtn = (label: string): StubElement =>
+      findElementsByTag(listEl, 'BUTTON').find((b) => b.attributes['aria-label'] === label)!;
+
+    const editNameBtn = findBtn('Edit name for Clara Vance');
+    const editDescBtn = findBtn('Edit description for Clara Vance');
+    editNameBtn.listeners.click?.[0]?.({});
+    editDescBtn.listeners.click?.[0]?.({});
+
+    const renameForm = findElementsByTag(listEl, 'FORM').find((f) => f.id.includes('rename-form'))!;
+    const renameInput = findElementsByTag(renameForm, 'INPUT')[0]! as StubElement & { value: string };
+    const renameError = findElementsByTag(renameForm, 'P').find((p) => p.attributes['role'] === 'alert')!;
+    const descForm = findElementsByTag(listEl, 'FORM').find((f) => f.id.includes('desc-form'))!;
+    const descInput = findElementsByTag(descForm, 'INPUT')[0]! as StubElement & { value: string };
+    const descError = findElementsByTag(descForm, 'P').find((p) => p.attributes['role'] === 'alert')!;
+
+    renameInput.value = '   ';
+    renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    descInput.value = '';
+    descForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(renameInput.attributes['aria-invalid']).toBe('true');
+    expect(descInput.attributes['aria-invalid']).toBe('true');
+
+    // Calling setActiveTab('list') while already on List must NOT dismiss active editors
+    panel.setActiveTab('list');
+    expect(renameForm.hidden).toBe(false);
+    expect(descForm.hidden).toBe(false);
+    expect(panel.isEditing()).toBe(true);
+
+    // Switching to Map tab closes both forms, resets aria-expanded, clears errors, and does not move focus
+    const rootEl = panel.root as unknown as StubElement;
+    const mapTabBtn = findElementsByTag(rootEl, 'BUTTON').find((b) => b.id === 'whos-who-tab-map')!;
+    mapTabBtn.focus();
+    panel.setActiveTab('map');
+
+    expect(renameForm.hidden).toBe(true);
+    expect(descForm.hidden).toBe(true);
+    expect(editNameBtn.attributes['aria-expanded']).toBe('false');
+    expect(editDescBtn.attributes['aria-expanded']).toBe('false');
+    expect(renameError.hidden).toBe(true);
+    expect(renameInput.attributes['aria-invalid']).toBeUndefined();
+    expect(renameInput.attributes['aria-describedby']).toBeUndefined();
+    expect(descError.hidden).toBe(true);
+    expect(descInput.attributes['aria-invalid']).toBeUndefined();
+    expect(descInput.attributes['aria-describedby']).toBeUndefined();
+    expect(dom.getActiveElement()).toBe(mapTabBtn);
+
+    // Returning to List tab shows forms closed and clean
+    panel.setActiveTab('list');
+    expect(panel.isEditing()).toBe(false);
+    expect(renameForm.hidden).toBe(true);
+    expect(descForm.hidden).toBe(true);
   });
 });
