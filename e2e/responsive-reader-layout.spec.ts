@@ -479,6 +479,26 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       expect(fxlMetrics.viewportHeight).toBeGreaterThanOrEqual(130);
       await runAxeScan(page, testInfo, '640x360 fixed-layout orientation banner');
 
+      // WCAG 2.4.3: visual left-to-right order in row 2 matches DOM and Tab/Shift+Tab order
+      const row2Order = await page.evaluate(() => {
+        const dismiss = document.getElementById('orientation-hint-dismiss')!;
+        const toggle = document.getElementById('reader-chrome-toggle')!;
+        const dismissRect = dismiss.getBoundingClientRect();
+        const toggleRect = toggle.getBoundingClientRect();
+        return {
+          dismissRight: dismissRect.right,
+          toggleLeft: toggleRect.left,
+          domPrecedes: Boolean(dismiss.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING),
+        };
+      });
+      expect(row2Order.dismissRight).toBeLessThanOrEqual(row2Order.toggleLeft + 1);
+      expect(row2Order.domPrecedes).toBe(true);
+      await page.locator('#orientation-hint-dismiss').focus();
+      await page.keyboard.press('Tab');
+      await expect(page.locator('#reader-chrome-toggle')).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(page.locator('#orientation-hint-dismiss')).toBeFocused();
+
       guard.assertNoBlockedRequests();
     } finally {
       await context.close();
