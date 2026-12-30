@@ -3643,4 +3643,517 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       expect((await check.run(createCtx(makePage('stops-on-nav')))).pass).toBe(false);
     }, 20_000);
   });
+
+  describe('hardened flow, spine-override, and mixed-layout helpers', () => {
+    const VALID_CSP =
+      "default-src 'none'; script-src 'none'; img-src blob: data:; style-src blob: 'unsafe-inline'; font-src blob: data:";
+
+    function makeSolidPng(width: number, height: number, r: number, g: number, b: number): Buffer {
+      const crcTable = new Uint32Array(256);
+      for (let n = 0; n < 256; n += 1) {
+        let c = n;
+        for (let k = 0; k < 8; k += 1) {
+          c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+        }
+        crcTable[n] = c >>> 0;
+      }
+      const crc32 = (buf: Buffer) => {
+        let c = 0xffffffff;
+        for (let i = 0; i < buf.length; i += 1) {
+          c = (crcTable[(c ^ (buf[i] ?? 0)) & 0xff] ?? 0) ^ (c >>> 8);
+        }
+        return (c ^ 0xffffffff) >>> 0;
+      };
+      const makeChunk = (type: string, data: Buffer) => {
+        const typeBuf = Buffer.from(type, 'ascii');
+        const lenBuf = Buffer.alloc(4);
+        lenBuf.writeUInt32BE(data.length, 0);
+        const crcBuf = Buffer.alloc(4);
+        crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+        return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+      };
+      const ihdr = Buffer.alloc(13);
+      ihdr.writeUInt32BE(width, 0);
+      ihdr.writeUInt32BE(height, 4);
+      ihdr[8] = 8;
+      ihdr[9] = 6;
+      const raw = Buffer.alloc(height * (1 + width * 4));
+      for (let y = 0; y < height; y += 1) {
+        const row = y * (1 + width * 4);
+        raw[row] = 0;
+        for (let x = 0; x < width; x += 1) {
+          const p = row + 1 + x * 4;
+          raw[p] = r;
+          raw[p + 1] = g;
+          raw[p + 2] = b;
+          raw[p + 3] = 255;
+        }
+      }
+      return Buffer.concat([
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+        makeChunk('IHDR', ihdr),
+        makeChunk('IDAT', deflateSync(raw)),
+        makeChunk('IEND', Buffer.alloc(0)),
+      ]);
+    }
+
+    const PAINTED_PNG = makeSolidPng(30, 30, 20, 80, 200);
+    const BLANK_PNG = makeSolidPng(30, 30, 255, 255, 255);
+
+    interface HardenedMockFrameOpts {
+      url: string;
+      text?: string;
+      hasLoadedImg?: boolean;
+      innerWidth?: number;
+      innerHeight?: number;
+      csp?: string;
+      imgSrc?: string;
+      bodyId?: string;
+      getColWidth?: () => string;
+      getBodyHeight?: () => number;
+      getBox?: () => BoundingBox | null;
+      getFirstPBox?: () => BoundingBox | null;
+    }
+
+    function makeHardenedFrame(opts: HardenedMockFrameOpts) {
+      return {
+        url: () => opts.url,
+        frameElement: async () => ({
+          boundingBox: async () => (opts.getBox ? opts.getBox() : { x: 140, y: 100, width: 1000, height: 600 }),
+        }),
+        locator: (selector: string) => ({
+          first: () => ({
+            boundingBox: async () => {
+              if (selector === 'p' && opts.getFirstPBox) return opts.getFirstPBox();
+              return { x: 180, y: 140, width: 400, height: 60 };
+            },
+          }),
+        }),
+        evaluate: async (fn: unknown) => {
+          const src = String(fn);
+          if (src.includes('document.body?.id ===')) {
+            return opts.bodyId === 'p3';
+          }
+          if (src.includes('hasLoadedImg')) {
+            return {
+              ready: true,
+              text: opts.text ?? '',
+              hasLoadedImg: opts.hasLoadedImg ?? false,
+            };
+          }
+          if (src.includes('Content-Security-Policy')) {
+            return {
+              innerWidth: opts.innerWidth ?? 1000,
+              innerHeight: opts.innerHeight ?? 600,
+              csp: opts.csp ?? '',
+              imgSrc: opts.imgSrc ?? 'blob:http://127.0.0.1/img.png',
+            };
+          }
+          if (src.includes('window.innerWidth') && src.includes('window.innerHeight')) {
+            return {
+              innerWidth: opts.innerWidth ?? 900,
+              innerHeight: opts.innerHeight ?? 600,
+            };
+          }
+          if (src.includes('getBoundingClientRect().height')) {
+            return opts.getBodyHeight ? opts.getBodyHeight() : 600;
+          }
+          if (src.includes('ready:') && src.includes('colWidth:')) {
+            return {
+              ready: true,
+              colWidth: opts.getColWidth ? opts.getColWidth() : '660px',
+            };
+          }
+          if (src.includes('columnWidth')) {
+            return opts.getColWidth ? opts.getColWidth() : '660px';
+          }
+          if (src.includes('document.readyState')) {
+            return true;
+          }
+          if (src.includes('document.body?.textContent')) {
+            return opts.text ?? '';
+          }
+          return null;
+        },
+      };
+    }
+
+    interface HardenedMockPageOpts {
+      getEngineTag: () => 'foliate-fxl' | 'foliate-paginator';
+      getFlow?: () => string | null;
+      getLayoutSelect?: () => 'paginated' | 'scrolled' | null;
+      getFrames: () => Array<ReturnType<typeof makeHardenedFrame>>;
+      getSectionIndicator?: () => string;
+      getViewportBox?: () => BoundingBox | null;
+      onNextSection?: () => void;
+      onKeyPress?: (key: string) => void;
+      onSetViewportSize?: (size: { width: number; height: number }) => void;
+      onScreenshot?: () => Buffer;
+      onToggleSpread?: (side: 'left' | 'right') => boolean;
+    }
+
+    function makeHardenedPage(opts: HardenedMockPageOpts) {
+      let currentViewport = { width: 1280, height: 800 };
+      const viewportHistory: Array<{ width: number; height: number }> = [];
+      return {
+        viewportHistory,
+        locator: (selector: string) => ({
+          isVisible: async () => selector === '#reader-view',
+          textContent: async () => (selector === '#section-indicator' ? (opts.getSectionIndicator?.() ?? '') : ''),
+          boundingBox: async () => {
+            if (selector === '#reader-viewport') {
+              return opts.getViewportBox ? opts.getViewportBox() : { x: 0, y: 0, width: 1280, height: 800 };
+            }
+            return null;
+          },
+          focus: async () => undefined,
+          click: async () => {
+            if (selector === '#next-section') opts.onNextSection?.();
+          },
+        }),
+        keyboard: {
+          press: async (key: string) => {
+            opts.onKeyPress?.(key);
+          },
+        },
+        frames: () => opts.getFrames(),
+        evaluate: async (fn: unknown, arg?: unknown) => {
+          const src = String(fn);
+          if (src.includes('layoutSelectValue')) {
+            const tag = opts.getEngineTag();
+            const flow = opts.getFlow ? opts.getFlow() : 'paginated';
+            const layoutSelectValue = opts.getLayoutSelect ? opts.getLayoutSelect() : flow;
+            return {
+              hasPaginator: tag === 'foliate-paginator',
+              flow: tag === 'foliate-paginator' ? flow : null,
+              hasRoll: false,
+              layoutSelectValue,
+            };
+          }
+          if (src.includes('aria-disabled')) {
+            return true;
+          }
+          if (src.includes("sec.pageSpread = 'right'")) {
+            return opts.onToggleSpread ? opts.onToggleSpread('right') : false;
+          }
+          if (src.includes("sec.pageSpread = 'left'")) {
+            opts.onToggleSpread?.('left');
+            return true;
+          }
+          if (src.includes('querySelector(expected)') && arg && typeof arg === 'object') {
+            const { expected } = arg as { expected: string };
+            const active = opts.getEngineTag();
+            if (active !== expected) return null;
+            return {
+              tag: active,
+              flow: opts.getFlow ? opts.getFlow() : 'paginated',
+            };
+          }
+          return null;
+        },
+        screenshot: async () => (opts.onScreenshot ? opts.onScreenshot() : PAINTED_PNG),
+        viewportSize: () => currentViewport,
+        setViewportSize: async (size: { width: number; height: number }) => {
+          currentViewport = size;
+          viewportHistory.push(size);
+          opts.onSetViewportSize?.(size);
+        },
+      };
+    }
+
+    it('checkPkgFlowPaginated (lay-pkg-flow-paginated) passes when PageDown advances and shifts horizontally, and fails if PageDown stalls', async () => {
+      const check = await getCheck('lay-pkg-flow-paginated');
+
+      const buildPage = (stalls: boolean) => {
+        let section = 1;
+        let chapter2X = 283;
+        const f1 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/content_001.xhtml',
+          text: 'Paginated Flow',
+          getColWidth: () => '660px',
+          getBox: () => ({ x: 283, y: 138, width: 714, height: 552 }),
+        });
+        const f2 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/content_002.xhtml',
+          text: 'Chapter 1. Loomings.',
+          getColWidth: () => '660px',
+          getBox: () => ({ x: chapter2X, y: 138, width: 4999, height: 552 }),
+        });
+        return makeHardenedPage({
+          getEngineTag: () => 'foliate-paginator',
+          getFlow: () => 'paginated',
+          getLayoutSelect: () => 'paginated',
+          getSectionIndicator: () => `Section ${section} of 4`,
+          getFrames: () => [section === 1 ? f1 : f2],
+          onKeyPress: (key) => {
+            if (key !== 'PageDown' || stalls) return;
+            if (section === 1) section = 2;
+            else chapter2X -= 715;
+          },
+        });
+      };
+
+      expect((await check.run({ page: buildPage(false) })).pass).toBe(true);
+      expect((await check.run({ page: buildPage(true) })).pass).toBe(false);
+    }, 15_000);
+
+    it('checkPkgFlowScrolledDoc (lay-pkg-flow-scrolled-doc) passes on #next-section + PageDown vertical scroll (> 20px) and fails if scroll stalls', async () => {
+      const check = await getCheck('lay-pkg-flow-scrolled-doc');
+
+      const buildPage = (mode: 'pass' | 'no-nav' | 'no-scroll') => {
+        let section = 1;
+        let section2Y = 100;
+        const f1 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/content_001.xhtml',
+          text: 'Scrolled Flow',
+          getColWidth: () => 'auto',
+          getBox: () => ({ x: 100, y: 100, width: 900, height: 400 }),
+        });
+        const f2 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/content_002.xhtml',
+          text: 'Chapter 1. Loomings.',
+          getColWidth: () => 'auto',
+          getBox: () => ({ x: 100, y: section2Y, width: 900, height: 3000 }),
+        });
+        return makeHardenedPage({
+          getEngineTag: () => 'foliate-paginator',
+          getFlow: () => 'scrolled',
+          getLayoutSelect: () => 'scrolled',
+          getFrames: () => [section === 1 ? f1 : f2],
+          onNextSection: () => {
+            if (mode !== 'no-nav') section = 2;
+          },
+          onKeyPress: (key) => {
+            if (key === 'PageDown' && section === 2 && mode === 'pass') {
+              section2Y -= 150;
+            }
+          },
+        });
+      };
+
+      expect((await check.run({ page: buildPage('pass') })).pass).toBe(true);
+      expect((await check.run({ page: buildPage('no-nav') })).pass).toBe(false);
+      expect((await check.run({ page: buildPage('no-scroll') })).pass).toBe(false);
+    }, 15_000);
+
+    it('checkSpineOverridePrePagToReflow (lay-pp-spine-overrides_image-spine-pp) verifies ICB, pixels, STRICT_EPUB_CSP, and Page 2 reflow resize', async () => {
+      const check = await getCheck('lay-pp-spine-overrides_image-spine-pp');
+
+      const buildPage = (mode: 'pass' | 'no-csp' | 'blank' | 'no-reflow') => {
+        let step = 1;
+        let viewportWidth = 1280;
+        const p1 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/page_001.xhtml',
+          text: '',
+          hasLoadedImg: true,
+          innerWidth: 1000,
+          innerHeight: 600,
+          csp: mode === 'no-csp' ? '' : VALID_CSP,
+        });
+        const p2 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/page_002.xhtml',
+          text: 'Lorem ipsum reflowable section',
+          getBodyHeight: () => (mode === 'no-reflow' ? 500 : viewportWidth <= 600 ? 740 : 500),
+        });
+        return makeHardenedPage({
+          getEngineTag: () => (step === 1 ? 'foliate-fxl' : 'foliate-paginator'),
+          getFrames: () => [step === 1 ? p1 : p2],
+          onNextSection: () => {
+            step = 2;
+          },
+          onSetViewportSize: (size) => {
+            viewportWidth = size.width;
+          },
+          onScreenshot: () => (mode === 'blank' ? BLANK_PNG : PAINTED_PNG),
+        });
+      };
+
+      const passPage = buildPage('pass');
+      expect((await check.run({ page: passPage })).pass).toBe(true);
+      expect(passPage.viewportSize()).toEqual({ width: 1280, height: 800 });
+
+      expect((await check.run({ page: buildPage('no-csp') })).pass).toBe(false);
+      expect((await check.run({ page: buildPage('blank') })).pass).toBe(false);
+
+      const noReflowPage = buildPage('no-reflow');
+      expect((await check.run({ page: noReflowPage })).pass).toBe(false);
+      expect(noReflowPage.viewportSize()).toEqual({ width: 1280, height: 800 });
+    }, 20_000);
+
+    it('checkSpineOverrideReflowToPrePag (lay-pp-spine-overrides_image-spine-reflow) fails on null viewportBox, missing CSP, or missing reflow', async () => {
+      const check = await getCheck('lay-pp-spine-overrides_image-spine-reflow');
+
+      const buildPage = (mode: 'pass' | 'null-viewport' | 'no-csp' | 'no-reflow') => {
+        let step = 1;
+        let viewportWidth = 1280;
+        const p1 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/page_001.xhtml',
+          text: 'Lorem ipsum page 1',
+        });
+        const p2 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/page_002.xhtml',
+          text: '',
+          hasLoadedImg: true,
+          innerWidth: 1000,
+          innerHeight: 600,
+          csp: mode === 'no-csp' ? '' : VALID_CSP,
+          getBox: () => ({ x: 140, y: 100, width: 1000, height: 600 }),
+        });
+        const p3 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/page_003.xhtml',
+          text: 'Lorem ipsum Third Section',
+          getBodyHeight: () => (mode === 'no-reflow' ? 1200 : viewportWidth <= 600 ? 1800 : 1200),
+        });
+        return makeHardenedPage({
+          getEngineTag: () => (step === 2 ? 'foliate-fxl' : 'foliate-paginator'),
+          getFrames: () => [step === 1 ? p1 : step === 2 ? p2 : p3],
+          getViewportBox: () => (mode === 'null-viewport' ? null : { x: 0, y: 0, width: 1280, height: 800 }),
+          onNextSection: () => {
+            step += 1;
+          },
+          onSetViewportSize: (size) => {
+            viewportWidth = size.width;
+          },
+          onScreenshot: () => PAINTED_PNG,
+        });
+      };
+
+      expect((await check.run({ page: buildPage('pass') })).pass).toBe(true);
+      expect((await check.run({ page: buildPage('null-viewport') })).pass).toBe(false);
+      expect((await check.run({ page: buildPage('no-csp') })).pass).toBe(false);
+      expect((await check.run({ page: buildPage('no-reflow') })).pass).toBe(false);
+    }, 20_000);
+
+    it('checkLayPageLayoutBoth (lay-page-layout-both) verifies 900x600 FXL ICB and Page 2 resize reflow', async () => {
+      const check = await getCheck('lay-page-layout-both');
+
+      const buildPage = (mode: 'pass' | 'no-reflow' | 'bad-icb') => {
+        let step = 1;
+        let viewportWidth = 1280;
+        const p1 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/page_001.xhtml',
+          text: 'Page 1.',
+          innerWidth: mode === 'bad-icb' ? 800 : 900,
+          innerHeight: 600,
+        });
+        const p2 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/page_002.xhtml',
+          text: 'Page 2. Reflowable.',
+          getBodyHeight: () => (mode === 'no-reflow' ? 550 : viewportWidth <= 600 ? 740 : 550),
+        });
+        const p3 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/page_003.xhtml',
+          text: 'Page 3.',
+          innerWidth: 900,
+          innerHeight: 600,
+        });
+        return makeHardenedPage({
+          getEngineTag: () => (step === 2 ? 'foliate-paginator' : 'foliate-fxl'),
+          getFrames: () => [step === 1 ? p1 : step === 2 ? p2 : p3],
+          onNextSection: () => {
+            step += 1;
+          },
+          onSetViewportSize: (size) => {
+            viewportWidth = size.width;
+          },
+        });
+      };
+
+      expect((await check.run({ page: buildPage('pass') })).pass).toBe(true);
+      expect((await check.run({ page: buildPage('bad-icb') })).pass).toBe(false);
+      expect((await check.run({ page: buildPage('no-reflow') })).pass).toBe(false);
+    }, 20_000);
+
+    it('checkLayPageLayoutBothSpread (lay-page-layout-both-spread) fails on null viewportBox or broken page-spread-right placement', async () => {
+      const check = await getCheck('lay-page-layout-both-spread');
+
+      const buildPage = (mode: 'pass' | 'null-viewport' | 'no-right-shift') => {
+        let step = 1;
+        let spreadSide: 'left' | 'right' = 'left';
+        const p1 = makeHardenedFrame({ url: 'blob:http://127.0.0.1/p1', text: 'Page 1.', innerWidth: 900, innerHeight: 600 });
+        const p2 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/p2',
+          text: 'Page 2.',
+          getFirstPBox: () =>
+            spreadSide === 'right' && mode !== 'no-right-shift'
+              ? { x: 680, y: 120, width: 320, height: 60 }
+              : { x: 180, y: 120, width: 320, height: 60 },
+        });
+        const p3 = makeHardenedFrame({ url: 'blob:http://127.0.0.1/p3', text: 'Page 3.', innerWidth: 900, innerHeight: 600 });
+        const p4 = makeHardenedFrame({ url: 'blob:http://127.0.0.1/p4', text: 'Page 4.' });
+        const p5 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/p5',
+          text: 'Page 5.',
+          innerWidth: 900,
+          innerHeight: 600,
+          getBox: () => ({ x: 40, y: 100, width: 500, height: 600 }),
+        });
+        const frames = [p1, p2, p3, p4, p5];
+        return makeHardenedPage({
+          getEngineTag: () => (step === 2 || step === 4 ? 'foliate-paginator' : 'foliate-fxl'),
+          getFlow: () => 'paginated',
+          getFrames: () => [frames[Math.min(step - 1, frames.length - 1)]!],
+          getViewportBox: () => (mode === 'null-viewport' ? null : { x: 0, y: 0, width: 1280, height: 800 }),
+          onNextSection: () => {
+            step += 1;
+          },
+          onToggleSpread: (side) => {
+            spreadSide = side;
+            return true;
+          },
+        });
+      };
+
+      expect((await check.run({ page: buildPage('pass') })).pass).toBe(true);
+      expect((await check.run({ page: buildPage('null-viewport') })).pass).toBe(false);
+      expect((await check.run({ page: buildPage('no-right-shift') })).pass).toBe(false);
+    }, 20_000);
+
+    it('checkLayRenditionFlowPrePag (lay-rendition-flow-pre-pag) verifies scrolled reflow resize and 900x600 FXL pages', async () => {
+      const check = await getCheck('lay-rendition-flow-pre-pag');
+
+      const buildPage = (mode: 'pass' | 'no-reflow' | 'bad-icb') => {
+        let step = 1;
+        let viewportWidth = 1280;
+        const c1 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/c1',
+          text: 'Content 1 scrolled',
+          getBodyHeight: () => (mode === 'no-reflow' ? 1800 : viewportWidth <= 600 ? 2300 : 1800),
+        });
+        const c2 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/c2',
+          text: 'own viewport',
+          innerWidth: mode === 'bad-icb' ? 500 : 900,
+          innerHeight: 600,
+        });
+        const c3 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/c3',
+          text: 'Page 3',
+          bodyId: 'p3',
+          innerWidth: 900,
+          innerHeight: 600,
+        });
+        const c4 = makeHardenedFrame({
+          url: 'blob:http://127.0.0.1/c4',
+          text: 'End of test.',
+        });
+        const frames = [c1, c2, c3, c4];
+        return makeHardenedPage({
+          getEngineTag: () => (step === 2 || step === 3 ? 'foliate-fxl' : 'foliate-paginator'),
+          getFlow: () => 'scrolled',
+          getFrames: () => [frames[Math.min(step - 1, frames.length - 1)]!],
+          onNextSection: () => {
+            step += 1;
+          },
+          onSetViewportSize: (size) => {
+            viewportWidth = size.width;
+          },
+        });
+      };
+
+      expect((await check.run({ page: buildPage('pass') })).pass).toBe(true);
+      expect((await check.run({ page: buildPage('no-reflow') })).pass).toBe(false);
+      expect((await check.run({ page: buildPage('bad-icb') })).pass).toBe(false);
+    }, 20_000);
+  });
 });
