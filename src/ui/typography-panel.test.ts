@@ -1313,4 +1313,158 @@ describe('TypographyPanel Settings › AI section', () => {
     ]);
     expect(customField.hidden).toBe(true);
   });
+
+  it('restores focus to #ai-model-select and #ai-illustrations-model on custom input commit and Escape, preserves pointer-blur focus, and resets on setHidden(true)', () => {
+    const dom = installStubDocument();
+    const onSelectAiModel = vi.fn();
+    const onSelectIllustrationModel = vi.fn();
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+      onSelectAiModel,
+      onSelectIllustrationModel,
+    });
+
+    const aiModelSelect = dom.elementsById.get('ai-model-select')!;
+    const aiModelCustomField = dom.elementsById.get('ai-model-custom-field')!;
+    const aiModelInput = dom.elementsById.get('ai-model-input')!;
+    const aiKeyInput = dom.elementsById.get('ai-api-key-input')!;
+
+    const illustrationModelSelect = dom.elementsById.get('ai-illustrations-model')!;
+    const illustrationCustomField = dom.elementsById.get('ai-illustrations-model-custom-field')!;
+    const illustrationCustomInput = dom.elementsById.get('ai-illustrations-model-input')!;
+
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: {
+        status: 'loaded',
+        models: [
+          { id: 'gpt-4.1', label: 'gpt-4.1' },
+          { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' },
+        ],
+      },
+    });
+
+    panel.setIllustrationSettings?.({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-image-1.5',
+      modelListState: {
+        status: 'loaded',
+        models: [
+          { id: 'dall-e-3', label: 'dall-e-3' },
+          { id: 'gpt-image-1.5', label: 'gpt-image-1.5' },
+        ],
+      },
+    });
+
+    // Text AI: committing while focused restores focus to #ai-model-select
+    aiModelSelect.value = '__other__';
+    aiModelSelect.dispatch('change');
+    expect(aiModelCustomField.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(aiModelInput);
+
+    aiModelInput.value = 'gpt-5-preview';
+    aiModelInput.dispatch('change');
+    expect(aiModelCustomField.hidden).toBe(true);
+    expect(aiModelSelect.value).toBe('gpt-5-preview');
+    expect(dom.getActiveElement()).toBe(aiModelSelect);
+    expect(onSelectAiModel).toHaveBeenCalledWith('gpt-5-preview');
+
+    // Text AI: committing after focus moved to another control does not pull focus back
+    aiModelSelect.value = '__other__';
+    aiModelSelect.dispatch('change');
+    expect(dom.getActiveElement()).toBe(aiModelInput);
+    dom.setActiveElement(aiKeyInput);
+    aiModelInput.value = 'gpt-5-mini';
+    aiModelInput.dispatch('change');
+    expect(aiModelCustomField.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(aiKeyInput);
+    expect(onSelectAiModel).toHaveBeenCalledWith('gpt-5-mini');
+
+    // Text AI: Escape stops propagation, cancels custom entry, restores saved model, and focuses #ai-model-select
+    aiModelSelect.value = '__other__';
+    aiModelSelect.dispatch('change');
+    aiModelInput.value = 'unsaved-draft-model';
+    const aiEscPrevent = vi.fn();
+    const aiEscStop = vi.fn();
+    aiModelInput.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault: aiEscPrevent,
+      stopPropagation: aiEscStop,
+    });
+    expect(aiEscPrevent).toHaveBeenCalledTimes(1);
+    expect(aiEscStop).toHaveBeenCalledTimes(1);
+    expect(aiModelCustomField.hidden).toBe(true);
+    expect(aiModelSelect.value).toBe('gpt-5-mini');
+    expect(aiModelInput.value).toBe('gpt-5-mini');
+    expect(dom.getActiveElement()).toBe(aiModelSelect);
+    expect(onSelectAiModel).toHaveBeenCalledTimes(2);
+
+    // Illustrations: committing while focused restores focus to #ai-illustrations-model
+    illustrationModelSelect.value = '__other__';
+    illustrationModelSelect.dispatch('change');
+    expect(illustrationCustomField.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(illustrationCustomInput);
+
+    illustrationCustomInput.value = 'gpt-image-2';
+    illustrationCustomInput.dispatch('change');
+    expect(illustrationCustomField.hidden).toBe(true);
+    expect(illustrationModelSelect.value).toBe('gpt-image-2');
+    expect(dom.getActiveElement()).toBe(illustrationModelSelect);
+    expect(onSelectIllustrationModel).toHaveBeenCalledWith('gpt-image-2');
+
+    // Illustrations: committing after pointer blur to another control keeps focus on that control
+    illustrationModelSelect.value = '__other__';
+    illustrationModelSelect.dispatch('change');
+    dom.setActiveElement(aiKeyInput);
+    illustrationCustomInput.value = 'gpt-image-3';
+    illustrationCustomInput.dispatch('change');
+    expect(illustrationCustomField.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(aiKeyInput);
+    expect(onSelectIllustrationModel).toHaveBeenCalledWith('gpt-image-3');
+
+    // Illustrations: Escape stops propagation, cancels custom entry, restores saved model, and focuses #ai-illustrations-model
+    illustrationModelSelect.value = '__other__';
+    illustrationModelSelect.dispatch('change');
+    illustrationCustomInput.value = 'unsaved-image-draft';
+    const imgEscPrevent = vi.fn();
+    const imgEscStop = vi.fn();
+    illustrationCustomInput.dispatch('keydown', {
+      key: 'Escape',
+      preventDefault: imgEscPrevent,
+      stopPropagation: imgEscStop,
+    });
+    expect(imgEscPrevent).toHaveBeenCalledTimes(1);
+    expect(imgEscStop).toHaveBeenCalledTimes(1);
+    expect(illustrationCustomField.hidden).toBe(true);
+    expect(illustrationModelSelect.value).toBe('gpt-image-3');
+    expect(illustrationCustomInput.value).toBe('gpt-image-3');
+    expect(dom.getActiveElement()).toBe(illustrationModelSelect);
+    expect(onSelectIllustrationModel).toHaveBeenCalledTimes(2);
+
+    // Panel hide resets both custom entry flags, hides custom containers, and restores saved model selects
+    aiModelSelect.value = '__other__';
+    aiModelSelect.dispatch('change');
+    aiModelInput.value = 'abandoned-text-model';
+    illustrationModelSelect.value = '__other__';
+    illustrationModelSelect.dispatch('change');
+    illustrationCustomInput.value = 'abandoned-image-model';
+    expect(aiModelCustomField.hidden).toBe(false);
+    expect(illustrationCustomField.hidden).toBe(false);
+
+    panel.setHidden(true);
+    expect(aiModelCustomField.hidden).toBe(true);
+    expect(aiModelSelect.value).toBe('gpt-5-mini');
+    expect(aiModelInput.value).toBe('gpt-5-mini');
+    expect(illustrationCustomField.hidden).toBe(true);
+    expect(illustrationModelSelect.value).toBe('gpt-image-3');
+    expect(illustrationCustomInput.value).toBe('gpt-image-3');
+  });
 });
