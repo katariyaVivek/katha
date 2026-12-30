@@ -82,8 +82,8 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 66.4% (`0.664351`) | 69.1% (`0.691368`) | 37.0% (`0.370459`) | 48.2% (`0.48242`) | 48.5% (`0.485329`) |
-| Dev | 25 | 65.8% (`0.65831`) | 69.9% (`0.698807`) | 35.4% (`0.35428`) | 47.0% (`0.470186`) | 49.4% (`0.493891`) |
+| **Overall** | 28 | 66.5% (`0.664539`) | 69.1% (`0.691368`) | 37.2% (`0.371893`) | 48.4% (`0.483635`) | 49.1% (`0.490547`) |
+| Dev | 25 | 65.9% (`0.658516`) | 69.9% (`0.698807`) | 35.6% (`0.355905`) | 47.2% (`0.471615`) | 50.0% (`0.499629`) |
 | Held-out | 3 | 73.1% (`0.730522`) | 65.8% (`0.657658`) | 49.2% (`0.49187`) | 56.3% (`0.562809`) | 39.8% (`0.397727`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
@@ -91,7 +91,7 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | Novel | Split | Speaker Accuracy | Score |
 |---|---|---:|---:|
 | A Handful Of Dust (`AHandfulOfDust`) | dev | 56.1% | `0.560548` |
-| A Passage To India (`APassageToIndia`) | dev | 46.5% | `0.464908` |
+| A Passage To India (`APassageToIndia`) | dev | 46.6% | `0.46585` |
 | A Room With A View (`ARoomWithAView`) | dev | 61.4% | `0.614443` |
 | Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 85.9% | `0.859397` |
 | Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 85.0% | `0.850334` |
@@ -114,7 +114,7 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 49.6% | `0.49597` |
 | The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 78.9% | `0.789069` |
 | The Sign Of The Four (`TheSignOfTheFour`) | held-out | 64.7% | `0.646875` |
-| The Sport Of The Gods (`TheSportOfTheGods`) | dev | 53.6% | `0.535938` |
+| The Sport Of The Gods (`TheSportOfTheGods`) | dev | 54.4% | `0.54375` |
 | The Sun Also Rises (`TheSunAlsoRises`) | dev | 74.0% | `0.739847` |
 | Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 72.7% | `0.727` |
 | Winnie The Pooh (`WinnieThePooh`) | dev | 71.1% | `0.711035` |

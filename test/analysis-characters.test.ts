@@ -1802,4 +1802,81 @@ describe('no-spoiler property for character discovery', () => {
       expect(match).toEqual(pChar);
     }
   });
+
+  it('keeps post-nominal female honorific spouses separate from their husband bare name while preserving causal prefix invariance', () => {
+    const seg1 = [
+      'Tariq Begum poured tea in the courtyard and Tariq Begum greeted the guests.',
+      'Across the verandah, Tariq spoke quietly with the clerk and Tariq signed the ledger.',
+    ].join(' ');
+    const seg2 = ' Later, Tariq Begum smiled while Tariq departed for the station.';
+
+    const prefixChars = discoverCharacters(seg1);
+    expect(prefixChars).toHaveLength(2);
+    const prefixBegum = prefixChars.find((c) => allNamesOf(c).has('tariq begum'));
+    const prefixHusband = prefixChars.find((c) => c.mainName === 'Tariq');
+    expect(prefixBegum).toBeDefined();
+    expect(prefixHusband).toBeDefined();
+    expect(allNamesOf(prefixBegum!).has('tariq')).toBe(false);
+    expect(allNamesOf(prefixHusband!).has('tariq begum')).toBe(false);
+
+    const fullChars = discoverCharacters(seg1 + seg2);
+    expect(fullChars).toHaveLength(2);
+    const fullBegum = fullChars.find((c) => c.id === prefixBegum!.id);
+    const fullHusband = fullChars.find((c) => c.id === prefixHusband!.id);
+    expect(fullBegum?.firstAppearanceOffset).toBe(prefixBegum!.firstAppearanceOffset);
+    expect(fullHusband?.firstAppearanceOffset).toBe(prefixHusband!.firstAppearanceOffset);
+    expect(allNamesOf(fullBegum!).has('tariq')).toBe(false);
+  });
+
+  it('keeps younger-sister Miss <Given> <Surname> separate from senior Miss <Surname> in multi-member families while merging sole-surname Miss clusters', () => {
+    const familyText = [
+      'Mr. Vance stood by the hearth and Mrs. Vance welcomed the visitors.',
+      'Mr. Vance and Mrs. Vance spoke with their guests.',
+      'Miss Clara Vance entered the parlor and Miss Clara took a chair.',
+      'Later, Miss Vance addressed the room and Miss Vance signed the register.',
+    ].join(' ');
+
+    const familyChars = discoverCharacters(familyText);
+    const clara = familyChars.find((c) => allNamesOf(c).has('miss clara vance'));
+    const seniorMiss = familyChars.find((c) => c.mainName === 'Miss Vance');
+    expect(clara).toBeDefined();
+    expect(seniorMiss).toBeDefined();
+    expect(clara!.id).not.toBe(seniorMiss!.id);
+    expect(allNamesOf(clara!).has('miss vance')).toBe(false);
+
+    // Negative control: when no other family member shares the surname, Miss <Given> <Surname> and Miss <Surname> still merge.
+    const soleText = [
+      'Miss Clara Vance arrived at the station and Miss Clara checked her luggage.',
+      'Later, Miss Vance boarded the train and Miss Vance waved from the window.',
+    ].join(' ');
+    const soleChars = discoverCharacters(soleText);
+    expect(soleChars).toHaveLength(1);
+    expect(allNamesOf(soleChars[0]!).has('miss clara vance')).toBe(true);
+    expect(allNamesOf(soleChars[0]!).has('miss vance')).toBe(true);
+  });
+
+  it('keeps Minnie and Mary separate and treats Kit as unisex so female Kit does not conflate with male Christopher', () => {
+    const text = [
+      'Minnie Mercer walked through the garden and Minnie Mercer spoke with the gardener.',
+      'Inside the house, Mary set the table and Mary lit the lamps.',
+      'Meanwhile Kit Sterling arrived at the studio. Miss Sterling unpacked her easel and Kit sketched the harbor.',
+      'Across the square, Christopher Hale waited by the fountain and Christopher read the newspaper.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const minnie = chars.find((c) => allNamesOf(c).has('minnie mercer'));
+    const mary = chars.find((c) => c.mainName === 'Mary');
+    const kit = chars.find((c) => allNamesOf(c).has('kit sterling'));
+    const christopher = chars.find((c) => allNamesOf(c).has('christopher hale'));
+
+    expect(minnie).toBeDefined();
+    expect(mary).toBeDefined();
+    expect(minnie!.id).not.toBe(mary!.id);
+    expect(allNamesOf(minnie!).has('mary')).toBe(false);
+
+    expect(kit).toBeDefined();
+    expect(christopher).toBeDefined();
+    expect(kit!.id).not.toBe(christopher!.id);
+    expect(allNamesOf(kit!).has('christopher')).toBe(false);
+  });
 });
