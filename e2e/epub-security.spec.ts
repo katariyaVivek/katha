@@ -15,6 +15,7 @@ import {
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
   createExternalOpfUriEpub,
+  createForeignContentCommentMxssEpub,
   createInlineScriptEpub,
   createJavascriptLinkEpub,
   createLinkPreloadImagesrcsetEpub,
@@ -293,6 +294,11 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
       name: 'createEncodedXmlStylesheetPiEpub (XML character-reference-encoded remote <?xml-stylesheet type="text/css"?> prolog directives)',
       fileName: 'encoded-xml-stylesheet-pi.epub',
       build: createEncodedXmlStylesheetPiEpub,
+    },
+    {
+      name: 'createForeignContentCommentMxssEpub (foreign-content comment mXSS with text/html; charset=utf-8 smuggling meta refresh and img onerror)',
+      fileName: 'foreign-content-comment-mxss.epub',
+      build: createForeignContentCommentMxssEpub,
     },
   ];
 

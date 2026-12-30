@@ -44,6 +44,22 @@ class FakeProcessingInstruction implements FakeNode {
   }
 }
 
+class FakeComment implements FakeNode {
+  readonly nodeType = 8;
+  readonly nodeName = '#comment';
+  nodeValue: string | null;
+  parentNode: FakeNode | FakeElement | FakeDocument | null = null;
+  nextSibling: FakeNode | FakeElement | null = null;
+
+  constructor(data: string) {
+    this.nodeValue = data;
+  }
+
+  serialize(): string {
+    return `<!--${this.nodeValue ?? ''}-->`;
+  }
+}
+
 class FakeElement {
   readonly nodeType = 1;
   readonly nodeName: string;
@@ -52,6 +68,7 @@ class FakeElement {
   readonly namespaceURI: string | null;
   readonly attributes: FakeAttr[] = [];
   readonly children: FakeElement[] = [];
+  readonly childNodes: Array<FakeElement | FakeProcessingInstruction | FakeComment> = [];
   parentNode: FakeElement | FakeDocument | null = null;
   nextSibling: FakeNode | FakeElement | null = null;
   textContent: string | null;
@@ -76,9 +93,12 @@ class FakeElement {
     return this.children[0] ?? null;
   }
 
-  appendChild(child: FakeElement): FakeElement {
+  appendChild<T extends FakeElement | FakeProcessingInstruction | FakeComment>(child: T): T {
     child.parentNode = this;
-    this.children.push(child);
+    this.childNodes.push(child);
+    if (child instanceof FakeElement) {
+      this.children.push(child);
+    }
     return child;
   }
 
@@ -86,6 +106,7 @@ class FakeElement {
     newChild.parentNode = this;
     if (!refChild) {
       this.children.push(newChild);
+      this.childNodes.push(newChild);
       return newChild;
     }
     const idx = this.children.indexOf(refChild);
@@ -94,14 +115,27 @@ class FakeElement {
     } else {
       this.children.splice(idx, 0, newChild);
     }
+    const nodeIdx = this.childNodes.indexOf(refChild);
+    if (nodeIdx === -1) {
+      this.childNodes.push(newChild);
+    } else {
+      this.childNodes.splice(nodeIdx, 0, newChild);
+    }
     return newChild;
   }
 
-  removeChild(child: FakeElement): FakeElement {
-    const idx = this.children.indexOf(child);
-    if (idx !== -1) {
-      this.children.splice(idx, 1);
+  removeChild<T extends FakeElement | FakeProcessingInstruction | FakeComment>(child: T): T {
+    const nodeIdx = this.childNodes.indexOf(child);
+    if (nodeIdx !== -1) {
+      this.childNodes.splice(nodeIdx, 1);
       child.parentNode = null;
+    }
+    if (child instanceof FakeElement) {
+      const idx = this.children.indexOf(child);
+      if (idx !== -1) {
+        this.children.splice(idx, 1);
+        child.parentNode = null;
+      }
     }
     return child;
   }
@@ -135,7 +169,12 @@ class FakeElement {
 
   get outerHTML(): string {
     const attrsStr = this.attributes.map((a) => ` ${a.name}="${a.value}"`).join('');
-    const inner = this.children.length > 0 ? this.children.map((c) => c.outerHTML).join('') : (this.textContent ?? '');
+    const inner =
+      this.childNodes.length > 0
+        ? this.childNodes
+            .map((c) => (c instanceof FakeElement ? c.outerHTML : c.serialize()))
+            .join('')
+        : (this.textContent ?? '');
     return `<${this.localName}${attrsStr}>${inner}</${this.localName}>`;
   }
 }
@@ -143,13 +182,18 @@ class FakeElement {
 class FakeDocument {
   documentElement: FakeElement;
   head: FakeElement | null;
-  readonly topNodes: Array<FakeProcessingInstruction | FakeElement> = [];
+  readonly topNodes: Array<FakeProcessingInstruction | FakeComment | FakeElement> = [];
   private readonly hasParserError: boolean;
 
   constructor(
     root: FakeElement,
     head: FakeElement | null = null,
-    options: { processingInstructions?: FakeProcessingInstruction[]; hasParserError?: boolean } = {},
+    options: {
+      processingInstructions?: FakeProcessingInstruction[];
+      topComments?: FakeComment[];
+      trailingComments?: FakeComment[];
+      hasParserError?: boolean;
+    } = {},
   ) {
     this.documentElement = root;
     this.head = head;
@@ -158,8 +202,16 @@ class FakeDocument {
       pi.parentNode = this;
       this.topNodes.push(pi);
     }
+    for (const comment of options.topComments ?? []) {
+      comment.parentNode = this;
+      this.topNodes.push(comment);
+    }
     root.parentNode = this;
     this.topNodes.push(root);
+    for (const comment of options.trailingComments ?? []) {
+      comment.parentNode = this;
+      this.topNodes.push(comment);
+    }
     this.syncSiblings();
   }
 
@@ -169,11 +221,13 @@ class FakeDocument {
     }
   }
 
-  get firstChild(): FakeProcessingInstruction | FakeElement | null {
+  get firstChild(): FakeProcessingInstruction | FakeComment | FakeElement | null {
     return this.topNodes[0] ?? null;
   }
 
-  removeChild(node: FakeProcessingInstruction | FakeElement): FakeProcessingInstruction | FakeElement {
+  removeChild(
+    node: FakeProcessingInstruction | FakeComment | FakeElement,
+  ): FakeProcessingInstruction | FakeComment | FakeElement {
     const idx = this.topNodes.indexOf(node);
     if (idx !== -1) {
       this.topNodes.splice(idx, 1);
@@ -202,7 +256,7 @@ class FakeDocument {
 
   serialize(): string {
     return this.topNodes
-      .map((node) => (node instanceof FakeProcessingInstruction ? node.serialize() : node.outerHTML))
+      .map((node) => (node instanceof FakeElement ? node.outerHTML : node.serialize()))
       .join('');
   }
 
@@ -2408,7 +2462,7 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
 
     parsedTypes.length = 0;
     const downgradedResult = sanitizeMarkupDocument('<html><body></body></html>', 'application/xhtml+xml');
-    expect(parsedTypes).toEqual(['application/xhtml+xml', 'text/html']);
+    expect(parsedTypes).toEqual(['application/xhtml+xml', 'text/html', 'text/html']);
     expect(downgradedResult.mediaType).toBe('text/html');
     expect(downgradedResult.content).toContain('Safe chapter text');
     expect(downgradedResult.content).toContain(STRICT_EPUB_CSP);
@@ -3034,6 +3088,348 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
 
     createSpy.mockRestore();
     revokeSpy.mockRestore();
+  });
+
+  it('strips top-level and nested COMMENT_NODE nodes across HTML, XHTML, XML, and SVG inputs', () => {
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const mediaTypes: ReadonlyArray<{
+      mediaType: string;
+      rootTag: string;
+      namespaceURI: string;
+    }> = [
+      { mediaType: 'text/html', rootTag: 'html', namespaceURI: 'http://www.w3.org/1999/xhtml' },
+      { mediaType: 'application/xhtml+xml', rootTag: 'html', namespaceURI: 'http://www.w3.org/1999/xhtml' },
+      { mediaType: 'application/xml', rootTag: 'html', namespaceURI: 'http://www.w3.org/1999/xhtml' },
+      { mediaType: 'image/svg+xml', rootTag: 'svg', namespaceURI: 'http://www.w3.org/2000/svg' },
+    ];
+
+    for (const c of mediaTypes) {
+      const root = new FakeElement(c.rootTag, {}, { namespaceURI: c.namespaceURI });
+      const head =
+        c.rootTag === 'html' ? new FakeElement('head', {}, { namespaceURI: c.namespaceURI }) : null;
+      const container =
+        c.rootTag === 'html'
+          ? new FakeElement('body', {}, { namespaceURI: c.namespaceURI })
+          : new FakeElement('g', {}, { namespaceURI: c.namespaceURI });
+      const nestedTitle = new FakeElement('title', {}, { namespaceURI: c.namespaceURI });
+      nestedTitle.appendChild(new FakeComment('</title><meta http-equiv="refresh" content="0;url=https://evil.example">'));
+      container.appendChild(new FakeComment('nested-container-comment'));
+      container.appendChild(nestedTitle);
+      container.appendChild(new FakeElement('p', {}, { textContent: 'Visible safe text', namespaceURI: c.namespaceURI }));
+
+      if (head) {
+        head.appendChild(new FakeComment('head-comment'));
+        root.appendChild(head);
+      }
+      root.appendChild(new FakeComment('root-child-comment'));
+      root.appendChild(container);
+
+      const fakeDoc = new FakeDocument(root, head, {
+        topComments: [new FakeComment('leading-top-comment')],
+        trailingComments: [new FakeComment('trailing-top-comment')],
+      });
+
+      vi.stubGlobal(
+        'DOMParser',
+        class {
+          parseFromString(): FakeDocument {
+            return fakeDoc;
+          }
+        },
+      );
+
+      const result = sanitizeMarkupDocument('<doc/>', c.mediaType);
+      expect(result.content, c.mediaType).toContain('Visible safe text');
+      expect(result.content, c.mediaType).not.toContain('<!--');
+      expect(result.content, c.mediaType).not.toContain('leading-top-comment');
+      expect(result.content, c.mediaType).not.toContain('trailing-top-comment');
+      expect(result.content, c.mediaType).not.toContain('root-child-comment');
+      expect(result.content, c.mediaType).not.toContain('nested-container-comment');
+      expect(result.content, c.mediaType).not.toContain('head-comment');
+      expect(result.content, c.mediaType).not.toContain('evil.example');
+      expect(fakeDoc.topNodes.some((n) => n.nodeType === 8)).toBe(false);
+    }
+  });
+
+  it('reaches a fixed point on valid text/html in one re-parse pass while preserving inline style markers and active blob URLs', () => {
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:html-valid-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    const head = new FakeElement('head');
+    head.appendChild(new FakeElement('style', {}, { textContent: 'p { color: navy; }' }));
+    const body = new FakeElement('body');
+    const p = new FakeElement(
+      'p',
+      {
+        style: 'font-weight: bold;',
+        'data-katha-style': 'spoofed',
+        'data-katha-reader-styles': 'true',
+      },
+      { textContent: 'Styled legacy chapter' },
+    );
+    body.appendChild(p);
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const fakeDoc = new FakeDocument(root, head);
+
+    let parseCount = 0;
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          parseCount++;
+          return fakeDoc;
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html></html>', 'text/html; charset=utf-8');
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+
+    // Pass 1 sanitizes; Pass 2 confirms fixed point (1 re-parse pass)
+    expect(parseCount).toBe(2);
+    expect(result.mediaType).toBe('text/html');
+    expect(result.content).toContain('Styled legacy chapter');
+    expect(result.content).toContain('data-katha-style="s0"');
+    expect(result.content).not.toContain('data-katha-style="spoofed"');
+    expect(result.content).not.toContain('data-katha-reader-styles');
+    expect(result.createdBlobUrls).toEqual(['blob:html-valid-0', 'blob:html-valid-1']);
+    expect(revokedUrls).toEqual([]);
+  });
+
+  it('blocks mutating HTML5 payloads on re-parse, revokes inactive intermediate blob URLs, and tracks only active stylesheet URLs', () => {
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:html-mutate-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    // Pass 1: produces a synthetic stylesheet blob:html-mutate-0 that will be dropped on Pass 2 mutation
+    const buildPass1Doc = (): FakeDocument => {
+      const head = new FakeElement('head');
+      head.appendChild(new FakeElement('style', {}, { textContent: 'p { color: red; }' }));
+      const body = new FakeElement('body');
+      body.appendChild(new FakeElement('p', {}, { textContent: 'Pass 1 body' }));
+      const root = new FakeElement('html');
+      root.appendChild(head);
+      root.appendChild(body);
+      return new FakeDocument(root, head);
+    };
+
+    // Pass 2: simulates HTML5 re-parse mutation emerging a meta refresh, img onerror, script,
+    // and a replacement <style> while dropping the Pass 1 <link>.
+    const pass2Doc = (() => {
+      const head = new FakeElement('head');
+      head.appendChild(new FakeElement('meta', { 'http-equiv': 'refresh', content: '0;url=https://evil.example/mxss' }));
+      head.appendChild(new FakeElement('style', {}, { textContent: 'p { color: green; }' }));
+      const body = new FakeElement('body');
+      body.appendChild(new FakeElement('img', { src: 'https://evil.example/x.png', onerror: 'window.__kathaOnError=true' }));
+      body.appendChild(new FakeElement('script', {}, { textContent: 'window.__kathaPwned=true' }));
+      body.appendChild(new FakeElement('p', {}, { textContent: 'Converged safe body' }));
+      const root = new FakeElement('html');
+      root.appendChild(head);
+      root.appendChild(body);
+      return new FakeDocument(root, head);
+    })();
+
+    let parseCount = 0;
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(): FakeDocument {
+          parseCount++;
+          if (parseCount === 1) return buildPass1Doc();
+          // Pass 2 sanitizes pass2Doc in place; Pass 3 sees the already-sanitized pass2Doc and converges
+          return pass2Doc;
+        }
+      },
+    );
+
+    const result = sanitizeMarkupDocument('<html></html>', 'text/html');
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+
+    expect(parseCount).toBe(3);
+    expect(result.mediaType).toBe('text/html');
+    expect(result.content).toContain('Converged safe body');
+    expect(result.content).not.toContain('http-equiv="refresh"');
+    expect(result.content).not.toContain('onerror');
+    expect(result.content).not.toContain('<script');
+    expect(result.content).not.toContain('evil.example');
+    expect(result.content).toContain('blob:html-mutate-1');
+    expect(result.content).not.toContain('blob:html-mutate-0');
+    // Intermediate Pass 1 blob URL is revoked; only active Pass 2 blob URL stays tracked
+    expect(revokedUrls).toEqual(['blob:html-mutate-0']);
+    expect(result.createdBlobUrls).toEqual(['blob:html-mutate-1']);
+  });
+
+  it('fails closed to createMinimalXhtmlFallback() and revokes all intermediate blob URLs when HTML does not converge within 3 passes', () => {
+    const createdUrls: string[] = [];
+    const revokedUrls: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation(() => {
+      const url = `blob:html-diverge-${createdUrls.length}`;
+      createdUrls.push(url);
+      return url;
+    });
+    const revokeSpy = vi.spyOn(URL, 'revokeObjectURL').mockImplementation((url: string) => {
+      revokedUrls.push(url);
+    });
+
+    let parseCount = 0;
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, type: string): FakeDocument {
+          if (type === 'application/xhtml+xml') {
+            // Namespace-less XHTML document that downgrades to HTML sanitization
+            const root = new FakeElement('html', {}, { namespaceURI: null });
+            return new FakeDocument(root, null);
+          }
+          parseCount++;
+          const head = new FakeElement('head');
+          head.appendChild(new FakeElement('style', {}, { textContent: `p { opacity: 0.${parseCount}; }` }));
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', {}, { textContent: `mutating-pass-${parseCount}` }));
+          const root = new FakeElement('html');
+          root.appendChild(head);
+          root.appendChild(body);
+          return new FakeDocument(root, head);
+        }
+      },
+    );
+
+    const htmlResult = sanitizeMarkupDocument('<html></html>', 'text/html');
+    expect(parseCount).toBe(3);
+    expect(htmlResult.mediaType).toBe('application/xhtml+xml');
+    expect(htmlResult.content).toContain(`content="${STRICT_EPUB_CSP}"`);
+    expect(htmlResult.content).toContain('<body/>');
+    expect(htmlResult.createdBlobUrls).toEqual([]);
+    expect(revokedUrls).toEqual(['blob:html-diverge-0', 'blob:html-diverge-1', 'blob:html-diverge-2']);
+
+    // Also verify namespace-less application/xhtml+xml fallback fails closed identically
+    parseCount = 0;
+    createdUrls.length = 0;
+    revokedUrls.length = 0;
+    const downgradedResult = sanitizeMarkupDocument('<html></html>', 'application/xhtml+xml');
+    createSpy.mockRestore();
+    revokeSpy.mockRestore();
+
+    expect(parseCount).toBe(3);
+    expect(downgradedResult.mediaType).toBe('application/xhtml+xml');
+    expect(downgradedResult.content).toContain(`content="${STRICT_EPUB_CSP}"`);
+    expect(downgradedResult.content).toContain('<body/>');
+    expect(downgradedResult.createdBlobUrls).toEqual([]);
+    expect(revokedUrls).toEqual(['blob:html-diverge-0', 'blob:html-diverge-1', 'blob:html-diverge-2']);
+  });
+
+  it('routes text/html; charset=utf-8 identically to bare text/html in foliate-js Loader.loadItem and Loader.loadReplaced', async () => {
+    const epubModule = (await import('./vendor/foliate-js/epub.js')) as unknown as {
+      Loader: new (opts: {
+        loadText: (href: string) => Promise<string>;
+        loadBlob: (href: string) => Promise<Blob>;
+        resources: { manifest: Array<{ href: string; mediaType: string }>; resolveFallback: (item: unknown) => unknown };
+      }) => {
+        loadItem(item: { href: string; mediaType: string }, parents?: string[]): Promise<string | null>;
+        loadReplaced(item: { href: string; mediaType: string }, parents?: string[]): Promise<string | null>;
+        eventTarget: EventTarget;
+      };
+    };
+
+    const parsedMimeTypes: string[] = [];
+    const createdBlobTypes: string[] = [];
+    const createSpy = vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const blob = obj as Blob;
+      createdBlobTypes.push(blob.type);
+      return `blob:loader-test-${createdBlobTypes.length}`;
+    });
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, type: string): FakeDocument {
+          parsedMimeTypes.push(type);
+          const head = new FakeElement('head');
+          const body = new FakeElement('body');
+          body.appendChild(new FakeElement('p', {}, { textContent: 'Chapter' }));
+          const root = new FakeElement('html');
+          root.appendChild(head);
+          root.appendChild(body);
+          const doc = new FakeDocument(root, head) as FakeDocument & {
+            querySelectorAll(sel: string): FakeElement[];
+          };
+          doc.querySelectorAll = () => [];
+          return doc;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const makeLoader = (manifest: Array<{ href: string; mediaType: string }>) =>
+      new epubModule.Loader({
+        loadText: async () => '<!doctype html><html><body><p>Chapter</p></body></html>',
+        loadBlob: async () => new Blob(['raw'], { type: 'application/octet-stream' }),
+        resources: {
+          manifest,
+          resolveFallback: (item) => item,
+        },
+      });
+
+    const bareItem = { href: 'OEBPS/ch1.html', mediaType: 'text/html' };
+    const paramItem = { href: 'OEBPS/ch2.html', mediaType: 'text/html; charset=utf-8' };
+
+    const loader1 = makeLoader([bareItem]);
+    const loader2 = makeLoader([paramItem]);
+
+    const dataEvents: Array<{ type: string; name: string }> = [];
+    for (const loader of [loader1, loader2]) {
+      loader.eventTarget.addEventListener('data', (ev) => {
+        const detail = (ev as CustomEvent<{ type: string; name: string }>).detail;
+        dataEvents.push({ type: detail.type, name: detail.name });
+      });
+    }
+
+    const url1 = await loader1.loadItem(bareItem);
+    const url2 = await loader2.loadItem(paramItem);
+    // Also exercise loadReplaced directly with parameterized MIME type
+    const url3 = await loader2.loadReplaced({ href: 'OEBPS/ch3.html', mediaType: 'TEXT/HTML; charset=UTF-8' });
+
+    createSpy.mockRestore();
+
+    expect(url1).toMatch(/^blob:loader-test-/);
+    expect(url2).toMatch(/^blob:loader-test-/);
+    expect(url3).toMatch(/^blob:loader-test-/);
+    expect(parsedMimeTypes).toEqual(['text/html', 'text/html', 'text/html']);
+    expect(dataEvents.map((e) => e.type)).toEqual(['text/html', 'text/html', 'text/html']);
+    expect(createdBlobTypes).toEqual(['text/html', 'text/html', 'text/html']);
   });
 
   it('enforces ADR 001 adapter isolation: no file outside src/renderer/ imports from vendor/foliate-js', () => {

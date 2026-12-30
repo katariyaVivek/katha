@@ -89,9 +89,15 @@ const SUPPORTED_RESOURCE_MEDIA_TYPES = new Set([
     'text/vtt',
 ])
 
-const isSupportedSpineMediaType = mediaType => SUPPORTED_SPINE_MEDIA_TYPES.has(mediaType)
-const isSupportedResourceMediaType = mediaType =>
-    SUPPORTED_RESOURCE_MEDIA_TYPES.has(mediaType) || MIME.JS.test(mediaType)
+const normalizeMediaType = mediaType =>
+    typeof mediaType === 'string' ? mediaType.split(';')[0].trim().toLowerCase() : ''
+
+const isSupportedSpineMediaType = mediaType =>
+    SUPPORTED_SPINE_MEDIA_TYPES.has(normalizeMediaType(mediaType))
+const isSupportedResourceMediaType = mediaType => {
+    const normalized = normalizeMediaType(mediaType)
+    return SUPPORTED_RESOURCE_MEDIA_TYPES.has(normalized) || MIME.JS.test(normalized)
+}
 
 // https://www.w3.org/TR/epub-33/#sec-reserved-prefixes
 const PREFIX = {
@@ -1060,7 +1066,7 @@ class Resources {
     }
 }
 
-class Loader {
+export class Loader {
     #cache = new Map()
     #children = new Map()
     #refCount = new Map()
@@ -1128,8 +1134,9 @@ class Loader {
             ) ?? item
         }
         const { href, mediaType } = item
+        const normalizedMediaType = normalizeMediaType(mediaType)
 
-        const isScript = MIME.JS.test(item.mediaType)
+        const isScript = MIME.JS.test(normalizedMediaType)
         const detail = { type: mediaType, isScript, allow: true}
         const event = new CustomEvent('load', { detail })
         this.eventTarget.dispatchEvent(event)
@@ -1140,13 +1147,13 @@ class Loader {
         if (this.#cache.has(href)) return this.ref(href, parent)
 
         const shouldReplace =
-            (isScript || [MIME.XHTML, MIME.HTML, MIME.CSS, MIME.SVG].includes(mediaType))
+            (isScript || [MIME.XHTML, MIME.HTML, MIME.CSS, MIME.SVG].includes(normalizedMediaType))
             // prevent circular references
             && parents.every(p => p !== href)
         if (shouldReplace) return this.loadReplaced(item, parents)
         // NOTE: this can be replaced with `Promise.try()`
         const tryLoadBlob = Promise.resolve().then(() => this.loadBlob(href))
-        return this.createURL(href, tryLoadBlob, mediaType, parent)
+        return this.createURL(href, tryLoadBlob, normalizedMediaType || mediaType, parent)
     }
     async loadHref(href, base, parents = []) {
         if (isExternal(href)) return href
@@ -1157,12 +1164,14 @@ class Loader {
     }
     async loadReplaced(item, parents = []) {
         const { href, mediaType } = item
+        const normalizedMediaType = normalizeMediaType(mediaType)
+        const effectiveMediaType = normalizedMediaType || mediaType
         const parent = parents.at(-1)
         let str = ''
         try {
             str = await this.loadText(href)
         } catch (e) {
-            return this.createURL(href, Promise.reject(e), mediaType, parent)
+            return this.createURL(href, Promise.reject(e), effectiveMediaType, parent)
         }
         if (!str) return null
 
@@ -1176,9 +1185,10 @@ class Loader {
         // or text that just happen to be paths
 
         // parse and replace in HTML
-        if ([MIME.XHTML, MIME.HTML, MIME.SVG].includes(mediaType)) {
-            let doc = new DOMParser().parseFromString(str, mediaType)
-            if (mediaType === MIME.XHTML) {
+        if ([MIME.XHTML, MIME.HTML, MIME.SVG].includes(normalizedMediaType)) {
+            let parsedMediaType = normalizedMediaType
+            let doc = new DOMParser().parseFromString(str, parsedMediaType)
+            if (parsedMediaType === MIME.XHTML) {
                 const parserError = doc.querySelector('parsererror')
                 if (parserError) {
                     const detail = (parserError.innerText ?? parserError.textContent ?? '').trim()
@@ -1188,12 +1198,13 @@ class Loader {
                 }
                 if (!doc.documentElement?.namespaceURI) {
                     item.mediaType = MIME.HTML
-                    doc = new DOMParser().parseFromString(str, item.mediaType)
+                    parsedMediaType = MIME.HTML
+                    doc = new DOMParser().parseFromString(str, parsedMediaType)
                 }
             }
             // replace hrefs in XML processing instructions
             // this is mainly for SVGs that use xml-stylesheet
-            if ([MIME.XHTML, MIME.SVG].includes(item.mediaType)) {
+            if ([MIME.XHTML, MIME.SVG].includes(parsedMediaType)) {
                 let child = doc.firstChild
                 while (child instanceof ProcessingInstruction) {
                     if (child.data) {
@@ -1231,13 +1242,13 @@ class Loader {
                     await this.replaceCSS(el.getAttribute('style'), href, parents))
             // TODO: replace inline scripts? probably not worth the trouble
             const result = new XMLSerializer().serializeToString(doc)
-            return this.createURL(href, result, item.mediaType, parent)
+            return this.createURL(href, result, parsedMediaType, parent)
         }
 
-        const result = mediaType === MIME.CSS
+        const result = normalizedMediaType === MIME.CSS
             ? await this.replaceCSS(str, href, parents)
             : await this.replaceString(str, href, parents)
-        return this.createURL(href, result, mediaType, parent)
+        return this.createURL(href, result, effectiveMediaType, parent)
     }
     async replaceCSS(str, href, parents = []) {
         const replacedUrls = await replaceSeries(str,
