@@ -815,4 +815,106 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
 
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('restores focus to model selects on custom model commit and Escape, never drops focus to BODY, and resets on panel close', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await openSampleBookAndAiTab(page);
+
+    const settingsPanel = page.locator('#typography-panel');
+    const aiModelSelect = page.locator('#ai-model-select');
+    const aiModelCustomField = page.locator('#ai-model-custom-field');
+    const aiModelInput = page.locator('#ai-model-input');
+    const aiKeyInput = page.locator('#ai-api-key-input');
+
+    const imgModelSelect = page.locator('#ai-illustrations-model');
+    const imgModelCustomField = page.locator('#ai-illustrations-model-custom-field');
+    const imgModelInput = page.locator('#ai-illustrations-model-input');
+
+    // Text AI custom model: Escape cancels without closing Reading Settings and returns focus to #ai-model-select
+    const initialAiModel = await aiModelSelect.inputValue();
+    await aiModelSelect.selectOption('__other__');
+    await expect(aiModelCustomField).toBeVisible();
+    await expect(aiModelInput).toBeFocused();
+
+    await aiModelInput.fill('unsaved-text-model');
+    await page.keyboard.press('Escape');
+    await expect(settingsPanel).toBeVisible();
+    await expect(aiModelCustomField).toBeHidden();
+    await expect(aiModelSelect).toHaveValue(initialAiModel);
+    expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-model-select');
+
+    // Text AI custom model: Enter commits and returns focus to #ai-model-select (never BODY)
+    await aiModelSelect.selectOption('__other__');
+    await expect(aiModelCustomField).toBeVisible();
+    await expect(aiModelInput).toBeFocused();
+
+    await aiModelInput.fill('claude-custom-focus-test');
+    await page.keyboard.press('Enter');
+    await expect(aiModelCustomField).toBeHidden();
+    await expect(aiModelSelect).toHaveValue('claude-custom-focus-test');
+    expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-model-select');
+
+    // Text AI custom model: clicking another control commits without pulling focus back to #ai-model-select
+    await aiModelSelect.selectOption('__other__');
+    await expect(aiModelInput).toBeFocused();
+    await aiModelInput.fill('claude-custom-blur-test');
+    await aiKeyInput.click();
+    await expect(aiModelCustomField).toBeHidden();
+    await expect(aiModelSelect).toHaveValue('claude-custom-blur-test');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-api-key-input');
+
+    // Expand Illustrations section before testing illustration custom model input
+    await page.locator('#ai-illustrations-heading').click();
+    await expect(imgModelSelect).toBeVisible();
+
+    // Illustrations custom model: Escape cancels without closing Reading Settings and returns focus to #ai-illustrations-model
+    const initialImgModel = await imgModelSelect.inputValue();
+    await imgModelSelect.selectOption('__other__');
+    await expect(imgModelCustomField).toBeVisible();
+    await expect(imgModelInput).toBeFocused();
+
+    await imgModelInput.fill('unsaved-image-model');
+    await page.keyboard.press('Escape');
+    await expect(settingsPanel).toBeVisible();
+    await expect(imgModelCustomField).toBeHidden();
+    await expect(imgModelSelect).toHaveValue(initialImgModel);
+    expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-model');
+
+    // Illustrations custom model: Enter commits and returns focus to #ai-illustrations-model (never BODY)
+    await imgModelSelect.selectOption('__other__');
+    await expect(imgModelCustomField).toBeVisible();
+    await expect(imgModelInput).toBeFocused();
+
+    await imgModelInput.fill('gpt-image-custom-focus');
+    await page.keyboard.press('Enter');
+    await expect(imgModelCustomField).toBeHidden();
+    await expect(imgModelSelect).toHaveValue('gpt-image-custom-focus');
+    expect(await page.evaluate(() => document.activeElement?.tagName)).not.toBe('BODY');
+    expect(await page.evaluate(() => document.activeElement?.id ?? '')).toBe('ai-illustrations-model');
+
+    // Re-opening custom entry and closing Reading Settings resets custom entry state on reopen
+    await aiModelSelect.selectOption('__other__');
+    await expect(aiModelCustomField).toBeVisible();
+    await imgModelSelect.selectOption('__other__');
+    await expect(imgModelCustomField).toBeVisible();
+
+    // Press Escape from outside the custom input (e.g. after focusing the AI tab) to close Reading Settings
+    await page.getByRole('tab', { name: 'AI' }).focus();
+    await page.keyboard.press('Escape');
+    await expect(settingsPanel).toBeHidden();
+
+    await openReadingSettings(page);
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await expect(aiModelCustomField).toBeHidden();
+    await expect(aiModelSelect).toHaveValue('claude-custom-blur-test');
+    await expect(imgModelCustomField).toBeHidden();
+    await expect(imgModelSelect).toHaveValue('gpt-image-custom-focus');
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });

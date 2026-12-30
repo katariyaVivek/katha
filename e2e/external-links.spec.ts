@@ -49,7 +49,8 @@ function createExternalLinksEpub(options?: { readonly singleLinkOnly?: boolean }
     ? ''
     : `
     <p>Contact the group at <a id="email-link" href="mailto:public-epub-wg@w3.org">EPUB Working Group</a>.</p>
-    <p>Untrusted query <a id="xss-url-link" href="https://example.org/search?q=&lt;img%20src=x%20onerror=alert(1)&gt;">Check query</a>.</p>`;
+    <p>Untrusted query <a id="xss-url-link" href="https://example.org/search?q=&lt;img%20src=x%20onerror=alert(1)&gt;">Check query</a>.</p>
+    <p>Long reference <a id="long-url-link" href="https://example.org/archive/specifications/epub/3.3/reading-systems/external-navigation-and-security-considerations?section=confirmation-dialogs&amp;zoom=200&amp;viewport=640x360&amp;token=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789&amp;extra=abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyz0123456789">Long URL reference</a>.</p>`;
 
   const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en">
@@ -240,6 +241,139 @@ test.describe('External link confirmation dialog', () => {
     await expect(dialog).toBeHidden();
 
     offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('keeps warning text, destination URL, and actions visible at 200% zoom (640x360)', async ({
+    browser,
+  }, testInfo) => {
+    const zoomMode = A11Y_MODES.find((mode) => mode.name === '200% zoom')!;
+    const context = await browser.newContext({
+      viewport: zoomMode.viewport,
+      colorScheme: zoomMode.colorScheme,
+      forcedColors: zoomMode.forcedColors,
+      reducedMotion: zoomMode.reducedMotion,
+    });
+    try {
+      const page = await context.newPage();
+      const guard = await installOfflineGuard(context);
+
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'external-links-zoom.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createExternalLinksEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'External References Guide' })).toBeVisible();
+      const chapterFrame = await waitForChapterFrame(page, '#web-link');
+
+      const dialog = page.locator('#external-link-dialog');
+      const assertDialogLayout = async (options: { readonly expectFullUrlWithoutScroll: boolean }) => {
+        const metrics = await page.evaluate(() => {
+          const body = document.getElementById('external-link-dialog-body');
+          const desc = document.getElementById('external-link-dialog-description');
+          const url = document.getElementById('external-link-dialog-url');
+          const confirm = document.getElementById('external-link-confirm-button');
+          const cancel = document.getElementById('external-link-cancel-button');
+          const viewport = document.querySelector('#reader-view.has-external-link-open .reader-viewport');
+          if (!body || !desc || !url || !confirm || !cancel || !viewport) {
+            return null;
+          }
+          const bodyRect = body.getBoundingClientRect();
+          const descRect = desc.getBoundingClientRect();
+          const urlRect = url.getBoundingClientRect();
+          const confirmRect = confirm.getBoundingClientRect();
+          const cancelRect = cancel.getBoundingClientRect();
+          const viewportRect = viewport.getBoundingClientRect();
+          return {
+            innerWidth: window.innerWidth,
+            innerHeight: window.innerHeight,
+            docScrollWidth: document.documentElement.scrollWidth,
+            bodyScrollTop: body.scrollTop,
+            bodyClientHeight: body.clientHeight,
+            bodyScrollHeight: body.scrollHeight,
+            bodyClientWidth: body.clientWidth,
+            bodyScrollWidth: body.scrollWidth,
+            bodyTop: bodyRect.top,
+            bodyBottom: bodyRect.bottom,
+            descTop: descRect.top,
+            descBottom: descRect.bottom,
+            descHeight: descRect.height,
+            urlTop: urlRect.top,
+            urlBottom: urlRect.bottom,
+            urlHeight: urlRect.height,
+            confirmTop: confirmRect.top,
+            confirmBottom: confirmRect.bottom,
+            confirmHeight: confirmRect.height,
+            cancelTop: cancelRect.top,
+            cancelBottom: cancelRect.bottom,
+            cancelHeight: cancelRect.height,
+            readerViewportHeight: viewportRect.height,
+          };
+        });
+
+        expect(metrics).not.toBeNull();
+        const m = metrics!;
+
+        expect(m.bodyScrollTop).toBe(0);
+        expect(m.docScrollWidth).toBeLessThanOrEqual(m.innerWidth);
+        expect(m.bodyScrollWidth).toBeLessThanOrEqual(m.bodyClientWidth + 1);
+        expect(m.readerViewportHeight).toBeGreaterThanOrEqual(56);
+
+        // Warning description is fully visible inside the dialog body without scrolling
+        expect(m.descHeight).toBeGreaterThan(0);
+        expect(m.descTop).toBeGreaterThanOrEqual(m.bodyTop - 1);
+        expect(m.descBottom).toBeLessThanOrEqual(m.bodyBottom + 1);
+
+        // Destination URL is visible inside the dialog body without scrolling
+        expect(m.urlHeight).toBeGreaterThan(0);
+        expect(m.urlTop).toBeGreaterThanOrEqual(m.bodyTop - 1);
+        if (options.expectFullUrlWithoutScroll) {
+          expect(m.urlBottom).toBeLessThanOrEqual(m.bodyBottom + 1);
+        } else {
+          expect(m.urlTop).toBeLessThan(m.bodyBottom - 1);
+          expect(m.bodyScrollHeight).toBeGreaterThan(m.bodyClientHeight);
+        }
+
+        // Action buttons stay fully visible within the viewport
+        expect(m.confirmHeight).toBeGreaterThan(0);
+        expect(m.confirmTop).toBeGreaterThanOrEqual(0);
+        expect(m.confirmBottom).toBeLessThanOrEqual(m.innerHeight);
+        expect(m.cancelHeight).toBeGreaterThan(0);
+        expect(m.cancelTop).toBeGreaterThanOrEqual(0);
+        expect(m.cancelBottom).toBeLessThanOrEqual(m.innerHeight);
+      };
+
+      // 1. https:// link shows warning description and full destination URL without scrolling
+      await chapterFrame.locator('#web-link').click();
+      await expect(dialog).toBeVisible();
+      await assertDialogLayout({ expectFullUrlWithoutScroll: true });
+
+      // Run full accessibility & keyboard traversal checks at 200% zoom
+      await page.mouse.click(0, 0);
+      await checkAccessibility(page, testInfo, {
+        ...zoomMode,
+        name: '200% zoom (external link dialog visibility regression)',
+      });
+
+      // 2. mailto: link variant also keeps warning description and destination address visible without scrolling
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await chapterFrame.locator('#email-link').click();
+      await expect(dialog).toBeVisible();
+      await assertDialogLayout({ expectFullUrlWithoutScroll: true });
+
+      // 3. Long URL wraps cleanly and scrolls inside #external-link-dialog-body without clipping actions
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await chapterFrame.locator('#long-url-link').click();
+      await expect(dialog).toBeVisible();
+      await assertDialogLayout({ expectFullUrlWithoutScroll: false });
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
   });
 
   for (const mode of A11Y_MODES) {

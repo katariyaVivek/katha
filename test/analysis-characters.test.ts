@@ -1445,4 +1445,126 @@ describe('no-spoiler property for character discovery', () => {
     expect(fullNames.has('the boy')).toBe(false);
     expect(fullNames.has('the doctor')).toBe(false);
   });
+
+  it('enforces symmetric streaming guards for Mrs. and military titles in both mention orders while preserving lone-wife merges', () => {
+    // Order A: promoted Mrs. Calder appears before untitled daughter Maren Calder in the same scene
+    const mrsFirst = [
+      'Mrs. Calder poured tea at the parlor table and Mrs. Calder smiled.',
+      'Maren Calder opened the window while Mrs. Calder spoke to Maren Calder.',
+      'Later, Maren Calder read the letter aloud.',
+    ].join(' ');
+    const mrsFirstChars = discoverCharacters(mrsFirst);
+    const mrsCalderA = mrsFirstChars.find((c) => allNamesOf(c).has('mrs. calder'));
+    const marenCalderA = mrsFirstChars.find((c) => allNamesOf(c).has('maren calder'));
+    expect(mrsCalderA).toBeDefined();
+    expect(marenCalderA).toBeDefined();
+    expect(mrsCalderA!.id).not.toBe(marenCalderA!.id);
+
+    // Order B: 1-mention untitled daughter Maren Calder appears before Mrs. Calder in the same scene
+    const daughterFirst = [
+      'Maren Calder stood beside the lamp while Mrs. Calder arranged the cups.',
+      'Maren Calder thanked Mrs. Calder and Mrs. Calder nodded warmly.',
+      'Soon Maren Calder walked into the garden.',
+    ].join(' ');
+    const daughterFirstChars = discoverCharacters(daughterFirst);
+    const mrsCalderB = daughterFirstChars.find((c) => allNamesOf(c).has('mrs. calder'));
+    const marenCalderB = daughterFirstChars.find((c) => allNamesOf(c).has('maren calder'));
+    expect(mrsCalderB).toBeDefined();
+    expect(marenCalderB).toBeDefined();
+    expect(mrsCalderB!.id).not.toBe(marenCalderB!.id);
+
+    // Symmetric military guard: promoted Colonel Aldridge before untitled Arthur Aldridge
+    const colonelFirst = [
+      'Colonel Aldridge inspected the map and Colonel Aldridge folded his coat.',
+      'Arthur Aldridge greeted Colonel Aldridge on the porch, and Arthur Aldridge carried the satchel.',
+    ].join(' ');
+    const colonelChars = discoverCharacters(colonelFirst);
+    const colonel = colonelChars.find((c) => allNamesOf(c).has('colonel aldridge'));
+    const arthur = colonelChars.find((c) => allNamesOf(c).has('arthur aldridge'));
+    expect(colonel).toBeDefined();
+    expect(arthur).toBeDefined();
+    expect(colonel!.id).not.toBe(arthur!.id);
+
+    // Positive control: lone wife (Mrs. Whitmore + Elena Whitmore, never distinct) still merges via Pass 3
+    const loneWife = [
+      'Mrs. Whitmore arrived before noon and Mrs. Whitmore checked the ledger.',
+      'The next evening, Elena Whitmore wrote a note and Elena Whitmore sealed the envelope.',
+    ].join(' ');
+    const loneWifeChars = discoverCharacters(loneWife);
+    const mrsWhitmore = loneWifeChars.find((c) => allNamesOf(c).has('mrs. whitmore'));
+    const elenaWhitmore = loneWifeChars.find((c) => allNamesOf(c).has('elena whitmore'));
+    expect(mrsWhitmore).toBeDefined();
+    expect(elenaWhitmore).toBeDefined();
+    expect(mrsWhitmore!.id).toBe(elenaWhitmore!.id);
+  });
+
+  it('keeps senior Mr. X separate from titled junior Mr. <Given> X while reconciling sole male couples', () => {
+    // Distinct brothers/relatives: Mr. Tarrant vs Mr. Julian Tarrant (with Mrs. Julian Tarrant)
+    const distinctMales = [
+      'Mr. Tarrant walked up the drive and Mr. Tarrant knocked on the door.',
+      'Mr. Julian Tarrant greeted Mr. Tarrant in the hall while Mrs. Julian Tarrant smiled.',
+      'Mr. Julian Tarrant spoke quietly and Mrs. Julian Tarrant poured tea.',
+      'Later, Mr. Tarrant checked his watch.',
+    ].join(' ');
+    const maleChars = discoverCharacters(distinctMales);
+    const mrTarrant = maleChars.find((c) => allNamesOf(c).has('mr. tarrant'));
+    const mrJulianTarrant = maleChars.find((c) => allNamesOf(c).has('mr. julian tarrant'));
+    expect(mrTarrant).toBeDefined();
+    expect(mrJulianTarrant).toBeDefined();
+    expect(mrTarrant!.id).not.toBe(mrJulianTarrant!.id);
+
+    // Positive control: sole male couple (Mr. Rowan + Mr. Marcus Rowan + Mrs. Rowan, never distinct) reconciles
+    const soleMaleCouple = [
+      'Mr. Rowan opened the gate and Mr. Rowan inspected the orchard.',
+      'Inside, Mrs. Rowan lit the hearth and Mrs. Rowan set the table.',
+      'The next morning, Mr. Marcus Rowan signed the deed and Mr. Marcus Rowan rode to town.',
+    ].join(' ');
+    const coupleChars = discoverCharacters(soleMaleCouple);
+    const mrRowan = coupleChars.find((c) => allNamesOf(c).has('mr. rowan'));
+    const mrMarcusRowan = coupleChars.find((c) => allNamesOf(c).has('mr. marcus rowan'));
+    const mrsRowan = coupleChars.find((c) => allNamesOf(c).has('mrs. rowan'));
+    expect(mrRowan).toBeDefined();
+    expect(mrMarcusRowan).toBeDefined();
+    expect(mrsRowan).toBeDefined();
+    expect(mrRowan!.id).toBe(mrMarcusRowan!.id);
+    expect(mrRowan!.id).not.toBe(mrsRowan!.id);
+  });
+
+  it('applies bare-surname gender guards in Pass 3b and step 5b while preserving causal prefix invariance', () => {
+    // 1. Pass 3b: bare surname without female gender evidence does not merge into confirmed female full name
+    const seg1 = [
+      'Kestrel waited by the wharf and Kestrel checked the tide.',
+      'Later, Nora Kestrel walked down the lane and Nora Kestrel opened the gate.',
+    ].join(' ');
+    const seg2 = [
+      ' Across the square, Mary Calder smiled and Mary Calder folded her shawl.',
+      ' Mr. Arthur Calder greeted the guests and Mr. Arthur Calder shook hands.',
+      ' Soon Calder stepped onto the terrace and Calder called the carriage.',
+    ].join('');
+
+    const fullChars = discoverCharacters(seg1 + seg2);
+    const bareKestrel = fullChars.find(
+      (c) => allNamesOf(c).has('kestrel') && !allNamesOf(c).has('nora kestrel'),
+    );
+    const noraKestrel = fullChars.find((c) => allNamesOf(c).has('nora kestrel'));
+    expect(bareKestrel).toBeDefined();
+    expect(noraKestrel).toBeDefined();
+    expect(bareKestrel!.id).not.toBe(noraKestrel!.id);
+
+    // 2. Step 5b: bare surname "Calder" prefers Mr. Arthur Calder over untitled female Mary Calder
+    const maryCalder = fullChars.find((c) => allNamesOf(c).has('mary calder'));
+    const arthurCalder = fullChars.find((c) => allNamesOf(c).has('mr. arthur calder'));
+    expect(maryCalder).toBeDefined();
+    expect(arthurCalder).toBeDefined();
+    expect(maryCalder!.id).not.toBe(arthurCalder!.id);
+    expect(allNamesOf(maryCalder!).has('calder')).toBe(false);
+    expect(allNamesOf(arthurCalder!).has('calder')).toBe(true);
+
+    // 3. Causal prefix invariance: prefix characters in seg1 stay unchanged when seg2 is appended
+    const prefixChars = discoverCharacters(seg1);
+    for (const pChar of prefixChars) {
+      const match = fullChars.find((c) => c.id === pChar.id);
+      expect(match).toEqual(pChar);
+    }
+  });
 });
