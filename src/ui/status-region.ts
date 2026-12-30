@@ -9,6 +9,12 @@ export interface StatusUndoAction {
 
 export interface StatusAnnouncementOptions {
   readonly userAction?: boolean;
+  /**
+   * When false, the message is announced to assistive technology but not shown
+   * in the status line. Use it for running commentary such as page turns, which the
+   * reader already sees in the footer.
+   */
+  readonly visual?: boolean;
 }
 
 export interface StatusRegionOptions {
@@ -113,7 +119,20 @@ export function createStatusRegion(options?: StatusRegionOptions): StatusRegionV
     errorRegion.hidden = true;
     errorRegion.textContent = '';
     statusRegion.textContent = message;
+    const wasShown = !statusBar.hidden;
     statusBar.hidden = message.length === 0;
+    // Lightweight DOM stubs in unit tests have no classList; this class is purely visual.
+    const barClasses = (statusBar as Partial<HTMLElement>).classList;
+    if (barClasses) {
+      // A message that is spoken but not shown must not move the page: if the
+      // line is on screen, keep its box and hide only the text (is-quiet);
+      // otherwise keep it collapsed (is-announcement-only).
+      const shownBefore =
+        wasShown && !barClasses.contains('is-announcement-only') && !barClasses.contains('is-quiet');
+      const silent = announceOptions?.visual === false && message.length > 0;
+      barClasses.toggle('is-quiet', silent && (shownBefore || barClasses.contains('is-quiet')));
+      barClasses.toggle('is-announcement-only', silent && !barClasses.contains('is-quiet'));
+    }
     if (message.length > 0 && undoAction) {
       activeActionHandler = undoAction.onClick ?? null;
       undoButton.textContent = undoAction.label ?? 'Undo';

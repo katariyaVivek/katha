@@ -2695,7 +2695,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
               : 'next';
           announcement = formatPageTurnAnnouncement(session, position, direction);
         }
-        announceStatus(announcement);
+        announceStatus(announcement, { visual: false });
       }
     }
 

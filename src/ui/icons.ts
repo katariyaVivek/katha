@@ -14,7 +14,10 @@ export type ToolbarIconName =
   | 'more'
   | 'settings'
   | 'illustrate'
-  | 'check';
+  | 'check'
+  | 'close'
+  | 'chevron-up'
+  | 'chevron-down';
 
 function createSvgElement(tag: string): SVGElement {
   if (typeof document !== 'undefined' && typeof document.createElementNS === 'function') {
@@ -34,16 +37,19 @@ function addChild(parent: SVGElement, tag: string, attrs: Readonly<Record<string
 /**
  * Creates a decorative inline SVG icon (`aria-hidden="true"`, `focusable="false"`).
  * Uses stroke="currentColor" so it adapts automatically to every theme and forced-colors mode.
+ *
+ * Icon spec: 24px grid, drawn at 20px (`--icon-size`), 1.75 stroke, round caps and
+ * joins, no fills except the pressed bookmark and the three "more" dots.
  */
 export function createToolbarIcon(name: ToolbarIconName, className = 'toolbar-icon'): SVGElement {
   const svg = createSvgElement('svg');
   svg.setAttribute('class', className);
   svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('width', '18');
-  svg.setAttribute('height', '18');
+  svg.setAttribute('width', '20');
+  svg.setAttribute('height', '20');
   svg.setAttribute('fill', 'none');
   svg.setAttribute('stroke', 'currentColor');
-  svg.setAttribute('stroke-width', '2');
+  svg.setAttribute('stroke-width', '1.75');
   svg.setAttribute('stroke-linecap', 'round');
   svg.setAttribute('stroke-linejoin', 'round');
   svg.setAttribute('aria-hidden', 'true');
@@ -126,6 +132,16 @@ export function createToolbarIcon(name: ToolbarIconName, className = 'toolbar-ic
       break;
     case 'check':
       addChild(svg, 'polyline', { points: '20 6 9 17 4 12' });
+      break;
+    case 'close':
+      addChild(svg, 'path', { d: 'M18 6L6 18' });
+      addChild(svg, 'path', { d: 'M6 6l12 12' });
+      break;
+    case 'chevron-up':
+      addChild(svg, 'polyline', { points: '18 15 12 9 6 15' });
+      break;
+    case 'chevron-down':
+      addChild(svg, 'polyline', { points: '6 9 12 15 18 9' });
       break;
   }
 

@@ -773,6 +773,49 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
     }
   });
 
+  test('a touch swipe scrolls the Reading settings AI tab inside the bottom sheet at 390x844', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 390, height: 844 },
+      hasTouch: true,
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await uploadAndOpenBook(page, buildNarrowTestEpub());
+
+      await openReadingSettings(page);
+      await page.getByRole('tab', { name: 'AI' }).click();
+      const content = page.locator('#reader-bottom-sheet-content');
+      await expect(page.locator('#settings-tabpanel-ai')).toBeVisible();
+
+      // The sheet must be the one scroller: no nested box may trap the swipe.
+      const overflow = await content.evaluate((el) => el.scrollHeight - el.clientHeight);
+      expect(overflow).toBeGreaterThan(0);
+
+      // Drag a finger up through the middle of the sheet with raw touch events.
+      const box = (await content.boundingBox())!;
+      const x = Math.round(box.x + box.width / 2);
+      const startY = Math.round(box.y + box.height * 0.8);
+      const endY = Math.round(box.y + box.height * 0.2);
+      const cdp = await context.newCDPSession(page);
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y: startY }] });
+      for (let y = startY - 20; y >= endY; y -= 20) {
+        await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x, y }] });
+      }
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+      await expect.poll(() => content.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('all side panels open as modal bottom sheets with inert background, expand/close, swipe-down, and focus return', async ({
     browser,
   }, testInfo) => {

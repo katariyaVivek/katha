@@ -113,6 +113,25 @@ function createAiBadge(srContext: string): HTMLSpanElement {
   return badge;
 }
 
+
+/**
+ * The offline summary opens with "Also called X." The card already lists every
+ * alias under "Other names", so the card drops that sentence instead of saying
+ * the same names twice. AI and reader-written descriptions are left as they are.
+ */
+function withoutAliasSentence(character: {
+  readonly descriptionSoFar?: string;
+  readonly descriptionSource?: string;
+  readonly aliases: readonly string[];
+}): string {
+  const text = character.descriptionSoFar ?? '';
+  if ((character.descriptionSource ?? 'rules') !== 'rules' || character.aliases.length === 0) {
+    return text;
+  }
+  const trimmed = text.replace(/^Also called .*?\.\s+(?=Mentioned )/, '');
+  return trimmed.length > 0 ? trimmed : text;
+}
+
 export function formatWhosWhoAiStatus(state: WhosWhoAiStatusState): string {
   const reqWord = state.requestCount === 1 ? 'request' : 'requests';
   if (state.enabled) {
@@ -2086,7 +2105,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           editedBadge.textContent = 'Edited';
           descEl.append(editedBadge, document.createTextNode(' '));
         }
-        descEl.append(document.createTextNode(character.descriptionSoFar));
+        descEl.append(document.createTextNode(withoutAliasSentence(character)));
         descBlock.append(descEl);
 
         if (character.descriptionSource === 'ai' || character.descriptionSource === 'user') {
