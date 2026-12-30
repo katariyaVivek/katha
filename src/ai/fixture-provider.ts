@@ -86,7 +86,7 @@ function validateSpeakerSuggestion(value: unknown, index: number): AiSpeakerSugg
   if (record.characterId !== null && typeof record.characterId !== 'string') {
     throw new Error(`Invalid AI speaker suggestion at index ${index}: characterId must be a string or null.`);
   }
-  if (record.confidence !== undefined && !isConfidence(record.confidence)) {
+  if (record.confidence !== undefined && record.confidence !== null && !isConfidence(record.confidence)) {
     throw new Error(`Invalid AI speaker suggestion at index ${index}: confidence must be high, medium, or low.`);
   }
   if (
@@ -105,12 +105,16 @@ function validateSpeakerSuggestion(value: unknown, index: number): AiSpeakerSugg
       `Invalid AI speaker suggestion at index ${index}: addresseeCharacterId must be a string or null.`,
     );
   }
-  if (record.addresseeConfidence !== undefined && !isConfidence(record.addresseeConfidence)) {
+  if (
+    record.addresseeConfidence !== undefined &&
+    record.addresseeConfidence !== null &&
+    !isConfidence(record.addresseeConfidence)
+  ) {
     throw new Error(
       `Invalid AI speaker suggestion at index ${index}: addresseeConfidence must be high, medium, or low.`,
     );
   }
-  if (record.rationale !== undefined && typeof record.rationale !== 'string') {
+  if (record.rationale !== undefined && record.rationale !== null && typeof record.rationale !== 'string') {
     throw new Error(`Invalid AI speaker suggestion at index ${index}: rationale must be a string.`);
   }
 
@@ -118,15 +122,15 @@ function validateSpeakerSuggestion(value: unknown, index: number): AiSpeakerSugg
     quoteId: record.quoteId,
     speaker: record.speaker,
     characterId: record.characterId,
-    ...(record.confidence !== undefined ? { confidence: record.confidence } : {}),
+    ...(record.confidence !== undefined && record.confidence !== null ? { confidence: record.confidence } : {}),
     ...(record.addressee !== undefined ? { addressee: record.addressee } : {}),
     ...(record.addresseeCharacterId !== undefined
       ? { addresseeCharacterId: record.addresseeCharacterId }
       : {}),
-    ...(record.addresseeConfidence !== undefined
+    ...(record.addresseeConfidence !== undefined && record.addresseeConfidence !== null
       ? { addresseeConfidence: record.addresseeConfidence }
       : {}),
-    ...(record.rationale !== undefined ? { rationale: record.rationale } : {}),
+    ...(record.rationale !== undefined && record.rationale !== null ? { rationale: record.rationale } : {}),
   };
 }
 
@@ -143,11 +147,16 @@ function validateCharacterSuggestion(value: unknown, index: number): AiCharacter
   }
   if (
     record.aliases !== undefined &&
+    record.aliases !== null &&
     (!Array.isArray(record.aliases) || !record.aliases.every((alias) => typeof alias === 'string'))
   ) {
     throw new Error(`Invalid AI character suggestion at index ${index}: aliases must be an array of strings.`);
   }
-  if (record.descriptionSoFar !== undefined && typeof record.descriptionSoFar !== 'string') {
+  if (
+    record.descriptionSoFar !== undefined &&
+    record.descriptionSoFar !== null &&
+    typeof record.descriptionSoFar !== 'string'
+  ) {
     throw new Error(`Invalid AI character suggestion at index ${index}: descriptionSoFar must be a string.`);
   }
   if (
@@ -172,8 +181,10 @@ function validateCharacterSuggestion(value: unknown, index: number): AiCharacter
   return {
     characterId: record.characterId,
     mainName: record.mainName,
-    ...(record.aliases !== undefined ? { aliases: [...record.aliases] } : {}),
-    ...(record.descriptionSoFar !== undefined ? { descriptionSoFar: record.descriptionSoFar } : {}),
+    ...(record.aliases !== undefined && record.aliases !== null ? { aliases: [...record.aliases] } : {}),
+    ...(record.descriptionSoFar !== undefined && record.descriptionSoFar !== null
+      ? { descriptionSoFar: record.descriptionSoFar }
+      : {}),
     ...(record.mergeWithCharacterId !== undefined ? { mergeWithCharacterId: record.mergeWithCharacterId } : {}),
     ...(record.splitFromCharacterId !== undefined ? { splitFromCharacterId: record.splitFromCharacterId } : {}),
   };

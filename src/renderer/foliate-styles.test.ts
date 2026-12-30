@@ -574,12 +574,25 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
       /body\[data-katha-horizontal-tb="true"\]\s*pre:not\(\[data-katha-non-horizontal="true"\]\)\s*:is\(code,\s*samp,\s*kbd\):not\(\[data-katha-non-horizontal="true"\]\)\s*\{\s*white-space:\s*pre-wrap !important;\s*overflow-wrap:\s*anywhere;\s*\}/,
     );
 
+    expect(css).toMatch(
+      /body\[data-katha-horizontal-tb="true"\]\s*math\[display="block"\]:not\(\[data-katha-non-horizontal="true"\]\)\s*\{\s*max-width:\s*100%;\s*box-sizing:\s*border-box;\s*overflow-x:\s*auto;\s*\}/,
+    );
+
+    expect(css).toMatch(
+      /body\[data-katha-horizontal-tb="true"\]\s*math:not\(\[display="block"\]\):not\(\[data-katha-non-horizontal="true"\]\)\s*\{\s*max-width:\s*100%;\s*box-sizing:\s*border-box;\s*overflow-x:\s*auto;\s*\}/,
+    );
+
+    // Do not clip tall MathML fractions, radicals, or superscripts vertically
+    expect(css).not.toMatch(/math[^{]*\{[^}]*overflow-y:\s*hidden/);
+
     // Keep table display semantics intact (no display: block override on tables)
     expect(css).not.toMatch(/table[^{]*\{[^}]*display:\s*block/);
 
     // Fixed-layout content styles remain untouched
     expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('data-katha-horizontal-tb');
     expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('pre-wrap');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('math[display="block"]');
+    expect(FIXED_LAYOUT_CONTENT_STYLES).not.toContain('overflow-x: auto');
   });
 
   it('parameterizes buildFixedLayoutContentStyles for default, blue, green, and none across normal and forced-colors modes', () => {
