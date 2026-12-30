@@ -1218,34 +1218,68 @@ function chooseClusterMainName(cluster: CharacterCluster): string {
   for (const entry of cluster.surfaceCounts.values()) {
     if (entry.count < CORROBORATED_SURFACE_MIN_COUNT) continue;
     let tier = 0;
-    if (entry.hasFullName && !entry.hasTitle && entry.wordCount === 2) {
+    if (entry.hasFullName && !entry.hasTitle && entry.wordCount >= 2 && entry.wordCount <= 3) {
       const entryWords = entry.display.toLowerCase().split(' ');
       const firstWord = entryWords[0] ?? '';
-      const secondWord = entryWords[1] ?? '';
-      if (isVocativeLeadIn(firstWord) || STOPWORDS.has(firstWord)) continue;
+      const lastWord = entryWords[entryWords.length - 1] ?? '';
+      if (isVocativeLeadIn(firstWord) || EPITHET_ADJECTIVES.has(firstWord) || STOPWORDS.has(firstWord)) continue;
+      if (
+        entry.wordCount === 3 &&
+        (STOPWORDS.has(entryWords[1] ?? '') || isVocativeLeadIn(entryWords[1] ?? ''))
+      ) {
+        continue;
+      }
       const knownGiven = isKnownGivenWord(firstWord);
       if (!isBareSurname && !isTitledSurname && !freqBest.isRolePhrase) {
         if (firstWord !== freqLower) continue;
-        if (entry.count < 3 || !knownGiven) continue;
+        if (!knownGiven) continue;
+        if (entry.count < 3) {
+          if (cluster.givens.size > 1) continue;
+          let hasOtherSurnameSurface = false;
+          for (const other of cluster.surfaceCounts.values()) {
+            if (other === entry) continue;
+            const otherWords = other.display.toLowerCase().split(' ');
+            if (otherWords[otherWords.length - 1] === lastWord) {
+              hasOtherSurnameSurface = true;
+              break;
+            }
+          }
+          if (!hasOtherSurnameSurface) continue;
+        }
       } else if (isBareSurname) {
-        if (secondWord !== freqLower) continue;
+        if (lastWord !== freqLower) continue;
         if (cluster.givens.size > 1) continue;
-        if (entry.count < 4 && entry.firstOrder >= freqBest.firstOrder) continue;
+        const standaloneGivenCount = cluster.surfaceCounts.get(firstWord)?.count ?? 0;
+        if (entry.count < 4 && entry.firstOrder >= freqBest.firstOrder && standaloneGivenCount < 2) continue;
       } else if (isTitledSurname) {
-        if (secondWord !== freqLastWord) continue;
+        if (lastWord !== freqLastWord) continue;
         if (cluster.givens.size > 1) continue;
-        if (!knownGiven || entry.firstOrder >= freqBest.firstOrder) continue;
+        const standaloneGivenCount = cluster.surfaceCounts.get(firstWord)?.count ?? 0;
+        if (!knownGiven && standaloneGivenCount < 2 && entry.count < 3) continue;
+        if (entry.count < 3 && entry.firstOrder >= freqBest.firstOrder && standaloneGivenCount < 2) continue;
       } else {
         if (!knownGiven && entry.count < 3) continue;
       }
-      tier = 2;
+      tier = entry.wordCount === 2 ? 3 : 2;
     } else if (
       freqBest.isRolePhrase &&
       entry.hasTitle &&
-      !entry.hasFullName &&
-      entry.count * 5 >= freqBest.count
+      !entry.hasFullName
     ) {
       tier = 1;
+    } else if (
+      isBareSurname &&
+      entry.hasTitle &&
+      !entry.hasFullName &&
+      cluster.givens.size <= 1 &&
+      entry.firstOrder < freqBest.firstOrder &&
+      entry.count * 2 >= freqBest.count
+    ) {
+      const entryWords = entry.display.toLowerCase().split(' ');
+      const lastWord = entryWords[entryWords.length - 1] ?? '';
+      if (lastWord === freqLower) {
+        tier = 1;
+      }
     }
     if (tier === 0) continue;
     if (
