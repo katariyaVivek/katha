@@ -598,7 +598,7 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
     expect(floatingBarCheck.barContainsHint).toBe(false);
     expect(floatingBarCheck.barVisibleText).not.toMatch(/API key|Reading settings/i);
     expect(floatingBarCheck.describedBy).toBe('illustrate-scene-hint');
-    expect(floatingBarCheck.resolvedHintText).toMatch(/Configure an image API key in Reading settings/i);
+    expect(floatingBarCheck.resolvedHintText).toMatch(/Add an image API key in Reading settings/i);
 
     // Opening More menu on mobile shows the visible inline disabled hint and tapping disabled item announces it
     await openMoreMenu(page);
@@ -606,7 +606,7 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
     await page.locator('#illustrate-scene-button').click({ force: true });
     await expect(page.locator('#reader-more-menu')).toBeVisible();
     await expect(page.locator('#status-region')).toContainText(
-      /Configure an image API key in Reading settings under AI and Illustrations/i,
+      /Add an image API key in Reading settings, AI tab/i,
     );
   });
 

@@ -875,7 +875,7 @@ describe('ReaderToolbar illustrate scene disabled hint and busy state', () => {
     expect(button.getAttribute('aria-busy')).toBeNull();
     expect(button.textContent).toBe('Illustrate this scene');
     expect(button.getAttribute('title')).toMatch(/Reading settings/i);
-    expect(button.getAttribute('title')).toMatch(/AI and Illustrations/i);
+    expect(button.getAttribute('title')).toMatch(/AI tab/i);
     expect(button.getAttribute('aria-describedby')).toBe('illustrate-scene-hint');
     expect(hint.className).toBe('visually-hidden');
     expect(hint.hidden).toBe(false);

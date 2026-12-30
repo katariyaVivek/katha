@@ -2,9 +2,11 @@
  * Modal bottom sheet container for narrow viewports (< 700px wide or short landscape).
  *
  * Hosts an existing side panel / settings view inside a `role="dialog"` `aria-modal="true"`
- * sheet with a visible drag handle, Expand/Collapse and Close buttons, swipe-down to close,
+ * sheet with a visible drag handle, icon Expand/Collapse and Close buttons, swipe-down to close,
  * Tab focus trapping, and `inert` background management.
  */
+
+import { createToolbarIcon } from './icons';
 
 export interface BottomSheetOptions {
   readonly getBackgroundElements: () => readonly (HTMLElement | null | undefined)[];
@@ -119,14 +121,14 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
   expandButton.className = 'button bottom-sheet-expand';
   expandButton.setAttribute('aria-expanded', 'false');
   expandButton.setAttribute('aria-label', 'Expand sheet');
-  expandButton.textContent = 'Expand';
+  expandButton.append(createToolbarIcon('chevron-up'));
 
   const closeButton = document.createElement('button');
   closeButton.id = 'bottom-sheet-close';
   closeButton.type = 'button';
   closeButton.className = 'button bottom-sheet-close';
   closeButton.setAttribute('aria-label', 'Close');
-  closeButton.textContent = 'Close';
+  closeButton.append(createToolbarIcon('close'));
 
   actions.append(expandButton, closeButton);
   chrome.append(handle, actions);
@@ -142,7 +144,7 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
     root.classList.toggle('is-expanded', expanded);
     expandButton.setAttribute('aria-expanded', String(expanded));
     expandButton.setAttribute('aria-label', expanded ? 'Half sheet height' : 'Expand sheet');
-    expandButton.textContent = expanded ? 'Half' : 'Expand';
+    expandButton.replaceChildren(createToolbarIcon(expanded ? 'chevron-down' : 'chevron-up'));
   };
 
   expandButton.addEventListener('click', () => {

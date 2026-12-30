@@ -1398,28 +1398,28 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       await expect(illustrateButton).toHaveText('Illustrate this scene');
       await expect(illustrateButton).toHaveAttribute(
         'title',
-        /Configure an image API key in Reading settings under AI and Illustrations/i,
+        /Add an image API key in Reading settings, AI tab/i,
       );
       await expect(illustrateButton).toHaveAttribute('aria-describedby', 'illustrate-scene-hint');
       await expect(page.locator('#illustrate-scene-hint')).toContainText(
-        /Configure an image API key in Reading settings under AI and Illustrations/i,
+        /Add an image API key in Reading settings, AI tab/i,
       );
       await expect(inlineHint).toBeVisible();
       await expect(inlineHint).toContainText(
-        /Configure an image API key in Reading settings under AI and Illustrations/i,
+        /Add an image API key in Reading settings, AI tab/i,
       );
 
       // Activating disabled illustrate button via click or keyboard announces guidance without closing menu
       await illustrateButton.click({ force: true });
       await expect(page.locator('#reader-more-menu')).toBeVisible();
       await expect(page.locator('#status-region')).toContainText(
-        /Configure an image API key in Reading settings under AI and Illustrations/i,
+        /Add an image API key in Reading settings, AI tab/i,
       );
       await illustrateButton.focus();
       await page.keyboard.press('Enter');
       await expect(page.locator('#reader-more-menu')).toBeVisible();
       await expect(page.locator('#status-region')).toContainText(
-        /Configure an image API key in Reading settings under AI and Illustrations/i,
+        /Add an image API key in Reading settings, AI tab/i,
       );
 
       await runAxeScan(page, testInfo, 'More menu with disabled illustrate button hint');
