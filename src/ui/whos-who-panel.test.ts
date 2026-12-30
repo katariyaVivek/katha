@@ -1,5 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { WhosWhoCharacter } from '../analysis/whos-who';
+import {
+  buildWhosWhoFamilyTreeFromCharacters,
+  type WhosWhoCharacter,
+} from '../analysis/whos-who';
 import { createWhosWhoPanel, formatWhosWhoAiStatus, formatWhosWhoCount } from './whos-who-panel';
 
 interface StubNode {
@@ -2056,5 +2059,138 @@ describe("Who's who panel", () => {
     expect(aiStatusEl.attributes['aria-live']).toBe('polite');
     expect(loadingEl.hidden).toBe(false);
     expect(aiStatusEl.hidden).toBe(false);
+  });
+
+  it('moves keyboard focus to listTab when hiding a focused familyTab while visible, but does not steal focus when hidden', () => {
+    const dom = installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const root = panel.root as unknown as StubElement;
+    const listTab = findElementsByTag(root, 'BUTTON').find((el) => el.id === 'whos-who-tab-list')!;
+    const familyTab = findElementsByTag(root, 'BUTTON').find((el) => el.id === 'whos-who-tab-family')!;
+
+    const familyChars: WhosWhoCharacter[] = [
+      {
+        id: 'char-1',
+        mainName: 'Maren Halstead',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 120,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Harbor' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 120, sectionTitle: 'Chapter 2: Lantern' },
+        relations: [
+          {
+            targetCharacterId: 'char-2',
+            targetName: 'Tessa Halstead',
+            kind: 'explicit',
+            label: 'mother of',
+            count: 1,
+            evidenceOffset: 55,
+            passage: { sectionIndex: 1, characterOffset: 55, sectionTitle: 'Chapter 2: Lantern' },
+          },
+        ],
+      },
+      {
+        id: 'char-2',
+        mainName: 'Tessa Halstead',
+        aliases: [],
+        firstAppearanceOffset: 50,
+        lastAppearanceOffset: 90,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 1, characterOffset: 50, sectionTitle: 'Chapter 2: Lantern' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 90, sectionTitle: 'Chapter 2: Lantern' },
+      },
+    ];
+
+    panel.setHidden(false);
+    panel.setCharacters(familyChars);
+    panel.setActiveTab('family', { focusTab: true });
+
+    expect(familyTab.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(familyTab);
+
+    // Hiding the focused Family tab while panel is visible moves focus to List tab
+    panel.setFamilyTree?.({ families: [] });
+    expect(familyTab.hidden).toBe(true);
+    expect(panel.getActiveTab()).toBe('list');
+    expect(listTab.attributes['aria-selected']).toBe('true');
+    expect(listTab.tabIndex).toBe(0);
+    expect(familyTab.attributes['aria-selected']).toBe('false');
+    expect(familyTab.tabIndex).toBe(-1);
+    expect(dom.getActiveElement()).toBe(listTab);
+
+    // When the panel itself is hidden, background updates must not call focus()
+    panel.setFamilyTree?.(buildWhosWhoFamilyTreeFromCharacters(familyChars));
+    panel.setActiveTab('family', { focusTab: true });
+    expect(dom.getActiveElement()).toBe(familyTab);
+
+    panel.setHidden(true);
+    panel.setFamilyTree?.({ families: [] });
+    expect(familyTab.hidden).toBe(true);
+    expect(panel.getActiveTab()).toBe('list');
+    expect(dom.getActiveElement()).not.toBe(listTab);
+  });
+
+  it('skips main-thread family tree build when setCharacters is called with deferFamilyTree: true, while still clearing on empty characters', () => {
+    installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const root = panel.root as unknown as StubElement;
+    const familyTab = findElementsByTag(root, 'BUTTON').find((el) => el.id === 'whos-who-tab-family')!;
+    const familyListEl = panel.familyList as unknown as StubElement;
+    const familySvgEl = panel.familySvg as unknown as StubElement;
+
+    const familyChars: WhosWhoCharacter[] = [
+      {
+        id: 'char-1',
+        mainName: 'Maren Halstead',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 120,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Harbor' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 120, sectionTitle: 'Chapter 2: Lantern' },
+        relations: [
+          {
+            targetCharacterId: 'char-2',
+            targetName: 'Tessa Halstead',
+            kind: 'explicit',
+            label: 'mother of',
+            count: 1,
+            evidenceOffset: 55,
+            passage: { sectionIndex: 1, characterOffset: 55, sectionTitle: 'Chapter 2: Lantern' },
+          },
+        ],
+      },
+      {
+        id: 'char-2',
+        mainName: 'Tessa Halstead',
+        aliases: [],
+        firstAppearanceOffset: 50,
+        lastAppearanceOffset: 90,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 1, characterOffset: 50, sectionTitle: 'Chapter 2: Lantern' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 90, sectionTitle: 'Chapter 2: Lantern' },
+      },
+    ];
+
+    panel.setHidden(false);
+    panel.setCharacters(familyChars, undefined, { deferFamilyTree: true });
+
+    // List view is rendered, but family tree build/render was deferred
+    expect((panel.list as unknown as StubElement).children.length).toBe(2);
+    expect(familyTab.hidden).toBe(true);
+    expect(familyListEl.children.length).toBe(0);
+    expect(familySvgEl.children.length).toBe(0);
+
+    // Caller then supplies the precomputed family tree
+    panel.setFamilyTree?.(buildWhosWhoFamilyTreeFromCharacters(familyChars));
+    expect(familyTab.hidden).toBe(false);
+    expect(familyListEl.children.length).toBe(1);
+
+    // Empty characters still clears the family view even when deferFamilyTree is true
+    panel.setCharacters([], undefined, { deferFamilyTree: true });
+    expect(familyTab.hidden).toBe(true);
+    expect(familyListEl.children.length).toBe(0);
+    expect(familySvgEl.children.length).toBe(0);
   });
 });

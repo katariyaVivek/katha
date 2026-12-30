@@ -3513,7 +3513,11 @@ describe('initKathaApp search coordination', () => {
       capturedReaderHandlers!.onWhosWhoOpen?.();
 
       await vi.waitFor(() => {
-        expect(whosWhoPanelMock.setCharacters).toHaveBeenCalledWith(cachedCharacters);
+        expect(whosWhoPanelMock.setCharacters).toHaveBeenCalledWith(
+          cachedCharacters,
+          undefined,
+          { deferFamilyTree: true },
+        );
         expect(whosWhoPanelMock.setTimeline).toHaveBeenCalledWith(cachedTimeline);
         expect(whosWhoPanelMock.setFamilyTree).toHaveBeenCalled();
       });

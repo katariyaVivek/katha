@@ -83,7 +83,7 @@ export interface LibraryStorageLimits {
   readonly maxTotalIllustrationBytes: number;
 }
 
-export const ANALYSIS_CACHE_VERSION = 5;
+export const ANALYSIS_CACHE_VERSION = 6;
 export const MAX_ANALYSIS_CACHE_ENTRIES_PER_BOOK = 24;
 
 /** Maximum allowed length (in UTF-16 code units) for persisted record and book identifiers. */

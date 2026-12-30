@@ -78,7 +78,11 @@ export interface WhosWhoPanel {
   setLoading(loading: boolean): void;
   setAiStatus?(state: WhosWhoAiStatusState): void;
   setPoliteAnnouncementsSuppressed?(suppressed: boolean): void;
-  setCharacters(characters: readonly WhosWhoCharacter[], activeCharacterId?: string | null): void;
+  setCharacters(
+    characters: readonly WhosWhoCharacter[],
+    activeCharacterId?: string | null,
+    options?: { readonly deferFamilyTree?: boolean },
+  ): void;
   setIllustrations?(illustrations: readonly StoredSceneIllustration[]): void;
   setFamilyTree?(tree: WhosWhoFamilyTree): void;
   setTimeline?(timeline: StoryTimeline): void;
@@ -830,6 +834,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     const hasFamilies = currentFamilyTree.families.length > 0;
     const hasTimeline = currentTimeline.chapters.length > 0;
 
+    const familyTabHadFocus =
+      !hasFamilies && typeof document !== 'undefined' && document.activeElement === familyTab;
     familyTab.hidden = !hasFamilies;
     if (activeTab === 'family' && !hasFamilies) {
       activeTab = 'list';
@@ -841,6 +847,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       const isSelected = activeTab === tab && !btn.hidden;
       btn.setAttribute('aria-selected', String(isSelected));
       btn.tabIndex = isSelected ? 0 : -1;
+    }
+
+    if (familyTabHadFocus && !root.hidden) {
+      getTabButton(activeTab).focus();
     }
 
     if (activeTab === 'timeline') {
@@ -2362,7 +2372,11 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     setTimeline(timeline: StoryTimeline): void {
       renderTimelineView(timeline);
     },
-    setCharacters(characters: readonly WhosWhoCharacter[], nextActiveId?: string | null): void {
+    setCharacters(
+      characters: readonly WhosWhoCharacter[],
+      nextActiveId?: string | null,
+      options?: { readonly deferFamilyTree?: boolean },
+    ): void {
       if (nextActiveId !== undefined) {
         updateActiveCharacterId(nextActiveId);
       }
@@ -2545,8 +2559,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
       renderListItems(characters);
       renderMapView(characters);
-      renderFamilyView(buildWhosWhoFamilyTreeFromCharacters(characters));
-      syncPanelVisibility();
+      if (!options?.deferFamilyTree) {
+        renderFamilyView(buildWhosWhoFamilyTreeFromCharacters(characters));
+        syncPanelVisibility();
+      }
       syncActiveRows();
 
       if (focusedTarget && !root.hidden) {
