@@ -414,6 +414,106 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     }
   });
 
+  it('honors blue and green read-aloud highlight styles in unthemed prefers-contrast: more light and dark blocks while preserving default and forced-colors', () => {
+    const cases = [
+      {
+        style: 'blue' as const,
+        light: {
+          highlightBg: '#bfdbfe',
+          highlightColor: '#0f172a',
+          highlightOutline: '#1d4ed8',
+          wordHighlightBg: '#60a5fa',
+          wordHighlightColor: '#000000',
+          wordHighlightOutline: '#1e3a8a',
+        },
+        dark: {
+          highlightBg: '#1e3a8a',
+          highlightColor: '#ffffff',
+          highlightOutline: '#93c5fd',
+          wordHighlightBg: '#60a5fa',
+          wordHighlightColor: '#000000',
+          wordHighlightOutline: '#ffffff',
+        },
+      },
+      {
+        style: 'green' as const,
+        light: {
+          highlightBg: '#bbf7d0',
+          highlightColor: '#052e16',
+          highlightOutline: '#15803d',
+          wordHighlightBg: '#4ade80',
+          wordHighlightColor: '#000000',
+          wordHighlightOutline: '#14532d',
+        },
+        dark: {
+          highlightBg: '#14532d',
+          highlightColor: '#ffffff',
+          highlightOutline: '#86efac',
+          wordHighlightBg: '#4ade80',
+          wordHighlightColor: '#000000',
+          wordHighlightOutline: '#ffffff',
+        },
+      },
+    ];
+
+    for (const { style, light, dark } of cases) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, undefined, style);
+      const lightContrastIdx = css.indexOf('@media (prefers-contrast: more) {');
+      const darkContrastIdx = css.indexOf('@media (prefers-contrast: more) and (prefers-color-scheme: dark)');
+      const forcedColorsIdx = css.indexOf('@media (forced-colors: active)');
+
+      expect(lightContrastIdx).toBeGreaterThan(-1);
+      expect(darkContrastIdx).toBeGreaterThan(lightContrastIdx);
+      expect(forcedColorsIdx).toBeGreaterThan(darkContrastIdx);
+
+      const lightContrastSection = css.slice(lightContrastIdx, darkContrastIdx);
+      const darkContrastSection = css.slice(darkContrastIdx, forcedColorsIdx);
+      const forcedColorsSection = css.slice(forcedColorsIdx);
+
+      // Light prefers-contrast: more emits light override colors and never #ffea00
+      expect(lightContrastSection).toContain(`background-color: ${light.highlightBg} !important;`);
+      expect(lightContrastSection).toContain(`color: ${light.highlightColor} !important;`);
+      expect(lightContrastSection).toContain(`outline: 2px solid ${light.highlightOutline} !important;`);
+      expect(lightContrastSection).toContain(`background-color: ${light.wordHighlightBg} !important;`);
+      expect(lightContrastSection).toContain(`color: ${light.wordHighlightColor} !important;`);
+      expect(lightContrastSection).toContain(`outline: 2px solid ${light.wordHighlightOutline} !important;`);
+      expect(lightContrastSection).not.toContain('#ffea00');
+
+      // Dark prefers-contrast: more emits dark override colors and never #ffea00 for highlights
+      expect(darkContrastSection).toContain(`background-color: ${dark.highlightBg} !important;`);
+      expect(darkContrastSection).toContain(`color: ${dark.highlightColor} !important;`);
+      expect(darkContrastSection).toContain(`outline: 2px solid ${dark.highlightOutline} !important;`);
+      expect(darkContrastSection).toContain(`background-color: ${dark.wordHighlightBg} !important;`);
+      expect(darkContrastSection).toContain(`color: ${dark.wordHighlightColor} !important;`);
+      expect(darkContrastSection).toContain(`outline: 2px solid ${dark.wordHighlightOutline} !important;`);
+      expect(darkContrastSection).not.toContain('background-color: #ffea00 !important;');
+
+      // Forced-colors continues to apply system Highlight and HighlightText colors
+      expect(forcedColorsSection).toContain('background-color: Highlight !important;');
+      expect(forcedColorsSection).toContain('color: HighlightText !important;');
+    }
+
+    // Default style still preserves #ffea00 highlights and light/dark outlines in prefers-contrast: more
+    const defaultCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, undefined, 'default');
+    const defaultLightIdx = defaultCss.indexOf('@media (prefers-contrast: more) {');
+    const defaultDarkIdx = defaultCss.indexOf('@media (prefers-contrast: more) and (prefers-color-scheme: dark)');
+    const defaultForcedIdx = defaultCss.indexOf('@media (forced-colors: active)');
+    const defaultLightSection = defaultCss.slice(defaultLightIdx, defaultDarkIdx);
+    const defaultDarkSection = defaultCss.slice(defaultDarkIdx, defaultForcedIdx);
+    const defaultForcedSection = defaultCss.slice(defaultForcedIdx);
+
+    expect(defaultLightSection).toContain('background-color: #ffea00 !important;');
+    expect(defaultLightSection).toContain('outline: 2px solid #000000 !important;');
+    expect(defaultLightSection).toContain('background-color: #ffffff !important;');
+
+    expect(defaultDarkSection).toContain('background-color: #ffea00 !important;');
+    expect(defaultDarkSection).toContain('outline: 2px solid #ffffff !important;');
+    expect(defaultDarkSection).toContain('background-color: #ffffff !important;');
+
+    expect(defaultForcedSection).toContain('background-color: Highlight !important;');
+    expect(defaultForcedSection).toContain('color: HighlightText !important;');
+  });
+
   it('overrides character name focus outlines inside active read-aloud highlights for high-contrast, prefers-contrast: more dark, and word highlights', () => {
     const hcCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, 'high-contrast');
     const hcForcedIdx = hcCss.indexOf('@media (forced-colors: active)');
