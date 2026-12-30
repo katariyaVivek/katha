@@ -11,12 +11,14 @@ import {
   ADDRESSEE_ACTION_VERBS,
   ADDRESSEE_PREPOSITIONS,
   ADDRESSEE_SPEECH_VERBS,
+  GENERIC_DEMOGRAPHIC_NOUNS,
   MOTION_SPATIAL_WORDS,
   NON_TERMINAL_ABBREVIATIONS,
   PERSON_SIGNAL_VERBS,
   PHRASAL_SPEECH_VERBS,
   PREPOSITIONS_BLOCKING_SUBJECT,
   REPLY_SPEECH_VERBS,
+  ROLE_ADJECTIVES,
   SPEECH_VERBS,
   VOCATIVE_LEAD_INS,
   type InferredGender,
@@ -48,6 +50,12 @@ type ClauseItem =
   | {
       readonly kind: 'pronoun';
       readonly pronoun: 'he' | 'she' | 'i';
+      readonly start: number;
+      readonly end: number;
+    }
+  | {
+      readonly kind: 'demographic';
+      readonly pronoun: 'he' | 'she';
       readonly start: number;
       readonly end: number;
     }
@@ -647,7 +655,42 @@ function tokenizeClause(
     upgraded.push(item);
   }
 
-  return upgraded;
+  // Recognize unpromoted gendered demographic phrases ("the man", "the old man", "the little girl")
+  // as gendered anaphoric clause items without treating them as standalone character mentions.
+  const resolved: ClauseItem[] = [];
+  for (let idx = 0; idx < upgraded.length; idx += 1) {
+    const item = upgraded[idx]!;
+    if (item.kind === 'word' && item.lower === 'the') {
+      let cursor = idx + 1;
+      let adjCount = 0;
+      while (cursor < upgraded.length && adjCount < 2) {
+        const candidate = upgraded[cursor]!;
+        if (candidate.kind === 'word' && ROLE_ADJECTIVES.has(candidate.lower)) {
+          cursor += 1;
+          adjCount += 1;
+        } else {
+          break;
+        }
+      }
+      const nounItem = upgraded[cursor];
+      if (nounItem !== undefined && nounItem.kind === 'word') {
+        const gender = GENERIC_DEMOGRAPHIC_NOUNS.get(nounItem.lower);
+        if (gender === 'male' || gender === 'female') {
+          resolved.push({
+            kind: 'demographic',
+            pronoun: gender === 'male' ? 'he' : 'she',
+            start: item.start,
+            end: nounItem.end,
+          });
+          idx = cursor;
+          continue;
+        }
+      }
+    }
+    resolved.push(item);
+  }
+
+  return resolved;
 }
 
 const OBJECT_HER_FOLLOWERS: ReadonlySet<string> = new Set([
@@ -955,7 +998,10 @@ function parseExplicitTagFromItems(
         subjMention = (cur as Extract<ClauseItem, { kind: 'mention' }>).clusterIndex;
         break;
       }
-      if (cur.kind === 'pronoun' && !isPrecededByBlockingPrep(items, j)) {
+      if (
+        (cur.kind === 'pronoun' || cur.kind === 'demographic') &&
+        !isPrecededByBlockingPrep(items, j)
+      ) {
         subjPronoun = cur.pronoun;
         break;
       }
@@ -1005,7 +1051,7 @@ function parseExplicitTagFromItems(
         }
         break;
       }
-      if (cur.kind === 'pronoun') {
+      if (cur.kind === 'pronoun' || cur.kind === 'demographic') {
         const addressee = extractAddresseeFromClause(items, vIdx, null, clusters, windowEnd);
         return {
           speakerClusterIndex: null,
@@ -1207,8 +1253,9 @@ function parseActionBeat(
           subjectCluster = cIdx;
         }
       } else if (
-        cur.kind === 'pronoun' &&
-        (cur.pronoun === 'he' || cur.pronoun === 'she' || cur.pronoun === 'i') &&
+        ((cur.kind === 'pronoun' &&
+          (cur.pronoun === 'he' || cur.pronoun === 'she' || cur.pronoun === 'i')) ||
+          cur.kind === 'demographic') &&
         !isPrecededByBlockingPrep(targetSentence, i)
       ) {
         subjectPronoun = cur.pronoun;
@@ -2067,9 +2114,18 @@ export function attributeQuotationsWithPairs(
         } else if (tag.speakerPronoun !== null) {
           explicitPronoun = tag.speakerPronoun;
           const prItem = postItemsCache.find(
-            (it) => it.kind === 'pronoun' && it.pronoun === tag.speakerPronoun,
+            (it) =>
+              (it.kind === 'pronoun' || it.kind === 'demographic') &&
+              it.pronoun === tag.speakerPronoun,
           );
-          speakerEvidenceOffset = Math.max(speakerEvidenceOffset, prItem?.start ?? postStart);
+          speakerEvidenceOffset = Math.max(
+            speakerEvidenceOffset,
+            prItem
+              ? prItem.kind === 'demographic'
+                ? Math.max(prItem.start, prItem.end - 1)
+                : prItem.start
+              : postStart,
+          );
         }
         if (tag.addresseePronoun === 'me') {
           addressedToMe = true;
@@ -2262,9 +2318,18 @@ export function attributeQuotationsWithPairs(
           } else if (beat.speakerPronoun !== null) {
             beatPronoun = beat.speakerPronoun;
             const prItem = postItemsCache.find(
-              (it) => it.kind === 'pronoun' && it.pronoun === beat.speakerPronoun,
+              (it) =>
+                (it.kind === 'pronoun' || it.kind === 'demographic') &&
+                it.pronoun === beat.speakerPronoun,
             );
-            speakerEvidenceOffset = Math.max(speakerEvidenceOffset, prItem?.start ?? postStart);
+            speakerEvidenceOffset = Math.max(
+              speakerEvidenceOffset,
+              prItem
+                ? prItem.kind === 'demographic'
+                  ? Math.max(prItem.start, prItem.end - 1)
+                  : prItem.start
+                : postStart,
+            );
           }
           if (beat.addresseePronoun === 'me') {
             addressedToMe = true;

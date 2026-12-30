@@ -9,6 +9,7 @@ import {
   canonicalizeTitle,
   FEMALE_GIVEN_NAMES,
   FUNCTION_STOPWORDS,
+  GENERIC_DEMOGRAPHIC_NOUNS,
   GENERIC_ROLE_NOUNS,
   getDiminutiveEquivalents,
   GIVEN_NAME_COMPATIBLE_TITLES,
@@ -1321,6 +1322,33 @@ function isKnownGivenWord(word: string | null): boolean {
   return MALE_GIVEN_NAMES.has(word) || FEMALE_GIVEN_NAMES.has(word);
 }
 
+function isPureDemographicCluster(cluster: CharacterCluster): boolean {
+  if (cluster.rolePhrases.size === 0 || cluster.titles.size > 0) return false;
+  for (const phrase of cluster.rolePhrases) {
+    const parts = phrase.split(' ');
+    const head = parts[parts.length - 1] ?? '';
+    if (!GENERIC_DEMOGRAPHIC_NOUNS.has(head)) return false;
+  }
+  return true;
+}
+
+function hasCapitalizedDemographicEpithet(cluster: CharacterCluster): boolean {
+  for (const entry of cluster.surfaceCounts.values()) {
+    if (!entry.isRolePhrase || entry.wordCount < 3) continue;
+    const words = entry.display.split(' ');
+    if (words.length < 3 || (words[0]?.toLowerCase() ?? '') !== 'the') continue;
+    let allCapitalized = true;
+    for (let k = 1; k < words.length; k += 1) {
+      if (!UPPER_START_RE.test(words[k] ?? '')) {
+        allCapitalized = false;
+        break;
+      }
+    }
+    if (allCapitalized) return true;
+  }
+  return false;
+}
+
 function shouldPromoteCluster(cluster: CharacterCluster): boolean {
   if (cluster.promoted) return false;
 
@@ -1378,6 +1406,9 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
   // Capitalized role titles ("the Colonel", "the Duchess") with repeated strictly non-spatial
   // mentions or a person-signal verb are also treated as named role characters.
   if (isPureRoleCluster) {
+    if (isPureDemographicCluster(cluster) && !hasCapitalizedDemographicEpithet(cluster)) {
+      return false;
+    }
     if (cluster.speechVerbCount >= 1) {
       return true;
     }
@@ -2901,6 +2932,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                 isValidNameToken(cur) &&
                 (!STOPWORDS.has(cur.lower) ||
                   GENERIC_ROLE_NOUNS.has(cur.lower) ||
+                  GENERIC_DEMOGRAPHIC_NOUNS.has(cur.lower) ||
                   HONORIFIC_GROUPS.has(cur.lower))
               ) {
                 roleWords.push(cur.base);
@@ -2911,7 +2943,10 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             }
 
             const lastLower = roleWords[roleWords.length - 1]!.toLowerCase();
-            const isKnownRole = hasPeerageOf || isKnownRoleNoun(lastLower);
+            const isKnownRole =
+              hasPeerageOf ||
+              isKnownRoleNoun(lastLower) ||
+              (roleWords.length >= 2 && GENERIC_DEMOGRAPHIC_NOUNS.has(lastLower));
             const hasSpeechVerb =
               isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE);
             const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, endIdx);
@@ -2947,10 +2982,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             }
           }
 
-          // "said the doctor", "the boy walked", "the old man said"
+          // "said the doctor", "the gardener walked" (generic demographic phrases like "the man" / "the old man" are resolved as anaphora in quotations.ts)
           if (!next.isCapitalized && !next.isAllCaps) {
             if (
               isKnownRoleNoun(next.lower) &&
+              !GENERIC_DEMOGRAPHIC_NOUNS.has(next.lower) &&
               (isPrevTokenSpeechVerb(tokens, i) || isNextTokenRoleVerb(tokens, i + 2))
             ) {
               const hasSpeechVerb =
@@ -2989,6 +3025,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                 !roleTok.isCapitalized &&
                 !roleTok.isAllCaps &&
                 isKnownRoleNoun(roleTok.lower) &&
+                !GENERIC_DEMOGRAPHIC_NOUNS.has(roleTok.lower) &&
                 (isPrevTokenSpeechVerb(tokens, i) || isNextTokenRoleVerb(tokens, i + 3))
               ) {
                 const hasSpeechVerb =
@@ -3065,6 +3102,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               isValidNameToken(cur) &&
               (!STOPWORDS.has(cur.lower) ||
                 GENERIC_ROLE_NOUNS.has(cur.lower) ||
+                GENERIC_DEMOGRAPHIC_NOUNS.has(cur.lower) ||
                 HONORIFIC_GROUPS.has(cur.lower))
             ) {
               roleWords.push(cur.base);
@@ -3074,7 +3112,10 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             }
           }
           const lastLower = roleWords[roleWords.length - 1]!.toLowerCase();
-          const isKnownRole = hasPeerageOf || isKnownRoleNoun(lastLower);
+          const isKnownRole =
+            hasPeerageOf ||
+            isKnownRoleNoun(lastLower) ||
+            (roleWords.length >= 2 && GENERIC_DEMOGRAPHIC_NOUNS.has(lastLower));
           const hasSpeechVerb = isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE);
           const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, endIdx);
           const hasRoleVerb = hasPersonSignalVerb || isNextTokenRoleVerb(tokens, endIdx);
@@ -3113,6 +3154,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         } else if (!next.isCapitalized && !next.isAllCaps) {
           if (
             isKnownRoleNoun(next.lower) &&
+            !GENERIC_DEMOGRAPHIC_NOUNS.has(next.lower) &&
             isNextTokenRoleVerb(tokens, i + 2)
           ) {
             const hasSpeechVerb = isNextTokenVerb(tokens, i + 2, SPEECH_VERBS_FOR_ROLE);
@@ -3149,6 +3191,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               !roleTok.isCapitalized &&
               !roleTok.isAllCaps &&
               isKnownRoleNoun(roleTok.lower) &&
+              !GENERIC_DEMOGRAPHIC_NOUNS.has(roleTok.lower) &&
               isNextTokenRoleVerb(tokens, i + 3)
             ) {
               const hasSpeechVerb = isNextTokenVerb(tokens, i + 3, SPEECH_VERBS_FOR_ROLE);

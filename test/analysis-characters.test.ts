@@ -1677,4 +1677,62 @@ describe('no-spoiler property for character discovery', () => {
       expect(match).toEqual(pChar);
     }
   });
+
+  it('blocks lowercase generic demographic phrases from standalone promotion while preserving specific roles and capitalized epithets', () => {
+    const seg1 = [
+      '"Watch the tide," said the man.',
+      '"Steady now," replied the old man.',
+      'The old man stepped onto the jetty and the man laughed.',
+      '"I see the lantern," murmured the girl.',
+      'The young woman nodded while the girl pointed across the bay.',
+      '"Follow me," called the old lady, and the old lady hurried indoors.',
+      '"Good evening," said the gentleman, and the gentleman bowed.',
+    ].join(' ');
+    const seg2 = [
+      ' Meanwhile, the gardener trimmed the hedge and the gardener spoke to the coachman.',
+      ' "Mind the gate," said the coachman.',
+      ' "Check the fever," said the doctor, and the doctor nodded calmly.',
+      ' Later, the Captain stood by the rail and the Captain signaled the crew.',
+      ' At midnight, the Masked Man entered the courtyard and "Stand back," said the Masked Man.',
+    ].join('');
+
+    const prefixChars = discoverCharacters(seg1);
+    const prefixNames = new Set(prefixChars.flatMap((c) => Array.from(allNamesOf(c))));
+    for (const noise of [
+      'the man',
+      'the old man',
+      'the girl',
+      'the young woman',
+      'the old lady',
+      'the gentleman',
+    ]) {
+      expect(prefixNames.has(noise)).toBe(false);
+    }
+
+    const fullChars = discoverCharacters(seg1 + seg2);
+    const fullNames = new Set(fullChars.flatMap((c) => Array.from(allNamesOf(c))));
+    for (const noise of [
+      'the man',
+      'the old man',
+      'the girl',
+      'the young woman',
+      'the old lady',
+      'the gentleman',
+    ]) {
+      expect(fullNames.has(noise)).toBe(false);
+    }
+
+    // Specific occupational roles, capitalized honorific titles, and capitalized epithets still promote
+    expect(fullNames.has('the gardener')).toBe(true);
+    expect(fullNames.has('the coachman')).toBe(true);
+    expect(fullNames.has('the doctor')).toBe(true);
+    expect(fullNames.has('the captain')).toBe(true);
+    expect(fullNames.has('the masked man')).toBe(true);
+
+    // Causal prefix invariance
+    for (const pChar of prefixChars) {
+      const match = fullChars.find((c) => c.id === pChar.id);
+      expect(match).toEqual(pChar);
+    }
+  });
 });
