@@ -55,7 +55,13 @@ export const DEFAULT_RETRY_MAX_RETRIES = 3;
 export const DEFAULT_RETRY_BASE_DELAY_MS = 2_000;
 export const DEFAULT_RETRY_MAX_DELAY_MS = 30_000;
 
-const RETRYABLE_ERROR_CODES = new Set(['RATE_LIMIT', 'OVERLOADED', 'TIMEOUT']);
+const RETRYABLE_ERROR_CODES = new Set([
+  'RATE_LIMIT',
+  'OVERLOADED',
+  'TIMEOUT',
+  'INVALID_RESPONSE',
+  'OFFLINE',
+]);
 
 function isRetryableAnthropicError(err) {
   return (
@@ -854,7 +860,26 @@ export function updateBaselineFromReplayedScores(options = {}) {
     );
   }
 
-  if (!aiAboveRuleOverall && !aiMapAboveRuleOverall) {
+  // Raise-only baseline update across every emitted AI metric:
+  // write any emitted metric that is missing from baseline or strictly higher,
+  // and never lower an existing baseline value.
+  const emittedMetrics = [...speakerMetrics, ...(hasMapMetrics ? mapMetrics : [])];
+  const updatedMetrics = [];
+  for (const metric of emittedMetrics) {
+    const nextValue = replayed[metric].value;
+    const prevEntry = baseline[metric];
+    if (!prevEntry || isBetter(nextValue, prevEntry.value, 'higher')) {
+      baseline[metric] = { value: nextValue, better: 'higher' };
+      updatedMetrics.push({
+        metric,
+        before: prevEntry ? prevEntry.value : null,
+        after: nextValue,
+      });
+    }
+  }
+
+  const updatedBaseline = updatedMetrics.length > 0;
+  if (!updatedBaseline && !aiAboveRuleOverall && !aiMapAboveRuleOverall) {
     const summaryMarkdown = [
       ...tableLines,
       `**Baseline not updated:** replayed \`pdnc.speakerAccuracy.ai\` (${aiOverall}) is not above the rule-based \`pdnc.speakerAccuracy\` (${ruleOverall})${hasMapMetrics ? ` and \`pdnc.mapEdgeAgreement.ai\` (${aiMapOverall}) is not above \`pdnc.mapEdgeAgreement\` (${ruleMapOverall})` : ''}. Left \`${baselinePath}\`, \`${scoresDocPath}\`, and \`${roadmapPath}\` unchanged.`,
@@ -880,26 +905,6 @@ export function updateBaselineFromReplayedScores(options = {}) {
     };
   }
 
-  // Raise-only baseline update: never lower an existing baseline score.
-  const metricsToRaise = [
-    ...(aiAboveRuleOverall ? speakerMetrics : []),
-    ...(aiMapAboveRuleOverall ? mapMetrics : []),
-  ];
-  const updatedMetrics = [];
-  for (const metric of metricsToRaise) {
-    const nextValue = replayed[metric].value;
-    const prevEntry = baseline[metric];
-    if (!prevEntry || isBetter(nextValue, prevEntry.value, 'higher')) {
-      baseline[metric] = { value: nextValue, better: 'higher' };
-      updatedMetrics.push({
-        metric,
-        before: prevEntry ? prevEntry.value : null,
-        after: nextValue,
-      });
-    }
-  }
-
-  const updatedBaseline = updatedMetrics.length > 0;
   if (updatedBaseline) {
     validateScoreMap(baseline, baselineFullPath);
     writeFileSync(baselineFullPath, JSON.stringify(baseline, null, 2) + '\n');
@@ -914,7 +919,7 @@ export function updateBaselineFromReplayedScores(options = {}) {
 
   let tickedRoadmap = false;
   const roadmapNotes = [];
-  if (isDefaultAnthropic && aiAboveRuleDev && aiAboveRuleHeldOut) {
+  if (isDefaultAnthropic && aiAboveRuleOverall && aiAboveRuleDev && aiAboveRuleHeldOut) {
     if (!existsSync(roadmapFullPath)) {
       throw new Error(`Missing roadmap file "${roadmapPath}".`);
     }

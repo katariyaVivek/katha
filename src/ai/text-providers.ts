@@ -452,12 +452,15 @@ function extractOpenAiChatTextContent(
   } else if (Array.isArray(rawContent)) {
     const parts: string[] = [];
     for (const part of rawContent) {
-      if (
-        part &&
-        typeof part === 'object' &&
-        typeof (part as Record<string, unknown>).text === 'string'
-      ) {
-        parts.push((part as Record<string, unknown>).text as string);
+      if (part && typeof part === 'object') {
+        const recordPart = part as Record<string, unknown>;
+        const partType = recordPart.type;
+        if (
+          (partType === undefined || partType === 'text' || partType === 'output_text') &&
+          typeof recordPart.text === 'string'
+        ) {
+          parts.push(recordPart.text);
+        }
       }
     }
     combined = parts.join('').trim();
@@ -570,10 +573,17 @@ export function parseAndValidateOpenAiChatStoryResponse(
   provider: SelectableAiProviderId,
   envelope: unknown,
   apiKey?: string | null,
+  requestedModel?: string | null,
 ): AiStoryAnalysisResponse {
-  const { text, finishReason } = extractOpenAiChatTextContent(provider, envelope, apiKey);
+  const { text, model: envelopeModel, finishReason } = extractOpenAiChatTextContent(
+    provider,
+    envelope,
+    apiKey,
+  );
   return parseAndValidateStoryAnalysisJson(text, {
     provider,
+    requestedModel,
+    envelopeModel,
     stopReason: finishReason,
     apiKey,
   });
@@ -586,10 +596,13 @@ export function parseAndValidateOpenAiChatStoryResponse(
 export function parseAndValidateGeminiStoryResponse(
   envelope: unknown,
   apiKey?: string | null,
+  requestedModel?: string | null,
 ): AiStoryAnalysisResponse {
-  const { text, finishReason } = extractGeminiTextContent(envelope, apiKey);
+  const { text, model: envelopeModel, finishReason } = extractGeminiTextContent(envelope, apiKey);
   return parseAndValidateStoryAnalysisJson(text, {
     provider: 'google',
+    requestedModel,
+    envelopeModel,
     stopReason: finishReason,
     apiKey,
   });
@@ -661,7 +674,7 @@ export function createOpenAiTextProvider(options: BaseTextAiProviderOptions): Ai
         fetchImpl,
       });
 
-      return parseAndValidateOpenAiChatStoryResponse('openai', envelope, apiKey);
+      return parseAndValidateOpenAiChatStoryResponse('openai', envelope, apiKey, model);
     },
   };
 }
@@ -732,7 +745,7 @@ export function createGoogleGeminiTextProvider(options: BaseTextAiProviderOption
         fetchImpl,
       });
 
-      return parseAndValidateGeminiStoryResponse(envelope, apiKey);
+      return parseAndValidateGeminiStoryResponse(envelope, apiKey, model);
     },
   };
 }
@@ -794,7 +807,7 @@ export function createOpenAiCompatibleTextProvider(
         fetchImpl,
       });
 
-      return parseAndValidateOpenAiChatStoryResponse(provider, envelope, apiKey);
+      return parseAndValidateOpenAiChatStoryResponse(provider, envelope, apiKey, model);
     },
   };
 }
@@ -850,7 +863,7 @@ export function createLocalTextProvider(options: LocalTextAiProviderOptions): Ai
         fetchImpl,
       });
 
-      return parseAndValidateOpenAiChatStoryResponse('local', envelope, apiKey);
+      return parseAndValidateOpenAiChatStoryResponse('local', envelope, apiKey, model);
     },
   };
 }
@@ -924,7 +937,7 @@ export function createCustomOpenAiTextProvider(options: CustomOpenAiTextProvider
         fetchImpl,
       });
 
-      return parseAndValidateOpenAiChatStoryResponse('custom', envelope, apiKey);
+      return parseAndValidateOpenAiChatStoryResponse('custom', envelope, apiKey, model);
     },
   };
 }
