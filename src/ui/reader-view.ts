@@ -132,7 +132,11 @@ function createLazyWhosWhoPanel(
             panel.setAiStatus?.(bufferedAiStatus);
           }
           if (bufferedCharacters) {
-            panel.setCharacters(bufferedCharacters.characters, bufferedCharacters.activeCharacterId);
+            panel.setCharacters(
+              bufferedCharacters.characters,
+              bufferedCharacters.activeCharacterId,
+              bufferedFamilyTree ? { deferFamilyTree: true } : undefined,
+            );
           }
           if (bufferedIllustrations) {
             panel.setIllustrations?.(bufferedIllustrations);
@@ -245,9 +249,9 @@ function createLazyWhosWhoPanel(
       bufferedPoliteAnnouncementsSuppressed = suppressed;
       real?.setPoliteAnnouncementsSuppressed?.(suppressed);
     },
-    setCharacters(characters, activeCharacterId) {
+    setCharacters(characters, activeCharacterId, options) {
       bufferedCharacters = { characters, activeCharacterId };
-      real?.setCharacters(characters, activeCharacterId);
+      real?.setCharacters(characters, activeCharacterId, options);
     },
     setIllustrations(illustrations) {
       bufferedIllustrations = illustrations;
