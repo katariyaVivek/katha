@@ -4057,11 +4057,15 @@ foliate-fxl.katha-foliate-view {
   background: var(--surface-elevated, var(--surface));
 }
 
-.bottom-sheet-content > .whos-who-panel {
-  flex: 1 1 auto;
-  min-height: 0;
-  max-height: 100%;
-  overflow: hidden;
+.bottom-sheet-content > .whos-who-panel,
+.bottom-sheet-content .whos-who-tabpanel,
+.bottom-sheet-content .whos-who-list,
+.bottom-sheet-content .whos-who-map-panel,
+.bottom-sheet-content .whos-who-family-panel,
+.bottom-sheet-content .whos-who-timeline-panel,
+.bottom-sheet-content .whos-who-timeline-list {
+  flex: 0 0 auto;
+  overflow: visible;
 }
 
 @media (max-height: 30rem) {
