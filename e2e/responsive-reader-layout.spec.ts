@@ -2,7 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { checkAccessibility, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
-import { openNotesTab, toggleNotesPanel, toggleWhosWho } from './toolbar-helpers';
+import { openNotesTab, toggleNotesPanel, toggleReadAloud, toggleWhosWho } from './toolbar-helpers';
 
 function createReflowableWithExternalLinkEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -482,6 +482,154 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       guard.assertNoBlockedRequests();
     } finally {
       await context.close();
+    }
+  });
+
+  test('compact viewports (640x360 and 360x640) keep read-aloud controls to one scrollable row and preserve reading height', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const cases = [
+      { width: 640, height: 360, minViewportHeight: 130, label: '640x360' },
+      { width: 360, height: 640, minViewportHeight: 360, label: '360x640' },
+    ] as const;
+
+    for (const tc of cases) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: tc.width, height: tc.height },
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.addInitScript(() => {
+          const voices = [
+            {
+              voiceURI: 'voice-en-us',
+              name: 'English US',
+              lang: 'en-US',
+              localService: true,
+              default: true,
+            },
+            {
+              voiceURI: 'voice-long',
+              name: 'Very Long Synthetic Multilingual High-Definition Narrator Voice Name For Overflow Testing',
+              lang: 'en-US',
+              localService: true,
+              default: false,
+            },
+          ];
+          class StubSpeechSynthesisUtterance {
+            text: string;
+            lang = '';
+            rate = 1;
+            voice: (typeof voices)[number] | null = null;
+            onend: ((ev: Event) => void) | null = null;
+            onerror: ((ev: Event) => void) | null = null;
+            onboundary: ((ev: Event) => void) | null = null;
+            constructor(text = '') {
+              this.text = text;
+            }
+          }
+          const stubSynthesis = {
+            speak() {},
+            pause() {},
+            resume() {},
+            cancel() {},
+            getVoices() {
+              return [...voices];
+            },
+            addEventListener() {},
+            removeEventListener() {},
+          };
+          Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+            configurable: true,
+            writable: true,
+            value: StubSpeechSynthesisUtterance,
+          });
+          Object.defineProperty(window, 'speechSynthesis', {
+            configurable: true,
+            writable: true,
+            value: stubSynthesis,
+          });
+        });
+
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'lantern-harbor.epub',
+          mimeType: 'application/epub+zip',
+          buffer: createReflowableWithExternalLinkEpub(),
+        });
+        await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+        await waitForChapterFrameWithText(
+          page,
+          'The harbor bells rang softly across the water at dusk.',
+        );
+
+        await toggleReadAloud(page);
+        await expect(page.locator('#read-aloud-controls')).toBeVisible();
+
+        const metrics = await measureReaderLayout(page);
+        expect(metrics.scrollWidth, `${tc.label} page scrollWidth`).toBeLessThanOrEqual(tc.width);
+        expect(metrics.viewportBottom, `${tc.label} viewportBottom`).toBeLessThanOrEqual(tc.height);
+        expect(metrics.viewportHeight, `${tc.label} viewportHeight`).toBeGreaterThanOrEqual(
+          tc.minViewportHeight,
+        );
+
+        const barGeometry = await page.evaluate(() => {
+          const bar = document.getElementById('read-aloud-controls');
+          if (!bar) {
+            throw new Error('Expected #read-aloud-controls to be present');
+          }
+          const barStyle = getComputedStyle(bar);
+          const barRect = bar.getBoundingClientRect();
+          const controls = Array.from(bar.querySelectorAll<HTMLElement>('button, select, input'));
+          const tops = controls.map((el) => el.getBoundingClientRect().top);
+          return {
+            height: barRect.height,
+            scrollWidth: bar.scrollWidth,
+            clientWidth: bar.clientWidth,
+            flexWrap: barStyle.flexWrap,
+            overflowX: barStyle.overflowX,
+            rowSpread: Math.max(...tops) - Math.min(...tops),
+          };
+        });
+
+        expect(barGeometry.flexWrap, `${tc.label} bar flexWrap`).toBe('nowrap');
+        expect(barGeometry.overflowX, `${tc.label} bar overflowX`).toBe('auto');
+        expect(barGeometry.height, `${tc.label} bar height`).toBeLessThan(68);
+        expect(barGeometry.rowSpread, `${tc.label} single-row alignment`).toBeLessThan(16);
+        expect(barGeometry.scrollWidth, `${tc.label} bar horizontally scrollable`).toBeGreaterThan(
+          barGeometry.clientWidth,
+        );
+
+        // Focusing the last control scrolls it into view inside the horizontal bar
+        await page.locator('#read-aloud-announce-images').focus();
+        const focusedBounds = await page.evaluate(() => {
+          const bar = document.getElementById('read-aloud-controls');
+          const active = document.activeElement;
+          if (!bar || !(active instanceof HTMLElement)) {
+            throw new Error('Expected focused control inside #read-aloud-controls');
+          }
+          const barRect = bar.getBoundingClientRect();
+          const activeRect = active.getBoundingClientRect();
+          return {
+            barLeft: barRect.left,
+            barRight: barRect.right,
+            activeLeft: activeRect.left,
+            activeRight: activeRect.right,
+          };
+        });
+        expect(focusedBounds.activeLeft).toBeGreaterThanOrEqual(focusedBounds.barLeft - 1);
+        expect(focusedBounds.activeRight).toBeLessThanOrEqual(focusedBounds.barRight + 1);
+
+        await runAxeScan(page, testInfo, `${tc.label} read-aloud controls`);
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
     }
   });
 
