@@ -2080,6 +2080,13 @@ export function createReaderView(
     readAloudImagesGroup,
   );
 
+  readAloudControlsBar.addEventListener('focusin', (event) => {
+    const target = event.target as HTMLElement | null;
+    if (target && target !== readAloudControlsBar && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    }
+  });
+
   const isTargetInsideReadAloudBar = (target: EventTarget | null): boolean =>
     typeof Node !== 'undefined' && target instanceof Node && readAloudControlsBar.contains(target);
 
