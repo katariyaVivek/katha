@@ -844,6 +844,135 @@ test.describe('reading themes', () => {
     }
   });
 
+  test('enforces default prefers-contrast: more over author stylesheet colors in light and dark schemes', async ({
+    browser,
+  }, testInfo) => {
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:bbbbbbbb-2222-4333-8444-dddddddddddd</dc:identifier>
+    <dc:title>Author Contrast Folio</dc:title>
+    <dc:creator>Clara North</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="css" href="author.css" media-type="text/css"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const authorCss = `body { color: #767676; background-color: #f4f4f4; }
+p { color: #666666; }`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Chapter 1</title>
+    <link rel="stylesheet" type="text/css" href="author.css"/>
+  </head>
+  <body>
+    <h1>Chapter 1: Low-Contrast Author Styles</h1>
+    <p id="author-styled-p">Soft grey publisher prose on an off-white background must yield to OS high contrast.</p>
+    <p><a id="author-styled-link" href="#author-styled-p"><em id="author-styled-link-em">Contrast link</em></a></p>
+  </body>
+</html>`;
+
+    const authorStyledEpub = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/author.css', data: authorCss, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    const baseURL = testInfo.project.use.baseURL;
+    const schemes = [
+      {
+        colorScheme: 'light' as const,
+        expectedBg: 'rgb(255, 255, 255)',
+        expectedFg: 'rgb(0, 0, 0)',
+        expectedLink: 'rgb(0, 0, 238)',
+      },
+      {
+        colorScheme: 'dark' as const,
+        expectedBg: 'rgb(0, 0, 0)',
+        expectedFg: 'rgb(255, 255, 255)',
+        expectedLink: 'rgb(156, 194, 255)',
+      },
+    ];
+
+    for (const { colorScheme, expectedBg, expectedFg, expectedLink } of schemes) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: 1280, height: 720 },
+        colorScheme,
+        contrast: 'more',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: `author-contrast-${colorScheme}.epub`,
+          mimeType: 'application/epub+zip',
+          buffer: authorStyledEpub,
+        });
+
+        await expect(page.getByRole('heading', { level: 1, name: 'Author Contrast Folio' })).toBeVisible();
+        const chapterFrame = await waitForChapterFrameWithText(
+          page,
+          'Soft grey publisher prose on an off-white background',
+        );
+
+        await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+
+        await expect
+          .poll(async () =>
+            chapterFrame.evaluate(() => {
+              const bodyStyle = getComputedStyle(document.body);
+              const pStyle = getComputedStyle(document.getElementById('author-styled-p')!);
+              const linkStyle = getComputedStyle(document.getElementById('author-styled-link')!);
+              const linkEmStyle = getComputedStyle(document.getElementById('author-styled-link-em')!);
+              return {
+                bodyBg: bodyStyle.backgroundColor,
+                bodyFg: bodyStyle.color,
+                pFg: pStyle.color,
+                linkFg: linkStyle.color,
+                linkEmFg: linkEmStyle.color,
+              };
+            }),
+          )
+          .toEqual({
+            bodyBg: expectedBg,
+            bodyFg: expectedFg,
+            pFg: expectedFg,
+            linkFg: expectedLink,
+            linkEmFg: expectedLink,
+          });
+
+        await runAxeScan(page, testInfo, `author-styled epub default prefers-contrast: more (${colorScheme})`);
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   test('renders distinct >= 4.5:1 active states for expanded and pressed toolbar buttons across themes and forced-colors mode', async ({
     browser,
   }, testInfo) => {

@@ -204,6 +204,79 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     }
   });
 
+  it('enforces default-theme prefers-contrast: more rules with !important and content selectors in light and dark modes', () => {
+    const defaultCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+    const lightStart = defaultCss.indexOf('@media (prefers-contrast: more) {');
+    const darkStart = defaultCss.indexOf('@media (prefers-contrast: more) and (prefers-color-scheme: dark) {');
+    const forcedColorsStart = defaultCss.indexOf('@media (forced-colors: active)');
+
+    expect(lightStart).toBeGreaterThan(-1);
+    expect(darkStart).toBeGreaterThan(lightStart);
+    expect(forcedColorsStart).toBeGreaterThan(darkStart);
+
+    const lightBlock = defaultCss.slice(lightStart, darkStart);
+    const darkBlock = defaultCss.slice(darkStart, forcedColorsStart);
+
+    const expectedBlocks = [
+      {
+        name: 'light',
+        block: lightBlock,
+        fg: '#000000',
+        bg: '#ffffff',
+        link: '#0000ee',
+        visited: '#551a8b',
+        characterUnderline: '#000000',
+        characterHover: '#0000ee',
+      },
+      {
+        name: 'dark',
+        block: darkBlock,
+        fg: '#ffffff',
+        bg: '#000000',
+        link: '#9cc2ff',
+        visited: '#d0b3ff',
+        characterUnderline: '#ffea00',
+        characterHover: '#ffea00',
+      },
+    ];
+
+    for (const { name, block, fg, bg, link, visited, characterUnderline, characterHover } of expectedBlocks) {
+      expect(block, `missing html, body rule in ${name} prefers-contrast: more`).toMatch(
+        new RegExp(`html,\\s*body\\s*\\{\\s*color:\\s*${fg}\\s*!important;\\s*background-color:\\s*${bg}\\s*!important;\\s*\\}`),
+      );
+
+      const contentMatch = block.match(
+        /([^{}]+)\{\s*color:\s*([^;]+);\s*background-color:\s*transparent\s*!important;\s*\}/,
+      );
+      expect(contentMatch, `missing THEME_CONTENT_SELECTOR block in ${name} prefers-contrast: more`).not.toBeNull();
+      const selectors = contentMatch![1]!.split(',').map((s) => s.trim());
+      expect(contentMatch![2]!.trim()).toBe(`${fg} !important`);
+      for (const tag of ['p', 'td', 'code', 'blockquote']) {
+        expect(selectors, `expected ${tag} in ${name} prefers-contrast: more content selector`).toContain(tag);
+      }
+      for (const excluded of ['img', 'svg', 'canvas']) {
+        expect(selectors, `expected ${excluded} excluded from ${name} prefers-contrast: more content selector`).not.toContain(
+          excluded,
+        );
+      }
+
+      expect(block, `missing !important a:any-link rule in ${name} prefers-contrast: more`).toMatch(
+        new RegExp(
+          `a:any-link,\\s*a:any-link :is\\([^)]+\\)\\s*\\{\\s*color:\\s*${link}\\s*!important;\\s*background-color:\\s*transparent\\s*!important;\\s*\\}`,
+        ),
+      );
+      expect(block, `missing !important a:visited rule in ${name} prefers-contrast: more`).toMatch(
+        new RegExp(`a:visited,\\s*a:visited :is\\([^)]+\\)\\s*\\{\\s*color:\\s*${visited}\\s*!important;\\s*\\}`),
+      );
+      expect(block, `missing !important character-name underline in ${name} prefers-contrast: more`).toContain(
+        `text-decoration-color: ${characterUnderline} !important;`,
+      );
+      expect(block, `missing !important character-name hover in ${name} prefers-contrast: more`).toContain(
+        `color: ${characterHover} !important;`,
+      );
+    }
+  });
+
   it('overrides nested backgrounds and text on tables, code, figures, and callouts without targeting media elements', () => {
     const requiredSelectors = [
       'td',
