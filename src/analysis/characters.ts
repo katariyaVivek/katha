@@ -2157,22 +2157,37 @@ function matchExplicitAliasAfterMention(
 function buildSceneDistinctPairs(
   text: string,
   rawMentions: readonly RawMentionEntry[],
-): Map<CharacterCluster, Set<CharacterCluster>> {
+): {
+  distinct: Map<CharacterCluster, Set<CharacterCluster>>;
+  strongDistinct: Map<CharacterCluster, Set<CharacterCluster>>;
+} {
   const distinct = new Map<CharacterCluster, Set<CharacterCluster>>();
-  const markDistinct = (a: CharacterCluster, b: CharacterCluster): void => {
+  const strongDistinct = new Map<CharacterCluster, Set<CharacterCluster>>();
+  const markIn = (
+    map: Map<CharacterCluster, Set<CharacterCluster>>,
+    a: CharacterCluster,
+    b: CharacterCluster,
+  ): void => {
     if (a === b) return;
-    let setA = distinct.get(a);
+    let setA = map.get(a);
     if (!setA) {
       setA = new Set<CharacterCluster>();
-      distinct.set(a, setA);
+      map.set(a, setA);
     }
     setA.add(b);
-    let setB = distinct.get(b);
+    let setB = map.get(b);
     if (!setB) {
       setB = new Set<CharacterCluster>();
-      distinct.set(b, setB);
+      map.set(b, setB);
     }
     setB.add(a);
+  };
+  const markStrongDistinct = (a: CharacterCluster, b: CharacterCluster): void => {
+    markIn(distinct, a, b);
+    markIn(strongDistinct, a, b);
+  };
+  const markDistinct = (a: CharacterCluster, b: CharacterCluster): void => {
+    markIn(distinct, a, b);
   };
 
   let prevNarrative: RawMentionEntry | null = null;
@@ -2189,7 +2204,7 @@ function buildSceneDistinctPairs(
         if (!other.insideQuotes && other.hasSpeechVerb && other.cluster !== cur.cluster) {
           const gap = text.slice(other.end, cur.start);
           if (!gap.includes('\n\n') && !SCENE_BREAK_GAP_RE.test(gap)) {
-            markDistinct(other.cluster, cur.cluster);
+            markStrongDistinct(other.cluster, cur.cluster);
           }
           break;
         }
@@ -2200,7 +2215,7 @@ function buildSceneDistinctPairs(
         if (!other.insideQuotes && other.hasSpeechVerb && other.cluster !== cur.cluster) {
           const gap = text.slice(cur.end, other.start);
           if (!gap.includes('\n\n') && !SCENE_BREAK_GAP_RE.test(gap)) {
-            markDistinct(cur.cluster, other.cluster);
+            markStrongDistinct(cur.cluster, other.cluster);
           }
           break;
         }
@@ -2217,7 +2232,7 @@ function buildSceneDistinctPairs(
         const gap = text.slice(prevNarrative.end, cur.start);
         if (!/[.!?\n"\u201C\u201D]/.test(gap)) {
           if (COORDINATION_GAP_RE.test(gap) || INTERACTION_VERB_GAP_RE.test(gap)) {
-            markDistinct(prevNarrative.cluster, cur.cluster);
+            markStrongDistinct(prevNarrative.cluster, cur.cluster);
           }
         }
       }
@@ -2243,7 +2258,7 @@ function buildSceneDistinctPairs(
     }
   }
 
-  return distinct;
+  return { distinct, strongDistinct };
 }
 
 function getFullNameMentionCount(cluster: CharacterCluster): number {
@@ -2441,7 +2456,10 @@ function reconcileSplitClusters(
   absorbedInto: Map<CharacterCluster, CharacterCluster>,
   text: string,
 ): void {
-  const distinctPairs = buildSceneDistinctPairs(text, rawMentions);
+  const { distinct: distinctPairs, strongDistinct: strongDistinctPairs } = buildSceneDistinctPairs(
+    text,
+    rawMentions,
+  );
 
   const resolveActive = (c: CharacterCluster): CharacterCluster => {
     let cur = c;
@@ -2453,6 +2471,9 @@ function reconcileSplitClusters(
 
   const areDistinct = (a: CharacterCluster, b: CharacterCluster): boolean =>
     distinctPairs.get(a)?.has(b) === true;
+
+  const areStronglyDistinct = (a: CharacterCluster, b: CharacterCluster): boolean =>
+    strongDistinctPairs.get(a)?.has(b) === true;
 
   const chooseKeepDrop = (
     a: CharacterCluster,
@@ -2718,6 +2739,219 @@ function reconcileSplitClusters(
         const [keep, drop] = chooseKeepDrop(a, exactTargets[0]!);
         mergePromotedOrLinkedClusters(keep, drop, distinctPairs, absorbedInto, clusters);
         break;
+      }
+    }
+  }
+
+  // Helper: identify promoted pure-role clusters ("the Captain", "the warden") that have no proper name tokens
+  const isPureRoleCluster = (c: CharacterCluster): boolean =>
+    c.rolePhrases.size > 0 &&
+    c.surnames.size === 0 &&
+    c.givens.size === 0 &&
+    c.singleWords.size === 0;
+
+  const isProperNameCluster = (c: CharacterCluster): boolean =>
+    c.surnames.size > 0 || c.givens.size > 0 || c.singleWords.size > 0;
+
+  // Pass 5: Explicit post-nominal role-appositive and copular role-predicate reconciliation
+  // ("Mr. Harlan, the harbor-master, ...", "Harlan the warden", "Toby was a cabin-boy").
+  // Links a promoted pure-role cluster only when it maps unambiguously to a single promoted proper-name
+  // cluster in the reader's prefix text and passes gender/title compatibility and scene-distinctness.
+  const promotedAfterPass4 = clusters.filter((c) => c.promoted && !absorbedInto.has(c));
+  const roleByHeadWord = new Map<string, { cluster: CharacterCluster; isCapitalized: boolean }>();
+  const ambiguousHeadWords = new Set<string>();
+  for (const c of promotedAfterPass4) {
+    if (!isPureRoleCluster(c)) continue;
+    let isCap = false;
+    for (const entry of c.surfaceCounts.values()) {
+      if (entry.isRolePhrase && /^the\s+[A-Z\u00C0-\u00DE]/.test(entry.display)) {
+        isCap = true;
+        break;
+      }
+    }
+    for (const phrase of c.rolePhrases) {
+      if (!phrase.startsWith('the ')) continue;
+      const head = phrase.slice(4);
+      if (!head || head.includes(' ')) continue;
+      if (ULTRA_GENERIC_ROLE_NOUNS.has(head)) continue;
+      if (head.endsWith('s') && !isKnownRoleNoun(head) && !HONORIFIC_GROUPS.has(head)) continue;
+      if (!isKnownRoleNoun(head) && !HONORIFIC_GROUPS.has(head) && !isCap) continue;
+      const existing = roleByHeadWord.get(head);
+      if (existing && existing.cluster !== c) {
+        ambiguousHeadWords.add(head);
+      } else {
+        roleByHeadWord.set(head, { cluster: c, isCapitalized: isCap });
+      }
+    }
+  }
+  for (const head of ambiguousHeadWords) {
+    roleByHeadWord.delete(head);
+  }
+
+  if (roleByHeadWord.size > 0) {
+    const APPOSITIVE_STOP_WORDS = new Set<string>([
+      'of', 'at', 'in', 'for', 'from', 'to', 'with', 'by', 'on', 'about', 'near',
+      'who', 'whom', 'whose', 'which', 'that', 'where', 'when', 'while', 'as',
+      'and', 'or', 'but', 'nor', 'yet', 'so',
+      'is', 'are', 'was', 'were', 'be', 'been', 'being', 'had', 'has', 'have',
+      'did', 'do', 'does', 'could', 'would', 'should', 'might', 'may', 'must', 'will', 'shall',
+      'said', 'asked', 'replied', 'answered', 'cried', 'whispered', 'murmured', 'muttered',
+      'laughed', 'smiled', 'looked', 'turned', 'stood', 'sat', 'walked', 'came', 'went',
+    ]);
+    const LIST_CONTINUATION_RE = /^\s*(?:,\s*(?:[Aa]nd|[Oo]r)\b|,\s*[A-Z\u00C0-\u00DE]|(?:[Aa]nd|[Oo]r)\s+(?:[A-Z\u00C0-\u00DE]|[Tt]he\b))/;
+    const APPOSITIVE_CLOSE_RE = /^(?:\s*$|\s*,\s*[a-z\u00DF-\u00FF])/;
+    const PP_EXTENSION_RE = /^(?:\s+(?:of|at|in|for|from)\s+(?:the\s+)?[A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*(?:\s+[A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*)?){0,2}/i;
+
+    const roleLinks = new Map<CharacterCluster, Map<CharacterCluster, number>>();
+    const recordRoleLink = (
+      roleCluster: CharacterCluster,
+      nameCluster: CharacterCluster,
+      offset: number,
+    ): void => {
+      let targetMap = roleLinks.get(roleCluster);
+      if (!targetMap) {
+        targetMap = new Map<CharacterCluster, number>();
+        roleLinks.set(roleCluster, targetMap);
+      }
+      const prevOffset = targetMap.get(nameCluster);
+      if (prevOffset === undefined || offset < prevOffset) {
+        targetMap.set(nameCluster, offset);
+      }
+    };
+
+    const extractHeadFromNp = (rawNp: string): string | null => {
+      const words = rawNp.trim().split(/\s+/);
+      const npWords: string[] = [];
+      for (const w of words) {
+        const lower = w.toLowerCase();
+        if (APPOSITIVE_STOP_WORDS.has(lower)) break;
+        npWords.push(lower);
+        if (npWords.length >= 3) break;
+      }
+      if (npWords.length === 0) return null;
+      return npWords[npWords.length - 1] ?? null;
+    };
+
+    for (const m of rawMentions) {
+      if (m.isPossessive || m.isVocative) continue;
+      const nameCluster = resolveActive(m.cluster);
+      if (!nameCluster.promoted || absorbedInto.has(nameCluster) || !isProperNameCluster(nameCluster)) {
+        continue;
+      }
+
+      // Same-paragraph window after the proper-name mention (stop at paragraph break, quote, or clause break)
+      const rawAfter = text.slice(m.end, Math.min(text.length, m.end + 112));
+      const afterCut = rawAfter.search(/(?:\r?\n[ \t]*\r?\n)|["\u201C\u201D.!?;:]/);
+      const afterLine = (afterCut >= 0 ? rawAfter.slice(0, afterCut) : rawAfter).replace(/\r?\n/g, ' ');
+
+      // Pattern 5a: Post-nominal comma appositive ("Mr. Harlan, the harbor-master, was...")
+      const postCommaMatch = /^,\s+the\s+([A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*(?:\s+[A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*){0,2})/.exec(
+        afterLine,
+      );
+      if (postCommaMatch) {
+        const head = extractHeadFromNp(postCommaMatch[1]!);
+        const roleInfo = head !== null ? roleByHeadWord.get(head) : undefined;
+        if (roleInfo) {
+          const headIdxInMatch = postCommaMatch[0].toLowerCase().lastIndexOf(head!);
+          const afterHead = afterLine.slice(headIdxInMatch + head!.length);
+          const ppMatch = PP_EXTENSION_RE.exec(afterHead);
+          const afterAppositive = afterHead.slice(ppMatch ? ppMatch[0].length : 0);
+          if (APPOSITIVE_CLOSE_RE.test(afterAppositive) && !LIST_CONTINUATION_RE.test(afterAppositive)) {
+            recordRoleLink(roleInfo.cluster, nameCluster, m.end);
+          }
+        }
+      }
+
+      if (m.insideQuotes) continue;
+
+      // Pattern 5b: Direct epithet appositive without comma ("Harlan the warden", "Jack the Fox")
+      const directApposMatch = /^\s+the\s+([A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*)(?=[,.;:!?\s]|$)/.exec(
+        afterLine,
+      );
+      if (directApposMatch) {
+        const head = directApposMatch[1]!.toLowerCase();
+        const roleInfo = roleByHeadWord.get(head);
+        if (
+          roleInfo &&
+          ((isKnownRoleNoun(head) && !ULTRA_GENERIC_ROLE_NOUNS.has(head)) || roleInfo.isCapitalized)
+        ) {
+          const afterAppositive = afterLine.slice(directApposMatch[0].length);
+          if (!LIST_CONTINUATION_RE.test(afterAppositive)) {
+            recordRoleLink(roleInfo.cluster, nameCluster, m.end);
+          }
+        }
+      }
+
+      // Pattern 5c: Definite copular role predicate ("Mr. Harlan was the warden")
+      const copularMatch = /^\s+(?:was|is)\s+the\s+(?:[A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*\s+)?([A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*)(?=[,.;:!?\s]|$)/.exec(
+        afterLine,
+      );
+      if (copularMatch) {
+        const head = copularMatch[1]!.toLowerCase();
+        const roleInfo = roleByHeadWord.get(head);
+        if (roleInfo && isSpecificOccupationalRole(`the ${head}`)) {
+          recordRoleLink(roleInfo.cluster, nameCluster, m.end);
+        }
+      }
+
+      // Pattern 5d: Strict pre-nominal comma appositive ("the curator, Mr. Vance, who...")
+      // Requires APPOSITIVE_CLOSE_RE after the proper name so fronted PPs ("to the magistrate, Mr. X said")
+      // and comma lists ("the constable, X, Y, and Z") are never matched.
+      if (APPOSITIVE_CLOSE_RE.test(afterLine) && !LIST_CONTINUATION_RE.test(afterLine)) {
+        const rawBefore = text.slice(Math.max(0, m.start - 84), m.start);
+        const beforeParts = rawBefore.split(/(?:\r?\n[ \t]*\r?\n)|["\u201C\u201D.!?;:]/);
+        const beforeLine = (beforeParts[beforeParts.length - 1] ?? '').replace(/\r?\n/g, ' ');
+        const preCommaMatch = /(?:^|[^,\s]\s+)[Tt]he\s+([A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*(?:\s+[A-Za-z\u00C0-\u00FF][A-Za-z\u00C0-\u00FF'-]*){0,2}),\s*$/.exec(
+          beforeLine,
+        );
+        if (preCommaMatch) {
+          const head = extractHeadFromNp(preCommaMatch[1]!);
+          const roleInfo = head !== null ? roleByHeadWord.get(head) : undefined;
+          if (roleInfo) {
+            recordRoleLink(roleInfo.cluster, nameCluster, m.end);
+          }
+        }
+      }
+    }
+
+    for (const [rawRole, rawTargetMap] of roleLinks.entries()) {
+      const roleCluster = resolveActive(rawRole);
+      if (absorbedInto.has(roleCluster) || !isPureRoleCluster(roleCluster)) continue;
+      const resolvedTargets = new Map<CharacterCluster, number>();
+      for (const [t, offset] of rawTargetMap.entries()) {
+        const rt = resolveActive(t);
+        if (rt !== roleCluster && rt.promoted && !absorbedInto.has(rt)) {
+          const prevOffset = resolvedTargets.get(rt);
+          if (prevOffset === undefined || offset < prevOffset) {
+            resolvedTargets.set(rt, offset);
+          }
+        }
+      }
+      if (resolvedTargets.size !== 1) continue;
+      const [target, linkOffset] = resolvedTargets.entries().next().value!;
+      if (areClustersCompatible(roleCluster, target) && !areStronglyDistinct(roleCluster, target)) {
+        const [keep, drop] = chooseKeepDrop(roleCluster, target);
+        const nameBefore = chooseClusterMainName(keep);
+        const snapOffset = Math.max(keep.firstAppearanceOffset, linkOffset);
+        mergePromotedOrLinkedClusters(keep, drop, distinctPairs, absorbedInto, clusters);
+        const nameAfter = chooseClusterMainName(keep);
+        if (nameAfter !== nameBefore) {
+          const newGender = getEffectiveClusterGender(keep);
+          const cutoffIdx = keep.snapshots.findIndex((s) => s.offset >= snapOffset);
+          if (cutoffIdx >= 0) {
+            keep.snapshots.splice(cutoffIdx, keep.snapshots.length - cutoffIdx, {
+              offset: snapOffset,
+              speakerName: nameAfter,
+              gender: newGender,
+            });
+          } else {
+            keep.snapshots.push({
+              offset: snapOffset,
+              speakerName: nameAfter,
+              gender: newGender,
+            });
+          }
+        }
       }
     }
   }
