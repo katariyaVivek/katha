@@ -761,6 +761,89 @@ describe('ReaderToolbar mobile floating bar', () => {
     expect(readAloudBtn.tabIndex).toBe(0);
     expect(moreBtn.tabIndex).toBe(0);
   });
+
+  it('closes #reader-more-menu on Tab in mobile mode, restores focus and roving tabIndex to #more-menu-button, and prevents default on forward Tab only', () => {
+    const dom = installStubDocument();
+    const mql = stubMatchMedia({
+      '(max-width: 60rem)': true,
+      '(max-width: 699px), (max-height: 30rem)': true,
+    });
+
+    const toolbar = createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const tocBtn = dom.elementsById.get('toc-toggle')!;
+    const moreBtn = dom.elementsById.get('more-menu-button')!;
+    const moreMenu = dom.elementsById.get('reader-more-menu')!;
+    const menuNotesItem = dom.elementsById.get('menu-notes-toggle')!;
+
+    const dispatchMenuTab = (shiftKey: boolean): { defaultPrevented: boolean } => {
+      const event = {
+        key: 'Tab',
+        shiftKey,
+        defaultPrevented: false,
+        preventDefault() {
+          event.defaultPrevented = true;
+        },
+        stopPropagation: vi.fn(),
+      };
+      for (const fn of moreMenu.listeners.keydown ?? []) {
+        fn(event);
+      }
+      return { defaultPrevented: event.defaultPrevented };
+    };
+
+    // Start with roving tabIndex on #toc-toggle (default) and open More menu
+    expect(tocBtn.tabIndex).toBe(0);
+    expect(moreBtn.tabIndex).toBe(-1);
+
+    moreBtn.click();
+    expect(toolbar.isMoreMenuOpen()).toBe(true);
+    expect(moreMenu.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(menuNotesItem);
+
+    // Forward Tab in mobile mode closes menu, prevents default, syncs roving tabIndex, and restores focus to #more-menu-button
+    const forwardResult = dispatchMenuTab(false);
+    expect(toolbar.isMoreMenuOpen()).toBe(false);
+    expect(moreMenu.hidden).toBe(true);
+    expect(forwardResult.defaultPrevented).toBe(true);
+    expect(moreBtn.tabIndex).toBe(0);
+    expect(tocBtn.tabIndex).toBe(-1);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+
+    // A second Tab after the menu is closed is not intercepted (no keyboard trap)
+    const secondTabResult = dispatchMenuTab(false);
+    expect(secondTabResult.defaultPrevented).toBe(false);
+
+    // Shift+Tab in mobile mode closes menu and restores focus to #more-menu-button without preventing default
+    moreBtn.click();
+    expect(toolbar.isMoreMenuOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(menuNotesItem);
+    const shiftTabResult = dispatchMenuTab(true);
+    expect(toolbar.isMoreMenuOpen()).toBe(false);
+    expect(moreMenu.hidden).toBe(true);
+    expect(shiftTabResult.defaultPrevented).toBe(false);
+    expect(moreBtn.tabIndex).toBe(0);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+
+    // Desktop mode: Tab closes menu and restores focus to #more-menu-button without preventing default
+    mql.setMatches('(max-width: 699px), (max-height: 30rem)', false);
+    mql.setMatches('(max-width: 60rem)', false);
+    expect(toolbar.isMobileMode()).toBe(false);
+
+    moreBtn.click();
+    expect(toolbar.isMoreMenuOpen()).toBe(true);
+    const desktopTabResult = dispatchMenuTab(false);
+    expect(toolbar.isMoreMenuOpen()).toBe(false);
+    expect(moreMenu.hidden).toBe(true);
+    expect(desktopTabResult.defaultPrevented).toBe(false);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+  });
 });
 
 describe('ReaderToolbar illustrate scene disabled hint and busy state', () => {

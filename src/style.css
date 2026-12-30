@@ -4802,13 +4802,22 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
 
   .read-aloud-bar {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scroll-padding-inline: 0.5rem;
     gap: 0.2rem 0.45rem;
     margin-bottom: 0.25rem;
-    padding: 0.25rem 0.5rem;
+    padding: 0.3rem 0.5rem;
   }
 
   .read-aloud-bar-group,
   .read-aloud-bar-field {
+    flex: 0 0 auto;
+    flex-wrap: nowrap;
+    white-space: nowrap;
     gap: 0.25rem;
   }
 
@@ -4819,12 +4828,12 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     font-size: 0.8125rem;
   }
 
-  .read-aloud-bar-label {
-    font-size: 0.8125rem;
+  .read-aloud-bar-select {
+    max-width: min(14rem, 100%);
   }
 
-  .read-aloud-bar:not([hidden]) ~ .reader-body .reader-viewport {
-    min-height: 5rem;
+  .read-aloud-bar-label {
+    font-size: 0.8125rem;
   }
 
   .reader-toolbar .button {
@@ -5307,11 +5316,36 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     min-height: 3.5rem;
   }
 
-  .footnote-dialog,
-  .external-link-dialog {
+  .footnote-dialog {
     margin-top: 0.2rem;
     max-height: min(6.5rem, 29dvh);
     padding: 0.25rem 0.55rem;
+  }
+
+  .external-link-dialog {
+    margin-top: 0.2rem;
+    max-height: min(12rem, 52dvh);
+    padding: 0.2rem 0.55rem;
+  }
+
+  .external-link-dialog-heading {
+    font-size: 0.85rem;
+    line-height: 1.15;
+  }
+
+  .external-link-dialog-body {
+    font-size: 0.8rem;
+    line-height: 1.25;
+  }
+
+  .external-link-dialog-description {
+    margin: 0 0 0.15rem;
+  }
+
+  .external-link-dialog-url {
+    padding: 0.15rem 0.45rem;
+    font-size: 0.8rem;
+    line-height: 1.25;
   }
 
   .footnote-dialog-header,
@@ -5319,6 +5353,11 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .illustration-dialog-header {
     padding-bottom: 0.15rem;
     margin-bottom: 0.15rem;
+  }
+
+  .external-link-dialog-header {
+    padding-bottom: 0.1rem;
+    margin-bottom: 0.1rem;
   }
 
   .illustration-dialog {
@@ -5339,10 +5378,20 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     font-size: 0.8rem;
   }
 
+  .external-link-dialog .button {
+    min-height: 1.75rem;
+    padding: 0.15rem 0.5rem;
+  }
+
   .external-link-dialog-actions,
   .illustration-dialog-actions {
     margin-top: 0.25rem;
     padding-top: 0.25rem;
+  }
+
+  .external-link-dialog-actions {
+    margin-top: 0.15rem;
+    padding-top: 0.15rem;
   }
 }
 
