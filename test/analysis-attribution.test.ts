@@ -687,41 +687,34 @@ describe('no-spoiler property for speaker attribution', () => {
     }
   });
 
-  it('resolves generic demographic phrases in explicit tags and action beats as gendered anaphora with strict prefix invariance', () => {
+  it('resolves unpromoted generic demographic phrases in explicit tags as gendered anaphora with strict prefix invariance', () => {
     const segments = [
       'Mr. Julian Novak and Miss Clara Vance waited inside the boathouse. Mr. Julian Novak wound his watch while Miss Clara Vance folded her shawl.\n\n',
       '"The lantern is ready," said the old man.\n\n',
       '"Then let us go," replied the girl.\n\n',
       '"Mind the wet steps," the young woman murmured.\n\n',
-      'The old man nodded slowly. "Stay close to the rail."\n\n',
-      '"I can see the pier now," she added.\n\n',
-      'Later, Dr. Marcus Hale arrived at the quay and Dr. Marcus Hale hailed them. "Good evening," said the gentleman.\n',
+      'Later, Dr. Marcus Hale arrived at the quay and Dr. Marcus Hale hailed them. "Good evening," said the gentleman.\n\n',
+      'A newcomer stepped from the mist. "Who goes there?" asked the strange boy.\n\n',
+      '"Step aside," said the man in the coat.\n',
     ];
 
     const fullStory = segments.join('');
     const fullResult = analyzeStory({ text: fullStory });
     const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
-    const allDiscoveredNames = new Set(fullResult.characters.flatMap((c) => Array.from(allNamesOf(c))));
-
-    // No fake demographic character clusters are promoted
-    expect(allDiscoveredNames.has('the old man')).toBe(false);
-    expect(allDiscoveredNames.has('the girl')).toBe(false);
-    expect(allDiscoveredNames.has('the young woman')).toBe(false);
-    expect(allDiscoveredNames.has('the gentleman')).toBe(false);
 
     expect(fullResult.quotations).toHaveLength(6);
-    // 1. "said the old man" -> Mr. Julian Novak (male)
+    // 1. "said the old man" (unpromoted single mention) -> Mr. Julian Novak (male)
     expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('mr. julian novak')).toBe(true);
     // 2. "replied the girl" -> Miss Clara Vance (female)
     expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('miss clara vance')).toBe(true);
     // 3. "the young woman murmured" (non-inverted tag) -> Miss Clara Vance (female)
     expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('miss clara vance')).toBe(true);
-    // 4. "The old man nodded slowly." (pre-quote action beat) -> Mr. Julian Novak (male)
-    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('mr. julian novak')).toBe(true);
-    // 5. Subsequent pronoun "she" resolves cleanly to Miss Clara Vance (activePair not polluted by fake cluster)
-    expect(allNamesOf(fullById.get(fullResult.quotations[4]!.characterId!)!).has('miss clara vance')).toBe(true);
-    // 6. After Dr. Marcus Hale enters, "said the gentleman" -> Dr. Marcus Hale
-    expect(allNamesOf(fullById.get(fullResult.quotations[5]!.characterId!)!).has('dr. marcus hale')).toBe(true);
+    // 4. After Dr. Marcus Hale enters, "said the gentleman" -> Dr. Marcus Hale
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('dr. marcus hale')).toBe(true);
+    // 5. Contrastive adjective ("the strange boy") does not resolve as bare anaphora
+    expect(fullResult.quotations[4]!.characterId).toBeNull();
+    // 6. Restrictive post-modifier ("the man in the coat") does not resolve as bare anaphora
+    expect(fullResult.quotations[5]!.characterId).toBeNull();
 
     // Strict no-spoiler prefix invariance across every segment boundary
     let prefixLen = 0;

@@ -694,6 +694,7 @@ export const GENERIC_ROLE_NOUNS: ReadonlySet<string> = new Set([
   'writer', 'musician', 'actor', 'actress', 'singer', 'messenger', 'assistant', 'manager',
   'stranger', 'visitor', 'guest', 'traveller', 'traveler', 'passenger', 'student', 'apprentice',
   'prisoner', 'witness', 'widow', 'orphan', 'beggar', 'tramp', 'thief', 'robber', 'burglar',
+  'boy', 'girl', 'man', 'woman', 'child', 'baby', 'youth', 'gentleman', 'fellow',
   'father', 'mother', 'brother', 'sister', 'uncle', 'aunt', 'cousin', 'grandfather',
   'grandmother', 'husband', 'wife', 'son', 'daughter', 'nephew', 'niece',
 ]);
