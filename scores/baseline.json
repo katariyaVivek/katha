@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.664862,
+    "value": 0.665105,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.658868,
+    "value": 0.659133,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -48,11 +48,11 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.379562,
+    "value": 0.380626,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.364088,
+    "value": 0.365203,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
@@ -60,11 +60,11 @@
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.490073,
+    "value": 0.490959,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.478744,
+    "value": 0.479707,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
@@ -72,11 +72,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.492224,
+    "value": 0.496844,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.501485,
+    "value": 0.506657,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -88,7 +88,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
-    "value": 0.46585,
+    "value": 0.467734,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
@@ -132,7 +132,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.OliverTwist": {
-    "value": 0.705928,
+    "value": 0.706313,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Persuasion": {
@@ -156,7 +156,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheGambler": {
-    "value": 0.554107,
+    "value": 0.555411,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheInvisibleMan": {
@@ -164,7 +164,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheManWhoWasThursday": {
-    "value": 0.779725,
+    "value": 0.783479,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheMysteriousAffairAtStyles": {

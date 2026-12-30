@@ -2044,4 +2044,150 @@ describe('no-spoiler property for character discovery', () => {
     expect(names.has('thornbury')).toBe(false);
     expect(names.has('dr. sterling')).toBe(true);
   });
+
+  it('merges definite occupational role clusters linked via post-nominal, direct, copular, and pre-nominal appositives', () => {
+    const text = [
+      'Mr. Harlan, the chief warden of the lighthouse, checked the lantern.',
+      '"Steady now," said the warden.',
+      '"The fog is lifting," replied the warden softly.',
+      'Mr. Harlan locked the gate before dusk.',
+      '',
+      'They met the gardener, Mr. Vance, with whom they had spoken earlier.',
+      '"Good evening," said the gardener.',
+      '"Welcome," answered Mr. Vance.',
+      'Later, the gardener examined the ledger.',
+      '',
+      'At the dock stood Corbin the watchman.',
+      '"All clear," called the watchman.',
+      'Corbin nodded while the watchman raised the signal.',
+      '',
+      'Inside the hall, Dr. Novak was the sexton.',
+      '"Read this page," said the sexton.',
+      'Dr. Novak smiled as the sexton closed the vault.',
+    ].join('\n');
+
+    const chars = discoverCharacters(text);
+
+    const harlan = chars.find((c) => allNamesOf(c).has('mr. harlan'));
+    expect(harlan).toBeDefined();
+    expect(allNamesOf(harlan!).has('the warden')).toBe(true);
+    expect(chars.filter((c) => allNamesOf(c).has('the warden'))).toHaveLength(1);
+
+    const vance = chars.find((c) => allNamesOf(c).has('mr. vance'));
+    expect(vance).toBeDefined();
+    expect(allNamesOf(vance!).has('the gardener')).toBe(true);
+    expect(chars.filter((c) => allNamesOf(c).has('the gardener'))).toHaveLength(1);
+
+    const corbin = chars.find((c) => allNamesOf(c).has('corbin'));
+    expect(corbin).toBeDefined();
+    expect(allNamesOf(corbin!).has('the watchman')).toBe(true);
+    expect(chars.filter((c) => allNamesOf(c).has('the watchman'))).toHaveLength(1);
+
+    const novak = chars.find((c) => allNamesOf(c).has('dr. novak'));
+    expect(novak).toBeDefined();
+    expect(allNamesOf(novak!).has('the sexton')).toBe(true);
+    expect(chars.filter((c) => allNamesOf(c).has('the sexton'))).toHaveLength(1);
+  });
+
+  it('merges intra-paragraph line-wrapped and non-vocative quoted post-nominal role appositives', () => {
+    const text = [
+      'Earlier, Mr. Harlan, the\nwarden of the harbor, stood on the pier.',
+      '"All ships are accounted for," said the warden.',
+      'Mr. Harlan turned back toward the quay.',
+      '',
+      '"The newcomer is Dr. Novak, the senior gardener at the estate."',
+      '"Indeed," said the gardener.',
+      'Dr. Novak bowed to the guests.',
+    ].join('\n');
+
+    const chars = discoverCharacters(text);
+
+    const harlan = chars.find((c) => allNamesOf(c).has('mr. harlan'));
+    expect(harlan).toBeDefined();
+    expect(allNamesOf(harlan!).has('the warden')).toBe(true);
+
+    const novak = chars.find((c) => allNamesOf(c).has('dr. novak'));
+    expect(novak).toBeDefined();
+    expect(allNamesOf(novak!).has('the gardener')).toBe(true);
+  });
+
+  it('does not merge role clusters across comma lists, fronted PPs, indefinite predicates, ambiguous links, or strongly distinct interactions', () => {
+    const text = [
+      // Comma list ("Mr. Harlan, the warden, and Mr. Pike") must not merge Harlan with the warden
+      'Mr. Harlan, the warden, and Mr. Pike waited near the pier.',
+      '"Wait here," said the warden.',
+      'Mr. Harlan nodded to Mr. Pike.',
+      '',
+      // Fronted prepositional phrase ("On their way to the magistrate, Mr. Vance instructed...") must not merge
+      'On their way to the magistrate, Mr. Vance instructed the clerk.',
+      '"State your name," said the magistrate.',
+      '"Speak clearly," added the magistrate.',
+      'Mr. Vance answered calmly.',
+      '',
+      // Indefinite predicate ("Corbin was a watchman") must not merge with "the watchman"
+      'Corbin was a watchman in his youth.',
+      '"Who goes there?" called the watchman.',
+      'Corbin stepped back.',
+      '',
+      // Ambiguous role linked to two distinct characters must merge with neither
+      'Dr. Novak, the sexton, opened the cabinet.',
+      'Later, Clara Sterling, the sexton, locked the door.',
+      '"Keep quiet," whispered the sexton.',
+      'Dr. Novak left while Clara Sterling waited.',
+    ].join('\n');
+
+    const chars = discoverCharacters(text);
+
+    const harlan = chars.find((c) => allNamesOf(c).has('mr. harlan'));
+    const warden = chars.find((c) => allNamesOf(c).has('the warden'));
+    expect(harlan).toBeDefined();
+    expect(warden).toBeDefined();
+    expect(harlan!.id).not.toBe(warden!.id);
+
+    const vance = chars.find((c) => allNamesOf(c).has('mr. vance'));
+    const magistrate = chars.find((c) => allNamesOf(c).has('the magistrate'));
+    expect(vance).toBeDefined();
+    expect(magistrate).toBeDefined();
+    expect(vance!.id).not.toBe(magistrate!.id);
+
+    const corbin = chars.find((c) => allNamesOf(c).has('corbin'));
+    const watchman = chars.find((c) => allNamesOf(c).has('the watchman'));
+    expect(corbin).toBeDefined();
+    expect(watchman).toBeDefined();
+    expect(corbin!.id).not.toBe(watchman!.id);
+
+    const novak = chars.find((c) => allNamesOf(c).has('dr. novak'));
+    const clara = chars.find((c) => allNamesOf(c).has('clara sterling'));
+    const sexton = chars.find((c) => allNamesOf(c).has('the sexton'));
+    expect(novak).toBeDefined();
+    expect(clara).toBeDefined();
+    expect(sexton).toBeDefined();
+    expect(sexton!.id).not.toBe(novak!.id);
+    expect(sexton!.id).not.toBe(clara!.id);
+  });
+
+  it('preserves strict no-spoiler prefix invariance for role-appositive merging', () => {
+    const prefix = [
+      '"Keep watch," said the warden.',
+      '"All quiet," replied Mr. Harlan.',
+      'The warden checked the gate.',
+      'Mr. Harlan walked along the wall.',
+    ].join('\n');
+    const later = '\nLater, Mr. Harlan, the warden, signed the logbook.\n';
+
+    const prefixBefore = discoverCharacters(prefix);
+    const prefixWarden = prefixBefore.find((c) => allNamesOf(c).has('the warden'));
+    const prefixHarlan = prefixBefore.find((c) => allNamesOf(c).has('mr. harlan'));
+    expect(prefixWarden).toBeDefined();
+    expect(prefixHarlan).toBeDefined();
+    // Before the appositive is read, they remain separate
+    expect(prefixWarden!.id).not.toBe(prefixHarlan!.id);
+
+    // After reading the appositive, they merge without altering prefix results
+    const full = discoverCharacters(prefix + later);
+    const fullHarlan = full.find((c) => allNamesOf(c).has('mr. harlan'));
+    expect(fullHarlan).toBeDefined();
+    expect(allNamesOf(fullHarlan!).has('the warden')).toBe(true);
+    expect(discoverCharacters(prefix)).toEqual(prefixBefore);
+  });
 });
