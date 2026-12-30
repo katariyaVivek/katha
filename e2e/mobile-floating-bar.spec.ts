@@ -668,4 +668,56 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
       .poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.querySelector('.reader-toolbar')!).opacity)))
       .toBe(1);
   });
+
+  for (const vp of [
+    { name: '640x360 200% zoom', width: 640, height: 360 },
+    { name: '360x640 phone', width: 360, height: 640 },
+  ]) {
+    test(`restores focus to #more-menu-button on Tab from #reader-more-menu without trapping at ${vp.name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await openMobileBook(page);
+
+      const moreBtn = page.locator('#more-menu-button');
+      const moreMenu = page.locator('#reader-more-menu');
+      const menuNotesToggle = page.locator('#menu-notes-toggle');
+
+      // Open More menu and focus #menu-notes-toggle
+      await openMoreMenu(page);
+      await expect(moreMenu).toBeVisible();
+      await menuNotesToggle.focus();
+      await expect(menuNotesToggle).toBeFocused();
+
+      // Forward Tab closes menu and keeps focus on #more-menu-button (never drops to BODY)
+      await page.keyboard.press('Tab');
+      await expect(moreMenu).toBeHidden();
+      await expect(moreBtn).toHaveAttribute('aria-expanded', 'false');
+      await expect(moreBtn).toHaveAttribute('tabindex', '0');
+      await expect(moreBtn).toBeFocused();
+      const activeAfterTab = await page.evaluate(() => ({
+        tagName: document.activeElement?.tagName ?? '',
+        id: document.activeElement?.id ?? '',
+      }));
+      expect(activeAfterTab.tagName).not.toBe('BODY');
+      expect(activeAfterTab.id).toBe('more-menu-button');
+
+      // Shift+Tab from inside More menu closes menu and moves focus backward to preceding control
+      await openMoreMenu(page);
+      await expect(moreMenu).toBeVisible();
+      await menuNotesToggle.focus();
+      await expect(menuNotesToggle).toBeFocused();
+
+      await page.keyboard.press('Shift+Tab');
+      await expect(moreMenu).toBeHidden();
+      const activeAfterShiftTab = await page.evaluate(() => ({
+        tagName: document.activeElement?.tagName ?? '',
+        id: document.activeElement?.id ?? '',
+        inFloatingBar: Boolean(document.getElementById('reader-floating-bar')?.contains(document.activeElement)),
+      }));
+      expect(activeAfterShiftTab.tagName).not.toBe('BODY');
+      expect(activeAfterShiftTab.id).not.toBe('more-menu-button');
+      expect(activeAfterShiftTab.inFloatingBar).toBe(false);
+    });
+  }
 });
