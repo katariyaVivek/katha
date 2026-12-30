@@ -1380,4 +1380,69 @@ describe('no-spoiler property for character discovery', () => {
       expect(match).toEqual(pChar);
     }
   });
+
+  it('discovers camel-case, multi-particle, St. compound, and peerage-of names while rejecting non-person forms', () => {
+    const text = [
+      'Mrs. McAlister welcomed Dr. MacLeod at the station.',
+      'Mrs. McAlister poured tea while Dr. MacLeod reviewed the telegram.',
+      'Across the square, Mrs. van der Velde greeted Claire de la Croix.',
+      'Mrs. van der Velde smiled as Claire de la Croix opened the carriage door.',
+      'Nearby, Lady St. Clair spoke with Arthur St. Clair on the terrace.',
+      'Lady St. Clair nodded while Arthur St. Clair folded the letter.',
+      'Opposite sat the Duchess of Norfolk beside the Earl of Kent.',
+      '"Welcome," said the Duchess of Norfolk, and the Earl of Kent smiled.',
+      'Meanwhile, they passed iPhone displays and walked in St. Clair Street past the Duke of Plaza.',
+    ].join(' ');
+
+    const characters = discoverCharacters(text);
+    const names = new Set(characters.flatMap((c) => Array.from(allNamesOf(c))));
+
+    expect(names.has('mrs. mcalister')).toBe(true);
+    expect(names.has('dr. macleod')).toBe(true);
+    expect(names.has('mrs. van der velde')).toBe(true);
+    expect(names.has('claire de la croix')).toBe(true);
+    expect(names.has('lady st. clair')).toBe(true);
+    expect(names.has('arthur st. clair')).toBe(true);
+    expect(names.has('the duchess of norfolk')).toBe(true);
+    expect(names.has('the earl of kent')).toBe(true);
+
+    // Negative cases: non-person camelCase tokens and place suffixes are rejected
+    expect(names.has('iphone')).toBe(false);
+    expect(names.has('st. clair street')).toBe(false);
+    expect(names.has('the duke of plaza')).toBe(false);
+  });
+
+  it('promotes specific occupational role speakers on a single speech verb while gating ultra-generic, honorific, and non-speaking roles causally', () => {
+    const prefix = [
+      'The butler was quiet and carried a silver tray.',
+      '"Wait a moment," said the man.',
+      '"Come here," cried the boy.',
+      '"Check the pulse," said the doctor.',
+    ].join(' ');
+    const suffix = [
+      ' "Dinner is ready," said the butler.',
+      ' "Last call," called the barman.',
+      ' "Watch the gate," asked the game-keeper.',
+    ].join('');
+
+    const prefixNames = new Set(
+      discoverCharacters(prefix).flatMap((c) => Array.from(allNamesOf(c))),
+    );
+    // Negative cases: non-speaking butler, ultra-generic 1-mention roles, and honorific 1-mention role stay unpromoted
+    expect(prefixNames.has('the butler')).toBe(false);
+    expect(prefixNames.has('the man')).toBe(false);
+    expect(prefixNames.has('the boy')).toBe(false);
+    expect(prefixNames.has('the doctor')).toBe(false);
+
+    // Positive cases: once supported by a direct speech verb, specific occupational and hyphenated roles promote
+    const fullChars = discoverCharacters(prefix + suffix);
+    const fullNames = new Set(fullChars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(fullNames.has('the butler')).toBe(true);
+    expect(fullNames.has('the barman')).toBe(true);
+    expect(fullNames.has('the game-keeper')).toBe(true);
+    // Ultra-generic and honorific 1-mention roles remain unpromoted in the full text
+    expect(fullNames.has('the man')).toBe(false);
+    expect(fullNames.has('the boy')).toBe(false);
+    expect(fullNames.has('the doctor')).toBe(false);
+  });
 });
