@@ -964,13 +964,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  type ReadAloudChapterContinuation = 'continued' | 'superseded' | 'exhausted';
+
   const continueReadAloudToNextChapter = async (
     fromSectionIndex?: number,
     options?: { readonly onlyWhilePlaying?: boolean },
-  ): Promise<boolean> => {
+  ): Promise<ReadAloudChapterContinuation> => {
     const session = activeSession;
     if (!session) {
-      return false;
+      return 'superseded';
     }
     const onlyWhilePlaying = options?.onlyWhilePlaying === true;
     const token = ++readAloudRequestToken;
@@ -994,29 +996,32 @@ export function initKathaApp(options?: AppControllerOptions): void {
           { announceImages: preferredReadAloudAnnounceImages },
         );
       } catch {
+        if (activeSession !== session || token !== readAloudRequestToken) {
+          return 'superseded';
+        }
         continue;
       }
       if (activeSession !== session || token !== readAloudRequestToken) {
-        return false;
+        return 'superseded';
       }
       const speakable = nextSentences.filter((s) => s.text.trim().length > 0);
       if (speakable.length === 0) {
         continue;
       }
       if (onlyWhilePlaying && readAloud.getState() !== 'playing') {
-        return true;
+        return 'continued';
       }
       const navigated = await navigateReadAloudToSection(session, nextIdx, token);
       if (!navigated || activeSession !== session || token !== readAloudRequestToken) {
-        return false;
+        return 'superseded';
       }
       if (onlyWhilePlaying && readAloud.getState() !== 'playing') {
-        return true;
+        return 'continued';
       }
-      return readAloud.play(speakable);
+      return readAloud.play(speakable) ? 'continued' : 'exhausted';
     }
 
-    return false;
+    return 'exhausted';
   };
 
   const stepReadAloudToPreviousChapter = async (): Promise<boolean> => {
@@ -1089,8 +1094,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     onVoicesChange: (voices) => {
       readerView.setReadAloudVoices?.(voices, preferredReadAloudVoiceURI);
     },
-    onSectionComplete: (completedSectionIndex) =>
-      continueReadAloudToNextChapter(completedSectionIndex, { onlyWhilePlaying: true }),
+    onSectionComplete: async (completedSectionIndex) =>
+      (await continueReadAloudToNextChapter(completedSectionIndex, { onlyWhilePlaying: true })) !== 'exhausted',
     onComplete: () => {
       activeSession?.clearReadAloudHighlight?.();
       readAloudMediaSession.setPlaybackState('none');
@@ -1136,8 +1141,8 @@ export function initKathaApp(options?: AppControllerOptions): void {
     if (readAloud.nextSentence()) {
       return;
     }
-    const continued = await continueReadAloudToNextChapter();
-    if (!continued && readAloud.getState() !== 'idle') {
+    const outcome = await continueReadAloudToNextChapter();
+    if (outcome === 'exhausted' && readAloud.getState() !== 'idle') {
       stopReadAloud();
       announceStatus('Finished reading book.');
     }
