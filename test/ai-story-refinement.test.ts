@@ -1121,4 +1121,270 @@ describe('sequential multi-chapter merge preservation', () => {
     expect(rowanToClara?.count).toBe(1);
     expect(rowanToClara?.source).toBe('ai');
   });
+
+  it('preserves remapped rule talks-to counts without double-counting or creating cross-scene edges on character merge', () => {
+    const filler = 'The tide rolled slowly past the stone jetty. '.repeat(50); // > 2,000 chars
+    const sceneText =
+      '"Check the rigging," The Mariner told Clara Vance.\n\n***\n\n' +
+      filler +
+      '\n\n"The harbor is quiet," Julian Novak remarked.';
+    const quotations = extractQuotations(sceneText);
+    expect(quotations).toHaveLength(2);
+    const [q1, q2] = quotations;
+
+    const ruleResult = {
+      characters: [
+        {
+          id: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: 200,
+          mentionCount: 4,
+        },
+        {
+          id: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: [],
+          firstAppearanceOffset: 20,
+          lastAppearanceOffset: 100,
+          mentionCount: 2,
+        },
+        {
+          id: 'char-clara',
+          mainName: 'Clara Vance',
+          aliases: ['Clara'],
+          firstAppearanceOffset: 30,
+          lastAppearanceOffset: 120,
+          mentionCount: 3,
+        },
+        {
+          id: 'char-julian',
+          mainName: 'Julian Novak',
+          aliases: ['Julian'],
+          firstAppearanceOffset: sceneText.indexOf('Julian Novak'),
+          lastAppearanceOffset: sceneText.length,
+          mentionCount: 2,
+        },
+      ],
+      quotations: [
+        {
+          quoteId: q1!.id,
+          speaker: 'The Mariner',
+          characterId: 'char-mariner',
+          confidence: 'high' as const,
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'high' as const,
+        },
+        {
+          quoteId: q2!.id,
+          speaker: 'Julian Novak',
+          characterId: 'char-julian',
+          confidence: 'high' as const,
+        },
+      ],
+      relations: [
+        {
+          sourceCharacterId: 'char-rowan',
+          targetCharacterId: 'char-clara',
+          kind: 'talks-to' as const,
+          label: 'talks with',
+          count: 2,
+          evidenceOffset: 10,
+          source: 'rules' as const,
+        },
+        {
+          sourceCharacterId: 'char-clara',
+          targetCharacterId: 'char-rowan',
+          kind: 'talks-to' as const,
+          label: 'talks with',
+          count: 2,
+          evidenceOffset: 10,
+          source: 'rules' as const,
+        },
+        {
+          sourceCharacterId: 'char-mariner',
+          targetCharacterId: 'char-clara',
+          kind: 'talks-to' as const,
+          label: 'talks with',
+          count: 1,
+          evidenceOffset: q1!.spans[0]!.start,
+          source: 'rules' as const,
+        },
+        {
+          sourceCharacterId: 'char-clara',
+          targetCharacterId: 'char-mariner',
+          kind: 'talks-to' as const,
+          label: 'talks with',
+          count: 1,
+          evidenceOffset: q1!.spans[0]!.start,
+          source: 'rules' as const,
+        },
+      ],
+    };
+
+    const aiMerge = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          mergeWithCharacterId: 'char-rowan',
+        },
+      ],
+    });
+
+    const merged = mergeAiAnalysisWithRules(ruleResult, aiMerge, {
+      prefixText: sceneText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    // Rule counts 2 (Rowan<->Clara) + 1 (Mariner<->Clara) merge cleanly to 3 without double-counting
+    const rowanToClara = (merged.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        r.sourceCharacterId === 'char-rowan' &&
+        r.targetCharacterId === 'char-clara',
+    );
+    expect(rowanToClara?.count).toBe(3);
+
+    // No spurious adjacent-turn edge created between remapped Rowan and Julian across the scene break
+    const rowanToJulian = (merged.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        ((r.sourceCharacterId === 'char-rowan' && r.targetCharacterId === 'char-julian') ||
+          (r.sourceCharacterId === 'char-julian' && r.targetCharacterId === 'char-rowan')),
+    );
+    expect(rowanToJulian).toBeUndefined();
+  });
+
+  it('suppresses adjacent-turn AI talks-to edges across scene breaks and gaps > 1,200 chars while keeping same-scene edges', () => {
+    const longGap = 'Rain tapped steadily against the harbor windows. '.repeat(30); // > 1,400 chars
+    const storyText =
+      '"Raise the lantern," Clara Vance said.\n' +
+      '"Right away."\n\n' +
+      '***\n\n' +
+      '"Who is at the gate?"\n\n' +
+      longGap +
+      '\n\n"Only the night watch."';
+    const quotations = extractQuotations(storyText);
+    expect(quotations).toHaveLength(4);
+    const [q1, q2, q3, q4] = quotations;
+
+    const ruleResult = {
+      characters: [
+        {
+          id: 'char-clara',
+          mainName: 'Clara Vance',
+          aliases: ['Clara'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: storyText.length,
+          mentionCount: 3,
+        },
+        {
+          id: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 40,
+          lastAppearanceOffset: storyText.length,
+          mentionCount: 3,
+        },
+        {
+          id: 'char-julian',
+          mainName: 'Julian Novak',
+          aliases: ['Julian'],
+          firstAppearanceOffset: 80,
+          lastAppearanceOffset: storyText.length,
+          mentionCount: 3,
+        },
+      ],
+      quotations: [
+        { quoteId: q1!.id, speaker: 'Clara Vance', characterId: 'char-clara', confidence: 'high' as const },
+        { quoteId: q2!.id, speaker: null, characterId: null },
+        { quoteId: q3!.id, speaker: null, characterId: null },
+        { quoteId: q4!.id, speaker: null, characterId: null },
+      ],
+      relations: [],
+    };
+
+    const aiResponse = makeAiResponse({
+      speakerSuggestions: [
+        // Same scene as q1 (Clara) -> valid Clara<->Rowan edge
+        { quoteId: q2!.id, speaker: 'Captain Rowan', characterId: 'char-rowan', confidence: 'medium' },
+        // Separated from q2 (Rowan) by `***` scene break -> must NOT emit Rowan<->Julian
+        { quoteId: q3!.id, speaker: 'Julian Novak', characterId: 'char-julian', confidence: 'medium' },
+        // Separated from q3 (Julian) by > 1,200 chars -> must NOT emit Julian<->Clara
+        { quoteId: q4!.id, speaker: 'Clara Vance', characterId: 'char-clara', confidence: 'medium' },
+      ],
+      characterSuggestions: [],
+    });
+
+    const merged = mergeAiAnalysisWithRules(ruleResult, aiResponse, {
+      prefixText: storyText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    const hasPair = (a: string, b: string) =>
+      (merged.relations ?? []).some(
+        (r) => r.kind === 'talks-to' && r.sourceCharacterId === a && r.targetCharacterId === b,
+      );
+
+    expect(hasPair('char-clara', 'char-rowan')).toBe(true);
+    expect(hasPair('char-rowan', 'char-clara')).toBe(true);
+    expect(hasPair('char-rowan', 'char-julian')).toBe(false);
+    expect(hasPair('char-julian', 'char-clara')).toBe(false);
+
+    // Also verify missing quotation spans skip adjacent-turn edge creation
+    const mergedWithoutSpans = mergeAiAnalysisWithRules(ruleResult, aiResponse, {
+      prefixText: storyText,
+      quotations: [],
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    expect(mergedWithoutSpans.relations ?? []).toHaveLength(0);
+
+    // Chapter-relative spans against a multi-chapter prefixText that happens to have `***`
+    // at chapter-1 offsets still allow same-scene turns and still block gaps > 1,200 chars
+    const multiChapterPrefix = 'Chapter 1 intro.\n\n***\n\nEarlier text.\n\n' + storyText;
+    const chapter2RelativeQuotes = [
+      { id: q1!.id, text: 'Raise the lantern,', spans: [{ start: 1, end: 19 }] },
+      { id: q2!.id, text: 'Right away.', spans: [{ start: 40, end: 51 }] },
+      { id: q3!.id, text: 'Who is at the gate?', spans: [{ start: 1300, end: 1319 }] },
+    ];
+    const chapter2RuleResult = {
+      characters: ruleResult.characters,
+      quotations: ruleResult.quotations.slice(0, 3),
+      relations: [],
+    };
+    const chapter2Ai = makeAiResponse({
+      speakerSuggestions: [
+        { quoteId: q2!.id, speaker: 'Captain Rowan', characterId: 'char-rowan', confidence: 'medium' },
+        { quoteId: q3!.id, speaker: 'Julian Novak', characterId: 'char-julian', confidence: 'medium' },
+      ],
+      characterSuggestions: [],
+    });
+    const mergedChapter2 = mergeAiAnalysisWithRules(chapter2RuleResult, chapter2Ai, {
+      prefixText: multiChapterPrefix,
+      quotations: chapter2RelativeQuotes,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    expect(
+      (mergedChapter2.relations ?? []).some(
+        (r) =>
+          r.kind === 'talks-to' &&
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan',
+      ),
+    ).toBe(true);
+    expect(
+      (mergedChapter2.relations ?? []).some(
+        (r) =>
+          r.kind === 'talks-to' &&
+          r.sourceCharacterId === 'char-rowan' &&
+          r.targetCharacterId === 'char-julian',
+      ),
+    ).toBe(false);
+  });
 });
