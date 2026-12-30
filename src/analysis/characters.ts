@@ -213,6 +213,12 @@ const NON_PERSON_PREFIXES: ReadonlySet<string> = new Set([
   'island', 'bay', 'gulf', 'valley', 'club', 'inn', 'tavern',
 ]);
 
+// Collective plural honorifics ("Mesdames X", "Mesdemoiselles X", "Messieurs X", "Messrs X", "Misses X")
+// refer to multiple people rather than an individual character.
+const PLURAL_HONORIFIC_PREFIXES: ReadonlySet<string> = new Set([
+  'mesdames', 'mesdemoiselles', 'messieurs', 'messrs', 'misses',
+]);
+
 const ROLE_COPULAR_AUX_VERBS: ReadonlySet<string> = new Set([
   'had', 'was', 'were', 'could', 'would', 'should', 'did',
 ]);
@@ -1261,7 +1267,15 @@ function isClusterCompatibleWithMention(
   }
 
   // Keep distinct married women using different husbands' given names incompatible
-  // ("Mrs. Julian Mercer" vs "Mrs. Arthur Mercer").
+  // ("Mrs. Julian Mercer" vs "Mrs. Arthur Mercer"), and prevent a married woman's
+  // "Mrs. <HusbandGiven> <Surname>" cluster from absorbing her untitled husband ("<HusbandGiven> <Surname>").
+  if (mention.title === null && mention.given !== null && cluster.husbandGivens.size > 0) {
+    for (const hg of cluster.husbandGivens) {
+      if (areGivenNamesEquivalent(hg, mention.given)) {
+        return false;
+      }
+    }
+  }
   if (mention.husbandGiven !== null && cluster.husbandGivens.size > 0) {
     let anyHusbandMatch = false;
     for (const hg of cluster.husbandGivens) {
@@ -1311,6 +1325,20 @@ function areClustersCompatible(a: CharacterCluster, b: CharacterCluster): boolea
     if (!sharedGiven) return false;
   }
 
+  if (a.husbandGivens.size > 0 && b.titles.size === 0 && b.givens.size > 0) {
+    for (const ha of a.husbandGivens) {
+      for (const gb of b.givens) {
+        if (areGivenNamesEquivalent(ha, gb)) return false;
+      }
+    }
+  }
+  if (b.husbandGivens.size > 0 && a.titles.size === 0 && a.givens.size > 0) {
+    for (const hb of b.husbandGivens) {
+      for (const ga of a.givens) {
+        if (areGivenNamesEquivalent(hb, ga)) return false;
+      }
+    }
+  }
   if (a.husbandGivens.size > 0 && b.husbandGivens.size > 0) {
     let sharedHusband = false;
     for (const ha of a.husbandGivens) {
@@ -2936,8 +2964,15 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       const word = mention.singleWord;
       // 5a. Match by given name or diminutive first (prefer exact given-name matches over diminutives).
       // Never match an untitled diminutive ("Sam", "Willie") into a knight/baronet "Sir <Given>" cluster ("Sir Samuel").
+      // Also enforce gender compatibility when the single word is a strictly-gendered given name
+      // (e.g. male "Christopher" must not match a confirmed-female unisex "Miss Kit" cluster).
+      const singleWordGivenGender = inferGenderFromNameWords(null, null, word, null);
       const givenMatches = clusters.filter((c) => {
         if (!isClusterCompatibleWithMention(c, mention)) return false;
+        if (singleWordGivenGender !== 'unknown') {
+          const cGender = getEffectiveClusterGender(c);
+          if (cGender !== 'unknown' && cGender !== singleWordGivenGender) return false;
+        }
         if (c.titles.has('sir') || c.titles.has('father')) {
           return (
             c.givens.has(word) ||
@@ -3693,6 +3728,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         if (
           !NON_PERSON_SUFFIXES.has(lastWord) &&
           !NON_PERSON_PREFIXES.has(nameWords[0]!) &&
+          !PLURAL_HONORIFIC_PREFIXES.has(nameWords[0]!) &&
           !isPluralizedFamilySurname(
             tokens,
             i,
