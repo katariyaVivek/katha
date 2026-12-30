@@ -1435,4 +1435,147 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       await context.close();
     }
   });
+
+  test("unconstrains Who's Who panel height inside #reader-bottom-sheet at 640x360 and 360x640 so .bottom-sheet-content scrolls as one container", async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const epub = createSyntheticEpub({
+      title: 'The Harbor Keepers',
+      author: 'Mira Solis',
+      language: 'en',
+      chapters: [
+        {
+          id: 'ch1',
+          href: 'ch1.xhtml',
+          title: 'Chapter 1: Fog at the Pier',
+          bodyHtml: `
+            <h1>Chapter 1: Fog at the Pier</h1>
+            <p>Clara Vance, her mother Elena Vance, and her brother Arthur Vance gathered at the stone breakwater.</p>
+            <p>Clara Vance helped her mother, Elena Vance, light the harbor beacon before dusk.</p>
+            <p>Elena Vance spoke to her son, Arthur Vance, about the coming tide.</p>
+            <p>"Keep the lantern steady, Clara Vance," said Captain Thomas Mercer.</p>
+            <p>"The tide is rising fast, Captain Thomas Mercer," replied Clara Vance.</p>
+            <p>Harbor Pilot Nora Lindholm warned Captain Thomas Mercer and Arthur Vance to secure the moorings.</p>
+            <p>"We checked every rope, Nora Lindholm," said Arthur Vance.</p>
+          `,
+        },
+        {
+          id: 'ch2',
+          href: 'ch2.xhtml',
+          title: 'Chapter 2: Morning Watch',
+          bodyHtml: `
+            <h1>Chapter 2: Morning Watch</h1>
+            <p>Dawn broke over the quiet pier as the fog lifted across the bay.</p>
+          `,
+        },
+      ],
+    });
+
+    for (const vp of [
+      { width: 640, height: 360 },
+      { width: 360, height: 640 },
+    ]) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: vp,
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+        await uploadAndOpenBook(page, epub, `harbor-keepers-${vp.width}x${vp.height}.epub`);
+
+        await page.locator('#next-section').click();
+        await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+
+        await toggleWhosWho(page);
+        const sheet = page.locator('#reader-bottom-sheet');
+        await expect(sheet).toBeVisible();
+        await expect(page.locator('#whos-who-panel')).toBeVisible();
+        await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
+
+        const measureSheetAndElement = async (selector: string) =>
+          page.evaluate((sel) => {
+            const sheetEl = document.getElementById('reader-bottom-sheet')!;
+            const contentEl = document.querySelector<HTMLElement>('.bottom-sheet-content')!;
+            const targetEl = document.querySelector<HTMLElement | SVGElement>(sel)!;
+            const contentStyle = getComputedStyle(contentEl);
+            const targetRect = targetEl.getBoundingClientRect();
+            contentEl.scrollTop = 0;
+            contentEl.scrollTop = 80;
+            const scrolledTop = contentEl.scrollTop;
+            contentEl.scrollTop = 0;
+            return {
+              targetHeight: targetRect.height,
+              contentOverflowY: contentStyle.overflowY,
+              contentScrollHeight: contentEl.scrollHeight,
+              contentClientHeight: contentEl.clientHeight,
+              contentScrollWidth: contentEl.scrollWidth,
+              contentClientWidth: contentEl.clientWidth,
+              sheetScrollWidth: sheetEl.scrollWidth,
+              sheetClientWidth: sheetEl.clientWidth,
+              pageScrollWidth: document.documentElement.scrollWidth,
+              scrolledTop,
+            };
+          }, selector);
+
+        // List tab: #whos-who-list is unconstrained and .bottom-sheet-content scrolls vertically
+        const listMetrics = await measureSheetAndElement('#whos-who-list');
+        expect(listMetrics.targetHeight, `${vp.width}x${vp.height} #whos-who-list height`).toBeGreaterThan(120);
+        expect(listMetrics.contentOverflowY).toBe('auto');
+        expect(
+          listMetrics.contentScrollHeight,
+          `${vp.width}x${vp.height} .bottom-sheet-content scrollHeight (List)`,
+        ).toBeGreaterThan(listMetrics.contentClientHeight);
+        expect(listMetrics.scrolledTop, `${vp.width}x${vp.height} .bottom-sheet-content scrolls (List)`).toBeGreaterThan(0);
+        expect(listMetrics.sheetScrollWidth).toBeLessThanOrEqual(listMetrics.sheetClientWidth + 1);
+        expect(listMetrics.pageScrollWidth).toBeLessThanOrEqual(vp.width);
+
+        // Map tab: #whos-who-map-svg is readable and .bottom-sheet-content scrolls without horizontal overflow
+        await page.locator('#whos-who-tab-map').click();
+        await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+        await expect(page.locator('#whos-who-map-list li')).not.toHaveCount(0);
+        const mapMetrics = await measureSheetAndElement('#whos-who-map-svg');
+        expect(mapMetrics.targetHeight, `${vp.width}x${vp.height} #whos-who-map-svg height`).toBeGreaterThan(100);
+        expect(
+          mapMetrics.contentScrollHeight,
+          `${vp.width}x${vp.height} .bottom-sheet-content scrollHeight (Map)`,
+        ).toBeGreaterThan(mapMetrics.contentClientHeight);
+        expect(mapMetrics.scrolledTop, `${vp.width}x${vp.height} .bottom-sheet-content scrolls (Map)`).toBeGreaterThan(0);
+        expect(mapMetrics.sheetScrollWidth).toBeLessThanOrEqual(mapMetrics.sheetClientWidth + 1);
+        expect(mapMetrics.pageScrollWidth).toBeLessThanOrEqual(vp.width);
+
+        // Family tab: #whos-who-family-svg is readable and .bottom-sheet-content scrolls without horizontal overflow
+        await page.locator('#whos-who-tab-family').click();
+        await expect(page.locator('#whos-who-family-svg')).toBeVisible();
+        await expect(page.locator('#whos-who-family-list li')).not.toHaveCount(0);
+        const familyMetrics = await measureSheetAndElement('#whos-who-family-svg');
+        expect(familyMetrics.targetHeight, `${vp.width}x${vp.height} #whos-who-family-svg height`).toBeGreaterThan(100);
+        expect(
+          familyMetrics.contentScrollHeight,
+          `${vp.width}x${vp.height} .bottom-sheet-content scrollHeight (Family)`,
+        ).toBeGreaterThan(familyMetrics.contentClientHeight);
+        expect(
+          familyMetrics.scrolledTop,
+          `${vp.width}x${vp.height} .bottom-sheet-content scrolls (Family)`,
+        ).toBeGreaterThan(0);
+        expect(familyMetrics.sheetScrollWidth).toBeLessThanOrEqual(familyMetrics.sheetClientWidth + 1);
+        expect(familyMetrics.pageScrollWidth).toBeLessThanOrEqual(vp.width);
+
+        // Timeline tab: no horizontal overflow inside #reader-bottom-sheet
+        await page.locator('#whos-who-tab-timeline').click();
+        await expect(page.locator('#whos-who-timeline-list')).toBeVisible();
+        const timelineMetrics = await measureSheetAndElement('#whos-who-timeline-list');
+        expect(timelineMetrics.targetHeight, `${vp.width}x${vp.height} #whos-who-timeline-list height`).toBeGreaterThan(80);
+        expect(timelineMetrics.sheetScrollWidth).toBeLessThanOrEqual(timelineMetrics.sheetClientWidth + 1);
+        expect(timelineMetrics.pageScrollWidth).toBeLessThanOrEqual(vp.width);
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
 });
