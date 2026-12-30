@@ -932,8 +932,8 @@ function isClusterCompatibleWithMention(
   // (e.g., daughter "Catherine Vance" vs mother "Mrs. Vance"), and prevent military/official
   // surname-only titles ("Colonel X") from merging into an already-promoted untitled cluster.
   // Genuine sole-surname pairs are reconciled safely in reconcileSplitClusters Pass 3.
+  const isSameScenePair = mention.start - cluster.lastAppearanceOffset <= 1200;
   if (
-    cluster.promoted &&
     cluster.titleGroup === null &&
     cluster.titles.size === 0 &&
     cluster.givens.size > 0 &&
@@ -941,17 +941,54 @@ function isClusterCompatibleWithMention(
     mention.title !== null
   ) {
     if (
-      mention.title === 'mrs' ||
-      mention.title === 'colonel' ||
-      mention.title === 'captain' ||
-      mention.title === 'major' ||
-      mention.title === 'general' ||
-      mention.title === 'lieutenant' ||
-      mention.title === 'sergeant' ||
-      mention.title === 'admiral' ||
-      mention.title === 'inspector' ||
-      mention.title === 'detective'
+      (mention.title === 'mrs' && (cluster.promoted || isSameScenePair)) ||
+      (cluster.promoted &&
+        (mention.title === 'colonel' ||
+          mention.title === 'captain' ||
+          mention.title === 'major' ||
+          mention.title === 'general' ||
+          mention.title === 'lieutenant' ||
+          mention.title === 'sergeant' ||
+          mention.title === 'admiral' ||
+          mention.title === 'inspector' ||
+          mention.title === 'detective'))
     ) {
+      return false;
+    }
+  }
+
+  // Symmetric guard: prevent a surname-only titled cluster ("Mrs. X", military/official
+  // titles) from absorbing an incoming untitled full-name mention on surname alone, and prevent a
+  // promoted "Mr. X" cluster from absorbing an incoming titled full name ("Mr. Julian X")
+  // which in English fiction distinguishes a junior relative from the senior holder.
+  if (
+    cluster.givens.size === 0 &&
+    cluster.titles.size > 0 &&
+    mention.given !== null &&
+    mention.surname !== null
+  ) {
+    const hasStrictGuardedTitle =
+      mention.title === null &&
+      ((cluster.titles.has('mrs') && (cluster.promoted || isSameScenePair)) ||
+        (cluster.promoted &&
+          isKnownGivenWord(mention.given) &&
+          Array.from(cluster.titles).some(
+            (t) =>
+              t === 'colonel' ||
+              t === 'captain' ||
+              t === 'major' ||
+              t === 'general' ||
+              t === 'lieutenant' ||
+              t === 'sergeant' ||
+              t === 'admiral' ||
+              t === 'inspector' ||
+              t === 'detective',
+          )));
+    const isSeniorCommonerVsTitledJunior =
+      (cluster.promoted || isSameScenePair) &&
+      mention.title !== null &&
+      cluster.titles.has('mr');
+    if (hasStrictGuardedTitle || isSeniorCommonerVsTitledJunior) {
       return false;
     }
   }
@@ -2012,12 +2049,22 @@ function countSameGenderPromotedWithSurname(
   surname: string,
   gender: InferredGender,
   absorbedInto: ReadonlyMap<CharacterCluster, CharacterCluster>,
+  referenceCluster?: CharacterCluster,
 ): number {
   let count = 0;
   for (const c of promoted) {
     if (absorbedInto.has(c)) continue;
     const cSurname = getTitledSurnameOnlyWord(c);
     if (cSurname !== surname && !c.surnames.has(surname)) continue;
+    if (
+      referenceCluster &&
+      c !== referenceCluster &&
+      referenceCluster.titles.size > 0 &&
+      c.titles.size > 0 &&
+      hasTitleConflict(referenceCluster.titles, c.titles, false, true)
+    ) {
+      continue;
+    }
     const g = getEffectiveClusterGender(c);
     if (gender === 'unknown' || g === gender || g === 'unknown') {
       count += 1;
@@ -2151,10 +2198,30 @@ function reconcileSplitClusters(
         surname,
         genderA,
         absorbedInto,
+        a,
       );
+      const totalPromotedWithSurname = promoted.filter(
+        (c) =>
+          !absorbedInto.has(c) &&
+          (c.surnames.has(surname) || getTitledSurnameOnlyWord(c) === surname),
+      ).length;
+      const hasDistinctMarriedWifeWithHusbandGiven = promoted.some(
+        (c) => !absorbedInto.has(c) && c.surnames.has(surname) && c.husbandGivens.size > 0,
+      );
+      const isSoleMaleCouple =
+        a.titleGroup === 'male' &&
+        a.titles.has('mr') &&
+        sameGenderCount === 2 &&
+        !hasDistinctMarriedWifeWithHusbandGiven;
       if (!isUnmarriedMiss) {
         if (sameGenderCount > 2) continue;
-        if (isParentCouple && !(aHasMarriedFemaleTitle && sameGenderCount === 2)) continue;
+        if (
+          isParentCouple &&
+          !(aHasMarriedFemaleTitle && sameGenderCount === 2) &&
+          !isSoleMaleCouple
+        ) {
+          continue;
+        }
       }
 
       // All compatible promoted clusters sharing this surname (checked BEFORE scene filter so
@@ -2166,6 +2233,13 @@ function reconcileSplitClusters(
 
       const b = compatibleWithSurname[0]!;
       if (b.givens.size === 0 || areDistinct(a, b)) continue;
+      if (
+        isParentCouple &&
+        isSoleMaleCouple &&
+        (!b.titles.has('mr') || (totalPromotedWithSurname > 3 && wasIntroducedByBareSingleWord(b)))
+      ) {
+        continue;
+      }
       if ((isUnmarriedMiss || aHasMarriedFemaleTitle) && isParentCouple && hasMissGivenNameSurface(b)) {
         continue;
       }
@@ -2173,12 +2247,6 @@ function reconcileSplitClusters(
       // Require confirmed matching gender when the title implies a gender
       const genderB = getEffectiveClusterGender(b);
       if (genderA !== 'unknown' && genderB !== genderA) continue;
-
-      const totalPromotedWithSurname = promoted.filter(
-        (c) =>
-          !absorbedInto.has(c) &&
-          (c.surnames.has(surname) || getTitledSurnameOnlyWord(c) === surname),
-      ).length;
 
       // Do not merge a married-female title ("Mrs. X", "Lady X") into an untitled cluster
       // that was introduced by bare first name alone (often daughter vs mother) unless
@@ -2265,11 +2333,19 @@ function reconcileSplitClusters(
       if (allSurnameHolders.length !== 1) continue;
 
       const b = allSurnameHolders[0]!;
+      const genderA = getEffectiveClusterGender(a);
+      const genderB = getEffectiveClusterGender(b);
+      const bIsFemale =
+        genderB === 'female' ||
+        b.titleGroup === 'female-married' ||
+        b.titleGroup === 'female-unmarried' ||
+        b.titleGroup === 'female-any';
       if (
         b.givens.size === 0 ||
         getFullNameMentionCount(b) < 2 ||
         !areClustersCompatible(a, b) ||
-        areDistinct(a, b)
+        areDistinct(a, b) ||
+        (bIsFemale && genderA !== 'female')
       ) {
         continue;
       }
@@ -2409,6 +2485,19 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                 c.givens.size === 0 &&
                 !(mentionGenderForFull === 'female' && c.titles.size === 0 && c.promoted))),
         );
+        const hasBlockedMrsConflict =
+          mention.title === null &&
+          mentionGenderForFull === 'female' &&
+          surnamePartialMatches.length === 1 &&
+          surnamePartialMatches[0]!.titleGroup === 'female-unmarried' &&
+          clusters.some(
+            (c) =>
+              c.promoted &&
+              c.givens.size === 0 &&
+              c.titles.has('mrs') &&
+              mention.start - c.lastAppearanceOffset <= 250 &&
+              (c.surnames.has(mention.surname!) || c.singleWords.has(mention.surname!)),
+          );
         const primaryGivenPartialMatches = givenPartialMatches.filter(
           (c) =>
             c.givens.has(mention.given!) ||
@@ -2416,9 +2505,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               c.surnames.size === 0 &&
               chooseClusterMainName(c).toLowerCase() === mention.given!),
         );
+        const isUnambiguousSurnameMatch =
+          surnamePartialMatches.length === 1 && !hasBlockedMrsConflict;
         if (primaryGivenPartialMatches.length > 0) {
           matched = pickBestCluster(primaryGivenPartialMatches);
-        } else if (surnamePartialMatches.length === 1) {
+        } else if (isUnambiguousSurnameMatch) {
           matched = surnamePartialMatches[0]!;
         } else if (surnamePartialMatches.length === 0 && givenPartialMatches.length > 0) {
           matched = pickBestCluster(givenPartialMatches);
@@ -2427,7 +2518,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         const absorbCandidates = Array.from(
           new Set([
             ...givenPartialMatches,
-            ...(surnamePartialMatches.length === 1 ? surnamePartialMatches : []),
+            ...(isUnambiguousSurnameMatch ? surnamePartialMatches : []),
           ]),
         );
 
@@ -2562,11 +2653,13 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             isClusterCompatibleWithMention(c, mention) &&
             (c.surnames.has(word) || c.singleWords.has(word)),
         );
+        const hasMrSurnameHolder = surnameMatches.some((c) => c.titles.has('mr'));
         const nonFemaleTitled = surnameMatches.filter(
           (c) =>
             c.titleGroup !== 'female-married' &&
             c.titleGroup !== 'female-unmarried' &&
-            c.titleGroup !== 'female-any',
+            c.titleGroup !== 'female-any' &&
+            !(hasMrSurnameHolder && getEffectiveClusterGender(c) === 'female'),
         );
         matched = pickBestCluster(nonFemaleTitled.length > 0 ? nonFemaleTitled : surnameMatches);
       }
