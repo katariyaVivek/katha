@@ -1677,4 +1677,129 @@ describe('no-spoiler property for character discovery', () => {
       expect(match).toEqual(pChar);
     }
   });
+
+  it('recovers context-gated colliding given names while filtering non-person compounds and modals', () => {
+    const seg1 = [
+      'The council debated the Reform Bill until midnight, and the Reform Bill passed on Christmas Eve.',
+      'On New Year\'s Eve the bells rang out across the square.',
+      '"Will you pass the lantern?" asked the watchman. "May I sit here?" he added.',
+      '"Humph!" muttered the clerk. "Mercy!" cried the porter.',
+      'They arrived in Florence on Tuesday, stayed in Florence all week, and departed from Florence at dawn.',
+    ].join(' ');
+    const seg2 = [
+      ' Bill Halstead said, "We should leave before noon."',
+      ' "Wait for me, Bill," replied Eve Calder.',
+      ' Later Bill checked the ledger and Eve packed the satchel.',
+      ' Meanwhile Will Tarrant met Grace Rowan and Grace Rowan smiled.',
+      ' "Good evening, Grace," said Will.',
+      ' May Kestrel laughed and May poured the tea.',
+    ].join('');
+
+    const negativeChars = discoverCharacters(seg1);
+    const negNames = new Set(negativeChars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(negNames.has('bill')).toBe(false);
+    expect(negNames.has('reform bill')).toBe(false);
+    expect(negNames.has('eve')).toBe(false);
+    expect(negNames.has('christmas eve')).toBe(false);
+    expect(negNames.has('will')).toBe(false);
+    expect(negNames.has('may')).toBe(false);
+    expect(negNames.has('humph')).toBe(false);
+    expect(negNames.has('mercy')).toBe(false);
+    expect(negNames.has('florence')).toBe(false);
+
+    const fullChars = discoverCharacters(seg1 + seg2);
+    const bill = fullChars.find((c) => allNamesOf(c).has('bill halstead') || allNamesOf(c).has('bill'));
+    const eve = fullChars.find((c) => allNamesOf(c).has('eve calder') || allNamesOf(c).has('eve'));
+    const will = fullChars.find((c) => allNamesOf(c).has('will tarrant') || allNamesOf(c).has('will'));
+    const grace = fullChars.find((c) => allNamesOf(c).has('grace rowan') || allNamesOf(c).has('grace'));
+    const may = fullChars.find((c) => allNamesOf(c).has('may kestrel') || allNamesOf(c).has('may'));
+
+    expect(bill).toBeDefined();
+    expect(eve).toBeDefined();
+    expect(will).toBeDefined();
+    expect(grace).toBeDefined();
+    expect(may).toBeDefined();
+    expect(allNamesOf(bill!).has('bill')).toBe(true);
+    expect(allNamesOf(eve!).has('eve')).toBe(true);
+    expect(allNamesOf(will!).has('will')).toBe(true);
+    expect(allNamesOf(grace!).has('grace')).toBe(true);
+    expect(allNamesOf(may!).has('may')).toBe(true);
+
+    // Causal prefix invariance
+    for (const pChar of negativeChars) {
+      const match = fullChars.find((c) => c.id === pChar.id);
+      expect(match).toEqual(pChar);
+    }
+  });
+
+  it('separates sentence-initial lowercase-seen adverbs from following names without extracting short exclamations', () => {
+    const text = [
+      'The bell rang once, and the courier went directly to the gate while the crew began to sing.',
+      'Once Clara opened the shutter and Clara waved to the courtyard.',
+      'Directly Julian crossed the bridge and Julian knocked on the door.',
+      '"Sing Ho!" shouted the ferryman. "Sing Ho!" echoed the dockhand.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const names = new Set(chars.flatMap((c) => Array.from(allNamesOf(c))));
+
+    expect(names.has('clara')).toBe(true);
+    expect(names.has('julian')).toBe(true);
+    expect(names.has('once clara')).toBe(false);
+    expect(names.has('directly julian')).toBe(false);
+    expect(names.has('ho')).toBe(false);
+    expect(names.has('sing ho')).toBe(false);
+  });
+
+  it('filters pluralized family surnames across Patterns 1, 3, and 4 while preserving genuine -s surnames', () => {
+    const text = [
+      'Mr. Harper walked into the parlor and Mr. Harper greeted the host.',
+      'Later the Miss Harpers arrived in a carriage, and the two Miss Harpers sat by the hearth.',
+      'Everyone spoke of the Harpers, and the young Arthur Harpers joined the dance.',
+      'Meanwhile Mr. Vickers replied, "The ledger is ready." Mr. Vickers closed the book.',
+      'Mrs. Brooks smiled and Mrs. Brooks poured the coffee.',
+      'Dr. Kendricks nodded and Dr. Kendricks checked his watch.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const names = new Set(chars.flatMap((c) => Array.from(allNamesOf(c))));
+
+    expect(names.has('mr. harper')).toBe(true);
+    expect(names.has('miss harpers')).toBe(false);
+    expect(names.has('harpers')).toBe(false);
+    expect(names.has('arthur harpers')).toBe(false);
+
+    expect(names.has('mr. vickers')).toBe(true);
+    expect(names.has('mrs. brooks')).toBe(true);
+    expect(names.has('dr. kendricks')).toBe(true);
+  });
+
+  it('applies spatial-ratio gating to non-speaking titled and given-name clusters and blocks spatial pronoun voting', () => {
+    const seg1 = [
+      'They stayed in Florence for a month. From Florence she wrote two letters. At Florence her trunk was repaired.',
+      'The coach stopped at King Halstead, passed through King Halstead, and rested near King Halstead.',
+    ].join(' ');
+    const seg2 = [
+      ' Meanwhile Dr. Elena Reyes said, "We depart at sunrise."',
+      ' Later, in the hall, Captain Orlov arrived and Captain Orlov inspected the chart.',
+    ].join('');
+
+    const prefixChars = discoverCharacters(seg1);
+    const prefixNames = new Set(prefixChars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(prefixNames.has('florence')).toBe(false);
+    expect(prefixNames.has('king halstead')).toBe(false);
+
+    const fullChars = discoverCharacters(seg1 + seg2);
+    const fullNames = new Set(fullChars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(fullNames.has('florence')).toBe(false);
+    expect(fullNames.has('king halstead')).toBe(false);
+    expect(fullNames.has('dr. elena reyes')).toBe(true);
+    expect(fullNames.has('captain orlov')).toBe(true);
+
+    // Causal prefix invariance
+    for (const pChar of prefixChars) {
+      const match = fullChars.find((c) => c.id === pChar.id);
+      expect(match).toEqual(pChar);
+    }
+  });
 });

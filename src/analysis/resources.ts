@@ -1228,6 +1228,15 @@ export const FEMALE_GIVEN_NAMES: ReadonlySet<string> = new Set([
   'winnie', 'yolanda', 'yvonne', 'zelda', 'zoe',
 ]);
 
+/**
+ * Known given names that collide with STOPWORDS, FUNCTION_STOPWORDS, or NON_PERSON_SUFFIXES
+ * and therefore require causal person context (prior candidate mention, adjacent speech verb,
+ * vocative, honorific, or full-name pair) rather than unconditional stopword rejection.
+ */
+export const AMBIGUOUS_GIVEN_NAMES: ReadonlySet<string> = new Set([
+  'art', 'bill', 'eve', 'florence', 'grace', 'humph', 'june', 'may', 'mercy', 'rich', 'will',
+]);
+
 export function inferGenderFromNameWords(
   titleGroup: TitleGroup | null,
   given: string | null,

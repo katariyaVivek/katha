@@ -4,6 +4,7 @@
 // of later text (no-spoiler guarantee by construction).
 import type { DiscoveredCharacter } from './types.ts';
 import {
+  AMBIGUOUS_GIVEN_NAMES,
   areGivenNamesEquivalent,
   areTitleGroupsCompatible,
   canonicalizeTitle,
@@ -568,10 +569,22 @@ function isVocativeBoundaryPunctuation(raw: string): boolean {
   );
 }
 
-function isVocativeContext(tokens: readonly Token[], startIndex: number, endIndex: number): boolean {
+function isVocativeContext(
+  tokens: readonly Token[],
+  startIndex: number,
+  endIndex: number,
+  allowAmbiguousGiven = false,
+): boolean {
   const startTok = tokens[startIndex];
   if (!startTok || !startTok.insideQuotes || startIndex <= 0) return false;
-  if (isVocativeLeadIn(startTok.lower) || STOPWORDS.has(startTok.lower)) return false;
+  const allowStopwordGiven =
+    allowAmbiguousGiven &&
+    AMBIGUOUS_GIVEN_NAMES.has(startTok.lower) &&
+    startTok.lower !== 'humph' &&
+    startTok.lower !== 'mercy';
+  if (isVocativeLeadIn(startTok.lower) || (STOPWORDS.has(startTok.lower) && !allowStopwordGiven)) {
+    return false;
+  }
   const nextTok = endIndex < tokens.length ? tokens[endIndex] : undefined;
   if (nextTok === undefined || nextTok.isWord || (nextTok.raw !== ',' && nextTok.raw !== '!')) {
     return false;
@@ -581,6 +594,197 @@ function isVocativeContext(tokens: readonly Token[], startIndex: number, endInde
     return isVocativeBoundaryPunctuation(prevTok.raw);
   }
   return VOCATIVE_PRECEDING_INTERJECTIONS.has(prevTok.lower);
+}
+
+const PLURAL_FAMILY_DETERMINERS: ReadonlySet<string> = new Set([
+  'the', 'two', 'three', 'four', 'several', 'those', 'these',
+]);
+
+const MODAL_COMPLEMENT_WORDS: ReadonlySet<string> = new Set([
+  'i', 'you', 'he', 'she', 'it', 'we', 'they', 'there', 'this', 'that', 'these', 'those',
+  'the', 'a', 'an', 'not', 'be', 'never', 'always', 'soon', 'still', 'just', 'only',
+  'also', 'even', 'perhaps', 'possibly', 'probably', 'please', 'some', 'any', 'all',
+  'no', 'one', 'my', 'your', 'his', 'her', 'our', 'their',
+]);
+
+function isKnownCandidateOrDiminutive(
+  word: string,
+  knownCandidateWords: ReadonlySet<string>,
+): boolean {
+  if (knownCandidateWords.has(word)) return true;
+  const equivalents = getDiminutiveEquivalents(word);
+  if (equivalents) {
+    for (const eq of equivalents) {
+      if (knownCandidateWords.has(eq)) return true;
+    }
+  }
+  return false;
+}
+
+function isKnownPluralizedFamilyStem(
+  lastWord: string,
+  knownTitledOrSurnameWords: ReadonlySet<string>,
+): boolean {
+  if (
+    lastWord.length < 4 ||
+    !lastWord.endsWith('s') ||
+    lastWord.endsWith('ss') ||
+    lastWord.endsWith('us') ||
+    lastWord.endsWith('is') ||
+    isKnownGivenWord(lastWord)
+  ) {
+    return false;
+  }
+  const stemS = lastWord.slice(0, -1);
+  const stemEs = lastWord.endsWith('es') && lastWord.length >= 5 ? lastWord.slice(0, -2) : null;
+  return (
+    !knownTitledOrSurnameWords.has(lastWord) &&
+    (knownTitledOrSurnameWords.has(stemS) ||
+      (stemEs !== null && knownTitledOrSurnameWords.has(stemEs)))
+  );
+}
+
+function isPluralizedFamilySurname(
+  tokens: readonly Token[],
+  startIdx: number,
+  lastWord: string,
+  isPossessive: boolean,
+  knownTitledOrSurnameWords: ReadonlySet<string>,
+): boolean {
+  if (
+    isPossessive ||
+    lastWord.length < 4 ||
+    !lastWord.endsWith('s') ||
+    lastWord.endsWith('ss') ||
+    lastWord.endsWith('us') ||
+    lastWord.endsWith('is') ||
+    isKnownGivenWord(lastWord) ||
+    knownTitledOrSurnameWords.has(lastWord)
+  ) {
+    return false;
+  }
+
+  if (isKnownPluralizedFamilyStem(lastWord, knownTitledOrSurnameWords)) {
+    return true;
+  }
+
+  if (startIdx > 0) {
+    const prev = tokens[startIdx - 1]!;
+    if (
+      prev.isWord &&
+      !prev.newlineBreakBefore &&
+      PLURAL_FAMILY_DETERMINERS.has(prev.lower) &&
+      !isKnownRoleNoun(lastWord)
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function isLikelyModalOrNonPersonUsage(tokens: readonly Token[], index: number): boolean {
+  const tok = tokens[index]!;
+  const word = tok.lower;
+  if (word === 'humph') return tok.sentenceStart;
+  const next = index + 1 < tokens.length ? tokens[index + 1] : undefined;
+  if (word === 'will' || word === 'may') {
+    if (next !== undefined && next.isWord && !next.newlineBreakBefore) {
+      if (
+        MODAL_COMPLEMENT_WORDS.has(next.lower) ||
+        (tok.sentenceStart &&
+          !next.isCapitalized &&
+          !SPEECH_VERBS_FOR_ROLE.has(next.lower) &&
+          !PERSON_SIGNAL_VERBS.has(next.lower) &&
+          !EXTRA_PERSON_ACTION_VERBS.has(next.lower))
+      ) {
+        return true;
+      }
+    }
+  }
+  if (word === 'may' || word === 'june' || word === 'florence') {
+    const prev = index > 0 ? tokens[index - 1] : undefined;
+    if (
+      prev !== undefined &&
+      prev.isWord &&
+      !prev.newlineBreakBefore &&
+      (prev.lower === 'of' ||
+        prev.lower === 'in' ||
+        prev.lower === 'during' ||
+        prev.lower === 'until' ||
+        prev.lower === 'before' ||
+        prev.lower === 'after')
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function hasCausalAmbiguousGivenContext(
+  tokens: readonly Token[],
+  index: number,
+  knownCandidateWords: ReadonlySet<string>,
+  seenLowercase: ReadonlySet<string>,
+): boolean {
+  const tok = tokens[index]!;
+  const word = tok.lower;
+  if (!AMBIGUOUS_GIVEN_NAMES.has(word)) return false;
+
+  // 1. Adjacent speech verb ("Yes," said May. / Will replied,)
+  if (isNextTokenVerb(tokens, index + 1, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, index)) {
+    return true;
+  }
+
+  // 2. Vocative context inside quotes ("Come here, May!" / "Listen, Grace,")
+  if (
+    isVocativeContext(tokens, index, index + 1, true) ||
+    ((word === 'humph' || word === 'mercy') &&
+      knownCandidateWords.has(word) &&
+      isVocativeContext(tokens, index, index + 1, false))
+  ) {
+    return true;
+  }
+
+  // 3. Full-name pair with causal person context ("May Vance said", "met Will Mercer", "Grace Sterling smiled")
+  if (!tok.isPossessive && index + 1 < tokens.length) {
+    const next = tokens[index + 1]!;
+    if (
+      next.isWord &&
+      !next.newlineBreakBefore &&
+      isValidNameToken(next) &&
+      !STOPWORDS.has(next.lower) &&
+      !FUNCTION_STOPWORDS.has(next.lower) &&
+      !HONORIFIC_GROUPS.has(next.lower) &&
+      !NON_PERSON_SUFFIXES.has(next.lower) &&
+      !seenLowercase.has(next.lower)
+    ) {
+      const pairEndIdx = index + 2;
+      const hasPairPersonContext =
+        isNextTokenVerb(tokens, pairEndIdx, SPEECH_VERBS_FOR_ROLE) ||
+        isNextTokenPersonSignalVerb(tokens, pairEndIdx) ||
+        isNextTokenMultiWordPersonActionVerb(tokens, pairEndIdx) ||
+        isPrecededByPersonNamingObject(tokens, index) ||
+        isCoordinatedWithKnownGivenName(tokens, index) ||
+        isPrecededByKinshipAppositive(tokens, index) ||
+        isPrecededByPersonInteractionVerb(tokens, index) ||
+        isVocativeContext(tokens, index, pairEndIdx, true);
+      if (hasPairPersonContext) {
+        return true;
+      }
+    }
+  }
+
+  // 4. Prior exact presence in knownCandidateWords (excluding spatial/temporal preps and modal/calendar usages)
+  if (
+    knownCandidateWords.has(word) &&
+    !isPrevTokenSpatialPrep(tokens, index, tok.isPossessive) &&
+    !isLikelyModalOrNonPersonUsage(tokens, index)
+  ) {
+    return true;
+  }
+
+  return false;
 }
 
 function isPrevTokenSpeechVerb(tokens: readonly Token[], index: number): boolean {
@@ -1222,7 +1426,13 @@ function chooseClusterMainName(cluster: CharacterCluster): string {
       const entryWords = entry.display.toLowerCase().split(' ');
       const firstWord = entryWords[0] ?? '';
       const lastWord = entryWords[entryWords.length - 1] ?? '';
-      if (isVocativeLeadIn(firstWord) || EPITHET_ADJECTIVES.has(firstWord) || STOPWORDS.has(firstWord)) continue;
+      if (
+        isVocativeLeadIn(firstWord) ||
+        EPITHET_ADJECTIVES.has(firstWord) ||
+        (STOPWORDS.has(firstWord) && !AMBIGUOUS_GIVEN_NAMES.has(firstWord))
+      ) {
+        continue;
+      }
       if (
         entry.wordCount === 3 &&
         (STOPWORDS.has(entryWords[1] ?? '') || isVocativeLeadIn(entryWords[1] ?? ''))
@@ -1355,23 +1565,28 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
       ? cluster.spatialPrepCount * 2 < cluster.nonSpatialCount
       : cluster.spatialPrepCount <= cluster.nonSpatialCount;
 
-  // Named clusters with an honorific title or a known given name promote at MIN_MENTIONS_FOR_PROMOTION.
-  // "Saint / St." place names preceded by spatial prepositions without speech/action verbs are excluded.
+  const hasGenderedPronoun =
+    cluster.spatialPrepCount === 0 && cluster.malePronounVotes + cluster.femalePronounVotes >= 2;
+  const hasPersonCorroboration =
+    cluster.personSignalVerbCount >= 1 || cluster.vocativeCount >= 1 || hasGenderedPronoun;
+
+  // Named clusters with an honorific title or a known given name:
+  // - Speaking characters promote immediately at MIN_MENTIONS_FOR_PROMOTION.
+  // - Non-speaking clusters must pass spatialRatioOk (not only for "saint").
   if ((cluster.titles.size > 0 && !isPureRoleCluster) || cluster.hasKnownGivenName) {
+    if (cluster.speechVerbCount >= 1) {
+      return true;
+    }
     if (
       cluster.titles.size === 1 &&
       cluster.titles.has('saint') &&
       cluster.spatialPrepCount > 0 &&
-      cluster.speechVerbCount === 0 &&
       cluster.personSignalVerbCount === 0
     ) {
       return false;
     }
-    return true;
+    return spatialRatioOk;
   }
-
-  const hasGenderedPronoun =
-    cluster.spatialPrepCount === 0 && cluster.malePronounVotes + cluster.femalePronounVotes >= 2;
 
   // Pure role-phrase clusters ("the doctor", "the old man") require dialogue, human-action, or
   // gendered-pronoun corroboration rather than promoting from copular/auxiliary verbs alone.
@@ -1402,7 +1617,7 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
   if (cluster.speechVerbCount >= 1) {
     return true;
   }
-  if ((cluster.personSignalVerbCount >= 1 || cluster.vocativeCount >= 1 || hasGenderedPronoun) && spatialRatioOk) {
+  if (hasPersonCorroboration && spatialRatioOk) {
     return true;
   }
   if (cluster.hasFullName && cluster.nonSpatialCount >= 3 && cluster.spatialPrepCount === 0) {
@@ -1805,8 +2020,17 @@ function matchExplicitAliasAfterMention(
         idx += 1;
         continue;
       }
-      if (isValidNameToken(cur) && !FUNCTION_STOPWORDS.has(cur.lower) && !HONORIFIC_GROUPS.has(cur.lower)) {
-        if (nameWords.length === 0 && canonTitle === null && STOPWORDS.has(cur.lower)) {
+      if (
+        isValidNameToken(cur) &&
+        (!FUNCTION_STOPWORDS.has(cur.lower) || AMBIGUOUS_GIVEN_NAMES.has(cur.lower)) &&
+        !HONORIFIC_GROUPS.has(cur.lower)
+      ) {
+        if (
+          nameWords.length === 0 &&
+          canonTitle === null &&
+          STOPWORDS.has(cur.lower) &&
+          !AMBIGUOUS_GIVEN_NAMES.has(cur.lower)
+        ) {
           break;
         }
         displayParts.push(cur.base);
@@ -1820,7 +2044,9 @@ function matchExplicitAliasAfterMention(
 
     if (nameWords.length === 0) return null;
     const lastWord = nameWords[nameWords.length - 1]!;
-    if (NON_PERSON_SUFFIXES.has(lastWord)) return null;
+    if (NON_PERSON_SUFFIXES.has(lastWord) && (nameWords.length > 1 || !isKnownGivenWord(lastWord))) {
+      return null;
+    }
   }
 
   const lastTok = tokens[idx - 1]!;
@@ -2441,6 +2667,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
   const explicitAliasLinks: Array<readonly [CharacterCluster, CharacterCluster]> = [];
   const seenLowercase = new Set<string>();
   const knownCandidateWords = new Set<string>();
+  const knownTitledOrSurnameWords = new Set<string>();
   let promotedCounter = 0;
 
   // Track the sole narrative character mentioned in the current/previous sentence for causal gender cues
@@ -2457,6 +2684,15 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
   function registerMention(mention: ParsedMention): CharacterCluster {
     for (const w of mention.nameWords) {
       knownCandidateWords.add(w);
+    }
+    if (mention.surname !== null && (mention.title !== null || isKnownGivenWord(mention.given))) {
+      knownTitledOrSurnameWords.add(mention.surname);
+    } else if (
+      mention.title !== null &&
+      mention.singleWord !== null &&
+      !isKnownGivenWord(mention.singleWord)
+    ) {
+      knownTitledOrSurnameWords.add(mention.singleWord);
     }
 
     let matched: CharacterCluster | null = null;
@@ -2532,6 +2768,19 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               mention.start - c.lastAppearanceOffset <= 250 &&
               (c.surnames.has(mention.surname!) || c.singleWords.has(mention.surname!)),
           );
+        const hasMarriedGivenConflict =
+          mention.title === null &&
+          mentionGenderForFull === 'female' &&
+          surnamePartialMatches.length === 1 &&
+          surnamePartialMatches[0]!.titleGroup === 'female-unmarried' &&
+          surnamePartialMatches[0]!.givens.size === 0 &&
+          clusters.some(
+            (c) =>
+              c.promoted &&
+              c.givens.has(mention.given!) &&
+              c.surnames.size > 0 &&
+              !c.surnames.has(mention.surname!),
+          );
         const primaryGivenPartialMatches = givenPartialMatches.filter(
           (c) =>
             c.givens.has(mention.given!) ||
@@ -2540,7 +2789,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               chooseClusterMainName(c).toLowerCase() === mention.given!),
         );
         const isUnambiguousSurnameMatch =
-          surnamePartialMatches.length === 1 && !hasBlockedMrsConflict;
+          surnamePartialMatches.length === 1 && !hasBlockedMrsConflict && !hasMarriedGivenConflict;
         if (primaryGivenPartialMatches.length > 0) {
           matched = pickBestCluster(primaryGivenPartialMatches);
         } else if (isUnambiguousSurnameMatch) {
@@ -2660,7 +2909,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       // Never match an untitled diminutive ("Sam", "Willie") into a knight/baronet "Sir <Given>" cluster ("Sir Samuel").
       const givenMatches = clusters.filter((c) => {
         if (!isClusterCompatibleWithMention(c, mention)) return false;
-        if (c.titles.has('sir')) {
+        if (c.titles.has('sir') || c.titles.has('father')) {
           return (
             c.givens.has(word) ||
             (c.singleWords.has(word) &&
@@ -2763,7 +3012,8 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
 
     if (!mention.insideQuotes) {
       sentenceState.mentionCount += 1;
-      sentenceState.subject = sentenceState.mentionCount === 1 ? targetCluster : null;
+      sentenceState.subject =
+        sentenceState.mentionCount === 1 && !mention.precededBySpatialPrep ? targetCluster : null;
     }
 
     return targetCluster;
@@ -3232,7 +3482,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           continue;
         }
 
-        if (isValidNameToken(cur) && !FUNCTION_STOPWORDS.has(cur.lower) && !HONORIFIC_GROUPS.has(cur.lower)) {
+        if (
+          isValidNameToken(cur) &&
+          (!FUNCTION_STOPWORDS.has(cur.lower) || AMBIGUOUS_GIVEN_NAMES.has(cur.lower)) &&
+          !HONORIFIC_GROUPS.has(cur.lower)
+        ) {
           displayParts.push(cur.base);
           nameWords.push(cur.lower);
           endIdx += 1;
@@ -3245,6 +3499,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
 
       if (nameWords.length >= 1) {
         const lastWord = nameWords[nameWords.length - 1]!;
+        const lastTok = tokens[endIdx - 1]!;
         const prevTitleTok = i > 0 ? tokens[i - 1] : undefined;
         const precededByPlacePrefix =
           prevTitleTok !== undefined &&
@@ -3260,9 +3515,15 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         const isPlace =
           PLACE_PRONE_TITLES.has(canonTitle) &&
           (NON_PERSON_SUFFIXES.has(lastWord) || precededByPlacePrefix);
-        if (!isPlace) {
+        const isPluralFamily = isPluralizedFamilySurname(
+          tokens,
+          i,
+          lastWord,
+          lastTok.isPossessive,
+          knownTitledOrSurnameWords,
+        );
+        if (!isPlace && !isPluralFamily) {
           const surface = displayParts.join(' ');
-          const lastTok = tokens[endIdx - 1]!;
           const hasSpeechVerb =
             isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, i);
           const hasPersonSignalVerb =
@@ -3287,6 +3548,10 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           i = applyExplicitAliasIfPresent(targetCluster, endIdx);
           continue;
         }
+        if (isPluralFamily) {
+          i = endIdx;
+          continue;
+        }
       }
 
       i += 1;
@@ -3294,7 +3559,14 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
     }
 
     // Pattern 3 & 4: Multi-word or single-word capitalized proper name
-    if (isValidNameToken(tok) && !STOPWORDS.has(tok.lower) && !HONORIFIC_GROUPS.has(tok.lower)) {
+    const isAllowedStopwordGiven =
+      STOPWORDS.has(tok.lower) &&
+      hasCausalAmbiguousGivenContext(tokens, i, knownCandidateWords, seenLowercase);
+    if (
+      isValidNameToken(tok) &&
+      (!STOPWORDS.has(tok.lower) || isAllowedStopwordGiven) &&
+      !HONORIFIC_GROUPS.has(tok.lower)
+    ) {
       const displayParts: string[] = [tok.base];
       const nameWords: string[] = [tok.lower];
       let endIdx = i + 1;
@@ -3325,7 +3597,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             continue;
           }
 
-          if (isValidNameToken(cur) && !FUNCTION_STOPWORDS.has(cur.lower) && !HONORIFIC_GROUPS.has(cur.lower)) {
+          if (
+            isValidNameToken(cur) &&
+            !FUNCTION_STOPWORDS.has(cur.lower) &&
+            !HONORIFIC_GROUPS.has(cur.lower)
+          ) {
             displayParts.push(cur.base);
             nameWords.push(cur.lower);
             endIdx += 1;
@@ -3356,10 +3632,46 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           }
           continue;
         }
+        // Guard against sentence-initial adverbs or common words seen lowercase merging with a
+        // following person name (e.g. "Once Clara", "Directly Julian"). Advance past the leading
+        // word so the following person name is still extracted cleanly, while preserving
+        // multi-word non-person phrases (e.g. "New England", "Great Hall") so they are skipped
+        // as a whole rather than exposing their trailing word.
+        if (
+          tok.sentenceStart &&
+          seenLowercase.has(tok.lower) &&
+          !NON_PERSON_PREFIXES.has(nameWords[0]!) &&
+          !NON_PERSON_SUFFIXES.has(lastWord) &&
+          !isKnownGivenWord(tok.lower) &&
+          !isKnownRoleNoun(tok.lower) &&
+          !knownCandidateWords.has(tok.lower)
+        ) {
+          const secondWord = nameWords[1]!;
+          if (
+            isKnownGivenWord(secondWord) ||
+            knownCandidateWords.has(secondWord) ||
+            (secondWord.length >= 3 && !seenLowercase.has(secondWord))
+          ) {
+            i += 1;
+          } else {
+            i = endIdx;
+          }
+          continue;
+        }
         // Multi-word capitalized name (e.g. "Clara Vance", "Julian H. Novak")
-        if (!NON_PERSON_SUFFIXES.has(lastWord) && !NON_PERSON_PREFIXES.has(nameWords[0]!)) {
+        const lastTok = tokens[endIdx - 1]!;
+        if (
+          !NON_PERSON_SUFFIXES.has(lastWord) &&
+          !NON_PERSON_PREFIXES.has(nameWords[0]!) &&
+          !isPluralizedFamilySurname(
+            tokens,
+            i,
+            lastWord,
+            lastTok.isPossessive,
+            knownTitledOrSurnameWords,
+          )
+        ) {
           const surface = displayParts.join(' ');
-          const lastTok = tokens[endIdx - 1]!;
           const hasSpeechVerb =
             isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, i);
           const hasPersonSignalVerb =
@@ -3383,7 +3695,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               false,
               hasSpeechVerb,
               hasPersonSignalVerb,
-              isVocativeContext(tokens, i, endIdx),
+              isVocativeContext(tokens, i, endIdx, isAllowedStopwordGiven),
               isPrevTokenSpatialPrep(tokens, i, lastTok.isPossessive, true),
             ),
           );
@@ -3396,21 +3708,15 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
 
       // Single capitalized word
       const word = tok.lower;
-      let isKnownWord = knownCandidateWords.has(word);
-      if (!isKnownWord) {
-        const equivalents = getDiminutiveEquivalents(word);
-        if (equivalents) {
-          for (const eq of equivalents) {
-            if (knownCandidateWords.has(eq)) {
-              isKnownWord = true;
-              break;
-            }
-          }
-        }
-      }
+      const isKnownWord = isKnownCandidateOrDiminutive(word, knownCandidateWords);
       const hasSpeechVerb =
         isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, i);
-      const isCommonLowercase = seenLowercase.has(word) && !isKnownWord && !hasSpeechVerb;
+      const isVocativeInQuotes = isVocativeContext(tokens, i, endIdx, AMBIGUOUS_GIVEN_NAMES.has(word));
+      const isCommonLowercase =
+        seenLowercase.has(word) &&
+        !isKnownWord &&
+        !hasSpeechVerb &&
+        !(isVocativeInQuotes && isKnownGivenWord(word));
 
       // Skip place-name compounds headed by capitalized "San" or "Santa" (e.g. "San Francisco", "Santa Fe")
       const prevTokForSingle = i > 0 ? tokens[i - 1] : undefined;
@@ -3421,8 +3727,26 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         prevTokForSingle.isCapitalized &&
         (prevTokForSingle.lower === 'san' || prevTokForSingle.lower === 'santa');
 
-      if (!isCommonLowercase && !NON_PERSON_SUFFIXES.has(word) && !precededBySanSanta) {
-        const isVocativeInQuotes = isVocativeContext(tokens, i, endIdx);
+      const isCalendarEve =
+        word === 'eve' &&
+        prevTokForSingle !== undefined &&
+        prevTokForSingle.isWord &&
+        !prevTokForSingle.newlineBreakBefore &&
+        (prevTokForSingle.lower === 'year' ||
+          prevTokForSingle.lower === 'christmas' ||
+          prevTokForSingle.lower === 'hallows');
+
+      const blockedByNonPersonSuffix =
+        (NON_PERSON_SUFFIXES.has(word) && !isKnownGivenWord(word)) || isCalendarEve;
+      const isPluralFamily = isPluralizedFamilySurname(
+        tokens,
+        i,
+        word,
+        tok.isPossessive,
+        knownTitledOrSurnameWords,
+      );
+
+      if (!isCommonLowercase && !blockedByNonPersonSuffix && !precededBySanSanta && !isPluralFamily) {
         const hasSignalVerb =
           hasSpeechVerb ||
           isNextTokenPersonSignalVerb(tokens, endIdx) ||
