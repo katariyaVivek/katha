@@ -915,12 +915,30 @@ export function createTypographyPanel(
   });
 
   aiModelInput.addEventListener('change', () => {
+    const shouldRestoreFocus = document.activeElement === aiModelInput;
     const normalizedModel = normalizeTextAiModel(aiState.provider, aiModelInput.value);
     aiState = { ...aiState, model: normalizedModel };
     aiModelInput.value = normalizedModel;
     aiCustomModelEntryOpen = false;
     populateAiModelControl(aiState.provider, normalizedModel, aiState.modelListState);
+    if (shouldRestoreFocus) {
+      aiModelSelect.focus();
+    }
     callbacks.onSelectAiModel?.(normalizedModel);
+  });
+
+  aiModelInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const shouldRestoreFocus = document.activeElement === aiModelInput;
+    aiCustomModelEntryOpen = false;
+    populateAiModelControl(aiState.provider, aiState.model, aiState.modelListState);
+    if (shouldRestoreFocus) {
+      aiModelSelect.focus();
+    }
   });
 
   aiLocalPortInput.addEventListener('input', () => {
@@ -1332,6 +1350,7 @@ export function createTypographyPanel(
   );
 
   illustrationsModelInput.addEventListener('change', () => {
+    const shouldRestoreFocus = document.activeElement === illustrationsModelInput;
     const normalizedModel = normalizeSelectableImageModel(
       illustrationState.provider,
       illustrationsModelInput.value,
@@ -1348,7 +1367,29 @@ export function createTypographyPanel(
       normalizedModel,
       illustrationState.modelListState,
     );
+    if (shouldRestoreFocus) {
+      illustrationModelField.select.focus();
+    }
     callbacks.onSelectIllustrationModel?.(normalizedModel);
+  });
+
+  illustrationsModelInput.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const shouldRestoreFocus = document.activeElement === illustrationsModelInput;
+    illustrationCustomModelEntryOpen = false;
+    populateIllustrationModels(
+      illustrationModelField.select,
+      illustrationState.provider,
+      illustrationState.model,
+      illustrationState.modelListState,
+    );
+    if (shouldRestoreFocus) {
+      illustrationModelField.select.focus();
+    }
   });
 
   illustrationModelField.group.append(illustrationsModelCustomField, illustrationsModelListStatus);
@@ -2067,6 +2108,23 @@ export function createTypographyPanel(
         illustrationsKeyInput.value = '';
         illustrationsKeyInput.type = 'text';
         clearIllustrationsKeyError();
+        if (aiCustomModelEntryOpen) {
+          aiCustomModelEntryOpen = false;
+          populateAiModelControl(aiState.provider, aiState.model, aiState.modelListState);
+        } else {
+          aiModelCustomField.hidden = true;
+        }
+        if (illustrationCustomModelEntryOpen) {
+          illustrationCustomModelEntryOpen = false;
+          populateIllustrationModels(
+            illustrationModelField.select,
+            illustrationState.provider,
+            illustrationState.model,
+            illustrationState.modelListState,
+          );
+        } else {
+          illustrationsModelCustomField.hidden = true;
+        }
       } else {
         aiKeyInput.type = activeTab === 'ai' ? 'password' : 'text';
         illustrationsKeyInput.type = activeTab === 'ai' ? 'password' : 'text';
