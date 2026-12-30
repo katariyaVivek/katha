@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * Builds Katha's GitHub Pages bundle (base `/katha/`), serves it locally under `/katha/`,
- * opens a bundled fixture EPUB to the reading screen in Playwright's installed Chromium,
- * runs Lighthouse (performance, accessibility, best-practices) plus Lighthouse-equivalent
- * PWA checks, and writes JSON + Markdown reports under `reports/`.
+ * opens the 1 MB fixture EPUB (`The Saltwater Almanac`) to the reading screen in Playwright's
+ * installed Chromium, runs Lighthouse (performance, accessibility, best-practices) plus
+ * Lighthouse-equivalent PWA checks, and writes JSON + Markdown reports under `reports/`.
  */
 import { execFileSync } from 'node:child_process';
 import {
@@ -20,10 +20,14 @@ import http from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, join, normalize, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { deflateRawSync } from 'node:zlib';
 import { startFlow } from 'lighthouse';
 import { chromium } from 'playwright-core';
 import puppeteer from 'puppeteer-core';
+import {
+  BENCH_BOOK_TITLE,
+  BENCH_FIRST_PAGE_SNIPPET,
+  createOneMegabyteEpub,
+} from './bench-open.mjs';
 import { validateScoreMap } from './score-schema.mjs';
 
 const REPO_ROOT = resolve(import.meta.dirname, '..');
@@ -33,6 +37,13 @@ const JSON_REPORT_PATH = join(REPORTS_DIR, 'lighthouse-report.json');
 const MD_REPORT_PATH = join(REPORTS_DIR, 'lighthouse-report.md');
 export const DEFAULT_MIN_SCORE = 95;
 export const DEFAULT_SCORE_FILE = join(REPO_ROOT, '.scores', 'lighthouse.json');
+export const VALID_ASSERT_CATEGORIES = Object.freeze([
+  'performance',
+  'libraryPerformance',
+  'accessibility',
+  'bestPractices',
+  'pwa',
+]);
 export const HOST_RESOLVER_RULES_ARG =
   '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1, EXCLUDE localhost, EXCLUDE [::1]';
 
@@ -144,165 +155,6 @@ const MIME_TYPES = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 };
-
-// --- Minimal self-contained ZIP/EPUB builder (for bundled fixture book) ---
-
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) {
-      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
-
-function crc32(buf) {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i++) {
-    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function buildZip(entries) {
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const nameBuf = Buffer.from(entry.name, 'utf8');
-    const rawBuf = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data, 'utf8');
-    const method = entry.store ? 0 : 8;
-    const compBuf = method === 0 ? rawBuf : deflateRawSync(rawBuf);
-    const crc = crc32(rawBuf);
-
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0, 6);
-    local.writeUInt16LE(method, 8);
-    local.writeUInt16LE(0, 10);
-    local.writeUInt16LE(0, 12);
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(compBuf.length, 18);
-    local.writeUInt32LE(rawBuf.length, 22);
-    local.writeUInt16LE(nameBuf.length, 26);
-    local.writeUInt16LE(0, 28);
-
-    localParts.push(local, nameBuf, compBuf);
-
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(20, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0, 8);
-    central.writeUInt16LE(method, 10);
-    central.writeUInt16LE(0, 12);
-    central.writeUInt16LE(0, 14);
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(compBuf.length, 20);
-    central.writeUInt32LE(rawBuf.length, 24);
-    central.writeUInt16LE(nameBuf.length, 28);
-    central.writeUInt16LE(0, 30);
-    central.writeUInt16LE(0, 32);
-    central.writeUInt16LE(0, 34);
-    central.writeUInt16LE(0, 36);
-    central.writeUInt32LE(0, 38);
-    central.writeUInt32LE(offset, 42);
-
-    centralParts.push(central, nameBuf);
-    offset += local.length + nameBuf.length + compBuf.length;
-  }
-
-  const centralBuf = Buffer.concat(centralParts);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(0, 4);
-  eocd.writeUInt16LE(0, 6);
-  eocd.writeUInt16LE(entries.length, 8);
-  eocd.writeUInt16LE(entries.length, 10);
-  eocd.writeUInt32LE(centralBuf.length, 12);
-  eocd.writeUInt32LE(offset, 16);
-  eocd.writeUInt16LE(0, 20);
-
-  return Buffer.concat([...localParts, centralBuf, eocd]);
-}
-
-function createFixtureEpub() {
-  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
-<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
-  <rootfiles>
-    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
-  </rootfiles>
-</container>`;
-
-  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
-<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
-  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
-    <dc:identifier id="bookid">urn:uuid:11111111-2222-4333-8444-555555555555</dc:identifier>
-    <dc:title>Harbor Light</dc:title>
-    <dc:creator>Nadia Sen</dc:creator>
-    <dc:language>en</dc:language>
-    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
-  </metadata>
-  <manifest>
-    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
-    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
-    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
-  </manifest>
-  <spine>
-    <itemref idref="ch1"/>
-    <itemref idref="ch2"/>
-  </spine>
-</package>`;
-
-  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
-  <head><title>Navigation</title></head>
-  <body>
-    <nav epub:type="toc">
-      <h1>Contents</h1>
-      <ol>
-        <li><a href="chapter1.xhtml">Chapter 1: Low Tide</a></li>
-        <li><a href="chapter2.xhtml">Chapter 2: Breakwater</a></li>
-      </ol>
-    </nav>
-  </body>
-</html>`;
-
-  const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
-  <head><title>Chapter 1</title></head>
-  <body>
-    <h1>Chapter 1: Low Tide</h1>
-    <p>Morning mist lifted slowly from the wooden pier as Clara checked the lantern oil.</p>
-    <p>"The tide is turning early today," said Thomas, resting his hand on the rail.</p>
-    <p>"Then we should finish the ledger before the ferry arrives," Clara replied.</p>
-  </body>
-</html>`;
-
-  const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
-<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
-  <head><title>Chapter 2</title></head>
-  <body>
-    <h1>Chapter 2: Breakwater</h1>
-    <p>Seagulls circled above the stone lighthouse at noon while Thomas waved from the steps.</p>
-    <p>"Did you bring the chart?" asked Clara.</p>
-  </body>
-</html>`;
-
-  return buildZip([
-    { name: 'mimetype', data: 'application/epub+zip', store: true },
-    { name: 'META-INF/container.xml', data: containerXml },
-    { name: 'OEBPS/content.opf', data: contentOpf },
-    { name: 'OEBPS/nav.xhtml', data: navXhtml },
-    { name: 'OEBPS/chapter1.xhtml', data: ch1 },
-    { name: 'OEBPS/chapter2.xhtml', data: ch2 },
-  ]);
-}
 
 // --- Static server mirroring GitHub Pages under /katha/ ---
 
@@ -723,7 +575,7 @@ function buildMarkdownReport(summary) {
     `- **Lighthouse version:** ${summary.lighthouseVersion}`,
     `- **Fixture book:** ${summary.fixtureBook}`,
     ...(summary.runs && summary.runs > 1
-      ? [`- **Runs:** ${summary.runs} (best Performance; minimum Accessibility, Best Practices, PWA)`]
+      ? [`- **Runs:** ${summary.runs} (median Performance; minimum Accessibility, Best Practices, PWA)`]
       : []),
     '',
     '## Category Scores (0–100)',
@@ -835,9 +687,38 @@ function parseNumberOption(flagName, rawValue) {
   return value;
 }
 
+function parseAssertCategoriesOption(rawValue) {
+  if (rawValue === undefined || rawValue.trim() === '') {
+    throw new Error(
+      `--assert-categories requires a comma-separated list of categories (${VALID_ASSERT_CATEGORIES.join(', ')})`,
+    );
+  }
+  const categories = [];
+  const seen = new Set();
+  for (const part of rawValue.split(',')) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      throw new Error(
+        `--assert-categories contains an empty entry (valid: ${VALID_ASSERT_CATEGORIES.join(', ')})`,
+      );
+    }
+    if (!VALID_ASSERT_CATEGORIES.includes(trimmed)) {
+      throw new Error(
+        `Unknown --assert-categories value "${trimmed}" (valid: ${VALID_ASSERT_CATEGORIES.join(', ')})`,
+      );
+    }
+    if (!seen.has(trimmed)) {
+      seen.add(trimmed);
+      categories.push(trimmed);
+    }
+  }
+  return categories;
+}
+
 export function parseArgs(argv = process.argv.slice(2)) {
   let skipBuild = false;
   let assertMin = null;
+  let assertCategories = null;
   let runs = 1;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -860,6 +741,17 @@ export function parseArgs(argv = process.argv.slice(2)) {
       if (assertMin < 0 || assertMin > 100) {
         throw new Error(`--assert-min must be between 0 and 100 (got ${assertMin})`);
       }
+    } else if (arg === '--assert-categories') {
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error(
+          `--assert-categories requires a comma-separated list of categories (${VALID_ASSERT_CATEGORIES.join(', ')})`,
+        );
+      }
+      assertCategories = parseAssertCategoriesOption(next);
+      i += 1;
+    } else if (arg.startsWith('--assert-categories=')) {
+      assertCategories = parseAssertCategoriesOption(arg.slice('--assert-categories='.length));
     } else if (arg === '--runs') {
       const next = argv[i + 1];
       if (next === undefined || next.startsWith('--')) {
@@ -881,7 +773,7 @@ export function parseArgs(argv = process.argv.slice(2)) {
     }
   }
 
-  return { skipBuild, assertMin, runs };
+  return { skipBuild, assertMin, assertCategories, runs };
 }
 
 function isValidScore(score) {
@@ -892,20 +784,18 @@ function meetsThreshold(score, minScore) {
   return isValidScore(score) && score >= minScore;
 }
 
-export function bestScore(values) {
+export function medianScore(values) {
   if (!Array.isArray(values) || values.length === 0) {
     return null;
   }
-  let best = -Infinity;
   for (const v of values) {
     if (!isValidScore(v)) {
       return null;
     }
-    if (v > best) {
-      best = v;
-    }
   }
-  return best;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
 export function worstScore(values) {
@@ -933,12 +823,12 @@ export function aggregateRunSummaries(summaries) {
   }
 
   const libraryScores = {
-    performance: bestScore(summaries.map((s) => s.library?.scores?.performance)),
+    performance: medianScore(summaries.map((s) => s.library?.scores?.performance)),
     accessibility: worstScore(summaries.map((s) => s.library?.scores?.accessibility)),
     'best-practices': worstScore(summaries.map((s) => s.library?.scores?.['best-practices'])),
   };
   const openBookScores = {
-    performance: bestScore(summaries.map((s) => s.openBook?.scores?.performance)),
+    performance: medianScore(summaries.map((s) => s.openBook?.scores?.performance)),
     'best-practices': worstScore(summaries.map((s) => s.openBook?.scores?.['best-practices'])),
   };
   const readingScores = {
@@ -947,13 +837,19 @@ export function aggregateRunSummaries(summaries) {
   };
   const pwaScore = worstScore(summaries.map((s) => s.pwa?.score));
 
-  // Pick the run whose open-book Performance matches the best aggregated score for detail sections.
+  // Pick the run whose open-book Performance is closest to the median aggregated score for detail sections.
   const targetOpenBookPerf = openBookScores.performance;
   let representative = summaries[summaries.length - 1];
   if (isValidScore(targetOpenBookPerf)) {
-    const match = summaries.find((run) => run.openBook?.scores?.performance === targetOpenBookPerf);
-    if (match) {
-      representative = match;
+    let bestDiff = Infinity;
+    for (const run of summaries) {
+      const perf = run.openBook?.scores?.performance;
+      if (!isValidScore(perf)) continue;
+      const diff = Math.abs(perf - targetOpenBookPerf);
+      if (diff < bestDiff) {
+        bestDiff = diff;
+        representative = run;
+      }
     }
   }
 
@@ -985,7 +881,24 @@ export function aggregateRunSummaries(summaries) {
   };
 }
 
-export function evaluateThresholds(summary, minScore = DEFAULT_MIN_SCORE) {
+export function evaluateThresholds(summary, minScore = DEFAULT_MIN_SCORE, assertCategories = null) {
+  let assertedSet = null;
+  if (assertCategories !== null && assertCategories !== undefined) {
+    if (!Array.isArray(assertCategories) || assertCategories.length === 0) {
+      throw new Error(
+        `assertCategories must be a non-empty array of valid categories (${VALID_ASSERT_CATEGORIES.join(', ')})`,
+      );
+    }
+    for (const category of assertCategories) {
+      if (!VALID_ASSERT_CATEGORIES.includes(category)) {
+        throw new Error(
+          `Unknown assert category "${category}" (valid: ${VALID_ASSERT_CATEGORIES.join(', ')})`,
+        );
+      }
+    }
+    assertedSet = new Set(assertCategories);
+  }
+
   const checks = [
     {
       category: 'performance',
@@ -994,6 +907,11 @@ export function evaluateThresholds(summary, minScore = DEFAULT_MIN_SCORE) {
         { label: 'Library screen performance', score: summary?.library?.scores?.performance },
         { label: 'Open book (timespan) performance', score: summary?.openBook?.scores?.performance },
       ],
+    },
+    {
+      category: 'libraryPerformance',
+      metric: 'lighthouse.libraryPerformance.min95',
+      steps: [{ label: 'Library screen performance', score: summary?.library?.scores?.performance }],
     },
     {
       category: 'accessibility',
@@ -1023,12 +941,18 @@ export function evaluateThresholds(summary, minScore = DEFAULT_MIN_SCORE) {
   const failures = [];
 
   for (const check of checks) {
+    const isAsserted = assertedSet === null || assertedSet.has(check.category);
     let categoryPassed = true;
     for (const step of check.steps) {
       if (!meetsThreshold(step.score, minScore)) {
         categoryPassed = false;
-        const formatted = isValidScore(step.score) ? String(step.score) : 'missing/null';
-        failures.push(`${step.label}: ${formatted} < ${minScore}`);
+        if (isAsserted) {
+          const formatted = isValidScore(step.score) ? String(step.score) : 'missing/null';
+          const message = `${step.label}: ${formatted} < ${minScore}`;
+          if (!failures.includes(message)) {
+            failures.push(message);
+          }
+        }
       }
     }
     categories[check.category] = {
@@ -1039,6 +963,7 @@ export function evaluateThresholds(summary, minScore = DEFAULT_MIN_SCORE) {
 
   return {
     minScore,
+    assertedCategories: assertedSet ? [...assertedSet] : [...VALID_ASSERT_CATEGORIES],
     passed: failures.length === 0,
     categories,
     failures,
@@ -1050,6 +975,10 @@ export function buildLighthouseScoreMap(summary, minScore = DEFAULT_MIN_SCORE) {
   return {
     'lighthouse.performance.min95': {
       value: evaluation.categories.performance.passed ? 1 : 0,
+      better: 'higher',
+    },
+    'lighthouse.libraryPerformance.min95': {
+      value: evaluation.categories.libraryPerformance.passed ? 1 : 0,
       better: 'higher',
     },
     'lighthouse.accessibility.min95': {
@@ -1140,9 +1069,9 @@ async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, t
     });
     await page.waitForSelector('#epub-file-input', { timeout: 15_000 });
 
-    console.log(`${runPrefix}2/4 Opening bundled fixture book to Reading screen (timespan)...`);
+    console.log(`${runPrefix}2/4 Opening 1 MB fixture book to Reading screen (timespan)...`);
     await flow.startTimespan({
-      stepName: 'Open bundled fixture book',
+      stepName: 'Open 1 MB fixture book',
       config: timespanConfig,
     });
     const fileInput = await page.$('#epub-file-input');
@@ -1151,11 +1080,12 @@ async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, t
     }
     await fileInput.uploadFile(fixturePath);
     await page.waitForFunction(
-      () => {
+      (expectedTitle) => {
         const heading = document.querySelector('h1');
-        return heading && heading.textContent?.trim() === 'Harbor Light';
+        return heading && heading.textContent?.trim() === expectedTitle;
       },
       { timeout: 20_000 },
+      BENCH_BOOK_TITLE,
     );
     // Wait for the chapter blob: iframe (mounted inside foliate-js shadow DOM) to render book text
     const deadline = Date.now() + 20_000;
@@ -1165,7 +1095,7 @@ async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, t
         if (!frame.url().startsWith('blob:')) continue;
         try {
           const text = await frame.evaluate(() => document.body?.textContent ?? '');
-          if (text.includes('Morning mist lifted slowly from the wooden pier')) {
+          if (text.includes(BENCH_FIRST_PAGE_SNIPPET)) {
             chapterRendered = true;
             break;
           }
@@ -1177,7 +1107,7 @@ async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, t
       await new Promise((r) => setTimeout(r, 100));
     }
     if (!chapterRendered) {
-      throw new Error('Timed out waiting for chapter blob: iframe to render fixture book text');
+      throw new Error('Timed out waiting for chapter blob: iframe to render 1 MB fixture book text');
     }
     await flow.endTimespan();
 
@@ -1198,7 +1128,7 @@ async function runSingleAudit({ chromiumPath, pagesUrl, fixturePath, runIndex, t
       timestamp: new Date().toISOString(),
       basePath: PAGES_BASE_PATH,
       lighthouseVersion: libraryStep.lhr.lighthouseVersion,
-      fixtureBook: 'Harbor Light (bundled EPUB 3 fixture)',
+      fixtureBook: `${BENCH_BOOK_TITLE} (1 MB EPUB 3 fixture; 40 chapters, 12 PNGs, 2 CSS)`,
       library: {
         scores: extractCategoryScores(libraryStep.lhr),
         metrics: extractPerfMetrics(libraryStep.lhr),
@@ -1232,6 +1162,7 @@ export async function runLighthouse(options = {}) {
   const {
     skipBuild = false,
     assertMin = null,
+    assertCategories = null,
     runs = 1,
     scoreFile = DEFAULT_SCORE_FILE,
     jsonReportPath = JSON_REPORT_PATH,
@@ -1261,8 +1192,8 @@ export async function runLighthouse(options = {}) {
     const chromiumPath = resolveChromiumExecutable();
 
     const fixtureTempDir = mkdtempSync(join(tmpdir(), 'katha-lighthouse-fixture-'));
-    const fixturePath = join(fixtureTempDir, 'harbor-light.epub');
-    writeFileSync(fixturePath, createFixtureEpub());
+    const fixturePath = join(fixtureTempDir, 'saltwater-almanac-1mb.epub');
+    writeFileSync(fixturePath, createOneMegabyteEpub());
 
     const { server, origin } = await startSubpathStaticServer(distDir, PAGES_BASE_PATH);
     const pagesUrl = `${origin}${PAGES_BASE_PATH}`;
@@ -1308,13 +1239,15 @@ export async function runLighthouse(options = {}) {
 
   let evaluation = null;
   if (assertMin !== null) {
-    evaluation = evaluateThresholds(summary, assertMin);
+    evaluation = evaluateThresholds(summary, assertMin, assertCategories);
     if (!evaluation.passed) {
       throw new Error(
         `Lighthouse score gate failed (minimum ${assertMin}):\n  - ${evaluation.failures.join('\n  - ')}`,
       );
     }
-    console.log(`Lighthouse score gate passed (all required categories >= ${assertMin}).`);
+    console.log(
+      `Lighthouse score gate passed (asserted categories [${evaluation.assertedCategories.join(', ')}] >= ${assertMin}).`,
+    );
   }
 
   return { summary, scoreMap, evaluation };

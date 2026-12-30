@@ -295,8 +295,9 @@ function createRealisticPng(width, height, seed) {
   ]);
 }
 
-const BENCH_BOOK_TITLE = 'The Saltwater Almanac';
-const BENCH_FIRST_PAGE_SNIPPET = 'Morning fog drifted across the basalt quay as Mira adjusted the brass sextant';
+export const BENCH_BOOK_TITLE = 'The Saltwater Almanac';
+export const BENCH_FIRST_PAGE_SNIPPET =
+  'Morning fog drifted across the basalt quay as Mira adjusted the brass sextant';
 
 /**
  * Generates a realistic ~1 MB EPUB 3 book in memory with:

@@ -502,7 +502,7 @@ describe('CI workflow score enforcement and summary gate (.github/workflows/ci.y
       /^\s*-\s+run:\s*npm run build:pages\s*$/m.test(step),
     );
     const lighthouseIndex = steps.findIndex((step) =>
-      /^\s*-\s+run:\s*npm run lighthouse -- --skip-build --assert-min=95(?:\s+--runs=\d+)?\s*$/m.test(
+      /^\s*-\s+run:\s*npm run lighthouse -- --skip-build --assert-min=95(?:\s+--assert-categories=[a-zA-Z,]+)?(?:\s+--runs=\d+)?\s*$/m.test(
         step,
       ),
     );
