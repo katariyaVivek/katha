@@ -33,6 +33,37 @@ export {
 
 export const MAX_AI_DESCRIPTION_LENGTH = 240;
 
+const ADJACENT_TURN_MAX_GAP_CHARS = 1200;
+const ADJACENT_TURN_SCENE_BREAK_RE =
+  /(?:^|\n)[ \t]*(?:CHAPTER|BOOK|PART|SECTION|ACT|SCENE)\b|(?:^|\n)[ \t]*(?:\*\s*\*\s*\*|-\s*-\s*-|_\s*_\s*_)|\n[ \t]*\n[ \t]*\n/;
+
+interface QuoteSpanInfo {
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+  readonly spans: readonly { readonly start: number; readonly end: number }[];
+}
+
+function spansAlignWithText(text: string, info: QuoteSpanInfo): boolean {
+  if (
+    info.text.length === 0 ||
+    info.start < 0 ||
+    info.end < info.start ||
+    info.end > text.length
+  ) {
+    return false;
+  }
+  if (info.spans.length === 1) {
+    return text.slice(info.start, info.end) === info.text;
+  }
+  for (const span of info.spans) {
+    if (span.start < 0 || span.end < span.start || span.end > text.length) {
+      return false;
+    }
+  }
+  return info.spans.map((span) => text.slice(span.start, span.end)).join(' ') === info.text;
+}
+
 export interface BuildChapterAiRequestInput {
   /** Plain text of the chapter currently being read. */
   readonly chapterText: string;
@@ -740,6 +771,7 @@ export function mergeAiAnalysisWithRules(
 
   const aiAddresseeQuoteIds = new Set<string>();
   const newlyAiAttributedQuoteIds = new Set<string>();
+  const remappedRuleQuoteIds = new Set<string>();
   const mergedQuotations: QuotationAttribution[] = ruleResult.quotations.map((ruleAttr) => {
     const aiSug = aiSpeakerByQuoteId.get(ruleAttr.quoteId);
 
@@ -760,7 +792,7 @@ export function mergeAiAnalysisWithRules(
       const wasRemapped = canonicalId !== ruleAttr.characterId;
       finalSource = wasRemapped ? 'ai' : (ruleAttr.source ?? 'rules');
       if (wasRemapped) {
-        newlyAiAttributedQuoteIds.add(ruleAttr.quoteId);
+        remappedRuleQuoteIds.add(ruleAttr.quoteId);
       }
     } else if (aiSug && aiSug.characterId !== null) {
       const canonicalId = findRoot(aiSug.characterId);
@@ -783,7 +815,7 @@ export function mergeAiAnalysisWithRules(
       const wasRemapped = canonicalId !== ruleAttr.characterId;
       finalSource = wasRemapped ? 'ai' : (ruleAttr.source ?? 'rules');
       if (wasRemapped) {
-        newlyAiAttributedQuoteIds.add(ruleAttr.quoteId);
+        remappedRuleQuoteIds.add(ruleAttr.quoteId);
       }
     }
 
@@ -854,6 +886,8 @@ export function mergeAiAnalysisWithRules(
 
   // 6. Remap rule-based relations & add AI-derived dialogue relations
   const relationMap = new Map<string, CharacterRelation>();
+  const talksToPairs = new Set<string>();
+  const makePairKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`);
   const addRelation = (rel: CharacterRelation): void => {
     if (
       rel.sourceCharacterId === rel.targetCharacterId ||
@@ -861,6 +895,9 @@ export function mergeAiAnalysisWithRules(
       !mergedById.has(rel.targetCharacterId)
     ) {
       return;
+    }
+    if (rel.kind === 'talks-to') {
+      talksToPairs.add(makePairKey(rel.sourceCharacterId, rel.targetCharacterId));
     }
     const relKey = `${rel.sourceCharacterId}|${rel.targetCharacterId}|${rel.kind}|${rel.label}`;
     const existing = relationMap.get(relKey);
@@ -890,44 +927,67 @@ export function mergeAiAnalysisWithRules(
   }
 
   // Derive dialogue talks-to relations from AI-suggested addressees and AI-attributed adjacent turns
-  const quoteOffsetById = new Map<string, number>();
+  const quoteSpanById = new Map<string, QuoteSpanInfo>();
   for (const q of options?.quotations ?? []) {
     if (q.spans.length > 0) {
-      quoteOffsetById.set(q.id, q.spans[0]!.start);
+      const firstSpan = q.spans[0]!;
+      const lastSpan = q.spans[q.spans.length - 1]!;
+      if (
+        Number.isFinite(firstSpan.start) &&
+        Number.isFinite(lastSpan.end) &&
+        firstSpan.start >= 0 &&
+        lastSpan.end >= firstSpan.start
+      ) {
+        quoteSpanById.set(q.id, {
+          start: firstSpan.start,
+          end: lastSpan.end,
+          text: q.text,
+          spans: q.spans,
+        });
+      }
     }
   }
+  const prefixTextForSceneCheck =
+    typeof options?.prefixText === 'string' ? options.prefixText : undefined;
+
   for (let i = 0; i < mergedQuotations.length; i += 1) {
     const curr = mergedQuotations[i]!;
     if (
       curr.characterId !== null &&
       typeof curr.addresseeCharacterId === 'string' &&
       curr.addresseeCharacterId.length > 0 &&
-      curr.characterId !== curr.addresseeCharacterId &&
-      (newlyAiAttributedQuoteIds.has(curr.quoteId) || aiAddresseeQuoteIds.has(curr.quoteId))
+      curr.characterId !== curr.addresseeCharacterId
     ) {
-      const evidenceOffset =
-        quoteOffsetById.get(curr.quoteId) ??
-        mergedById.get(curr.characterId)?.firstAppearanceOffset ??
-        0;
-      addRelation({
-        sourceCharacterId: curr.characterId,
-        targetCharacterId: curr.addresseeCharacterId,
-        kind: 'talks-to',
-        label: 'talks with',
-        count: 1,
-        evidenceOffset,
-        source: 'ai',
-      });
-      addRelation({
-        sourceCharacterId: curr.addresseeCharacterId,
-        targetCharacterId: curr.characterId,
-        kind: 'talks-to',
-        label: 'talks with',
-        count: 1,
-        evidenceOffset,
-        source: 'ai',
-      });
-      continue;
+      const shouldEmitExplicit =
+        newlyAiAttributedQuoteIds.has(curr.quoteId) ||
+        aiAddresseeQuoteIds.has(curr.quoteId) ||
+        (remappedRuleQuoteIds.has(curr.quoteId) &&
+          !talksToPairs.has(makePairKey(curr.characterId, curr.addresseeCharacterId)));
+      if (shouldEmitExplicit) {
+        const evidenceOffset =
+          quoteSpanById.get(curr.quoteId)?.start ??
+          mergedById.get(curr.characterId)?.firstAppearanceOffset ??
+          0;
+        addRelation({
+          sourceCharacterId: curr.characterId,
+          targetCharacterId: curr.addresseeCharacterId,
+          kind: 'talks-to',
+          label: 'talks with',
+          count: 1,
+          evidenceOffset,
+          source: 'ai',
+        });
+        addRelation({
+          sourceCharacterId: curr.addresseeCharacterId,
+          targetCharacterId: curr.characterId,
+          kind: 'talks-to',
+          label: 'talks with',
+          count: 1,
+          evidenceOffset,
+          source: 'ai',
+        });
+        continue;
+      }
     }
 
     if (i === 0) continue;
@@ -938,10 +998,27 @@ export function mergeAiAnalysisWithRules(
       prev.characterId !== curr.characterId &&
       (newlyAiAttributedQuoteIds.has(prev.quoteId) || newlyAiAttributedQuoteIds.has(curr.quoteId))
     ) {
-      const evidenceOffset =
-        quoteOffsetById.get(curr.quoteId) ??
-        mergedById.get(curr.characterId)?.firstAppearanceOffset ??
-        0;
+      const prevSpan = quoteSpanById.get(prev.quoteId);
+      const currSpan = quoteSpanById.get(curr.quoteId);
+      if (!prevSpan || !currSpan) {
+        continue;
+      }
+      const gap = currSpan.start - prevSpan.end;
+      if (gap < 0 || gap > ADJACENT_TURN_MAX_GAP_CHARS) {
+        continue;
+      }
+      if (
+        prefixTextForSceneCheck !== undefined &&
+        gap > 0 &&
+        spansAlignWithText(prefixTextForSceneCheck, prevSpan) &&
+        spansAlignWithText(prefixTextForSceneCheck, currSpan) &&
+        ADJACENT_TURN_SCENE_BREAK_RE.test(
+          prefixTextForSceneCheck.slice(prevSpan.end, currSpan.start),
+        )
+      ) {
+        continue;
+      }
+      const evidenceOffset = currSpan.start;
       addRelation({
         sourceCharacterId: curr.characterId,
         targetCharacterId: prev.characterId,
