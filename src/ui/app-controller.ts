@@ -1504,6 +1504,16 @@ export function initKathaApp(options?: AppControllerOptions): void {
     }
   };
 
+  const invalidateInFlightAiAnalysis = (): void => {
+    cancelInFlightAiAnalysis();
+    whosWhoRequestToken += 1;
+    inFlightWhosWhoPromise = null;
+    inFlightWhosWhoKey = null;
+    lastWhosWhoPositionKey = null;
+    aiFallbackReason = 'none';
+    aiHasEarlierNotes = false;
+  };
+
   let whosWhoAnalysisPromise:
     | Promise<
         [
@@ -2142,14 +2152,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
     updater: (prev: AiBookCorrections) => AiBookCorrections,
     announcement: string,
   ): Promise<void> => {
+    const targetBookId = activeBookId;
+    const targetSession = activeSession;
+    const token = whosWhoRequestToken;
     const prev = currentBookCorrections;
     const prevBookId = currentBookCorrectionsBookId;
     const next = updater(prev);
     let persisted: AiBookCorrections = next;
-    if (activeBookId && typeof store.saveAiCorrections === 'function') {
+    if (targetBookId && typeof store.saveAiCorrections === 'function') {
       try {
         const saved = await store.saveAiCorrections({
-          bookId: activeBookId,
+          bookId: targetBookId,
           ...next,
         });
         persisted = {
@@ -2160,15 +2173,25 @@ export function initKathaApp(options?: AppControllerOptions): void {
           relations: saved.relations,
         };
       } catch (err) {
-        currentBookCorrections = prev;
-        currentBookCorrectionsBookId = prevBookId;
-        announceError(describeError(err));
+        if (activeBookId === targetBookId && activeSession === targetSession) {
+          currentBookCorrections = prev;
+          currentBookCorrectionsBookId = prevBookId;
+          announceError(describeError(err));
+        }
         return;
       }
     }
+    if (activeBookId !== targetBookId || activeSession !== targetSession) {
+      return;
+    }
     currentBookCorrections = persisted;
-    currentBookCorrectionsBookId = activeBookId;
-    if (activeSession && lastWhosWhoRuleResult && lastWhosWhoAiResponses.length > 0) {
+    currentBookCorrectionsBookId = targetBookId;
+    if (
+      activeSession &&
+      token === whosWhoRequestToken &&
+      lastWhosWhoRuleResult &&
+      lastWhosWhoAiResponses.length > 0
+    ) {
       let whosWhoMod: typeof import('../analysis/whos-who');
       let timelineMod: typeof import('../analysis/timeline');
       let chaptersMod: typeof import('../analysis/chapters');
@@ -2184,6 +2207,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
           return;
         }
         throw err;
+      }
+      if (
+        activeBookId !== targetBookId ||
+        activeSession !== targetSession ||
+        token !== whosWhoRequestToken ||
+        !lastWhosWhoRuleResult ||
+        lastWhosWhoAiResponses.length === 0
+      ) {
+        return;
       }
       let merged: StoryAnalysisResult = lastWhosWhoRuleResult;
       for (const aiResponse of lastWhosWhoAiResponses) {
@@ -4355,6 +4387,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         syncAiSettingsView();
         return;
       }
+      textAiModelsCache.delete(cacheKey);
       if (getTextAiModelsCacheKey() !== cacheKey) {
         return;
       }
@@ -4494,14 +4527,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
         }
       }
 
-      aiFallbackReason = 'none';
-      aiHasEarlierNotes = false;
+      invalidateInFlightAiAnalysis();
       syncAiSettingsView();
-      if (activeSession) {
-        lastWhosWhoPositionKey = null;
-        if (readerView.isWhosWhoOpen?.()) {
-          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
-        }
+      if (activeSession && readerView.isWhosWhoOpen?.()) {
+        scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
       }
       announceStatus(`Selected ${providerLabel} as AI provider.`);
     });
@@ -4543,14 +4572,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
           customBaseUrl: validated.normalizedBaseUrl,
         });
         selectedCustomAiBaseUrl = currentAiSettings.customBaseUrl ?? validated.normalizedBaseUrl;
-        aiFallbackReason = 'none';
-        aiHasEarlierNotes = false;
+        invalidateInFlightAiAnalysis();
         syncAiSettingsView();
-        if (activeSession) {
-          lastWhosWhoPositionKey = null;
-          if (readerView.isWhosWhoOpen?.()) {
-            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
-          }
+        if (activeSession && readerView.isWhosWhoOpen?.()) {
+          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
         }
         announceStatus(`Saved custom endpoint origin ${validated.origin}. No network call was made.`);
       } catch {
@@ -4572,6 +4597,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
       announceError('Could not save custom endpoint confirmation because browser storage is unavailable.');
       syncAiSettingsView();
       return;
+    }
+    if (!acknowledged) {
+      cancelInFlightAiTest();
+      cancelInFlightAiModelFetch();
     }
     const saveAiSettings = store.saveAiSettings;
     await runSerializedAiSettingsWrite(async () => {
@@ -4595,14 +4624,23 @@ export function initKathaApp(options?: AppControllerOptions): void {
           ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
           customAcknowledgedOrigins: Array.from(existingOrigins),
         });
-        aiFallbackReason = 'none';
-        aiHasEarlierNotes = false;
-        syncAiSettingsView();
-        if (activeSession) {
-          lastWhosWhoPositionKey = null;
-          if (readerView.isWhosWhoOpen?.()) {
-            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
+        invalidateInFlightAiAnalysis();
+        if (!acknowledged) {
+          cancelInFlightAiTest();
+          cancelInFlightAiModelFetch();
+          const originCacheKey = `custom:${validated.origin}`;
+          const originCachePrefix = `${originCacheKey}/`;
+          for (const key of Array.from(textAiModelsCache.keys())) {
+            if (key === originCacheKey || key.startsWith(originCachePrefix)) {
+              textAiModelsCache.delete(key);
+            }
           }
+          aiModelListState = { status: 'idle' };
+          aiTestState = { status: 'idle', message: '' };
+        }
+        syncAiSettingsView();
+        if (activeSession && readerView.isWhosWhoOpen?.()) {
+          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
         }
         announceStatus(
           acknowledged
@@ -4639,6 +4677,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       }
     }
     cancelInFlightAiTest();
+    cancelInFlightAiModelFetch();
     aiTestState = { status: 'idle', message: '' };
     if (typeof store.saveAiSettings !== 'function') {
       announceError(`Could not save ${providerLabel} API key because browser storage is unavailable.`);
@@ -4659,18 +4698,26 @@ export function initKathaApp(options?: AppControllerOptions): void {
           localPort: selectedLocalAiPort,
           ...(targetCustomBaseUrl ? { customBaseUrl: targetCustomBaseUrl } : {}),
         });
-        aiFallbackReason = 'none';
-        aiHasEarlierNotes = false;
+        invalidateInFlightAiAnalysis();
+        cancelInFlightAiModelFetch();
+        textAiModelsCache.delete(
+          getTextAiModelsCacheKey(
+            targetProvider,
+            selectedLocalAiHost,
+            selectedLocalAiPort,
+            targetCustomBaseUrl,
+          ),
+        );
+        syncAiModelListStateFromCache();
         syncAiSettingsView();
-        if (activeSession) {
-          lastWhosWhoPositionKey = null;
-          if (readerView.isWhosWhoOpen?.()) {
-            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
-          }
+        if (activeSession && readerView.isWhosWhoOpen?.()) {
+          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
         }
         announceStatus(`Saved ${providerLabel} API key in this browser.`);
         void refreshAiModelList({ force: true });
       } catch {
+        syncAiModelListStateFromCache();
+        syncAiSettingsView();
         announceError(`Could not save ${providerLabel} API key to browser storage.`);
       }
     });
@@ -4773,14 +4820,10 @@ export function initKathaApp(options?: AppControllerOptions): void {
           localPort: selectedLocalAiPort,
           ...(selectedCustomAiBaseUrl ? { customBaseUrl: selectedCustomAiBaseUrl } : {}),
         });
-        aiFallbackReason = 'none';
-        aiHasEarlierNotes = false;
+        invalidateInFlightAiAnalysis();
         syncAiSettingsView();
-        if (activeSession && isAiAssistanceActive()) {
-          lastWhosWhoPositionKey = null;
-          if (readerView.isWhosWhoOpen?.()) {
-            scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
-          }
+        if (activeSession && isAiAssistanceActive() && readerView.isWhosWhoOpen?.()) {
+          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
         }
         announceStatus(`Selected ${providerLabel} model ${normalized}.`);
       } catch {
@@ -4821,14 +4864,15 @@ export function initKathaApp(options?: AppControllerOptions): void {
           // Keep in-memory local host/port selection.
         }
       }
-      aiFallbackReason = 'none';
-      aiHasEarlierNotes = false;
+      invalidateInFlightAiAnalysis();
       syncAiSettingsView();
-      if (activeSession && isAiAssistanceActive() && selectedAiProvider === 'local') {
-        lastWhosWhoPositionKey = null;
-        if (readerView.isWhosWhoOpen?.()) {
-          scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
-        }
+      if (
+        activeSession &&
+        isAiAssistanceActive() &&
+        selectedAiProvider === 'local' &&
+        readerView.isWhosWhoOpen?.()
+      ) {
+        scheduleWhosWhoRefresh(activeSession, activeBookId, activeSession.currentPosition(), true);
       }
       announceStatus(`Updated local AI endpoint to http://${host}:${port}.`);
     });
