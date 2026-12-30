@@ -890,6 +890,16 @@ body[data-katha-horizontal-tb="true"] pre:not([data-katha-non-horizontal="true"]
   white-space: pre-wrap !important;
   overflow-wrap: anywhere;
 }
+body[data-katha-horizontal-tb="true"] math[display="block"]:not([data-katha-non-horizontal="true"]) {
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: auto;
+}
+body[data-katha-horizontal-tb="true"] math:not([display="block"]):not([data-katha-non-horizontal="true"]) {
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow-x: auto;
+}
 :focus-visible {
   outline: 2px solid currentColor;
   outline-offset: 2px;
