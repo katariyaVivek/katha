@@ -765,6 +765,104 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(readerView.isExternalLinkOpen()).toBe(false);
   });
 
+  it('enforces mutual exclusion between illustration, footnote, and external link dialogs and closes illustration on showSession', () => {
+    const dom = installStubDom();
+    const onDiscardIllustration = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+      onDiscardIllustration,
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    const sampleIllustration = {
+      sectionTitle: 'Chapter 1: Fog at the Pier',
+      altText: 'A foggy stone pier lit by a brass lantern.',
+      passage: 'Captain Rowan stood at the weathered stone pier.',
+      provider: 'openai' as const,
+      model: 'gpt-image-1',
+      mimeType: 'image/png' as const,
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    };
+
+    // 1. Opening footnote/external link when illustration is closed does not invoke onDiscardIllustration
+    readerView.showFootnote({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'Note without illustration open.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    expect(onDiscardIllustration).not.toHaveBeenCalled();
+    readerView.closeFootnote();
+
+    readerView.showExternalLink({
+      url: 'https://example.org/no-illustration',
+      kind: 'web',
+      restoreFocus: () => true,
+    });
+    expect(onDiscardIllustration).not.toHaveBeenCalled();
+    readerView.closeExternalLink();
+
+    // 2. Opening a footnote while illustration is open closes illustration, discards draft, and Escape closes footnote with focus restore
+    readerView.showIllustration?.(sampleIllustration);
+    expect(readerView.isIllustrationOpen?.()).toBe(true);
+    expect(dom.elementsById.get('reader-view')?.classes.has('has-illustration-open')).toBe(true);
+
+    const restoreFootnoteFocus = vi.fn(() => true);
+    readerView.showFootnote({
+      label: 'Footnote 2',
+      paragraphs: [[{ type: 'text', text: 'Note opened over illustration.' }]],
+      isCrossChapter: false,
+      restoreFocus: restoreFootnoteFocus,
+    });
+    expect(readerView.isIllustrationOpen?.()).toBe(false);
+    expect(dom.elementsById.get('reader-view')?.classes.has('has-illustration-open')).toBe(false);
+    expect(onDiscardIllustration).toHaveBeenCalledTimes(1);
+    expect(readerView.isFootnoteOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('footnote-dialog'));
+
+    const escapeFootnote = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escapeFootnote.event);
+    expect(escapeFootnote.isDefaultPrevented()).toBe(true);
+    expect(readerView.isFootnoteOpen()).toBe(false);
+    expect(restoreFootnoteFocus).toHaveBeenCalledTimes(1);
+
+    // 3. Opening an external link while illustration is open closes illustration, discards draft, and Escape closes external link with focus restore
+    readerView.showIllustration?.(sampleIllustration);
+    expect(readerView.isIllustrationOpen?.()).toBe(true);
+
+    const restoreExternalLinkFocus = vi.fn(() => true);
+    readerView.showExternalLink({
+      url: 'https://example.org/over-illustration',
+      kind: 'web',
+      restoreFocus: restoreExternalLinkFocus,
+    });
+    expect(readerView.isIllustrationOpen?.()).toBe(false);
+    expect(dom.elementsById.get('reader-view')?.classes.has('has-illustration-open')).toBe(false);
+    expect(onDiscardIllustration).toHaveBeenCalledTimes(2);
+    expect(readerView.isExternalLinkOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(dom.elementsById.get('external-link-dialog'));
+
+    const escapeExternalLink = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escapeExternalLink.event);
+    expect(escapeExternalLink.isDefaultPrevented()).toBe(true);
+    expect(readerView.isExternalLinkOpen()).toBe(false);
+    expect(restoreExternalLinkFocus).toHaveBeenCalledTimes(1);
+
+    // 4. Switching sessions via showSession closes any open illustration dialog
+    readerView.showIllustration?.(sampleIllustration);
+    expect(readerView.isIllustrationOpen?.()).toBe(true);
+    readerView.showSession(createFakeSession('scrolled'));
+    expect(readerView.isIllustrationOpen?.()).toBe(false);
+    expect(dom.elementsById.get('reader-view')?.classes.has('has-illustration-open')).toBe(false);
+  });
+
   it('keeps Reading settings toggle and Theme select enabled on fixed-layout books while disabling typography controls', () => {
     const dom = installStubDom();
     const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
