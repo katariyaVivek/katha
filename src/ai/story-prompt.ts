@@ -344,6 +344,8 @@ export function stripMarkdownCodeFences(text: string): string {
 
 export interface ParseStoryAnalysisJsonOptions {
   readonly provider: SelectableAiProviderId;
+  readonly requestedModel?: string | null | undefined;
+  readonly envelopeModel?: string | null | undefined;
   readonly stopReason?: string | null | undefined;
   readonly apiKey?: string | null | undefined;
   readonly createError?: (
@@ -416,7 +418,22 @@ export function parseAndValidateStoryAnalysisJson(
     );
   }
 
-  return validated;
+  const normalizedModel =
+    sanitizeAiModelName(options.requestedModel, apiKey) ||
+    sanitizeAiModelName(options.envelopeModel, apiKey) ||
+    sanitizeAiModelName(validated.model, apiKey);
+  if (normalizedModel.length === 0) {
+    throw makeError(
+      'INVALID_RESPONSE',
+      `${providerName} returned an invalid answer with an empty model identifier.`,
+      apiKey,
+    );
+  }
+
+  return {
+    ...validated,
+    model: normalizedModel,
+  };
 }
 
 function extractErrorType(bodyText: string): {

@@ -655,6 +655,21 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
     expect(workflow).toContain('--resume');
     expect(workflow).not.toContain('gh pr create');
     expect(workflow).not.toContain('create-pull-request');
+
+    // Secret-checked partial artifact retention on live-eval failure (always()),
+    // while keeping publish-fixtures gated on live-eval success without always().
+    expect(workflow).toContain('id: verify-no-secrets');
+    expect(workflow).toContain("if: always() && steps.check-key.outputs.has_key == 'true'");
+    expect(
+      workflow.match(
+        /if: always\(\) && steps\.check-key\.outputs\.has_key == 'true' && steps\.verify-no-secrets\.outcome == 'success'/g,
+      ) ?? [],
+    ).toHaveLength(2);
+    expect(workflow).toContain('if-no-files-found: warn');
+    expect(workflow).not.toContain('if-no-files-found: error');
+    const publishSection = workflow.slice(workflow.indexOf('publish-fixtures:'));
+    expect(publishSection).toContain("if: needs.live-eval.outputs.has_key == 'true'");
+    expect(publishSection).not.toContain('always()');
   });
 
   it('passes verifyFilesContainNoSecrets on repository manifest, baseline, SCORES.md, and ROADMAP.md', () => {
@@ -815,6 +830,68 @@ describe('CLI contracts, check-scores regression gate, and live workflow guardra
       }),
     ).rejects.toMatchObject({ code: 'BAD_KEY' });
     expect(badKeyCalls).toBe(1);
+
+    // INVALID_RESPONSE and OFFLINE are retried up to maxRetries, while AI_DISABLED fails fast
+    const transientDelays: number[] = [];
+    let transientCalls = 0;
+    const transientProvider: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Transient Truncation/Offline Provider',
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        transientCalls += 1;
+        if (transientCalls === 1) {
+          throw new AnthropicProviderError('INVALID_RESPONSE', 'truncated JSON response');
+        }
+        if (transientCalls === 2) {
+          throw new AnthropicProviderError('OFFLINE', 'transient network blip');
+        }
+        return {
+          provider: 'anthropic',
+          model: 'claude-sonnet-5-6',
+          source: 'ai',
+          speakerSuggestions: [],
+          characterSuggestions: [],
+        };
+      },
+    };
+
+    const transientRecorded = await recordPdncAiFixtures({
+      corpusDir,
+      fixturesDir: join(dir, 'fixtures-transient'),
+      provider: transientProvider,
+      maxRetries: 3,
+      retryBaseDelayMs: 50,
+      retryMaxDelayMs: 200,
+      sleep: async (ms) => {
+        transientDelays.push(ms);
+      },
+      quiet: true,
+    });
+    expect(transientRecorded.skipped).toBe(false);
+    expect(transientCalls).toBe(3);
+    expect(transientDelays).toEqual([50, 100]);
+
+    let disabledCalls = 0;
+    const disabledProvider: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Disabled Provider',
+      async suggestStoryAnalysis(): Promise<AiStoryAnalysisResponse> {
+        disabledCalls += 1;
+        throw new AnthropicProviderError('AI_DISABLED', 'AI assistance is turned off');
+      },
+    };
+    await expect(
+      recordPdncAiFixtures({
+        corpusDir,
+        fixturesDir: join(dir, 'fixtures-disabled'),
+        provider: disabledProvider,
+        maxRetries: 3,
+        retryBaseDelayMs: 10,
+        sleep: async () => {},
+        quiet: true,
+      }),
+    ).rejects.toMatchObject({ code: 'AI_DISABLED' });
+    expect(disabledCalls).toBe(1);
   });
 
   it('reloads existing valid fixtures and skips already-recorded chapters when --resume is enabled', async () => {
@@ -1123,6 +1200,53 @@ describe('recorder baseline update, ROADMAP ticking, and pre-commit secret verif
     expect(readFileSync(ws.roadmapPath, 'utf8')).not.toContain(ROADMAP_M5_MAP_AGREEMENT_UNCHECKED);
     // M4 stays unticked because speakerAccuracy.ai did not beat rule-based
     expect(readFileSync(ws.roadmapPath, 'utf8')).toContain(ROADMAP_M4_AI_SCORE_UNCHECKED);
+  });
+
+  it('writes missing emitted AI metrics to baseline even when a group does not beat rule-based, without lowering existing values or falsely ticking ROADMAP.md', () => {
+    const ws = setupUpdateWorkspace(
+      {
+        // Baseline has speakerAccuracy.ai* already, but is missing mapEdgeAgreement.ai*
+        'pdnc.speakerAccuracy.ai': 0.60,
+        'pdnc.speakerAccuracy.ai.dev': 0.59,
+        'pdnc.speakerAccuracy.ai.heldOut': 0.72,
+      },
+      {
+        // Speaker AI is lower than existing baseline (0.58 < 0.60) and below rule on heldOut;
+        // Map AI is emitted for the first time and is below rule-based (0.22 < 0.26).
+        'pdnc.speakerAccuracy.ai': 0.58,
+        'pdnc.speakerAccuracy.ai.dev': 0.57,
+        'pdnc.speakerAccuracy.ai.heldOut': 0.69,
+        'pdnc.mapEdgeAgreement.ai': 0.22,
+        'pdnc.mapEdgeAgreement.ai.dev': 0.23,
+        'pdnc.mapEdgeAgreement.ai.heldOut': 0.19,
+      },
+    );
+
+    const res = updateBaselineFromReplayedScores({
+      cwd: ws.dir,
+      stepSummaryPath: ws.stepSummaryPath,
+      quiet: true,
+    });
+
+    expect(res.updatedBaseline).toBe(true);
+    expect(res.updatedScoresDoc).toBe(true);
+    expect(res.tickedRoadmap).toBe(false);
+
+    const updatedBaseline = JSON.parse(readFileSync(ws.baselinePath, 'utf8')) as Record<
+      string,
+      { value: number }
+    >;
+    // Existing speakerAccuracy.ai* values must NEVER be lowered
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai']!.value).toBe(0.60);
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai.dev']!.value).toBe(0.59);
+    expect(updatedBaseline['pdnc.speakerAccuracy.ai.heldOut']!.value).toBe(0.72);
+    // Missing mapEdgeAgreement.ai* values ARE emitted so strict scores:check passes
+    expect(updatedBaseline['pdnc.mapEdgeAgreement.ai']!.value).toBe(0.22);
+    expect(updatedBaseline['pdnc.mapEdgeAgreement.ai.dev']!.value).toBe(0.23);
+    expect(updatedBaseline['pdnc.mapEdgeAgreement.ai.heldOut']!.value).toBe(0.19);
+    // ROADMAP.md M4 remains unticked
+    expect(readFileSync(ws.roadmapPath, 'utf8')).toContain(ROADMAP_M4_AI_SCORE_UNCHECKED);
+    expect(readFileSync(ws.scoresDocPath, 'utf8')).toContain('Map Edge Agreement (AI)');
   });
 
   it('replays AI addressee suggestions to improve pdnc.mapEdgeAgreement.ai in runPdncScoringWithAi', async () => {

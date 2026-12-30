@@ -188,10 +188,13 @@ function extractAnthropicTextContent(envelope: unknown, apiKey?: string | null):
 export function parseAndValidateAnthropicStoryResponse(
   envelope: unknown,
   apiKey?: string | null,
+  requestedModel?: string | null,
 ): AiStoryAnalysisResponse {
-  const { text, stopReason } = extractAnthropicTextContent(envelope, apiKey);
+  const { text, model: envelopeModel, stopReason } = extractAnthropicTextContent(envelope, apiKey);
   return parseAndValidateStoryAnalysisJson(text, {
     provider: 'anthropic',
+    requestedModel,
+    envelopeModel,
     stopReason,
     apiKey,
     createError: (code, message, key) => new AnthropicProviderError(code, message, { apiKey: key }),
@@ -374,20 +377,25 @@ export function createAnthropicAiProvider(options: AnthropicAiProviderOptions): 
       }
 
       const { system, user } = buildAnthropicStoryAnalysisPrompt(request, model);
+      const body: Record<string, unknown> = {
+        model,
+        max_tokens: maxTokens,
+        system,
+        messages: [{ role: 'user', content: user }],
+      };
+      if (supportsAnthropicEffort(model)) {
+        body.output_config = { effort: 'low' };
+      }
+
       const envelope = await postAnthropicMessages({
         apiKey,
-        body: {
-          model,
-          max_tokens: maxTokens,
-          system,
-          messages: [{ role: 'user', content: user }],
-        },
+        body,
         timeoutMs,
         signal: requestOptions?.signal,
         fetchImpl,
       });
 
-      return parseAndValidateAnthropicStoryResponse(envelope, apiKey);
+      return parseAndValidateAnthropicStoryResponse(envelope, apiKey, model);
     },
   };
 }

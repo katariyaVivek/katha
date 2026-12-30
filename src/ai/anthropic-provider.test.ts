@@ -25,6 +25,7 @@ import {
   supportsAnthropicEffort,
   testAnthropicApiKey,
 } from './anthropic-provider';
+import { parseAndValidateStoryAnalysisJson } from './story-prompt';
 import type { AiStoryAnalysisRequest, AiStoryAnalysisResponse } from './types';
 
 function createSampleRequest(prefixText = '"Where is the logbook?" asked Rowan. "In the boathouse," Clara replied.'): AiStoryAnalysisRequest {
@@ -933,6 +934,125 @@ describe('Anthropic AiProvider', () => {
     expect(result.model).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
     expect(result.model.length).toBeLessThanOrEqual(160);
     assertKeyNotLeaked([result.model], secretKey);
+  });
+
+  it('normalizes and sanitizes story response models in priority order (requestedModel -> envelopeModel -> JSON model) and rejects empty sanitized models', () => {
+    const secretKey = ['sk', 'ant', 'model-norm-key', '1234'].join('-');
+    const jsonWithSnapshotModel = JSON.stringify({
+      ...createValidStoryResponse(`Claude Sonnet 5.6\u0000\n-${secretKey}`),
+    });
+
+    // 1. requestedModel wins over envelopeModel and JSON model
+    const withRequested = parseAndValidateStoryAnalysisJson(jsonWithSnapshotModel, {
+      provider: 'anthropic',
+      requestedModel: '  claude-sonnet-5-6\u0007  ',
+      envelopeModel: 'claude-sonnet-5-6-20260401',
+      apiKey: secretKey,
+    });
+    expect(withRequested.model).toBe('claude-sonnet-5-6');
+
+    // 2. envelopeModel wins over JSON model when requestedModel is omitted
+    const withEnvelope = parseAndValidateStoryAnalysisJson(jsonWithSnapshotModel, {
+      provider: 'anthropic',
+      envelopeModel: `claude-sonnet-5-6-20260401\u0000`,
+      apiKey: secretKey,
+    });
+    expect(withEnvelope.model).toBe('claude-sonnet-5-6-20260401');
+
+    // 3. Falls back to sanitized JSON model when both requestedModel and envelopeModel are omitted
+    const withJsonOnly = parseAndValidateStoryAnalysisJson(jsonWithSnapshotModel, {
+      provider: 'anthropic',
+      apiKey: secretKey,
+    });
+    expect(withJsonOnly.model).toBe('Claude Sonnet 5.6-[REDACTED]');
+    expect(withJsonOnly.model).not.toMatch(/[\u0000-\u001f\u007f-\u009f]/);
+    assertKeyNotLeaked([withJsonOnly.model], secretKey);
+
+    // 4. Rejects with INVALID_RESPONSE when all model candidates become empty after sanitization
+    const controlOnlyJson = JSON.stringify({
+      ...createValidStoryResponse('\u0000\u0007\u001f'),
+    });
+    expect(() =>
+      parseAndValidateStoryAnalysisJson(controlOnlyJson, {
+        provider: 'anthropic',
+        requestedModel: '\u0000',
+        envelopeModel: '\u0007',
+        apiKey: secretKey,
+      }),
+    ).toThrowError(/empty model identifier/i);
+
+    // 5. parseAndValidateAnthropicStoryResponse forwards requestedModel and envelopeModel
+    const parsedFromEnvelope = parseAndValidateAnthropicStoryResponse(
+      {
+        id: 'msg_model_norm',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-5-6-20260401',
+        content: [{ type: 'text', text: jsonWithSnapshotModel }],
+      },
+      secretKey,
+      'claude-sonnet-5-6',
+    );
+    expect(parsedFromEnvelope.model).toBe('claude-sonnet-5-6');
+
+    // Backward-compatible call without requestedModel falls back to sanitized envelope model
+    const parsedWithoutRequested = parseAndValidateAnthropicStoryResponse(
+      {
+        id: 'msg_model_env',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-5-6-20260401',
+        content: [{ type: 'text', text: jsonWithSnapshotModel }],
+      },
+      secretKey,
+    );
+    expect(parsedWithoutRequested.model).toBe('claude-sonnet-5-6-20260401');
+  });
+
+  it('caps adaptive thinking effort in createAnthropicAiProvider only for effort-capable models and normalizes returned model to requested model', async () => {
+    const apiKey = ['sk', 'ant', 'effort-cap-test', '5678'].join('-');
+    const capturedBodies: Record<string, unknown>[] = [];
+
+    const mockFetch = vi.fn<typeof globalThis.fetch>(async (_input, init) => {
+      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      capturedBodies.push(body);
+      return createMockResponse(200, {
+        id: 'msg_effort',
+        type: 'message',
+        role: 'assistant',
+        model: `${String(body.model)}-20260401`,
+        content: [
+          {
+            type: 'text',
+            text: JSON.stringify(createValidStoryResponse('Claude Display Name')),
+          },
+        ],
+      });
+    });
+
+    // Effort-capable model includes output_config: { effort: 'low' }
+    expect(supportsAnthropicEffort('claude-sonnet-5-6')).toBe(true);
+    const sonnetProvider = createAnthropicAiProvider({
+      enabled: true,
+      apiKey,
+      model: 'claude-sonnet-5-6',
+      fetch: mockFetch,
+    });
+    const sonnetRes = await sonnetProvider.suggestStoryAnalysis(createSampleRequest());
+    expect(sonnetRes.model).toBe('claude-sonnet-5-6');
+    expect(capturedBodies[0]!['output_config']).toEqual({ effort: 'low' });
+
+    // Non-effort model omits output_config
+    expect(supportsAnthropicEffort('claude-haiku-4-5')).toBe(false);
+    const haikuProvider = createAnthropicAiProvider({
+      enabled: true,
+      apiKey,
+      model: 'claude-haiku-4-5',
+      fetch: mockFetch,
+    });
+    const haikuRes = await haikuProvider.suggestStoryAnalysis(createSampleRequest());
+    expect(haikuRes.model).toBe('claude-haiku-4-5');
+    expect(capturedBodies[1]!['output_config']).toBeUndefined();
   });
 });
 

@@ -32,6 +32,7 @@ import {
   createTextAiProvider,
   listTextAiModels,
   parseAndValidateGeminiStoryResponse,
+  parseAndValidateOpenAiChatStoryResponse,
   redactApiKey,
   testTextAiProviderConnection,
 } from './text-providers';
@@ -1141,6 +1142,164 @@ describe('multi-provider text AI adapters (recorded fixtures)', () => {
     expect((keyTestMaxTokensErr as TextAiProviderError).provider).toBe('google');
     expect((keyTestMaxTokensErr as TextAiProviderError).message).toMatch(/output token limit/i);
     expect((keyTestMaxTokensErr as TextAiProviderError).message).not.toContain(secretKey);
+  });
+
+  it('ignores thinking and reasoning parts in OpenAI-compatible array content while concatenating text, output_text, and untyped parts', () => {
+    const jsonPayload = makeRecordedAnalysisJson('openai', 'gpt-4.1');
+    const split1 = Math.floor(jsonPayload.length / 3);
+    const split2 = Math.floor((jsonPayload.length * 2) / 3);
+
+    const parsed = parseAndValidateOpenAiChatStoryResponse(
+      'openrouter',
+      {
+        model: 'deepseek/deepseek-r1-20260401',
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'thinking', text: 'Internal chain-of-thought that is not JSON...' },
+                { type: 'reasoning', text: 'More private reasoning tokens...' },
+                { type: 'text', text: jsonPayload.slice(0, split1).replace('"openai"', '"openrouter"') },
+                { type: 'output_text', text: jsonPayload.slice(split1, split2) },
+                { text: jsonPayload.slice(split2) },
+              ],
+            },
+          },
+        ],
+      },
+      null,
+      'deepseek/deepseek-r1',
+    );
+    expect(parsed.provider).toBe('openrouter');
+    expect(parsed.model).toBe('deepseek/deepseek-r1');
+    expect(parsed.speakerSuggestions[0]?.speaker).toBe('Nadia Kestrel');
+
+    // Thinking/reasoning-only array content must fail with INVALID_RESPONSE
+    expect(() =>
+      parseAndValidateOpenAiChatStoryResponse('openai', {
+        model: 'o3-mini',
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: {
+              role: 'assistant',
+              content: [
+                { type: 'thinking', text: 'Only thinking here' },
+                { type: 'reasoning', text: 'Only reasoning here' },
+              ],
+            },
+          },
+        ],
+      }),
+    ).toThrowError(TextAiProviderError);
+  });
+
+  it('normalizes and sanitizes model provenance across OpenAI, Gemini, preset, local, and custom providers', async () => {
+    const secretKey = ['test', 'key', 'model-prov', '9001'].join('-');
+
+    // Direct parser calls: requestedModel -> envelopeModel -> JSON model
+    const openAiEnv = {
+      model: 'gpt-4.1-2026-04-01',
+      choices: [
+        {
+          finish_reason: 'stop',
+          message: { content: makeRecordedAnalysisJson('openai', `GPT-4.1\u0000-${secretKey}`) },
+        },
+      ],
+    };
+    expect(parseAndValidateOpenAiChatStoryResponse('openai', openAiEnv, secretKey, 'gpt-4.1').model).toBe(
+      'gpt-4.1',
+    );
+    expect(parseAndValidateOpenAiChatStoryResponse('openai', openAiEnv, secretKey).model).toBe(
+      'gpt-4.1-2026-04-01',
+    );
+
+    const geminiEnv = {
+      modelVersion: 'gemini-2.5-flash-001',
+      candidates: [
+        {
+          finishReason: 'STOP',
+          content: {
+            parts: [{ text: makeRecordedAnalysisJson('google', `Gemini Display\u0000-${secretKey}`) }],
+          },
+        },
+      ],
+    };
+    expect(parseAndValidateGeminiStoryResponse(geminiEnv, secretKey, 'gemini-2.5-flash').model).toBe(
+      'gemini-2.5-flash',
+    );
+    expect(parseAndValidateGeminiStoryResponse(geminiEnv, secretKey).model).toBe('gemini-2.5-flash-001');
+
+    // Provider factories forward their resolved model even when server echoes a snapshot or display name
+    const makeEchoFetch = (provider: SelectableAiProviderId): typeof fetch =>
+      vi.fn(async () => {
+        if (provider === 'google') {
+          return makeJsonResponse({
+            modelVersion: 'gemini-2.5-flash-001',
+            candidates: [
+              {
+                finishReason: 'STOP',
+                content: { parts: [{ text: makeRecordedAnalysisJson('google', 'Gemini 2.5 Flash') }] },
+              },
+            ],
+          });
+        }
+        return makeJsonResponse({
+          model: 'snapshot-echo-20260401',
+          choices: [
+            {
+              finish_reason: 'stop',
+              message: { content: makeRecordedAnalysisJson(provider, 'Display Model Name') },
+            },
+          ],
+        });
+      });
+
+    const openAiRes = await createOpenAiTextProvider({
+      enabled: true,
+      apiKey: secretKey,
+      model: 'gpt-4.1-mini',
+      fetch: makeEchoFetch('openai'),
+    }).suggestStoryAnalysis(makeSampleRequest());
+    expect(openAiRes.model).toBe('gpt-4.1-mini');
+
+    const geminiRes = await createGoogleGeminiTextProvider({
+      enabled: true,
+      apiKey: secretKey,
+      model: 'gemini-2.5-flash',
+      fetch: makeEchoFetch('google'),
+    }).suggestStoryAnalysis(makeSampleRequest());
+    expect(geminiRes.model).toBe('gemini-2.5-flash');
+
+    const presetRes = await createOpenAiCompatibleTextProvider('groq', {
+      enabled: true,
+      apiKey: secretKey,
+      model: 'llama-3.3-70b-versatile',
+      fetch: makeEchoFetch('groq'),
+    }).suggestStoryAnalysis(makeSampleRequest());
+    expect(presetRes.model).toBe('llama-3.3-70b-versatile');
+
+    const localRes = await createLocalTextProvider({
+      enabled: true,
+      apiKey: null,
+      model: 'llama3.2',
+      localHost: 'localhost',
+      localPort: 11434,
+      fetch: makeEchoFetch('local'),
+    }).suggestStoryAnalysis(makeSampleRequest());
+    expect(localRes.model).toBe('llama3.2');
+
+    const customRes = await createCustomOpenAiTextProvider({
+      enabled: true,
+      customBaseUrl: 'https://custom-prov.example.test/v1',
+      apiKey: secretKey,
+      apiKeyOrigin: 'https://custom-prov.example.test',
+      model: 'custom-model-v2',
+      fetch: makeEchoFetch('custom'),
+    }).suggestStoryAnalysis(makeSampleRequest());
+    expect(customRes.model).toBe('custom-model-v2');
   });
 });
 
