@@ -917,4 +917,125 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
 
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('preserves typed text in focused #ai-model-input and #ai-illustrations-model-input when delayed model list fetches resolve', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await openSampleBookAndAiTab(page);
+
+    // Delayed Anthropic /v1/models barrier
+    let releaseTextModels: (() => void) | null = null;
+    let notifyTextModelsRequested: (() => void) | null = null;
+    const textModelsRequested = new Promise<void>((resolve) => {
+      notifyTextModelsRequested = resolve;
+    });
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await new Promise<void>((resolve) => {
+        releaseTextModels = resolve;
+        notifyTextModelsRequested?.();
+        notifyTextModelsRequested = null;
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            { id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' },
+            { id: 'claude-opus-4-6', display_name: 'Claude Opus 4.6' },
+          ],
+        }),
+      });
+    });
+
+    // Save a placeholder key to trigger the async Anthropic model list fetch
+    await page.locator('#ai-api-key-input').fill('example-key-delayed-models-1234');
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(page.locator('#ai-saved-key-mask')).toHaveText('Saved key: ••••••••1234');
+    await textModelsRequested;
+    await expect(page.locator('#ai-model-list-status')).toBeVisible();
+
+    // Open custom model entry and type draft text while focused
+    const aiModelSelect = page.locator('#ai-model-select');
+    const aiModelCustomField = page.locator('#ai-model-custom-field');
+    const aiModelInput = page.locator('#ai-model-input');
+    await aiModelSelect.selectOption('__other__');
+    await expect(aiModelCustomField).toBeVisible();
+    await expect(aiModelInput).toBeFocused();
+    await aiModelInput.fill('claude-draft-in-progress');
+    await expect(aiModelInput).toBeFocused();
+
+    // Resolve delayed model fetch and verify draft text & focus stay intact while options & status update
+    releaseTextModels!();
+    releaseTextModels = null;
+    await expect(page.locator('#ai-model-list-status')).toBeHidden();
+    await expect(aiModelInput).toBeFocused();
+    await expect(aiModelInput).toHaveValue('claude-draft-in-progress');
+    await expect(aiModelCustomField).toBeVisible();
+    await expect(aiModelSelect).toHaveValue('__other__');
+    const aiOptions = await aiModelSelect.locator('option').evaluateAll((opts) =>
+      opts.map((opt) => (opt as HTMLOptionElement).value),
+    );
+    expect(aiOptions).toContain('claude-opus-4-6');
+
+    // Delayed OpenAI /v1/models barrier for Illustrations
+    let releaseImgModels: (() => void) | null = null;
+    let notifyImgModelsRequested: (() => void) | null = null;
+    const imgModelsRequested = new Promise<void>((resolve) => {
+      notifyImgModelsRequested = resolve;
+    });
+    await page.route('https://api.openai.com/v1/models', async (route) => {
+      await new Promise<void>((resolve) => {
+        releaseImgModels = resolve;
+        notifyImgModelsRequested?.();
+        notifyImgModelsRequested = null;
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            { id: 'gpt-image-1' },
+            { id: 'gpt-image-1.5' },
+            { id: 'dall-e-3' },
+          ],
+        }),
+      });
+    });
+
+    // Expand Illustrations and save a placeholder OpenAI key to trigger the async image model list fetch
+    await page.locator('#ai-illustrations-heading').click();
+    const imgModelSelect = page.locator('#ai-illustrations-model');
+    const imgModelCustomField = page.locator('#ai-illustrations-model-custom-field');
+    const imgModelInput = page.locator('#ai-illustrations-model-input');
+    await expect(imgModelSelect).toBeVisible();
+
+    await page.locator('#ai-illustrations-api-key-input').fill('example-key-delayed-img-5678');
+    await page.locator('#ai-illustrations-key-form button[type="submit"]').click();
+    await expect(page.locator('#ai-illustrations-saved-key-mask')).toHaveText('Saved illustration key: ••••••••5678');
+    await imgModelsRequested;
+    await expect(page.locator('#ai-illustrations-model-list-status')).toBeVisible();
+
+    // Open illustration custom model entry and type draft text while focused
+    await imgModelSelect.selectOption('__other__');
+    await expect(imgModelCustomField).toBeVisible();
+    await expect(imgModelInput).toBeFocused();
+    await imgModelInput.fill('gpt-image-draft-in-progress');
+    await expect(imgModelInput).toBeFocused();
+
+    // Resolve delayed image model fetch and verify draft text & focus stay intact while options & status update
+    releaseImgModels!();
+    releaseImgModels = null;
+    await expect(page.locator('#ai-illustrations-model-list-status')).toBeHidden();
+    await expect(imgModelInput).toBeFocused();
+    await expect(imgModelInput).toHaveValue('gpt-image-draft-in-progress');
+    await expect(imgModelCustomField).toBeVisible();
+    await expect(imgModelSelect).toHaveValue('__other__');
+    const imgOptions = await imgModelSelect.locator('option').evaluateAll((opts) =>
+      opts.map((opt) => (opt as HTMLOptionElement).value),
+    );
+    expect(imgOptions).toContain('gpt-image-1.5');
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });
