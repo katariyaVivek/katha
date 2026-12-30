@@ -388,6 +388,24 @@ function assertFocusVisibleInViewport(active: ActiveFocusSnapshot, label: string
   );
 }
 
+async function waitForPaginatorFocusSettle(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        if (document.activeElement?.tagName !== 'FOLIATE-PAGINATOR') {
+          resolve();
+          return;
+        }
+        // foliate-paginator handles focusin inside chapter iframes via
+        // requestAnimationFrame(() => this.#scrollToAnchor(e.target)), which can
+        // turn pages and asynchronously toggle #prev-section / #next-section.
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve());
+        });
+      }),
+  );
+}
+
 export async function assertKeyboardTabTraversal(
   page: Page,
   modeName: string,
@@ -448,6 +466,7 @@ export async function assertKeyboardTabTraversal(
 
   for (let step = 0; step < safetyLimit; step += 1) {
     await page.keyboard.press('Tab');
+    await waitForPaginatorFocusSettle(page);
     const active = await readActiveFocusSnapshot(page);
 
     expect(active, `expected Tab step ${step + 1} in ${modeName} to focus a control`).not.toBeNull();
@@ -487,6 +506,7 @@ export async function assertKeyboardTabTraversal(
   for (let i = forwardSequence.length - 2; i >= 0; i -= 1) {
     const reverseStep = forwardSequence.length - 1 - i;
     await page.keyboard.press('Shift+Tab');
+    await waitForPaginatorFocusSettle(page);
     const active = await readActiveFocusSnapshot(page);
 
     expect(active, `expected Shift+Tab step ${reverseStep} in ${modeName} to focus a control`).not.toBeNull();

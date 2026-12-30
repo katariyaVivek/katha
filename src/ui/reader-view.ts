@@ -2280,9 +2280,9 @@ export function createReaderView(
 
   root.append(
     toolbar.root,
+    orientationBanner,
     chromeToggleButton,
     readAloudControlsBar,
-    orientationBanner,
     selectionBar,
     readerBody,
     toolbar.footer,
