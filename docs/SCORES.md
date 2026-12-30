@@ -82,9 +82,9 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 64.3% (`0.643155`) | 69.1% (`0.691368`) | 35.6% (`0.355729`) | 47.0% (`0.469755`) | 46.6% (`0.466328`) |
-| Dev | 25 | 63.6% (`0.635944`) | 69.9% (`0.698807`) | 34.1% (`0.340814`) | 45.8% (`0.458173`) | 47.6% (`0.475535`) |
-| Held-out | 3 | 72.2% (`0.722151`) | 65.8% (`0.657658`) | 46.7% (`0.466926`) | 54.6% (`0.546118`) | 37.4% (`0.373832`) |
+| **Overall** | 28 | 64.7% (`0.647195`) | 69.1% (`0.691368`) | 35.6% (`0.356322`) | 47.0% (`0.470272`) | 48.3% (`0.483331`) |
+| Dev | 25 | 64.0% (`0.639589`) | 69.9% (`0.698807`) | 34.1% (`0.34098`) | 45.8% (`0.458323`) | 49.2% (`0.49201`) |
+| Held-out | 3 | 73.1% (`0.730522`) | 65.8% (`0.657658`) | 47.1% (`0.470817`) | 54.9% (`0.54877`) | 39.5% (`0.394687`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
@@ -96,15 +96,15 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 85.9% | `0.859397` |
 | Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 85.0% | `0.850334` |
 | Daisy Miller (`DaisyMiller`) | dev | 80.0% | `0.8` |
-| `Emma` | dev | 62.3% | `0.623352` |
+| `Emma` | dev | 63.5% | `0.635279` |
 | Hard Times (`HardTimes`) | dev | 76.8% | `0.767946` |
 | Howards End (`HowardsEnd`) | dev | 63.0% | `0.629701` |
-| Mansfield Park (`MansfieldPark`) | dev | 62.6% | `0.625756` |
-| Night And Day (`NightAndDay`) | dev | 76.0% | `0.759923` |
+| Mansfield Park (`MansfieldPark`) | dev | 62.7% | `0.626621` |
+| Night And Day (`NightAndDay`) | dev | 80.9% | `0.809182` |
 | Northanger Abbey (`NorthangerAbbey`) | dev | 65.3% | `0.653207` |
 | Oliver Twist (`OliverTwist`) | dev | 70.6% | `0.705543` |
 | `Persuasion` | dev | 62.5% | `0.625` |
-| Pride And Prejudice (`PrideAndPrejudice`) | held-out | 63.9% | `0.63937` |
+| Pride And Prejudice (`PrideAndPrejudice`) | held-out | 66.0% | `0.659843` |
 | Sense And Sensibility (`SenseAndSensibility`) | dev | 66.3% | `0.662673` |
 | The Age Of Innocence (`TheAgeOfInnocence`) | dev | 53.1% | `0.531228` |
 | The Awakening (`TheAwakening`) | dev | 76.2% | `0.761986` |
@@ -112,7 +112,7 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | The Invisible Man (`TheInvisibleMan`) | dev | 64.3% | `0.642699` |
 | The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 77.0% | `0.769712` |
 | The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 49.5% | `0.495433` |
-| The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 78.7% | `0.787361` |
+| The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 78.8% | `0.788215` |
 | The Sign Of The Four (`TheSignOfTheFour`) | held-out | 64.7% | `0.646875` |
 | The Sport Of The Gods (`TheSportOfTheGods`) | dev | 53.6% | `0.535938` |
 | The Sun Also Rises (`TheSunAlsoRises`) | dev | 53.5% | `0.534866` |
