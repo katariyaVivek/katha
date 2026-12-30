@@ -2792,6 +2792,25 @@ main#app:focus-visible {
   border-radius: var(--radius);
 }
 
+.whos-who-edit-input[aria-invalid='true'] {
+  border-color: var(--error-border);
+}
+
+.whos-who-edit-error {
+  margin: 0;
+  padding: 0.35rem 0.5rem;
+  font-size: 0.8rem;
+  line-height: 1.35;
+  color: var(--error-fg);
+  background: var(--error-bg);
+  border: var(--border-width) solid var(--error-border);
+  border-radius: var(--radius);
+}
+
+.whos-who-edit-error[hidden] {
+  display: none;
+}
+
 .whos-who-edit-actions {
   display: flex;
   flex-wrap: wrap;
@@ -5873,7 +5892,8 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
   .ai-disclosure,
   .ai-saved-key-box,
-  .ai-key-error {
+  .ai-key-error,
+  .whos-who-edit-error {
     background: Canvas;
     color: CanvasText;
     border: 1.5px solid CanvasText;

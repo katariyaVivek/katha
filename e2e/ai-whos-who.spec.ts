@@ -401,15 +401,29 @@ test.describe('M4 AI speaker attribution & character descriptions (offline fixtu
     await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'false');
     await expect(editClaraBtn).toBeFocused();
 
-    // 2. Empty submit hides the form and restores focus to the Edit button (not BODY)
+    // 2. Empty submit keeps form open with inline alert error and focus on input; typing clears error; tab switch closes editor
     await page.keyboard.press('Enter');
     await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'true');
     await expect(editInput).toBeFocused();
     await editInput.fill('   ');
     await page.keyboard.press('Enter');
+    await expect(editInput).toBeVisible();
+    await expect(editInput).toBeFocused();
+    await expect(editInput).toHaveAttribute('aria-invalid', 'true');
+    const errorId = await editInput.getAttribute('aria-describedby');
+    expect(errorId).toBeTruthy();
+    const errorAlert = page.locator(`[id="${errorId!}"]`);
+    await expect(errorAlert).toBeVisible();
+    await expect(errorAlert).toHaveAttribute('role', 'alert');
+    await page.screenshot({ path: '/tmp/whos-who-edit-validation-error.png' });
+    await editInput.fill('Harbor keeper');
+    await expect(errorAlert).toBeHidden();
+    await expect(editInput).not.toHaveAttribute('aria-invalid', 'true');
+    await page.getByRole('tab', { name: 'Map' }).click();
+    await page.getByRole('tab', { name: 'List' }).click();
     await expect(editInput).toBeHidden();
     await expect(editClaraBtn).toHaveAttribute('aria-expanded', 'false');
-    await expect(editClaraBtn).toBeFocused();
+    await editClaraBtn.focus();
 
     // 3. Saving a description preserves focus on the replacement Edit button (not BODY)
     await page.keyboard.press('Enter');
