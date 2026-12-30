@@ -1879,4 +1879,94 @@ describe('no-spoiler property for character discovery', () => {
     expect(kit!.id).not.toBe(christopher!.id);
     expect(allNamesOf(kit!).has('christopher')).toBe(false);
   });
+
+  it('rejects collective plural honorifics so they do not create person nodes or conflate with family members', () => {
+    const seg1 = [
+      'Major Vance inspected the courtyard and Major Vance spoke with the sentry.',
+      'Mrs. Vance poured tea in the parlor and Mrs. Vance greeted the visitors.',
+      'Miss Mercer arranged the books and Miss Mercer opened the shutters.',
+    ].join(' ');
+    const seg2 = [
+      ' Later, Mesdames Vance arrived by carriage and Mesdames Vance left their cards.',
+      ' Meanwhile, Misses Mercer walked along the terrace and Misses Mercer admired the garden.',
+      ' Nearby, Messrs. Sterling signed the ledger and Messrs. Sterling departed for London.',
+      ' Across the hall, Messieurs Delacroix and Mesdemoiselles Delacroix waited for the coach.',
+    ].join('');
+
+    const prefixChars = discoverCharacters(seg1);
+    const fullChars = discoverCharacters(seg1 + seg2);
+
+    const allDiscoveredNames = new Set(fullChars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(allDiscoveredNames.has('mesdames vance')).toBe(false);
+    expect(allDiscoveredNames.has('misses mercer')).toBe(false);
+    expect(allDiscoveredNames.has('messrs. sterling')).toBe(false);
+    expect(allDiscoveredNames.has('messrs sterling')).toBe(false);
+    expect(allDiscoveredNames.has('messieurs delacroix')).toBe(false);
+    expect(allDiscoveredNames.has('mesdemoiselles delacroix')).toBe(false);
+
+    const majorVance = fullChars.find((c) => allNamesOf(c).has('major vance'));
+    const mrsVance = fullChars.find((c) => allNamesOf(c).has('mrs. vance'));
+    expect(majorVance).toBeDefined();
+    expect(mrsVance).toBeDefined();
+    expect(majorVance!.id).not.toBe(mrsVance!.id);
+
+    // Causal prefix invariance: appending plural honorific mentions leaves earlier characters unchanged
+    for (const pChar of prefixChars) {
+      const match = fullChars.find((c) => c.id === pChar.id);
+      expect(match).toEqual(pChar);
+    }
+  });
+
+  it('prevents bare opposite-gender given names from merging into unisex female clusters via diminutives while preserving unisex and male surname matches', () => {
+    const seg1 = [
+      'Kit Sterling arrived at the studio. Miss Sterling unpacked her easel and Kit sketched the harbor.',
+    ].join(' ');
+    const seg2 = [
+      ' Later, Christopher knocked on the door and Christopher asked for directions.',
+      ' Across the street, Mr. Rose greeted his neighbor and Rose opened the gate.',
+    ].join('');
+
+    const prefixChars = discoverCharacters(seg1);
+    const fullChars = discoverCharacters(seg1 + seg2);
+
+    const kitSterling = fullChars.find((c) => allNamesOf(c).has('kit sterling'));
+    const christopher = fullChars.find((c) => c.mainName === 'Christopher');
+    expect(kitSterling).toBeDefined();
+    expect(christopher).toBeDefined();
+    expect(kitSterling!.id).not.toBe(christopher!.id);
+    expect(allNamesOf(kitSterling!).has('christopher')).toBe(false);
+    expect(allNamesOf(kitSterling!).has('kit')).toBe(true);
+
+    // Negative control: male surname "Rose" still matches "Mr. Rose" in Step 5b
+    const mrRose = fullChars.find((c) => allNamesOf(c).has('mr. rose'));
+    expect(mrRose).toBeDefined();
+    expect(allNamesOf(mrRose!).has('rose')).toBe(true);
+
+    // Negative control: male Mr. Kit Mercer still merges with bare male Christopher
+    const maleKitText =
+      'Mr. Kit Mercer checked his watch and Kit Mercer opened the ledger. Later, Christopher signed the form.';
+    const maleKitChars = discoverCharacters(maleKitText);
+    expect(maleKitChars).toHaveLength(1);
+    expect(allNamesOf(maleKitChars[0]!).has('christopher')).toBe(true);
+
+    // Causal prefix invariance: earlier female Kit Sterling cluster is unchanged when bare Christopher arrives
+    const prefixKit = prefixChars.find((c) => allNamesOf(c).has('kit sterling'));
+    expect(prefixKit).toBeDefined();
+    expect(kitSterling).toEqual(prefixKit);
+  });
+
+  it('prevents Mrs. <HusbandGiven> <Surname> from absorbing her untitled husband <HusbandGiven> <Surname>', () => {
+    const text = [
+      'Mrs. Julian Mercer hosted the dinner and Mrs. Julian Mercer welcomed every guest.',
+      'Across the study, Julian Mercer signed the contract and Julian Mercer locked the desk.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const wife = chars.find((c) => allNamesOf(c).has('mrs. julian mercer'));
+    const husband = chars.find((c) => c.mainName === 'Julian Mercer');
+    expect(wife).toBeDefined();
+    expect(husband).toBeDefined();
+    expect(wife!.id).not.toBe(husband!.id);
+    expect(allNamesOf(wife!).has('julian mercer')).toBe(false);
+  });
 });

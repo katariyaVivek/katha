@@ -225,6 +225,7 @@ export const NON_TERMINAL_ABBREVIATIONS: ReadonlySet<string> = new Set([
   'st',
   'mme',
   'mlle',
+  'messrs',
   'hon',
   'esq',
   'jr',

@@ -82,8 +82,8 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 66.5% (`0.664539`) | 69.1% (`0.691368`) | 37.2% (`0.371893`) | 48.4% (`0.483635`) | 49.1% (`0.490547`) |
-| Dev | 25 | 65.9% (`0.658516`) | 69.9% (`0.698807`) | 35.6% (`0.355905`) | 47.2% (`0.471615`) | 50.0% (`0.499629`) |
+| **Overall** | 28 | 66.5% (`0.664593`) | 69.1% (`0.691368`) | 37.3% (`0.372671`) | 48.4% (`0.484292`) | 49.1% (`0.491394`) |
+| Dev | 25 | 65.9% (`0.658575`) | 69.9% (`0.698807`) | 35.7% (`0.356795`) | 47.2% (`0.472396`) | 50.1% (`0.500556`) |
 | Held-out | 3 | 73.1% (`0.730522`) | 65.8% (`0.657658`) | 49.2% (`0.49187`) | 56.3% (`0.562809`) | 39.8% (`0.397727`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
@@ -103,7 +103,7 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | Night And Day (`NightAndDay`) | dev | 82.7% | `0.826877` |
 | Northanger Abbey (`NorthangerAbbey`) | dev | 65.3% | `0.653207` |
 | Oliver Twist (`OliverTwist`) | dev | 70.6% | `0.705928` |
-| `Persuasion` | dev | 62.5% | `0.625` |
+| `Persuasion` | dev | 62.9% | `0.629098` |
 | Pride And Prejudice (`PrideAndPrejudice`) | held-out | 66.0% | `0.659843` |
 | Sense And Sensibility (`SenseAndSensibility`) | dev | 66.3% | `0.662673` |
 | The Age Of Innocence (`TheAgeOfInnocence`) | dev | 53.2% | `0.531945` |
