@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.655732,
+    "value": 0.655813,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.648905,
+    "value": 0.648993,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -104,7 +104,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.DaisyMiller": {
-    "value": 0.8,
+    "value": 0.801818,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Emma": {
@@ -148,7 +148,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
-    "value": 0.531228,
+    "value": 0.531945,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAwakening": {
@@ -172,7 +172,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ThePictureOfDorianGray": {
-    "value": 0.788215,
+    "value": 0.789069,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSignOfTheFour": {

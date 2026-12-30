@@ -699,6 +699,28 @@ export const GENERIC_ROLE_NOUNS: ReadonlySet<string> = new Set([
   'grandmother', 'husband', 'wife', 'son', 'daughter', 'nephew', 'niece',
 ]);
 
+/**
+ * Broad demographic nouns (e.g. "man", "girl", "gentleman") that refer to unnamed or context-dependent
+ * people rather than distinct standalone character roles. Mapped to their conventional grammatical gender
+ * so unpromoted phrases like "said the old man" or "replied the girl" resolve as gendered anaphora.
+ * Note: "lady" also remains in GENERIC_ROLE_NOUNS / HONORIFIC_GROUPS for capitalized titles ("the Lady").
+ */
+export const GENERIC_DEMOGRAPHIC_NOUNS: ReadonlyMap<string, InferredGender> = new Map([
+  ['man', 'male'],
+  ['boy', 'male'],
+  ['youth', 'male'],
+  ['gentleman', 'male'],
+  ['fellow', 'male'],
+  ['lad', 'male'],
+  ['woman', 'female'],
+  ['girl', 'female'],
+  ['lady', 'female'],
+  ['lass', 'female'],
+  ['maiden', 'female'],
+  ['child', 'unknown'],
+  ['baby', 'unknown'],
+]);
+
 export function canonicalizeTitle(raw: string): string {
   const cleaned = raw.toLowerCase().replace(/\.+$/, '');
   return CANONICAL_TITLE_MAP.get(cleaned) ?? cleaned;
