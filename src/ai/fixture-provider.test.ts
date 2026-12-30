@@ -178,4 +178,148 @@ describe('RecordedFixtureAiProvider', () => {
       }),
     ).toThrow(/model mismatch \(got "claude-sonnet-5-6", expected "claude-haiku-4-5"\)/);
   });
+
+  it('accepts null for optional non-nullable suggestion fields and omits them from validated output while preserving nullable fields', () => {
+    const validated = validateAiStoryAnalysisResponse({
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      source: 'ai',
+      speakerSuggestions: [
+        {
+          quoteId: 'q1',
+          speaker: 'Captain Rowan',
+          characterId: 'char-rowan',
+          confidence: null,
+          addressee: null,
+          addresseeCharacterId: null,
+          addresseeConfidence: null,
+          rationale: null,
+        },
+        {
+          quoteId: 'q2',
+          speaker: null,
+          characterId: null,
+          confidence: 'medium',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: null,
+          rationale: null,
+        },
+      ],
+      characterSuggestions: [
+        {
+          characterId: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: null,
+          descriptionSoFar: null,
+          mergeWithCharacterId: null,
+          splitFromCharacterId: null,
+        },
+      ],
+    });
+
+    expect(validated.speakerSuggestions[0]).toEqual({
+      quoteId: 'q1',
+      speaker: 'Captain Rowan',
+      characterId: 'char-rowan',
+      addressee: null,
+      addresseeCharacterId: null,
+    });
+    expect('confidence' in validated.speakerSuggestions[0]!).toBe(false);
+    expect('addresseeConfidence' in validated.speakerSuggestions[0]!).toBe(false);
+    expect('rationale' in validated.speakerSuggestions[0]!).toBe(false);
+
+    expect(validated.speakerSuggestions[1]).toEqual({
+      quoteId: 'q2',
+      speaker: null,
+      characterId: null,
+      confidence: 'medium',
+      addressee: 'Clara Vance',
+      addresseeCharacterId: 'char-clara',
+    });
+    expect('addresseeConfidence' in validated.speakerSuggestions[1]!).toBe(false);
+    expect('rationale' in validated.speakerSuggestions[1]!).toBe(false);
+
+    expect(validated.characterSuggestions[0]).toEqual({
+      characterId: 'char-rowan',
+      mainName: 'Captain Rowan',
+      mergeWithCharacterId: null,
+      splitFromCharacterId: null,
+    });
+    expect('aliases' in validated.characterSuggestions[0]!).toBe(false);
+    expect('descriptionSoFar' in validated.characterSuggestions[0]!).toBe(false);
+  });
+
+  it('still rejects invalid non-null optional field values and null required fields', () => {
+    const base = {
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      source: 'ai',
+      speakerSuggestions: [],
+      characterSuggestions: [],
+    };
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        speakerSuggestions: [{ quoteId: 'q1', speaker: null, characterId: null, confidence: 'very-high' }],
+      }),
+    ).toThrow(/confidence must be high, medium, or low/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        speakerSuggestions: [{ quoteId: 'q1', speaker: null, characterId: null, addresseeConfidence: 'certain' }],
+      }),
+    ).toThrow(/addresseeConfidence must be high, medium, or low/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        speakerSuggestions: [{ quoteId: 'q1', speaker: null, characterId: null, rationale: 42 }],
+      }),
+    ).toThrow(/rationale must be a string/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        characterSuggestions: [{ characterId: 'char-rowan', mainName: 'Captain Rowan', aliases: 'Rowan' }],
+      }),
+    ).toThrow(/aliases must be an array of strings/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        characterSuggestions: [{ characterId: 'char-rowan', mainName: 'Captain Rowan', aliases: ['Rowan', 123] }],
+      }),
+    ).toThrow(/aliases must be an array of strings/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        characterSuggestions: [{ characterId: 'char-rowan', mainName: 'Captain Rowan', descriptionSoFar: 99 }],
+      }),
+    ).toThrow(/descriptionSoFar must be a string/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        speakerSuggestions: [{ quoteId: null, speaker: null, characterId: null }],
+      }),
+    ).toThrow(/quoteId must be a non-empty string/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        characterSuggestions: [{ characterId: null, mainName: 'Captain Rowan' }],
+      }),
+    ).toThrow(/characterId must be a non-empty string/);
+
+    expect(() =>
+      validateAiStoryAnalysisResponse({
+        ...base,
+        characterSuggestions: [{ characterId: 'char-rowan', mainName: null }],
+      }),
+    ).toThrow(/mainName must be a non-empty string/);
+  });
 });
