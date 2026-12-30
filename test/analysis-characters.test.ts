@@ -1969,4 +1969,79 @@ describe('no-spoiler property for character discovery', () => {
     expect(wife!.id).not.toBe(husband!.id);
     expect(allNamesOf(wife!).has('julian mercer')).toBe(false);
   });
+
+  it('suppresses standalone single-word quote exclamations for unknown words while preserving known given names and in-sentence vocatives', () => {
+    const seg1 = [
+      '"Outrageous!" said Mr. Mercer from the hallway.',
+      '"Outrageous!" cried Clara Vance.',
+      '"Nonsense!" muttered Dr. Sterling.',
+      '"Nonsense!" replied Mr. Mercer.',
+    ].join(' ');
+    const seg2 = [
+      ' "Clara!" called Dr. Sterling from the garden.',
+      ' "Listen, Corin, we must leave before dusk," said Clara Vance.',
+      ' "Hurry, Corin, the train is boarding," added Dr. Sterling.',
+    ].join('');
+
+    const prefixChars = discoverCharacters(seg1);
+    const prefixNames = new Set(prefixChars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(prefixNames.has('outrageous')).toBe(false);
+    expect(prefixNames.has('nonsense')).toBe(false);
+
+    const fullChars = discoverCharacters(seg1 + seg2);
+    const fullNames = new Set(fullChars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(fullNames.has('outrageous')).toBe(false);
+    expect(fullNames.has('nonsense')).toBe(false);
+    expect(fullNames.has('clara vance')).toBe(true);
+    expect(fullNames.has('corin')).toBe(true);
+
+    // Causal prefix invariance
+    for (const pChar of prefixChars) {
+      const match = fullChars.find((c) => c.id === pChar.id);
+      expect(match?.firstAppearanceOffset).toBe(pChar.firstAppearanceOffset);
+    }
+  });
+
+  it('rejects plural collective nationality/group nouns in single-word and definite-article forms', () => {
+    const text = [
+      'The Europeans gathered on the terrace and the Europeans watched the harbor.',
+      'Several Americans spoke loudly, and Americans filled the dining room.',
+      'Meanwhile, Clara Vance greeted Julian Mercer and Julian Mercer thanked Clara Vance.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const names = new Set(chars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(names.has('the europeans')).toBe(false);
+    expect(names.has('europeans')).toBe(false);
+    expect(names.has('americans')).toBe(false);
+    expect(names.has('clara vance')).toBe(true);
+    expect(names.has('julian mercer')).toBe(true);
+  });
+
+  it('does not create a separate role cluster for an appositive lowercase role preceding a proper name', () => {
+    const text = [
+      '"The verse is finished," replied the poet Novak.',
+      'Novak smiled and Novak spoke quietly to Clara Vance.',
+      'Clara Vance nodded and Clara Vance read the first stanza aloud.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const names = new Set(chars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(names.has('the poet')).toBe(false);
+    expect(names.has('novak')).toBe(true);
+    expect(names.has('clara vance')).toBe(true);
+  });
+
+  it('applies stricter spatial-preposition ratio gating to untitled non-given-name clusters', () => {
+    const text = [
+      'They arrived in Thornbury at noon and stayed at Thornbury until Tuesday.',
+      'Thornbury stood above the valley, and Thornbury looked quiet in the rain.',
+      'Later, Dr. Sterling left for Thornbury while Dr. Sterling read his notes.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const names = new Set(chars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(names.has('thornbury')).toBe(false);
+    expect(names.has('dr. sterling')).toBe(true);
+  });
 });

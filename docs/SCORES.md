@@ -82,9 +82,9 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 66.5% (`0.664593`) | 69.1% (`0.691368`) | 37.3% (`0.372671`) | 48.4% (`0.484292`) | 49.1% (`0.491394`) |
-| Dev | 25 | 65.9% (`0.658575`) | 69.9% (`0.698807`) | 35.7% (`0.356795`) | 47.2% (`0.472396`) | 50.1% (`0.500556`) |
-| Held-out | 3 | 73.1% (`0.730522`) | 65.8% (`0.657658`) | 49.2% (`0.49187`) | 56.3% (`0.562809`) | 39.8% (`0.397727`) |
+| **Overall** | 28 | 66.5% (`0.664862`) | 69.1% (`0.691368`) | 38.0% (`0.379562`) | 49.0% (`0.490073`) | 49.2% (`0.492224`) |
+| Dev | 25 | 65.9% (`0.658868`) | 69.9% (`0.698807`) | 36.4% (`0.364088`) | 47.9% (`0.478744`) | 50.1% (`0.501485`) |
+| Held-out | 3 | 73.1% (`0.730522`) | 65.8% (`0.657658`) | 49.4% (`0.493878`) | 56.4% (`0.564121`) | 39.8% (`0.397727`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
@@ -96,10 +96,10 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 85.9% | `0.859397` |
 | Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 85.0% | `0.850334` |
 | Daisy Miller (`DaisyMiller`) | dev | 80.2% | `0.801818` |
-| `Emma` | dev | 63.8% | `0.63779` |
+| `Emma` | dev | 63.9% | `0.639046` |
 | Hard Times (`HardTimes`) | dev | 76.8% | `0.767946` |
-| Howards End (`HowardsEnd`) | dev | 63.4% | `0.633922` |
-| Mansfield Park (`MansfieldPark`) | dev | 62.7% | `0.626621` |
+| Howards End (`HowardsEnd`) | dev | 63.4% | `0.634305` |
+| Mansfield Park (`MansfieldPark`) | dev | 63.1% | `0.630942` |
 | Night And Day (`NightAndDay`) | dev | 82.7% | `0.826877` |
 | Northanger Abbey (`NorthangerAbbey`) | dev | 65.3% | `0.653207` |
 | Oliver Twist (`OliverTwist`) | dev | 70.6% | `0.705928` |
@@ -109,8 +109,8 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | The Age Of Innocence (`TheAgeOfInnocence`) | dev | 53.2% | `0.531945` |
 | The Awakening (`TheAwakening`) | dev | 76.2% | `0.761986` |
 | The Gambler (`TheGambler`) | dev | 55.4% | `0.554107` |
-| The Invisible Man (`TheInvisibleMan`) | dev | 64.3% | `0.642699` |
-| The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 77.8% | `0.778473` |
+| The Invisible Man (`TheInvisibleMan`) | dev | 64.4% | `0.643805` |
+| The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 78.0% | `0.779725` |
 | The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 49.6% | `0.49597` |
 | The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 78.9% | `0.789069` |
 | The Sign Of The Four (`TheSignOfTheFour`) | held-out | 64.7% | `0.646875` |

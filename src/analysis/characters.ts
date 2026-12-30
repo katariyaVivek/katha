@@ -213,6 +213,17 @@ const NON_PERSON_PREFIXES: ReadonlySet<string> = new Set([
   'island', 'bay', 'gulf', 'valley', 'club', 'inn', 'tavern',
 ]);
 
+// Plural collective nationality/group nouns ("Englishmen", "Americans", "Hindus", "Servants")
+// refer to groups of people rather than individual characters.
+const COLLECTIVE_GROUP_NOUNS: ReadonlySet<string> = new Set([
+  'americans', 'africans', 'asians', 'australians', 'austrians', 'belgians', 'britons',
+  'canadians', 'christians', 'dutchmen', 'egyptians', 'englishmen', 'englishwomen',
+  'europeans', 'frenchmen', 'frenchwomen', 'germans', 'greeks', 'hindus', 'indians',
+  'irishmen', 'italians', 'jews', 'mexicans', 'mohammedans', 'moslems', 'muslims',
+  'natives', 'negroes', 'norwegians', 'persians', 'poles', 'romans', 'russians',
+  'scots', 'scotsmen', 'servants', 'spaniards', 'swedes', 'turks', 'welshmen',
+]);
+
 // Collective plural honorifics ("Mesdames X", "Mesdemoiselles X", "Messieurs X", "Messrs X", "Misses X")
 // refer to multiple people rather than an individual character.
 const PLURAL_HONORIFIC_PREFIXES: ReadonlySet<string> = new Set([
@@ -588,6 +599,27 @@ function isVocativeBoundaryPunctuation(raw: string): boolean {
     raw === '\u2014' ||
     raw === '\u2013' ||
     raw === '-'
+  );
+}
+
+function isStandaloneQuoteExclamation(
+  tokens: readonly Token[],
+  startIndex: number,
+  endIndex: number,
+): boolean {
+  if (endIndex !== startIndex + 1 || startIndex <= 0 || endIndex + 1 >= tokens.length) {
+    return false;
+  }
+  const prevTok = tokens[startIndex - 1]!;
+  const punctTok = tokens[endIndex]!;
+  const afterPunct = tokens[endIndex + 1]!;
+  return (
+    !prevTok.isWord &&
+    isQuoteChar(prevTok.raw) &&
+    !punctTok.isWord &&
+    punctTok.raw === '!' &&
+    !afterPunct.isWord &&
+    isQuoteChar(afterPunct.raw)
   );
 }
 
@@ -1661,7 +1693,11 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
   if (cluster.speechVerbCount >= 1) {
     return true;
   }
-  if (hasPersonCorroboration && spatialRatioOk) {
+  const strictSpatialOk =
+    cluster.spatialPrepCount === 0
+      ? true
+      : cluster.spatialPrepCount * 4 < cluster.nonSpatialCount;
+  if (hasPersonCorroboration && strictSpatialOk) {
     return true;
   }
   if (cluster.hasFullName && cluster.nonSpatialCount >= 3 && cluster.spatialPrepCount === 0) {
@@ -3235,7 +3271,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             const normKey = normalizeSurfaceKey(surface);
             const alreadyKnown = clusters.some((c) => c.normalizedKeys.has(normKey));
 
-            if (!NON_PERSON_SUFFIXES.has(lastLower) && (isKnownRole || hasRoleVerb || alreadyKnown)) {
+            if (
+              !NON_PERSON_SUFFIXES.has(lastLower) &&
+              !COLLECTIVE_GROUP_NOUNS.has(lastLower) &&
+              (isKnownRole || hasRoleVerb || alreadyKnown)
+            ) {
               const canonTitle =
                 !hasPeerageOf && HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
@@ -3264,8 +3304,15 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
 
           // "said the doctor", "the boy walked", "the old man said"
           if (!next.isCapitalized && !next.isAllCaps) {
+            const followedByProperName =
+              i + 2 < tokens.length &&
+              !tokens[i + 2]!.newlineBreakBefore &&
+              isValidNameToken(tokens[i + 2]!) &&
+              !STOPWORDS.has(tokens[i + 2]!.lower) &&
+              !NON_PERSON_SUFFIXES.has(tokens[i + 2]!.lower);
             if (
               isKnownRoleNoun(next.lower) &&
+              !followedByProperName &&
               (isPrevTokenSpeechVerb(tokens, i) || isNextTokenRoleVerb(tokens, i + 2))
             ) {
               const hasSpeechVerb =
@@ -3399,6 +3446,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
 
           if (
             !NON_PERSON_SUFFIXES.has(lastLower) &&
+            !COLLECTIVE_GROUP_NOUNS.has(lastLower) &&
             (alreadyKnown || (isKnownRole && hasRoleVerb))
           ) {
             const canonTitle =
@@ -3777,7 +3825,9 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       const isKnownWord = isKnownCandidateOrDiminutive(word, knownCandidateWords);
       const hasSpeechVerb =
         isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE) || isPrevTokenSpeechVerb(tokens, i);
-      const isVocativeInQuotes = isVocativeContext(tokens, i, endIdx, AMBIGUOUS_GIVEN_NAMES.has(word));
+      const isVocativeInQuotes =
+        isVocativeContext(tokens, i, endIdx, AMBIGUOUS_GIVEN_NAMES.has(word)) &&
+        (isKnownGivenWord(word) || isKnownWord || !isStandaloneQuoteExclamation(tokens, i, endIdx));
       const isCommonLowercase =
         seenLowercase.has(word) &&
         !isKnownWord &&
@@ -3803,7 +3853,9 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           prevTokForSingle.lower === 'hallows');
 
       const blockedByNonPersonSuffix =
-        (NON_PERSON_SUFFIXES.has(word) && !isKnownGivenWord(word)) || isCalendarEve;
+        (NON_PERSON_SUFFIXES.has(word) && !isKnownGivenWord(word)) ||
+        isCalendarEve ||
+        COLLECTIVE_GROUP_NOUNS.has(word);
       const isPluralFamily = isPluralizedFamilySurname(
         tokens,
         i,
