@@ -4709,13 +4709,17 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     bottom: auto;
     align-self: flex-end;
     flex: 0 0 auto;
-    margin: 0.25rem max(0.5rem, env(safe-area-inset-right, 0px)) 0.25rem auto;
+    margin: 0.125rem max(0.5rem, env(safe-area-inset-right, 0px)) 0.125rem auto;
   }
 
   #reader-view:has(#fxl-zoom-group:not([hidden])) .reader-chrome-toggle,
   main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     top: auto;
     bottom: auto;
+  }
+
+  main.is-reading.is-chrome-hidden .reader-chrome-toggle {
+    margin-top: max(0.25rem, env(safe-area-inset-top, 0px));
   }
 
   .reader-toolbar .button[aria-expanded='true'],
@@ -4980,6 +4984,95 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     min-height: 1.9rem;
     padding: 0.1rem 0.45rem;
     font-size: 0.75rem;
+  }
+
+  .reader-chrome-toggle {
+    min-height: 2.25rem;
+    padding: 0.25rem 0.6rem;
+    font-size: 0.8125rem;
+    margin: 0.1rem max(0.5rem, env(safe-area-inset-right, 0px)) 0.1rem auto;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    ) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+    column-gap: 0.35rem;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    )
+    > * {
+    grid-column: 1 / -1;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    )
+    > .reader-toolbar {
+    grid-row: 1;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    )
+    > .orientation-banner {
+    grid-column: 1;
+    grid-row: 2;
+    margin-bottom: 0.1rem;
+    align-self: center;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    )
+    > .reader-chrome-toggle {
+    grid-column: 2;
+    grid-row: 2;
+    align-self: center;
+    justify-self: end;
+    margin: 0 max(0.5rem, env(safe-area-inset-right, 0px)) 0.1rem 0;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    )
+    > .read-aloud-bar {
+    grid-row: 3;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    )
+    > .highlight-selection-bar {
+    grid-row: 4;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    )
+    > .reader-body {
+    grid-row: 5;
+    min-height: 0;
+  }
+
+  main.is-reading:not(.is-chrome-hidden)
+    #reader-view:not([hidden]):has(#orientation-hint-banner:not([hidden])):has(
+      #reader-chrome-toggle:not([hidden])
+    )
+    > .reader-footer {
+    grid-row: 6;
   }
 
   .reader-floating-bar .reader-more-menu {
