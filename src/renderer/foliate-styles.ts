@@ -771,31 +771,45 @@ ${indentCssBlock(buildCharacterNameButtonThemeRules('rgba(251, 191, 36, 0.72)', 
   ${resolveHighlightRules(true, defaultDarkHighlight, true)}
 }
 @media (prefers-contrast: more) {
-  body {
-    color: #000000;
-    background: #ffffff;
+  html, body {
+    color: #000000 !important;
+    background-color: #ffffff !important;
   }
-  a:any-link {
-    color: #0000ee;
+  ${THEME_CONTENT_SELECTOR} {
+    color: #000000 !important;
+    background-color: transparent !important;
   }
-  a:visited {
-    color: #551a8b;
+  a:any-link,
+  a:any-link :is(${THEME_CONTENT_SELECTOR}) {
+    color: #0000ee !important;
+    background-color: transparent !important;
   }
-${indentCssBlock(buildCharacterNameButtonThemeRules('#000000', '#0000ee', '#000000', false), '  ')}
+  a:visited,
+  a:visited :is(${THEME_CONTENT_SELECTOR}) {
+    color: #551a8b !important;
+  }
+${indentCssBlock(buildCharacterNameButtonThemeRules('#000000', '#0000ee', '#000000', true), '  ')}
 ${prefersContrastLightHighlightRules}
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
-  body {
-    color: #ffffff;
-    background: #000000;
+  html, body {
+    color: #ffffff !important;
+    background-color: #000000 !important;
   }
-  a:any-link {
-    color: #9cc2ff;
+  ${THEME_CONTENT_SELECTOR} {
+    color: #ffffff !important;
+    background-color: transparent !important;
   }
-  a:visited {
-    color: #d0b3ff;
+  a:any-link,
+  a:any-link :is(${THEME_CONTENT_SELECTOR}) {
+    color: #9cc2ff !important;
+    background-color: transparent !important;
   }
-${indentCssBlock(buildCharacterNameButtonThemeRules('#ffea00', '#ffea00', '#ffea00', false), '  ')}
+  a:visited,
+  a:visited :is(${THEME_CONTENT_SELECTOR}) {
+    color: #d0b3ff !important;
+  }
+${indentCssBlock(buildCharacterNameButtonThemeRules('#ffea00', '#ffea00', '#ffea00', true), '  ')}
 ${prefersContrastDarkHighlightRules}
 }`;
 
