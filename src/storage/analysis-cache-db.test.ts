@@ -528,4 +528,39 @@ describe('IndexedDB v5 story analysis cache', () => {
     expect(loaded?.characters).toEqual(charactersWithRelations);
     expect(loaded?.timeline).toEqual(timeline);
   });
+
+  it('invalidates stale version 5 analysis cache records after version bump to 6', async () => {
+    expect(ANALYSIS_CACHE_VERSION).toBe(6);
+
+    const dbName = 'katha-test-stale-v5-record';
+    const factory = createMockIdbFactoryV4({
+      name: dbName,
+      books: [
+        {
+          id: 'book-stale',
+          title: 'Harbor of Lanterns',
+          authors: ['A. R. Author'],
+          fileName: 'harbor-of-lanterns.epub',
+          byteLength: 4,
+          addedAt: 1000,
+          lastOpenedAt: 1000,
+        },
+      ],
+      blobs: [{ id: 'book-stale', data: new Uint8Array([1, 2, 3, 4]).buffer }],
+    });
+
+    const store = createIndexedDbLibraryStore(dbName, factory);
+    await store.saveStoryAnalysis({
+      bookId: 'book-stale',
+      sectionIndex: 0,
+      characterOffset: 180,
+      textLength: 180,
+      analysisVersion: 5,
+      characters: SAMPLE_CHARACTERS,
+      updatedAt: 2000,
+    });
+
+    const loaded = await store.getStoryAnalysis('book-stale', 0, 180);
+    expect(loaded).toBeNull();
+  });
 });

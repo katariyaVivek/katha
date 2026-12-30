@@ -2086,7 +2086,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
         currentWhosWhoCharacters = [...characters];
         lastWhosWhoPositionKey = positionKey;
         session.setCharacterNames?.(currentWhosWhoCharacters);
-        readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
+        if (typeof readerView.whosWhoPanel?.setFamilyTree === 'function') {
+          readerView.whosWhoPanel.setCharacters(currentWhosWhoCharacters, undefined, {
+            deferFamilyTree: true,
+          });
+        } else {
+          readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
+        }
         const familyTree =
           prebuiltFamilyTree ??
           whosWhoMod.buildWhosWhoFamilyTreeFromCharacters(currentWhosWhoCharacters);
@@ -2202,7 +2208,13 @@ export function initKathaApp(options?: AppControllerOptions): void {
         precomputed,
       );
       activeSession.setCharacterNames?.(currentWhosWhoCharacters);
-      readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
+      if (typeof readerView.whosWhoPanel?.setFamilyTree === 'function') {
+        readerView.whosWhoPanel.setCharacters(currentWhosWhoCharacters, undefined, {
+          deferFamilyTree: true,
+        });
+      } else {
+        readerView.whosWhoPanel?.setCharacters(currentWhosWhoCharacters);
+      }
       const familyTree = whosWhoMod.buildWhosWhoFamilyTree(
         merged,
         lastWhosWhoPrefixSections,
