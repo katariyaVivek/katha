@@ -1636,6 +1636,10 @@ export function createReaderView(
       return;
     }
     closeFootnote({ restoreFocus: false });
+    if (illustrationOpen) {
+      closeIllustration({ restoreFocus: false });
+      callbacks.onDiscardIllustration?.();
+    }
     activeExternalLink = link;
     externalLinkOpen = true;
     externalLinkDialog.show(link);
@@ -1679,6 +1683,10 @@ export function createReaderView(
       return;
     }
     closeExternalLink({ restoreFocus: false });
+    if (illustrationOpen) {
+      closeIllustration({ restoreFocus: false });
+      callbacks.onDiscardIllustration?.();
+    }
     activeFootnote = footnote;
     footnoteOpen = true;
     footnoteDialog.show(footnote);
@@ -1734,7 +1742,12 @@ export function createReaderView(
     closeExternalLink({ restoreFocus: false });
     closeFootnote({ restoreFocus: false });
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    illustrationReturnFocusEl = activeEl instanceof HTMLElement ? activeEl : null;
+    illustrationReturnFocusEl =
+      typeof HTMLElement === 'undefined'
+        ? (activeEl as HTMLElement | null)
+        : activeEl instanceof HTMLElement
+          ? activeEl
+          : null;
     illustrationOpen = true;
     illustrationDialog.show(payload);
     root.classList.add('has-illustration-open');
@@ -2411,6 +2424,7 @@ export function createReaderView(
     toolbar.closeMoreMenu();
     closeExternalLink();
     closeFootnote();
+    closeIllustration();
     setTocOpen(false);
     setSettingsOpen(false);
     setSearchOpen(false);

@@ -1683,4 +1683,106 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       releaseHeldRequest();
     }
   });
+
+  test('opening a footnote while the scene illustration dialog is open closes the illustration dialog and Escape restores focus', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-3333-4444-8555-666666666666</dc:identifier>
+    <dc:title>Harbor Watch Notes</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: Fog at the Pier</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: Fog at the Pier</h1>
+    <p>Captain Rowan stood at the weathered stone pier<a id="ref1" href="#fn1" epub:type="noteref">[1]</a> beside Clara Vance as evening fog rolled over the quiet harbor.</p>
+    <p>A brass lantern glowed above the moored skiff while gulls wheeled over the dark water.</p>
+    <aside id="fn1" epub:type="footnote">
+      <p>The stone pier was built in 1882 to shelter the harbor skiffs. <a href="#ref1" role="doc-backlink">↩</a></p>
+    </aside>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    await routeOpenAiSuccess(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'harbor-watch-notes.epub',
+      mimeType: 'application/epub+zip',
+      buffer: epubBuffer,
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Harbor Watch Notes' })).toBeVisible();
+    const chapterFrame = await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
+
+    await enableIllustrationsInSettings(page);
+
+    const illustrationDialog = page.locator('#illustration-dialog');
+    const footnoteDialog = page.locator('#footnote-dialog');
+
+    await clickIllustrateScene(page);
+    await expect(illustrationDialog).toBeVisible();
+    await expect(footnoteDialog).toBeHidden();
+
+    // Activate a footnote link while the illustration dialog is open
+    await chapterFrame.locator('#ref1').click();
+
+    // Only the footnote dialog should be visible; the illustration dialog must close
+    await expect(footnoteDialog).toBeVisible();
+    await expect(illustrationDialog).toBeHidden();
+    await expect(footnoteDialog).toBeFocused();
+    await expect(page.locator('#reader-view')).not.toHaveClass(/has-illustration-open/);
+
+    // A single Escape press closes the footnote dialog and restores focus without dropping to BODY
+    await page.keyboard.press('Escape');
+    await expect(footnoteDialog).toBeHidden();
+    await expect(illustrationDialog).toBeHidden();
+    const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? '');
+    expect(activeTag).not.toBe('BODY');
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });
