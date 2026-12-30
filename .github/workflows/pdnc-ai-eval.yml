@@ -213,7 +213,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify recorded files contain no secrets
-        if: steps.check-key.outputs.has_key == 'true'
+        id: verify-no-secrets
+        if: always() && steps.check-key.outputs.has_key == 'true'
         env:
           EVAL_PROVIDER: ${{ inputs.provider || 'anthropic' }}
           ANTHROPIC_API_KEY: ${{ (inputs.provider || 'anthropic') == 'anthropic' && secrets.ANTHROPIC_API_KEY || '' }}
@@ -227,14 +228,24 @@ jobs:
           XAI_API_KEY: ${{ inputs.provider == 'xai' && secrets.XAI_API_KEY || '' }}
           TOGETHER_API_KEY: ${{ inputs.provider == 'together' && secrets.TOGETHER_API_KEY || '' }}
         run: |
+          if [ ! -f scripts/pdnc-record-ai.mjs ] || [ ! -d scores/fixtures/pdnc ]; then
+            echo "Required verification script or fixtures directory missing; failing closed." >&2
+            exit 1
+          fi
           verify_args=(
             --verify-no-secrets
             --provider "$EVAL_PROVIDER"
             --fixtures-dir scores/fixtures/pdnc
-            --check-file scores/baseline.json
-            --check-file docs/SCORES.md
-            --check-file ROADMAP.md
           )
+          if [ -f scores/baseline.json ]; then
+            verify_args+=(--check-file scores/baseline.json)
+          fi
+          if [ -f docs/SCORES.md ]; then
+            verify_args+=(--check-file docs/SCORES.md)
+          fi
+          if [ -f ROADMAP.md ]; then
+            verify_args+=(--check-file ROADMAP.md)
+          fi
           if [ -f .scores/pdnc.json ]; then
             verify_args+=(--check-file .scores/pdnc.json)
           fi
@@ -245,12 +256,12 @@ jobs:
 
       - name: Prepare artifact metadata
         id: artifact-meta
-        if: steps.check-key.outputs.has_key == 'true'
+        if: always() && steps.check-key.outputs.has_key == 'true' && steps.verify-no-secrets.outcome == 'success'
         run: |
           echo "artifact_name=pdnc-ai-fixtures-${GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
 
       - name: Upload recorded fixtures and report artifact
-        if: steps.check-key.outputs.has_key == 'true'
+        if: always() && steps.check-key.outputs.has_key == 'true' && steps.verify-no-secrets.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ steps.artifact-meta.outputs.artifact_name }}
@@ -262,7 +273,7 @@ jobs:
             .scores/pdnc.json
             .scores/pdnc-ai-report.md
           include-hidden-files: true
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
 
   publish-fixtures:
