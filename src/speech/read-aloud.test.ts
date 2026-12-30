@@ -613,4 +613,130 @@ describe('createReadAloudController', () => {
     expect(controller.getState()).toBe('idle');
     expect(onComplete).not.toHaveBeenCalled();
   });
+
+  it('reuses an in-flight async onSectionComplete when nextSentence is called while playing', async () => {
+    const harness = createFakeSpeechHarness();
+    const onComplete = vi.fn();
+    let resolveTransition!: () => void;
+    const onSectionComplete = vi.fn(
+      (completedSectionIndex: number) =>
+        new Promise<boolean>((resolve) => {
+          resolveTransition = () => {
+            controller.play([
+              { sectionIndex: completedSectionIndex + 1, startOffset: 0, endOffset: 12, text: 'Chapter two.' },
+            ]);
+            resolve(true);
+          };
+        }),
+    );
+
+    const controller = createReadAloudController({
+      synthesis: harness.synthesis,
+      createUtterance: harness.createUtterance,
+      onSectionComplete,
+      onComplete,
+    });
+
+    controller.play([{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.' }]);
+    harness.spoken[0]?.onend?.({} as Event);
+
+    expect(controller.getState()).toBe('playing');
+    expect(controller.nextSentence()).toBe(true);
+    expect(controller.getState()).toBe('playing');
+    expect(onSectionComplete).toHaveBeenCalledTimes(1);
+
+    resolveTransition();
+    await vi.waitFor(() => {
+      expect(harness.spoken).toHaveLength(2);
+    });
+    expect(harness.spoken[1]?.text).toBe('Chapter two.');
+    expect(controller.getState()).toBe('playing');
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('resumes an in-flight async onSectionComplete when nextSentence is called while paused', async () => {
+    const harness = createFakeSpeechHarness();
+    const onComplete = vi.fn();
+    let resolveTransition!: () => void;
+    const onSectionComplete = vi.fn(
+      (completedSectionIndex: number) =>
+        new Promise<boolean>((resolve) => {
+          resolveTransition = () => {
+            controller.play([
+              { sectionIndex: completedSectionIndex + 1, startOffset: 0, endOffset: 12, text: 'Chapter two.' },
+            ]);
+            resolve(true);
+          };
+        }),
+    );
+
+    const controller = createReadAloudController({
+      synthesis: harness.synthesis,
+      createUtterance: harness.createUtterance,
+      onSectionComplete,
+      onComplete,
+    });
+
+    controller.play([{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.' }]);
+    harness.spoken[0]?.onend?.({} as Event);
+
+    expect(controller.pause()).toBe(true);
+    expect(controller.getState()).toBe('paused');
+
+    expect(controller.nextSentence()).toBe(true);
+    expect(controller.getState()).toBe('playing');
+    expect(harness.synthesis.resume).not.toHaveBeenCalled();
+    expect(onSectionComplete).toHaveBeenCalledTimes(1);
+
+    resolveTransition();
+    await vi.waitFor(() => {
+      expect(harness.spoken).toHaveLength(2);
+    });
+    expect(harness.spoken[1]?.text).toBe('Chapter two.');
+    expect(controller.getState()).toBe('playing');
+    expect(onComplete).not.toHaveBeenCalled();
+  });
+
+  it('resumes a deferred section boundary when nextSentence is called while paused', async () => {
+    const harness = createFakeSpeechHarness();
+    const onComplete = vi.fn();
+    let resolveFirst!: (continued: boolean) => void;
+    const onSectionComplete = vi.fn((completedSectionIndex: number) => {
+      if (onSectionComplete.mock.calls.length === 1) {
+        return new Promise<boolean>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      controller.play([
+        { sectionIndex: completedSectionIndex + 1, startOffset: 0, endOffset: 12, text: 'Chapter two.' },
+      ]);
+      return true;
+    });
+
+    const controller = createReadAloudController({
+      synthesis: harness.synthesis,
+      createUtterance: harness.createUtterance,
+      onSectionComplete,
+      onComplete,
+    });
+
+    controller.play([{ sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Chapter one.' }]);
+    harness.spoken[0]?.onend?.({} as Event);
+
+    expect(controller.pause()).toBe(true);
+    resolveFirst(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(controller.getState()).toBe('paused');
+    expect(onComplete).not.toHaveBeenCalled();
+
+    expect(controller.nextSentence()).toBe(true);
+    expect(onSectionComplete).toHaveBeenCalledTimes(2);
+    expect(onSectionComplete).toHaveBeenNthCalledWith(2, 0);
+    expect(controller.getState()).toBe('playing');
+    expect(harness.spoken).toHaveLength(2);
+    expect(harness.spoken[1]?.text).toBe('Chapter two.');
+    expect(onComplete).not.toHaveBeenCalled();
+  });
 });
