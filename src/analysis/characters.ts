@@ -163,6 +163,43 @@ const PLACE_PRONE_TITLES: ReadonlySet<string> = new Set([
   'saint', 'st', 'count', 'baron', 'earl',
 ]);
 
+// Peerage and noble titles that commonly take "<Title> of <Name>" (e.g. "Duchess of Norfolk",
+// "Earl of Kent", "Duke of York").
+const PEERAGE_OF_TITLES: ReadonlySet<string> = new Set([
+  'king', 'queen', 'prince', 'princess', 'duke', 'duchess', 'earl', 'count', 'countess',
+  'marquis', 'marquess', 'marchioness', 'viscount', 'baron', 'baroness', 'knave',
+  'bishop', 'archbishop',
+]);
+
+// Ultra-generic age, gender, kinship, and anonymous nouns that often refer to different people
+// across a novel and must stay gated behind repeated mentions (>= 2) rather than 1-mention
+// speech-verb promotion or non-verb accumulation.
+const ULTRA_GENERIC_ROLE_NOUNS: ReadonlySet<string> = new Set([
+  'boy', 'girl', 'man', 'woman', 'child', 'baby', 'youth', 'gentleman', 'fellow', 'lady',
+  'father', 'mother', 'brother', 'sister', 'uncle', 'aunt', 'cousin', 'grandfather',
+  'grandmother', 'husband', 'wife', 'son', 'daughter', 'nephew', 'niece',
+  'stranger', 'visitor', 'guest', 'traveller', 'traveler', 'passenger', 'widow', 'orphan',
+  'student', 'witness', 'prisoner', 'master', 'mistress', 'host', 'hostess',
+]);
+
+function isKnownRoleNoun(lower: string): boolean {
+  if (GENERIC_ROLE_NOUNS.has(lower)) return true;
+  const hyphenIdx = lower.lastIndexOf('-');
+  if (hyphenIdx > 0 && hyphenIdx < lower.length - 1) {
+    return GENERIC_ROLE_NOUNS.has(lower.slice(hyphenIdx + 1));
+  }
+  return false;
+}
+
+function isSpecificOccupationalRole(rolePhrase: string): boolean {
+  if (!rolePhrase.startsWith('the ')) return false;
+  const rest = rolePhrase.slice(4);
+  if (rest.includes(' ')) return false;
+  if (!isKnownRoleNoun(rest)) return false;
+  if (ULTRA_GENERIC_ROLE_NOUNS.has(rest) || HONORIFIC_GROUPS.has(rest)) return false;
+  return true;
+}
+
 // Generic geographic, street, and building head words that signal a following capitalized
 // phrase is a place or institution rather than a person (e.g. "Hotel Grand", "Boulevard North",
 // "Lake Como", "Mount Blanc", "Rue Royale", "Villa Rosa").
@@ -193,7 +230,7 @@ const WORD_CHAR_RE = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/;
 const UPPER_START_RE = /^[A-Z\u00C0-\u00D6\u00D8-\u00DE]/;
 const HAS_LOWER_RE = /[a-z\u00DF-\u00F6\u00F8-\u00FF]/;
 const VALID_NAME_WORD_RE =
-  /^[A-Z\u00C0-\u00D6\u00D8-\u00DE](?:[a-z\u00DF-\u00F6\u00F8-\u00FF]+(?:[-'\u2019][A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]+)*|['\u2019][A-Z\u00C0-\u00D6\u00D8-\u00DE][a-z\u00DF-\u00F6\u00F8-\u00FF]+(?:[-'\u2019][A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]+)*)$/;
+  /^(?:(?:Mc|Mac|Fitz|De|La|Le)[A-Z\u00C0-\u00D6\u00D8-\u00DE][a-z\u00DF-\u00F6\u00F8-\u00FF]+(?:[-'\u2019][A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]+)*|[A-Z\u00C0-\u00D6\u00D8-\u00DE](?:[a-z\u00DF-\u00F6\u00F8-\u00FF]+(?:[-'\u2019][A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]+)*|['\u2019][A-Z\u00C0-\u00D6\u00D8-\u00DE][a-z\u00DF-\u00F6\u00F8-\u00FF]+(?:[-'\u2019][A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]+)*))$/;
 
 function isWordChar(ch: string): boolean {
   return WORD_CHAR_RE.test(ch);
@@ -371,6 +408,44 @@ function isValidNameToken(token: Token): boolean {
 
 function isNameInitialToken(token: Token): boolean {
   return token.isWord && token.isSingleUpperLetter && token.hasPeriod;
+}
+
+/**
+ * Counts 1 or 2 consecutive lowercase surname particles (e.g. "de", "van der", "de la")
+ * immediately followed by a valid capitalized name token without newline breaks.
+ */
+function countFollowingNameParticles(tokens: readonly Token[], startIdx: number): number {
+  let count = 0;
+  while (count < 2 && startIdx + count < tokens.length) {
+    const tok = tokens[startIdx + count]!;
+    if (!tok.isWord || tok.newlineBreakBefore || tok.isCapitalized || !NAME_PARTICLES.has(tok.lower)) {
+      break;
+    }
+    count += 1;
+  }
+  if (count === 0) return 0;
+  const after = tokens[startIdx + count];
+  if (after && !after.newlineBreakBefore && isValidNameToken(after)) {
+    return count;
+  }
+  return 0;
+}
+
+function isCompoundSaintSurnamePrefix(tokens: readonly Token[], idx: number): boolean {
+  const cur = tokens[idx];
+  const next = tokens[idx + 1];
+  if (!cur || !next) return false;
+  return (
+    cur.isWord &&
+    !cur.newlineBreakBefore &&
+    cur.isCapitalized &&
+    cur.lower === 'st' &&
+    next.isWord &&
+    !next.newlineBreakBefore &&
+    isValidNameToken(next) &&
+    !FUNCTION_STOPWORDS.has(next.lower) &&
+    !HONORIFIC_GROUPS.has(next.lower)
+  );
 }
 
 function normalizeSurfaceKey(surface: string): string {
@@ -1186,10 +1261,18 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
     cluster.singleWords.size === 0;
 
   // Causal 1-mention speaking-character promotion: promote a full name (given + surname)
+  // or a specific occupational role phrase (e.g. "said the butler", "the waiter replied")
   // immediately when directly supported by an adjacent speech verb, avoiding premature
-  // promotion of partial names or generic/occupational role phrases that can split or steal turns.
+  // promotion of partial names, honorific-aliased titles, or ultra-generic nouns.
   if (cluster.mentionCount === 1) {
-    return cluster.speechVerbCount >= 1 && cluster.hasFullName;
+    if (cluster.speechVerbCount < 1) return false;
+    if (cluster.hasFullName) return true;
+    if (isPureRoleCluster) {
+      for (const phrase of cluster.rolePhrases) {
+        if (isSpecificOccupationalRole(phrase)) return true;
+      }
+    }
+    return false;
   }
 
   if (cluster.mentionCount < MIN_MENTIONS_FOR_PROMOTION) {
@@ -1638,14 +1721,16 @@ function matchExplicitAliasAfterMention(
     while (idx < tokens.length && nameWords.length < 3) {
       const cur = tokens[idx]!;
       if (!cur.isWord || cur.newlineBreakBefore) break;
-      if (
-        NAME_PARTICLES.has(cur.lower) &&
-        !cur.isCapitalized &&
-        idx + 1 < tokens.length &&
-        isValidNameToken(tokens[idx + 1]!) &&
-        !tokens[idx + 1]!.newlineBreakBefore
-      ) {
-        displayParts.push(cur.base);
+      const particleCount = countFollowingNameParticles(tokens, idx);
+      if (particleCount > 0) {
+        for (let p = 0; p < particleCount; p += 1) {
+          displayParts.push(tokens[idx + p]!.base);
+        }
+        idx += particleCount;
+        continue;
+      }
+      if (isCompoundSaintSurnamePrefix(tokens, idx)) {
+        displayParts.push(cur.raw);
         idx += 1;
         continue;
       }
@@ -2665,7 +2750,23 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           if (isValidNameToken(next) && (nextIsHonorificRole || !STOPWORDS.has(next.lower))) {
             let endIdx = i + 2;
             const roleWords: string[] = [next.base];
-            while (endIdx < tokens.length && roleWords.length < 2) {
+            let hasPeerageOf = false;
+            if (
+              PEERAGE_OF_TITLES.has(next.lower) &&
+              endIdx + 1 < tokens.length &&
+              tokens[endIdx]!.isWord &&
+              !tokens[endIdx]!.newlineBreakBefore &&
+              tokens[endIdx]!.lower === 'of' &&
+              !tokens[endIdx]!.isCapitalized &&
+              isValidNameToken(tokens[endIdx + 1]!) &&
+              !tokens[endIdx + 1]!.newlineBreakBefore &&
+              !NON_PERSON_SUFFIXES.has(tokens[endIdx + 1]!.lower)
+            ) {
+              roleWords.push(tokens[endIdx]!.base, tokens[endIdx + 1]!.base);
+              endIdx += 2;
+              hasPeerageOf = true;
+            }
+            while (!hasPeerageOf && endIdx < tokens.length && roleWords.length < 2) {
               const cur = tokens[endIdx]!;
               if (
                 cur.isWord &&
@@ -2683,7 +2784,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             }
 
             const lastLower = roleWords[roleWords.length - 1]!.toLowerCase();
-            const isKnownRole = GENERIC_ROLE_NOUNS.has(lastLower);
+            const isKnownRole = hasPeerageOf || isKnownRoleNoun(lastLower);
             const hasSpeechVerb =
               isPrevTokenSpeechVerb(tokens, i) || isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE);
             const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, endIdx);
@@ -2693,7 +2794,8 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             const alreadyKnown = clusters.some((c) => c.normalizedKeys.has(normKey));
 
             if (!NON_PERSON_SUFFIXES.has(lastLower) && (isKnownRole || hasRoleVerb || alreadyKnown)) {
-              const canonTitle = HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
+              const canonTitle =
+                !hasPeerageOf && HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
               const lastTok = tokens[endIdx - 1]!;
               registerMention(
@@ -2721,7 +2823,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           // "said the doctor", "the boy walked", "the old man said"
           if (!next.isCapitalized && !next.isAllCaps) {
             if (
-              GENERIC_ROLE_NOUNS.has(next.lower) &&
+              isKnownRoleNoun(next.lower) &&
               (isPrevTokenSpeechVerb(tokens, i) || isNextTokenRoleVerb(tokens, i + 2))
             ) {
               const hasSpeechVerb =
@@ -2759,7 +2861,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
                 !roleTok.newlineBreakBefore &&
                 !roleTok.isCapitalized &&
                 !roleTok.isAllCaps &&
-                GENERIC_ROLE_NOUNS.has(roleTok.lower) &&
+                isKnownRoleNoun(roleTok.lower) &&
                 (isPrevTokenSpeechVerb(tokens, i) || isNextTokenRoleVerb(tokens, i + 3))
               ) {
                 const hasSpeechVerb =
@@ -2812,7 +2914,23 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
         if (isValidNameToken(next) && (nextIsHonorificRole || !STOPWORDS.has(next.lower))) {
           let endIdx = i + 2;
           const roleWords: string[] = [next.base];
-          while (endIdx < tokens.length && roleWords.length < 2) {
+          let hasPeerageOf = false;
+          if (
+            PEERAGE_OF_TITLES.has(next.lower) &&
+            endIdx + 1 < tokens.length &&
+            tokens[endIdx]!.isWord &&
+            !tokens[endIdx]!.newlineBreakBefore &&
+            tokens[endIdx]!.lower === 'of' &&
+            !tokens[endIdx]!.isCapitalized &&
+            isValidNameToken(tokens[endIdx + 1]!) &&
+            !tokens[endIdx + 1]!.newlineBreakBefore &&
+            !NON_PERSON_SUFFIXES.has(tokens[endIdx + 1]!.lower)
+          ) {
+            roleWords.push(tokens[endIdx]!.base, tokens[endIdx + 1]!.base);
+            endIdx += 2;
+            hasPeerageOf = true;
+          }
+          while (!hasPeerageOf && endIdx < tokens.length && roleWords.length < 2) {
             const cur = tokens[endIdx]!;
             if (
               cur.isWord &&
@@ -2829,7 +2947,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             }
           }
           const lastLower = roleWords[roleWords.length - 1]!.toLowerCase();
-          const isKnownRole = GENERIC_ROLE_NOUNS.has(lastLower);
+          const isKnownRole = hasPeerageOf || isKnownRoleNoun(lastLower);
           const hasSpeechVerb = isNextTokenVerb(tokens, endIdx, SPEECH_VERBS_FOR_ROLE);
           const hasPersonSignalVerb = hasSpeechVerb || isNextTokenPersonSignalVerb(tokens, endIdx);
           const hasRoleVerb = hasPersonSignalVerb || isNextTokenRoleVerb(tokens, endIdx);
@@ -2841,7 +2959,8 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             !NON_PERSON_SUFFIXES.has(lastLower) &&
             (alreadyKnown || (isKnownRole && hasRoleVerb))
           ) {
-            const canonTitle = HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
+            const canonTitle =
+              !hasPeerageOf && HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
             const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
             const lastTok = tokens[endIdx - 1]!;
             registerMention(
@@ -2866,7 +2985,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           }
         } else if (!next.isCapitalized && !next.isAllCaps) {
           if (
-            GENERIC_ROLE_NOUNS.has(next.lower) &&
+            isKnownRoleNoun(next.lower) &&
             isNextTokenRoleVerb(tokens, i + 2)
           ) {
             const hasSpeechVerb = isNextTokenVerb(tokens, i + 2, SPEECH_VERBS_FOR_ROLE);
@@ -2902,7 +3021,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               !roleTok.newlineBreakBefore &&
               !roleTok.isCapitalized &&
               !roleTok.isAllCaps &&
-              GENERIC_ROLE_NOUNS.has(roleTok.lower) &&
+              isKnownRoleNoun(roleTok.lower) &&
               isNextTokenRoleVerb(tokens, i + 3)
             ) {
               const hasSpeechVerb = isNextTokenVerb(tokens, i + 3, SPEECH_VERBS_FOR_ROLE);
@@ -2946,19 +3065,36 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       const nameWords: string[] = [];
       let endIdx = i + 1;
 
-      // Consume up to 3 name words (allowing particles like "de", "la", "van" and middle initials like "J.")
+      // Consume up to 3 name words (allowing particles like "de", "la", "van der", "St.", "of" for peerage titles, and middle initials like "J.")
       while (endIdx < tokens.length && nameWords.length < 3) {
         const cur = tokens[endIdx]!;
         if (!cur.isWord || cur.newlineBreakBefore) break;
 
         if (
-          NAME_PARTICLES.has(cur.lower) &&
+          nameWords.length === 0 &&
+          PEERAGE_OF_TITLES.has(canonTitle) &&
+          cur.lower === 'of' &&
           !cur.isCapitalized &&
           endIdx + 1 < tokens.length &&
           isValidNameToken(tokens[endIdx + 1]!) &&
           !tokens[endIdx + 1]!.newlineBreakBefore
         ) {
           displayParts.push(cur.base);
+          endIdx += 1;
+          continue;
+        }
+
+        const particleCount = countFollowingNameParticles(tokens, endIdx);
+        if (particleCount > 0) {
+          for (let p = 0; p < particleCount; p += 1) {
+            displayParts.push(tokens[endIdx + p]!.base);
+          }
+          endIdx += particleCount;
+          continue;
+        }
+
+        if (isCompoundSaintSurnamePrefix(tokens, endIdx)) {
+          displayParts.push(cur.raw);
           endIdx += 1;
           continue;
         }
@@ -3041,14 +3177,17 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           const cur = tokens[endIdx]!;
           if (!cur.isWord || cur.newlineBreakBefore) break;
 
-          if (
-            NAME_PARTICLES.has(cur.lower) &&
-            !cur.isCapitalized &&
-            endIdx + 1 < tokens.length &&
-            isValidNameToken(tokens[endIdx + 1]!) &&
-            !tokens[endIdx + 1]!.newlineBreakBefore
-          ) {
-            displayParts.push(cur.base);
+          const particleCount = countFollowingNameParticles(tokens, endIdx);
+          if (particleCount > 0) {
+            for (let p = 0; p < particleCount; p += 1) {
+              displayParts.push(tokens[endIdx + p]!.base);
+            }
+            endIdx += particleCount;
+            continue;
+          }
+
+          if (isCompoundSaintSurnamePrefix(tokens, endIdx)) {
+            displayParts.push(cur.raw);
             endIdx += 1;
             continue;
           }
