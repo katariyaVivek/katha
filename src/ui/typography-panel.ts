@@ -112,6 +112,7 @@ export interface TypographyPanel {
   setIllustrationSettings?(state: IllustrationSettingsViewState): void;
   setTypographyDisabled(disabled: boolean): void;
   setDisabled(disabled: boolean): void;
+  setPoliteAnnouncementsSuppressed?(suppressed: boolean): void;
   focusHeading?(): void;
   containsTarget(target: EventTarget | null): boolean;
 }
@@ -2237,6 +2238,13 @@ export function createTypographyPanel(
     setDisabled(disabled: boolean): void {
       typographyDisabled = disabled;
       syncControlStates();
+    },
+    setPoliteAnnouncementsSuppressed(suppressed: boolean): void {
+      const liveValue = suppressed ? 'off' : 'polite';
+      aiModelListStatus.setAttribute('aria-live', liveValue);
+      aiTestStatus.setAttribute('aria-live', liveValue);
+      illustrationsModelListStatus.setAttribute('aria-live', liveValue);
+      illustrationsTestStatus.setAttribute('aria-live', liveValue);
     },
     focusHeading(): void {
       heading.focus();

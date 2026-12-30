@@ -1069,7 +1069,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const setPoliteAnnouncementsSuppressed = (suppressed: boolean): void => {
     status.setPoliteAnnouncementsSuppressed(suppressed);
-    readerView.whosWhoPanel?.setPoliteAnnouncementsSuppressed?.(suppressed);
+    readerView.setPoliteAnnouncementsSuppressed?.(suppressed);
   };
 
   const readAloud = createReadAloudController({

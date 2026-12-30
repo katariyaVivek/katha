@@ -646,6 +646,7 @@ export interface ReaderView {
   setReadAloudVoices?(voices: readonly ReadAloudVoiceOption[], selectedVoiceURI?: string): void;
   setReadAloudAnnounceImages?(announceImages: boolean): void;
   setReadAloudHighlightStyle?(style: ReadAloudHighlightStyle): void;
+  setPoliteAnnouncementsSuppressed?(suppressed: boolean): void;
   setHistoryBackVisible?(visible: boolean): void;
   setSelectedTocHref(href: string | null): void;
   syncTocLocation(session: BookSession, position: BookPosition): void;
@@ -2860,6 +2861,12 @@ export function createReaderView(
     },
     setReadAloudHighlightStyle(style: ReadAloudHighlightStyle): void {
       readAloudHighlightSelect.value = style;
+    },
+    setPoliteAnnouncementsSuppressed(suppressed: boolean): void {
+      orientationBanner.setAttribute('aria-live', suppressed ? 'off' : 'polite');
+      searchPanel.setPoliteAnnouncementsSuppressed?.(suppressed);
+      typographyPanel.setPoliteAnnouncementsSuppressed?.(suppressed);
+      whosWhoPanel.setPoliteAnnouncementsSuppressed?.(suppressed);
     },
     setHistoryBackVisible(visible: boolean): void {
       historyBackVisible = visible;

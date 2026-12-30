@@ -170,6 +170,7 @@ let setIllustrateSceneBusyMock = vi.fn();
 let setSavedIllustrationsMock = vi.fn();
 let focusSavedIllustrationMock = vi.fn(() => true);
 let setAiSettingsMock = vi.fn();
+let setReaderPoliteAnnouncementsSuppressedMock = vi.fn();
 let setBookmarkedCalls: boolean[] = [];
 let bookmarksOpenState = false;
 let whosWhoOpenState = false;
@@ -329,6 +330,7 @@ vi.mock('./reader-view', () => ({
       setReadAloudState: (state: string) => {
         readAloudStates.push(state);
       },
+      setPoliteAnnouncementsSuppressed: setReaderPoliteAnnouncementsSuppressedMock,
       setSelectedTocHref: vi.fn(),
       syncTocLocation: vi.fn(),
       closeTocIfNarrow: vi.fn(),
@@ -5340,14 +5342,14 @@ describe('initKathaApp search coordination', () => {
     expect(statusCalls.some((msg) => /generated ai-made scene illustration/i.test(msg))).toBe(false);
   });
 
-  it('mirrors polite live-region suppression to whosWhoPanel across read-aloud play, pause, resume, stop, complete, and error', async () => {
+  it('mirrors polite live-region suppression to readerView across read-aloud play, pause, resume, stop, complete, and error', async () => {
     setupControllerDom();
     readAloudStates = [];
     suppressionStates = [];
     statusCalls = [];
     errorCalls = [];
     shownSessions = [];
-    whosWhoPanelMock.setPoliteAnnouncementsSuppressed.mockClear();
+    setReaderPoliteAnnouncementsSuppressedMock.mockClear();
 
     const spoken: Array<{
       text: string;
@@ -5433,65 +5435,65 @@ describe('initKathaApp search coordination', () => {
       expect(shownSessions).toHaveLength(1);
     });
 
-    // Play -> suppresses both #status-region and whosWhoPanel
-    whosWhoPanelMock.setPoliteAnnouncementsSuppressed.mockClear();
+    // Play -> suppresses both #status-region and readerView
+    setReaderPoliteAnnouncementsSuppressedMock.mockClear();
     capturedReaderHandlers!.onToggleReadAloud?.();
     await vi.waitFor(() => {
       expect(spoken).toHaveLength(1);
     });
     expect(suppressionStates.at(-1)).toBe(true);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(true);
 
     // Pause -> unsuppresses both
     capturedReaderHandlers!.onToggleReadAloud?.();
     expect(suppressionStates.at(-1)).toBe(false);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(false);
 
     // Resume -> suppresses both again
     capturedReaderHandlers!.onToggleReadAloud?.();
     expect(suppressionStates.at(-1)).toBe(true);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(true);
 
     // Stop -> unsuppresses both
     capturedReaderHandlers!.onStopReadAloud?.();
     expect(suppressionStates.at(-1)).toBe(false);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(false);
 
     // Play -> Complete -> unsuppresses both
     capturedReaderHandlers!.onToggleReadAloud?.();
     await vi.waitFor(() => {
       expect(spoken).toHaveLength(2);
     });
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(true);
     spoken[1]!.onend?.();
     await vi.waitFor(() => {
       expect(statusCalls).toContain('Finished reading book.');
     });
     expect(suppressionStates.at(-1)).toBe(false);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(false);
 
     // Play -> Error -> unsuppresses both
     capturedReaderHandlers!.onToggleReadAloud?.();
     await vi.waitFor(() => {
       expect(spoken).toHaveLength(3);
     });
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(true);
     spoken[2]!.onerror?.({ error: 'synthesis-failed' });
     await vi.waitFor(() => {
       expect(errorCalls.length).toBeGreaterThan(0);
     });
     expect(suppressionStates.at(-1)).toBe(false);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(false);
   });
 
-  it('mirrors polite live-region suppression to whosWhoPanel across media overlay transitions and resets when closing/switching books while playing', async () => {
+  it('mirrors polite live-region suppression to readerView across media overlay transitions and resets when closing/switching books while playing', async () => {
     setupControllerDom();
     readAloudStates = [];
     suppressionStates = [];
     statusCalls = [];
     errorCalls = [];
     shownSessions = [];
-    whosWhoPanelMock.setPoliteAnnouncementsSuppressed.mockClear();
+    setReaderPoliteAnnouncementsSuppressedMock.mockClear();
 
     let mediaOverlayListener:
       | ((snapshot: {
@@ -5587,36 +5589,36 @@ describe('initKathaApp search coordination', () => {
     });
 
     // Media overlay playing -> suppresses both
-    whosWhoPanelMock.setPoliteAnnouncementsSuppressed.mockClear();
+    setReaderPoliteAnnouncementsSuppressedMock.mockClear();
     mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'ch1.xhtml#s1', rate: 1 });
     expect(suppressionStates.at(-1)).toBe(true);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(true);
 
     // Media overlay paused -> unsuppresses both
     mediaOverlayListener!({ state: 'paused', sectionIndex: 0, activeHref: 'ch1.xhtml#s1', rate: 1 });
     expect(suppressionStates.at(-1)).toBe(false);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(false);
 
     // Media overlay playing again -> suppresses both
     mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'ch1.xhtml#s2', rate: 1 });
     expect(suppressionStates.at(-1)).toBe(true);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(true);
 
     // Media overlay idle -> unsuppresses both
     mediaOverlayListener!({ state: 'idle', sectionIndex: -1, activeHref: null, rate: 1 });
     expect(suppressionStates.at(-1)).toBe(false);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(false);
 
     // Play again, then switch books while playing (note: mock stop() does NOT emit idle)
     mediaOverlayListener!({ state: 'playing', sectionIndex: 0, activeHref: 'ch1.xhtml#s3', rate: 1 });
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(true);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(true);
 
     capturedLibraryHandlers!.onReadBook('plain-b');
     await vi.waitFor(() => {
       expect(shownSessions).toHaveLength(2);
     });
     expect(suppressionStates.at(-1)).toBe(false);
-    expect(whosWhoPanelMock.setPoliteAnnouncementsSuppressed).toHaveBeenLastCalledWith(false);
+    expect(setReaderPoliteAnnouncementsSuppressedMock).toHaveBeenLastCalledWith(false);
   });
 
   it('drops oversized SMIL fragments, persists and resumes valid fragments, and cleans up media overlay storage on book deletion', async () => {

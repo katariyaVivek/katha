@@ -2008,5 +2008,72 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(loadingEl.getAttribute('aria-live')).toBe('polite');
     expect(aiStatusEl.getAttribute('aria-live')).toBe('polite');
   });
+
+  it('suppresses and restores all reader polite live regions via readerView.setPoliteAnnouncementsSuppressed, including resize updates and lazy Who\'s who', async () => {
+    const dom = installStubDom({ width: 1280, height: 800 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated', false, 'ltr', 'landscape');
+    readerView.showSession(session);
+
+    const orientationBanner = dom.elementsById.get('orientation-hint-banner')!;
+    const searchStatus = dom.elementsById.get('search-status')!;
+    const aiModelListStatus = dom.elementsById.get('ai-model-list-status')!;
+    const aiTestStatus = dom.elementsById.get('ai-test-status')!;
+    const illustrationsModelListStatus = dom.elementsById.get('ai-illustrations-model-list-status')!;
+    const illustrationsTestStatus = dom.elementsById.get('ai-illustrations-test-status')!;
+
+    const allEagerRegions = [
+      orientationBanner,
+      searchStatus,
+      aiModelListStatus,
+      aiTestStatus,
+      illustrationsModelListStatus,
+      illustrationsTestStatus,
+    ];
+
+    for (const el of allEagerRegions) {
+      expect(el.getAttribute('role')).toBe('status');
+      expect(el.getAttribute('aria-live')).toBe('polite');
+    }
+
+    // Suppress via ReaderView before Who's who is opened
+    readerView.setPoliteAnnouncementsSuppressed?.(true);
+
+    for (const el of allEagerRegions) {
+      expect(el.getAttribute('role')).toBe('status');
+      expect(el.getAttribute('aria-live')).toBe('off');
+    }
+
+    // Window resize triggering syncOrientationHint still shows banner visually while keeping aria-live="off"
+    dom.resizeWindow(600, 1000);
+    expect(orientationBanner.hidden).toBe(false);
+    expect(orientationBanner.getAttribute('aria-live')).toBe('off');
+
+    // Opening lazy Who's who mid-speech starts with aria-live="off"
+    readerView.setWhosWhoOpen(true);
+    await vi.waitFor(() => {
+      expect(dom.elementsById.get('whos-who-loading')).toBeDefined();
+      expect(dom.elementsById.get('whos-who-ai-status')).toBeDefined();
+    });
+
+    const loadingEl = dom.elementsById.get('whos-who-loading')!;
+    const aiStatusEl = dom.elementsById.get('whos-who-ai-status')!;
+    expect(loadingEl.getAttribute('aria-live')).toBe('off');
+    expect(aiStatusEl.getAttribute('aria-live')).toBe('off');
+
+    // Restoring suppression via ReaderView returns all eight reader-owned regions to "polite"
+    readerView.setPoliteAnnouncementsSuppressed?.(false);
+    for (const el of [...allEagerRegions, loadingEl, aiStatusEl]) {
+      expect(el.getAttribute('role')).toBe('status');
+      expect(el.getAttribute('aria-live')).toBe('polite');
+    }
+  });
 });
 
