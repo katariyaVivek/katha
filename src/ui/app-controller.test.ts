@@ -96,6 +96,7 @@ let capturedReaderHandlers:
       onCorrectAiDescription?: (character: unknown, description: string) => void;
       onRenameAiCharacter?: (character: unknown, newName: string) => void;
       onSaveAiKey?: (apiKey: string) => Promise<void> | void;
+      onTestAiKey?: () => Promise<void> | void;
       onToggleAiEnabled?: (enabled: boolean) => Promise<void> | void;
       onSelectAiProvider?: (provider: 'anthropic' | 'openai' | 'gemini' | 'local' | 'custom') => Promise<void> | void;
       onSelectAiModel?: (model: string) => Promise<void> | void;
@@ -166,6 +167,7 @@ let setIllustrateSceneEnabledMock = vi.fn();
 let setIllustrateSceneBusyMock = vi.fn();
 let setSavedIllustrationsMock = vi.fn();
 let focusSavedIllustrationMock = vi.fn(() => true);
+let setAiSettingsMock = vi.fn();
 let setBookmarkedCalls: boolean[] = [];
 let bookmarksOpenState = false;
 let whosWhoOpenState = false;
@@ -290,6 +292,7 @@ vi.mock('./reader-view', () => ({
       setIllustrateSceneBusy: setIllustrateSceneBusyMock,
       setSavedIllustrations: setSavedIllustrationsMock,
       focusSavedIllustration: focusSavedIllustrationMock,
+      setAiSettings: setAiSettingsMock,
       viewport: {
         root: {} as HTMLElement,
         clear: vi.fn(),
@@ -1176,6 +1179,8 @@ describe('initKathaApp search coordination', () => {
     errorCalls = [];
     shownSessions = [];
     libraryHiddenStates = [];
+    setAiSettingsMock.mockReset();
+    whosWhoOpenState = false;
     searchPanelMock = {
       setSearching: vi.fn(),
       setResults: vi.fn(),
@@ -5447,5 +5452,649 @@ describe('initKathaApp search coordination', () => {
     expect(saveAiSettingsMock.mock.calls[2]?.[0]).not.toHaveProperty('apiKey');
     expect(persistedSettings.apiKeys?.anthropic).toBe('test-key-anthropic-2222');
     expect(persistedSettings.models?.anthropic).toBe('claude-opus-4-6');
+  });
+
+  it('aborts in-flight BAD_KEY AI analysis when saving a new key while Who’s who is closed so reopening retries', async () => {
+    setupControllerDom();
+    const ch0Text = 'Clara Vance waited by the harbor pier for Thomas Reed.';
+
+    const session: BookSession = {
+      ...createFakeSession('Harbor Mist'),
+      sections: [{ index: 0, id: 'ch1', title: 'Chapter 1', href: 'ch1.xhtml', linear: true }],
+      currentPosition: () => ({ sectionIndex: 0, characterOffset: ch0Text.length }),
+      readPrefixText: vi.fn(async () => ({
+        text: ch0Text,
+        sections: [ch0Text],
+        position: { sectionIndex: 0, characterOffset: ch0Text.length },
+      })),
+    };
+
+    createBookRendererMock.mockReturnValue({
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    });
+
+    let savedAiSettings: StoredAiSettings = {
+      key: 'ai',
+      enabled: true,
+      provider: 'anthropic',
+      apiKey: 'bad-key-1111',
+      apiKeys: { anthropic: 'bad-key-1111' },
+      model: 'claude-3-5-haiku-latest',
+      models: { anthropic: 'claude-3-5-haiku-latest' },
+      updatedAt: 1,
+    };
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'book-bad-key',
+          title: 'Harbor Mist',
+          authors: ['Test Author'],
+          fileName: 'harbor.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ]),
+      getBookBlob: vi.fn(async () => new Blob(['epub'])),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'book-bad-key',
+          title: 'Harbor Mist',
+          authors: ['Test Author'],
+          fileName: 'harbor.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => savedAiSettings),
+      saveAiSettings: vi.fn(async (input) => {
+        const nextKey = input.apiKey ?? savedAiSettings.apiKey;
+        savedAiSettings = {
+          ...savedAiSettings,
+          enabled: input.enabled,
+          provider: input.provider,
+          apiKey: nextKey,
+          apiKeys: {
+            ...(savedAiSettings.apiKeys ?? {}),
+            ...(nextKey ? { [input.provider]: nextKey } : {}),
+          },
+          model: input.model ?? savedAiSettings.model,
+          updatedAt: Date.now(),
+        };
+        return savedAiSettings;
+      }),
+      getAiChapterCache: vi.fn(async () => null),
+      saveAiChapterCache: vi.fn(async (input) => ({
+        key: `ai-chapter:${input.bookId}:${input.sectionIndex}:${input.configTag ?? ''}`,
+        recordKind: 'ai-chapter' as const,
+        ...input,
+        updatedAt: 1,
+      })),
+      getAiCorrections: vi.fn(async () => null),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ data: [] }), { status: 200 })),
+    );
+
+    let rejectFirstCall: ((err: unknown) => void) | null = null;
+    let firstSignal: AbortSignal | undefined;
+    const suggestStoryAnalysis = vi.fn(
+      (request: AiStoryAnalysisRequest, options?: AiProviderRequestOptions) => {
+        if (suggestStoryAnalysis.mock.calls.length === 1) {
+          firstSignal = options?.signal;
+          return new Promise<AiStoryAnalysisResponse>((_resolve, reject) => {
+            rejectFirstCall = reject;
+          });
+        }
+        const clara = request.ruleBasedCharacters.find((c) => c.mainName.includes('Clara'));
+        return Promise.resolve({
+          provider: 'anthropic' as const,
+          model: 'claude-3-5-haiku-latest',
+          source: 'ai' as const,
+          speakerSuggestions: [],
+          characterSuggestions: clara
+            ? [{ characterId: clara.id, mainName: clara.mainName, descriptionSoFar: 'Waited by the pier.' }]
+            : [],
+        });
+      },
+    );
+
+    const originalNavigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      configurable: true,
+      value: { onLine: true },
+    });
+
+    try {
+      initKathaApp({
+        store,
+        positionStore,
+        aiProviderFactory: () => ({
+          id: 'anthropic',
+          displayName: 'Mock AI',
+          suggestStoryAnalysis,
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(capturedLibraryHandlers).toBeDefined();
+      });
+
+      capturedLibraryHandlers!.onReadBook('book-bad-key');
+      await vi.waitFor(() => {
+        expect(shownSessions.length).toBeGreaterThan(0);
+      });
+
+      // Open Who's who to kick off AI analysis with the bad key
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(suggestStoryAnalysis).toHaveBeenCalledTimes(1);
+        expect(rejectFirstCall).not.toBeNull();
+      });
+
+      // Simulate opening Settings (closes Who's who without aborting) and saving a new key
+      whosWhoOpenState = false;
+      whosWhoPanelMock.setAiStatus.mockClear();
+      await capturedReaderHandlers!.onSaveAiKey?.('good-key-2222');
+
+      expect(firstSignal?.aborted).toBe(true);
+
+      // Now settle the stale in-flight request with BAD_KEY after the new key was saved
+      rejectFirstCall!(
+        new TextAiProviderError('BAD_KEY', 'Invalid API key', { provider: 'anthropic' }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 25));
+
+      expect(whosWhoPanelMock.setAiStatus).not.toHaveBeenCalledWith(
+        expect.objectContaining({ fallback: 'bad_key' }),
+      );
+
+      // Re-opening Who's who must not short-circuit and must run a fresh AI analysis
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(suggestStoryAnalysis).toHaveBeenCalledTimes(2);
+        expect(whosWhoPanelMock.setAiStatus).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            enabled: true,
+            fallback: 'none',
+          }),
+        );
+      });
+    } finally {
+      if (originalNavigatorDescriptor) {
+        Object.defineProperty(globalThis, 'navigator', originalNavigatorDescriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+  });
+
+  it('evicts stale textAiModelsCache on failed key rotation and custom origin revocation while preserving cache if key save fails', async () => {
+    setupControllerDom();
+    const apiKeysByProvider: Record<string, string> = {};
+    const customApiKeys: Record<string, string> = {};
+    let savedAiSettings: StoredAiSettings = {
+      key: 'ai',
+      enabled: false,
+      provider: 'anthropic',
+      apiKey: null,
+      apiKeys: {},
+      customApiKeys: {},
+      customAcknowledgedOrigins: [],
+      model: 'claude-3-5-haiku-latest',
+      models: { anthropic: 'claude-3-5-haiku-latest' },
+      updatedAt: 1,
+    };
+    let rejectNextSaveAiSettings = false;
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      saveBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(async () => {}),
+      getBookBlob: vi.fn(async () => null),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => savedAiSettings),
+      saveAiSettings: vi.fn(async (input) => {
+        if (rejectNextSaveAiSettings) {
+          rejectNextSaveAiSettings = false;
+          throw new Error('IndexedDB write failed');
+        }
+        const provider = input.provider ?? savedAiSettings.provider;
+        const customBaseUrl = input.customBaseUrl ?? savedAiSettings.customBaseUrl;
+        if (input.apiKey !== undefined && input.apiKey !== null) {
+          if (provider === 'custom' && customBaseUrl) {
+            customApiKeys[new URL(customBaseUrl).origin] = input.apiKey;
+          } else {
+            apiKeysByProvider[provider] = input.apiKey;
+          }
+        }
+        savedAiSettings = {
+          ...savedAiSettings,
+          enabled: input.enabled,
+          provider,
+          apiKey:
+            provider === 'custom' && customBaseUrl
+              ? (customApiKeys[new URL(customBaseUrl).origin] ?? null)
+              : (apiKeysByProvider[provider] ?? null),
+          apiKeys: { ...apiKeysByProvider },
+          customApiKeys: { ...customApiKeys },
+          ...(customBaseUrl ? { customBaseUrl } : {}),
+          ...(input.customAcknowledgedOrigins
+            ? { customAcknowledgedOrigins: [...input.customAcknowledgedOrigins] }
+            : {}),
+          model: input.model ?? savedAiSettings.model,
+          updatedAt: Date.now(),
+        };
+        return savedAiSettings;
+      }),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    let fetchMode: 'anthropic-ok' | 'anthropic-hang' | 'anthropic-fail' | 'custom-ok' | 'custom-test-hang' =
+      'anthropic-ok';
+    let hungModelFetchSignal: AbortSignal | undefined;
+    let hungCustomTestSignal: AbortSignal | undefined;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('api.anthropic.com/v1/messages')) {
+          return new Response(
+            JSON.stringify({
+              id: 'msg-1',
+              model: 'claude-3-5-haiku-latest',
+              content: [{ type: 'text', text: 'OK' }],
+            }),
+            {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            },
+          );
+        }
+        if (url.includes('api.anthropic.com/v1/models')) {
+          if (fetchMode === 'anthropic-ok') {
+            return new Response(
+              JSON.stringify({
+                data: [{ id: 'claude-old-key-model', display_name: 'Old Key Model' }],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          if (fetchMode === 'anthropic-hang') {
+            hungModelFetchSignal = init?.signal ?? undefined;
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            });
+          }
+          return new Response(JSON.stringify({ error: { message: 'Unauthorized' } }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.includes('custom-ai.example/v1/models')) {
+          return new Response(
+            JSON.stringify({
+              data: [{ id: 'custom-v1-model' }],
+            }),
+            { status: 200, headers: { 'content-type': 'application/json' } },
+          );
+        }
+        if (url.includes('custom-ai.example/v1/chat/completions') && fetchMode === 'custom-test-hang') {
+          hungCustomTestSignal = init?.signal ?? undefined;
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => {
+              reject(new DOMException('Aborted', 'AbortError'));
+            });
+          });
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+
+    const lastAiSettingsArg = () =>
+      setAiSettingsMock.mock.calls.at(-1)?.[0] as
+        | {
+            readonly modelListState?: { readonly status: string; readonly models?: readonly { readonly id: string }[] };
+            readonly testState?: { readonly status: string; readonly message: string };
+          }
+        | undefined;
+
+    initKathaApp({ store, positionStore });
+    await vi.waitFor(() => {
+      expect(store.getAiSettings).toHaveBeenCalledTimes(1);
+    });
+
+    // 1. Populate Anthropic model cache with key 1
+    await capturedReaderHandlers!.onSaveAiKey?.('anthropic-key-1');
+    await vi.waitFor(() => {
+      expect(lastAiSettingsArg()?.modelListState).toEqual({
+        status: 'loaded',
+        models: [{ id: 'claude-old-key-model', label: 'Old Key Model' }],
+      });
+    });
+
+    // 2. If store.saveAiSettings throws during key rotation, cancel in-flight fetch but keep cached models
+    fetchMode = 'anthropic-hang';
+    void capturedReaderHandlers!.onTestAiKey?.();
+    await vi.waitFor(() => {
+      expect(hungModelFetchSignal).toBeDefined();
+    });
+    rejectNextSaveAiSettings = true;
+    await capturedReaderHandlers!.onSaveAiKey?.('anthropic-key-persist-fail');
+    expect(hungModelFetchSignal?.aborted).toBe(true);
+    expect(lastAiSettingsArg()?.modelListState).toEqual({
+      status: 'loaded',
+      models: [{ id: 'claude-old-key-model', label: 'Old Key Model' }],
+    });
+
+    // 3. Rotate to a bad key where model listing fails -> cache must be evicted so switching providers and back does not restore old models
+    fetchMode = 'anthropic-fail';
+    await capturedReaderHandlers!.onSaveAiKey?.('anthropic-key-bad');
+    await vi.waitFor(() => {
+      expect(lastAiSettingsArg()?.modelListState?.status).toBe('error');
+    });
+    await capturedReaderHandlers!.onSelectAiProvider?.('openai');
+    await capturedReaderHandlers!.onSelectAiProvider?.('anthropic');
+    expect(lastAiSettingsArg()?.modelListState).toEqual({ status: 'idle' });
+
+    // 4. Populate custom endpoint cache with a path (/v1), start an in-flight test, then revoke origin
+    fetchMode = 'custom-ok';
+    await capturedReaderHandlers!.onSelectAiProvider?.('custom');
+    await capturedReaderHandlers!.onSaveCustomAiUrl?.('https://custom-ai.example/v1');
+    await capturedReaderHandlers!.onAcknowledgeCustomAiOrigin?.('https://custom-ai.example', true);
+    await capturedReaderHandlers!.onSaveAiKey?.('custom-key-1');
+    await vi.waitFor(() => {
+      expect(lastAiSettingsArg()?.modelListState).toEqual({
+        status: 'loaded',
+        models: [{ id: 'custom-v1-model', label: 'custom-v1-model' }],
+      });
+    });
+
+    fetchMode = 'custom-test-hang';
+    void capturedReaderHandlers!.onTestAiKey?.();
+    await vi.waitFor(() => {
+      expect(hungCustomTestSignal).toBeDefined();
+    });
+
+    await capturedReaderHandlers!.onAcknowledgeCustomAiOrigin?.('https://custom-ai.example', false);
+    expect(hungCustomTestSignal?.aborted).toBe(true);
+    expect(lastAiSettingsArg()?.modelListState).toEqual({ status: 'idle' });
+    expect(lastAiSettingsArg()?.testState).toEqual({ status: 'idle', message: '' });
+
+    // Switching away and back to custom must not restore the evicted /v1 model list
+    await capturedReaderHandlers!.onSelectAiProvider?.('anthropic');
+    await capturedReaderHandlers!.onSelectAiProvider?.('custom');
+    expect(lastAiSettingsArg()?.modelListState).toEqual({ status: 'idle' });
+  });
+
+  it('ignores stale saveAiCorrections completion and rollback after switching books', async () => {
+    setupControllerDom();
+    const bookAText = 'Nadia Kestrel greeted Marcus Vale at the northern lighthouse.';
+    const bookBText = 'Elena Rostova opened the observatory dome above the harbor.';
+
+    const sessionA: BookSession = {
+      ...createFakeSession('Lighthouse'),
+      sections: [{ index: 0, id: 'ch1', title: 'Chapter 1', href: 'ch1.xhtml', linear: true }],
+      currentPosition: () => ({ sectionIndex: 0, characterOffset: bookAText.length }),
+      readPrefixText: vi.fn(async () => ({
+        text: bookAText,
+        sections: [bookAText],
+        position: { sectionIndex: 0, characterOffset: bookAText.length },
+      })),
+    };
+
+    const sessionB: BookSession = {
+      ...createFakeSession('Observatory'),
+      sections: [{ index: 0, id: 'ch1', title: 'Chapter 1', href: 'ch1.xhtml', linear: true }],
+      currentPosition: () => ({ sectionIndex: 0, characterOffset: bookBText.length }),
+      readPrefixText: vi.fn(async () => ({
+        text: bookBText,
+        sections: [bookBText],
+        position: { sectionIndex: 0, characterOffset: bookBText.length },
+      })),
+    };
+
+    let openCount = 0;
+    createBookRendererMock.mockReturnValue({
+      engineName: 'mock',
+      open: vi.fn(async () => {
+        openCount += 1;
+        return openCount % 2 === 1 ? sessionA : sessionB;
+      }),
+    });
+
+    const deferredSaves: Array<{
+      readonly bookId: string;
+      readonly input: Record<string, unknown>;
+      readonly resolve: (value: unknown) => void;
+      readonly reject: (err: unknown) => void;
+    }> = [];
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'book-a',
+          title: 'Lighthouse',
+          authors: ['Author A'],
+          fileName: 'a.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        {
+          id: 'book-b',
+          title: 'Observatory',
+          authors: ['Author B'],
+          fileName: 'b.epub',
+          byteSize: 100,
+          addedAt: 2,
+          lastOpenedAt: 2,
+        },
+      ]),
+      getBookBlob: vi.fn(async () => new Blob(['epub'])),
+      getBook: vi.fn(async (id: string) => ({
+        metadata: {
+          id,
+          title: id === 'book-a' ? 'Lighthouse' : 'Observatory',
+          authors: [id === 'book-a' ? 'Author A' : 'Author B'],
+          fileName: `${id}.epub`,
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => ({
+        key: 'ai' as const,
+        enabled: true,
+        provider: 'anthropic' as const,
+        apiKey: 'test-key-1234',
+        model: 'claude-3-5-haiku-latest',
+        updatedAt: 1,
+      })),
+      getAiChapterCache: vi.fn(async () => null),
+      saveAiChapterCache: vi.fn(async (input) => ({
+        key: `ai-chapter:${input.bookId}:${input.sectionIndex}:${input.configTag ?? ''}`,
+        recordKind: 'ai-chapter' as const,
+        ...input,
+        updatedAt: 1,
+      })),
+      getAiCorrections: vi.fn(async () => null),
+      saveAiCorrections: vi.fn((input) => {
+        return new Promise((resolve, reject) => {
+          deferredSaves.push({
+            bookId: input.bookId,
+            input: input as unknown as Record<string, unknown>,
+            resolve,
+            reject,
+          });
+        });
+      }),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    const suggestStoryAnalysis = vi.fn(async (request: AiStoryAnalysisRequest) => {
+      const firstChar = request.ruleBasedCharacters[0];
+      return {
+        provider: 'anthropic' as const,
+        model: 'claude-3-5-haiku-latest',
+        source: 'ai' as const,
+        speakerSuggestions: [],
+        characterSuggestions: firstChar
+          ? [
+              {
+                characterId: firstChar.id,
+                mainName: firstChar.mainName,
+                descriptionSoFar: 'Appears in Chapter 1.',
+              },
+            ]
+          : [],
+      };
+    });
+
+    initKathaApp({
+      store,
+      positionStore,
+      aiProviderFactory: () => ({
+        id: 'anthropic',
+        displayName: 'Mock AI',
+        suggestStoryAnalysis,
+      }),
+    });
+    await vi.waitFor(() => {
+      expect(capturedLibraryHandlers).toBeDefined();
+    });
+
+    // Open Book A and run Who's who
+    capturedLibraryHandlers!.onReadBook('book-a');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBe(1);
+    });
+    whosWhoOpenState = true;
+    capturedReaderHandlers!.onWhosWhoOpen?.();
+    await vi.waitFor(() => {
+      expect(suggestStoryAnalysis).toHaveBeenCalledTimes(1);
+    });
+
+    const bookAChar = {
+      id: 'char-nadia',
+      mainName: 'Nadia Kestrel',
+      aliases: [],
+      firstAppearanceOffset: 0,
+      lastAppearanceOffset: 10,
+      mentionCount: 1,
+      firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+      lastAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+    };
+
+    // Trigger correction on Book A while saveAiCorrections stays pending
+    capturedReaderHandlers!.onCorrectAiDescription?.(bookAChar, 'Keeper of the northern lighthouse.');
+    await vi.waitFor(() => {
+      expect(deferredSaves.length).toBe(1);
+      expect(deferredSaves[0]!.bookId).toBe('book-a');
+    });
+
+    // Switch to Book B before Book A's save resolves
+    capturedLibraryHandlers!.onReadBook('book-b');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBe(2);
+    });
+    capturedReaderHandlers!.onWhosWhoOpen?.();
+    await vi.waitFor(() => {
+      expect(suggestStoryAnalysis).toHaveBeenCalledTimes(2);
+    });
+
+    whosWhoPanelMock.setCharacters.mockClear();
+    statusCalls.length = 0;
+    errorCalls.length = 0;
+
+    // Resolve Book A's stale save -> must NOT rerender Book B or leak into Book B's corrections
+    deferredSaves[0]!.resolve({
+      key: 'ai-corrections:book-a',
+      recordKind: 'ai-corrections',
+      ...deferredSaves[0]!.input,
+      updatedAt: 2,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(whosWhoPanelMock.setCharacters).not.toHaveBeenCalled();
+    expect(statusCalls).toEqual([]);
+
+    // Now start a correction on Book B and verify it does not include Book A's description
+    const bookBChar = {
+      id: 'char-elena',
+      mainName: 'Elena Rostova',
+      aliases: [],
+      firstAppearanceOffset: 0,
+      lastAppearanceOffset: 10,
+      mentionCount: 1,
+      firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+      lastAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+    };
+    capturedReaderHandlers!.onCorrectAiDescription?.(bookBChar, 'Astronomer at the observatory.');
+    await vi.waitFor(() => {
+      expect(deferredSaves.length).toBe(2);
+    });
+    expect(deferredSaves[1]!.bookId).toBe('book-b');
+    expect(
+      (deferredSaves[1]!.input.descriptions as Record<string, unknown>)['char-nadia'],
+    ).toBeUndefined();
+
+    // Switch back to Book A before Book B's save rejects -> rollback and error announcement must be skipped
+    capturedLibraryHandlers!.onReadBook('book-a');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBe(3);
+    });
+    errorCalls.length = 0;
+    deferredSaves[1]!.reject(new Error('Quota exceeded'));
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(errorCalls).toEqual([]);
   });
 });
