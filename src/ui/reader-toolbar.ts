@@ -89,8 +89,7 @@ export interface ReaderToolbar {
 const NARROW_TOOLBAR_MEDIA_QUERY = '(max-width: 60rem)';
 const ILLUSTRATE_DEFAULT_LABEL = 'Illustrate this scene';
 const ILLUSTRATE_BUSY_LABEL = 'Illustrating…';
-const ILLUSTRATE_DISABLED_HINT =
-  'Configure an image API key in Reading settings under AI and Illustrations to enable scene illustrations.';
+const ILLUSTRATE_DISABLED_HINT = 'Add an image API key in Reading settings, AI tab.';
 
 function createIconLabelButton(options: {
   readonly id: string;

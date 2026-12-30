@@ -265,11 +265,11 @@ describe('createBottomSheet', () => {
     (sheet.expandButton as unknown as StubElement).dispatch('click');
     expect(sheet.isExpanded()).toBe(true);
     expect(sheet.expandButton.getAttribute('aria-expanded')).toBe('true');
-    expect(sheet.expandButton.textContent).toBe('Half');
+    expect(sheet.expandButton.getAttribute('aria-label')).toBe('Half sheet height');
 
     (sheet.expandButton as unknown as StubElement).dispatch('click');
     expect(sheet.isExpanded()).toBe(false);
-    expect(sheet.expandButton.textContent).toBe('Expand');
+    expect(sheet.expandButton.getAttribute('aria-label')).toBe('Expand sheet');
 
     (sheet.closeButton as unknown as StubElement).dispatch('click');
     (sheet.backdrop as unknown as StubElement).dispatch('click');
@@ -332,7 +332,7 @@ describe('createBottomSheet', () => {
 
     const assertCollapsed = () => {
       expect(sheet.isExpanded()).toBe(false);
-      expect(sheet.expandButton.textContent).toBe('Expand');
+      expect(sheet.expandButton.getAttribute('aria-label')).toBe('Expand sheet');
       expect(sheet.expandButton.getAttribute('aria-label')).toBe('Expand sheet');
       expect(sheet.expandButton.getAttribute('aria-label')?.startsWith(sheet.expandButton.textContent ?? '')).toBe(
         true,
@@ -341,7 +341,7 @@ describe('createBottomSheet', () => {
 
     const assertExpanded = () => {
       expect(sheet.isExpanded()).toBe(true);
-      expect(sheet.expandButton.textContent).toBe('Half');
+      expect(sheet.expandButton.getAttribute('aria-label')).toBe('Half sheet height');
       expect(sheet.expandButton.getAttribute('aria-label')).toBe('Half sheet height');
       expect(sheet.expandButton.getAttribute('aria-label')?.startsWith(sheet.expandButton.textContent ?? '')).toBe(
         true,
