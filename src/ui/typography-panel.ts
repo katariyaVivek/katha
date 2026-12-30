@@ -881,7 +881,9 @@ export function createTypographyPanel(
     replaceElementChildren(aiModelSelect, selectNodes);
     aiModelSelect.value = aiCustomModelEntryOpen ? OTHER_MODEL_OPTION_VALUE : normalizedModel;
     aiModelCustomField.hidden = !aiCustomModelEntryOpen;
-    aiModelInput.value = normalizedModel;
+    if (!(aiCustomModelEntryOpen && document.activeElement === aiModelInput)) {
+      aiModelInput.value = normalizedModel;
+    }
 
     if (modelListState.status === 'loading') {
       aiModelListStatus.textContent = modelListState.message || 'Loading models...';
@@ -1266,7 +1268,15 @@ export function createTypographyPanel(
         ? OTHER_MODEL_OPTION_VALUE
         : normalizedModel;
     illustrationsModelCustomField.hidden = !(supportsDynamicList && illustrationCustomModelEntryOpen);
-    illustrationsModelInput.value = normalizedModel;
+    if (
+      !(
+        supportsDynamicList &&
+        illustrationCustomModelEntryOpen &&
+        document.activeElement === illustrationsModelInput
+      )
+    ) {
+      illustrationsModelInput.value = normalizedModel;
+    }
     illustrationsModelInput.setAttribute('placeholder', getImageProviderOption(provider).defaultModel);
 
     if (!supportsDynamicList) {

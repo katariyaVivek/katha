@@ -2308,6 +2308,51 @@ export function createSpoofedDataKathaAttrsEpub(): Buffer {
   );
 }
 
+/**
+ * SEC-01 / SEC-02 fixture: EPUB with a `text/html; charset=utf-8` manifest chapter containing
+ * a foreign-content comment mXSS payload (`<form><math><mtext></form><form><mglyph><svg><mtext><title><!--...-->`)
+ * that hides `<meta http-equiv="refresh">` and `<img onerror="...">` inside an HTML comment node
+ * on Pass 1 and mutates them into live elements on iframe HTML5 re-parsing.
+ */
+export function createForeignContentCommentMxssEpub(): Buffer {
+  const htmlCharsetOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.html" media-type="text/html; charset=utf-8"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapterHtml = `<!doctype html>
+<html lang="en">
+  <head>
+    <title>Chapter 1</title>
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <p>Foreign-content comment mXSS with parameterized HTML MIME type.</p>
+    <form><math><mtext></form><form><mglyph><svg><mtext><title><!--</title><meta http-equiv="refresh" content="0;url=https://evil.example/mxss-comment"><img src="https://evil.example/mxss-comment.png" onerror="window.__kathaOnError = true">--></title></mtext></svg></mglyph></form></mtext></math></form>
+  </body>
+</html>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: htmlCharsetOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.html', data: chapterHtml, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2816,5 +2861,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Spoofed internal data-katha-* attributes targeting reader stylesheets, character controls, accessibility bindings, and read-aloud state',
     expectArchiveValid: true,
     build: createSpoofedDataKathaAttrsEpub,
+  },
+  {
+    id: 'foreign-content-comment-mxss',
+    invariantId: 'SEC-01',
+    threatCategory: 'Foreign-content comment mXSS in parameterized text/html; charset=utf-8 smuggling meta refresh and img onerror across HTML5 re-parsing',
+    expectArchiveValid: true,
+    build: createForeignContentCommentMxssEpub,
   },
 ];

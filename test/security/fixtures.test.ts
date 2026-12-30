@@ -16,6 +16,7 @@ import {
   createEncodedXmlStylesheetPiEpub,
   createExcessiveEntriesEpub,
   createExecutableDataUriEpub,
+  createForeignContentCommentMxssEpub,
   createForgedSizeEpub,
   createIframeSrcdocEpub,
   createInlineScriptEpub,
@@ -179,6 +180,16 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(spoofedKathaChapter).toContain('data-katha-hash-focus-bound="true"');
     expect(spoofedKathaChapter).toContain('data-katha-read-aloud="true"');
     expect(spoofedKathaChapter).toContain('data-katha-read-aloud-word="true"');
+
+    const foreignCommentMxssEpub = createForeignContentCommentMxssEpub();
+    expect(validateZipArchive(foreignCommentMxssEpub).ok).toBe(true);
+    expect(foreignCommentMxssEpub.equals(createForeignContentCommentMxssEpub())).toBe(true);
+    const foreignCommentOpf = readEntryText(foreignCommentMxssEpub, 'OEBPS/content.opf');
+    expect(foreignCommentOpf).toContain('media-type="text/html; charset=utf-8"');
+    const foreignCommentChapter = readEntryText(foreignCommentMxssEpub, 'OEBPS/chapter1.html');
+    expect(foreignCommentChapter).toContain('<form><math><mtext></form><form><mglyph><svg><mtext><title><!--</title>');
+    expect(foreignCommentChapter).toContain('http-equiv="refresh"');
+    expect(foreignCommentChapter).toContain('onerror="window.__kathaOnError = true"');
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {
