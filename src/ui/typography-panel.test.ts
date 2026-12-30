@@ -1467,4 +1467,165 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(illustrationModelSelect.value).toBe('gpt-image-3');
     expect(illustrationCustomInput.value).toBe('gpt-image-3');
   });
+
+  it('preserves focused custom model draft text when model list fetches resolve, while still updating options/status and resetting on provider or URL changes', () => {
+    const dom = installStubDocument();
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+    });
+
+    const aiModelSelect = dom.elementsById.get('ai-model-select')!;
+    const aiModelDatalist = dom.elementsById.get('ai-model-suggestions')!;
+    const aiModelCustomField = dom.elementsById.get('ai-model-custom-field')!;
+    const aiModelInput = dom.elementsById.get('ai-model-input')!;
+    const aiModelListStatus = dom.elementsById.get('ai-model-list-status')!;
+
+    const illustrationModelSelect = dom.elementsById.get('ai-illustrations-model')!;
+    const illustrationCustomField = dom.elementsById.get('ai-illustrations-model-custom-field')!;
+    const illustrationCustomInput = dom.elementsById.get('ai-illustrations-model-input')!;
+    const illustrationStatus = dom.elementsById.get('ai-illustrations-model-list-status')!;
+
+    // Text AI: start loading, open custom entry, type draft text while focused
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: { status: 'loading', message: 'Loading models...' },
+    });
+    expect(aiModelListStatus.hidden).toBe(false);
+
+    aiModelSelect.value = '__other__';
+    aiModelSelect.dispatch('change');
+    expect(aiModelCustomField.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(aiModelInput);
+
+    aiModelInput.value = 'gpt-draft-in-progress';
+
+    // Async model list resolves while #ai-model-input has focus: draft text stays intact, options & status update
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: {
+        status: 'loaded',
+        models: [
+          { id: 'gpt-4.1', label: 'gpt-4.1' },
+          { id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' },
+          { id: 'gpt-5-preview', label: 'gpt-5-preview' },
+        ],
+      },
+    });
+    expect(aiModelInput.value).toBe('gpt-draft-in-progress');
+    expect(dom.getActiveElement()).toBe(aiModelInput);
+    expect(aiModelCustomField.hidden).toBe(false);
+    expect(aiModelSelect.value).toBe('__other__');
+    expect(aiModelSelect.children.map((opt) => opt.value)).toEqual([
+      'gpt-4.1',
+      'gpt-4.1-mini',
+      'gpt-5-preview',
+      '__other__',
+    ]);
+    expect(aiModelDatalist.children.map((opt) => opt.value)).toEqual([
+      'gpt-4.1',
+      'gpt-4.1-mini',
+      'gpt-5-preview',
+    ]);
+    expect(aiModelListStatus.hidden).toBe(true);
+
+    // Changing provider closes custom entry and resets #ai-model-input even if it was focused
+    panel.setAiSettings({
+      provider: 'custom',
+      enabled: false,
+      hasKey: false,
+      maskedKey: '',
+      customBaseUrl: 'https://one.example.test',
+      customOriginAcknowledged: true,
+      model: 'custom-model-a',
+      modelListState: { status: 'idle' },
+    });
+    expect(aiModelCustomField.hidden).toBe(true);
+    expect(aiModelInput.value).toBe('custom-model-a');
+
+    // Re-open custom entry on custom provider, then change customBaseUrl: closes custom entry and resets input
+    aiModelSelect.value = '__other__';
+    aiModelSelect.dispatch('change');
+    expect(dom.getActiveElement()).toBe(aiModelInput);
+    aiModelInput.value = 'custom-draft-model';
+    panel.setAiSettings({
+      provider: 'custom',
+      enabled: false,
+      hasKey: false,
+      maskedKey: '',
+      customBaseUrl: 'https://two.example.test',
+      customOriginAcknowledged: true,
+      model: 'custom-model-b',
+      modelListState: { status: 'idle' },
+    });
+    expect(aiModelCustomField.hidden).toBe(true);
+    expect(aiModelInput.value).toBe('custom-model-b');
+
+    // Illustrations: start loading on OpenAI, open custom entry, type draft text while focused
+    panel.setIllustrationSettings?.({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-image-1',
+      modelListState: { status: 'loading', message: 'Loading models...' },
+    });
+    expect(illustrationStatus.hidden).toBe(false);
+
+    illustrationModelSelect.value = '__other__';
+    illustrationModelSelect.dispatch('change');
+    expect(illustrationCustomField.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(illustrationCustomInput);
+
+    illustrationCustomInput.value = 'gpt-image-draft';
+
+    // Async illustration model list resolves while #ai-illustrations-model-input has focus
+    panel.setIllustrationSettings?.({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-image-1',
+      modelListState: {
+        status: 'loaded',
+        models: [
+          { id: 'dall-e-3', label: 'dall-e-3' },
+          { id: 'gpt-image-1', label: 'gpt-image-1' },
+          { id: 'gpt-image-1.5', label: 'gpt-image-1.5' },
+        ],
+      },
+    });
+    expect(illustrationCustomInput.value).toBe('gpt-image-draft');
+    expect(dom.getActiveElement()).toBe(illustrationCustomInput);
+    expect(illustrationCustomField.hidden).toBe(false);
+    expect(illustrationModelSelect.value).toBe('__other__');
+    expect(illustrationModelSelect.children.map((opt) => opt.value)).toEqual([
+      'dall-e-3',
+      'gpt-image-1',
+      'gpt-image-1.5',
+      '__other__',
+    ]);
+    expect(illustrationStatus.hidden).toBe(true);
+
+    // Switching to stability closes custom entry and resets #ai-illustrations-model-input
+    panel.setIllustrationSettings?.({
+      provider: 'stability',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••5678',
+      model: 'stable-image-core',
+      modelListState: { status: 'idle' },
+    });
+    expect(illustrationCustomField.hidden).toBe(true);
+    expect(illustrationCustomInput.value).toBe('stable-image-core');
+    expect(illustrationModelSelect.value).toBe('stable-image-core');
+  });
 });

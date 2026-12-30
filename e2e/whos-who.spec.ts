@@ -1040,7 +1040,7 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       'a.whos-who-relation-link[data-relation-kind="explicit"]',
     ).first();
     await expect(jimCh1RelationLink).toContainText('Chapter 1: At the Benbow Inn');
-    await expect(jimCh1RelationLink).toHaveAttribute('aria-label', /Jim Hawkins.*Chapter 1: At the Benbow Inn/);
+    await expect(jimCh1RelationLink).toHaveAttribute('aria-label', /Chapter 1: At the Benbow Inn.*Jim Hawkins/);
 
     // Axe accessibility scan with relations visible in Chapter 2
     await page.mouse.click(0, 0);

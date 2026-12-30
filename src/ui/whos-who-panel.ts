@@ -1025,7 +1025,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         mapShowAllButton.setAttribute('aria-pressed', 'false');
         mapShowAllButton.setAttribute(
           'aria-label',
-          `Show all ${rankedCharacters.length} characters on relationship map`,
+          `Show all (${rankedCharacters.length}) characters on relationship map`,
         );
       }
     }
@@ -1277,7 +1277,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         undoMergeButton.type = 'button';
         undoMergeButton.className = 'whos-who-inline-btn';
         undoMergeButton.textContent = 'Undo merge';
-        undoMergeButton.setAttribute('aria-label', `Undo AI merge for ${character.mainName}`);
+        undoMergeButton.setAttribute('aria-label', `Undo merge for ${character.mainName}`);
         undoMergeButton.addEventListener('click', () => {
           callbacks.onUndoAiMerge?.(character);
         });
@@ -1315,7 +1315,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           const relationText = formatWhosWhoRelationText(relation);
           relLink.setAttribute(
             'aria-label',
-            `${relationText}${isAiRel ? ' (AI-generated)' : ''} for ${character.mainName}, passage in ${relation.passage.sectionTitle}`,
+            `${relationText} — ${relation.passage.sectionTitle}, for ${character.mainName}${isAiRel ? ' (AI-generated)' : ''}`,
           );
 
           const passageSpan = document.createElement('span');
@@ -1582,7 +1582,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         const summaryText = `${link.sourceName} and ${link.targetName}: ${link.label}`;
         anchor.setAttribute(
           'aria-label',
-          `${summaryText}, passage in ${link.passage.sectionTitle}`,
+          `${summaryText} — ${link.passage.sectionTitle}, passage`,
         );
 
         const passageSpan = document.createElement('span');
@@ -1921,7 +1921,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           editNameButton.type = 'button';
           editNameButton.className = 'whos-who-inline-btn';
           editNameButton.textContent = 'Edit name';
-          editNameButton.setAttribute('aria-label', `Edit AI character name ${character.mainName}`);
+          editNameButton.setAttribute('aria-label', `Edit name for ${character.mainName}`);
           editNameButton.setAttribute('aria-controls', renameFormId);
           editNameButton.setAttribute('aria-expanded', 'false');
           editNameBtn = editNameButton;
@@ -1997,7 +1997,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           undoMergeButton.type = 'button';
           undoMergeButton.className = 'whos-who-inline-btn';
           undoMergeButton.textContent = 'Undo merge';
-          undoMergeButton.setAttribute('aria-label', `Undo AI merge for ${character.mainName}`);
+          undoMergeButton.setAttribute('aria-label', `Undo merge for ${character.mainName}`);
           undoMergeButton.addEventListener('click', () => {
             callbacks.onUndoAiMerge?.(character);
           });
@@ -2133,7 +2133,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       firstLink.dataset.appearance = 'first';
       firstLink.setAttribute(
         'aria-label',
-        `First appearance of ${character.mainName}: ${character.firstAppearance.sectionTitle}`,
+        `First appearance: ${character.firstAppearance.sectionTitle} (${character.mainName})`,
       );
       const firstLabel = document.createElement('span');
       firstLabel.className = 'whos-who-appearance-kind';
@@ -2151,7 +2151,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       lastLink.dataset.appearance = 'last';
       lastLink.setAttribute(
         'aria-label',
-        `Last appearance so far of ${character.mainName}: ${character.lastAppearance.sectionTitle}`,
+        `Last appearance so far: ${character.lastAppearance.sectionTitle} (${character.mainName})`,
       );
       const lastLabel = document.createElement('span');
       lastLabel.className = 'whos-who-appearance-kind';
@@ -2201,7 +2201,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           const relationText = formatWhosWhoRelationText(relation);
           relLink.setAttribute(
             'aria-label',
-            `${relationText}${isAiRel ? ' (AI-generated)' : ''} for ${character.mainName}, passage in ${relation.passage.sectionTitle}`,
+            `${relationText} — ${relation.passage.sectionTitle}, for ${character.mainName}${isAiRel ? ' (AI-generated)' : ''}`,
           );
 
           const passageSpan = document.createElement('span');
