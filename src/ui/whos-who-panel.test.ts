@@ -210,8 +210,12 @@ describe("Who's who panel", () => {
 
     const links = findElementsByTag(row, 'A');
     expect(links).toHaveLength(2);
-    expect(links[0]?.attributes['aria-label']).toContain('First appearance of');
-    expect(links[1]?.attributes['aria-label']).toContain('Last appearance so far of');
+    expect(links[0]?.attributes['aria-label']).toBe(
+      'First appearance: Chapter 1: Benbow Inn (Jim <script>alert(1)</script> Hawkins)',
+    );
+    expect(links[1]?.attributes['aria-label']).toBe(
+      'Last appearance so far: Chapter 2: Black Dog (Jim <script>alert(1)</script> Hawkins)',
+    );
 
     const firstEvent = { preventDefault: vi.fn() };
     links[0]?.listeners.click?.[0]?.(firstEvent);
@@ -287,9 +291,13 @@ describe("Who's who panel", () => {
     expect(relLinks).toHaveLength(2);
     expect(collectText(relLinks[0]!)).toContain('Talks with Billy Bones (2 times)');
     expect(collectText(relLinks[0]!)).toContain('Chapter 1: Benbow Inn');
-    expect(relLinks[0]?.attributes['aria-label']).toContain('Talks with Billy Bones (2 times) for Jim Hawkins');
+    expect(relLinks[0]?.attributes['aria-label']).toContain(
+      'Talks with Billy Bones (2 times) — Chapter 1: Benbow Inn, for Jim Hawkins',
+    );
     expect(collectText(relLinks[1]!)).toContain('Friend of Dr. Livesey');
-    expect(relLinks[1]?.attributes['aria-label']).toContain('Friend of Dr. Livesey for Jim Hawkins');
+    expect(relLinks[1]?.attributes['aria-label']).toContain(
+      'Friend of Dr. Livesey — Chapter 2: Bristol Docks, for Jim Hawkins',
+    );
 
     const clickEvent = { preventDefault: vi.fn() };
     relLinks[1]?.listeners.click?.[0]?.(clickEvent);
@@ -884,7 +892,7 @@ describe("Who's who panel", () => {
     expect(collectText(dom.getActiveElement()!)).toBe('Clara Vance');
 
     // 4. AI character rename empty submit restores focus to Edit name button
-    const editNameBtn = findBtn('Edit AI character name Clara Vance');
+    const editNameBtn = findBtn('Edit name for Clara Vance');
     editNameBtn.listeners.click?.[0]?.({});
     expect(panel.isEditing()).toBe(true);
     const renameForm = findElementsByTag(listEl, 'FORM').find((f) => !f.hidden)!;
@@ -898,10 +906,10 @@ describe("Who's who panel", () => {
     editNameBtn.listeners.click?.[0]?.({});
     renameInput.value = 'Clara V.';
     renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
-    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Edit AI character name Clara V.');
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Edit name for Clara V.');
 
     // 6. Opening two inline forms then calling cancelEditing hides both and focuses the active form's trigger
-    const editNameBtn2 = findBtn('Edit AI character name Clara V.');
+    const editNameBtn2 = findBtn('Edit name for Clara V.');
     const editRowanDescBtn = findBtn('Edit description for Captain Rowan');
     editNameBtn2.listeners.click?.[0]?.({});
     editRowanDescBtn.listeners.click?.[0]?.({});
@@ -921,7 +929,7 @@ describe("Who's who panel", () => {
     expect(collectText(dom.getActiveElement()!)).toBe('Clara V.');
 
     // 8. Undo merge falls back to the character's name heading
-    const undoMergeBtn = findBtn('Undo AI merge for Captain Rowan');
+    const undoMergeBtn = findBtn('Undo merge for Captain Rowan');
     undoMergeBtn.focus();
     undoMergeBtn.listeners.click?.[0]?.({});
     expect(dom.getActiveElement()?.tagName).toBe('H3');
@@ -1052,11 +1060,11 @@ describe("Who's who panel", () => {
     expect(dom.getActiveElement()).not.toBe(removeClaraBtn);
 
     // 2. Non-destructive re-render preserves focus on Undo merge button
-    const undoRowanBtn = findMapBtn('Undo AI merge for Captain Rowan');
+    const undoRowanBtn = findMapBtn('Undo merge for Captain Rowan');
     undoRowanBtn.focus();
     characters = characters.map((c) => (c.id === 'char-3' ? { ...c, mentionCount: 2 } : c));
     panel.setCharacters(characters);
-    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Undo AI merge for Captain Rowan');
+    expect(dom.getActiveElement()?.attributes['aria-label']).toBe('Undo merge for Captain Rowan');
     expect(dom.getActiveElement()).not.toBe(undoRowanBtn);
 
     // 3. Non-destructive re-render preserves focus on index-aligned Remove AI connection button (index 1, after non-AI index 0)
@@ -1085,7 +1093,7 @@ describe("Who's who panel", () => {
     expect(collectText(dom.getActiveElement()!)).toBe('Clara Vance');
 
     // 6. Undo merge in Map view falls back to the character's map heading
-    const undoRowanBtn2 = findMapBtn('Undo AI merge for Captain Rowan');
+    const undoRowanBtn2 = findMapBtn('Undo merge for Captain Rowan');
     undoRowanBtn2.focus();
     undoRowanBtn2.listeners.click?.[0]?.({});
     expect(dom.getActiveElement()?.tagName).toBe('H4');
@@ -1236,8 +1244,8 @@ describe("Who's who panel", () => {
     const buttons = findElementsByTag(listEl, 'BUTTON');
     const forms = findElementsByTag(listEl, 'FORM');
 
-    const editName1 = buttons.find((b) => b.attributes['aria-label'] === 'Edit AI character name Clara Vance')!;
-    const editName2 = buttons.find((b) => b.attributes['aria-label'] === 'Edit AI character name Captain Rowan')!;
+    const editName1 = buttons.find((b) => b.attributes['aria-label'] === 'Edit name for Clara Vance')!;
+    const editName2 = buttons.find((b) => b.attributes['aria-label'] === 'Edit name for Captain Rowan')!;
     const editDesc1 = buttons.find((b) => b.attributes['aria-label'] === 'Edit description for Clara Vance')!;
     const editDesc2 = buttons.find((b) => b.attributes['aria-label'] === 'Edit description for Captain Rowan')!;
 
@@ -1967,7 +1975,7 @@ describe("Who's who panel", () => {
     expect(renamedOnlyItem.dataset.aiSource).toBeUndefined();
 
     const editNameBtn = findElementsByTag(renamedOnlyItem, 'BUTTON').find(
-      (b) => b.attributes['aria-label'] === 'Edit AI character name Clara V.',
+      (b) => b.attributes['aria-label'] === 'Edit name for Clara V.',
     );
     const removeBtn = findElementsByTag(renamedOnlyItem, 'BUTTON').find(
       (b) => b.attributes['aria-label'] === 'Remove AI character Clara V.',
@@ -1999,7 +2007,7 @@ describe("Who's who panel", () => {
     expect(collectText(renamedMergedBadges[0]!)).toContain('AI-generated character merge');
     expect(
       findElementsByTag(renamedMergedItem, 'BUTTON').find(
-        (b) => b.attributes['aria-label'] === 'Edit AI character name Captain R.',
+        (b) => b.attributes['aria-label'] === 'Edit name for Captain R.',
       ),
     ).toBeDefined();
     expect(
@@ -2192,5 +2200,127 @@ describe("Who's who panel", () => {
     expect(familyTab.hidden).toBe(true);
     expect(familyListEl.children.length).toBe(0);
     expect(familySvgEl.children.length).toBe(0);
+  });
+
+  it('keeps every button and link aria-label aligned with its visible text across List, Map, and Family views (WCAG 2.2 SC 2.5.3)', () => {
+    installStubDom();
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+      onSelectRelation: vi.fn(),
+      onSelectPassage: vi.fn(),
+      onRenameAiCharacter: vi.fn(),
+      onRemoveAiCharacter: vi.fn(),
+      onUndoAiMerge: vi.fn(),
+      onCorrectAiDescription: vi.fn(),
+      onRemoveAiDescription: vi.fn(),
+      onRemoveAiRelation: vi.fn(),
+    });
+
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'char-ai',
+        mainName: 'Clara Vance',
+        aliases: ['Miss Vance'],
+        source: 'ai',
+        descriptionSoFar: 'Harbor watchkeeper investigating the lantern.',
+        descriptionSource: 'ai',
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 140,
+        mentionCount: 6,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Harbor' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 140, sectionTitle: 'Chapter 2: Lantern' },
+        relations: [
+          {
+            targetCharacterId: 'char-merged',
+            targetName: 'Captain Rowan',
+            kind: 'explicit',
+            label: 'mother of',
+            count: 1,
+            evidenceOffset: 45,
+            passage: { sectionIndex: 0, characterOffset: 45, sectionTitle: 'Chapter 1: Harbor' },
+          },
+          {
+            targetCharacterId: 'char-other',
+            targetName: 'Mira Solis',
+            kind: 'explicit',
+            label: 'ally of',
+            source: 'ai',
+            count: 1,
+            evidenceOffset: 110,
+            passage: { sectionIndex: 1, characterOffset: 110, sectionTitle: 'Chapter 2: Lantern' },
+          },
+        ],
+      },
+      {
+        id: 'char-merged',
+        mainName: 'Captain Rowan',
+        aliases: ['Rowan'],
+        aiMergedFrom: ['Rowan'],
+        descriptionSoFar: 'Retired ship captain.',
+        descriptionSource: 'user',
+        firstAppearanceOffset: 20,
+        lastAppearanceOffset: 150,
+        mentionCount: 5,
+        firstAppearance: { sectionIndex: 0, characterOffset: 20, sectionTitle: 'Chapter 1: Harbor' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 150, sectionTitle: 'Chapter 2: Lantern' },
+        relations: [
+          {
+            targetCharacterId: 'char-ai',
+            targetName: 'Clara Vance',
+            kind: 'talks-to',
+            label: 'talks with',
+            count: 2,
+            evidenceOffset: 80,
+            passage: { sectionIndex: 1, characterOffset: 80, sectionTitle: 'Chapter 2: Lantern' },
+          },
+        ],
+      },
+      {
+        id: 'char-other',
+        mainName: 'Mira Solis',
+        aliases: [],
+        firstAppearanceOffset: 90,
+        lastAppearanceOffset: 120,
+        mentionCount: 2,
+        firstAppearance: { sectionIndex: 1, characterOffset: 90, sectionTitle: 'Chapter 2: Lantern' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 120, sectionTitle: 'Chapter 2: Lantern' },
+      },
+    ];
+
+    panel.setHidden(false);
+    panel.setCharacters(characters);
+
+    const normalize = (value: string): string => value.replace(/\s+/g, ' ').trim();
+    const assertLabelInName = (viewName: string, container: StubElement): number => {
+      const controls = [
+        ...findElementsByTag(container, 'BUTTON'),
+        ...findElementsByTag(container, 'A'),
+      ];
+      let checked = 0;
+      for (const control of controls) {
+        const ariaLabel = control.attributes['aria-label'];
+        if (!ariaLabel) continue;
+        const visibleText = normalize(collectText(control));
+        if (!visibleText) continue;
+        checked += 1;
+        const normalizedAria = normalize(ariaLabel);
+        expect(
+          normalizedAria.includes(visibleText),
+          `${viewName} ${control.tagName} visible text "${visibleText}" must appear verbatim in aria-label "${normalizedAria}"`,
+        ).toBe(true);
+      }
+      return checked;
+    };
+
+    const listChecked = assertLabelInName('List', panel.list as unknown as StubElement);
+    expect(listChecked).toBeGreaterThanOrEqual(10);
+
+    panel.setActiveTab('map');
+    const mapChecked = assertLabelInName('Map', panel.mapList as unknown as StubElement);
+    expect(mapChecked).toBeGreaterThanOrEqual(6);
+
+    panel.setActiveTab('family');
+    const familyChecked = assertLabelInName('Family', panel.familyList as unknown as StubElement);
+    expect(familyChecked).toBeGreaterThanOrEqual(1);
   });
 });

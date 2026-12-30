@@ -805,6 +805,9 @@ export function createReaderToolbar(
       item.tabIndex = -1;
     }
     if (options?.restoreFocus) {
+      if (mobileMode) {
+        syncFloatingBarRovingTabIndex(moreMenuButton);
+      }
       moreMenuButton.focus();
     }
   };
@@ -1023,7 +1026,10 @@ export function createReaderToolbar(
       return;
     }
     if (event.key === 'Tab') {
-      closeMoreMenu();
+      closeMoreMenu({ restoreFocus: true });
+      if (mobileMode && !event.shiftKey) {
+        event.preventDefault();
+      }
       return;
     }
     if (event.key === 'Enter' || event.key === ' ') {
