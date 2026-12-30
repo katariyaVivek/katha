@@ -594,6 +594,185 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
     }
   });
 
+  test('constrains wide block and inline MathML equations with local horizontal scroll in scrolled mode', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const epub = createSyntheticEpub({
+      title: 'Harmonic Analysis Notes',
+      author: 'Lin Chen',
+      language: 'en',
+      chapters: [
+        {
+          id: 'ch1',
+          href: 'ch1.xhtml',
+          title: 'Chapter 1: Spectral Series',
+          bodyHtml: `
+            <h1>Chapter 1: Spectral Series</h1>
+            <p>Consider the expanded multi-term series with tall fractions and radicals:</p>
+            <math id="wide-block-math" xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+              <mrow>
+                <mi>F</mi>
+                <mo>(</mo><mi>x</mi><mo>)</mo>
+                <mo>=</mo>
+                <munderover>
+                  <mo>&#x2211;</mo>
+                  <mrow><mi>k</mi><mo>=</mo><mn>1</mn></mrow>
+                  <mi>&#x221E;</mi>
+                </munderover>
+                <mfrac>
+                  <msqrt><mrow><msup><mi>&#x03B1;</mi><mrow><mn>2</mn><mi>k</mi></mrow></msup><mo>+</mo><msup><mi>&#x03B2;</mi><mrow><mn>2</mn><mi>k</mi></mrow></msup></mrow></msqrt>
+                  <mrow><msup><mi>k</mi><mn>2</mn></msup><mo>+</mo><mn>1</mn></mrow>
+                </mfrac>
+                <mo>&#x22C5;</mo>
+                <mi>cos</mi><mo>(</mo><mn>2</mn><mi>&#x03C0;</mi><mi>k</mi><mi>x</mi><mo>)</mo>
+                <mo>+</mo>
+                <mfrac>
+                  <mrow><msub><mi>&#x03B3;</mi><mn>1</mn></msub><msup><mi>x</mi><mn>4</mn></msup><mo>+</mo><msub><mi>&#x03B3;</mi><mn>2</mn></msub><msup><mi>x</mi><mn>3</mn></msup><mo>+</mo><msub><mi>&#x03B3;</mi><mn>3</mn></msub><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><msub><mi>&#x03B3;</mi><mn>4</mn></msub><mi>x</mi><mo>+</mo><msub><mi>&#x03B3;</mi><mn>5</mn></msub></mrow>
+                  <mrow><msqrt><mrow><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><mn>1</mn></mrow></msqrt><mo>+</mo><msqrt><mrow><msup><mi>x</mi><mn>2</mn></msup><mo>+</mo><mn>4</mn></mrow></msqrt></mrow>
+                </mfrac>
+                <mo>+</mo>
+                <msubsup><mo>&#x222B;</mo><mn>0</mn><mi>x</mi></msubsup>
+                <msup><mi>e</mi><mrow><mo>-</mo><msup><mi>t</mi><mn>2</mn></msup></mrow></msup>
+                <mi>d</mi><mi>t</mi>
+              </mrow>
+            </math>
+            <p>A short block identity stays unclipped without scrollbars:</p>
+            <math id="short-block-math" xmlns="http://www.w3.org/1998/Math/MathML" display="block">
+              <mrow>
+                <mi>E</mi><mo>=</mo><mi>m</mi><msup><mi>c</mi><mn>2</mn></msup>
+              </mrow>
+            </math>
+            <p>
+              Inline expression:
+              <math id="wide-inline-math" xmlns="http://www.w3.org/1998/Math/MathML">
+                <mrow>
+                  <mi>S</mi><mo>(</mo><mi>n</mi><mo>)</mo><mo>=</mo>
+                  <msub><mi>a</mi><mn>1</mn></msub><msub><mi>b</mi><mn>1</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>2</mn></msub><msub><mi>b</mi><mn>2</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>3</mn></msub><msub><mi>b</mi><mn>3</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>4</mn></msub><msub><mi>b</mi><mn>4</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>5</mn></msub><msub><mi>b</mi><mn>5</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>6</mn></msub><msub><mi>b</mi><mn>6</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>7</mn></msub><msub><mi>b</mi><mn>7</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>8</mn></msub><msub><mi>b</mi><mn>8</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>9</mn></msub><msub><mi>b</mi><mn>9</mn></msub><mo>+</mo>
+                  <msub><mi>a</mi><mn>10</mn></msub><msub><mi>b</mi><mn>10</mn></msub>
+                </mrow>
+              </math>
+              continues in prose.
+            </p>
+          `,
+        },
+      ],
+    });
+
+    const cases = [
+      { viewport: { width: 360, height: 640 }, fontScaleClicks: 0, expectedFontPct: '100%' },
+      { viewport: { width: 640, height: 360 }, fontScaleClicks: 10, expectedFontPct: '200%' },
+    ] as const;
+
+    for (const testCase of cases) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: testCase.viewport,
+      });
+      const guard = await installOfflineGuard(context);
+      try {
+        const page = await context.newPage();
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'harmonic-analysis.epub',
+          mimeType: 'application/epub+zip',
+          buffer: epub,
+        });
+        await expect(page.locator('#reader-view')).toBeVisible({ timeout: 15_000 });
+        await selectReadingLayout(page, 'scrolled');
+
+        let frame = await waitForChapterFrameWithText(page, 'Chapter 1: Spectral Series');
+        await expect(frame.locator('#wide-block-math')).toBeVisible();
+
+        if (testCase.fontScaleClicks > 0) {
+          const initialFontSize = await frame.evaluate(() =>
+            Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+          );
+          await openReadingSettings(page);
+          const increaseBtn = page.locator('#typography-font-size-increase');
+          await expect(increaseBtn).toBeVisible();
+          for (let i = 0; i < testCase.fontScaleClicks; i += 1) {
+            await increaseBtn.click();
+          }
+          await expect(page.locator('#typography-font-size-value')).toHaveText(testCase.expectedFontPct);
+          const sheetClose = page.locator('#bottom-sheet-close');
+          if (await sheetClose.isVisible()) {
+            await sheetClose.click();
+            await expect(page.locator('#reader-bottom-sheet')).toBeHidden();
+          } else {
+            await closeReadingSettings(page);
+          }
+          frame = await waitForChapterFrameWithText(page, 'Chapter 1: Spectral Series');
+          await expect
+            .poll(async () =>
+              frame.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize)),
+            )
+            .toBeGreaterThan(initialFontSize * 1.5);
+        }
+
+        const metrics = await frame.evaluate(() => {
+          const docEl = document.documentElement;
+          const body = document.body;
+          const bodyStyle = getComputedStyle(body);
+          const maxContentWidth =
+            docEl.clientWidth - Number.parseFloat(bodyStyle.paddingLeft) - Number.parseFloat(bodyStyle.paddingRight);
+
+          const wideBlock = document.getElementById('wide-block-math')!;
+          const shortBlock = document.getElementById('short-block-math')!;
+          const wideInline = document.getElementById('wide-inline-math')!;
+
+          const wideBlockStyle = getComputedStyle(wideBlock);
+          const wideInlineStyle = getComputedStyle(wideInline);
+
+          return {
+            scrollWidth: docEl.scrollWidth,
+            clientWidth: docEl.clientWidth,
+            maxContentWidth,
+            wideBlockOverflowX: wideBlockStyle.overflowX,
+            wideBlockOverflowY: wideBlockStyle.overflowY,
+            wideBlockRectWidth: wideBlock.getBoundingClientRect().width,
+            wideBlockScrollWidth: wideBlock.scrollWidth,
+            wideBlockClientWidth: wideBlock.clientWidth,
+            shortBlockScrollWidth: shortBlock.scrollWidth,
+            shortBlockClientWidth: shortBlock.clientWidth,
+            wideInlineOverflowX: wideInlineStyle.overflowX,
+            wideInlineRectWidth: wideInline.getBoundingClientRect().width,
+          };
+        });
+
+        const label = `${testCase.viewport.width}x${testCase.viewport.height} (${testCase.expectedFontPct})`;
+        expect(metrics.scrollWidth, `${label} document horizontal overflow`).toBeLessThanOrEqual(metrics.clientWidth);
+        expect(metrics.wideBlockOverflowX, `${label} block math overflowX`).toBe('auto');
+        expect(metrics.wideBlockOverflowY, `${label} block math must not clip vertically`).not.toBe('hidden');
+        expect(metrics.wideBlockRectWidth, `${label} block math width`).toBeLessThanOrEqual(
+          metrics.maxContentWidth + 1,
+        );
+        expect(metrics.wideBlockScrollWidth, `${label} wide block math scrolls locally`).toBeGreaterThan(
+          metrics.wideBlockClientWidth,
+        );
+        expect(metrics.shortBlockScrollWidth, `${label} short block math needs no scroll`).toBeLessThanOrEqual(
+          metrics.shortBlockClientWidth + 1,
+        );
+        expect(metrics.wideInlineOverflowX, `${label} inline math overflowX`).toBe('auto');
+        expect(metrics.wideInlineRectWidth, `${label} inline math width`).toBeLessThanOrEqual(
+          metrics.maxContentWidth + 1,
+        );
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
   test('all side panels open as modal bottom sheets with inert background, expand/close, swipe-down, and focus return', async ({
     browser,
   }, testInfo) => {
