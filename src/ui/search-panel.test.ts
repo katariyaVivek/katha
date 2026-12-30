@@ -246,4 +246,41 @@ describe('createSearchPanel', () => {
     expect(onClear).toHaveBeenCalledTimes(1);
     expect(dom.getActiveElement()).toBe(input);
   });
+
+  it('toggles aria-live on #search-status via setPoliteAnnouncementsSuppressed without blocking visual updates', () => {
+    const dom = installStubDom();
+    const panel = createSearchPanel({
+      onSubmit: vi.fn(),
+      onClear: vi.fn(),
+      onSelectMatch: vi.fn(),
+    });
+
+    const status = dom.elementsById.get('search-status')!;
+    expect(status.attributes['role']).toBe('status');
+    expect(status.attributes['aria-live']).toBe('polite');
+
+    panel.setPoliteAnnouncementsSuppressed?.(true);
+    expect(status.attributes['role']).toBe('status');
+    expect(status.attributes['aria-live']).toBe('off');
+
+    panel.setSearching('harbor');
+    expect(status.textContent).toBe('Searching for "harbor"...');
+    expect(status.attributes['aria-live']).toBe('off');
+
+    panel.setResults({ query: 'harbor', matches: [], truncated: false });
+    expect(status.textContent).toBe('No results for "harbor"');
+    expect(status.attributes['aria-live']).toBe('off');
+
+    panel.setError('Search failed');
+    expect(status.textContent).toBe('Search failed');
+    expect(status.attributes['aria-live']).toBe('off');
+
+    panel.clear();
+    expect(status.textContent).toBe('Enter a word or phrase to search');
+    expect(status.attributes['aria-live']).toBe('off');
+
+    panel.setPoliteAnnouncementsSuppressed?.(false);
+    expect(status.attributes['role']).toBe('status');
+    expect(status.attributes['aria-live']).toBe('polite');
+  });
 });

@@ -20,6 +20,7 @@ export interface SearchPanel {
   setError(message: string): void;
   setActiveMatch(cfi: string | null): void;
   clear(): void;
+  setPoliteAnnouncementsSuppressed?(suppressed: boolean): void;
   containsTarget(target: EventTarget | null): boolean;
 }
 
@@ -217,6 +218,9 @@ export function createSearchPanel(callbacks: SearchPanelCallbacks): SearchPanel 
       input.value = '';
       resetResults();
       status.textContent = IDLE_SEARCH_STATUS;
+    },
+    setPoliteAnnouncementsSuppressed(suppressed: boolean): void {
+      status.setAttribute('aria-live', suppressed ? 'off' : 'polite');
     },
     containsTarget(target: EventTarget | null): boolean {
       return typeof Node !== 'undefined' && target instanceof Node && root.contains(target);

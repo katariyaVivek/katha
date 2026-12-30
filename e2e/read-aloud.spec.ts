@@ -2504,4 +2504,58 @@ ${parXml}
       })
       .toBe(true);
   });
+
+  test('suppresses all reader polite live regions during read-aloud and restores them on pause and stop', async ({
+    page,
+  }) => {
+    await installDeterministicSpeechStub(page);
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    const politeRegionSelectors = [
+      '#status-region',
+      '#orientation-hint-banner',
+      '#search-status',
+      '#ai-model-list-status',
+      '#ai-test-status',
+      '#ai-illustrations-model-list-status',
+      '#ai-illustrations-test-status',
+    ];
+
+    const expectAllPoliteLive = async (value: 'polite' | 'off'): Promise<void> => {
+      for (const selector of politeRegionSelectors) {
+        const locator = page.locator(selector);
+        await expect(locator).toHaveAttribute('role', 'status');
+        await expect(locator).toHaveAttribute('aria-live', value);
+      }
+    };
+
+    await expectAllPoliteLive('polite');
+
+    // Start speaking -> all polite live regions switch to aria-live="off"
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expectAllPoliteLive('off');
+
+    // Assertive error regions remain assertive while speaking
+    await expect(page.locator('#error-region')).toHaveAttribute('role', 'alert');
+    await expect(page.locator('#error-region')).toHaveAttribute('aria-live', 'assertive');
+    await expect(page.locator('#ai-test-error')).toHaveAttribute('role', 'alert');
+    await expect(page.locator('#ai-illustrations-test-error')).toHaveAttribute('role', 'alert');
+
+    // Pause -> all polite live regions return to aria-live="polite"
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'mixed');
+    await expectAllPoliteLive('polite');
+
+    // Resume -> all polite live regions switch back to aria-live="off"
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expectAllPoliteLive('off');
+
+    // Stop -> all polite live regions return to aria-live="polite"
+    await page.locator('#read-aloud-stop').click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+    await expectAllPoliteLive('polite');
+  });
 });

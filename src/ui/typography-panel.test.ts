@@ -1628,4 +1628,75 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(illustrationCustomInput.value).toBe('stable-image-core');
     expect(illustrationModelSelect.value).toBe('stable-image-core');
   });
+
+  it('toggles aria-live on all four AI status regions via setPoliteAnnouncementsSuppressed while keeping visual updates and assertive errors intact', () => {
+    const dom = installStubDocument();
+    const panel = createTypographyPanel(DEFAULT_READING_TYPOGRAPHY, {
+      onChange: vi.fn(),
+      onReset: vi.fn(),
+    });
+
+    const aiModelListStatus = dom.elementsById.get('ai-model-list-status')!;
+    const aiTestStatus = dom.elementsById.get('ai-test-status')!;
+    const illustrationsModelListStatus = dom.elementsById.get('ai-illustrations-model-list-status')!;
+    const illustrationsTestStatus = dom.elementsById.get('ai-illustrations-test-status')!;
+    const aiTestError = dom.elementsById.get('ai-test-error')!;
+    const illustrationsTestError = dom.elementsById.get('ai-illustrations-test-error')!;
+
+    for (const el of [aiModelListStatus, aiTestStatus, illustrationsModelListStatus, illustrationsTestStatus]) {
+      expect(el.getAttribute('role')).toBe('status');
+      expect(el.getAttribute('aria-live')).toBe('polite');
+    }
+
+    panel.setPoliteAnnouncementsSuppressed?.(true);
+
+    for (const el of [aiModelListStatus, aiTestStatus, illustrationsModelListStatus, illustrationsTestStatus]) {
+      expect(el.getAttribute('role')).toBe('status');
+      expect(el.getAttribute('aria-live')).toBe('off');
+    }
+
+    // Visual status updates still render while suppressed and do not overwrite aria-live="off"
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: { status: 'loading' },
+      testState: { status: 'success', message: 'Connected to OpenAI.' },
+    });
+    expect(aiModelListStatus.hidden).toBe(false);
+    expect(aiModelListStatus.textContent).toMatch(/loading/i);
+    expect(aiModelListStatus.getAttribute('aria-live')).toBe('off');
+    expect(aiTestStatus.hidden).toBe(false);
+    expect(aiTestStatus.textContent).toBe('Connected to OpenAI.');
+    expect(aiTestStatus.getAttribute('aria-live')).toBe('off');
+
+    panel.setIllustrationSettings?.({
+      provider: 'openai',
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••5678',
+      model: 'gpt-image-1',
+      modelListState: { status: 'loading' },
+      testState: { status: 'success', message: 'Connected to OpenAI images.' },
+    });
+    expect(illustrationsModelListStatus.hidden).toBe(false);
+    expect(illustrationsModelListStatus.textContent).toMatch(/loading/i);
+    expect(illustrationsModelListStatus.getAttribute('aria-live')).toBe('off');
+    expect(illustrationsTestStatus.hidden).toBe(false);
+    expect(illustrationsTestStatus.textContent).toBe('Connected to OpenAI images.');
+    expect(illustrationsTestStatus.getAttribute('aria-live')).toBe('off');
+
+    // Assertive error regions remain role="alert"
+    expect(aiTestError.getAttribute('role')).toBe('alert');
+    expect(illustrationsTestError.getAttribute('role')).toBe('alert');
+
+    // Restoring suppression returns all four regions to aria-live="polite"
+    panel.setPoliteAnnouncementsSuppressed?.(false);
+    for (const el of [aiModelListStatus, aiTestStatus, illustrationsModelListStatus, illustrationsTestStatus]) {
+      expect(el.getAttribute('role')).toBe('status');
+      expect(el.getAttribute('aria-live')).toBe('polite');
+    }
+  });
 });
