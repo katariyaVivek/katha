@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.664593,
+    "value": 0.664862,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.658575,
+    "value": 0.658868,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -48,35 +48,35 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.372671,
+    "value": 0.379562,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.356795,
+    "value": 0.364088,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
-    "value": 0.49187,
+    "value": 0.493878,
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.484292,
+    "value": 0.490073,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.472396,
+    "value": 0.478744,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
-    "value": 0.562809,
+    "value": 0.564121,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.491394,
+    "value": 0.492224,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.500556,
+    "value": 0.501485,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -108,7 +108,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Emma": {
-    "value": 0.63779,
+    "value": 0.639046,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
@@ -116,11 +116,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
-    "value": 0.633922,
+    "value": 0.634305,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.MansfieldPark": {
-    "value": 0.626621,
+    "value": 0.630942,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NightAndDay": {
@@ -160,11 +160,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheInvisibleMan": {
-    "value": 0.642699,
+    "value": 0.643805,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheManWhoWasThursday": {
-    "value": 0.778473,
+    "value": 0.779725,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheMysteriousAffairAtStyles": {
