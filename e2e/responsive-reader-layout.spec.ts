@@ -701,23 +701,26 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
           );
         };
 
-        // Map tabpanel
+        // Map tabpanel: .bottom-sheet-content scrolls the full panel while inner tabpanel stays unconstrained
         await page.locator('#whos-who-tab-map').click();
         await expect(page.locator('#whos-who-map-svg')).toBeVisible();
         await expect(page.locator('#whos-who-map-list li')).not.toHaveCount(0);
 
-        const mapStyle = await page.locator('#whos-who-tabpanel-map').evaluate((el) => {
-          const style = getComputedStyle(el);
+        const mapStyle = await page.evaluate(() => {
+          const sheetContent = document.querySelector<HTMLElement>('.bottom-sheet-content')!;
+          const tabpanel = document.getElementById('whos-who-tabpanel-map')!;
+          const sheetStyle = getComputedStyle(sheetContent);
+          const tabpanelStyle = getComputedStyle(tabpanel);
           return {
-            overflowY: style.overflowY,
-            overflowX: style.overflowX,
-            scrollHeight: el.scrollHeight,
-            clientHeight: el.clientHeight,
+            sheetOverflowY: sheetStyle.overflowY,
+            sheetScrollHeight: sheetContent.scrollHeight,
+            sheetClientHeight: sheetContent.clientHeight,
+            tabpanelOverflowY: tabpanelStyle.overflowY,
           };
         });
-        expect(mapStyle.overflowY).toBe('auto');
-        expect(mapStyle.overflowX).toBe('hidden');
-        expect(mapStyle.scrollHeight).toBeGreaterThan(mapStyle.clientHeight);
+        expect(mapStyle.sheetOverflowY).toBe('auto');
+        expect(mapStyle.sheetScrollHeight).toBeGreaterThan(mapStyle.sheetClientHeight);
+        expect(mapStyle.tabpanelOverflowY).toBe('visible');
 
         const mapMetrics = await measureReaderLayout(page);
         expect(mapMetrics.scrollWidth).toBeLessThanOrEqual(vp.width);
@@ -729,30 +732,33 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
           '#whos-who-map-list li.whos-who-map-list-item',
           '#whos-who-illustrations-heading',
         ]) {
-          const pos = await assertScrollsIntoPanelView('#whos-who-tabpanel-map', selector);
+          const pos = await assertScrollsIntoPanelView('.bottom-sheet-content', selector);
           expect(pos.scrollTop).toBeGreaterThan(0);
           expect(pos.targetHeight).toBeGreaterThan(0);
           expect(pos.targetTop).toBeLessThan(pos.panelBottom);
           expect(pos.targetBottom).toBeGreaterThan(pos.panelTop);
         }
 
-        // Family tabpanel
+        // Family tabpanel: .bottom-sheet-content scrolls the full panel while inner tabpanel stays unconstrained
         await page.locator('#whos-who-tab-family').click();
         await expect(page.locator('#whos-who-family-svg')).toBeVisible();
         await expect(page.locator('#whos-who-family-list li')).not.toHaveCount(0);
 
-        const familyStyle = await page.locator('#whos-who-tabpanel-family').evaluate((el) => {
-          const style = getComputedStyle(el);
+        const familyStyle = await page.evaluate(() => {
+          const sheetContent = document.querySelector<HTMLElement>('.bottom-sheet-content')!;
+          const tabpanel = document.getElementById('whos-who-tabpanel-family')!;
+          const sheetStyle = getComputedStyle(sheetContent);
+          const tabpanelStyle = getComputedStyle(tabpanel);
           return {
-            overflowY: style.overflowY,
-            overflowX: style.overflowX,
-            scrollHeight: el.scrollHeight,
-            clientHeight: el.clientHeight,
+            sheetOverflowY: sheetStyle.overflowY,
+            sheetScrollHeight: sheetContent.scrollHeight,
+            sheetClientHeight: sheetContent.clientHeight,
+            tabpanelOverflowY: tabpanelStyle.overflowY,
           };
         });
-        expect(familyStyle.overflowY).toBe('auto');
-        expect(familyStyle.overflowX).toBe('hidden');
-        expect(familyStyle.scrollHeight).toBeGreaterThan(familyStyle.clientHeight);
+        expect(familyStyle.sheetOverflowY).toBe('auto');
+        expect(familyStyle.sheetScrollHeight).toBeGreaterThan(familyStyle.sheetClientHeight);
+        expect(familyStyle.tabpanelOverflowY).toBe('visible');
 
         const familyMetrics = await measureReaderLayout(page);
         expect(familyMetrics.scrollWidth).toBeLessThanOrEqual(vp.width);
@@ -763,7 +769,7 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
           '#whos-who-family-list-heading',
           '#whos-who-family-list li.whos-who-map-list-item',
         ]) {
-          const pos = await assertScrollsIntoPanelView('#whos-who-tabpanel-family', selector);
+          const pos = await assertScrollsIntoPanelView('.bottom-sheet-content', selector);
           expect(pos.scrollTop).toBeGreaterThan(0);
           expect(pos.targetHeight).toBeGreaterThan(0);
           expect(pos.targetTop).toBeLessThan(pos.panelBottom);

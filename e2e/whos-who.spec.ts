@@ -1530,44 +1530,46 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
       await expect(page.locator('#whos-who-panel')).toBeVisible();
       await expect(page.locator('#whos-who-list li')).not.toHaveCount(0);
 
-      // Map tabpanel: scrollable container, non-collapsed Connections list, reachable Scene illustrations
+      // Map tabpanel: .bottom-sheet-content scrolls as one container, non-collapsed Connections list, reachable Scene illustrations
       await page.locator('#whos-who-tab-map').click();
       await expect(page.locator('#whos-who-map-svg')).toBeVisible();
       await expect(page.locator('#whos-who-map-list li')).not.toHaveCount(0);
 
       const mapState = await page.evaluate(() => {
+        const sheetContent = document.querySelector<HTMLElement>('.bottom-sheet-content')!;
         const panel = document.getElementById('whos-who-tabpanel-map')!;
         const list = document.getElementById('whos-who-map-list')!;
+        const sheetStyle = getComputedStyle(sheetContent);
         const panelStyle = getComputedStyle(panel);
         const listStyle = getComputedStyle(list);
         return {
+          sheetOverflowY: sheetStyle.overflowY,
+          sheetScrollHeight: sheetContent.scrollHeight,
+          sheetClientHeight: sheetContent.clientHeight,
           panelOverflowY: panelStyle.overflowY,
-          panelOverflowX: panelStyle.overflowX,
-          panelScrollHeight: panel.scrollHeight,
-          panelClientHeight: panel.clientHeight,
           listOverflowY: listStyle.overflowY,
           listClientHeight: list.clientHeight,
           pageScrollWidth: document.documentElement.scrollWidth,
         };
       });
-      expect(mapState.panelOverflowY).toBe('auto');
-      expect(mapState.panelOverflowX).toBe('hidden');
-      expect(mapState.panelScrollHeight).toBeGreaterThan(mapState.panelClientHeight);
+      expect(mapState.sheetOverflowY).toBe('auto');
+      expect(mapState.sheetScrollHeight).toBeGreaterThan(mapState.sheetClientHeight);
+      expect(mapState.panelOverflowY).toBe('visible');
       expect(mapState.listOverflowY).toBe('visible');
       expect(mapState.listClientHeight).toBeGreaterThan(40);
       expect(mapState.pageScrollWidth).toBeLessThanOrEqual(viewport.width);
 
-      // Focusing a Connections link scrolls it into the visible Map tabpanel viewport
+      // Focusing a Connections link scrolls it into the visible bottom sheet viewport
       const firstMapLink = page.locator('#whos-who-map-list a.whos-who-relation-link').first();
       await firstMapLink.focus();
       const focusedMapLinkPos = await page.evaluate(() => {
-        const panel = document.getElementById('whos-who-tabpanel-map')!;
+        const sheetContent = document.querySelector<HTMLElement>('.bottom-sheet-content')!;
         const link = document.querySelector<HTMLElement>('#whos-who-map-list a.whos-who-relation-link')!;
-        const panelRect = panel.getBoundingClientRect();
+        const sheetRect = sheetContent.getBoundingClientRect();
         const linkRect = link.getBoundingClientRect();
         return {
-          scrollTop: panel.scrollTop,
-          visible: linkRect.top < panelRect.bottom && linkRect.bottom > panelRect.top,
+          scrollTop: sheetContent.scrollTop,
+          visible: linkRect.top < sheetRect.bottom && linkRect.bottom > sheetRect.top,
         };
       });
       expect(focusedMapLinkPos.scrollTop).toBeGreaterThan(0);
@@ -1575,63 +1577,65 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
 
       // Scene illustrations section scrolls into view below Connections list
       const illustrationsPos = await page.evaluate(() => {
-        const panel = document.getElementById('whos-who-tabpanel-map')!;
+        const sheetContent = document.querySelector<HTMLElement>('.bottom-sheet-content')!;
         const heading = document.getElementById('whos-who-illustrations-heading')!;
         heading.scrollIntoView({ block: 'nearest' });
-        const panelRect = panel.getBoundingClientRect();
+        const sheetRect = sheetContent.getBoundingClientRect();
         const headingRect = heading.getBoundingClientRect();
         return {
-          scrollTop: panel.scrollTop,
-          visible: headingRect.top >= panelRect.top - 1 && headingRect.bottom <= panelRect.bottom + 1,
+          scrollTop: sheetContent.scrollTop,
+          visible: headingRect.top >= sheetRect.top - 1 && headingRect.bottom <= sheetRect.bottom + 1,
         };
       });
       expect(illustrationsPos.scrollTop).toBeGreaterThan(0);
       expect(illustrationsPos.visible).toBe(true);
 
-      // Family tabpanel: scrollable container, non-collapsed Families list
+      // Family tabpanel: .bottom-sheet-content scrolls as one container, non-collapsed Families list
       await page.locator('#whos-who-tab-family').click();
       await expect(page.locator('#whos-who-family-svg')).toBeVisible();
       await expect(page.locator('#whos-who-family-list li')).not.toHaveCount(0);
 
       const familyState = await page.evaluate(() => {
+        const sheetContent = document.querySelector<HTMLElement>('.bottom-sheet-content')!;
         const panel = document.getElementById('whos-who-tabpanel-family')!;
         const list = document.getElementById('whos-who-family-list')!;
+        const sheetStyle = getComputedStyle(sheetContent);
         const panelStyle = getComputedStyle(panel);
         const listStyle = getComputedStyle(list);
         return {
+          sheetOverflowY: sheetStyle.overflowY,
+          sheetScrollHeight: sheetContent.scrollHeight,
+          sheetClientHeight: sheetContent.clientHeight,
           panelOverflowY: panelStyle.overflowY,
-          panelOverflowX: panelStyle.overflowX,
-          panelScrollHeight: panel.scrollHeight,
-          panelClientHeight: panel.clientHeight,
           listOverflowY: listStyle.overflowY,
           listClientHeight: list.clientHeight,
           pageScrollWidth: document.documentElement.scrollWidth,
         };
       });
-      expect(familyState.panelOverflowY).toBe('auto');
-      expect(familyState.panelOverflowX).toBe('hidden');
-      expect(familyState.panelScrollHeight).toBeGreaterThan(familyState.panelClientHeight);
+      expect(familyState.sheetOverflowY).toBe('auto');
+      expect(familyState.sheetScrollHeight).toBeGreaterThan(familyState.sheetClientHeight);
+      expect(familyState.panelOverflowY).toBe('visible');
       expect(familyState.listOverflowY).toBe('visible');
       expect(familyState.listClientHeight).toBeGreaterThan(40);
       expect(familyState.pageScrollWidth).toBeLessThanOrEqual(viewport.width);
 
-      // Focusing a Families list link scrolls it into the visible Family tabpanel viewport
+      // Focusing a Families list link scrolls it into the visible bottom sheet viewport
       const firstFamilyLink = page.locator('#whos-who-family-list a.whos-who-relation-link').first();
       await firstFamilyLink.focus();
       const focusedFamilyLinkPos = await page.evaluate(() => {
-        const panel = document.getElementById('whos-who-tabpanel-family')!;
+        const sheetContent = document.querySelector<HTMLElement>('.bottom-sheet-content')!;
         const link = document.querySelector<HTMLElement>('#whos-who-family-list a.whos-who-relation-link')!;
-        const panelRect = panel.getBoundingClientRect();
+        const sheetRect = sheetContent.getBoundingClientRect();
         const linkRect = link.getBoundingClientRect();
         return {
-          scrollTop: panel.scrollTop,
-          visible: linkRect.top < panelRect.bottom && linkRect.bottom > panelRect.top,
+          scrollTop: sheetContent.scrollTop,
+          visible: linkRect.top < sheetRect.bottom && linkRect.bottom > sheetRect.top,
         };
       });
       expect(focusedFamilyLinkPos.scrollTop).toBeGreaterThan(0);
       expect(focusedFamilyLinkPos.visible).toBe(true);
 
-      // Timeline tabpanel stays intact (overflow: hidden with its own scrollable list)
+      // Timeline tabpanel avoids nested scroll traps inside .bottom-sheet-content
       await page.locator('#whos-who-tab-timeline').click();
       await expect(page.locator('#whos-who-timeline-list')).toBeVisible();
       const timelineState = await page.evaluate(() => {
@@ -1642,8 +1646,8 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
           listOverflowY: getComputedStyle(list).overflowY,
         };
       });
-      expect(timelineState.panelOverflowY).toBe('hidden');
-      expect(timelineState.listOverflowY).toBe('auto');
+      expect(timelineState.panelOverflowY).toBe('visible');
+      expect(timelineState.listOverflowY).toBe('visible');
 
       expect(pageErrors).toEqual([]);
     });
