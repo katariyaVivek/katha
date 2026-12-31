@@ -260,8 +260,18 @@ function describeFamilyTree(tree: WhosWhoFamilyTree): string {
   }
   const famWord = count === 1 ? 'family' : 'families';
   const summaries = tree.families.slice(0, 6).map((fam) => {
-    const names = fam.members.map((m) => m.name).join(', ');
-    return `${fam.name} (${names})`;
+    const names = fam.members
+      .map((m) => {
+        const isAiMember = m.source === 'ai' || m.aiMerged === true;
+        return isAiMember ? `${m.name} (AI-generated)` : m.name;
+      })
+      .join(', ');
+    const aiLinkCount = fam.links.filter((l) => l.source === 'ai').length;
+    const aiLinkSuffix =
+      aiLinkCount > 0
+        ? `; ${aiLinkCount} ${aiLinkCount === 1 ? 'link' : 'links'} (AI-generated)`
+        : '';
+    return `${fam.name} (${names}${aiLinkSuffix})`;
   });
   return `${count} ${famWord} discovered so far: ${summaries.join('; ')}.`;
 }
@@ -1422,10 +1432,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     const familySig = tree.families
       .map(
         (fam) =>
-          `${fam.id}|${fam.name}|${fam.members.map((m) => `${m.id}:${m.name}:${m.generation}`).join(',')}|${fam.links
+          `${fam.id}|${fam.name}|${fam.members
+            .map((m) => `${m.id}:${m.name}:${m.generation}:${m.source ?? ''}:${m.aiMerged ? '1' : '0'}`)
+            .join(',')}|${fam.links
             .map(
               (l) =>
-                `${l.id}:${l.label}:${l.strength}:${l.passage.sectionIndex}:${l.passage.characterOffset}:${l.passage.sectionTitle}`,
+                `${l.id}:${l.label}:${l.strength}:${l.source ?? ''}:${l.passage.sectionIndex}:${l.passage.characterOffset}:${l.passage.sectionTitle}`,
             )
             .join(';')}`,
       )
@@ -1506,13 +1518,17 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       const treeYOffset = yCursor + headerHeight;
 
       for (const link of fam.links) {
+        const isAiLink = link.source === 'ai';
         const edgeGroup = createSvgElement('g');
         edgeGroup.setAttribute(
           'class',
-          `whos-who-family-edge whos-who-family-edge--${link.strength}`,
+          `whos-who-family-edge whos-who-family-edge--${link.strength}${isAiLink ? ' whos-who-map-edge--ai' : ''}`,
         );
         edgeGroup.setAttribute('data-link-id', link.id);
         edgeGroup.setAttribute('data-strength', link.strength);
+        if (isAiLink) {
+          edgeGroup.setAttribute('data-ai-source', 'ai');
+        }
 
         const line = createSvgElement('line');
         line.setAttribute('class', 'whos-who-family-edge-line');
@@ -1522,7 +1538,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         line.setAttribute('y2', String(Math.round((treeYOffset + link.targetY) * 100) / 100));
         edgeGroup.append(line);
 
-        const displayLabel = truncateSvgLabel(link.label, 22);
+        const displayLabel = isAiLink
+          ? `${truncateSvgLabel(link.label, 18)} (AI)`
+          : truncateSvgLabel(link.label, 22);
         const labelW = estimateTextWidth(displayLabel, 6.2, 16, 56);
         const labelH = 20;
 
@@ -1537,21 +1555,32 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         );
         labelFo.setAttribute('width', String(labelW));
         labelFo.setAttribute('height', String(labelH));
-        labelFo.append(createXhtmlDiv('whos-who-map-edge-label-pill', displayLabel));
+        labelFo.append(
+          createXhtmlDiv(
+            `whos-who-map-edge-label-pill${isAiLink ? ' whos-who-map-edge-label-pill--ai' : ''}`,
+            displayLabel,
+          ),
+        );
         edgeGroup.append(labelFo);
 
         famGroup.append(edgeGroup);
       }
 
       for (const member of fam.members) {
+        const isAiMember = member.source === 'ai' || member.aiMerged === true;
         const nodeGroup = createSvgElement('g');
         nodeGroup.setAttribute(
           'class',
-          member.isWeakMember ? 'whos-who-family-node is-weak' : 'whos-who-family-node',
+          `whos-who-family-node${member.isWeakMember ? ' is-weak' : ''}${isAiMember ? ' whos-who-map-node--ai' : ''}`,
         );
         nodeGroup.setAttribute('data-character-id', member.id);
+        if (isAiMember) {
+          nodeGroup.setAttribute('data-ai-source', 'ai');
+        }
 
-        const displayName = truncateSvgLabel(member.name, 18);
+        const displayName = isAiMember
+          ? `${truncateSvgLabel(member.name, 14)} · AI`
+          : truncateSvgLabel(member.name, 18);
         const pillW = estimateTextWidth(displayName, 7.4, 24, 72);
         const pillH = 30;
 
@@ -1566,7 +1595,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         );
         nodeFo.setAttribute('width', String(pillW));
         nodeFo.setAttribute('height', String(pillH));
-        nodeFo.append(createXhtmlDiv('whos-who-map-node-pill', displayName));
+        nodeFo.append(
+          createXhtmlDiv(
+            `whos-who-map-node-pill${isAiMember ? ' whos-who-map-node-pill--ai' : ''}`,
+            displayName,
+          ),
+        );
         nodeGroup.append(nodeFo);
 
         famGroup.append(nodeGroup);
@@ -1599,10 +1633,22 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       const membersLabel = document.createElement('span');
       membersLabel.className = 'whos-who-label';
       membersLabel.textContent = 'Members: ';
-      membersSummary.append(
-        membersLabel,
-        document.createTextNode(fam.members.map((m) => m.name).join(', ')),
-      );
+      membersSummary.append(membersLabel);
+      for (let mIdx = 0; mIdx < fam.members.length; mIdx += 1) {
+        const member = fam.members[mIdx]!;
+        if (mIdx > 0) {
+          membersSummary.append(document.createTextNode(', '));
+        }
+        membersSummary.append(document.createTextNode(member.name));
+        const isAiChar = member.source === 'ai';
+        const isAiMerged = member.aiMerged === true;
+        if (isAiChar || isAiMerged) {
+          membersSummary.append(
+            document.createTextNode(' '),
+            createAiBadge(isAiChar ? 'character' : 'character merge'),
+          );
+        }
+      }
       li.append(membersSummary);
 
       const linksList = document.createElement('ul');
@@ -1612,8 +1658,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       const encodedFamId = encodeURIComponent(fam.id);
       for (let idx = 0; idx < fam.links.length; idx += 1) {
         const link = fam.links[idx]!;
+        const isAiLink = link.source === 'ai';
         const linkItem = document.createElement('li');
         linkItem.className = 'whos-who-relation-item';
+        if (isAiLink) {
+          linkItem.dataset.aiSource = 'ai';
+        }
 
         const anchor = document.createElement('a');
         anchor.href = `#whos-who-family-${encodedFamId}-${idx}`;
@@ -1625,7 +1675,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         const summaryText = `${link.sourceName} and ${link.targetName}: ${link.label}`;
         anchor.setAttribute(
           'aria-label',
-          `${summaryText} — ${link.passage.sectionTitle}, passage`,
+          `${summaryText} — ${link.passage.sectionTitle}, passage${isAiLink ? ' (AI-generated)' : ''}`,
         );
 
         const passageSpan = document.createElement('span');
@@ -1643,6 +1693,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         });
 
         linkItem.append(anchor);
+        if (isAiLink) {
+          linkItem.append(createAiBadge('family link'));
+        }
         linksList.append(linkItem);
       }
 
@@ -1671,9 +1724,15 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       .map(
         (ch) =>
           `${ch.sectionIndex}|${ch.sectionTitle}|${ch.firstAppearances
-            .map((a) => `${a.characterId}:${a.name}:${a.passage.characterOffset}`)
+            .map(
+              (a) =>
+                `${a.characterId}:${a.name}:${a.passage.characterOffset}:${a.source ?? ''}:${a.aiMerged ? '1' : '0'}`,
+            )
             .join(',')}|${ch.mainSpeakers
-            .map((s) => `${s.characterId}:${s.name}:${s.quoteCount}:${s.passage.characterOffset}`)
+            .map(
+              (s) =>
+                `${s.characterId}:${s.name}:${s.quoteCount}:${s.passage.characterOffset}:${s.source ?? ''}:${s.aiMerged ? '1' : '0'}:${s.hasAiAttribution ? '1' : '0'}`,
+            )
             .join(',')}|${ch.events
             .map((e) => `${e.passage.characterOffset}:${e.text}`)
             .join(';')}`,
@@ -1738,8 +1797,14 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
         for (let idx = 0; idx < chapter.firstAppearances.length; idx += 1) {
           const item = chapter.firstAppearances[idx]!;
+          const isAiChar = item.source === 'ai';
+          const isAiMerged = item.aiMerged === true;
+          const isAiItem = isAiChar || isAiMerged;
           const itemLi = document.createElement('li');
           itemLi.className = 'whos-who-relation-item';
+          if (isAiItem) {
+            itemLi.dataset.aiSource = 'ai';
+          }
 
           const a = document.createElement('a');
           a.href = `#whos-who-timeline-first-${chapterIdx}-${idx}`;
@@ -1748,7 +1813,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           a.dataset.characterId = item.characterId;
           a.setAttribute(
             'aria-label',
-            `First appearance of ${item.name} in ${item.passage.sectionTitle}`,
+            `First appearance of ${item.name} in ${item.passage.sectionTitle}${isAiItem ? ' (AI-generated)' : ''}`,
           );
           a.append(document.createTextNode(item.name));
           a.addEventListener('click', (event) => {
@@ -1767,6 +1832,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           });
 
           itemLi.append(a);
+          if (isAiItem) {
+            itemLi.append(createAiBadge(isAiChar ? 'character' : 'character merge'));
+          }
           ul.append(itemLi);
         }
 
@@ -1791,8 +1859,15 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
         for (let idx = 0; idx < chapter.mainSpeakers.length; idx += 1) {
           const speaker = chapter.mainSpeakers[idx]!;
+          const isAiChar = speaker.source === 'ai';
+          const isAiMerged = speaker.aiMerged === true;
+          const hasAiAttribution = speaker.hasAiAttribution === true;
+          const isAiSpeaker = isAiChar || isAiMerged || hasAiAttribution;
           const itemLi = document.createElement('li');
           itemLi.className = 'whos-who-relation-item';
+          if (isAiSpeaker) {
+            itemLi.dataset.aiSource = 'ai';
+          }
 
           const quoteWord = speaker.quoteCount === 1 ? 'quote' : 'quotes';
           const text = `${speaker.name} (${speaker.quoteCount} ${quoteWord})`;
@@ -1802,7 +1877,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           a.className = 'whos-who-relation-link';
           a.dataset.timelineKind = 'speaker';
           a.dataset.characterId = speaker.characterId;
-          a.setAttribute('aria-label', `${text} in ${speaker.passage.sectionTitle}`);
+          a.setAttribute(
+            'aria-label',
+            `${text} in ${speaker.passage.sectionTitle}${isAiSpeaker ? ' (AI-generated)' : ''}`,
+          );
           a.append(document.createTextNode(text));
           a.addEventListener('click', (event) => {
             event.preventDefault();
@@ -1820,6 +1898,17 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           });
 
           itemLi.append(a);
+          if (isAiSpeaker) {
+            itemLi.append(
+              createAiBadge(
+                hasAiAttribution
+                  ? 'speaker attribution'
+                  : isAiChar
+                    ? 'character'
+                    : 'character merge',
+              ),
+            );
+          }
           ul.append(itemLi);
         }
 

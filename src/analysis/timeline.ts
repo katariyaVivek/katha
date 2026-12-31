@@ -12,6 +12,7 @@ import type {
   AnalysisQuotationInput,
   DiscoveredCharacter,
   StoryAnalysisResult,
+  StoryItemSource,
   TextSpan,
 } from './types.ts';
 
@@ -25,6 +26,8 @@ export interface TimelineCharacterAppearance {
   readonly characterId: string;
   readonly name: string;
   readonly passage: TimelinePassageLocation;
+  readonly source?: StoryItemSource;
+  readonly aiMerged?: boolean;
 }
 
 export interface TimelineSpeaker {
@@ -32,6 +35,9 @@ export interface TimelineSpeaker {
   readonly name: string;
   readonly quoteCount: number;
   readonly passage: TimelinePassageLocation;
+  readonly source?: StoryItemSource;
+  readonly aiMerged?: boolean;
+  readonly hasAiAttribution?: boolean;
 }
 
 export interface TimelineEvent {
@@ -390,6 +396,7 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
     const sectionStart = sectionPrefixStarts[span.sectionIndex] ?? 0;
     const sectionLen = (prefixSections[span.sectionIndex] ?? '').length;
     const relOffset = Math.max(0, Math.min(ch.firstAppearanceOffset - sectionStart, sectionLen));
+    const aiMerged = (ch.aiMergedFrom?.length ?? 0) > 0;
     firstAppearancesBySpan[spanIdx]!.push({
       characterId: ch.id,
       name: ch.mainName,
@@ -398,6 +405,8 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
         characterOffset: relOffset,
         sectionTitle: span.title,
       },
+      ...(ch.source !== undefined ? { source: ch.source } : {}),
+      ...(aiMerged ? { aiMerged: true } : {}),
     });
   }
 
@@ -405,6 +414,9 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
   interface SpeakerAcc {
     readonly characterId: string;
     readonly name: string;
+    readonly source?: StoryItemSource;
+    readonly aiMerged?: boolean;
+    hasAiAttribution: boolean;
     count: number;
     firstQuoteOffset: number;
   }
@@ -427,6 +439,7 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
     const sectionStart = sectionPrefixStarts[span.sectionIndex] ?? 0;
     const sectionLen = (prefixSections[span.sectionIndex] ?? '').length;
     const relOffset = Math.max(0, Math.min(quoteOffset - sectionStart, sectionLen));
+    const isAiAttribution = attr.source === 'ai';
     const spanMap = speakerAccBySpan[spanIdx]!;
     const existing = spanMap.get(ch.id);
     if (existing) {
@@ -434,10 +447,17 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
       if (relOffset < existing.firstQuoteOffset) {
         existing.firstQuoteOffset = relOffset;
       }
+      if (isAiAttribution) {
+        existing.hasAiAttribution = true;
+      }
     } else {
+      const aiMerged = (ch.aiMergedFrom?.length ?? 0) > 0;
       spanMap.set(ch.id, {
         characterId: ch.id,
         name: ch.mainName,
+        ...(ch.source !== undefined ? { source: ch.source } : {}),
+        ...(aiMerged ? { aiMerged: true } : {}),
+        hasAiAttribution: isAiAttribution,
         count: 1,
         firstQuoteOffset: relOffset,
       });
@@ -468,6 +488,9 @@ export function buildStoryTimeline(input: BuildStoryTimelineInput): StoryTimelin
           characterOffset: s.firstQuoteOffset,
           sectionTitle: span.title,
         },
+        ...(s.source !== undefined ? { source: s.source } : {}),
+        ...(s.aiMerged ? { aiMerged: true } : {}),
+        ...(s.hasAiAttribution ? { hasAiAttribution: true } : {}),
       }));
 
     // Strictly causal character subset for scoring events in this chapter:

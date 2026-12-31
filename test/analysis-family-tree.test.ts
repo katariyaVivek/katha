@@ -5,6 +5,10 @@ import {
   extractCharacterSurname,
   type FamilyLink,
 } from '../src/analysis/index.ts';
+import {
+  buildWhosWhoFamilyTreeFromCharacters,
+  type WhosWhoCharacter,
+} from '../src/analysis/whos-who.ts';
 
 describe('src/analysis/family-tree.ts', () => {
   it('extracts surnames from full names and honorifics while ignoring bare given names', () => {
@@ -160,6 +164,96 @@ describe('src/analysis/family-tree.ts', () => {
     expect(family.links.some((l) => l.label.includes('uncle'))).toBe(true);
     expect(family.links.some((l) => l.label.includes('wife') || l.label.includes('husband'))).toBe(true);
     expect(family.links.some((l) => l.label.includes('cousin'))).toBe(true);
+  });
+
+  it('preserves AI provenance on family members and merged kinship links while keeping weak links unmarked', () => {
+    const tree = buildFamilyTree({
+      characters: [
+        { id: 'c1', mainName: 'Mr. Henry Vance', firstAppearanceOffset: 0, source: 'ai' },
+        { id: 'c2', mainName: 'Clara Vance', firstAppearanceOffset: 25, aiMergedFrom: ['Miss Vance'] },
+        { id: 'c3', mainName: 'Owen Vance', firstAppearanceOffset: 60, source: 'rules' },
+        { id: 'c4', mainName: 'Arthur Vance', firstAppearanceOffset: 100 },
+      ],
+      relations: [
+        // Rule-based forward + AI reverse -> merged pair bucket must preserve source: 'ai'
+        { sourceCharacterId: 'c1', targetCharacterId: 'c2', kind: 'explicit', label: 'father of', count: 1, evidenceOffset: 15, source: 'rules' },
+        { sourceCharacterId: 'c2', targetCharacterId: 'c1', kind: 'explicit', label: 'daughter of', count: 1, evidenceOffset: 18, source: 'ai' },
+        // AI forward + rule-based reverse -> merged pair bucket must also preserve source: 'ai'
+        { sourceCharacterId: 'c2', targetCharacterId: 'c3', kind: 'explicit', label: 'sister of', count: 1, evidenceOffset: 55, source: 'ai' },
+        { sourceCharacterId: 'c3', targetCharacterId: 'c2', kind: 'explicit', label: 'brother of', count: 1, evidenceOffset: 58, source: 'rules' },
+      ],
+    });
+
+    expect(tree.families).toHaveLength(1);
+    const fam = tree.families[0]!;
+    const memberById = new Map(fam.members.map((m) => [m.id, m]));
+
+    expect(memberById.get('c1')?.source).toBe('ai');
+    expect(memberById.get('c1')?.aiMerged).toBeUndefined();
+    expect(memberById.get('c2')?.source).toBeUndefined();
+    expect(memberById.get('c2')?.aiMerged).toBe(true);
+    expect(memberById.get('c3')?.source).toBe('rules');
+    expect(memberById.get('c3')?.aiMerged).toBeUndefined();
+    expect(memberById.get('c4')?.isWeakMember).toBe(true);
+    expect(memberById.get('c4')?.source).toBeUndefined();
+
+    const explicitLinks = fam.links.filter((l) => l.strength === 'explicit');
+    expect(explicitLinks).toHaveLength(2);
+    for (const link of explicitLinks) {
+      expect(link.source).toBe('ai');
+    }
+
+    const weakLinks = fam.links.filter((l) => l.strength === 'weak');
+    expect(weakLinks).toHaveLength(1);
+    expect(weakLinks[0]?.source).toBeUndefined();
+  });
+
+  it('forwards relation and character AI provenance through buildWhosWhoFamilyTreeFromCharacters', () => {
+    const passage = { sectionIndex: 0, characterOffset: 40, sectionTitle: 'Chapter 1' };
+    const chars: WhosWhoCharacter[] = [
+      {
+        id: 'c1',
+        mainName: 'Mr. Henry Vance',
+        aliases: [],
+        source: 'ai',
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 60,
+        mentionCount: 3,
+        firstAppearance: passage,
+        lastAppearance: passage,
+        relations: [
+          {
+            targetCharacterId: 'c2',
+            targetName: 'Clara Vance',
+            kind: 'explicit',
+            label: 'father of',
+            count: 1,
+            evidenceOffset: 40,
+            passage,
+            source: 'ai',
+          },
+        ],
+      },
+      {
+        id: 'c2',
+        mainName: 'Clara Vance',
+        aliases: ['Miss Vance'],
+        aiMergedFrom: ['Miss Vance'],
+        firstAppearanceOffset: 20,
+        lastAppearanceOffset: 80,
+        mentionCount: 4,
+        firstAppearance: passage,
+        lastAppearance: passage,
+      },
+    ];
+
+    const tree = buildWhosWhoFamilyTreeFromCharacters(chars);
+    expect(tree.families).toHaveLength(1);
+    const fam = tree.families[0]!;
+    expect(fam.members.find((m) => m.id === 'c1')?.source).toBe('ai');
+    expect(fam.members.find((m) => m.id === 'c2')?.aiMerged).toBe(true);
+    expect(fam.links).toHaveLength(1);
+    expect(fam.links[0]?.source).toBe('ai');
   });
 });
 
