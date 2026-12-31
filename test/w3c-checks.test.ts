@@ -3790,6 +3790,7 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       onSetViewportSize?: (size: { width: number; height: number }) => void;
       onScreenshot?: () => Buffer;
       onToggleSpread?: (side: 'left' | 'right') => boolean;
+      onWaitForTimeout?: (ms: number) => void;
     }
 
     function makeHardenedPage(opts: HardenedMockPageOpts) {
@@ -3797,6 +3798,9 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       const viewportHistory: Array<{ width: number; height: number }> = [];
       return {
         viewportHistory,
+        waitForTimeout: async (ms: number) => {
+          opts.onWaitForTimeout?.(ms);
+        },
         locator: (selector: string) => ({
           isVisible: async () => selector === '#reader-view',
           textContent: async () => (selector === '#section-indicator' ? (opts.getSectionIndicator?.() ?? '') : ''),
@@ -3861,12 +3865,14 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
       };
     }
 
-    it('checkPkgFlowPaginated (lay-pkg-flow-paginated) passes when PageDown advances and shifts horizontally, and fails if PageDown stalls', async () => {
+    it('checkPkgFlowPaginated (lay-pkg-flow-paginated) passes when PageDown advances and shifts horizontally, waits past post-turn cooldown, and fails if PageDown stalls', async () => {
       const check = await getCheck('lay-pkg-flow-paginated');
 
-      const buildPage = (stalls: boolean) => {
+      const buildPage = (mode: 'pass' | 'drop-once' | 'stalls') => {
         let section = 1;
         let chapter2X = 283;
+        let chapter2Presses = 0;
+        const waitedMs: number[] = [];
         const f1 = makeHardenedFrame({
           url: 'blob:http://127.0.0.1/content_001.xhtml',
           text: 'Paginated Flow',
@@ -3879,22 +3885,38 @@ describe('hardened W3C checks in scripts/w3c-checks.mjs', () => {
           getColWidth: () => '660px',
           getBox: () => ({ x: chapter2X, y: 138, width: 4999, height: 552 }),
         });
-        return makeHardenedPage({
+        const page = makeHardenedPage({
           getEngineTag: () => 'foliate-paginator',
           getFlow: () => 'paginated',
           getLayoutSelect: () => 'paginated',
           getSectionIndicator: () => `Section ${section} of 4`,
           getFrames: () => [section === 1 ? f1 : f2],
+          onWaitForTimeout: (ms) => {
+            waitedMs.push(ms);
+          },
           onKeyPress: (key) => {
-            if (key !== 'PageDown' || stalls) return;
-            if (section === 1) section = 2;
-            else chapter2X -= 715;
+            if (key !== 'PageDown' || mode === 'stalls') return;
+            if (section === 1) {
+              section = 2;
+              return;
+            }
+            chapter2Presses += 1;
+            if (mode === 'drop-once' && chapter2Presses === 1) return;
+            chapter2X -= 715;
           },
         });
+        return { page, waitedMs };
       };
 
-      expect((await check.run({ page: buildPage(false) })).pass).toBe(true);
-      expect((await check.run({ page: buildPage(true) })).pass).toBe(false);
+      const passRun = buildPage('pass');
+      expect((await check.run({ page: passRun.page })).pass).toBe(true);
+      expect(passRun.waitedMs.some((ms) => ms >= 100)).toBe(true);
+
+      const dropOnceRun = buildPage('drop-once');
+      expect((await check.run({ page: dropOnceRun.page })).pass).toBe(true);
+
+      const stallRun = buildPage('stalls');
+      expect((await check.run({ page: stallRun.page })).pass).toBe(false);
     }, 15_000);
 
     it('checkPkgFlowScrolledDoc (lay-pkg-flow-scrolled-doc) passes on #next-section + PageDown vertical scroll (> 20px) and fails if scroll stalls', async () => {

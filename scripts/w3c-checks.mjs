@@ -5603,17 +5603,33 @@ async function checkPkgFlowPaginated(ctx) {
         detail: 'Paginated next chapter did not finish loading and columnizing after PageDown',
       };
     }
-    const chapter2InitialX = chapter2Ready.x;
-    await ctx.page.locator('#reader-viewport').focus();
-    await ctx.page.keyboard.press('PageDown');
-    const horizontalShift = await pollUntil(async () => {
-      const box = await firstPageTurn.frame
-        .frameElement()
-        .then((el) => el.boundingBox())
-        .catch(() => null);
-      if (!box || box.width <= 0 || box.height <= 0) return null;
-      return box.x < chapter2InitialX - 20 ? chapter2InitialX - box.x : null;
-    }, 3000);
+    // foliate-paginator holds an internal 100ms #locked cooldown after a cross-section
+    // turn (#turnPage -> await wait(100)), even after the next chapter has loaded and
+    // columnized. Wait past that cooldown and re-measure before pressing PageDown.
+    if (typeof ctx.page.waitForTimeout === 'function') {
+      await ctx.page.waitForTimeout(200);
+    }
+    const settledChapter2Box = await firstPageTurn.frame
+      .frameElement()
+      .then((el) => el.boundingBox())
+      .catch(() => null);
+    const chapter2InitialX =
+      settledChapter2Box && settledChapter2Box.width > 0 && settledChapter2Box.height > 0
+        ? settledChapter2Box.x
+        : chapter2Ready.x;
+    let horizontalShift = null;
+    for (let attempt = 0; attempt < 3 && horizontalShift === null; attempt += 1) {
+      await ctx.page.locator('#reader-viewport').focus();
+      await ctx.page.keyboard.press('PageDown');
+      horizontalShift = await pollUntil(async () => {
+        const box = await firstPageTurn.frame
+          .frameElement()
+          .then((el) => el.boundingBox())
+          .catch(() => null);
+        if (!box || box.width <= 0 || box.height <= 0) return null;
+        return box.x < chapter2InitialX - 20 ? chapter2InitialX - box.x : null;
+      }, 1000);
+    }
     if (horizontalShift === null) {
       return {
         pass: false,
