@@ -2504,6 +2504,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         .join('\n');
 
       if (renderedSignature === nextSignature) {
+        if (characters.length === 0 && currentTimeline.chapters.length > 0) {
+          renderTimelineView({ chapters: [] });
+        }
         syncActiveRows();
         return;
       }
@@ -2657,6 +2660,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         mapSvg.replaceChildren();
         mapList.replaceChildren();
         renderFamilyView({ families: [] });
+        renderTimelineView({ chapters: [] });
         syncPanelVisibility();
         if (focusedTarget && !root.hidden) {
           heading.focus();

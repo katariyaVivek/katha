@@ -3982,6 +3982,479 @@ describe('initKathaApp search coordination', () => {
     }
   });
 
+  it('treats IndexedDB cache records without timeline as cache misses, invokes the worker, and syncs the recomputed timeline', async () => {
+    setupControllerDom();
+    whosWhoPanelMock.setCharacters.mockClear();
+    whosWhoPanelMock.setTimeline.mockClear();
+
+    const originalWorker = globalThis.Worker;
+    const ch0Text = 'Mira Solis greeted her brother Rowan Solis at the harbor pier.';
+    const cachedCharacters = [
+      {
+        id: 'char-mira',
+        mainName: 'Mira Solis',
+        aliases: ['Mira'],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 10,
+        mentionCount: 2,
+        speakingLineCount: 1,
+        totalRelationCount: 0,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+      },
+    ];
+    const recomputedTimeline = {
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          firstAppearances: [
+            {
+              characterId: 'char-mira',
+              name: 'Mira Solis',
+              passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+            },
+          ],
+          mainSpeakers: [],
+          events: [
+            {
+              text: ch0Text,
+              passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const workerPostMessage = vi.fn();
+    class FakeWorker {
+      private listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
+      addEventListener = vi.fn((type: string, listener: (event: { data: unknown }) => void) => {
+        const list = this.listeners.get(type) ?? [];
+        list.push(listener);
+        this.listeners.set(type, list);
+      });
+      postMessage = vi.fn((payload: { requestId: number }) => {
+        workerPostMessage(payload);
+        const messageListeners = this.listeners.get('message') ?? [];
+        for (const listener of messageListeners) {
+          listener({
+            data: {
+              requestId: payload.requestId,
+              result: { characters: [], mentions: [], relations: [] },
+              characters: cachedCharacters,
+              familyTree: { families: [] },
+              timeline: recomputedTimeline,
+            },
+          });
+        }
+      });
+      terminate = vi.fn();
+    }
+    globalThis.Worker = FakeWorker as unknown as typeof Worker;
+
+    try {
+      const session = {
+        metadata: { title: 'Harbor Watch', authors: ['Mira Solis'] },
+        sections: [{ index: 0, title: 'Chapter 1', href: 'ch1.xhtml' }],
+        toc: [],
+        sectionCount: 1,
+        supportsLayoutSwitching: true,
+        currentLayout: () => 'paginated' as const,
+        typography: DEFAULT_READING_TYPOGRAPHY,
+        currentPosition: () => ({
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          characterOffset: ch0Text.length,
+          sectionFraction: 1,
+          atStart: false,
+          atEnd: true,
+        }),
+        goToSection: vi.fn(async () => ({
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          characterOffset: ch0Text.length,
+          sectionFraction: 1,
+          atStart: false,
+          atEnd: true,
+        })),
+        goToHref: vi.fn(async () => null),
+        nextSection: vi.fn(async () => null),
+        prevSection: vi.fn(async () => null),
+        nextPage: vi.fn(async () => null),
+        prevPage: vi.fn(async () => null),
+        setLayout: vi.fn(async () => {}),
+        setTypography: vi.fn(),
+        clearSearchHighlights: vi.fn(),
+        setCharacterNames: vi.fn(),
+        onPositionChange: vi.fn(() => () => {}),
+        onContentKeydown: vi.fn(() => () => {}),
+        readPrefixText: vi.fn(async () => ({ text: ch0Text, sections: [ch0Text] })),
+        close: vi.fn(async () => {}),
+      } as unknown as BookSession;
+
+      const renderer: BookRenderer = {
+        engineName: 'foliate-js',
+        open: vi.fn(async () => session),
+      };
+      createBookRendererMock.mockReturnValue(renderer);
+
+      // Cached entry matches version & textLength, but omits timeline (as after 64 KiB overflow)
+      const getStoryAnalysis = vi.fn(async () => ({
+        key: `book-no-timeline:0:${ch0Text.length}`,
+        bookId: 'book-no-timeline',
+        sectionIndex: 0,
+        characterOffset: ch0Text.length,
+        textLength: ch0Text.length,
+        analysisVersion: ANALYSIS_CACHE_VERSION,
+        characters: cachedCharacters,
+        timeline: undefined,
+        updatedAt: 1000,
+      }));
+
+      const bookMetadata = {
+        id: 'book-no-timeline',
+        title: 'Harbor Watch',
+        authors: ['Mira Solis'],
+        fileName: 'harbor.epub',
+        byteSize: 1024,
+        addedAt: 1000,
+        lastOpenedAt: 1000,
+      };
+      const store = {
+        listBooks: vi.fn(async () => [bookMetadata]),
+        getBook: vi.fn(async () => ({ metadata: bookMetadata, data: new ArrayBuffer(16) })),
+        saveBook: vi.fn(),
+        deleteBook: vi.fn(),
+        touchBook: vi.fn(async () => {}),
+        listBookmarks: vi.fn(async () => []),
+        listHighlights: vi.fn(async () => []),
+        listIllustrations: vi.fn(async () => []),
+        getStoryAnalysis,
+        saveStoryAnalysis: vi.fn(async () => {}),
+      } as unknown as LibraryStore;
+
+      const positionStore = {
+        reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+        getPosition: vi.fn(async () => ({
+          bookId: 'book-no-timeline',
+          sectionIndex: 0,
+          characterOffset: ch0Text.length,
+          updatedAt: 1000,
+        })),
+        savePosition: vi.fn(async () => {}),
+        setActiveBook: vi.fn(async () => {}),
+        removeBookPosition: vi.fn(async () => {}),
+      } as unknown as ReadingPositionStore;
+
+      const { initKathaApp } = await import('./app-controller');
+      initKathaApp({ store, positionStore });
+      await vi.waitFor(() => {
+        expect(capturedLibraryHandlers).toBeDefined();
+      });
+
+      capturedLibraryHandlers!.onReadBook('book-no-timeline');
+      await vi.waitFor(() => {
+        expect(shownSessions.length).toBeGreaterThan(0);
+      });
+
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+
+      await vi.waitFor(() => {
+        expect(workerPostMessage).toHaveBeenCalledTimes(1);
+        expect(whosWhoPanelMock.setTimeline).toHaveBeenCalledWith(recomputedTimeline);
+      });
+    } finally {
+      globalThis.Worker = originalWorker;
+    }
+  });
+
+  it('replaces future timeline chapters when navigating backward to an earlier chapter whose cached record lacks timeline', async () => {
+    setupControllerDom();
+    whosWhoPanelMock.setCharacters.mockClear();
+    whosWhoPanelMock.setTimeline.mockClear();
+
+    const originalWorker = globalThis.Worker;
+    const ch0Text = 'Mira Solis arrived at the harbor pier at dawn.';
+    const ch1Text = 'Corbin Vane revealed the secret map in Chapter 2.';
+    const prefix0Text = ch0Text;
+    const prefix1Text = `${ch0Text}\n${ch1Text}`;
+
+    const ch0Characters = [
+      {
+        id: 'char-mira',
+        mainName: 'Mira Solis',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 10,
+        mentionCount: 1,
+        firstAppearance: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+      },
+    ];
+    const ch1Characters = [
+      ...ch0Characters,
+      {
+        id: 'char-corbin',
+        mainName: 'Corbin Vane',
+        aliases: [],
+        firstAppearanceOffset: ch0Text.length + 1,
+        lastAppearanceOffset: ch0Text.length + 12,
+        mentionCount: 1,
+        firstAppearance: { sectionIndex: 1, characterOffset: 0, sectionTitle: 'Chapter 2' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 11, sectionTitle: 'Chapter 2' },
+      },
+    ];
+
+    const ch0Timeline = {
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1',
+          firstAppearances: [
+            {
+              characterId: 'char-mira',
+              name: 'Mira Solis',
+              passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+            },
+          ],
+          mainSpeakers: [],
+          events: [
+            {
+              text: ch0Text,
+              passage: { sectionIndex: 0, characterOffset: 0, sectionTitle: 'Chapter 1' },
+            },
+          ],
+        },
+      ],
+    };
+    const ch1Timeline = {
+      chapters: [
+        ...ch0Timeline.chapters,
+        {
+          sectionIndex: 1,
+          sectionTitle: 'Chapter 2',
+          firstAppearances: [
+            {
+              characterId: 'char-corbin',
+              name: 'Corbin Vane',
+              passage: { sectionIndex: 1, characterOffset: 0, sectionTitle: 'Chapter 2' },
+            },
+          ],
+          mainSpeakers: [],
+          events: [
+            {
+              text: ch1Text,
+              passage: { sectionIndex: 1, characterOffset: 0, sectionTitle: 'Chapter 2' },
+            },
+          ],
+        },
+      ],
+    };
+
+    const workerPostMessage = vi.fn();
+    class FakeWorker {
+      private listeners = new Map<string, Array<(event: { data: unknown }) => void>>();
+      addEventListener = vi.fn((type: string, listener: (event: { data: unknown }) => void) => {
+        const list = this.listeners.get(type) ?? [];
+        list.push(listener);
+        this.listeners.set(type, list);
+      });
+      postMessage = vi.fn((payload: { requestId: number; prefixSections?: readonly string[] }) => {
+        workerPostMessage(payload);
+        const isCh0Only = (payload.prefixSections?.length ?? 0) === 1;
+        const messageListeners = this.listeners.get('message') ?? [];
+        for (const listener of messageListeners) {
+          listener({
+            data: {
+              requestId: payload.requestId,
+              result: { characters: [], mentions: [], relations: [] },
+              characters: isCh0Only ? ch0Characters : ch1Characters,
+              familyTree: { families: [] },
+              timeline: isCh0Only ? ch0Timeline : ch1Timeline,
+            },
+          });
+        }
+      });
+      terminate = vi.fn();
+    }
+    globalThis.Worker = FakeWorker as unknown as typeof Worker;
+
+    try {
+      let currentPos = {
+        sectionIndex: 1,
+        sectionTitle: 'Chapter 2',
+        characterOffset: ch1Text.length,
+        sectionFraction: 1,
+        atStart: false,
+        atEnd: true,
+      };
+      const positionListeners: Array<(pos: typeof currentPos) => void> = [];
+
+      const session = {
+        metadata: { title: 'Harbor Watch', authors: ['Mira Solis'] },
+        sections: [
+          { index: 0, title: 'Chapter 1', href: 'ch1.xhtml' },
+          { index: 1, title: 'Chapter 2', href: 'ch2.xhtml' },
+        ],
+        toc: [],
+        sectionCount: 2,
+        supportsLayoutSwitching: true,
+        currentLayout: () => 'paginated' as const,
+        typography: DEFAULT_READING_TYPOGRAPHY,
+        currentPosition: () => currentPos,
+        goToSection: vi.fn(async (idx: number) => {
+          currentPos = {
+            sectionIndex: idx,
+            sectionTitle: idx === 0 ? 'Chapter 1' : 'Chapter 2',
+            characterOffset: idx === 0 ? ch0Text.length : ch1Text.length,
+            sectionFraction: 1,
+            atStart: idx === 0,
+            atEnd: idx === 1,
+          };
+          for (const listener of positionListeners) {
+            listener(currentPos);
+          }
+          return currentPos;
+        }),
+        goToHref: vi.fn(async () => {
+          currentPos = {
+            sectionIndex: 0,
+            sectionTitle: 'Chapter 1',
+            characterOffset: ch0Text.length,
+            sectionFraction: 1,
+            atStart: true,
+            atEnd: false,
+          };
+          return currentPos;
+        }),
+        nextSection: vi.fn(async () => null),
+        prevSection: vi.fn(async () => null),
+        nextPage: vi.fn(async () => null),
+        prevPage: vi.fn(async () => null),
+        setLayout: vi.fn(async () => {}),
+        setTypography: vi.fn(),
+        clearSearchHighlights: vi.fn(),
+        setCharacterNames: vi.fn(),
+        onPositionChange: vi.fn((listener: (pos: typeof currentPos) => void) => {
+          positionListeners.push(listener);
+          return () => {};
+        }),
+        onContentKeydown: vi.fn(() => () => {}),
+        readPrefixText: vi.fn(async ({ sectionIndex }: { sectionIndex: number }) =>
+          sectionIndex === 0
+            ? { text: prefix0Text, sections: [ch0Text] }
+            : { text: prefix1Text, sections: [ch0Text, ch1Text] },
+        ),
+        close: vi.fn(async () => {}),
+      } as unknown as BookSession;
+
+      const renderer: BookRenderer = {
+        engineName: 'foliate-js',
+        open: vi.fn(async () => session),
+      };
+      createBookRendererMock.mockReturnValue(renderer);
+
+      // Chapter 2 has a full cached record with timeline; Chapter 1 has a partial cached record missing timeline
+      const getStoryAnalysis = vi.fn(async (_bookId: string, sectionIndex: number, offset: number) => {
+        if (sectionIndex === 1) {
+          return {
+            key: `book-back-nav:1:${offset}`,
+            bookId: 'book-back-nav',
+            sectionIndex: 1,
+            characterOffset: offset,
+            textLength: prefix1Text.length,
+            analysisVersion: ANALYSIS_CACHE_VERSION,
+            characters: ch1Characters,
+            timeline: ch1Timeline,
+            updatedAt: 2000,
+          };
+        }
+        return {
+          key: `book-back-nav:0:${offset}`,
+          bookId: 'book-back-nav',
+          sectionIndex: 0,
+          characterOffset: offset,
+          textLength: prefix0Text.length,
+          analysisVersion: ANALYSIS_CACHE_VERSION,
+          characters: ch0Characters,
+          timeline: undefined,
+          updatedAt: 1000,
+        };
+      });
+
+      const bookMetadata = {
+        id: 'book-back-nav',
+        title: 'Harbor Watch',
+        authors: ['Mira Solis'],
+        fileName: 'harbor.epub',
+        byteSize: 1024,
+        addedAt: 1000,
+        lastOpenedAt: 1000,
+      };
+      const store = {
+        listBooks: vi.fn(async () => [bookMetadata]),
+        getBook: vi.fn(async () => ({ metadata: bookMetadata, data: new ArrayBuffer(16) })),
+        saveBook: vi.fn(),
+        deleteBook: vi.fn(),
+        touchBook: vi.fn(async () => {}),
+        listBookmarks: vi.fn(async () => []),
+        listHighlights: vi.fn(async () => []),
+        listIllustrations: vi.fn(async () => []),
+        getStoryAnalysis,
+        saveStoryAnalysis: vi.fn(async () => {}),
+      } as unknown as LibraryStore;
+
+      const positionStore = {
+        reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+        getPosition: vi.fn(async () => ({
+          bookId: 'book-back-nav',
+          sectionIndex: 1,
+          characterOffset: ch1Text.length,
+          updatedAt: 2000,
+        })),
+        savePosition: vi.fn(async () => {}),
+        setActiveBook: vi.fn(async () => {}),
+        removeBookPosition: vi.fn(async () => {}),
+      } as unknown as ReadingPositionStore;
+
+      const { initKathaApp } = await import('./app-controller');
+      initKathaApp({ store, positionStore });
+      await vi.waitFor(() => {
+        expect(capturedLibraryHandlers).toBeDefined();
+      });
+
+      capturedLibraryHandlers!.onReadBook('book-back-nav');
+      await vi.waitFor(() => {
+        expect(shownSessions.length).toBeGreaterThan(0);
+      });
+
+      // Open Who's Who at Chapter 2 -> cache hit with both Chapter 1 & Chapter 2
+      whosWhoOpenState = true;
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+      await vi.waitFor(() => {
+        expect(whosWhoPanelMock.setTimeline).toHaveBeenCalledWith(ch1Timeline);
+      });
+      expect(workerPostMessage).not.toHaveBeenCalled();
+
+      // Jump backward to Chapter 1 whose cached entry omits timeline -> must recompute and replace timeline
+      whosWhoPanelMock.setTimeline.mockClear();
+      capturedReaderHandlers!.onSelectTocItem({ label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] });
+
+      await vi.waitFor(() => {
+        expect(workerPostMessage).toHaveBeenCalledTimes(1);
+        expect(whosWhoPanelMock.setTimeline).toHaveBeenCalledWith(ch0Timeline);
+      });
+      const lastTimelineArg = whosWhoPanelMock.setTimeline.mock.calls.at(-1)?.[0] as {
+        chapters: readonly { sectionIndex: number }[];
+      };
+      expect(lastTimelineArg.chapters.map((c) => c.sectionIndex)).toEqual([0]);
+    } finally {
+      globalThis.Worker = originalWorker;
+    }
+  });
+
   it('aborts in-flight AI analysis and blocks stale cache writes on disable or key removal even when Who’s who is closed', async () => {
     setupControllerDom();
     whosWhoOpenState = true;
