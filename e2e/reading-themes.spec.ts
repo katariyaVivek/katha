@@ -2,7 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { checkAccessibility, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
-import { openMoreMenu, openReadingSettings } from './toolbar-helpers';
+import { openMoreMenu, openReadingSettings, selectReadingLayout } from './toolbar-helpers';
 
 function createReflowableThemeEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -1281,6 +1281,184 @@ p { color: #666666; }`;
       guard.assertNoBlockedRequests();
     } finally {
       await context.close();
+    }
+  });
+
+  test('hides quiet status banner border in forced-colors mode without layout shift or losing live-region text', async ({
+    browser,
+  }) => {
+    const paragraphs = Array.from(
+      { length: 40 },
+      (_, idx) =>
+        `<p>Paragraph ${idx + 1}: Warm lantern light spilled across the cobblestones as the tide began to turn along the harbor wall.</p>`,
+    ).join('\n    ');
+    const multiPageEpub = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      {
+        name: 'META-INF/container.xml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+        method: ZIP_METHOD_DEFLATE,
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-1111-4222-8333-dddddddddddd</dc:identifier>
+    <dc:title>Harbor Tide</dc:title>
+    <dc:creator>Clara North</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`,
+        method: ZIP_METHOD_DEFLATE,
+      },
+      {
+        name: 'OEBPS/nav.xhtml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol><li><a href="chapter1.xhtml">Chapter 1: The Harbor</a></li></ol>
+    </nav>
+  </body>
+</html>`,
+        method: ZIP_METHOD_DEFLATE,
+      },
+      {
+        name: 'OEBPS/chapter1.xhtml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: The Harbor</h1>
+    ${paragraphs}
+  </body>
+</html>`,
+        method: ZIP_METHOD_DEFLATE,
+      },
+    ]);
+
+    for (const colorScheme of ['dark', 'light'] as const) {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        forcedColors: 'active',
+        colorScheme,
+      });
+      const guard = await installOfflineGuard(context);
+      const page = await context.newPage();
+
+      try {
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'harbor-tide.epub',
+          mimeType: 'application/epub+zip',
+          buffer: multiPageEpub,
+        });
+
+        await expect(page.getByRole('heading', { level: 1, name: 'Harbor Tide' })).toBeVisible();
+        await waitForChapterFrameWithText(page, 'Paragraph 1: Warm lantern light');
+        await expect(page.locator('#status-region')).toContainText(
+          'Opened "Harbor Tide" and saved to your library.',
+        );
+
+        await selectReadingLayout(page, 'paginated');
+        await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+        await expect(page.locator('#next-section')).toBeEnabled();
+
+        // Trigger a visible status banner via Bookmark toggle
+        await page.locator('#bookmark-toggle').click();
+        const statusBar = page.locator('#status-bar');
+        const statusRegion = page.locator('#status-region');
+        await expect(statusBar).toBeVisible();
+        await expect(statusBar).not.toHaveClass(/\bis-quiet\b/);
+        await expect(statusRegion).toContainText(/bookmark/i);
+
+        const visibleMetrics = await page.evaluate(() => {
+          const probe = document.createElement('div');
+          probe.style.backgroundColor = 'Canvas';
+          probe.style.color = 'CanvasText';
+          document.body.appendChild(probe);
+          const probeCs = getComputedStyle(probe);
+          const canvas = probeCs.backgroundColor;
+          const canvasText = probeCs.color;
+          probe.remove();
+
+          const bar = document.getElementById('status-bar')!;
+          const cs = getComputedStyle(bar);
+          const rect = bar.getBoundingClientRect();
+          return {
+            canvas,
+            canvasText,
+            height: rect.height,
+            borderTopColor: cs.borderTopColor,
+            borderTopWidth: cs.borderTopWidth,
+          };
+        });
+
+        expect(visibleMetrics.canvas).not.toBe(visibleMetrics.canvasText);
+        expect(visibleMetrics.borderTopWidth).toBe('2px');
+        expect(visibleMetrics.borderTopColor).toBe(visibleMetrics.canvasText);
+        expect(visibleMetrics.height).toBeGreaterThan(0);
+
+        // Turn the page so the status banner transitions to .is-quiet
+        await page.locator('#next-section').click();
+        await expect(statusBar).toHaveClass(/\bis-quiet\b/);
+        await expect(statusRegion).not.toHaveText('');
+
+        const quietMetrics = await page.evaluate(() => {
+          const bar = document.getElementById('status-bar')!;
+          const region = document.getElementById('status-region')!;
+          const cs = getComputedStyle(bar);
+          const regionCs = getComputedStyle(region);
+          const rect = bar.getBoundingClientRect();
+          return {
+            hidden: bar.hidden,
+            display: cs.display,
+            visibility: cs.visibility,
+            height: rect.height,
+            backgroundColor: cs.backgroundColor,
+            borderTopColor: cs.borderTopColor,
+            borderRightColor: cs.borderRightColor,
+            borderBottomColor: cs.borderBottomColor,
+            borderLeftColor: cs.borderLeftColor,
+            borderTopWidth: cs.borderTopWidth,
+            regionOpacity: regionCs.opacity,
+            regionText: region.textContent?.trim() ?? '',
+          };
+        });
+
+        expect(quietMetrics.hidden).toBe(false);
+        expect(quietMetrics.display).not.toBe('none');
+        expect(quietMetrics.visibility).not.toBe('hidden');
+        expect(Math.abs(quietMetrics.height - visibleMetrics.height)).toBeLessThanOrEqual(0.5);
+        expect(quietMetrics.borderTopWidth).toBe('2px');
+        expect(quietMetrics.backgroundColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.borderTopColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.borderRightColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.borderBottomColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.borderLeftColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.regionOpacity).toBe('0');
+        expect(quietMetrics.regionText.length).toBeGreaterThan(0);
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
     }
   });
 });
