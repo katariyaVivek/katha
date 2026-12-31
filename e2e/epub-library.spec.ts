@@ -304,7 +304,7 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await expect(nextButton).toBeFocused();
   });
 
-  test('retargets skip link to reader viewport in reader view and suppresses full-page outline on main#app', async ({
+  test('retargets skip link to reader viewport in reader view and shows inset focus-visible outline on main#app', async ({
     page,
   }) => {
     await page.goto('/');
@@ -315,18 +315,32 @@ test.describe('EPUB reader and IndexedDB library', () => {
 
     await expect(skipLink).toHaveAttribute('href', '#app');
 
-    // Activating the skip link in library view focuses main#app without drawing a full-page outline
+    // Activating the skip link in library view focuses main#app with an inset focus-visible ring
     await page.keyboard.press('Tab');
     await expect(skipLink).toBeFocused();
     await page.keyboard.press('Enter');
     await expect(main).toBeFocused();
-    const libraryMainOutline = await main.evaluate((el) => getComputedStyle(el).outlineStyle);
-    expect(libraryMainOutline).toBe('none');
+    const libraryMainFocus = await main.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        outlineStyle: style.outlineStyle,
+        outlineOffset: parseFloat(style.outlineOffset) || 0,
+      };
+    });
+    expect(libraryMainFocus.outlineStyle).toBe('solid');
+    expect(libraryMainFocus.outlineOffset).toBeLessThan(0);
 
-    // Forced-colors mode also keeps main#app outline suppressed
+    // Forced-colors mode also shows the inset focus-visible outline on main#app
     await page.emulateMedia({ forcedColors: 'active' });
-    const forcedColorsMainOutline = await main.evaluate((el) => getComputedStyle(el).outlineStyle);
-    expect(forcedColorsMainOutline).toBe('none');
+    const forcedColorsMainFocus = await main.evaluate((el) => {
+      const style = getComputedStyle(el);
+      return {
+        outlineStyle: style.outlineStyle,
+        outlineOffset: parseFloat(style.outlineOffset) || 0,
+      };
+    });
+    expect(forcedColorsMainFocus.outlineStyle).toBe('solid');
+    expect(forcedColorsMainFocus.outlineOffset).toBeLessThan(0);
     await page.emulateMedia({ forcedColors: 'none' });
 
     // Open an EPUB and verify skip link retargets to #reader-viewport
@@ -340,8 +354,8 @@ test.describe('EPUB reader and IndexedDB library', () => {
     await waitForChapterFrameWithText(page, 'The harbor bells rang softly across the water at dusk.');
     await expect(skipLink).toHaveAttribute('href', '#reader-viewport');
 
-    // Programmatic focus on main#app in reader view does not draw a full-page outline
-    await main.focus();
+    // Pointer focus on main#app in reader view suppresses stray outline
+    await main.click({ position: { x: 4, y: 4 } });
     await expect(main).toBeFocused();
     const readerMainOutline = await main.evaluate((el) => getComputedStyle(el).outlineStyle);
     expect(readerMainOutline).toBe('none');
