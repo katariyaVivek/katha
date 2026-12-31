@@ -1388,3 +1388,375 @@ describe('sequential multi-chapter merge preservation', () => {
     ).toBe(false);
   });
 });
+
+describe('AI-scoped relation corrections', () => {
+  const prefixText =
+    'Clara Vance and Captain Rowan stood beside the pier while Julian Novak watched the harbor.';
+
+  const makeCharacters = () => [
+    {
+      id: 'char-clara',
+      mainName: 'Clara Vance',
+      aliases: ['Clara'],
+      firstAppearanceOffset: 0,
+      lastAppearanceOffset: 100,
+      mentionCount: 4,
+    },
+    {
+      id: 'char-rowan',
+      mainName: 'Captain Rowan',
+      aliases: ['Rowan'],
+      firstAppearanceOffset: 20,
+      lastAppearanceOffset: 100,
+      mentionCount: 4,
+    },
+    {
+      id: 'char-julian',
+      mainName: 'Julian Novak',
+      aliases: ['Julian'],
+      firstAppearanceOffset: 40,
+      lastAppearanceOffset: 100,
+      mentionCount: 2,
+    },
+  ];
+
+  it('applies remove and edit corrections only to AI-sourced relations while preserving rule-based kinship relations for the same pair', () => {
+    const ruleResult = {
+      characters: makeCharacters(),
+      quotations: [
+        {
+          quoteId: 'q1',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'high' as const,
+        },
+        {
+          quoteId: 'q2',
+          speaker: null,
+          characterId: null,
+        },
+      ],
+      relations: [
+        {
+          sourceCharacterId: 'char-clara',
+          targetCharacterId: 'char-rowan',
+          kind: 'explicit' as const,
+          label: 'sister of',
+          count: 1,
+          evidenceOffset: 5,
+          source: 'rules' as const,
+        },
+        {
+          sourceCharacterId: 'char-rowan',
+          targetCharacterId: 'char-clara',
+          kind: 'explicit' as const,
+          label: 'brother of',
+          count: 1,
+          evidenceOffset: 5,
+        },
+      ],
+    };
+
+    const quotations = [
+      { id: 'q1', text: 'Check the lantern.', spans: [{ start: 10, end: 28 }] },
+      { id: 'q2', text: 'The fog is lifting.', spans: [{ start: 35, end: 54 }] },
+    ];
+
+    const aiResponse = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'q2',
+          speaker: 'Captain Rowan',
+          characterId: 'char-rowan',
+          confidence: 'medium',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [],
+    });
+
+    const pairKey = buildAiRelationCorrectionKey('char-clara', 'char-rowan');
+
+    // Remove correction drops AI talks-to links but keeps rule-based kinship links intact
+    const removed = mergeAiAnalysisWithRules(ruleResult, aiResponse, {
+      prefixText,
+      quotations,
+      corrections: {
+        ...EMPTY_AI_BOOK_CORRECTIONS,
+        relations: { [pairKey]: { action: 'remove' } },
+      },
+    });
+
+    const removedRels = removed.relations ?? [];
+    expect(removedRels.some((r) => r.kind === 'talks-to')).toBe(false);
+    expect(removedRels.some((r) => r.source === 'ai')).toBe(false);
+    expect(
+      removedRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'sister of', source: 'rules' });
+    expect(
+      removedRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-rowan' &&
+          r.targetCharacterId === 'char-clara' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'brother of', source: 'rules' });
+
+    // Edit correction rewrites only the AI talks-to links to source: 'user' and leaves rule kinship unchanged
+    const edited = mergeAiAnalysisWithRules(ruleResult, aiResponse, {
+      prefixText,
+      quotations,
+      corrections: {
+        ...EMPTY_AI_BOOK_CORRECTIONS,
+        relations: { [pairKey]: { action: 'edit', label: '  co-captains with  ' } },
+      },
+    });
+
+    const editedRels = edited.relations ?? [];
+    const editedTalks = editedRels.filter((r) => r.kind === 'talks-to');
+    expect(editedTalks).toHaveLength(2);
+    for (const rel of editedTalks) {
+      expect(rel.label).toBe('co-captains with');
+      expect(rel.source).toBe('user');
+    }
+    expect(
+      editedRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'sister of', source: 'rules' });
+    expect(
+      editedRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-rowan' &&
+          r.targetCharacterId === 'char-clara' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'brother of', source: 'rules' });
+  });
+
+  it('allows removing an AI-remapped rule relation while preserving unremapped rule relations for the same pair', () => {
+    const ruleResult = {
+      characters: [
+        ...makeCharacters(),
+        {
+          id: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: [],
+          firstAppearanceOffset: 30,
+          lastAppearanceOffset: 90,
+          mentionCount: 2,
+        },
+      ],
+      quotations: [],
+      relations: [
+        // Unremapped rule kinship relation between Clara and Rowan -> stays source: 'rules'
+        {
+          sourceCharacterId: 'char-clara',
+          targetCharacterId: 'char-rowan',
+          kind: 'explicit' as const,
+          label: 'sister of',
+          count: 1,
+          evidenceOffset: 5,
+          source: 'rules' as const,
+        },
+        // Rule relation on The Mariner that will be remapped to Captain Rowan by AI -> tagged source: 'ai'
+        {
+          sourceCharacterId: 'char-mariner',
+          targetCharacterId: 'char-clara',
+          kind: 'appears-with' as const,
+          label: 'appears with',
+          count: 1,
+          evidenceOffset: 30,
+          source: 'rules' as const,
+        },
+      ],
+    };
+
+    const aiMerge = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          mergeWithCharacterId: 'char-rowan',
+        },
+      ],
+    });
+
+    const pairKey = buildAiRelationCorrectionKey('char-clara', 'char-rowan');
+
+    const removed = mergeAiAnalysisWithRules(ruleResult, aiMerge, {
+      prefixText,
+      quotations: [],
+      corrections: {
+        ...EMPTY_AI_BOOK_CORRECTIONS,
+        relations: { [pairKey]: { action: 'remove' } },
+      },
+    });
+
+    const rels = removed.relations ?? [];
+    // Remapped relation (tagged source: 'ai') is removed
+    expect(rels.some((r) => r.kind === 'appears-with')).toBe(false);
+    // Unremapped rule kinship relation survives
+    expect(
+      rels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'sister of', source: 'rules' });
+  });
+
+  it('preserves rule relations and deduplicates edited relations across sequential multi-chapter merges', () => {
+    const ruleResult = {
+      characters: makeCharacters(),
+      quotations: [
+        { quoteId: 'ch1-q1', speaker: null, characterId: null },
+        { quoteId: 'ch2-q1', speaker: null, characterId: null },
+      ],
+      relations: [
+        {
+          sourceCharacterId: 'char-clara',
+          targetCharacterId: 'char-rowan',
+          kind: 'explicit' as const,
+          label: 'sister of',
+          count: 1,
+          evidenceOffset: 5,
+          source: 'rules' as const,
+        },
+      ],
+    };
+
+    const quotations = [
+      { id: 'ch1-q1', text: 'Watch the harbor.', spans: [{ start: 20, end: 37 }] },
+      { id: 'ch2-q1', text: 'Set the sails.', spans: [{ start: 120, end: 134 }] },
+    ];
+
+    const ch1Ai = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'ch1-q1',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'medium',
+          addressee: 'Captain Rowan',
+          addresseeCharacterId: 'char-rowan',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [],
+    });
+
+    const ch2Ai = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'ch2-q1',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'medium',
+          addressee: 'Captain Rowan',
+          addresseeCharacterId: 'char-rowan',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [],
+    });
+
+    const pairKey = buildAiRelationCorrectionKey('char-clara', 'char-rowan');
+
+    // Sequential merges under 'remove': rule kinship survives both passes, AI links filtered in both
+    const removeCorrections: AiBookCorrections = {
+      ...EMPTY_AI_BOOK_CORRECTIONS,
+      relations: { [pairKey]: { action: 'remove' } },
+    };
+    const afterCh1Remove = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections: removeCorrections,
+    });
+    const afterCh2Remove = mergeAiAnalysisWithRules(afterCh1Remove, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections: removeCorrections,
+    });
+
+    expect(afterCh2Remove.relations).toEqual([
+      {
+        sourceCharacterId: 'char-clara',
+        targetCharacterId: 'char-rowan',
+        kind: 'explicit',
+        label: 'sister of',
+        count: 1,
+        evidenceOffset: 5,
+        source: 'rules',
+      },
+    ]);
+
+    // Sequential merges under 'edit': user-edited links are deduplicated with combined count and min evidenceOffset
+    const editCorrections: AiBookCorrections = {
+      ...EMPTY_AI_BOOK_CORRECTIONS,
+      relations: { [pairKey]: { action: 'edit', label: 'allies with' } },
+    };
+    const afterCh1Edit = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections: editCorrections,
+    });
+    const afterCh2Edit = mergeAiAnalysisWithRules(afterCh1Edit, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections: editCorrections,
+    });
+
+    const editRels = afterCh2Edit.relations ?? [];
+    // Rule kinship relation is still untouched
+    expect(
+      editRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'sister of', source: 'rules', count: 1, evidenceOffset: 5 });
+
+    // Exactly one directed edited link per direction (no duplicates across chapters)
+    const claraToRowanEdited = editRels.filter(
+      (r) =>
+        r.sourceCharacterId === 'char-clara' &&
+        r.targetCharacterId === 'char-rowan' &&
+        r.kind === 'talks-to',
+    );
+    expect(claraToRowanEdited).toHaveLength(1);
+    expect(claraToRowanEdited[0]).toMatchObject({
+      label: 'allies with',
+      source: 'user',
+      count: 2,
+      evidenceOffset: 20,
+    });
+
+    const rowanToClaraEdited = editRels.filter(
+      (r) =>
+        r.sourceCharacterId === 'char-rowan' &&
+        r.targetCharacterId === 'char-clara' &&
+        r.kind === 'talks-to',
+    );
+    expect(rowanToClaraEdited).toHaveLength(1);
+    expect(rowanToClaraEdited[0]).toMatchObject({
+      label: 'allies with',
+      source: 'user',
+      count: 2,
+      evidenceOffset: 20,
+    });
+  });
+});

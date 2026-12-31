@@ -507,6 +507,7 @@ export function buildWhosWhoFamilyTreeFromCharacters(
         label: rel.label,
         count: rel.count,
         evidenceOffset: rel.evidenceOffset,
+        ...(rel.source !== undefined ? { source: rel.source } : {}),
       });
       passageByKey.set(`${character.id}|${rel.targetCharacterId}`, rel.passage);
       if (!passageByKey.has(`${rel.targetCharacterId}|${character.id}`)) {
