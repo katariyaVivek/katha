@@ -5816,10 +5816,14 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .external-link-dialog,
   .illustration-dialog,
   .orientation-banner,
-  .status-banner {
+  .status-banner:not(.is-quiet) {
     background: Canvas;
     color: CanvasText;
     border: 2px solid CanvasText;
+  }
+  .status-bar.is-quiet {
+    background: Canvas;
+    border: 2px solid Canvas;
   }
   .whos-who-ai-status[data-fallback] {
     background: Canvas;
