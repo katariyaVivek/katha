@@ -2,7 +2,13 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { applyThemeMatrixMode, runThemeMatrixAxeSweep, THEME_MATRIX_MODES } from './a11y';
 import { expect, test } from './fixtures';
-import { closeReadingSettings, openReadingSettings, selectReadingLayout } from './toolbar-helpers';
+import {
+  closeReadingSettings,
+  openReadingSettings,
+  selectReadingLayout,
+  toggleNotesPanel,
+  toggleWhosWho,
+} from './toolbar-helpers';
 
 const CONTAINER_XML = `<?xml version="1.0" encoding="UTF-8"?>
 <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
@@ -1065,6 +1071,176 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
       await applyThemeMatrixMode(page, mode);
       await assertBorderContrast('#book-list .book-actions .primary-button', mode.name);
       await assertBorderContrast('#book-list .book-actions .button:not(.primary-button)', mode.name);
+    }
+  });
+
+  test('prefers-contrast: more without data-theme restores toolbar/footer button borders, 2px floating bar border, and accent selected tabs on desktop and mobile', async ({
+    page,
+  }) => {
+    const contrastModes = [
+      { name: 'prefers-contrast: more (light)', colorScheme: 'light' as const },
+      { name: 'prefers-contrast: more (dark)', colorScheme: 'dark' as const },
+    ];
+
+    const parseRgba = (cssColor: string): [number, number, number, number] => {
+      const match = /rgba?\(\s*([\d.]+)[,\s]+([\d.]+)[,\s]+([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)/.exec(cssColor);
+      if (!match) {
+        throw new Error(`Expected rgb()/rgba() color, got "${cssColor}"`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3]), match[4] === undefined ? 1 : Number(match[4])];
+    };
+
+    const compositeOver = (
+      [fr, fg, fb, fa]: [number, number, number, number],
+      [br, bg, bb]: [number, number, number, number],
+      opacity = 1,
+    ): [number, number, number] => {
+      const alpha = Math.max(0, Math.min(1, fa * opacity));
+      return [fr * alpha + br * (1 - alpha), fg * alpha + bg * (1 - alpha), fb * alpha + bb * (1 - alpha)];
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (channel: number): number => {
+        const srgb = channel / 255;
+        return srgb <= 0.03928 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const compositedContrastRatio = (fgCss: string, bgCss: string, opacity = 1): number => {
+      const bg = parseRgba(bgCss);
+      const fg = compositeOver(parseRgba(fgCss), bg, opacity);
+      const l1 = relativeLuminance(fg);
+      const l2 = relativeLuminance([bg[0], bg[1], bg[2]]);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    const resolveTokenRgb = async (tokenName: string): Promise<string> =>
+      page.evaluate((token) => {
+        const probe = document.createElement('span');
+        probe.style.color = `var(${token})`;
+        document.body.appendChild(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      }, tokenName);
+
+    const applySystemIncreasedContrast = async (colorScheme: 'light' | 'dark'): Promise<void> => {
+      await page.emulateMedia({
+        colorScheme,
+        contrast: 'more',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+      await page.evaluate(() => {
+        document.documentElement.removeAttribute('data-theme');
+      });
+      await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+    };
+
+    const assertControlBorder = async (selector: string, label: string): Promise<void> => {
+      const control = page.locator(selector);
+      await expect(control).toBeVisible();
+      const expectedBorder = await resolveTokenRgb('--border');
+      const { borderColor, opacity } = await control.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { borderColor: style.borderTopColor, opacity: Number.parseFloat(style.opacity || '1') };
+      });
+      const [, , , alpha] = parseRgba(borderColor);
+      expect(alpha, `expected ${selector} border in ${label} to be opaque, got ${borderColor}`).toBe(1);
+      expect(borderColor, `expected ${selector} border in ${label} to match var(--border)`).toBe(expectedBorder);
+      for (const bgToken of ['--bg', '--surface'] as const) {
+        const bgColor = await resolveTokenRgb(bgToken);
+        const ratio = compositedContrastRatio(borderColor, bgColor, opacity);
+        expect(
+          ratio,
+          `expected ${selector} border contrast in ${label} (${borderColor} on ${bgToken}=${bgColor}) to be >= 3.0:1`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+    };
+
+    const assertSelectedTab = async (selector: string, label: string): Promise<void> => {
+      const tab = page.locator(selector);
+      await expect(tab).toBeVisible();
+      await expect(tab).toHaveAttribute('aria-selected', 'true');
+      const expectedBg = await resolveTokenRgb('--accent');
+      const expectedFg = await resolveTokenRgb('--accent-fg');
+      const { backgroundColor, color } = await tab.evaluate((el) => {
+        const style = getComputedStyle(el);
+        return { backgroundColor: style.backgroundColor, color: style.color };
+      });
+      expect(backgroundColor, `expected ${selector} background in ${label} to match var(--accent)`).toBe(expectedBg);
+      expect(color, `expected ${selector} color in ${label} to match var(--accent-fg)`).toBe(expectedFg);
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'prefers-contrast-parity.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createReflowableEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+    await waitForChapterFrameWithText(page, 'First sentence on the pier.');
+
+    for (const mode of contrastModes) {
+      await applySystemIncreasedContrast(mode.colorScheme);
+      await assertControlBorder('#back-to-library', `desktop ${mode.name}`);
+      await assertControlBorder('#more-menu-button', `desktop ${mode.name}`);
+      await assertControlBorder('#next-section', `desktop ${mode.name}`);
+
+      // Verify selected segmented tabs across Contents, Settings, Notes, and Who's who
+      await page.locator('#toc-toggle').click();
+      await assertSelectedTab('#toc-tab-contents', `desktop ${mode.name}`);
+      await page.locator('#toc-toggle').click();
+
+      await openReadingSettings(page);
+      await assertSelectedTab('#settings-tab-display', `desktop ${mode.name}`);
+      await closeReadingSettings(page);
+
+      await toggleNotesPanel(page);
+      await assertSelectedTab('#notes-tab-bookmarks', `desktop ${mode.name}`);
+      await toggleNotesPanel(page);
+
+      await toggleWhosWho(page);
+      await assertSelectedTab('#whos-who-tab-list', `desktop ${mode.name}`);
+      await toggleWhosWho(page);
+    }
+
+    // Verify mobile (360x640) toolbar/footer buttons, 2px floating bar border, and selected segmented tab
+    await page.setViewportSize({ width: 360, height: 640 });
+    await expect(page.locator('#reader-floating-bar')).toBeVisible();
+
+    for (const mode of contrastModes) {
+      await applySystemIncreasedContrast(mode.colorScheme);
+      await assertControlBorder('#reader-floating-bar .reader-toolbar-button >> nth=0', `mobile ${mode.name}`);
+      await assertControlBorder('#next-section', `mobile ${mode.name}`);
+
+      const floatingBarStyle = await page.locator('#reader-floating-bar').evaluate((el) => {
+        const style = getComputedStyle(el);
+        return {
+          borderTopWidth: style.borderTopWidth,
+          borderTopColor: style.borderTopColor,
+          boxShadow: style.boxShadow,
+        };
+      });
+      const expectedBorder = await resolveTokenRgb('--border');
+      expect(
+        floatingBarStyle.borderTopWidth,
+        `expected .reader-floating-bar border-width in mobile ${mode.name} to be 2px`,
+      ).toBe('2px');
+      expect(
+        floatingBarStyle.borderTopColor,
+        `expected .reader-floating-bar border-color in mobile ${mode.name} to match var(--border)`,
+      ).toBe(expectedBorder);
+      expect(
+        floatingBarStyle.boxShadow,
+        `expected .reader-floating-bar box-shadow in mobile ${mode.name} to be none`,
+      ).toBe('none');
+
+      await openReadingSettings(page);
+      await assertSelectedTab('#settings-tab-display', `mobile ${mode.name}`);
+      await page.locator('#bottom-sheet-close').click();
     }
   });
 
