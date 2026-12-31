@@ -88,6 +88,10 @@ let capturedReaderHandlers:
       onReadAloudPreviousSentence?: () => void;
       onReadAloudNextSentence?: () => void;
       onToggleIllustrationsEnabled?: (enabled: boolean) => void;
+      onSaveIllustrationKey?: (apiKey: string) => Promise<void> | void;
+      onRemoveIllustrationKey?: () => Promise<void> | void;
+      onSelectIllustrationProvider?: (provider: 'openai' | 'google' | 'stability') => Promise<void> | void;
+      onTestIllustrationKey?: () => Promise<void> | void;
       onIllustrateScene?: () => void;
       onSaveIllustration?: (altText: string) => void;
       onDiscardIllustration?: () => void;
@@ -170,6 +174,7 @@ let setIllustrateSceneBusyMock = vi.fn();
 let setSavedIllustrationsMock = vi.fn();
 let focusSavedIllustrationMock = vi.fn(() => true);
 let setAiSettingsMock = vi.fn();
+let setIllustrationSettingsMock = vi.fn();
 let setReaderPoliteAnnouncementsSuppressedMock = vi.fn();
 let setBookmarkedCalls: boolean[] = [];
 let bookmarksOpenState = false;
@@ -274,6 +279,10 @@ vi.mock('./reader-view', () => ({
       onReadAloudPreviousSentence?: () => void;
       onReadAloudNextSentence?: () => void;
       onToggleIllustrationsEnabled?: (enabled: boolean) => void;
+      onSaveIllustrationKey?: (apiKey: string) => Promise<void> | void;
+      onRemoveIllustrationKey?: () => Promise<void> | void;
+      onSelectIllustrationProvider?: (provider: 'openai' | 'google' | 'stability') => Promise<void> | void;
+      onTestIllustrationKey?: () => Promise<void> | void;
       onIllustrateScene?: () => void;
       onSaveIllustration?: (altText: string) => void;
       onDiscardIllustration?: () => void;
@@ -298,6 +307,7 @@ vi.mock('./reader-view', () => ({
       setSavedIllustrations: setSavedIllustrationsMock,
       focusSavedIllustration: focusSavedIllustrationMock,
       setAiSettings: setAiSettingsMock,
+      setIllustrationSettings: setIllustrationSettingsMock,
       viewport: {
         root: {} as HTMLElement,
         clear: vi.fn(),
@@ -1186,6 +1196,7 @@ describe('initKathaApp search coordination', () => {
     shownSessions = [];
     libraryHiddenStates = [];
     setAiSettingsMock.mockReset();
+    setIllustrationSettingsMock.mockReset();
     whosWhoOpenState = false;
     searchPanelMock = {
       setSearching: vi.fn(),
@@ -7002,5 +7013,356 @@ describe('initKathaApp search coordination', () => {
     await new Promise((resolve) => setTimeout(resolve, 25));
 
     expect(errorCalls).toEqual([]);
+  });
+
+  it('cancels in-flight illustration work and evicts imageModelsCache on key rotation while preserving cache on save failure', async () => {
+    setupControllerDom();
+    statusCalls.length = 0;
+    errorCalls.length = 0;
+    showIllustrationMock.mockReset();
+    setIllustrateSceneBusyMock.mockReset();
+    setIllustrateSceneEnabledMock.mockReset();
+    setIllustrationSettingsMock.mockReset();
+
+    const currentPosition: BookPosition = { sectionIndex: 0, characterOffset: 40 };
+    const session = {
+      metadata: { title: 'Lantern Cove', authors: ['A. Author'], language: 'en' },
+      sections: [{ index: 0, href: 'ch1.xhtml', title: 'Chapter 1' }],
+      toc: [{ label: 'Chapter 1', href: 'ch1.xhtml', subitems: [] }],
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      currentPosition: () => currentPosition,
+      readPrefixText: vi.fn(async () => ({
+        position: currentPosition,
+        sections: [],
+        text: 'A brass lantern flickered over the rain-slick pier.',
+      })),
+      goToSection: vi.fn(async () => {}),
+      goToHref: vi.fn(async () => {}),
+      next: vi.fn(async () => {}),
+      prev: vi.fn(async () => {}),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      setTheme: vi.fn(),
+      search: vi.fn(async () => []),
+      clearSearchHighlights: vi.fn(),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    let savedIllustrationSettings: {
+      enabled: boolean;
+      provider: 'openai' | 'google' | 'stability';
+      model: string;
+      apiKey: string | null;
+      apiKeys: Partial<Record<'openai' | 'google' | 'stability', string>>;
+      updatedAt: number;
+    } = {
+      enabled: true,
+      provider: 'openai',
+      model: 'gpt-image-1',
+      apiKey: 'img-key-initial',
+      apiKeys: { openai: 'img-key-initial' },
+      updatedAt: 1,
+    };
+    let rejectNextSaveIllustrationSettings = false;
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'ill-rotate-book',
+          title: 'Lantern Cove',
+          authors: ['A. Author'],
+          fileName: 'lantern.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getIllustrationSettings: vi.fn(async () => savedIllustrationSettings),
+      saveIllustrationSettings: vi.fn(async (input) => {
+        if (rejectNextSaveIllustrationSettings) {
+          rejectNextSaveIllustrationSettings = false;
+          throw new Error('IndexedDB write failed');
+        }
+        savedIllustrationSettings = {
+          enabled: input.enabled,
+          provider: input.provider ?? savedIllustrationSettings.provider,
+          model: input.model ?? savedIllustrationSettings.model,
+          apiKey: input.apiKey ?? null,
+          apiKeys: { ...(input.apiKeys ?? savedIllustrationSettings.apiKeys) },
+          updatedAt: Date.now(),
+        };
+        return savedIllustrationSettings;
+      }),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    let capturedGenSignal: AbortSignal | undefined;
+    let resolveGeneration:
+      | ((value: {
+          imageBytes: Uint8Array;
+          mimeType: 'image/png';
+          promptUsed: string;
+          provider: 'openai';
+          model: string;
+          source: 'ai';
+        }) => void)
+      | undefined;
+
+    const imageProvider = {
+      id: 'openai' as const,
+      displayName: 'Mock OpenAI',
+      generateSceneIllustration: vi.fn(
+        (_req: unknown, opts?: { signal?: AbortSignal }) =>
+          new Promise<{
+            imageBytes: Uint8Array;
+            mimeType: 'image/png';
+            promptUsed: string;
+            provider: 'openai';
+            model: string;
+            source: 'ai';
+          }>((resolve) => {
+            capturedGenSignal = opts?.signal;
+            resolveGeneration = resolve;
+          }),
+      ),
+    };
+
+    let fetchMode: 'openai-ok' | 'openai-hang' | 'openai-fail' = 'openai-ok';
+    let hungModelFetchSignal: AbortSignal | undefined;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('api.openai.com/v1/models')) {
+          if (fetchMode === 'openai-ok') {
+            return new Response(
+              JSON.stringify({
+                data: [{ id: 'gpt-image-old-key' }],
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            );
+          }
+          if (fetchMode === 'openai-hang') {
+            hungModelFetchSignal = init?.signal ?? undefined;
+            return new Promise<Response>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            });
+          }
+          return new Response(JSON.stringify({ error: { message: 'Unauthorized' } }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+
+    const lastIllustrationSettingsArg = () =>
+      setIllustrationSettingsMock.mock.calls.at(-1)?.[0] as
+        | {
+            readonly modelListState?: {
+              readonly status: string;
+              readonly models?: readonly { readonly id: string; readonly label: string }[];
+            };
+          }
+        | undefined;
+
+    initKathaApp({ store, positionStore, imageProvider });
+    await vi.waitFor(() => {
+      expect(store.getIllustrationSettings).toHaveBeenCalledTimes(1);
+    });
+
+    capturedLibraryHandlers!.onReadBook('ill-rotate-book');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBe(1);
+      expect(setIllustrateSceneEnabledMock).toHaveBeenLastCalledWith(true);
+    });
+
+    // 1. Populate OpenAI illustration model cache with key 1
+    capturedReaderHandlers!.onSaveIllustrationKey?.('openai-key-1');
+    await vi.waitFor(() => {
+      expect(lastIllustrationSettingsArg()?.modelListState).toEqual({
+        status: 'loaded',
+        models: [{ id: 'gpt-image-old-key', label: 'gpt-image-old-key' }],
+      });
+    });
+
+    // 2. Start an in-flight scene illustration generation, then fail saveIllustrationSettings:
+    //    generation must be aborted, late resolution ignored, and cached models preserved.
+    capturedReaderHandlers!.onIllustrateScene?.();
+    await vi.waitFor(() => {
+      expect(imageProvider.generateSceneIllustration).toHaveBeenCalledTimes(1);
+    });
+    const failedSaveGenSignal = capturedGenSignal!;
+    expect(failedSaveGenSignal.aborted).toBe(false);
+
+    rejectNextSaveIllustrationSettings = true;
+    errorCalls.length = 0;
+    capturedReaderHandlers!.onSaveIllustrationKey?.('openai-key-persist-fail');
+    await vi.waitFor(() => {
+      expect(errorCalls.some((msg) => /could not save illustration api key/i.test(msg))).toBe(true);
+    });
+    expect(failedSaveGenSignal.aborted).toBe(true);
+    expect(lastIllustrationSettingsArg()?.modelListState).toEqual({
+      status: 'loaded',
+      models: [{ id: 'gpt-image-old-key', label: 'gpt-image-old-key' }],
+    });
+
+    // Late resolution from the canceled generation must not display an illustration
+    resolveGeneration!({
+      imageBytes: new Uint8Array([1, 2, 3, 4]),
+      mimeType: 'image/png',
+      promptUsed: 'Stale lantern',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      source: 'ai',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(showIllustrationMock).not.toHaveBeenCalled();
+
+    // 3. Start a hanging model fetch on key-2, then rotate to key-bad (401):
+    //    in-flight model fetch and generation must be aborted, and stale cache must be evicted.
+    fetchMode = 'openai-hang';
+    capturedReaderHandlers!.onSaveIllustrationKey?.('openai-key-2');
+    await vi.waitFor(() => {
+      expect(hungModelFetchSignal).toBeDefined();
+    });
+    expect(hungModelFetchSignal!.aborted).toBe(false);
+
+    capturedReaderHandlers!.onIllustrateScene?.();
+    await vi.waitFor(() => {
+      expect(imageProvider.generateSceneIllustration).toHaveBeenCalledTimes(2);
+    });
+    const rotatedGenSignal = capturedGenSignal!;
+
+    fetchMode = 'openai-fail';
+    capturedReaderHandlers!.onSaveIllustrationKey?.('openai-key-bad');
+    await vi.waitFor(() => {
+      expect(lastIllustrationSettingsArg()?.modelListState?.status).toBe('error');
+    });
+    expect(hungModelFetchSignal!.aborted).toBe(true);
+    expect(rotatedGenSignal.aborted).toBe(true);
+
+    // Switching away and back to OpenAI must not restore evicted old-key models
+    capturedReaderHandlers!.onSelectIllustrationProvider?.('google');
+    await vi.waitFor(() => {
+      expect(lastIllustrationSettingsArg()?.modelListState).toEqual({ status: 'idle' });
+    });
+    capturedReaderHandlers!.onSelectIllustrationProvider?.('openai');
+    await vi.waitFor(() => {
+      expect(
+        setIllustrationSettingsMock.mock.calls.at(-1)?.[0],
+      ).toMatchObject({
+        provider: 'openai',
+        modelListState: { status: 'idle' },
+      });
+    });
+  });
+
+  it('forwards customBaseUrl in handleRemoveAiKey so the active custom origin key is removed', async () => {
+    setupControllerDom();
+    statusCalls.length = 0;
+    errorCalls.length = 0;
+
+    const saveAiSettings = vi.fn(async (input) => ({
+      key: 'ai' as const,
+      enabled: input.enabled,
+      provider: input.provider ?? 'custom',
+      apiKey: input.apiKey ?? null,
+      apiKeys: {},
+      customApiKeys: {},
+      customBaseUrl: input.customBaseUrl ?? 'https://old-origin.example/v1',
+      customAcknowledgedOrigins: ['https://old-origin.example', 'https://active-origin.example'],
+      model: input.model ?? 'custom-model',
+      updatedAt: Date.now(),
+    }));
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => ({
+        key: 'ai' as const,
+        enabled: true,
+        provider: 'custom' as const,
+        apiKey: 'old-key',
+        apiKeys: {},
+        customApiKeys: {
+          'https://old-origin.example': 'old-key',
+          'https://active-origin.example': 'active-key',
+        },
+        customBaseUrl: 'https://old-origin.example/v1',
+        customAcknowledgedOrigins: ['https://old-origin.example', 'https://active-origin.example'],
+        model: 'custom-model',
+        updatedAt: 1,
+      })),
+      saveAiSettings,
+      clearAiSettings: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    await vi.waitFor(() => {
+      expect(store.getAiSettings).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch active custom base URL to https://active-origin.example/v1, then remove its key
+    capturedReaderHandlers!.onSaveCustomAiUrl?.('https://active-origin.example/v1');
+    await vi.waitFor(() => {
+      expect(saveAiSettings).toHaveBeenCalledTimes(1);
+    });
+    saveAiSettings.mockClear();
+
+    capturedReaderHandlers!.onRemoveAiKey?.();
+    await vi.waitFor(() => {
+      expect(saveAiSettings).toHaveBeenCalledTimes(1);
+    });
+
+    expect(saveAiSettings).toHaveBeenCalledWith(
+      expect.objectContaining({
+        enabled: false,
+        provider: 'custom',
+        apiKey: null,
+        customBaseUrl: 'https://active-origin.example/v1',
+      }),
+    );
   });
 });

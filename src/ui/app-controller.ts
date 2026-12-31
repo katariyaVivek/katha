@@ -5007,6 +5007,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const handleRemoveAiKey = async (): Promise<void> => {
     const targetProvider = selectedAiProvider;
+    const targetCustomBaseUrl = selectedCustomAiBaseUrl;
     const providerLabel = getTextAiProviderDisplayName(targetProvider);
     cancelInFlightAiTest();
     cancelInFlightAiModelFetch();
@@ -5021,7 +5022,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const activeCustomOrigin =
         targetProvider === 'custom'
           ? (() => {
-              const v = validateAndNormalizeCustomBaseUrl(selectedCustomAiBaseUrl);
+              const v = validateAndNormalizeCustomBaseUrl(targetCustomBaseUrl);
               return v.ok ? v.origin : '';
             })()
           : '';
@@ -5057,6 +5058,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
             model: selectedAiModel,
             localHost: selectedLocalAiHost,
             localPort: selectedLocalAiPort,
+            ...(targetCustomBaseUrl ? { customBaseUrl: targetCustomBaseUrl } : {}),
           });
         } else {
           await store.clearAiSettings!();
@@ -5167,6 +5169,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         syncIllustrationSettingsView();
         return;
       }
+      imageModelsCache.delete(provider);
       if (selectedImageProvider !== provider) {
         return;
       }
@@ -5297,6 +5300,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const targetProvider = selectedImageProvider;
     const targetModel = selectedImageModel;
     cancelInFlightIllustrationTest();
+    cancelInFlightIllustrationModelFetch();
+    illustrationRequestToken += 1;
+    cancelInFlightIllustrationGeneration();
     illustrationTestState = { status: 'idle', message: '' };
     await runSerializedIllustrationSettingsWrite(async () => {
       try {
@@ -5312,11 +5318,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
           apiKey: trimmed,
           apiKeys: nextApiKeys,
         });
+        illustrationRequestToken += 1;
+        cancelInFlightIllustrationGeneration();
+        cancelInFlightIllustrationModelFetch();
+        imageModelsCache.delete(targetProvider);
+        syncIllustrationModelListStateFromCache();
         syncIllustrationSettingsView();
         const providerName = getImageProviderDisplayName(targetProvider);
         announceStatus(`Saved ${providerName} illustration key in this browser.`);
         void refreshIllustrationModelList({ force: true });
       } catch {
+        syncIllustrationModelListStateFromCache();
+        syncIllustrationSettingsView();
         announceError('Could not save illustration API key to browser storage.');
       }
     });
