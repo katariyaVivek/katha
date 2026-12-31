@@ -1353,37 +1353,32 @@ p { color: #666666; }`;
       },
     ]);
 
-    const context = await browser.newContext({
-      viewport: { width: 1280, height: 800 },
-      forcedColors: 'active',
-      colorScheme: 'dark',
-    });
-    const guard = await installOfflineGuard(context);
-    const page = await context.newPage();
-
-    try {
-      await page.goto('/');
-      await page.locator('#epub-file-input').setInputFiles({
-        name: 'harbor-tide.epub',
-        mimeType: 'application/epub+zip',
-        buffer: multiPageEpub,
+    for (const colorScheme of ['dark', 'light'] as const) {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        forcedColors: 'active',
+        colorScheme,
       });
+      const guard = await installOfflineGuard(context);
+      const page = await context.newPage();
 
-      await expect(page.getByRole('heading', { level: 1, name: 'Harbor Tide' })).toBeVisible();
-      await waitForChapterFrameWithText(page, 'Paragraph 1: Warm lantern light');
-      await expect(page.locator('#status-region')).toContainText('Opened "Harbor Tide"');
+      try {
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'harbor-tide.epub',
+          mimeType: 'application/epub+zip',
+          buffer: multiPageEpub,
+        });
 
-      await selectReadingLayout(page, 'paginated');
-      await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
-      await expect(page.locator('#next-section')).toBeEnabled();
+        await expect(page.getByRole('heading', { level: 1, name: 'Harbor Tide' })).toBeVisible();
+        await waitForChapterFrameWithText(page, 'Paragraph 1: Warm lantern light');
+        await expect(page.locator('#status-region')).toContainText(
+          'Opened "Harbor Tide" and saved to your library.',
+        );
 
-      const schemes: ReadonlyArray<{ colorScheme: 'dark' | 'light'; turnButton: '#next-section' | '#prev-section' }> = [
-        { colorScheme: 'dark', turnButton: '#next-section' },
-        { colorScheme: 'light', turnButton: '#prev-section' },
-      ];
-
-      for (const { colorScheme, turnButton } of schemes) {
-        await page.emulateMedia({ colorScheme, forcedColors: 'active' });
+        await selectReadingLayout(page, 'paginated');
+        await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+        await expect(page.locator('#next-section')).toBeEnabled();
 
         // Trigger a visible status banner via Bookmark toggle
         await page.locator('#bookmark-toggle').click();
@@ -1421,7 +1416,7 @@ p { color: #666666; }`;
         expect(visibleMetrics.height).toBeGreaterThan(0);
 
         // Turn the page so the status banner transitions to .is-quiet
-        await page.locator(turnButton).click();
+        await page.locator('#next-section').click();
         await expect(statusBar).toHaveClass(/\bis-quiet\b/);
         await expect(statusRegion).not.toHaveText('');
 
@@ -1459,11 +1454,11 @@ p { color: #666666; }`;
         expect(quietMetrics.borderLeftColor).toBe(visibleMetrics.canvas);
         expect(quietMetrics.regionOpacity).toBe('0');
         expect(quietMetrics.regionText.length).toBeGreaterThan(0);
-      }
 
-      guard.assertNoBlockedRequests();
-    } finally {
-      await context.close();
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
     }
   });
 });
