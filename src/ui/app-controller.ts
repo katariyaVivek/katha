@@ -1738,10 +1738,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
           if (
             cached &&
             cached.analysisVersion === ANALYSIS_CACHE_VERSION &&
-            cached.textLength === prefix.text.length
+            cached.textLength === prefix.text.length &&
+            cached.timeline !== undefined &&
+            Array.isArray(cached.timeline.chapters)
           ) {
             characters = cached.characters;
-            prebuiltTimeline = cached.timeline ?? null;
+            prebuiltTimeline = cached.timeline;
           }
         }
 
@@ -2112,9 +2114,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
           prebuiltFamilyTree ??
           whosWhoMod.buildWhosWhoFamilyTreeFromCharacters(currentWhosWhoCharacters);
         readerView.whosWhoPanel?.setFamilyTree?.(familyTree);
-        if (prebuiltTimeline) {
-          readerView.whosWhoPanel?.setTimeline?.(prebuiltTimeline);
-        }
+        readerView.whosWhoPanel?.setTimeline?.(prebuiltTimeline ?? { chapters: [] });
         return currentWhosWhoCharacters;
       } catch (err) {
         if (isStoryAnalysisCancelledError(err)) {

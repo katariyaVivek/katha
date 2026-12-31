@@ -2539,4 +2539,88 @@ describe("Who's who panel", () => {
     expect(renameForm.hidden).toBe(true);
     expect(descForm.hidden).toBe(true);
   });
+
+  it('clears currentTimeline and empties timelineList when setCharacters([]) is called', () => {
+    installStubDom();
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+
+    panel.setHidden(false);
+    panel.setCharacters([
+      {
+        id: 'char-1',
+        mainName: 'Maren Halstead',
+        aliases: [],
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 120,
+        mentionCount: 4,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1: Harbor' },
+        lastAppearance: { sectionIndex: 1, characterOffset: 120, sectionTitle: 'Chapter 2: Lantern' },
+      },
+    ]);
+    panel.setActiveTab('timeline');
+    panel.setTimeline?.({
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1: Harbor',
+          firstAppearances: [],
+          mainSpeakers: [],
+          events: [
+            {
+              text: 'Maren Halstead arrived at the harbor before dusk.',
+              passage: { sectionIndex: 0, characterOffset: 15, sectionTitle: 'Chapter 1: Harbor' },
+            },
+          ],
+        },
+        {
+          sectionIndex: 1,
+          sectionTitle: 'Chapter 2: Lantern',
+          firstAppearances: [],
+          mainSpeakers: [],
+          events: [
+            {
+              text: 'Corbin Vane lit the brass lantern on the pier.',
+              passage: { sectionIndex: 1, characterOffset: 40, sectionTitle: 'Chapter 2: Lantern' },
+            },
+          ],
+        },
+      ],
+    });
+
+    const timelineListEl = panel.timelineList as unknown as StubElement;
+    const rootEl = panel.root as unknown as StubElement;
+    const timelineEmptyEl = findElementsByTag(rootEl, 'P').find((p) => p.id === 'whos-who-timeline-empty')!;
+    expect(timelineListEl.children.length).toBe(2);
+    expect(timelineListEl.hidden).toBe(false);
+    expect(timelineEmptyEl.hidden).toBe(true);
+
+    // Navigating to a position with zero characters must clear currentTimeline and empty timelineList
+    panel.setCharacters([]);
+    expect(timelineListEl.children.length).toBe(0);
+    expect(timelineListEl.hidden).toBe(true);
+    expect(timelineEmptyEl.hidden).toBe(false);
+
+    // Even if characters were already empty, a subsequent setCharacters([]) clears any stale timeline
+    panel.setTimeline?.({
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1: Harbor',
+          firstAppearances: [],
+          mainSpeakers: [],
+          events: [
+            {
+              text: 'Maren Halstead arrived at the harbor before dusk.',
+              passage: { sectionIndex: 0, characterOffset: 15, sectionTitle: 'Chapter 1: Harbor' },
+            },
+          ],
+        },
+      ],
+    });
+    expect(timelineListEl.children.length).toBe(1);
+    panel.setCharacters([]);
+    expect(timelineListEl.children.length).toBe(0);
+    expect(timelineListEl.hidden).toBe(true);
+    expect(timelineEmptyEl.hidden).toBe(false);
+  });
 });
