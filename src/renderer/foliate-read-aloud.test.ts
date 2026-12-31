@@ -340,6 +340,35 @@ describe('resolveSentenceRangeInDocument and highlight DOM wrapping', () => {
     const spans = applySentenceHighlightInDocument(doc, range!);
     expect(spans).toHaveLength(0);
   });
+
+  it('returns null for image and empty math items even when their speech text appears in earlier prose', () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('See Figure 1 and x plus y in the introduction. '));
+    const img = new FakeElement('img');
+    img.setAttribute('alt', 'Figure 1');
+    const emptyMath = new FakeElement('math', 'http://www.w3.org/1998/Math/MathML');
+    emptyMath.setAttribute('alttext', 'x plus y');
+    const { doc, body } = createFakeDocument([p, img, emptyMath]);
+    const proseLen = body.textContent.trim().length;
+
+    expect(
+      resolveSentenceRangeInDocument(doc, {
+        startOffset: proseLen,
+        endOffset: proseLen,
+        text: 'Figure 1',
+        kind: 'image',
+      }),
+    ).toBeNull();
+
+    expect(
+      resolveSentenceRangeInDocument(doc, {
+        startOffset: proseLen,
+        endOffset: proseLen,
+        text: 'x plus y',
+        kind: 'math',
+      }),
+    ).toBeNull();
+  });
 });
 
 describe('createReadAloudHighlightController', () => {
@@ -627,6 +656,129 @@ describe('createReadAloudHighlightController', () => {
     expect(await closedPromise).toBe(false);
     expect(collectHighlightedSpans(body)).toHaveLength(0);
     expect(onSentencePosition).not.toHaveBeenCalled();
+  });
+
+  it('clears prior highlight and skips scrolling and position updates for image items whose alt matches earlier prose', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('See Figure 1 for details. Next prose sentence.'));
+    const img = new FakeElement('img');
+    img.setAttribute('alt', 'Figure 1');
+    const { doc, body } = createFakeDocument([p, img]);
+    const sentences = extractSectionSentences(0, body.textContent.trim(), 0, 'en');
+
+    const scrollRangeIntoView = vi.fn(async () => true);
+    const onSentencePosition = vi.fn();
+    const controller = createReadAloudHighlightController({
+      getRendererEl: () => ({ getContents: () => [{ index: 0, doc }], scrollRangeIntoView }) as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => false,
+      getSectionCfi: () => 'epubcfi(/6/4[ch1])',
+      getLanguage: () => 'en',
+      onSentencePosition,
+    });
+
+    // Highlight an earlier prose sentence first
+    expect(await controller.highlightSentence(sentences[1]!)).toBe(true);
+    expect(collectHighlightedSpans(body).map((s) => s.textContent).join('')).toBe('Next prose sentence.');
+    scrollRangeIntoView.mockClear();
+    onSentencePosition.mockClear();
+
+    // Speaking an image whose alt ("Figure 1") appears in earlier prose clears the prior highlight
+    // without highlighting, scrolling, or reporting position
+    const proseEnd = body.textContent.trim().length;
+    const result = await controller.highlightSentence({
+      sectionIndex: 0,
+      startOffset: proseEnd,
+      endOffset: proseEnd,
+      text: 'Figure 1',
+      kind: 'image',
+    });
+    expect(result).toBe(false);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    expect(scrollRangeIntoView).not.toHaveBeenCalled();
+    expect(onSentencePosition).not.toHaveBeenCalled();
+  });
+
+  it('never matches earlier prose or wraps math text nodes for empty and non-empty math items', async () => {
+    const p = new FakeElement('p');
+    p.appendChild(new FakeText('Recall x plus y from earlier. '));
+    const emptyMath = new FakeElement('math');
+    emptyMath.setAttribute('alttext', 'x plus y');
+    // Deliberately use default XHTML namespace on <math> to prove spans are skipped even in non-namespaced DOMs
+    const nonEmptyMath = new FakeElement('math');
+    const miX = new FakeElement('mi');
+    const xNode = new FakeText('x');
+    miX.appendChild(xNode);
+    const moPlus = new FakeElement('mo');
+    moPlus.appendChild(new FakeText('+'));
+    const miY = new FakeElement('mi');
+    const yNode = new FakeText('y');
+    miY.appendChild(yNode);
+    nonEmptyMath.appendChild(miX);
+    nonEmptyMath.appendChild(moPlus);
+    nonEmptyMath.appendChild(miY);
+
+    const { doc, body } = createFakeDocument([p, emptyMath, nonEmptyMath]);
+    const proseSentence = extractSectionSentences(0, p.textContent.trim(), 0, 'en')[0]!;
+    const mathStart = p.textContent.length;
+    const mathEnd = mathStart + nonEmptyMath.textContent.length;
+
+    const scrolledRanges: Range[] = [];
+    const scrollRangeIntoView = vi.fn(async (range: Range) => {
+      scrolledRanges.push(range);
+      return true;
+    });
+    const emittedPositions: BookPosition[] = [];
+    const controller = createReadAloudHighlightController({
+      getRendererEl: () => ({ getContents: () => [{ index: 0, doc }], scrollRangeIntoView }) as never,
+      getCurrentEngine: () => 'paginator',
+      isClosed: () => false,
+      getSectionCfi: () => 'epubcfi(/6/4[ch1])',
+      getLanguage: () => 'en',
+      onSentencePosition: (pos) => {
+        emittedPositions.push(pos);
+      },
+    });
+
+    // Highlight earlier prose first
+    expect(await controller.highlightSentence(proseSentence)).toBe(true);
+    expect(collectHighlightedSpans(body)).toHaveLength(1);
+    scrollRangeIntoView.mockClear();
+    scrolledRanges.length = 0;
+    emittedPositions.length = 0;
+
+    // 1. Empty <math alttext="x plus y"> clears prior highlight and does not scroll or overwrite position
+    expect(
+      await controller.highlightSentence({
+        sectionIndex: 0,
+        startOffset: mathStart,
+        endOffset: mathStart,
+        text: 'x plus y',
+        kind: 'math',
+      }),
+    ).toBe(false);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    expect(scrollRangeIntoView).not.toHaveBeenCalled();
+    expect(emittedPositions).toHaveLength(0);
+
+    // 2. Non-empty <math> scrolls and reports position strictly for the <math> range, with zero highlight spans
+    const mathSentence = {
+      sectionIndex: 0,
+      startOffset: mathStart,
+      endOffset: mathEnd,
+      text: 'x plus y',
+      kind: 'math' as const,
+    };
+    expect(await controller.highlightSentence(mathSentence)).toBe(false);
+    expect(collectHighlightedSpans(body)).toHaveLength(0);
+    expect(scrollRangeIntoView).toHaveBeenCalledTimes(1);
+    expect(scrolledRanges[0]?.startContainer).toBe(xNode);
+    expect(scrolledRanges[0]?.startOffset).toBe(0);
+    expect(scrolledRanges[0]?.endContainer).toBe(yNode);
+    expect(scrolledRanges[0]?.endOffset).toBe(1);
+    expect(emittedPositions).toHaveLength(1);
+    expect(emittedPositions[0]?.characterOffset).toBe(mathStart);
+    expect(controller.highlightWord(mathSentence, { charIndex: 0, charLength: 1 })).toBe(false);
   });
 });
 
