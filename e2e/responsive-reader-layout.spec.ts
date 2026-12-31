@@ -2,7 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { checkAccessibility, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
-import { openNotesTab, toggleNotesPanel, toggleReadAloud, toggleWhosWho } from './toolbar-helpers';
+import { openNotesTab, openReadingSettings, toggleNotesPanel, toggleReadAloud, toggleWhosWho } from './toolbar-helpers';
 
 function createReflowableWithExternalLinkEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -943,6 +943,137 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
           expect(pos.targetTop).toBeLessThan(pos.panelBottom);
           expect(pos.targetBottom).toBeGreaterThan(pos.panelTop);
         }
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  test('reader checkboxes meet 24px minimum target size without overflow across mobile and compact viewports', async ({
+    browser,
+  }, testInfo) => {
+    const viewports = [
+      { width: 360, height: 640, label: '360x640' },
+      { width: 360, height: 800, label: '360x800' },
+      { width: 640, height: 360, label: '640x360' },
+      { width: 320, height: 568, label: '320x568' },
+    ] as const;
+
+    const baseURL = testInfo.project.use.baseURL;
+
+    for (const vp of viewports) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: vp.width, height: vp.height },
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.addInitScript(() => {
+          const voices = [
+            {
+              voiceURI: 'voice-en-us',
+              name: 'English US',
+              lang: 'en-US',
+              localService: true,
+              default: true,
+            },
+          ];
+          class StubSpeechSynthesisUtterance {
+            text: string;
+            lang = '';
+            rate = 1;
+            voice: (typeof voices)[number] | null = null;
+            onend: ((ev: Event) => void) | null = null;
+            onerror: ((ev: Event) => void) | null = null;
+            onboundary: ((ev: Event) => void) | null = null;
+            constructor(text = '') {
+              this.text = text;
+            }
+          }
+          const stubSynthesis = {
+            speak() {},
+            pause() {},
+            resume() {},
+            cancel() {},
+            getVoices() {
+              return [...voices];
+            },
+            addEventListener() {},
+            removeEventListener() {},
+          };
+          Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+            configurable: true,
+            writable: true,
+            value: StubSpeechSynthesisUtterance,
+          });
+          Object.defineProperty(window, 'speechSynthesis', {
+            configurable: true,
+            writable: true,
+            value: stubSynthesis,
+          });
+        });
+
+        await page.goto('/');
+
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'lantern-harbor.epub',
+          mimeType: 'application/epub+zip',
+          buffer: createReflowableWithExternalLinkEpub(),
+        });
+        await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+        await waitForChapterFrameWithText(
+          page,
+          'The harbor bells rang softly across the water at dusk.',
+        );
+
+        const assertMinimumTargetSize = async (selector: string): Promise<void> => {
+          const locator = page.locator(selector);
+          await locator.scrollIntoViewIfNeeded();
+          await expect(locator, `${vp.label} ${selector} visible`).toBeVisible();
+          const box = await locator.boundingBox();
+          expect(box, `${vp.label} ${selector} boundingBox`).not.toBeNull();
+          expect(box!.width, `${vp.label} ${selector} width >= 24px`).toBeGreaterThanOrEqual(24);
+          expect(box!.height, `${vp.label} ${selector} height >= 24px`).toBeGreaterThanOrEqual(24);
+        };
+
+        const assertNoHorizontalOverflow = async (phase: string): Promise<void> => {
+          const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+          expect(scrollWidth, `${vp.label} (${phase}) page scrollWidth`).toBeLessThanOrEqual(vp.width);
+        };
+
+        // 1. Read-aloud controls bar checkbox and label
+        await toggleReadAloud(page);
+        await expect(page.locator('#read-aloud-controls')).toBeVisible();
+
+        const barBox = await page.locator('.read-aloud-bar').boundingBox();
+        expect(barBox, `${vp.label} .read-aloud-bar boundingBox`).not.toBeNull();
+        expect(barBox!.height, `${vp.label} .read-aloud-bar height < 68px`).toBeLessThan(68);
+
+        await assertMinimumTargetSize('label.read-aloud-bar-checkbox');
+        await assertMinimumTargetSize('input#read-aloud-announce-images');
+        await assertNoHorizontalOverflow('read-aloud bar');
+
+        // 2. Settings -> AI tab checkboxes and labels
+        await openReadingSettings(page);
+        await expect(page.locator('#typography-panel')).toBeVisible();
+        await page.locator('#settings-tab-ai').click();
+        await expect(page.locator('#settings-tabpanel-ai')).toBeVisible();
+
+        await assertMinimumTargetSize('label[for="ai-enabled-toggle"]');
+        await assertMinimumTargetSize('input#ai-enabled-toggle');
+        await assertNoHorizontalOverflow('AI settings tab');
+
+        await page.locator('#ai-illustrations-heading').scrollIntoViewIfNeeded();
+        await page.locator('#ai-illustrations-heading').click();
+        await expect(page.locator('#ai-illustrations-content')).toBeVisible();
+
+        await assertMinimumTargetSize('label[for="ai-illustrations-enabled-toggle"]');
+        await assertMinimumTargetSize('input#ai-illustrations-enabled-toggle');
+        await assertNoHorizontalOverflow('AI illustrations subsection');
 
         guard.assertNoBlockedRequests();
       } finally {
