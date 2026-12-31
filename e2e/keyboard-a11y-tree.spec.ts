@@ -1297,4 +1297,100 @@ test.describe('Keyboard and accessibility tree coverage', () => {
       ).toBe('none');
     });
   }
+
+  test('Paginated chrome hide keeps level-1 page heading in accessibility tree while toolbar buttons stay unfocusable', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpub(
+      page,
+      createRichReflowableEpub(),
+      'harbor-chrome-hidden.epub',
+      'Harbor Keyboard Almanac',
+      'First beacon sentence on the stone pier.',
+    );
+
+    const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
+    const moreMenuButton = toolbar.getByRole('button', { name: 'More' });
+    await moreMenuButton.focus();
+    await page.keyboard.press('Enter');
+    const moreMenu = page.getByRole('menu', { name: 'More' });
+    await expect(moreMenu).toBeVisible();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(moreMenu.getByRole('menuitemradio', { name: 'Paginated' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(moreMenu).toBeHidden();
+
+    const pageHeading = page.getByRole('heading', { level: 1, name: 'Harbor Keyboard Almanac' });
+    const chromeToggle = page.locator('#reader-chrome-toggle');
+    await expect(pageHeading).toBeVisible();
+    await expect(chromeToggle).toBeVisible();
+    await expect(chromeToggle).toHaveText('Hide controls');
+
+    // Hide controls via keyboard
+    await chromeToggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(chromeToggle).toHaveText('Show controls');
+    await expect(chromeToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(toolbar).toBeHidden();
+
+    // Level-1 heading remains exposed in the accessibility tree and visually hidden via sr-only clip
+    await expect(pageHeading).toHaveCount(1);
+    const mainSnapshot = await page.locator('main#app').ariaSnapshot();
+    expect(mainSnapshot).toContain('heading "Harbor Keyboard Almanac" [level=1]');
+
+    const headingState = await page.evaluate(() => {
+      const h1 = document.getElementById('page-heading');
+      const main = document.querySelector('main#app');
+      const toolbarEl = document.querySelector('.reader-toolbar');
+      if (!h1 || !main || !toolbarEl) {
+        return null;
+      }
+      const h1Style = window.getComputedStyle(h1);
+      const toolbarStyle = window.getComputedStyle(toolbarEl);
+      return {
+        isDirectChildOfMain: h1.parentElement === main,
+        h1Display: h1Style.display,
+        h1ClipPath: h1Style.clipPath,
+        toolbarDisplay: toolbarStyle.display,
+      };
+    });
+    expect(headingState).toEqual({
+      isDirectChildOfMain: true,
+      h1Display: 'block',
+      h1ClipPath: 'inset(50%)',
+      toolbarDisplay: 'none',
+    });
+
+    // Tabbing through the page must not focus any hidden .reader-toolbar buttons
+    await page.locator('main#app').focus();
+    const focusedInsideToolbar: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      await page.keyboard.press('Tab');
+      const activeInToolbar = await page.evaluate(() => {
+        const active = document.activeElement;
+        if (!active) return null;
+        return active.closest('.reader-toolbar') ? (active.id || active.textContent?.trim() || active.tagName) : null;
+      });
+      if (activeInToolbar) {
+        focusedInsideToolbar.push(activeInToolbar);
+      }
+    }
+    expect(focusedInsideToolbar).toEqual([]);
+
+    // Restore controls via keyboard and confirm heading returns visibly inside .reader-toolbar
+    await chromeToggle.focus();
+    await page.keyboard.press('Space');
+    await expect(chromeToggle).toHaveText('Hide controls');
+    await expect(chromeToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(toolbar).toBeVisible();
+    await expect(pageHeading).toBeVisible();
+    const restoredInToolbar = await page.evaluate(() => {
+      const h1 = document.getElementById('page-heading');
+      const toolbarEl = document.querySelector('.reader-toolbar');
+      return Boolean(h1 && toolbarEl && toolbarEl.contains(h1));
+    });
+    expect(restoredInToolbar).toBe(true);
+  });
 });

@@ -925,6 +925,11 @@ export function createReaderView(
       typeof mainEl.classList?.contains === 'function' && mainEl.classList.contains('is-chrome-hidden');
     root.classList.toggle('is-chrome-hidden', effectiveHidden);
     mainEl.classList.toggle('is-chrome-hidden', chromeHidden);
+    if (chromeHidden) {
+      restoreHeadingToMain();
+    } else if (currentSession !== null) {
+      attachHeadingToToolbar();
+    }
     if (wasMainChromeHidden && !chromeHidden) {
       suppressRelocateAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     }
