@@ -380,4 +380,56 @@ describe('sentence-anchor', () => {
     expect(charRange?.startContainer).toBe(hostileFirst);
     expect(charRange?.startOffset).toBe(0);
   });
+
+  it('skips prose substring matching for image and math synthetic speech items', () => {
+    let introText!: FakeNode;
+    let mathX!: FakeNode;
+    let mathPlus!: FakeNode;
+    let mathY!: FakeNode;
+    const doc = createFakeDom((createEl, createText) => {
+      introText = createText('See Figure 1 and recall x plus y before reading further. ');
+      mathX = createText('x');
+      mathPlus = createText('+');
+      mathY = createText('y');
+      return createEl('body', [
+        createEl('p', [introText]),
+        createEl('img', []),
+        createEl('math', []),
+        createEl('math', [createEl('mi', [mathX]), createEl('mo', [mathPlus]), createEl('mi', [mathY])]),
+      ]);
+    });
+
+    const introLen = (introText.nodeValue ?? '').length;
+
+    // Image alt text matching earlier prose must return null instead of matching prose
+    const imageRange = resolveSentenceRangeInDocument(doc as unknown as Document, {
+      startOffset: introLen,
+      endOffset: introLen,
+      text: 'Figure 1',
+      kind: 'image',
+    });
+    expect(imageRange).toBeNull();
+
+    // Empty <math alttext="..."> (startOffset === endOffset) whose speech text appears in earlier prose returns null
+    const emptyMathRange = resolveSentenceRangeInDocument(doc as unknown as Document, {
+      startOffset: introLen,
+      endOffset: introLen,
+      text: 'x plus y',
+      kind: 'math',
+    });
+    expect(emptyMathRange).toBeNull();
+
+    // Non-empty <math> resolves strictly to its own [startOffset, endOffset] span, never earlier prose
+    const nonEmptyMathRange = resolveSentenceRangeInDocument(doc as unknown as Document, {
+      startOffset: introLen,
+      endOffset: introLen + 3,
+      text: 'x plus y',
+      kind: 'math',
+    });
+    expect(nonEmptyMathRange).not.toBeNull();
+    expect(nonEmptyMathRange?.startContainer).toBe(mathX);
+    expect(nonEmptyMathRange?.startOffset).toBe(0);
+    expect(nonEmptyMathRange?.endContainer).toBe(mathY);
+    expect(nonEmptyMathRange?.endOffset).toBe(1);
+  });
 });
