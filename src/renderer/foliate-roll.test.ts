@@ -1059,7 +1059,17 @@ describe('FoliateRoll programmatic read-aloud scroll relocates', () => {
     vi.unstubAllGlobals();
   });
 
-  async function setupTwoChapterRoll(clientHeight = 600) {
+  async function setupTwoChapterRoll(
+    clientHeight = 600,
+    options?: {
+      readonly ch0Height?: number;
+      readonly ch1Height?: number;
+      readonly clampScroll?: boolean;
+    },
+  ) {
+    const ch0Height = options?.ch0Height ?? 800;
+    const ch1Height = options?.ch1Height ?? 1000;
+    const clampScroll = options?.clampScroll ?? false;
     const docsBySrc = new Map<string, Document>();
     const { slotsBySection } = installRollTestDom(docsBySrc);
 
@@ -1075,17 +1085,28 @@ describe('FoliateRoll programmatic read-aloud scroll relocates', () => {
             containerScrollListeners.push(listener);
           }
         };
+        if (clampScroll) {
+          let rawScrollTop = 0;
+          Object.defineProperty(containerDiv, 'scrollTop', {
+            configurable: true,
+            get: () => rawScrollTop,
+            set: (value: number) => {
+              const maxScroll = Math.max(0, containerDiv!.scrollHeight - containerDiv!.clientHeight);
+              rawScrollTop = Math.max(0, Math.min(maxScroll, value));
+            },
+          });
+        }
       }
       return el;
     });
 
     const ch0 = makeLayoutChapterDoc(
       [{ text: 'Chapter zero prose.', lines: [{ start: 0, end: 19, top: 0, bottom: 200 }] }],
-      { docHeight: 800 },
+      { docHeight: ch0Height },
     );
     const ch1 = makeLayoutChapterDoc(
       [{ text: 'Chapter one opening sentence.', lines: [{ start: 0, end: 29, top: 10, bottom: 40 }] }],
-      { docHeight: 1000 },
+      { docHeight: ch1Height },
     );
 
     docsBySrc.set('blob:ra-slot0', ch0.doc);
@@ -1108,22 +1129,26 @@ describe('FoliateRoll programmatic read-aloud scroll relocates', () => {
     roll.open(book);
     expect(containerDiv).not.toBeNull();
     containerDiv!.clientHeight = clientHeight;
-    containerDiv!.scrollHeight = 1800;
+    containerDiv!.scrollHeight = ch0Height + ch1Height;
     slotsBySection.get(0)!.offsetTop = 0;
-    slotsBySection.get(1)!.offsetTop = 800;
+    slotsBySection.get(1)!.offsetTop = ch0Height;
 
     await roll.goTo({ index: 0 });
     await roll.goTo({ index: 1 });
     relocates.length = 0;
 
-    const fireScrollAndSettle = () => {
+    const fireScroll = () => {
       for (const listener of containerScrollListeners) {
         listener();
       }
+    };
+
+    const fireScrollAndSettle = () => {
+      fireScroll();
       vi.advanceTimersByTime(100);
     };
 
-    return { roll, container: containerDiv!, relocates, fireScrollAndSettle };
+    return { roll, container: containerDiv!, relocates, fireScroll, fireScrollAndSettle };
   }
 
   function makeRangeAt(top: number, bottom: number): Range {
@@ -1198,6 +1223,92 @@ describe('FoliateRoll programmatic read-aloud scroll relocates', () => {
     await roll.goTo({ index: 0 });
     fireScrollAndSettle();
     expect(relocates.at(-1)?.reason).toBe('scroll');
+
+    roll.destroy();
+  });
+
+  it('keeps goTo scroll settlement anchored to a short final chapter when scrollTop clamps at maxScroll', async () => {
+    vi.useFakeTimers();
+    const { roll, container, relocates, fireScroll, fireScrollAndSettle } =
+      await setupTwoChapterRoll(720, {
+        ch0Height: 1200,
+        ch1Height: 250,
+        clampScroll: true,
+      });
+
+    // maxScroll = 1450 - 720 = 730; probeY = 730 + 100 = 830 (< 1200, inside chapter 0).
+    await roll.goTo({ index: 1 });
+    expect(container.scrollTop).toBe(730);
+    expect(relocates.at(-1)).toMatchObject({ index: 1, reason: 'navigation' });
+    relocates.length = 0;
+
+    // First sentence is already inside [viewTop + 48, viewBottom - 48] = [778, 1402] -> returns false
+    expect(roll.scrollRangeIntoView(1, makeRangeAt(20, 48), { instant: true })).toBe(false);
+
+    // Settling after 100ms stays anchored to chapter 1 (not probed back to chapter 0)
+    fireScrollAndSettle();
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.index).toBe(1);
+    expect(relocates[0]?.reason).toBe('scroll');
+
+    // No-op scrollRangeIntoView inside the bottom padding band (targetTop === scrollTop at maxScroll)
+    // also preserves #pendingNavigationScroll
+    await roll.goTo({ index: 1 });
+    relocates.length = 0;
+    expect(roll.scrollRangeIntoView(1, makeRangeAt(210, 240), { instant: true })).toBe(true);
+    expect(container.scrollTop).toBe(730);
+    fireScrollAndSettle();
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.index).toBe(1);
+    expect(relocates[0]?.reason).toBe('scroll');
+
+    // A queued scroll timer from before goTo is cancelled and settles to the target chapter
+    container.scrollTop = 730;
+    fireScroll();
+    vi.advanceTimersByTime(50);
+    await roll.goTo({ index: 1 });
+    relocates.length = 0;
+    vi.advanceTimersByTime(60);
+    expect(relocates).toHaveLength(0);
+    fireScrollAndSettle();
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.index).toBe(1);
+    expect(relocates[0]?.reason).toBe('scroll');
+
+    roll.destroy();
+  });
+
+  it('resolves to the previous chapter when the reader manually scrolls >2px away from a clamped goTo target', async () => {
+    vi.useFakeTimers();
+    const { roll, container, relocates, fireScrollAndSettle } = await setupTwoChapterRoll(720, {
+      ch0Height: 1200,
+      ch1Height: 250,
+      clampScroll: true,
+    });
+
+    await roll.goTo({ index: 1 });
+    expect(container.scrollTop).toBe(730);
+    relocates.length = 0;
+
+    // Manual scroll >2px away before settle falls back to #resolveActiveSlot() -> chapter 0
+    container.scrollTop = 720;
+    fireScrollAndSettle();
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.index).toBe(0);
+    expect(relocates[0]?.reason).toBe('scroll');
+
+    // After a clamped goTo settles, a subsequent manual scroll back into chapter 0 also resolves to chapter 0
+    await roll.goTo({ index: 1 });
+    relocates.length = 0;
+    fireScrollAndSettle();
+    expect(relocates).toHaveLength(1);
+    expect(relocates[0]?.index).toBe(1);
+
+    container.scrollTop = 725;
+    fireScrollAndSettle();
+    expect(relocates).toHaveLength(2);
+    expect(relocates[1]?.index).toBe(0);
+    expect(relocates[1]?.reason).toBe('scroll');
 
     roll.destroy();
   });
