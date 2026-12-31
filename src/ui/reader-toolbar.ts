@@ -394,6 +394,7 @@ export function createReaderToolbar(
   const illustrateSceneHint = document.createElement('span');
   illustrateSceneHint.id = 'illustrate-scene-hint';
   illustrateSceneHint.className = 'visually-hidden';
+  illustrateSceneHint.hidden = true;
   illustrateSceneHint.textContent = ILLUSTRATE_DISABLED_HINT;
 
   const illustrateInlineHint = document.createElement('span');
@@ -429,7 +430,7 @@ export function createReaderToolbar(
       illustrateSceneButton.setAttribute('aria-disabled', 'true');
       illustrateSceneButton.setAttribute('title', ILLUSTRATE_DISABLED_HINT);
       illustrateSceneButton.setAttribute('aria-describedby', illustrateSceneHint.id);
-      illustrateSceneHint.hidden = false;
+      illustrateSceneHint.hidden = true;
       illustrateInlineHint.hidden = false;
     }
   };
