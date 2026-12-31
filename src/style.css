@@ -473,16 +473,18 @@ td {
   outline-offset: var(--focus-ring-offset);
 }
 
-/* Headings that receive focus only so screen readers land in the right place
-   (tabindex="-1") are not controls: no ring, so mouse users see no stray box. */
-h1[tabindex='-1']:focus,
-h2[tabindex='-1']:focus,
-h3[tabindex='-1']:focus {
+/* Suppress stray outlines on pointer-focused headings and main (tabindex="-1"),
+   while keeping keyboard :focus-visible indicators visible. */
+h1[tabindex='-1']:focus:not(:focus-visible),
+h2[tabindex='-1']:focus:not(:focus-visible),
+h3[tabindex='-1']:focus:not(:focus-visible),
+main#app:focus:not(:focus-visible) {
   outline: none;
 }
 
 main#app:focus-visible {
-  outline: none;
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: calc(var(--focus-ring-width) * -1);
 }
 
 .skip-link,
@@ -5711,6 +5713,10 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 3px;
+  }
+  main#app:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
   .skip-link:focus-visible {
     color: CanvasText;
