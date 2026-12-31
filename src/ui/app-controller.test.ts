@@ -2151,24 +2151,18 @@ describe('initKathaApp search coordination', () => {
     const session = createFakeSession('The Spoken Sea');
     let currentPos: BookPosition = { sectionIndex: 0, characterOffset: 0 };
     session.currentPosition = vi.fn(() => currentPos);
-    const readSectionSentencesMock = vi.fn(async (from?: BookPosition) => {
-      const target = from ?? currentPos;
-      if (target.characterOffset >= 120) {
-        return [
-          {
-            sectionIndex: 0,
-            startOffset: 120,
-            endOffset: 137,
-            text: 'Second page line.',
-            language: 'en',
-          },
-        ];
-      }
-      return [
-        { sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Hello ocean.', language: 'en' },
-        { sectionIndex: 0, startOffset: 13, endOffset: 24, text: 'Calm tides.', language: 'en' },
-      ];
-    });
+    const fullSectionSentences = [
+      { sectionIndex: 0, startOffset: 0, endOffset: 12, text: 'Hello ocean.', language: 'en' },
+      { sectionIndex: 0, startOffset: 13, endOffset: 24, text: 'Calm tides.', language: 'en' },
+      {
+        sectionIndex: 0,
+        startOffset: 120,
+        endOffset: 137,
+        text: 'Second page line.',
+        language: 'en',
+      },
+    ];
+    const readSectionSentencesMock = vi.fn(async () => fullSectionSentences);
     session.readSectionSentences = readSectionSentencesMock;
 
     const renderer: BookRenderer = {
@@ -2222,23 +2216,368 @@ describe('initKathaApp search coordination', () => {
       expect(spoken).toHaveLength(1);
     });
     expect(spoken[0]?.text).toBe('Hello ocean.');
-    expect(readSectionSentencesMock).toHaveBeenNthCalledWith(1, undefined, {
-      announceImages: true,
-    });
+    expect(readSectionSentencesMock).toHaveBeenNthCalledWith(
+      1,
+      { sectionIndex: 0, characterOffset: 0 },
+      { announceImages: true },
+    );
 
     // Stop read-aloud and move to a later position within the same chapter
     capturedReaderHandlers!.onStopReadAloud?.();
     currentPos = { sectionIndex: 0, characterOffset: 120 };
 
-    // Restart read-aloud -> must pass undefined (relying on session.currentPosition()) rather than stale offset 0
+    // Restart read-aloud -> loads full section from offset 0 and starts at the sentence matching characterOffset 120
     capturedReaderHandlers!.onToggleReadAloud?.();
     await vi.waitFor(() => {
       expect(spoken).toHaveLength(2);
     });
-    expect(readSectionSentencesMock).toHaveBeenNthCalledWith(2, undefined, {
-      announceImages: true,
-    });
+    expect(readSectionSentencesMock).toHaveBeenNthCalledWith(
+      2,
+      { sectionIndex: 0, characterOffset: 0 },
+      { announceImages: true },
+    );
     expect(spoken[1]?.text).toBe('Second page line.');
+  });
+
+  it('steps back within chapter 2 and chapter 1 via Previous sentence and Media Session previoustrack when starting mid-chapter, and steps to chapter 1 from sentence 0 of chapter 2', async () => {
+    setupControllerDom();
+    const spoken: Array<{ text: string }> = [];
+    const synthesisMock = {
+      speaking: false,
+      paused: false,
+      pending: false,
+      speak: vi.fn((utterance: { text: string; onstart?: () => void }) => {
+        synthesisMock.speaking = true;
+        spoken.push(utterance);
+        utterance.onstart?.();
+      }),
+      cancel: vi.fn(() => {
+        synthesisMock.speaking = false;
+        synthesisMock.paused = false;
+      }),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      getVoices: vi.fn(() => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    class FakeUtterance {
+      text: string;
+      rate = 1;
+      lang = '';
+      voice: unknown = null;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((ev: { error: string }) => void) | null = null;
+      onboundary: ((ev: { name?: string; charIndex: number; charLength?: number }) => void) | null =
+        null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    const mediaSessionHandlers = new Map<string, (() => void) | null>();
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      speechSynthesis: synthesisMock,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+    vi.stubGlobal('navigator', {
+      mediaSession: {
+        metadata: null,
+        playbackState: 'none',
+        setActionHandler: vi.fn((action: string, handler: (() => void) | null) => {
+          mediaSessionHandlers.set(action, handler);
+        }),
+      },
+    });
+
+    const session = createFakeSession('The Spoken Sea');
+    (session as { sections: BookSession['sections'] }).sections = [
+      { index: 0, id: 'ch1', href: 'ch1.xhtml', title: 'Chapter 1', linear: true },
+      { index: 1, id: 'ch2', href: 'ch2.xhtml', title: 'Chapter 2', linear: true },
+    ];
+    let currentPos: BookPosition = { sectionIndex: 1, characterOffset: 50 };
+    session.currentPosition = vi.fn(() => currentPos);
+    const goToSectionMock = vi.fn(async (sectionIndex: number) => {
+      currentPos = { sectionIndex, characterOffset: 0 };
+      return currentPos;
+    });
+    session.goToSection = goToSectionMock;
+
+    const chapter1Sentences = [
+      { sectionIndex: 0, startOffset: 0, endOffset: 20, text: 'Ch1 first sentence.', language: 'en' },
+      { sectionIndex: 0, startOffset: 21, endOffset: 42, text: 'Ch1 second sentence.', language: 'en' },
+      { sectionIndex: 0, startOffset: 43, endOffset: 63, text: 'Ch1 third sentence.', language: 'en' },
+    ];
+    const chapter2Sentences = [
+      { sectionIndex: 1, startOffset: 0, endOffset: 20, text: 'Ch2 first sentence.', language: 'en' },
+      { sectionIndex: 1, startOffset: 21, endOffset: 42, text: 'Ch2 second sentence.', language: 'en' },
+      { sectionIndex: 1, startOffset: 43, endOffset: 63, text: 'Ch2 third sentence.', language: 'en' },
+    ];
+    const readSectionSentencesMock = vi.fn(async (from?: BookPosition) => {
+      const targetIndex = from?.sectionIndex ?? currentPos.sectionIndex;
+      return targetIndex === 0 ? chapter1Sentences : chapter2Sentences;
+    });
+    session.readSectionSentences = readSectionSentencesMock;
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'sea-mid-prev',
+          title: 'The Spoken Sea',
+          authors: ['Mira Solis'],
+          fileName: 'sea.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('sea-mid-prev');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // 1. Start read-aloud mid-chapter in Chapter 2 (offset 50 -> Ch2 third sentence)
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken.map((u) => u.text)).toEqual(['Ch2 third sentence.']);
+    });
+    expect(readSectionSentencesMock).toHaveBeenLastCalledWith(
+      { sectionIndex: 1, characterOffset: 0 },
+      { announceImages: true },
+    );
+
+    // Previous sentence button steps to Ch2 second sentence without leaving Chapter 2
+    capturedReaderHandlers!.onReadAloudPreviousSentence?.();
+    await vi.waitFor(() => {
+      expect(spoken.map((u) => u.text)).toEqual(['Ch2 third sentence.', 'Ch2 second sentence.']);
+    });
+    expect(goToSectionMock).not.toHaveBeenCalled();
+
+    // Media Session previoustrack steps to Ch2 first sentence without leaving Chapter 2
+    mediaSessionHandlers.get('previoustrack')?.();
+    await vi.waitFor(() => {
+      expect(spoken.map((u) => u.text)).toEqual([
+        'Ch2 third sentence.',
+        'Ch2 second sentence.',
+        'Ch2 first sentence.',
+      ]);
+    });
+    expect(goToSectionMock).not.toHaveBeenCalled();
+
+    // Previous sentence from index 0 of Chapter 2 steps back to the last sentence of Chapter 1
+    capturedReaderHandlers!.onReadAloudPreviousSentence?.();
+    await vi.waitFor(() => {
+      expect(spoken.map((u) => u.text)).toEqual([
+        'Ch2 third sentence.',
+        'Ch2 second sentence.',
+        'Ch2 first sentence.',
+        'Ch1 third sentence.',
+      ]);
+    });
+    expect(goToSectionMock).toHaveBeenCalledWith(0);
+
+    // 2. Stop and start read-aloud mid-chapter in Chapter 1 (offset 50 -> Ch1 third sentence)
+    capturedReaderHandlers!.onStopReadAloud?.();
+    currentPos = { sectionIndex: 0, characterOffset: 50 };
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken.at(-1)?.text).toBe('Ch1 third sentence.');
+    });
+
+    // Previous sentence button steps to Ch1 second sentence
+    capturedReaderHandlers!.onReadAloudPreviousSentence?.();
+    await vi.waitFor(() => {
+      expect(spoken.at(-1)?.text).toBe('Ch1 second sentence.');
+    });
+
+    // Media Session previoustrack steps to Ch1 first sentence
+    mediaSessionHandlers.get('previoustrack')?.();
+    await vi.waitFor(() => {
+      expect(spoken.at(-1)?.text).toBe('Ch1 first sentence.');
+    });
+  });
+
+  it('matches image sentences at the starting offset and handles whitespace-only items, negative offsets, past-end offsets, and empty sections', async () => {
+    setupControllerDom();
+    const spoken: Array<{ text: string }> = [];
+    const synthesisMock = {
+      speaking: false,
+      paused: false,
+      pending: false,
+      speak: vi.fn((utterance: { text: string; onstart?: () => void }) => {
+        synthesisMock.speaking = true;
+        spoken.push(utterance);
+        utterance.onstart?.();
+      }),
+      cancel: vi.fn(() => {
+        synthesisMock.speaking = false;
+        synthesisMock.paused = false;
+      }),
+      pause: vi.fn(),
+      resume: vi.fn(),
+      getVoices: vi.fn(() => []),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    };
+    class FakeUtterance {
+      text: string;
+      rate = 1;
+      lang = '';
+      voice: unknown = null;
+      onstart: (() => void) | null = null;
+      onend: (() => void) | null = null;
+      onerror: ((ev: { error: string }) => void) | null = null;
+      onboundary: ((ev: { name?: string; charIndex: number; charLength?: number }) => void) | null =
+        null;
+      constructor(text: string) {
+        this.text = text;
+      }
+    }
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      speechSynthesis: synthesisMock,
+      SpeechSynthesisUtterance: FakeUtterance,
+    });
+    vi.stubGlobal('SpeechSynthesisUtterance', FakeUtterance);
+
+    const session = createFakeSession('The Illustrated Sea');
+    let currentPos: BookPosition = { sectionIndex: 0, characterOffset: 25 };
+    session.currentPosition = vi.fn(() => currentPos);
+    let activeSentences: Array<{
+      sectionIndex: number;
+      startOffset: number;
+      endOffset: number;
+      text: string;
+      language?: string;
+      kind?: 'text' | 'image';
+    }> = [
+      { sectionIndex: 0, startOffset: 0, endOffset: 3, text: '   ', language: 'en' },
+      { sectionIndex: 0, startOffset: 4, endOffset: 24, text: 'Before the chart.', language: 'en' },
+      {
+        sectionIndex: 0,
+        startOffset: 25,
+        endOffset: 25,
+        text: 'Image: Harbor lighthouse map.',
+        language: 'en',
+        kind: 'image',
+      },
+      { sectionIndex: 0, startOffset: 26, endOffset: 48, text: 'After the chart.', language: 'en' },
+    ];
+    session.readSectionSentences = vi.fn(async () => activeSentences);
+
+    const renderer: BookRenderer = {
+      engineName: 'mock',
+      open: vi.fn(async () => session),
+    };
+    createBookRendererMock.mockReturnValue(renderer);
+
+    const store = {
+      listBooks: vi.fn(async () => []),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'sea-image-edge',
+          title: 'The Illustrated Sea',
+          authors: ['Mira Solis'],
+          fileName: 'sea-img.epub',
+          byteSize: 100,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(8),
+      })),
+      saveBook: vi.fn(),
+      touchBook: vi.fn(async () => {}),
+      deleteBook: vi.fn(),
+      getReadingPosition: vi.fn(async () => null),
+      saveReadingPosition: vi.fn(async () => {}),
+      deleteReadingPosition: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      saveBookmark: vi.fn(),
+      deleteBookmark: vi.fn(async () => {}),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    initKathaApp({ store, positionStore });
+    capturedLibraryHandlers!.onReadBook('sea-image-edge');
+    await vi.waitFor(() => {
+      expect(shownSessions).toHaveLength(1);
+    });
+
+    // Starting at offset 25 matches the zero-width image item (startOffset >= 25) despite leading whitespace entry
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken.at(-1)?.text).toBe('Image: Harbor lighthouse map.');
+    });
+
+    // Stepping back from the image reaches 'Before the chart.'
+    capturedReaderHandlers!.onReadAloudPreviousSentence?.();
+    await vi.waitFor(() => {
+      expect(spoken.at(-1)?.text).toBe('Before the chart.');
+    });
+
+    // Negative offset clamps to 0 -> starts at first speakable sentence
+    capturedReaderHandlers!.onStopReadAloud?.();
+    currentPos = { sectionIndex: 0, characterOffset: -10 };
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(3);
+    });
+    expect(spoken[2]?.text).toBe('Before the chart.');
+
+    // Offset past the final sentence falls back to the last speakable sentence
+    capturedReaderHandlers!.onStopReadAloud?.();
+    currentPos = { sectionIndex: 0, characterOffset: 999 };
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(spoken).toHaveLength(4);
+    });
+    expect(spoken[3]?.text).toBe('After the chart.');
+
+    // Whitespace-only / empty section still triggers the empty-section error
+    capturedReaderHandlers!.onStopReadAloud?.();
+    activeSentences = [{ sectionIndex: 0, startOffset: 0, endOffset: 2, text: '  ', language: 'en' }];
+    currentPos = { sectionIndex: 0, characterOffset: 0 };
+    capturedReaderHandlers!.onToggleReadAloud?.();
+    await vi.waitFor(() => {
+      expect(errorCalls).toContain('There is no readable text in this section.');
+    });
   });
 
   it('omits layout from renderer.open when no explicit layout preference is stored, and passes it after user switches layout', async () => {

@@ -2558,4 +2558,130 @@ ${parXml}
     await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
     await expectAllPoliteLive('polite');
   });
+
+  test('steps back within the active chapter via Previous sentence and Media Session previoustrack when read-aloud starts mid-chapter', async ({
+    page,
+  }, testInfo) => {
+    await installDeterministicSpeechStub(page);
+    await installMediaSessionStub(page);
+
+    const ch2Paragraphs = Array.from({ length: 24 }, (_, idx) => {
+      const n = idx + 1;
+      return `<p>Chapter 2 Paragraph ${n} describes the harbor dusk settling over the stone lighthouse while distant foghorns echo across the bay.</p>`;
+    }).join('\n');
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'long-tide-mid-chapter-prev.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createMultiPageReflowEpub(undefined, {
+        id: 'urn:uuid:88888888-2222-4333-8444-555555555599',
+        ch2Body: ch2Paragraphs,
+      }),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+
+    await selectReadingLayout(page, 'paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    const prevSentenceBtn = page.locator('#read-aloud-prev');
+    const sectionIndicator = page.locator('#section-indicator');
+
+    const getSavedOffset = async (): Promise<number> =>
+      page.evaluate(() => {
+        const raw = localStorage.getItem('katha:reading-position-journal');
+        if (!raw) return -1;
+        const journal = JSON.parse(raw) as {
+          activeBookId: string | null;
+          positions: Record<string, { sectionIndex: number; characterOffset: number }>;
+        };
+        if (!journal.activeBookId) return -1;
+        return journal.positions[journal.activeBookId]?.characterOffset ?? -1;
+      });
+
+    const openTocAndSelect = async (label: string): Promise<void> => {
+      const tocToggle = page.locator('#toc-toggle');
+      if ((await tocToggle.getAttribute('aria-expanded')) !== 'true') {
+        await tocToggle.click();
+      }
+      await page.getByRole('button', { name: label }).click();
+      if ((await tocToggle.getAttribute('aria-expanded')) === 'true') {
+        await tocToggle.click();
+      }
+    };
+
+    // 1. Navigate to Chapter 2 and turn a page so read-aloud starts mid-chapter in Section 2 of 2
+    await openTocAndSelect('Chapter 2: Harbor Dusk');
+    await expect(sectionIndicator).toHaveText('Section 2 of 2');
+
+    const ch2InitialOffset = await getSavedOffset();
+    await page.locator('#next-section').click();
+    await expect.poll(getSavedOffset).toBeGreaterThan(ch2InitialOffset);
+    await expect(sectionIndicator).toHaveText('Section 2 of 2');
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toMatch(/Chapter 2 Paragraph \d+ describes/);
+
+    const ch2StartText = (await inspectActiveHighlight(page)).text;
+    const ch2StartMatch = /Chapter 2 Paragraph (\d+) describes/.exec(ch2StartText);
+    expect(ch2StartMatch).not.toBeNull();
+    const ch2StartParagraph = Number(ch2StartMatch![1]);
+    expect(ch2StartParagraph).toBeGreaterThan(2);
+
+    // #read-aloud-prev steps back one sentence within Chapter 2 instead of jumping to Chapter 1
+    await prevSentenceBtn.click();
+    await expect(sectionIndicator).toHaveText('Section 2 of 2');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain(`Chapter 2 Paragraph ${ch2StartParagraph - 1} describes`);
+
+    // Media Session previoustrack steps back another sentence within Chapter 2
+    expect(await triggerMediaSessionAction(page, 'previoustrack')).toBe(true);
+    await expect(sectionIndicator).toHaveText('Section 2 of 2');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain(`Chapter 2 Paragraph ${ch2StartParagraph - 2} describes`);
+
+    await runAxeScan(page, testInfo, 'read-aloud mid-chapter previous sentence');
+
+    // 2. Stop, navigate to Chapter 1, turn a page mid-chapter, and verify #read-aloud-prev and previoustrack
+    await page.locator('#read-aloud-stop').click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
+
+    await openTocAndSelect('Chapter 1: The Long Tide');
+    await expect(sectionIndicator).toHaveText('Section 1 of 2');
+
+    const ch1InitialOffset = await getSavedOffset();
+    await page.locator('#next-section').click();
+    await expect.poll(getSavedOffset).toBeGreaterThan(ch1InitialOffset);
+    await expect(sectionIndicator).toHaveText('Section 1 of 2');
+
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toMatch(/Paragraph \d+ describes/);
+
+    const ch1StartText = (await inspectActiveHighlight(page)).text;
+    const ch1StartMatch = /Paragraph (\d+) describes/.exec(ch1StartText);
+    expect(ch1StartMatch).not.toBeNull();
+    const ch1StartParagraph = Number(ch1StartMatch![1]);
+    expect(ch1StartParagraph).toBeGreaterThan(2);
+
+    await prevSentenceBtn.click();
+    await expect(sectionIndicator).toHaveText('Section 1 of 2');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain(`Paragraph ${ch1StartParagraph - 1} describes`);
+
+    expect(await triggerMediaSessionAction(page, 'previoustrack')).toBe(true);
+    await expect(sectionIndicator).toHaveText('Section 1 of 2');
+    await expect
+      .poll(async () => (await inspectActiveHighlight(page)).text)
+      .toContain(`Paragraph ${ch1StartParagraph - 2} describes`);
+  });
 });
