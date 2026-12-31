@@ -1103,4 +1103,184 @@ p { color: #666666; }`;
       await context.close();
     }
   });
+
+  test('renders >= 3:1 track contrast and >= 4.5:1 text contrast on selected segmented tabs across all visual modes', async ({
+    browser,
+  }, testInfo) => {
+    const parseRgb = (rgb: string): [number, number, number] => {
+      const match = rgb.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+      if (!match) {
+        throw new Error(`Expected rgb() color, got: ${rgb}`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    };
+    const luminance = ([r, g, b]: [number, number, number]): number => {
+      const linearize = (channel: number): number => {
+        const s = channel / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+    };
+    const contrastRatio = (c1: [number, number, number], c2: [number, number, number]): number => {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      const lighter = Math.max(l1, l2);
+      const darker = Math.min(l1, l2);
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+
+    const assertSelectedTabContrast = async (
+      page: Page,
+      trackSelector: string,
+      selectedSelector: string,
+      modeLabel: string,
+    ) => {
+      const selectedTab = page.locator(selectedSelector);
+      await expect(selectedTab).toHaveAttribute('aria-selected', 'true');
+
+      const styles = await page.evaluate(
+        ({ trackSel, tabSel }) => {
+          const track = document.querySelector(trackSel)!;
+          const tab = document.querySelector(tabSel)!;
+          const trackCs = getComputedStyle(track);
+          const tabCs = getComputedStyle(tab);
+          return {
+            trackBg: trackCs.backgroundColor,
+            tabBg: tabCs.backgroundColor,
+            tabFg: tabCs.color,
+            boxShadow: tabCs.boxShadow,
+          };
+        },
+        { trackSel: trackSelector, tabSel: selectedSelector },
+      );
+
+      expect(styles.boxShadow, `${modeLabel}: selected tab should not rely on box-shadow`).toBe('none');
+      expect(
+        contrastRatio(parseRgb(styles.tabBg), parseRgb(styles.trackBg)),
+        `${modeLabel}: selected tab vs track contrast`,
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrastRatio(parseRgb(styles.tabFg), parseRgb(styles.tabBg)),
+        `${modeLabel}: selected tab text vs background contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // Hovering a selected tab must preserve its selected contrast tokens
+      await selectedTab.hover();
+      const hovered = await selectedTab.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, fg: cs.color };
+      });
+      expect(hovered.bg, `${modeLabel}: hovered selected tab bg`).toBe(styles.tabBg);
+      expect(hovered.fg, `${modeLabel}: hovered selected tab fg`).toBe(styles.tabFg);
+      await page.mouse.move(0, 0);
+
+      // Keyboard focus on a selected tab must separate the focus ring with outline-offset
+      await selectedTab.focus();
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowLeft');
+      await expect(selectedTab).toBeFocused();
+      await expect(selectedTab).toHaveAttribute('aria-selected', 'true');
+      const focusStyle = await selectedTab.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          matchesFocusVisible: el.matches(':focus-visible'),
+          outlineOffset: cs.outlineOffset,
+        };
+      });
+      expect(focusStyle.matchesFocusVisible, `${modeLabel}: :focus-visible active`).toBe(true);
+      expect(focusStyle.outlineOffset, `${modeLabel}: focus-visible outline-offset`).toBe('2px');
+    };
+
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'dark',
+      contrast: 'no-preference',
+      forcedColors: 'none',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'amber-compass-segmented-tabs.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableThemeEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'Warm lantern light spilled across the cobblestones');
+
+      await page.locator('#toc-toggle').click();
+      await expect(page.locator('#toc-tab-contents')).toBeVisible();
+      await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+
+      // 1. System Dark (prefers-color-scheme: dark, no data-theme)
+      await assertSelectedTabContrast(page, '.toc-tabs', '#toc-tab-contents', 'system dark');
+
+      // 2. Light prefers-contrast: more
+      await page.emulateMedia({ colorScheme: 'light', contrast: 'more', forcedColors: 'none' });
+      await assertSelectedTabContrast(page, '.toc-tabs', '#toc-tab-contents', 'prefers-contrast: more (light)');
+
+      // 3. Dark prefers-contrast: more
+      await page.emulateMedia({ colorScheme: 'dark', contrast: 'more', forcedColors: 'none' });
+      await assertSelectedTabContrast(page, '.toc-tabs', '#toc-tab-contents', 'prefers-contrast: more (dark)');
+
+      // 4-7. Explicit themes: Light, Sepia, Dark, High-Contrast
+      await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference', forcedColors: 'none' });
+      for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+        await openReadingSettings(page);
+        await page.locator('#typography-theme').selectOption(theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await assertSelectedTabContrast(page, '.settings-tabs', '#settings-tab-display', `theme=${theme}`);
+      }
+
+      // 8. Forced-colors mode preserves Highlight/HighlightText on selected tabs (idle and hovered)
+      await page.locator('#toc-toggle').click();
+      await expect(page.locator('#toc-tab-contents')).toBeVisible();
+      await page.emulateMedia({ colorScheme: 'dark', contrast: 'no-preference', forcedColors: 'active' });
+      const forcedStyles = await page.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.forcedColorAdjust = 'none';
+        probe.style.backgroundColor = 'Highlight';
+        probe.style.backgroundColor = 'rgb(from Highlight r g b / 1)';
+        probe.style.color = 'HighlightText';
+        document.body.appendChild(probe);
+        const probeCs = getComputedStyle(probe);
+        const highlightBg = probeCs.backgroundColor;
+        const highlightFg = probeCs.color;
+        probe.remove();
+
+        const read = (selector: string) => {
+          const el = document.querySelector(selector)!;
+          const cs = getComputedStyle(el);
+          return { bg: cs.backgroundColor, fg: cs.color };
+        };
+        return {
+          highlightBg,
+          highlightFg,
+          selected: read('#toc-tab-contents'),
+          unselected: read('#toc-tab-headings'),
+        };
+      });
+
+      expect(forcedStyles.selected.bg).toBe(forcedStyles.highlightBg);
+      expect(forcedStyles.selected.fg).toBe(forcedStyles.highlightFg);
+      expect(forcedStyles.selected.bg).not.toBe(forcedStyles.unselected.bg);
+
+      await page.locator('#toc-tab-contents').hover();
+      const forcedHovered = await page.locator('#toc-tab-contents').evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, fg: cs.color };
+      });
+      expect(forcedHovered.bg).toBe(forcedStyles.highlightBg);
+      expect(forcedHovered.fg).toBe(forcedStyles.highlightFg);
+      await page.mouse.move(0, 0);
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });
