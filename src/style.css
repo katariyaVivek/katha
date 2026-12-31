@@ -1760,6 +1760,7 @@ main#app:focus-visible {
 
 .ai-subsection-heading::after {
   content: '+';
+  content: '+' / '';
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1778,6 +1779,7 @@ main#app:focus-visible {
 
 .ai-subsection-heading[aria-expanded='true']::after {
   content: '\2212';
+  content: '\2212' / '';
   background: var(--bg);
   color: var(--fg);
 }

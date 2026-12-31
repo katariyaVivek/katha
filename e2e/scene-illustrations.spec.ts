@@ -205,11 +205,28 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     await openReadingSettings(page);
     await page.getByRole('tab', { name: 'AI' }).click();
-    const illustrationsHeadingRole = page.getByRole('heading', { level: 3, name: 'Illustrations' });
+    const illustrationsButtonRole = page.getByRole('button', {
+      name: 'Illustrations',
+      exact: true,
+    });
+    const illustrationsHeadingRole = page.getByRole('heading', {
+      level: 3,
+      name: 'Illustrations',
+      exact: true,
+    });
+    const illustrationsRegionRole = page.getByRole('region', {
+      name: 'Illustrations',
+      exact: true,
+    });
+    await expect(illustrationsButtonRole).toBeVisible();
     await expect(illustrationsHeadingRole).toBeVisible();
+    await expect(illustrationsRegionRole).toBeVisible();
     await expect(illustrationsHeadingRole.locator('#ai-illustrations-heading')).toBeVisible();
     await page.locator('#ai-illustrations-heading').click();
     await expect(page.locator('#ai-illustrations-disclosure')).toBeVisible();
+    await expect(illustrationsButtonRole).toBeVisible();
+    await expect(illustrationsHeadingRole).toBeVisible();
+    await expect(illustrationsRegionRole).toBeVisible();
 
     // Default state: off, toggle disabled until key saved, plain-language disclosure visible
     await expect(page.locator('#ai-illustrations-enabled-toggle')).not.toBeChecked();
