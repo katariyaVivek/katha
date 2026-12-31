@@ -4293,12 +4293,12 @@ foliate-fxl.katha-foliate-view {
 main.is-reading.is-chrome-hidden .reader-toolbar,
 main.is-reading.is-chrome-hidden .reader-footer,
 main.is-reading.is-chrome-hidden .reader-floating-bar,
-main.is-reading.is-chrome-hidden .read-aloud-bar,
-main.is-reading.is-chrome-hidden > h1 {
+main.is-reading.is-chrome-hidden .read-aloud-bar {
   display: none;
 }
 
-main.is-reading.is-chrome-hidden .status-bar {
+main.is-reading.is-chrome-hidden .status-bar,
+main.is-reading.is-chrome-hidden > h1 {
   position: absolute;
   width: 1px;
   height: 1px;
