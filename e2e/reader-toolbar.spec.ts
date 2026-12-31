@@ -508,4 +508,28 @@ test.describe('Compact reader toolbar, More menu, Notes panel, and narrow layout
       await expect(moreBtn).toBeFocused();
     }
   });
+
+  test('keeps illustration hint hidden in closed toolbar ARIA tree while preserving aria-describedby when More menu opens', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openLanternHarbor(page);
+
+    const hintText = 'Add an image API key in Reading settings, AI tab.';
+    const toolbar = page.locator('nav.reader-toolbar');
+    await expect(page.locator('#reader-more-menu')).toBeHidden();
+
+    // Closed toolbar ARIA snapshot must not expose an orphaned hint text node
+    const closedSnapshot = await toolbar.ariaSnapshot();
+    expect(closedSnapshot).not.toContain(hintText);
+
+    // Opening More menu still resolves aria-describedby to the hidden hint element
+    await openMoreMenu(page);
+    const illustrateButton = page.locator('#illustrate-scene-button');
+    await expect(illustrateButton).toBeVisible();
+    await expect(illustrateButton).toHaveAttribute('aria-disabled', 'true');
+    await expect(illustrateButton).toHaveAttribute('aria-describedby', 'illustrate-scene-hint');
+    await expect(illustrateButton).toHaveAccessibleDescription(hintText);
+    await expect(page.locator('#illustrate-scene-disabled-hint')).toBeVisible();
+  });
 });
