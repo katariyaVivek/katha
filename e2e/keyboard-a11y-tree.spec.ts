@@ -1137,4 +1137,164 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await expect(orientationBanner).toBeHidden();
     await expect(page.locator('#reader-viewport')).toBeFocused();
   });
+
+  for (const forcedColors of ['none', 'active'] as const) {
+    test(`Script-focused headings and main#app show focus-visible rings and suppress pointer outlines (forced-colors: ${forcedColors})`, async ({
+      page,
+    }) => {
+      const readFocusRing = async (selector: string) =>
+        page.locator(selector).evaluate((el) => {
+          const styles = getComputedStyle(el);
+          return {
+            matchesFocusVisible: el.matches(':focus-visible'),
+            outlineStyle: styles.outlineStyle,
+            outlineWidth: parseFloat(styles.outlineWidth) || 0,
+            outlineOffset: parseFloat(styles.outlineOffset) || 0,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          };
+        });
+
+      await page.emulateMedia({ forcedColors });
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.goto('/');
+
+      // 1. Activate #skip-link via keyboard and verify inset focus ring on main#app
+      await page.keyboard.press('Tab');
+      await expect(page.locator('#skip-link')).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('main#app')).toBeFocused();
+
+      const mainRing = await readFocusRing('main#app');
+      expect(mainRing.matchesFocusVisible, `forcedColors=${forcedColors}: main#app :focus-visible`).toBe(true);
+      expect(mainRing.outlineStyle, `forcedColors=${forcedColors}: main#app outlineStyle`).not.toBe('none');
+      expect(mainRing.outlineWidth, `forcedColors=${forcedColors}: main#app outlineWidth`).toBeGreaterThan(0);
+      expect(mainRing.outlineOffset, `forcedColors=${forcedColors}: main#app inset outlineOffset`).toBeLessThan(0);
+      expect(
+        mainRing.scrollWidth,
+        `forcedColors=${forcedColors}: main#app ring must not cause horizontal overflow`,
+      ).toBeLessThanOrEqual(mainRing.innerWidth);
+
+      // 2. Open book and verify keyboard-opened panel headings show visible focus rings
+      await page.locator('#epub-file-input').setInputFiles({
+        name: `harbor-focus-ring-${forcedColors}.epub`,
+        mimeType: 'application/epub+zip',
+        buffer: createRichReflowableEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'Harbor Keyboard Almanac' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'First beacon sentence on the stone pier.');
+
+      const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
+
+      const panelChecks: readonly {
+        readonly name: string;
+        readonly headingSelector: string;
+        readonly open: () => Promise<void>;
+      }[] = [
+        {
+          name: 'TOC',
+          headingSelector: '#toc-heading',
+          open: async () => {
+            await toolbar.getByRole('button', { name: 'Table of contents' }).focus();
+            await page.keyboard.press('Enter');
+          },
+        },
+        {
+          name: 'Notes',
+          headingSelector: '#notes-heading',
+          open: async () => {
+            await toolbar.getByRole('button', { name: 'Notes', exact: true }).focus();
+            await page.keyboard.press('Enter');
+          },
+        },
+        {
+          name: "Who's who",
+          headingSelector: '#whos-who-heading',
+          open: async () => {
+            await toolbar.getByRole('button', { name: "Who's who" }).focus();
+            await page.keyboard.press('Enter');
+          },
+        },
+        {
+          name: 'Reading settings',
+          headingSelector: '#typography-heading',
+          open: async () => {
+            await toolbar.getByRole('button', { name: 'More' }).focus();
+            await page.keyboard.press('Enter');
+            await expect(page.getByRole('menuitem', { name: 'Reading settings' })).toBeFocused();
+            await page.keyboard.press('Enter');
+          },
+        },
+      ];
+
+      for (const panel of panelChecks) {
+        await panel.open();
+        await expect(page.locator(panel.headingSelector)).toBeFocused();
+        const headingRing = await readFocusRing(panel.headingSelector);
+        expect(
+          headingRing.matchesFocusVisible,
+          `forcedColors=${forcedColors}: ${panel.name} heading :focus-visible`,
+        ).toBe(true);
+        expect(
+          headingRing.outlineStyle,
+          `forcedColors=${forcedColors}: ${panel.name} heading outlineStyle`,
+        ).not.toBe('none');
+        expect(
+          headingRing.outlineWidth,
+          `forcedColors=${forcedColors}: ${panel.name} heading outlineWidth`,
+        ).toBeGreaterThan(0);
+
+        await page.keyboard.press('Escape');
+      }
+
+      // 3. Removing a bookmark via keyboard returns focus to #notes-heading with a visible ring
+      const bookmarkToggle = toolbar.getByRole('button', { name: 'Bookmark', exact: true });
+      await bookmarkToggle.focus();
+      await page.keyboard.press('Space');
+      await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
+
+      const notesToggle = toolbar.getByRole('button', { name: 'Notes', exact: true });
+      await notesToggle.focus();
+      await page.keyboard.press('Enter');
+      const notesPanel = page.getByRole('complementary', { name: 'Notes' });
+      const removeBookmark = notesPanel.getByRole('button', {
+        name: /^Remove bookmark in Chapter 1: Morning Beacon: “.*”$/,
+      });
+      await removeBookmark.focus();
+      await page.keyboard.press('Space');
+      await expect(page.locator('#notes-heading')).toBeFocused();
+      const postRemoveRing = await readFocusRing('#notes-heading');
+      expect(postRemoveRing.matchesFocusVisible).toBe(true);
+      expect(postRemoveRing.outlineStyle).not.toBe('none');
+      expect(postRemoveRing.outlineWidth).toBeGreaterThan(0);
+      await page.keyboard.press('Escape');
+
+      // 4. Pointer clicks on tabindex="-1" headings and main#app must suppress stray focus outlines
+      await toolbar.getByRole('button', { name: 'Table of contents' }).click();
+      await page.locator('#toc-heading').click();
+      await expect(page.locator('#toc-heading')).toBeFocused();
+      const clickedHeadingRing = await readFocusRing('#toc-heading');
+      expect(
+        clickedHeadingRing.matchesFocusVisible,
+        `forcedColors=${forcedColors}: pointer-clicked heading should not match :focus-visible`,
+      ).toBe(false);
+      expect(
+        clickedHeadingRing.outlineStyle,
+        `forcedColors=${forcedColors}: pointer-clicked heading should suppress outline`,
+      ).toBe('none');
+      await page.keyboard.press('Escape');
+
+      await page.locator('main#app').click({ position: { x: 4, y: 4 } });
+      await expect(page.locator('main#app')).toBeFocused();
+      const clickedMainRing = await readFocusRing('main#app');
+      expect(
+        clickedMainRing.matchesFocusVisible,
+        `forcedColors=${forcedColors}: pointer-clicked main#app should not match :focus-visible`,
+      ).toBe(false);
+      expect(
+        clickedMainRing.outlineStyle,
+        `forcedColors=${forcedColors}: pointer-clicked main#app should suppress outline`,
+      ).toBe('none');
+    });
+  }
 });

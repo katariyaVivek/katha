@@ -473,16 +473,18 @@ td {
   outline-offset: var(--focus-ring-offset);
 }
 
-/* Headings that receive focus only so screen readers land in the right place
-   (tabindex="-1") are not controls: no ring, so mouse users see no stray box. */
-h1[tabindex='-1']:focus,
-h2[tabindex='-1']:focus,
-h3[tabindex='-1']:focus {
+/* Suppress stray outlines on pointer-focused headings and main (tabindex="-1"),
+   while keeping keyboard :focus-visible indicators visible. */
+h1[tabindex='-1']:focus:not(:focus-visible),
+h2[tabindex='-1']:focus:not(:focus-visible),
+h3[tabindex='-1']:focus:not(:focus-visible),
+main#app:focus:not(:focus-visible) {
   outline: none;
 }
 
 main#app:focus-visible {
-  outline: none;
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: calc(var(--focus-ring-width) * -1);
 }
 
 .skip-link,
@@ -1188,7 +1190,7 @@ main#app:focus-visible {
 
 /* Segmented control: the one tab pattern for Contents, Notes, Settings and
    Who's who. A recessed track holds equal-width segments; the selected segment
-   is raised onto the surface (affordance: it looks like the thing you picked). */
+   uses the selected-state accent fill for >= 3:1 track contrast in every theme. */
 .toc-tabs,
 .settings-tabs,
 .notes-tabs,
@@ -1238,10 +1240,13 @@ main#app:focus-visible {
 .toc-tab[aria-selected='true'],
 .settings-tab[aria-selected='true'],
 .notes-tab[aria-selected='true'],
-.whos-who-tab[aria-selected='true'] {
-  color: var(--fg);
-  background: var(--surface-elevated);
-  box-shadow: var(--elevation-1);
+.whos-who-tab[aria-selected='true'],
+.toc-tab[aria-selected='true']:where(:hover),
+.settings-tab[aria-selected='true']:where(:hover),
+.notes-tab[aria-selected='true']:where(:hover),
+.whos-who-tab[aria-selected='true']:where(:hover) {
+  color: var(--state-selected-fg);
+  background: var(--state-selected-bg);
 }
 
 .toc-tab:focus-visible,
@@ -1252,12 +1257,11 @@ main#app:focus-visible {
   outline-offset: 0;
 }
 
-:root[data-theme='high-contrast'] .toc-tab[aria-selected='true'],
-:root[data-theme='high-contrast'] .settings-tab[aria-selected='true'],
-:root[data-theme='high-contrast'] .notes-tab[aria-selected='true'],
-:root[data-theme='high-contrast'] .whos-who-tab[aria-selected='true'] {
-  color: var(--accent-fg);
-  background: var(--accent);
+.toc-tab[aria-selected='true']:focus-visible,
+.settings-tab[aria-selected='true']:focus-visible,
+.notes-tab[aria-selected='true']:focus-visible,
+.whos-who-tab[aria-selected='true']:focus-visible {
+  outline-offset: var(--focus-ring-offset);
 }
 
 .toc-tab[hidden] {
@@ -5720,6 +5724,10 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 3px;
+  }
+  main#app:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
   .skip-link:focus-visible {
     color: CanvasText;
