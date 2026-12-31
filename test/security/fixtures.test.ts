@@ -25,6 +25,7 @@ import {
   createJavascriptLinkEpub,
   createLocalHeaderMismatchEpub,
   createMalformedOpfPrefixEpub,
+  createNestedOpfManifestEpub,
   createOpfManifestTraversalEpub,
   createOpfRefinesDagEpub,
   createOversizedSmilFragmentEpub,
@@ -290,6 +291,13 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(cssRedosChapter).toContain(' url(  '.repeat(10));
     expect(cssRedosStylesheet).toContain(`url(${' '.repeat(1_200)}`);
     expect(cssRedosStylesheet).toContain(' url(  '.repeat(10));
+
+    const nestedManifestEpub = createNestedOpfManifestEpub();
+    expect(validateZipArchive(nestedManifestEpub).ok).toBe(true);
+    expect(nestedManifestEpub.equals(createNestedOpfManifestEpub())).toBe(true);
+    const nestedManifestOpf = readEntryText(nestedManifestEpub, 'OEBPS/content.opf');
+    expect(nestedManifestOpf).toContain('<manifest>'.repeat(200));
+    expect(nestedManifestOpf).toContain('<x/>'.repeat(100));
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {
