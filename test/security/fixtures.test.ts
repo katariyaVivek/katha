@@ -33,6 +33,7 @@ import {
   createRemoteResourceEpub,
   createRemoteSrcsetEpub,
   createSpoofedDataKathaAttrsEpub,
+  createSvgDataUriRedosEpub,
   createUnquotedAttributeThreatEpub,
   createValidEpub,
   createZipBombEpub,
@@ -298,6 +299,13 @@ describe('offline adversarial EPUB fixture generator', () => {
     const nestedManifestOpf = readEntryText(nestedManifestEpub, 'OEBPS/content.opf');
     expect(nestedManifestOpf).toContain('<manifest>'.repeat(200));
     expect(nestedManifestOpf).toContain('<x/>'.repeat(100));
+
+    const svgDataUriRedosEpub = createSvgDataUriRedosEpub();
+    expect(validateZipArchive(svgDataUriRedosEpub).ok).toBe(true);
+    expect(svgDataUriRedosEpub.equals(createSvgDataUriRedosEpub())).toBe(true);
+    const svgRedosChapter = readEntryText(svgDataUriRedosEpub, 'OEBPS/chapter1.xhtml');
+    expect(svgRedosChapter).toContain(`data:image/svg+xml${';'.repeat(100)}`);
+    expect(svgRedosChapter).toContain(`data:image/svg+xml${'; '.repeat(100)}`);
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {

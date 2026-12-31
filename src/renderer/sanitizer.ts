@@ -69,7 +69,7 @@ const SVG_URL_PRESENTATION_ATTRIBUTES: ReadonlySet<string> = new Set([
 ]);
 
 const SAFE_RASTER_DATA_URI_REGEX = /^data:\s*image\/(?:png|jpeg|gif|webp)\s*[;,]/i;
-const SVG_DATA_URI_REGEX = /^data:\s*image\/svg\+xml((?:\s*;[^,]*)*)\s*,([\s\S]*)$/i;
+const SVG_DATA_URI_REGEX = /^data:\s*image\/svg\+xml\s*(;[^,]*)?,([\s\S]*)$/i;
 const URI_SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const PROTOCOL_RELATIVE_URI_REGEX = /^[\\/]{2}/;
 const JS_MIME_REGEX = /\/(?:x-)?(?:javascript|ecmascript)/i;
