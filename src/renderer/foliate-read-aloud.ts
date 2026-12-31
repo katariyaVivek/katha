@@ -350,7 +350,7 @@ export function createReadAloudHighlightController(
     const token = ++highlightToken;
     clearHighlightInternal();
 
-    if (isClosed()) {
+    if (isClosed() || sentence.kind === 'image') {
       return false;
     }
 
@@ -378,7 +378,7 @@ export function createReadAloudHighlightController(
         )
       : null;
 
-    const spans = applySentenceHighlightInDocument(doc, range);
+    const spans = sentence.kind === 'math' ? [] : applySentenceHighlightInDocument(doc, range);
     activeSpans = spans;
     activeDoc = spans.length > 0 ? doc : null;
     activeSentence = spans.length > 0 ? sentence : null;

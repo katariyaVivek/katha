@@ -1294,6 +1294,99 @@ test.describe('Read-aloud sentence highlight and follow', () => {
     }
   });
 
+  test('keeps continuous-mode read-aloud active when navigating into a short final chapter that clamps scrollTop', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 900, height: 1000 },
+      reducedMotion: 'reduce',
+    });
+    const guard = await installOfflineGuard(context);
+    try {
+      const page = await context.newPage();
+      await installDeterministicSpeechStub(page);
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'long-tide-continuous-short-final.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createMultiPageReflowEpub('scrolled-continuous', {
+          id: 'urn:uuid:88888888-2222-4333-8444-666666666663',
+          ch2Body: [
+            '<p>First short final chapter sentence at harbor dusk. Second short final chapter sentence by the lantern pier.</p>',
+            '<p>A brief harbor note fills out the short closing page.</p>',
+            '<p>One final line ends the chapter.</p>',
+          ].join('\n    '),
+        }),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Long Tide' })).toBeVisible();
+      await expect(page.locator('foliate-roll')).toHaveAttribute('mode', 'continuous');
+
+      await page.evaluate(() => {
+        const events: Array<{ reason: string | undefined; index: number | undefined }> = [];
+        const roll = document.querySelector('foliate-roll');
+        roll?.addEventListener('relocate', (ev) => {
+          const detail = (ev as CustomEvent<{ reason?: string; index?: number }>).detail;
+          events.push({ reason: detail?.reason, index: detail?.index });
+        });
+        (window as unknown as Record<string, unknown>).__kathaRollRelocates = events;
+      });
+
+      const readAloudBtn = page.locator('#read-aloud-toggle');
+      const sectionIndicator = page.locator('#section-indicator');
+
+      await toggleReadAloud(page);
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+      // Advance through all 24 paragraphs of chapter 1 into the short final chapter
+      for (let step = 0; step < 24; step += 1) {
+        expect(await finishCurrentUtterance(page)).toBe(true);
+      }
+
+      await expect(sectionIndicator).toHaveText('Section 2 of 2');
+      await expect
+        .poll(async () => (await inspectActiveHighlight(page)).text)
+        .toBe('First short final chapter sentence at harbor dusk.');
+
+      // Wait past the 100ms scroll settle debounce and verify the settle relocate stays on chapter 2
+      await expect
+        .poll(async () =>
+          page.evaluate(() => {
+            const events =
+              (window as unknown as { __kathaRollRelocates?: Array<{ reason?: string; index?: number }> })
+                .__kathaRollRelocates ?? [];
+            const navIdx = events.findIndex((ev) => ev.reason === 'navigation' && ev.index === 1);
+            return navIdx >= 0 ? events.slice(navIdx) : [];
+          }),
+        )
+        .toContainEqual({ reason: 'scroll', index: 1 });
+      const relocatesAfterEnter = await page.evaluate(() => {
+        const events =
+          (window as unknown as { __kathaRollRelocates?: Array<{ reason?: string; index?: number }> })
+            .__kathaRollRelocates ?? [];
+        const navIdx = events.findIndex((ev) => ev.reason === 'navigation' && ev.index === 1);
+        return navIdx >= 0 ? events.slice(navIdx) : [];
+      });
+      expect(relocatesAfterEnter.every((ev) => ev.index === 1)).toBe(true);
+
+      // Playback must still be active on chapter 2 (not stopped by a previous-chapter probe)
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+      await expect(sectionIndicator).toHaveText('Section 2 of 2');
+
+      // Advancing continues smoothly to the second sentence of chapter 2
+      expect(await finishCurrentUtterance(page)).toBe(true);
+      await expect
+        .poll(async () => (await inspectActiveHighlight(page)).text)
+        .toBe('Second short final chapter sentence by the lantern pier.');
+      await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('highlights spoken sentence in a fixed-layout book across themes and forced-colors and passes axe', async ({
     browser,
   }, testInfo) => {
