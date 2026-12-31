@@ -895,8 +895,12 @@ function findNearestSubstringOffset(
  */
 export function resolveSentenceRangeInDocument(
   doc: Document,
-  sentence: Pick<BookSentence, 'startOffset' | 'endOffset' | 'text'>,
+  sentence: Pick<BookSentence, 'startOffset' | 'endOffset' | 'text' | 'kind'>,
 ): Range | null {
+  if (sentence.kind === 'image') {
+    return null;
+  }
+
   const root = doc.body ?? doc.documentElement;
   if (!root || typeof doc.createRange !== 'function') {
     return null;
@@ -924,6 +928,13 @@ export function resolveSentenceRangeInDocument(
 
   const clampedStart = Math.max(0, Math.min(leadingTrim + sentence.startOffset, rawText.length));
   const clampedEnd = Math.max(clampedStart, Math.min(leadingTrim + sentence.endOffset, rawText.length));
+
+  if (sentence.kind === 'math') {
+    if (clampedEnd <= clampedStart) {
+      return null;
+    }
+    return createRangeFromRawOffsets(doc, textNodes, clampedStart, clampedEnd);
+  }
 
   if (clampedEnd > clampedStart) {
     const directSlice = rawText.slice(clampedStart, clampedEnd).trim();
