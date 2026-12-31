@@ -11,6 +11,7 @@ import {
   createCssEscapedHyphenImageSetEpub,
   createCssQuoteDesyncBypassEpub,
   createCssUnquotedUrlBadTokenBypassEpub,
+  createCssUrlRedosEpub,
   createCyclicOpfRefinesEpub,
   createDuplicateEntryEpub,
   createEncodedXmlStylesheetPiEpub,
@@ -264,6 +265,16 @@ describe('offline adversarial EPUB fixture generator', () => {
     const smilXml = readEntryText(smilFragmentEpub, 'OEBPS/chapter1.smil');
     expect(smilXml).toContain('<text src="chapter1.xhtml#frag-');
     expect(smilXml.length).toBeGreaterThan(64 * 1024);
+
+    const cssUrlRedosEpub = createCssUrlRedosEpub();
+    expect(validateZipArchive(cssUrlRedosEpub).ok).toBe(true);
+    expect(cssUrlRedosEpub.equals(createCssUrlRedosEpub())).toBe(true);
+    const cssRedosChapter = readEntryText(cssUrlRedosEpub, 'OEBPS/chapter1.xhtml');
+    const cssRedosStylesheet = readEntryText(cssUrlRedosEpub, 'OEBPS/styles.css');
+    expect(cssRedosChapter).toContain(`url(${' '.repeat(1_200)}`);
+    expect(cssRedosChapter).toContain(' url(  '.repeat(10));
+    expect(cssRedosStylesheet).toContain(`url(${' '.repeat(1_200)}`);
+    expect(cssRedosStylesheet).toContain(' url(  '.repeat(10));
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {
