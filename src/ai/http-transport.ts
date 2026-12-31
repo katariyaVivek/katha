@@ -211,6 +211,8 @@ async function readBoundedResponseText(
  * Shared bounded JSON HTTP transport for AI providers.
  *
  * Enforces:
+ * - `credentials: 'omit'` and `referrerPolicy: 'no-referrer'` so same-origin
+ *   or custom endpoints never receive browser cookies or `Referer` headers;
  * - `redirect: 'error'` plus defense-in-depth checks on status, `opaqueredirect`,
  *   `response.redirected`, and response origin;
  * - one `AbortController` timeout timer and external `AbortSignal` listener kept
@@ -252,6 +254,8 @@ export async function fetchBoundedJson(
         headers,
         signal: controller.signal,
         redirect: 'error',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
         ...(body !== undefined ? { body } : {}),
       };
       response = await fetchImpl(url, init);
