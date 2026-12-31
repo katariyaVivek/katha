@@ -1040,24 +1040,49 @@ export function mergeAiAnalysisWithRules(
     }
   }
 
-  // 7. Apply reader relation corrections (remove or edit)
-  const finalRelations: CharacterRelation[] = [];
+  // 7. Apply reader relation corrections (remove or edit) to AI-sourced relations only
+  const finalRelationMap = new Map<string, CharacterRelation>();
+  const pushFinalRelation = (rel: CharacterRelation): void => {
+    const relKey = `${rel.sourceCharacterId}|${rel.targetCharacterId}|${rel.kind}|${rel.label}`;
+    const existing = finalRelationMap.get(relKey);
+    if (!existing) {
+      finalRelationMap.set(relKey, rel);
+    } else {
+      const mergedSource: StoryItemSource | undefined =
+        existing.source === 'rules' || rel.source === 'rules'
+          ? 'rules'
+          : existing.source === 'user' || rel.source === 'user'
+            ? 'user'
+            : (existing.source ?? rel.source);
+      finalRelationMap.set(relKey, {
+        ...existing,
+        count: existing.count + rel.count,
+        evidenceOffset: Math.min(existing.evidenceOffset, rel.evidenceOffset),
+        ...(mergedSource !== undefined ? { source: mergedSource } : {}),
+      });
+    }
+  };
   for (const rel of relationMap.values()) {
+    if (rel.source !== 'ai') {
+      pushFinalRelation(rel);
+      continue;
+    }
     const pairKey = buildAiRelationCorrectionKey(rel.sourceCharacterId, rel.targetCharacterId);
     const corr = corrections.relations[pairKey];
     if (corr?.action === 'remove') {
       continue;
     }
     if (corr?.action === 'edit' && typeof corr.label === 'string' && corr.label.trim().length > 0) {
-      finalRelations.push({
+      pushFinalRelation({
         ...rel,
         label: corr.label.trim(),
         source: 'user',
       });
     } else {
-      finalRelations.push(rel);
+      pushFinalRelation(rel);
     }
   }
+  const finalRelations: CharacterRelation[] = [...finalRelationMap.values()];
 
   const finalCharacters: DiscoveredCharacter[] = mergedOrder
     .map((id) => mergedById.get(id)!)
