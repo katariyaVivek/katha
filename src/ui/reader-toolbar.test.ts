@@ -870,7 +870,7 @@ describe('ReaderToolbar illustrate scene disabled hint and busy state', () => {
     const inlineHint = dom.elementsById.get('illustrate-scene-disabled-hint')!;
     const moreMenu = dom.elementsById.get('reader-more-menu')!;
 
-    // Default disabled state exposes tooltip + visually hidden aria-describedby on root (outside menu & floatingBar) + visible inline hint
+    // Default disabled state exposes tooltip + hidden aria-describedby on root (outside menu & floatingBar) + visible inline hint
     expect(button.getAttribute('aria-disabled')).toBe('true');
     expect(button.getAttribute('aria-busy')).toBeNull();
     expect(button.textContent).toBe('Illustrate this scene');
@@ -878,7 +878,7 @@ describe('ReaderToolbar illustrate scene disabled hint and busy state', () => {
     expect(button.getAttribute('title')).toMatch(/AI tab/i);
     expect(button.getAttribute('aria-describedby')).toBe('illustrate-scene-hint');
     expect(hint.className).toBe('visually-hidden');
-    expect(hint.hidden).toBe(false);
+    expect(hint.hidden).toBe(true);
     expect(hint.textContent).toBe(button.getAttribute('title'));
     expect(moreMenu.contains(hint)).toBe(false);
     const floatingBar = dom.elementsById.get('reader-floating-bar')!;
@@ -953,7 +953,7 @@ describe('ReaderToolbar illustrate scene disabled hint and busy state', () => {
     expect(button.getAttribute('aria-disabled')).toBe('true');
     expect(button.getAttribute('title')).toMatch(/Reading settings/i);
     expect(button.getAttribute('aria-describedby')).toBe('illustrate-scene-hint');
-    expect(hint.hidden).toBe(false);
+    expect(hint.hidden).toBe(true);
     expect(inlineHint.hidden).toBe(false);
     expect(button.textContent).toBe('Illustrate this scene');
   });
