@@ -365,4 +365,56 @@ describe('createBottomSheet', () => {
     sheet.open(panelEl as unknown as HTMLElement, 'Reading settings', () => undefined);
     assertCollapsed();
   });
+
+  it('synchronizes title tooltips with aria-label on #bottom-sheet-expand and #bottom-sheet-close across open, toggles, swipe up, and reopen', () => {
+    const { createStubElement } = installStubDom();
+    const panelEl = createStubElement('aside');
+    const sheet = createBottomSheet({
+      getBackgroundElements: () => [],
+      onRequestClose: () => undefined,
+    });
+
+    // Initial render before open
+    expect(sheet.expandButton.getAttribute('title')).toBe('Expand sheet');
+    expect(sheet.expandButton.getAttribute('aria-label')).toBe('Expand sheet');
+    expect(sheet.closeButton.getAttribute('title')).toBe('Close');
+    expect(sheet.closeButton.getAttribute('aria-label')).toBe('Close');
+
+    // Open
+    sheet.open(panelEl as unknown as HTMLElement, 'Reading settings', () => undefined);
+    expect(sheet.expandButton.getAttribute('title')).toBe('Expand sheet');
+    expect(sheet.expandButton.getAttribute('title')).toBe(sheet.expandButton.getAttribute('aria-label'));
+    expect(sheet.closeButton.getAttribute('title')).toBe('Close');
+    expect(sheet.closeButton.getAttribute('title')).toBe(sheet.closeButton.getAttribute('aria-label'));
+
+    // Expand via click
+    (sheet.expandButton as unknown as StubElement).dispatch('click');
+    expect(sheet.isExpanded()).toBe(true);
+    expect(sheet.expandButton.getAttribute('title')).toBe('Half sheet height');
+    expect(sheet.expandButton.getAttribute('title')).toBe(sheet.expandButton.getAttribute('aria-label'));
+    expect(sheet.closeButton.getAttribute('title')).toBe('Close');
+
+    // Collapse via click
+    (sheet.expandButton as unknown as StubElement).dispatch('click');
+    expect(sheet.isExpanded()).toBe(false);
+    expect(sheet.expandButton.getAttribute('title')).toBe('Expand sheet');
+    expect(sheet.expandButton.getAttribute('title')).toBe(sheet.expandButton.getAttribute('aria-label'));
+
+    // Expand via swipe up on chrome header
+    const chrome = (sheet.root as unknown as StubElement).children[0]!;
+    chrome.dispatch('pointerdown', { pointerId: 1, clientY: 400, pointerType: 'touch', target: sheet.handle });
+    chrome.dispatch('pointerup', { pointerId: 1, clientY: 320, pointerType: 'touch', target: sheet.handle });
+    expect(sheet.isExpanded()).toBe(true);
+    expect(sheet.expandButton.getAttribute('title')).toBe('Half sheet height');
+    expect(sheet.expandButton.getAttribute('title')).toBe(sheet.expandButton.getAttribute('aria-label'));
+
+    // Close and reopen -> resets expand tooltip to collapsed label
+    sheet.close();
+    expect(sheet.expandButton.getAttribute('title')).toBe('Expand sheet');
+    sheet.open(panelEl as unknown as HTMLElement, 'Table of contents', () => undefined);
+    expect(sheet.isExpanded()).toBe(false);
+    expect(sheet.expandButton.getAttribute('title')).toBe('Expand sheet');
+    expect(sheet.expandButton.getAttribute('title')).toBe(sheet.expandButton.getAttribute('aria-label'));
+    expect(sheet.closeButton.getAttribute('title')).toBe('Close');
+  });
 });
