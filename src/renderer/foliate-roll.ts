@@ -470,6 +470,7 @@ export class FoliateRoll extends BaseHTMLElement {
   #containerResizeObserver: ResizeObserver | null = null;
   #scrollTimer: ReturnType<typeof setTimeout> | null = null;
   #pendingReadAloudScroll: { readonly sectionIndex: number; readonly targetTop: number } | null = null;
+  #pendingNavigationScroll: { readonly sectionIndex: number; readonly targetTop: number } | null = null;
   #onContainerScroll: () => void;
 
   constructor() {
@@ -928,6 +929,8 @@ export class FoliateRoll extends BaseHTMLElement {
   #handleScrollSettled(): void {
     const pendingReadAloud = this.#pendingReadAloudScroll;
     this.#pendingReadAloudScroll = null;
+    const pendingNavigation = this.#pendingNavigationScroll;
+    this.#pendingNavigationScroll = null;
 
     if (
       pendingReadAloud !== null &&
@@ -941,6 +944,22 @@ export class FoliateRoll extends BaseHTMLElement {
         this.#preloadNeighbors(slot.position);
         this.#unloadDistantSlots();
         this.#emitRelocate(slot, fraction, 'read-aloud');
+        return;
+      }
+    }
+
+    if (
+      pendingNavigation !== null &&
+      Math.abs(this.#container.scrollTop - pendingNavigation.targetTop) <= 2
+    ) {
+      const slot = this.#slotBySectionIndex.get(pendingNavigation.sectionIndex);
+      if (slot) {
+        const offsetInSlot = Math.max(0, this.#container.scrollTop - slot.element.offsetTop);
+        const fraction = Math.min(1, Math.max(0, offsetInSlot / Math.max(1, slot.measuredHeight)));
+        this.#activeSlotPos = slot.position;
+        this.#preloadNeighbors(slot.position);
+        this.#unloadDistantSlots();
+        this.#emitRelocate(slot, fraction, 'scroll');
         return;
       }
     }
@@ -965,6 +984,7 @@ export class FoliateRoll extends BaseHTMLElement {
   async goTo(target: { index: number; anchor?: unknown } | Promise<{ index: number; anchor?: unknown }>): Promise<void> {
     if (this.#destroyed) return;
     this.#pendingReadAloudScroll = null;
+    this.#pendingNavigationScroll = null;
     const resolved = await target;
     if (this.#destroyed || !resolved || typeof resolved.index !== 'number') return;
 
@@ -994,7 +1014,16 @@ export class FoliateRoll extends BaseHTMLElement {
 
     const targetTop = Math.max(0, slot.element.offsetTop + anchorOffset);
     this.#pendingReadAloudScroll = null;
+    this.#pendingNavigationScroll = null;
+    if (this.#scrollTimer !== null) {
+      clearTimeout(this.#scrollTimer);
+      this.#scrollTimer = null;
+    }
     this.#container.scrollTop = targetTop;
+    this.#pendingNavigationScroll = {
+      sectionIndex: slot.index,
+      targetTop: this.#container.scrollTop,
+    };
     const fraction = Math.min(1, Math.max(0, anchorOffset / Math.max(1, slot.measuredHeight)));
     this.#activeSlotPos = slot.position;
     this.#preloadNeighbors(slot.position);
@@ -1043,6 +1072,7 @@ export class FoliateRoll extends BaseHTMLElement {
     }
 
     this.#pendingReadAloudScroll = null;
+    this.#pendingNavigationScroll = null;
     if (typeof element.scrollTo === 'function') {
       element.scrollTo({ top: target, behavior });
     } else {
@@ -1096,8 +1126,12 @@ export class FoliateRoll extends BaseHTMLElement {
     const reducedMotion = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches ?? false;
     const behavior: ScrollBehavior = options?.instant || reducedMotion ? 'instant' : 'smooth';
 
-    this.#pendingReadAloudScroll =
-      targetTop !== element.scrollTop ? { sectionIndex, targetTop } : null;
+    if (targetTop !== element.scrollTop) {
+      this.#pendingReadAloudScroll = { sectionIndex, targetTop };
+      this.#pendingNavigationScroll = null;
+    } else {
+      this.#pendingReadAloudScroll = null;
+    }
 
     if (typeof element.scrollTo === 'function') {
       element.scrollTo({ top: targetTop, behavior });
@@ -1141,6 +1175,7 @@ export class FoliateRoll extends BaseHTMLElement {
 
   #clearSlots(): void {
     this.#pendingReadAloudScroll = null;
+    this.#pendingNavigationScroll = null;
     if (this.#scrollTimer !== null) {
       clearTimeout(this.#scrollTimer);
       this.#scrollTimer = null;
@@ -1162,6 +1197,7 @@ export class FoliateRoll extends BaseHTMLElement {
     if (this.#destroyed) return;
     this.#destroyed = true;
     this.#pendingReadAloudScroll = null;
+    this.#pendingNavigationScroll = null;
     this.#container.removeEventListener('scroll', this.#onContainerScroll);
     this.#clearSlots();
   }
