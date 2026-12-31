@@ -988,14 +988,18 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
         return resolved;
       }, tokenName);
 
-    const assertBorderContrast = async (selector: string, themeLabel: string): Promise<void> => {
+    const assertBorderContrast = async (
+      selector: string,
+      themeLabel: string,
+      bgTokens: readonly string[] = ['--bg', '--surface', '--surface-elevated'],
+    ): Promise<void> => {
       const control = page.locator(selector);
       await expect(control).toBeVisible();
       const { borderColor, opacity } = await control.evaluate((el) => {
         const style = getComputedStyle(el);
         return { borderColor: style.borderTopColor, opacity: Number.parseFloat(style.opacity || '1') };
       });
-      for (const bgToken of ['--bg', '--surface', '--surface-elevated'] as const) {
+      for (const bgToken of bgTokens) {
         const bgColor = await resolveTokenRgb(bgToken);
         const ratio = compositedContrastRatio(borderColor, bgColor, opacity);
         expect(
@@ -1067,11 +1071,42 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
 
     await page.setViewportSize({ width: 1280, height: 720 });
     await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference', forcedColors: 'none', reducedMotion: 'no-preference' });
+    const assertSurfaceStrongBorderContrast = async (themeLabel: string): Promise<void> => {
+      await page.mouse.move(0, 0);
+      await assertBorderContrast('#book-list .book-cover', themeLabel, [
+        '--bg',
+        '--surface',
+        '--surface-elevated',
+        '--surface-strong',
+      ]);
+      const primaryButton = page.locator('#book-list .book-actions .primary-button');
+      await primaryButton.hover();
+      const expectedHoverBg = await resolveTokenRgb('--surface-strong');
+      const hoveredBg = await primaryButton.evaluate((el) => getComputedStyle(el).backgroundColor);
+      expect(
+        hoveredBg,
+        `expected hovered #book-list .book-actions .primary-button in ${themeLabel} to use --surface-strong`,
+      ).toBe(expectedHoverBg);
+      await assertBorderContrast('#book-list .book-actions .primary-button', `${themeLabel} (hover)`, [
+        '--surface-strong',
+      ]);
+      await page.mouse.move(0, 0);
+    };
+
     for (const mode of explicitThemes) {
       await applyThemeMatrixMode(page, mode);
       await assertBorderContrast('#book-list .book-actions .primary-button', mode.name);
       await assertBorderContrast('#book-list .book-actions .button:not(.primary-button)', mode.name);
+      await assertSurfaceStrongBorderContrast(mode.name);
     }
+
+    // Also verify system dark preference without explicit data-theme attribute on library cards
+    await page.emulateMedia({ colorScheme: 'dark', contrast: 'no-preference', forcedColors: 'none', reducedMotion: 'no-preference' });
+    await page.evaluate(() => {
+      document.documentElement.removeAttribute('data-theme');
+    });
+    await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+    await assertSurfaceStrongBorderContrast('prefers-color-scheme: dark (no data-theme)');
   });
 
   test('prefers-contrast: more without data-theme restores toolbar/footer button borders, 2px floating bar border, and accent selected tabs on desktop and mobile', async ({

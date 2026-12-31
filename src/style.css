@@ -144,7 +144,7 @@
     --text-secondary: #c5bdb1;
     --muted: #a9a094;
 
-    --border: #756e65;
+    --border: #7f786e;
     --button-border: rgba(230, 224, 214, 0.52);
     --divider: rgba(230, 224, 214, 0.13);
 
@@ -277,7 +277,7 @@
   --text-secondary: #c5bdb1;
   --muted: #a9a094;
 
-  --border: #756e65;
+  --border: #7f786e;
   --button-border: rgba(230, 224, 214, 0.52);
   --divider: rgba(230, 224, 214, 0.13);
 
@@ -1760,6 +1760,7 @@ main#app:focus-visible {
 
 .ai-subsection-heading::after {
   content: '+';
+  content: '+' / '';
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1778,6 +1779,7 @@ main#app:focus-visible {
 
 .ai-subsection-heading[aria-expanded='true']::after {
   content: '\2212';
+  content: '\2212' / '';
   background: var(--bg);
   color: var(--fg);
 }
@@ -4291,12 +4293,12 @@ foliate-fxl.katha-foliate-view {
 main.is-reading.is-chrome-hidden .reader-toolbar,
 main.is-reading.is-chrome-hidden .reader-footer,
 main.is-reading.is-chrome-hidden .reader-floating-bar,
-main.is-reading.is-chrome-hidden .read-aloud-bar,
-main.is-reading.is-chrome-hidden > h1 {
+main.is-reading.is-chrome-hidden .read-aloud-bar {
   display: none;
 }
 
-main.is-reading.is-chrome-hidden .status-bar {
+main.is-reading.is-chrome-hidden .status-bar,
+main.is-reading.is-chrome-hidden > h1 {
   position: absolute;
   width: 1px;
   height: 1px;
