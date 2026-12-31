@@ -144,7 +144,7 @@
     --text-secondary: #c5bdb1;
     --muted: #a9a094;
 
-    --border: #756e65;
+    --border: #7f786e;
     --button-border: rgba(230, 224, 214, 0.52);
     --divider: rgba(230, 224, 214, 0.13);
 
@@ -277,7 +277,7 @@
   --text-secondary: #c5bdb1;
   --muted: #a9a094;
 
-  --border: #756e65;
+  --border: #7f786e;
   --button-border: rgba(230, 224, 214, 0.52);
   --divider: rgba(230, 224, 214, 0.13);
 
@@ -5818,10 +5818,14 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .external-link-dialog,
   .illustration-dialog,
   .orientation-banner,
-  .status-banner {
+  .status-banner:not(.is-quiet) {
     background: Canvas;
     color: CanvasText;
     border: 2px solid CanvasText;
+  }
+  .status-bar.is-quiet {
+    background: Canvas;
+    border: 2px solid Canvas;
   }
   .whos-who-ai-status[data-fallback] {
     background: Canvas;
