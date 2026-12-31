@@ -195,14 +195,246 @@ const pathRelative = (from, to) => {
 
 const pathDirname = str => str.slice(0, str.lastIndexOf('/') + 1)
 
-// replace asynchronously and sequentially
-// same technique as https://stackoverflow.com/a/48032528
+// replace asynchronously and sequentially in a single regex pass
 const replaceSeries = async (str, regex, f) => {
     const matches = []
-    str.replace(regex, (...args) => (matches.push(args), null))
-    const results = []
-    for (const args of matches) results.push(await f(...args))
-    return str.replace(regex, () => results.shift())
+    str.replace(regex, (...args) => {
+        const last = args[args.length - 1]
+        const offset = typeof last === 'object' && last !== null
+            ? args[args.length - 3]
+            : args[args.length - 2]
+        matches.push({ args, start: offset, end: offset + args[0].length })
+        return ''
+    })
+    if (!matches.length) return str
+    let out = ''
+    let lastIndex = 0
+    for (const { args, start, end } of matches) {
+        out += str.slice(lastIndex, start) + String(await f(...args))
+        lastIndex = end
+    }
+    return out + str.slice(lastIndex)
+}
+
+const isCssIdentChar = code =>
+    (code >= 0x61 && code <= 0x7a)
+    || (code >= 0x41 && code <= 0x5a)
+    || (code >= 0x30 && code <= 0x39)
+    || code === 0x5f
+    || code === 0x2d
+    || code === 0x5c
+    || code >= 0x80
+
+const isHexDigit = code =>
+    (code >= 0x30 && code <= 0x39)
+    || (code >= 0x41 && code <= 0x46)
+    || (code >= 0x61 && code <= 0x66)
+
+const consumeCssEscape = (str, j, len) => {
+    const start = j + 1
+    if (start >= len) return ['\uFFFD', len]
+    if (isHexDigit(str.charCodeAt(start))) {
+        let end = start + 1
+        const maxEnd = Math.min(len, start + 6)
+        while (end < maxEnd && isHexDigit(str.charCodeAt(end))) end++
+        const codePoint = parseInt(str.slice(start, end), 16)
+        if (end < len && isAsciiWhitespace(str.charCodeAt(end))) {
+            if (str.charCodeAt(end) === 0x0d && end + 1 < len && str.charCodeAt(end + 1) === 0x0a)
+                end += 2
+            else end += 1
+        }
+        const ch = (codePoint === 0 || codePoint > 0x10ffff
+            || (codePoint >= 0xd800 && codePoint <= 0xdfff))
+            ? '\uFFFD'
+            : String.fromCodePoint(codePoint)
+        return [ch, end]
+    }
+    return [str[start], start + 1]
+}
+
+const formatCssUrl = url => {
+    const escaped = String(url).replace(/["\\\n\r\f]/g, ch => {
+        if (ch === '\n') return '\\a '
+        if (ch === '\r') return '\\d '
+        if (ch === '\f') return '\\c '
+        return `\\${ch}`
+    })
+    return `url("${escaped}")`
+}
+
+// Strict O(N) CSS url() scanner that skips comments and quoted strings outside url()
+const scanCssUrls = str => {
+    const matches = []
+    const len = str.length
+    let i = 0
+    while (i < len) {
+        const code = str.charCodeAt(i)
+        // Skip CSS comments: /* ... */
+        if (code === 0x2f && i + 1 < len && str.charCodeAt(i + 1) === 0x2a) {
+            const end = str.indexOf('*/', i + 2)
+            i = end === -1 ? len : end + 2
+            continue
+        }
+        // Skip backslash-escaped char outside strings so \" cannot open a fake string
+        if (code === 0x5c) {
+            if (i + 1 < len && str.charCodeAt(i + 1) === 0x0d
+                && i + 2 < len && str.charCodeAt(i + 2) === 0x0a) i += 3
+            else i = Math.min(len, i + 2)
+            continue
+        }
+        // Skip quoted strings outside url()
+        if (code === 0x22 || code === 0x27) {
+            const quote = code
+            i++
+            while (i < len) {
+                const c = str.charCodeAt(i)
+                if (c === 0x5c) {
+                    if (i + 1 < len && str.charCodeAt(i + 1) === 0x0d
+                        && i + 2 < len && str.charCodeAt(i + 2) === 0x0a) i += 3
+                    else i = Math.min(len, i + 2)
+                    continue
+                }
+                if (c === quote) {
+                    i++
+                    break
+                }
+                if (c === 0x0a || c === 0x0d || c === 0x0c) break
+                i++
+            }
+            continue
+        }
+        // Match case-insensitive `url(` at an identifier boundary
+        if ((code === 0x75 || code === 0x55)
+            && i + 3 < len
+            && (str.charCodeAt(i + 1) === 0x72 || str.charCodeAt(i + 1) === 0x52)
+            && (str.charCodeAt(i + 2) === 0x6c || str.charCodeAt(i + 2) === 0x4c)
+            && str.charCodeAt(i + 3) === 0x28
+            && (i === 0 || !isCssIdentChar(str.charCodeAt(i - 1)))) {
+            const tokenStart = i
+            let j = i + 4
+            while (j < len && isAsciiWhitespace(str.charCodeAt(j))) j++
+            if (j >= len) {
+                i = len
+                break
+            }
+            const first = str.charCodeAt(j)
+            if (first === 0x22 || first === 0x27) {
+                const quote = first
+                j++
+                let url = ''
+                let closed = false
+                while (j < len) {
+                    const c = str.charCodeAt(j)
+                    if (c === 0x5c) {
+                        if (j + 1 >= len) {
+                            j = len
+                            break
+                        }
+                        const next = str.charCodeAt(j + 1)
+                        if (next === 0x0d && j + 2 < len && str.charCodeAt(j + 2) === 0x0a) {
+                            j += 3
+                            continue
+                        }
+                        if (next === 0x0a || next === 0x0d || next === 0x0c) {
+                            j += 2
+                            continue
+                        }
+                        const [decoded, nextIdx] = consumeCssEscape(str, j, len)
+                        url += decoded
+                        j = nextIdx
+                        continue
+                    }
+                    if (c === quote) {
+                        j++
+                        closed = true
+                        break
+                    }
+                    if (c === 0x0a || c === 0x0d || c === 0x0c) break
+                    url += str[j]
+                    j++
+                }
+                if (closed) {
+                    while (j < len && isAsciiWhitespace(str.charCodeAt(j))) j++
+                    if (j < len && str.charCodeAt(j) === 0x29) {
+                        matches.push({ start: tokenStart, end: j + 1, url })
+                        i = j + 1
+                        continue
+                    }
+                }
+                i = j
+                continue
+            }
+            // Unquoted url(...)
+            let url = ''
+            let matched = false
+            let invalid = false
+            while (j < len) {
+                const c = str.charCodeAt(j)
+                if (c === 0x29) {
+                    matches.push({ start: tokenStart, end: j + 1, url })
+                    i = j + 1
+                    matched = true
+                    break
+                }
+                if (isAsciiWhitespace(c)) {
+                    while (j < len && isAsciiWhitespace(str.charCodeAt(j))) j++
+                    if (j < len && str.charCodeAt(j) === 0x29) {
+                        matches.push({ start: tokenStart, end: j + 1, url })
+                        i = j + 1
+                        matched = true
+                        break
+                    }
+                    invalid = true
+                    break
+                }
+                if (c === 0x22 || c === 0x27 || c === 0x28 || c <= 0x1f || c === 0x7f) {
+                    invalid = true
+                    break
+                }
+                if (c === 0x5c) {
+                    if (j + 1 >= len) {
+                        j = len
+                        invalid = true
+                        break
+                    }
+                    const next = str.charCodeAt(j + 1)
+                    if (next === 0x0a || next === 0x0d || next === 0x0c) {
+                        invalid = true
+                        break
+                    }
+                    const [decoded, nextIdx] = consumeCssEscape(str, j, len)
+                    url += decoded
+                    j = nextIdx
+                    continue
+                }
+                url += str[j]
+                j++
+            }
+            if (!matched) {
+                if (invalid) {
+                    // Consume bad-url remnants up to ')' or a block/statement boundary in O(N)
+                    while (j < len) {
+                        const c = str.charCodeAt(j)
+                        if (c === 0x5c) {
+                            j = Math.min(len, j + 2)
+                            continue
+                        }
+                        if (c === 0x29) {
+                            j++
+                            break
+                        }
+                        if (c === 0x3b || c === 0x7b || c === 0x7d
+                            || c === 0x0a || c === 0x0d || c === 0x0c) break
+                        j++
+                    }
+                }
+                i = j
+            }
+            continue
+        }
+        i++
+    }
+    return matches
 }
 
 const regexEscape = str => str.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
@@ -1251,10 +1483,18 @@ export class Loader {
         return this.createURL(href, result, effectiveMediaType, parent)
     }
     async replaceCSS(str, href, parents = []) {
-        const replacedUrls = await replaceSeries(str,
-            /url\(\s*["']?([^'"\n]*?)\s*["']?\s*\)/gi,
-            (_, url) => this.loadHref(url, href, parents)
-                .then(url => `url("${url}")`))
+        const urlMatches = scanCssUrls(str)
+        let replacedUrls = str
+        if (urlMatches.length) {
+            let out = ''
+            let lastIndex = 0
+            for (const { start, end, url } of urlMatches) {
+                const resolved = await this.loadHref(url, href, parents)
+                out += str.slice(lastIndex, start) + formatCssUrl(resolved)
+                lastIndex = end
+            }
+            replacedUrls = out + str.slice(lastIndex)
+        }
         // apart from `url()`, strings can be used for `@import` (but why?!)
         return replaceSeries(replacedUrls,
             /@import\s*["']([^"'\n]*?)["']/gi,

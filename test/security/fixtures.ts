@@ -2353,6 +2353,52 @@ export function createForeignContentCommentMxssEpub(): Buffer {
   ]);
 }
 
+/**
+ * SEC-03 fixture: structurally valid EPUB containing unclosed space-padded `url(` payloads
+ * and repeated ` url(  ` tokens in chapter `<style>`, inline `style`, and a linked stylesheet
+ * targeting O(N^4) regex backtracking in `Loader.replaceCSS`.
+ */
+export function createCssUrlRedosEpub(spaceCount = 1_200, repeatCount = 1_000): Buffer {
+  const paddedUnclosed = `url(${' '.repeat(spaceCount)}`;
+  const repeatedUnclosed = ' url(  '.repeat(repeatCount);
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha CSS url() ReDoS Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css1" href="styles.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const linkedCss = `.a { background-image: ${paddedUnclosed} }\n.b { background-image: ${repeatedUnclosed} }\n`;
+  const chapter = wrapChapterXhtml(
+    `<link rel="stylesheet" href="styles.css" />
+    <style>
+      .inline-pad { background: ${paddedUnclosed} }
+      .inline-rep { background: ${repeatedUnclosed} }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p style="background: ${paddedUnclosed}">CSS url() ReDoS fixture.</p>`,
+  );
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/styles.css', data: linkedCss, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2868,5 +2914,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Foreign-content comment mXSS in parameterized text/html; charset=utf-8 smuggling meta refresh and img onerror across HTML5 re-parsing',
     expectArchiveValid: true,
     build: createForeignContentCommentMxssEpub,
+  },
+  {
+    id: 'css-url-redos',
+    invariantId: 'SEC-03',
+    threatCategory: 'Unclosed space-padded CSS url( and repeated url( tokens triggering O(N^4) regex backtracking in Loader.replaceCSS',
+    expectArchiveValid: true,
+    build: () => createCssUrlRedosEpub(),
   },
 ];

@@ -75,7 +75,12 @@ class MiniElement {
   querySelectorAll(selector: string): MiniElement[] {
     const found: MiniElement[] = [];
     const visit = (el: MiniElement): void => {
-      if (selector === '[src]' && el.getAttribute('src') !== null) {
+      if (
+        (selector === '[src]' && el.getAttribute('src') !== null) ||
+        (selector === 'link[href]' && el.localName === 'link' && el.getAttribute('href') !== null) ||
+        (selector === 'style' && el.localName === 'style') ||
+        (selector === '[style]' && el.getAttribute('style') !== null)
+      ) {
         found.push(el);
       }
       for (const child of el.children) visit(child);
@@ -1084,6 +1089,179 @@ describe('EPUB duplicate spine CFI resolution', () => {
     expect(book.resolveCFI?.('epubcfi(/6/6!/4/2)')?.index).toBe(2);
     expect(book.resolveCFI?.('epubcfi(/6/8!/4/2)')?.index).toBe(3);
     expect(book.resolveCFI?.('epubcfi(/6/4[ns-dup-3]!/4/2)')?.index).toBe(3);
+    book.destroy();
+  });
+});
+
+describe('EPUB Loader.replaceCSS linear scanning and single-pass replaceSeries', () => {
+  it('completes in under 50 ms on large unclosed space-padded url( payloads, repeated url( tokens, and unclosed comments', async () => {
+    stubXmlGlobals();
+
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:css-redos-test');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const paddedUnclosed = `url(${' '.repeat(2_000)}`;
+    const repeatedUnclosed = ' url(  '.repeat(2_000);
+    const unclosedComment = `/* ${'url( '.repeat(500)}`;
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:css-url-redos-1</dc:identifier>
+    <dc:title>CSS URL ReDoS Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css1" href="hostile.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const hostileCss = [
+      `.a { background: ${paddedUnclosed} }`,
+      `.b { background: ${repeatedUnclosed} }`,
+      `.c { background: ${paddedUnclosed}`,
+      unclosedComment,
+    ].join('\n');
+
+    const chapterXhtml = `<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <link rel="stylesheet" href="hostile.css"/>
+    <style>.s1 { background: ${paddedUnclosed} } .s2 { background: ${repeatedUnclosed} }</style>
+  </head>
+  <body>
+    <p style="background: ${paddedUnclosed}">Hostile CSS</p>
+  </body>
+</html>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/hostile.css': hostileCss,
+        'OEBPS/ch1.xhtml': chapterXhtml,
+      }),
+    ).init();
+
+    const start = performance.now();
+    const sectionUrl = await book.sections[0]!.load();
+    const elapsedMs = performance.now() - start;
+
+    expect(sectionUrl).toBe('blob:css-redos-test');
+    expect(elapsedMs).toBeLessThan(50);
+    book.destroy();
+  });
+
+  it('rewrites quoted, unquoted, case-insensitive, and escaped local url() assets and @import rules while ignoring comments, strings, and prefixed identifiers', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:css-asset-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:css-url-rewrite-1</dc:identifier>
+    <dc:title>CSS URL Rewrite Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css-main" href="styles/main.css" media-type="text/css"/>
+    <item id="css-sub" href="styles/sub.css" media-type="text/css"/>
+    <item id="css-sub2" href="styles/sub2.css" media-type="text/css"/>
+    <item id="img-sq" href="images/single.png" media-type="image/png"/>
+    <item id="img-dq" href="images/double.png" media-type="image/png"/>
+    <item id="img-uq" href="images/unquoted.png" media-type="image/png"/>
+    <item id="img-uc" href="images/upper.png" media-type="image/png"/>
+    <item id="img-esc-dq" href="images/it's %22pic%22.png" media-type="image/png"/>
+    <item id="img-esc-sq" href="images/it's.png" media-type="image/png"/>
+    <item id="img-esc-sp" href="images/my pic.png" media-type="image/png"/>
+    <item id="img-after-bad" href="images/after-bad.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const mainCss = [
+      `@import "sub.css";`,
+      `@import url("sub2.css");`,
+      `/* comment should stay untouched: url("../images/single.png") */`,
+      `.str1::before { content: "url(../images/double.png)"; }`,
+      `.str2::before { content: 'url("../images/unquoted.png")'; }`,
+      `.prefixed { background: my-url("../images/single.png"); }`,
+      `.sq { background: url('../images/single.png'); }`,
+      `.dq { background: url("../images/double.png"); }`,
+      `.uq { background: url(  ../images/unquoted.png  ); }`,
+      `.uc { background: URL("../images/upper.png"); }`,
+      `.esc-dq { background: url("../images/it's \\"pic\\".png"); }`,
+      `.esc-sq { background: url('../images/it\\'s.png'); }`,
+      `.esc-sp { background: url(../images/my\\ pic.png); }`,
+      `.bad-then-good { background: url(a'); background-image: url(../images/after-bad.png); }`,
+    ].join('\n');
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml':
+          '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/main.css"/></head><body><p>Styled</p></body></html>',
+        'OEBPS/styles/main.css': mainCss,
+        'OEBPS/styles/sub.css': '.sub { color: black; }',
+        'OEBPS/styles/sub2.css': '.sub2 { color: gray; }',
+        'OEBPS/images/single.png': pngBytes,
+        'OEBPS/images/double.png': pngBytes,
+        'OEBPS/images/unquoted.png': pngBytes,
+        'OEBPS/images/upper.png': pngBytes,
+        'OEBPS/images/it\'s "pic".png': pngBytes,
+        "OEBPS/images/it's.png": pngBytes,
+        'OEBPS/images/my pic.png': pngBytes,
+        'OEBPS/images/after-bad.png': pngBytes,
+      }),
+    ).init();
+
+    await book.sections[0]!.load();
+
+    // Find the rewritten main.css blob (the text/css blob containing .sq)
+    let rewrittenMainCss = '';
+    for (const entry of createdBlobs) {
+      if (entry.blob.type === 'text/css') {
+        const text = await entry.blob.text();
+        if (text.includes('.sq')) {
+          rewrittenMainCss = text;
+          break;
+        }
+      }
+    }
+
+    expect(rewrittenMainCss).not.toBe('');
+
+    // Comments, string literals, and identifier-prefixed functions stay untouched
+    expect(rewrittenMainCss).toContain('/* comment should stay untouched: url("../images/single.png") */');
+    expect(rewrittenMainCss).toContain('content: "url(../images/double.png)";');
+    expect(rewrittenMainCss).toContain('content: \'url("../images/unquoted.png")\';');
+    expect(rewrittenMainCss).toContain('background: my-url("../images/single.png");');
+
+    // Valid local url() and @import assets rewrite to blob: URLs
+    expect(rewrittenMainCss).toMatch(/@import "blob:css-asset-\d+";/);
+    expect(rewrittenMainCss).toMatch(/@import url\("blob:css-asset-\d+"\);/);
+    expect(rewrittenMainCss).toMatch(/\.sq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.dq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.uq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.uc \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.esc-dq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.esc-sq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.esc-sp \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.bad-then-good \{ background: url\(a'\); background-image: url\("blob:css-asset-\d+"\); \}/);
+
     book.destroy();
   });
 });
