@@ -121,6 +121,7 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
   expandButton.className = 'button bottom-sheet-expand';
   expandButton.setAttribute('aria-expanded', 'false');
   expandButton.setAttribute('aria-label', 'Expand sheet');
+  expandButton.setAttribute('title', 'Expand sheet');
   expandButton.append(createToolbarIcon('chevron-up'));
 
   const closeButton = document.createElement('button');
@@ -128,6 +129,7 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
   closeButton.type = 'button';
   closeButton.className = 'button bottom-sheet-close';
   closeButton.setAttribute('aria-label', 'Close');
+  closeButton.setAttribute('title', 'Close');
   closeButton.append(createToolbarIcon('close'));
 
   actions.append(expandButton, closeButton);
@@ -143,7 +145,9 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
     expandedState = expanded;
     root.classList.toggle('is-expanded', expanded);
     expandButton.setAttribute('aria-expanded', String(expanded));
-    expandButton.setAttribute('aria-label', expanded ? 'Half sheet height' : 'Expand sheet');
+    const expandLabel = expanded ? 'Half sheet height' : 'Expand sheet';
+    expandButton.setAttribute('aria-label', expandLabel);
+    expandButton.setAttribute('title', expandLabel);
     expandButton.replaceChildren(createToolbarIcon(expanded ? 'chevron-down' : 'chevron-up'));
   };
 
