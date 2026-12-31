@@ -2623,4 +2623,202 @@ describe("Who's who panel", () => {
     expect(timelineListEl.hidden).toBe(true);
     expect(timelineEmptyEl.hidden).toBe(false);
   });
+
+  it('renders AI provenance markers, badges, and screen-reader labels in Family and Timeline views and re-renders when provenance changes', () => {
+    const dom = installStubDom();
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+      onSelectPassage: vi.fn(),
+    });
+    panel.setHidden(false);
+
+    const passage = { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1: Harbor' };
+
+    // 1. Start with rule-only characters in Family view
+    const ruleFamilyChars: WhosWhoCharacter[] = [
+      {
+        id: 'c1',
+        mainName: 'Mr. Henry Vance',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 40,
+        mentionCount: 3,
+        firstAppearance: passage,
+        lastAppearance: passage,
+        relations: [
+          {
+            targetCharacterId: 'c2',
+            targetName: 'Clara Vance',
+            kind: 'explicit',
+            label: 'father of',
+            count: 1,
+            evidenceOffset: 30,
+            passage,
+          },
+        ],
+      },
+      {
+        id: 'c2',
+        mainName: 'Clara Vance',
+        aliases: ['Miss Vance'],
+        firstAppearanceOffset: 20,
+        lastAppearanceOffset: 60,
+        mentionCount: 4,
+        firstAppearance: passage,
+        lastAppearance: passage,
+      },
+    ];
+
+    panel.setCharacters(ruleFamilyChars);
+    panel.setActiveTab('family');
+
+    const famSvg = panel.familySvg as unknown as StubElement;
+    const famList = panel.familyList as unknown as StubElement;
+
+    expect(findElementsByTag(famSvg, 'DESC')[0]?.textContent).not.toContain('(AI-generated)');
+    expect(findElementsByTag(famList, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+
+    // 2. Update the exact same characters/link with AI provenance -> familySig must trigger re-render
+    const aiFamilyChars: WhosWhoCharacter[] = [
+      {
+        ...ruleFamilyChars[0]!,
+        source: 'ai',
+        relations: [
+          {
+            ...ruleFamilyChars[0]!.relations![0]!,
+            source: 'ai',
+          },
+        ],
+      },
+      {
+        ...ruleFamilyChars[1]!,
+        aiMergedFrom: ['Miss Vance'],
+      },
+    ];
+    panel.setCharacters(aiFamilyChars);
+
+    const famDesc = findElementsByTag(famSvg, 'DESC')[0]?.textContent ?? '';
+    expect(famDesc).toContain('Mr. Henry Vance (AI-generated)');
+    expect(famDesc).toContain('Clara Vance (AI-generated)');
+    expect(famDesc).toContain('1 link (AI-generated)');
+
+    const svgGroups = findElementsByTag(famSvg, 'G');
+    const aiNodes = svgGroups.filter((g) => (g.attributes.class ?? '').includes('whos-who-map-node--ai'));
+    const aiEdges = svgGroups.filter((g) => (g.attributes.class ?? '').includes('whos-who-map-edge--ai'));
+    expect(aiNodes).toHaveLength(2);
+    expect(aiEdges).toHaveLength(1);
+    expect(aiEdges[0]?.attributes['data-ai-source']).toBe('ai');
+    expect(collectText(aiNodes[0]!)).toContain('· AI');
+    expect(collectText(aiEdges[0]!)).toContain('(AI)');
+
+    const famBadges = findElementsByTag(famList, 'SPAN').filter((s) => s.className === 'ai-badge');
+    // 2 AI members (AI character + AI merge) + 1 AI family link
+    expect(famBadges).toHaveLength(3);
+    expect(famBadges.some((b) => collectText(b).includes('AI-generated character'))).toBe(true);
+    expect(famBadges.some((b) => collectText(b).includes('AI-generated character merge'))).toBe(true);
+    expect(famBadges.some((b) => collectText(b).includes('AI-generated family link'))).toBe(true);
+
+    const famLinkAnchor = findElementsByTag(famList, 'A')[0]!;
+    expect(famLinkAnchor.attributes['aria-label']).toContain('(AI-generated)');
+    const famLinkItem = findElementsByTag(famList, 'LI').find(
+      (li) => li.className === 'whos-who-relation-item',
+    )!;
+    expect(famLinkItem.dataset.aiSource).toBe('ai');
+
+    // 3. Timeline view: start with rule-only timeline, then update with AI provenance -> timelineSig must re-render
+    panel.setActiveTab('timeline');
+    const ruleTimeline = {
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1: Harbor',
+          firstAppearances: [
+            { characterId: 'c1', name: 'Mr. Henry Vance', passage },
+            { characterId: 'c2', name: 'Clara Vance', passage },
+            { characterId: 'c3', name: 'Owen Vance', passage },
+          ],
+          mainSpeakers: [
+            { characterId: 'c1', name: 'Mr. Henry Vance', quoteCount: 2, passage },
+            { characterId: 'c3', name: 'Owen Vance', quoteCount: 1, passage },
+          ],
+          events: [
+            {
+              text: 'Clara Vance arrived at the harbor gate before dawn.',
+              passage,
+            },
+          ],
+        },
+      ],
+    };
+
+    panel.setTimeline?.(ruleTimeline);
+    const timelineListEl = panel.timelineList as unknown as StubElement;
+    expect(findElementsByTag(timelineListEl, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+
+    panel.setTimeline?.({
+      chapters: [
+        {
+          ...ruleTimeline.chapters[0]!,
+          firstAppearances: [
+            { characterId: 'c1', name: 'Mr. Henry Vance', passage, source: 'ai' },
+            { characterId: 'c2', name: 'Clara Vance', passage, aiMerged: true },
+            { characterId: 'c3', name: 'Owen Vance', passage, source: 'rules' },
+          ],
+          mainSpeakers: [
+            { characterId: 'c1', name: 'Mr. Henry Vance', quoteCount: 2, passage, hasAiAttribution: true },
+            { characterId: 'c3', name: 'Owen Vance', quoteCount: 1, passage, source: 'rules' },
+          ],
+        },
+      ],
+    });
+
+    const timelineItems = findElementsByTag(timelineListEl, 'LI').filter(
+      (li) => li.className === 'whos-who-relation-item',
+    );
+    // 3 first appearances + 2 main speakers + 1 verbatim event
+    expect(timelineItems).toHaveLength(6);
+
+    const aiTimelineItems = timelineItems.filter((li) => li.dataset.aiSource === 'ai');
+    expect(aiTimelineItems).toHaveLength(3);
+
+    const timelineBadges = findElementsByTag(timelineListEl, 'SPAN').filter(
+      (s) => s.className === 'ai-badge',
+    );
+    expect(timelineBadges).toHaveLength(3);
+    expect(timelineBadges.some((b) => collectText(b).includes('AI-generated character'))).toBe(true);
+    expect(timelineBadges.some((b) => collectText(b).includes('AI-generated character merge'))).toBe(true);
+    expect(timelineBadges.some((b) => collectText(b).includes('AI-generated speaker attribution'))).toBe(true);
+
+    const timelineLinks = findElementsByTag(timelineListEl, 'A');
+    const c1FirstLink = timelineLinks.find(
+      (a) => a.dataset.timelineKind === 'first-appearance' && a.dataset.characterId === 'c1',
+    )!;
+    const c2FirstLink = timelineLinks.find(
+      (a) => a.dataset.timelineKind === 'first-appearance' && a.dataset.characterId === 'c2',
+    )!;
+    const c3FirstLink = timelineLinks.find(
+      (a) => a.dataset.timelineKind === 'first-appearance' && a.dataset.characterId === 'c3',
+    )!;
+    const c1SpeakerLink = timelineLinks.find(
+      (a) => a.dataset.timelineKind === 'speaker' && a.dataset.characterId === 'c1',
+    )!;
+    const c3SpeakerLink = timelineLinks.find(
+      (a) => a.dataset.timelineKind === 'speaker' && a.dataset.characterId === 'c3',
+    )!;
+    const eventLink = timelineLinks.find((a) => a.dataset.timelineKind === 'event')!;
+
+    expect(c1FirstLink.attributes['aria-label']).toContain('(AI-generated)');
+    expect(c2FirstLink.attributes['aria-label']).toContain('(AI-generated)');
+    expect(c3FirstLink.attributes['aria-label']).not.toContain('(AI-generated)');
+    expect(c1SpeakerLink.attributes['aria-label']).toContain('(AI-generated)');
+    expect(c3SpeakerLink.attributes['aria-label']).not.toContain('(AI-generated)');
+    expect(eventLink.attributes['aria-label']).not.toContain('(AI-generated)');
+
+    // Verbatim event item must have no AI badge and no data-ai-source
+    const eventLi = timelineItems[5]!;
+    expect(eventLi.dataset.aiSource).toBeUndefined();
+    expect(findElementsByTag(eventLi, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
+  });
 });

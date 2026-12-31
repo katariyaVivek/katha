@@ -8,6 +8,7 @@ import type {
   CharacterRelation,
   DiscoveredCharacter,
   StoryAnalysisResult,
+  StoryItemSource,
 } from './types.ts';
 
 export type FamilyLinkStrength = 'explicit' | 'weak';
@@ -21,6 +22,8 @@ export interface FamilyMemberNode {
   readonly isWeakMember: boolean;
   readonly x: number;
   readonly y: number;
+  readonly source?: StoryItemSource;
+  readonly aiMerged?: boolean;
 }
 
 export interface FamilyLink {
@@ -38,6 +41,7 @@ export interface FamilyLink {
   readonly targetY: number;
   readonly labelX: number;
   readonly labelY: number;
+  readonly source?: StoryItemSource;
 }
 
 export interface FamilyGroup {
@@ -60,6 +64,8 @@ export interface FamilyTreeCharacterInput {
   readonly mainName: string;
   readonly aliases?: readonly string[] | undefined;
   readonly firstAppearanceOffset: number;
+  readonly source?: StoryItemSource | undefined;
+  readonly aiMergedFrom?: readonly string[] | undefined;
 }
 
 export interface FamilyTreeInput {
@@ -264,6 +270,7 @@ interface ExplicitKinshipEdge {
   readonly deltaSourceToTarget: number;
   readonly label: string;
   readonly evidenceOffset: number;
+  readonly source?: StoryItemSource;
 }
 
 function formatKinshipPairLabel(forwardBase: string | null, reverseBase: string | null): string {
@@ -311,6 +318,7 @@ export function buildFamilyTree(
     forwardBase: string | null;
     reverseBase: string | null;
     evidenceOffset: number;
+    source?: StoryItemSource;
   }
 
   const pairBuckets = new Map<string, PairBucket>();
@@ -344,11 +352,19 @@ export function buildFamilyTree(
         forwardBase: isForward ? base : null,
         reverseBase: isForward ? null : base,
         evidenceOffset: rel.evidenceOffset,
+        ...(rel.source !== undefined ? { source: rel.source } : {}),
       };
       pairBuckets.set(pairKey, bucket);
     } else {
       if (rel.evidenceOffset < bucket.evidenceOffset) {
         bucket.evidenceOffset = rel.evidenceOffset;
+      }
+      if (rel.source === 'user') {
+        bucket.source = 'user';
+      } else if (rel.source === 'ai' && bucket.source !== 'user') {
+        bucket.source = 'ai';
+      } else if (bucket.source === undefined && rel.source !== undefined) {
+        bucket.source = rel.source;
       }
       if (isForward && bucket.forwardBase === null) {
         bucket.forwardBase = base;
@@ -378,6 +394,7 @@ export function buildFamilyTree(
       deltaSourceToTarget: delta,
       label: formatKinshipPairLabel(bucket.forwardBase, bucket.reverseBase),
       evidenceOffset: bucket.evidenceOffset,
+      ...(bucket.source !== undefined ? { source: bucket.source } : {}),
     });
   }
 
@@ -633,6 +650,7 @@ export function buildFamilyTree(
       for (let colIdx = 0; colIdx < rowIds.length; colIdx += 1) {
         const id = rowIds[colIdx]!;
         const ch = charById.get(id)!;
+        const aiMerged = (ch.aiMergedFrom?.length ?? 0) > 0;
         const node: FamilyMemberNode = {
           id: ch.id,
           name: ch.mainName,
@@ -642,6 +660,8 @@ export function buildFamilyTree(
           isWeakMember: weakMemberSet.has(ch.id),
           x: roundCoord(startX + colIdx * colSpacing),
           y,
+          ...(ch.source !== undefined ? { source: ch.source } : {}),
+          ...(aiMerged ? { aiMerged: true } : {}),
         };
         members.push(node);
         nodeById.set(ch.id, node);
@@ -676,6 +696,7 @@ export function buildFamilyTree(
         targetY: tgt.y,
         labelX,
         labelY,
+        ...(edge.source !== undefined ? { source: edge.source } : {}),
       });
     }
 

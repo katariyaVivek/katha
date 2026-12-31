@@ -1174,10 +1174,16 @@ function normalizeAnalysisTimeline(raw: StoryTimeline | undefined): StoryTimelin
         if (characterId.length === 0 || name.length === 0) {
           continue;
         }
+        const appSource =
+          app.source === 'rules' || app.source === 'ai' || app.source === 'user'
+            ? app.source
+            : undefined;
         firstAppearances.push({
           characterId,
           name,
           passage: normalizeAnalysisLocation(app.passage),
+          ...(appSource !== undefined ? { source: appSource } : {}),
+          ...(app.aiMerged === true ? { aiMerged: true } : {}),
         });
       }
     }
@@ -1199,11 +1205,18 @@ function normalizeAnalysisTimeline(raw: StoryTimeline | undefined): StoryTimelin
         if (characterId.length === 0 || name.length === 0) {
           continue;
         }
+        const speakerSource =
+          speaker.source === 'rules' || speaker.source === 'ai' || speaker.source === 'user'
+            ? speaker.source
+            : undefined;
         mainSpeakers.push({
           characterId,
           name,
           quoteCount: Math.max(1, normalizeNonNegativeInt(speaker.quoteCount)),
           passage: normalizeAnalysisLocation(speaker.passage),
+          ...(speakerSource !== undefined ? { source: speakerSource } : {}),
+          ...(speaker.aiMerged === true ? { aiMerged: true } : {}),
+          ...(speaker.hasAiAttribution === true ? { hasAiAttribution: true } : {}),
         });
       }
     }
