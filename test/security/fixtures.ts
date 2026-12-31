@@ -2468,6 +2468,45 @@ export function createCssDynamicUrlFunctionsEpub(): Buffer {
   );
 }
 
+/**
+ * SEC-03 fixture: structurally valid minimal EPUB whose `OEBPS/content.opf` wraps dummy
+ * `<x/>` elements inside deeply nested `<manifest>` wrappers to trigger O(M * K) quadratic
+ * traversal in naive `getElementsByTagName('*')` OPF scanners while staying well under the
+ * 2 MiB control XML byte cap and manifest item count limit.
+ */
+export function createNestedOpfManifestEpub(nestingDepth = 200, dummyElements = 4_000): Buffer {
+  const chapter = wrapChapterXhtml('', '<h1>Chapter 1</h1><p>Nested OPF manifest fixture.</p>');
+  const openManifests = '<manifest>'.repeat(nestingDepth);
+  const closeManifests = '</manifest>'.repeat(nestingDepth);
+  const dummies = '<x/>'.repeat(dummyElements);
+  const nestedOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Nested OPF Manifest Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  ${openManifests}
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    ${dummies}
+  ${closeManifests}
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: nestedOpf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2997,5 +3036,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'CSS var(), env(), and attr() dynamic value substitution inside image-set(), -webkit-image-set(), src(), and image()',
     expectArchiveValid: true,
     build: createCssDynamicUrlFunctionsEpub,
+  },
+  {
+    id: 'nested-opf-manifest',
+    invariantId: 'SEC-03',
+    threatCategory: 'Deeply nested OPF <manifest> wrappers around dummy elements targeting O(M * K) DOM traversal blowup',
+    expectArchiveValid: true,
+    build: () => createNestedOpfManifestEpub(),
   },
 ];

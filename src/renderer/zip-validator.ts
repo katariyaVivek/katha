@@ -1068,39 +1068,67 @@ function extractContainerRootfilePaths(xml: string): ContainerRootfilesResult {
   return { ok: true, values, rootfileCount };
 }
 
-function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
+function extractOpfStructure(
+  xml: string,
+  opfPath: string,
+  limits: Pick<ZipArchiveLimits, 'maxManifestItems' | 'maxSpineItems'>,
+): OpfStructureResult {
   if (typeof DOMParser === 'function') {
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     if (doc.getElementsByTagName('parsererror').length > 0) {
       return { ok: false, reason: `OPF package document "${opfPath}" is not well-formed XML.` };
     }
     const manifestItems: OpfManifestItem[] = [];
-    const seenManifestItems = new Set<Element>();
-    const seenSpineItemrefs = new Set<Element>();
+    let spineItemCount = 0;
     const spineTocIds = new Set<string>();
     const mediaOverlayIds = new Set<string>();
 
-    for (const el of Array.from(doc.getElementsByTagName('*'))) {
-      const localName = el.localName.toLowerCase();
-      if (localName === 'manifest') {
-        for (const itemEl of Array.from(el.getElementsByTagName('*'))) {
-          if (itemEl.localName.toLowerCase() !== 'item' || seenManifestItems.has(itemEl)) continue;
-          seenManifestItems.add(itemEl);
-          const mediaOverlay = itemEl.getAttribute('media-overlay');
+    const root = doc.documentElement;
+    if (root !== null && root !== undefined) {
+      const stack: Array<{ el: Element; inManifest: boolean; inSpine: boolean }> = [
+        { el: root, inManifest: false, inSpine: false },
+      ];
+      while (stack.length > 0) {
+        const { el, inManifest, inSpine } = stack.pop()!;
+        const localName = el.localName.toLowerCase();
+        let childInManifest = inManifest;
+        let childInSpine = inSpine;
+
+        if (localName === 'manifest') {
+          childInManifest = true;
+        } else if (localName === 'spine') {
+          childInSpine = true;
+          recordIdRef(spineTocIds, el.getAttribute('toc'));
+        } else if (inManifest && localName === 'item') {
+          const mediaOverlay = el.getAttribute('media-overlay');
           recordIdRef(mediaOverlayIds, mediaOverlay);
           manifestItems.push({
-            id: itemEl.getAttribute('id'),
-            href: itemEl.getAttribute('href'),
-            mediaType: itemEl.getAttribute('media-type'),
-            properties: splitXmlTokens(itemEl.getAttribute('properties')),
+            id: el.getAttribute('id'),
+            href: el.getAttribute('href'),
+            mediaType: el.getAttribute('media-type'),
+            properties: splitXmlTokens(el.getAttribute('properties')),
             mediaOverlay,
           });
+          if (manifestItems.length > limits.maxManifestItems) {
+            break;
+          }
+        } else if (inSpine && localName === 'itemref') {
+          spineItemCount += 1;
+          if (spineItemCount > limits.maxSpineItems) {
+            break;
+          }
         }
-      } else if (localName === 'spine') {
-        recordIdRef(spineTocIds, el.getAttribute('toc'));
-        for (const refEl of Array.from(el.getElementsByTagName('*'))) {
-          if (refEl.localName.toLowerCase() !== 'itemref' || seenSpineItemrefs.has(refEl)) continue;
-          seenSpineItemrefs.add(refEl);
+
+        const children = el.children;
+        for (let i = children.length - 1; i >= 0; i -= 1) {
+          const child = children[i];
+          if (child !== undefined) {
+            stack.push({
+              el: child,
+              inManifest: childInManifest,
+              inSpine: childInSpine,
+            });
+          }
         }
       }
     }
@@ -1108,8 +1136,8 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
     return {
       ok: true,
       manifestItems,
-      manifestItemCount: seenManifestItems.size,
-      spineItemCount: seenSpineItemrefs.size,
+      manifestItemCount: manifestItems.length,
+      spineItemCount,
       spineTocIds,
       mediaOverlayIds,
     };
@@ -1156,8 +1184,14 @@ function extractOpfStructure(xml: string, opfPath: string): OpfStructureResult {
         properties: splitXmlTokens(tag.attributes.get('properties')),
         mediaOverlay,
       });
+      if (manifestItems.length > limits.maxManifestItems) {
+        break;
+      }
     } else if (spineDepth > 0 && tag.kind !== 'end' && tag.localName === 'itemref') {
       spineItemCount += 1;
+      if (spineItemCount > limits.maxSpineItems) {
+        break;
+      }
     }
   }
   return {
@@ -1306,7 +1340,7 @@ export function validateEpubXmlReferences(
       const opfSegments = opfPath.split('/');
       const opfBaseDir = opfSegments.slice(0, -1);
       const opfXml = utf8Decoder.decode(opfBytes);
-      const opfStructure = extractOpfStructure(opfXml, opfPath);
+      const opfStructure = extractOpfStructure(opfXml, opfPath, limits);
       if (!opfStructure.ok) {
         violations.push({
           code: 'MALFORMED_ARCHIVE',

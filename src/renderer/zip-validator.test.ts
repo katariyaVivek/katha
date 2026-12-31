@@ -15,6 +15,7 @@ import {
   createLocalHeaderMismatchEpub,
   createMultiEntryForgedSizeEpub,
   createMultipleEocdEpub,
+  createNestedOpfManifestEpub,
   createNumericXmlEntityTraversalEpub,
   createOpfManifestTraversalEpub,
   createOverlappingRangeEpub,
@@ -693,7 +694,10 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     vi.stubGlobal(
       'DOMParser',
       class {
-        parseFromString(xml: string): { getElementsByTagName: (tag: string) => MockElement[] } {
+        parseFromString(xml: string): {
+          documentElement: MockElement;
+          getElementsByTagName: (tag: string) => MockElement[];
+        } {
           parseCalls.push(xml.slice(0, 64));
           const root = new MockElement('root');
           if (xml.includes('<container')) {
@@ -714,7 +718,10 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
             }
             root.children.push(manifest, spine);
           }
-          return { getElementsByTagName: (tag: string) => root.getElementsByTagName(tag) };
+          return {
+            documentElement: root,
+            getElementsByTagName: (tag: string) => root.getElementsByTagName(tag),
+          };
         }
       },
     );
@@ -815,7 +822,10 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     vi.stubGlobal(
       'DOMParser',
       class {
-        parseFromString(xml: string): { getElementsByTagName: (tag: string) => MockDomElement[] } {
+        parseFromString(xml: string): {
+          documentElement: MockDomElement;
+          getElementsByTagName: (tag: string) => MockDomElement[];
+        } {
           const root = new MockDomElement('root');
           if (xml.includes('<container')) {
             for (const m of xml.matchAll(/<rootfile\b([^>]*)\/?>/g)) {
@@ -831,7 +841,10 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
               root.children.push(new MockDomElement('spine', parseTagAttrs(m[1]!)));
             }
           }
-          return { getElementsByTagName: (tag: string) => root.getElementsByTagName(tag) };
+          return {
+            documentElement: root,
+            getElementsByTagName: (tag: string) => root.getElementsByTagName(tag),
+          };
         }
       },
     );
@@ -1302,7 +1315,10 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
     vi.stubGlobal(
       'DOMParser',
       class {
-        parseFromString(xml: string): { getElementsByTagName: (tag: string) => MockDomElement[] } {
+        parseFromString(xml: string): {
+          documentElement: MockDomElement;
+          getElementsByTagName: (tag: string) => MockDomElement[];
+        } {
           const root = new MockDomElement('root');
           if (xml.includes('<container')) {
             for (const m of xml.matchAll(/<rootfile\b([^>]*)\/?>/g)) {
@@ -1318,12 +1334,211 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
               root.children.push(new MockDomElement('spine', parseTagAttrs(m[1]!)));
             }
           }
-          return { getElementsByTagName: (tag: string) => root.getElementsByTagName(tag) };
+          return {
+            documentElement: root,
+            getElementsByTagName: (tag: string) => root.getElementsByTagName(tag),
+          };
         }
       },
     );
     try {
       await runAssertions('DOMParser');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('walks nested OPF <manifest> trees in O(N) without nested getElementsByTagName("*") calls and aborts early on limits', async () => {
+    // 1. Fallback XML scanner path accepts deeply nested <manifest> fixture cleanly
+    const nestedEpub = createNestedOpfManifestEpub(200, 4_000);
+    const fallbackRes = await validateEpubArchive(nestedEpub);
+    expect(fallbackRes.ok).toBe(true);
+    expect(fallbackRes.violations).toEqual([]);
+
+    // 2. Instrumented tree-building DOMParser mock verifying strict O(N) single-pass traversal
+    let opfElementVisits = 0;
+    let opfWildcardCalls = 0;
+    let totalOpfElements = 0;
+    let returnNullRoot = false;
+
+    class TreeElement {
+      readonly _localName: string;
+      readonly attrs: Map<string, string>;
+      readonly children: TreeElement[] = [];
+      readonly isOpfNode: boolean;
+      constructor(localName: string, attrs: Record<string, string>, isOpfNode: boolean) {
+        this._localName = localName;
+        this.attrs = new Map(Object.entries(attrs));
+        this.isOpfNode = isOpfNode;
+      }
+      get localName(): string {
+        if (this.isOpfNode) {
+          opfElementVisits += 1;
+        }
+        return this._localName;
+      }
+      getAttribute(name: string): string | null {
+        return this.attrs.get(name) ?? null;
+      }
+      getElementsByTagName(tag: string): TreeElement[] {
+        if (this.isOpfNode && tag === '*') {
+          opfWildcardCalls += 1;
+        }
+        const out: TreeElement[] = [];
+        const stack: TreeElement[] = [...this.children].reverse();
+        while (stack.length > 0) {
+          const cur = stack.pop()!;
+          if (tag === '*' || cur._localName === tag) out.push(cur);
+          for (let i = cur.children.length - 1; i >= 0; i -= 1) {
+            stack.push(cur.children[i]!);
+          }
+        }
+        return out;
+      }
+    }
+
+    const parseTagAttrs = (attrText: string): Record<string, string> => {
+      const attrs: Record<string, string> = {};
+      for (const m of attrText.matchAll(/([A-Za-z_][\w:.-]*)\s*=\s*"([^"]*)"/g)) {
+        attrs[m[1]!] = m[2]!;
+      }
+      return attrs;
+    };
+
+    const parseXmlTree = (xml: string, isOpfNode: boolean): TreeElement | null => {
+      const tagRegex = /<(\/?)([A-Za-z_][\w:.-]*)([^>]*?)(\/?)>/g;
+      const stack: TreeElement[] = [];
+      let root: TreeElement | null = null;
+      let match: RegExpExecArray | null;
+      while ((match = tagRegex.exec(xml)) !== null) {
+        const isClosing = match[1] === '/';
+        const fullName = match[2]!;
+        const attrText = match[3] ?? '';
+        const isSelfClosing = match[4] === '/';
+        if (isClosing) {
+          stack.pop();
+          continue;
+        }
+        const colonIdx = fullName.indexOf(':');
+        const localName = colonIdx >= 0 ? fullName.slice(colonIdx + 1) : fullName;
+        const el = new TreeElement(localName, parseTagAttrs(attrText), isOpfNode);
+        if (isOpfNode) {
+          totalOpfElements += 1;
+        }
+        if (stack.length === 0) {
+          root = el;
+        } else {
+          stack[stack.length - 1]!.children.push(el);
+        }
+        if (!isSelfClosing) {
+          stack.push(el);
+        }
+      }
+      return root;
+    };
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(xml: string): {
+          documentElement: TreeElement | null;
+          getElementsByTagName: (tag: string) => TreeElement[];
+        } {
+          const isOpf = xml.includes('<package');
+          if (isOpf && returnNullRoot) {
+            return {
+              documentElement: null,
+              getElementsByTagName: (tag: string) => {
+                if (tag === '*') opfWildcardCalls += 1;
+                return [];
+              },
+            };
+          }
+          const root = parseXmlTree(xml, isOpf);
+          return {
+            documentElement: root,
+            getElementsByTagName: (tag: string) => {
+              if (isOpf && tag === '*') opfWildcardCalls += 1;
+              if (root === null) return [];
+              const out: TreeElement[] = [];
+              if (tag === '*' || root._localName === tag) out.push(root);
+              out.push(...root.getElementsByTagName(tag));
+              return out;
+            },
+          };
+        }
+      },
+    );
+
+    try {
+      // Nested <manifest> fixture must be visited strictly once per element with zero '*' scans
+      opfElementVisits = 0;
+      opfWildcardCalls = 0;
+      totalOpfElements = 0;
+      const domNestedRes = await validateEpubArchive(nestedEpub);
+      expect(domNestedRes.ok).toBe(true);
+      expect(domNestedRes.violations).toEqual([]);
+      expect(opfWildcardCalls).toBe(0);
+      expect(totalOpfElements).toBeGreaterThan(4_200);
+      expect(opfElementVisits).toBe(totalOpfElements);
+
+      // Early abort when maxManifestItems is exceeded
+      const manyManifestItemsOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <manifest>
+    ${Array.from({ length: 200 }, (_, i) => `<item id="i${i}" href="c${i}.xhtml" media-type="application/xhtml+xml"/>`).join('\n    ')}
+    ${'<x/>'.repeat(500)}
+  </manifest>
+  <spine><itemref idref="i0"/></spine>
+</package>`;
+      const manifestAbortEntries = new Map<string, Uint8Array>([
+        [
+          'META-INF/container.xml',
+          new TextEncoder().encode(
+            '<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>',
+          ),
+        ],
+        ['OEBPS/content.opf', new TextEncoder().encode(manyManifestItemsOpf)],
+      ]);
+      opfElementVisits = 0;
+      opfWildcardCalls = 0;
+      totalOpfElements = 0;
+      const manifestAbortViolations = validateEpubXmlReferences(manifestAbortEntries, { maxManifestItems: 10 });
+      expect(manifestAbortViolations.some((v) => v.code === 'MAX_MANIFEST_ITEMS_EXCEEDED')).toBe(true);
+      expect(opfWildcardCalls).toBe(0);
+      expect(opfElementVisits).toBeLessThan(25);
+
+      // Early abort when maxSpineItems is exceeded
+      const manySpineItemsOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+  <manifest>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    ${Array.from({ length: 200 }, () => '<itemref idref="ch1"/>').join('\n    ')}
+    ${'<x/>'.repeat(500)}
+  </spine>
+</package>`;
+      const spineAbortEntries = new Map<string, Uint8Array>([
+        ['META-INF/container.xml', manifestAbortEntries.get('META-INF/container.xml')!],
+        ['OEBPS/content.opf', new TextEncoder().encode(manySpineItemsOpf)],
+      ]);
+      opfElementVisits = 0;
+      opfWildcardCalls = 0;
+      totalOpfElements = 0;
+      const spineAbortViolations = validateEpubXmlReferences(spineAbortEntries, { maxSpineItems: 10 });
+      expect(spineAbortViolations.some((v) => v.code === 'MAX_SPINE_ITEMS_EXCEEDED')).toBe(true);
+      expect(opfWildcardCalls).toBe(0);
+      expect(opfElementVisits).toBeLessThan(25);
+
+      // Null documentElement is handled cleanly without throwing
+      returnNullRoot = true;
+      opfElementVisits = 0;
+      opfWildcardCalls = 0;
+      const nullRootViolations = validateEpubXmlReferences(spineAbortEntries);
+      expect(nullRootViolations).toEqual([]);
+      expect(opfWildcardCalls).toBe(0);
+      expect(opfElementVisits).toBe(0);
     } finally {
       vi.unstubAllGlobals();
     }
