@@ -1032,6 +1032,154 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     );
   });
 
+  it('rejects CSS var(), env(), attr(), and escaped variants inside image-set(), -webkit-image-set(), src(), and image()', () => {
+    const blockedVectors: ReadonlyArray<{ name: string; input: string; expected: string }> = [
+      {
+        name: 'var(--u) inside image-set()',
+        input: ':root { --u: "https://evil.example/a.png"; } .a { background-image: image-set(var(--u) 1x); }',
+        expected: ':root { --u: "https://evil.example/a.png"; } .a { background-image: none; }',
+      },
+      {
+        name: 'var(--u) with SVG data URI inside image-set()',
+        input: ':root { --u: "data:image/svg+xml,<svg/>"; } .a { background-image: image-set(var(--u) 1x); }',
+        expected: ':root { --u: "data:image/svg+xml,<svg/>"; } .a { background-image: none; }',
+      },
+      {
+        name: 'var(--u) inside -webkit-image-set()',
+        input: '.a { background-image: -webkit-image-set(var(--u) 1x); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'var(--u) inside src()',
+        input: '.a { background-image: src(var(--u)); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'var(--u) inside image()',
+        input: '.a { background-image: image(var(--u)); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'direct remote URL inside image()',
+        input: '.a { background-image: image("https://evil.example/img.png"); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'direct data:image/svg+xml inside image()',
+        input: '.a { background-image: image("data:image/svg+xml,<svg/>"); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'env() inside image-set()',
+        input: '.a { background-image: image-set(env(safe-area-inset-top) 1x); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'env() inside src()',
+        input: '.a { background-image: src(env(foo)); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'attr() inside image-set()',
+        input: '.a { background-image: image-set(attr(data-src url) 1x); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'attr() inside src()',
+        input: '.a { background-image: src(attr(data-src url)); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'attr() inside image()',
+        input: '.a { background-image: image(attr(data-src url)); }',
+        expected: '.a { background-image: none; }',
+      },
+      {
+        name: 'mixed-case VAR(), ENV(), and ATTR()',
+        input:
+          '.a { background-image: image-set(VAR(--u) 1x); } ' +
+          '.b { background-image: -webkit-image-set(Env(foo) 1x); } ' +
+          '.c { background-image: src(ATTR(data-bg url)); } ' +
+          '.d { background-image: IMAGE(VaR(--u)); }',
+        expected:
+          '.a { background-image: none; } ' +
+          '.b { background-image: none; } ' +
+          '.c { background-image: none; } ' +
+          '.d { background-image: none; }',
+      },
+      {
+        name: 'hex-escaped \\76 ar(--u) and \\76\\61\\72(--u)',
+        input:
+          '.a { background-image: image-set(\\76 ar(--u) 1x); } ' +
+          '.b { background-image: src(\\76\\61\\72(--u)); }',
+        expected: '.a { background-image: none; } .b { background-image: none; }',
+      },
+      {
+        name: 'hex-escaped env(), attr(), and image()',
+        input:
+          '.a { background-image: image-set(\\65\\6e\\76(foo) 1x); } ' +
+          '.b { background-image: src(\\61\\74\\74\\72(data-x)); } ' +
+          '.c { background-image: \\69 mage(\\76 ar(--u)); }',
+        expected: '.a { background-image: none; } .b { background-image: none; } .c { background-image: none; }',
+      },
+      {
+        name: 'backslash-newline continuation v\\\\\\nar(--u) and single-char escape \\\\va\\\\r(--u)',
+        input:
+          '.a { background-image: image-set(v\\\nar(--u) 1x); } ' +
+          '.b { background-image: src(\\va\\r(--u)); }',
+        expected: '.a { background-image: none; } .b { background-image: none; }',
+      },
+    ];
+
+    for (const v of blockedVectors) {
+      expect(sanitizeCss(v.input), v.name).toBe(v.expected);
+    }
+
+    // Mixed image-set(), -webkit-image-set(), and image() lists keep safe local/blob/raster-data candidates and drop dynamic candidates
+    expect(
+      sanitizeCss(
+        '.a { background-image: image-set(var(--u) 1x, "images/local.png" type("image/png") 2x, env(foo) 3x); }',
+      ),
+    ).toBe('.a { background-image: image-set("images/local.png" type("image/png") 2x); }');
+
+    expect(
+      sanitizeCss(
+        '.a { background-image: -webkit-image-set(attr(data-x) 1x, url("blob:http://localhost:4173/safe") 2x); }',
+      ),
+    ).toBe('.a { background-image: -webkit-image-set(url("blob:http://localhost:4173/safe") 2x); }');
+
+    expect(
+      sanitizeCss(
+        '.a { background-image: image-set("data:image/png;base64,iVBORw0KGgo=" 1x, var(--u) 2x); }',
+      ),
+    ).toBe('.a { background-image: image-set("data:image/png;base64,iVBORw0KGgo=" 1x); }');
+
+    expect(
+      sanitizeCss('.a { background-image: image(var(--u), "images/local.png", white); }'),
+    ).toBe('.a { background-image: image("images/local.png", white); }');
+
+    // Boundary and context preservation: identifiers ending in var/env/attr, strings/comments, non-URL properties, and safe literals stay intact
+    const preservedCss =
+      ':root { --text: #112233; --space: 1rem; } ' +
+      '.a { color: var(--text); margin-top: env(safe-area-inset-top); content: attr(data-label); } ' +
+      '.b { background-image: image-set("images/var(--u).png" 1x, "images/env(x).png" 2x, "images/attr(y).png" 3x); } ' +
+      '.c { background-image: image-set(/* var(--u) */ "images/local.png" 1x); } ' +
+      '.d { background-image: image-set("images/local.png" my-var(1x)); } ' +
+      '.e { background-image: image-set("images/local.png" custom_env(1x) dataattr(2x)); } ' +
+      '.f { background-image: src("images/local.png"); } ' +
+      '.g { background-image: image("images/local.png", white); }';
+    expect(sanitizeCss(preservedCss)).toBe(
+      ':root { --text: #112233; --space: 1rem; } ' +
+        '.a { color: var(--text); margin-top: env(safe-area-inset-top); content: attr(data-label); } ' +
+        '.b { background-image: image-set("images/var(--u).png" 1x, "images/env(x).png" 2x, "images/attr(y).png" 3x); } ' +
+        '.c { background-image: image-set("images/local.png" 1x); } ' +
+        '.d { background-image: image-set("images/local.png" my-var(1x)); } ' +
+        '.e { background-image: image-set("images/local.png" custom_env(1x) dataattr(2x)); } ' +
+        '.f { background-image: src("images/local.png"); } ' +
+        '.g { background-image: image("images/local.png", white); }',
+    );
+  });
+
   it('sanitizes unquoted url(...) bad-token bypasses in inline style attributes and SVG presentation attributes', async () => {
     const p = new FakeElement('p', {
       style: "background: url(a'); background-image: url(https://evil.example/inline.png); color: red",

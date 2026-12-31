@@ -2399,6 +2399,75 @@ export function createCssUrlRedosEpub(spaceCount = 1_200, repeatCount = 1_000): 
   ]);
 }
 
+/**
+ * SEC-02 fixture: structurally valid EPUB attempting to smuggle remote HTTPS URLs and
+ * unsanitized `data:image/svg+xml` URIs through CSS `var()`, `env()`, and `attr()` dynamic
+ * value substitution inside `image-set()`, `-webkit-image-set()`, `src()`, and `image()`
+ * (including mixed-case and hex-escaped spellings), alongside a safe local PNG fallback and
+ * benign non-URL `var()` usage.
+ */
+export function createCssDynamicUrlFunctionsEpub(): Buffer {
+  const safePngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64',
+  );
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="safe-img" href="images/safe.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapter = wrapChapterXhtml(
+    `<style>
+      :root {
+        --u-remote: "https://evil.example/var-tracker.png";
+        --u-svg: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxzY3JpcHQ+d2luZG93Ll9fa2F0aGFQd25lZD10cnVlPC9zY3JpcHQ+PC9zdmc+";
+        --safe-color: rgb(17, 34, 51);
+      }
+      #v-imgset-remote { background-image: image-set(var(--u-remote) 1x); }
+      #v-imgset-svg { background-image: image-set(var(--u-svg) 1x); }
+      #v-webkit-svg { background-image: -webkit-image-set(VAR(--u-svg) 1x); }
+      #v-src-remote { background-image: src(var(--u-remote)); }
+      #v-image-svg { background-image: image(var(--u-svg)); }
+      #v-env-imgset { background-image: image-set(env(safe-area-inset-top, "https://evil.example/env.png") 1x); }
+      #v-attr-src { background-image: src(attr(data-bg url)); }
+      #v-escaped-var { background-image: image-set(\\76\\61\\72(--u-remote) 1x); }
+      #v-mixed-fallback { background-image: image-set(var(--u-remote) 1x, url("images/safe.png") 2x); }
+      #v-safe-var-color { color: var(--safe-color); }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p id="v-imgset-remote">var() remote inside image-set().</p>
+    <p id="v-imgset-svg">var() SVG data URI inside image-set().</p>
+    <p id="v-webkit-svg">VAR() SVG data URI inside -webkit-image-set().</p>
+    <p id="v-src-remote">var() remote inside src().</p>
+    <p id="v-image-svg">var() SVG data URI inside image().</p>
+    <p id="v-env-imgset">env() inside image-set().</p>
+    <p id="v-attr-src" data-bg="https://evil.example/attr.png">attr() inside src().</p>
+    <p id="v-escaped-var">Hex-escaped var() inside image-set().</p>
+    <p id="v-inline-var" style="background-image: image-set(var(--u-svg) 1x)">Inline style var() inside image-set().</p>
+    <p id="v-mixed-fallback">Mixed image-set() with safe local fallback.</p>
+    <p id="v-safe-var-color">Benign non-URL var() color property.</p>`,
+  );
+  return buildZipBuffer(
+    buildMinimalEpubEntries(chapter, {
+      contentOpf: opf,
+      extraEntries: [{ name: 'OEBPS/images/safe.png', data: safePngBytes, method: ZIP_METHOD_STORE }],
+    }),
+  );
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2921,5 +2990,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Unclosed space-padded CSS url( and repeated url( tokens triggering O(N^4) regex backtracking in Loader.replaceCSS',
     expectArchiveValid: true,
     build: () => createCssUrlRedosEpub(),
+  },
+  {
+    id: 'css-dynamic-url-functions',
+    invariantId: 'SEC-02',
+    threatCategory: 'CSS var(), env(), and attr() dynamic value substitution inside image-set(), -webkit-image-set(), src(), and image()',
+    expectArchiveValid: true,
+    build: createCssDynamicUrlFunctionsEpub,
   },
 ];

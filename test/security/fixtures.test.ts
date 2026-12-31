@@ -8,6 +8,7 @@ import {
   createBackslashUrlMarkerAttributionsrcEpub,
   createContainerPathTraversalEpub,
   createCorruptedCrc32Epub,
+  createCssDynamicUrlFunctionsEpub,
   createCssEscapedHyphenImageSetEpub,
   createCssQuoteDesyncBypassEpub,
   createCssUnquotedUrlBadTokenBypassEpub,
@@ -191,6 +192,20 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(foreignCommentChapter).toContain('<form><math><mtext></form><form><mglyph><svg><mtext><title><!--</title>');
     expect(foreignCommentChapter).toContain('http-equiv="refresh"');
     expect(foreignCommentChapter).toContain('onerror="window.__kathaOnError = true"');
+
+    const dynamicCssUrlEpub = createCssDynamicUrlFunctionsEpub();
+    expect(validateZipArchive(dynamicCssUrlEpub).ok).toBe(true);
+    const dynamicCssChapter = readEntryText(dynamicCssUrlEpub, 'OEBPS/chapter1.xhtml');
+    expect(dynamicCssChapter).toContain('--u-remote: "https://evil.example/var-tracker.png"');
+    expect(dynamicCssChapter).toContain('--u-svg: "data:image/svg+xml;base64,');
+    expect(dynamicCssChapter).toContain('image-set(var(--u-remote) 1x)');
+    expect(dynamicCssChapter).toContain('-webkit-image-set(VAR(--u-svg) 1x)');
+    expect(dynamicCssChapter).toContain('src(var(--u-remote))');
+    expect(dynamicCssChapter).toContain('image(var(--u-svg))');
+    expect(dynamicCssChapter).toContain('env(safe-area-inset-top,');
+    expect(dynamicCssChapter).toContain('src(attr(data-bg url))');
+    expect(dynamicCssChapter).toContain('image-set(\\76\\61\\72(--u-remote) 1x)');
+    expect(dynamicCssChapter).toContain('image-set(var(--u-remote) 1x, url("images/safe.png") 2x)');
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {
