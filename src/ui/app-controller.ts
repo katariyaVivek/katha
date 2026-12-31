@@ -62,6 +62,7 @@ import {
   UnsafeEpubArchiveError,
   type BookHeading,
   type BookPosition,
+  type BookSentence,
   type BookSession,
   type CharacterNameActivation,
   type ExternalLinkActivation,
@@ -1211,6 +1212,20 @@ export function initKathaApp(options?: AppControllerOptions): void {
     announceStatus(`Read aloud highlight set to ${label}.`);
   };
 
+  const resolveReadAloudStartIndex = (
+    sentences: readonly BookSentence[],
+    fromOffset: number,
+  ): number => {
+    if (sentences.length === 0) {
+      return 0;
+    }
+    const from = Number.isFinite(fromOffset) ? Math.max(0, fromOffset) : 0;
+    const matched = sentences.findIndex((sentence) =>
+      sentence.kind === 'image' ? sentence.startOffset >= from : sentence.endOffset > from,
+    );
+    return matched === -1 ? sentences.length - 1 : matched;
+  };
+
   const handleToggleReadAloud = async (): Promise<void> => {
     if (!activeSession) {
       return;
@@ -1260,13 +1275,26 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const session = activeSession;
     const token = ++readAloudRequestToken;
     try {
-      const sentences = await session.readSectionSentences(undefined, {
-        announceImages: preferredReadAloudAnnounceImages,
-      });
+      const startPosition = session.currentPosition();
+      const sentences = await session.readSectionSentences(
+        {
+          sectionIndex: startPosition.sectionIndex,
+          characterOffset: 0,
+        },
+        {
+          announceImages: preferredReadAloudAnnounceImages,
+        },
+      );
       if (activeSession !== session || token !== readAloudRequestToken) {
         return;
       }
-      readAloud.play(sentences);
+      const speakable = sentences.filter((sentence) => sentence.text.trim().length > 0);
+      if (speakable.length === 0) {
+        readAloud.play(speakable);
+        return;
+      }
+      const startIndex = resolveReadAloudStartIndex(speakable, startPosition.characterOffset);
+      readAloud.play(speakable, { startIndex });
     } catch {
       if (activeSession === session && token === readAloudRequestToken) {
         announceError('Could not start read aloud for this section.');
