@@ -4892,9 +4892,11 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 
   .reader-zoom-group {
     flex: 1 1 100%;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     justify-content: center;
     gap: var(--space-1);
+    max-width: 100%;
+    min-width: 0;
   }
 
   .reader-zoom-button {
@@ -5070,6 +5072,10 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 }
 
 @media (max-width: 24rem) {
+  .reader-viewport {
+    min-height: 0;
+  }
+
   .reader-footer {
     padding-inline: max(var(--space-1), env(safe-area-inset-left, 0))
       max(var(--space-1), env(safe-area-inset-right, 0));
@@ -5083,6 +5089,14 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     gap: var(--space-1);
     padding: var(--space-1) var(--space-1);
     font-size: var(--text-xs);
+  }
+
+  .reader-zoom-group {
+    row-gap: var(--space-1);
+  }
+
+  .reader-zoom-value {
+    min-width: 0;
   }
 }
 

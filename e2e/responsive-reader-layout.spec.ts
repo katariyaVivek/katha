@@ -340,6 +340,91 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
     }
   });
 
+  test('320x568 fixed-layout portrait wraps zoom group cleanly within 320px with >= 44px touch targets', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 320, height: 568 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'atlas-landscape.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createFixedLayoutEpub('landscape'),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+      await expect(page.locator('#orientation-hint-banner')).toBeVisible();
+      await expect(page.locator('#fxl-zoom-group')).toBeVisible();
+      await expect(page.locator('#fxl-zoom-value')).toBeVisible();
+
+      const measureZoomGroup = async () =>
+        page.evaluate(() => {
+          const group = document.getElementById('fxl-zoom-group');
+          const value = document.getElementById('fxl-zoom-value');
+          if (!group || !value) {
+            throw new Error('Expected #fxl-zoom-group and #fxl-zoom-value to be present');
+          }
+          const groupRect = group.getBoundingClientRect();
+          const valueRect = value.getBoundingClientRect();
+          const buttons = Array.from(group.querySelectorAll<HTMLElement>('.reader-zoom-button')).map((btn) => {
+            const rect = btn.getBoundingClientRect();
+            return {
+              id: btn.id,
+              left: rect.left,
+              right: rect.right,
+              height: rect.height,
+            };
+          });
+          return {
+            groupTop: groupRect.top,
+            groupLeft: groupRect.left,
+            groupRight: groupRect.right,
+            valueLeft: valueRect.left,
+            valueRight: valueRect.right,
+            buttons,
+          };
+        });
+
+      const metrics = await measureReaderLayout(page);
+      const defaultZoom = await measureZoomGroup();
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(320);
+      expect(defaultZoom.groupLeft).toBeGreaterThanOrEqual(0);
+      expect(defaultZoom.groupRight).toBeLessThanOrEqual(320);
+      expect(defaultZoom.valueLeft).toBeGreaterThanOrEqual(0);
+      expect(defaultZoom.valueRight).toBeLessThanOrEqual(320);
+      expect(defaultZoom.buttons.length).toBe(4);
+      for (const btn of defaultZoom.buttons) {
+        expect(btn.left, `${btn.id} left edge`).toBeGreaterThanOrEqual(0);
+        expect(btn.right, `${btn.id} right edge`).toBeLessThanOrEqual(320);
+        expect(btn.height, `${btn.id} touch target height`).toBeGreaterThanOrEqual(44);
+      }
+      expect(metrics.viewportBottom).toBeLessThanOrEqual(defaultZoom.groupTop);
+      expect(metrics.viewportBottom).toBeLessThanOrEqual(568);
+      expect(metrics.viewportHeight).toBeGreaterThanOrEqual(80);
+
+      // Verify longer zoom status label ("Fit width") also stays within 320px
+      await page.locator('#fxl-zoom-fit-width').click();
+      await expect(page.locator('#fxl-zoom-value')).toHaveText('Fit width');
+      const fitWidthZoom = await measureZoomGroup();
+      expect(fitWidthZoom.groupRight).toBeLessThanOrEqual(320);
+      expect(fitWidthZoom.valueRight).toBeLessThanOrEqual(320);
+
+      await runAxeScan(page, testInfo, '320x568 fixed-layout zoom group wrapping');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('640x360 (200% zoom) keeps single-row toolbar and >= 130px reading height across default, highlights, orientation-banner, and external-link states', async ({
     browser,
   }, testInfo) => {
