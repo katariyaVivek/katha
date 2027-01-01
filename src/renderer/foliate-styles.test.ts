@@ -762,4 +762,40 @@ describe('foliate-styles typography generation and blob lifecycle', () => {
     // Character name forced-colors rules remain intact
     expect(noneForced).toContain('[data-katha-character-name="true"] {');
   });
+
+  it('emits theme-matched scrollbar-color and color-scheme rules while leaving forced-colors to system defaults', () => {
+    const expectedThemes = [
+      { theme: 'light' as const, scheme: 'light', scrollbarColor: '#857c72 #f9f6f0' },
+      { theme: 'sepia' as const, scheme: 'light', scrollbarColor: '#7e6b52 #f4ecd8' },
+      { theme: 'dark' as const, scheme: 'dark', scrollbarColor: '#7f786e #1b1917' },
+      { theme: 'high-contrast' as const, scheme: 'dark', scrollbarColor: '#ffffff #000000' },
+    ];
+
+    for (const { theme, scheme, scrollbarColor } of expectedThemes) {
+      const css = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY, theme);
+      const forcedIdx = css.indexOf('@media (forced-colors: active)');
+      expect(forcedIdx).toBeGreaterThan(-1);
+      const base = css.slice(0, forcedIdx);
+      const forced = css.slice(forcedIdx);
+
+      expect(base).toContain(`color-scheme: ${scheme};`);
+      expect(base).toContain(`scrollbar-color: ${scrollbarColor};`);
+      expect(css).not.toContain('scrollbar-width');
+      expect(forced).toContain('color-scheme: light dark;');
+      expect(forced).toContain('scrollbar-color: auto;');
+    }
+
+    const defaultCss = buildReaderContentStyles(DEFAULT_READING_TYPOGRAPHY);
+    const darkIdx = defaultCss.indexOf('@media (prefers-color-scheme: dark)');
+    const contrastLightIdx = defaultCss.indexOf('@media (prefers-contrast: more) {');
+    const contrastDarkIdx = defaultCss.indexOf('@media (prefers-contrast: more) and (prefers-color-scheme: dark) {');
+    const forcedIdx = defaultCss.indexOf('@media (forced-colors: active)');
+
+    expect(defaultCss.slice(0, darkIdx)).toContain('scrollbar-color: #857c72 #f9f6f0;');
+    expect(defaultCss.slice(darkIdx, contrastLightIdx)).toContain('scrollbar-color: #7f786e #1b1917;');
+    expect(defaultCss.slice(contrastLightIdx, contrastDarkIdx)).toContain('scrollbar-color: #000000 #ffffff;');
+    expect(defaultCss.slice(contrastDarkIdx, forcedIdx)).toContain('scrollbar-color: #ffffff #000000;');
+    expect(defaultCss.slice(forcedIdx)).toContain('scrollbar-color: auto;');
+    expect(defaultCss.slice(forcedIdx)).toContain('color-scheme: light dark;');
+  });
 });
