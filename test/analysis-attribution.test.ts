@@ -809,4 +809,81 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('keeps the previous speaker on close new paragraphs tagged with continuation verbs with strict prefix invariance', () => {
+    const segments = [
+      'Mr. Julian Novak and Mr. Victor Hale inspected the study. Mr. Julian Novak unrolled the parchment while Mr. Victor Hale held the lamp.\n\n',
+      '"We must check the ledger tonight," Mr. Julian Novak told Mr. Victor Hale.\n\n',
+      '"The ink is still wet on the final page," he added.\n\n',
+      '"And the seal on the envelope was broken," he continued.\n\n',
+      '"No one else had the key," he went on.\n\n',
+      'Miss Clara Vance and Miss Elena Reyes waited in the hall. Miss Clara Vance adjusted her gloves while Miss Elena Reyes checked the clock.\n\n',
+      '"The train leaves before noon," Miss Clara Vance said to Miss Elena Reyes.\n\n',
+      '"Bring the green cloak as well," she resumed.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(6);
+    // Male continuation turns stay with Mr. Julian Novak instead of flipping to Mr. Victor Hale
+    expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    // Female continuation turn stays with Miss Clara Vance instead of flipping to Miss Elena Reyes
+    expect(allNamesOf(fullById.get(fullResult.quotations[4]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[5]!.characterId!)!).has('miss clara vance')).toBe(true);
+
+    // Strict no-spoiler prefix invariance across every segment boundary
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
+
+  it('ranks lastAddressee and same-paragraph lastSpeaker above non-subject pre-quote mentions and keeps nearest recency match on neutral verbs with strict prefix invariance', () => {
+    const segments = [
+      'Mr. Julian Novak, Mr. Victor Hale, and Mr. Arthur Pendelton met in the office. Mr. Julian Novak sat near the desk, Mr. Victor Hale stood by the door, and Mr. Arthur Pendelton signed the register.\n\n',
+      '"Did you bring the map?" Mr. Julian Novak asked Mr. Victor Hale.\n\n',
+      'The parcel from Mr. Arthur Pendelton lay on the table. "I left it in the carriage," he said.',
+      ' A letter to Mr. Arthur Pendelton sat beside the lamp. "We can send it tomorrow," he said.\n\n',
+      'CHAPTER II\n\n',
+      'Mr. Arthur Pendelton waited by the window. Mr. Julian Novak opened the ledger. "The accounts are balanced," Mr. Julian Novak said.\n\n',
+      '"Every figure matches the receipt," he said.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(5);
+    // 1. Explicit question from Mr. Julian Novak to Mr. Victor Hale
+    expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    // 2. lastAddressee (Mr. Victor Hale) beats non-subject pre-quote mention ("from Mr. Arthur Pendelton")
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('mr. victor hale')).toBe(true);
+    // 3. same-paragraph lastSpeaker (Mr. Victor Hale) beats non-subject pre-quote mention ("to Mr. Arthur Pendelton")
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('mr. victor hale')).toBe(true);
+    // 4. Single-speaker quote in new chapter by Mr. Julian Novak
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    // 5. Neutral speech verb ("he said") keeps nearest narrative mention (Mr. Julian Novak) instead of skipping to Mr. Arthur Pendelton
+    expect(allNamesOf(fullById.get(fullResult.quotations[4]!.characterId!)!).has('mr. julian novak')).toBe(true);
+
+    // Strict no-spoiler prefix invariance across every segment boundary
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
 });
