@@ -96,10 +96,19 @@ export interface WhosWhoPanel {
   containsTarget(target: EventTarget | null): boolean;
 }
 
-function createAiBadge(srContext: string): HTMLSpanElement {
+function createAiBadge(
+  srContext: string,
+  options?: { readonly decorative?: boolean },
+): HTMLSpanElement {
   const badge = document.createElement('span');
   badge.className = 'ai-badge';
   badge.dataset.aiOrigin = 'true';
+
+  if (options?.decorative) {
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = 'AI';
+    return badge;
+  }
 
   const visible = document.createElement('span');
   visible.setAttribute('aria-hidden', 'true');
@@ -1437,7 +1446,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           relItem.append(relLink);
           let removeRelBtn: HTMLButtonElement | null = null;
           if (isAiRel) {
-            relItem.append(createAiBadge('connection'));
+            relItem.append(createAiBadge('connection', { decorative: true }));
             const removeRelButton = document.createElement('button');
             removeRelButton.type = 'button';
             removeRelButton.className = 'whos-who-inline-btn';
@@ -1750,7 +1759,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
         linkItem.append(anchor);
         if (isAiLink) {
-          linkItem.append(createAiBadge('family link'));
+          linkItem.append(createAiBadge('family link', { decorative: true }));
         }
         linksList.append(linkItem);
       }
@@ -1889,7 +1898,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
           itemLi.append(a);
           if (isAiItem) {
-            itemLi.append(createAiBadge(isAiChar ? 'character' : 'character merge'));
+            itemLi.append(createAiBadge(isAiChar ? 'character' : 'character merge', { decorative: true }));
           }
           ul.append(itemLi);
         }
@@ -1962,6 +1971,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
                   : isAiChar
                     ? 'character'
                     : 'character merge',
+                { decorative: true },
               ),
             );
           }
@@ -2478,7 +2488,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           relItem.append(relLink);
           let removeRelBtn: HTMLButtonElement | null = null;
           if (isAiRel) {
-            relItem.append(createAiBadge('connection'));
+            relItem.append(createAiBadge('connection', { decorative: true }));
             const removeRelButton = document.createElement('button');
             removeRelButton.type = 'button';
             removeRelButton.className = 'whos-who-inline-btn';
