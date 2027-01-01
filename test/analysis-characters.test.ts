@@ -2454,4 +2454,135 @@ describe('no-spoiler property for character discovery', () => {
     expect(mrMercerFull).toBeDefined();
     expect(julianFull!.id).not.toBe(mrMercerFull!.id);
   });
+
+  it('retains a prior count-1 full name against frequent titled surnames when corroborated by standalone given mentions', () => {
+    const corroborated = [
+      'Nadia Vance stepped onto the terrace.',
+      'Miss Vance checked the lantern. Miss Vance folded the chart. Miss Vance watched the harbor.',
+      'Miss Vance adjusted the compass. Miss Vance closed the ledger.',
+      'Nadia smiled at the pilot. Nadia locked the gate. Nadia nodded calmly.',
+      '"Check the harbor," said Miss Vance.',
+    ].join(' ');
+    const corroboratedAnalysis = analyzeStory({ text: corroborated });
+    expect(corroboratedAnalysis.quotations).toHaveLength(1);
+    expect(corroboratedAnalysis.quotations[0]!.speaker).toBe('Nadia Vance');
+
+    // Without standalone given corroboration, a single full-name mention does not override frequent titled surname
+    const uncorroborated = [
+      'Nadia Vance stepped onto the terrace.',
+      'Miss Vance checked the lantern. Miss Vance folded the chart. Miss Vance watched the harbor.',
+      'Miss Vance adjusted the compass. Miss Vance closed the ledger.',
+      '"Check the harbor," said Miss Vance.',
+    ].join(' ');
+    const uncorroboratedAnalysis = analyzeStory({ text: uncorroborated });
+    expect(uncorroboratedAnalysis.quotations).toHaveLength(1);
+    expect(uncorroboratedAnalysis.quotations[0]!.speaker).toBe('Miss Vance');
+
+    // When the titled surname appeared first, a later single full-name mention does not hijack it
+    const titledFirst = [
+      'Miss Mercer checked the lantern. Miss Mercer folded the chart. Miss Mercer watched the harbor.',
+      'Miss Mercer adjusted the compass. Miss Mercer closed the ledger.',
+      'Nadia Mercer stepped onto the terrace.',
+      'Nadia smiled at the pilot. Nadia locked the gate.',
+      '"Check the harbor," said Miss Mercer.',
+    ].join(' ');
+    const titledFirstAnalysis = analyzeStory({ text: titledFirst });
+    expect(titledFirstAnalysis.quotations).toHaveLength(1);
+    expect(titledFirstAnalysis.quotations[0]!.speaker).toBe('Miss Mercer');
+  });
+
+  it('upgrades a title-corroborated bare surname at two full-name mentions without relaxing single mentions or untitled clusters', () => {
+    const titleCorroborated = [
+      'Novak checked the barometer. Novak adjusted the lens. Novak read the dial.',
+      'Novak noted the wind. Novak marked the chart. Novak closed the log.',
+      'Mr. Novak inspected the compass. Mr. Novak wound the clock.',
+      'Julian Novak lit the lamp. Julian Novak raised the flag.',
+      '"The tide is turning," said Novak.',
+    ].join(' ');
+    const upgradedAnalysis = analyzeStory({ text: titleCorroborated });
+    expect(upgradedAnalysis.quotations).toHaveLength(1);
+    expect(upgradedAnalysis.quotations[0]!.speaker).toBe('Julian Novak');
+
+    // Single full-name mention still stays bare surname even with title corroboration
+    const singleMention = [
+      'Novak checked the barometer. Novak adjusted the lens. Novak read the dial.',
+      'Novak noted the wind. Novak marked the chart. Novak closed the log.',
+      'Mr. Novak inspected the compass. Mr. Novak wound the clock.',
+      'Julian Novak lit the lamp.',
+      '"The tide is turning," said Novak.',
+    ].join(' ');
+    const singleAnalysis = analyzeStory({ text: singleMention });
+    expect(singleAnalysis.quotations).toHaveLength(1);
+    expect(singleAnalysis.quotations[0]!.speaker).toBe('Novak');
+
+    // Without title corroboration or standalone given mentions, two late full-name mentions stay bare surname
+    const untitledLate = [
+      'Novak checked the barometer. Novak adjusted the lens. Novak read the dial.',
+      'Novak noted the wind. Novak marked the chart. Novak closed the log.',
+      'Julian Novak lit the lamp. Julian Novak raised the flag.',
+      '"The tide is turning," said Novak.',
+    ].join(' ');
+    const untitledAnalysis = analyzeStory({ text: untitledLate });
+    expect(untitledAnalysis.quotations).toHaveLength(1);
+    expect(untitledAnalysis.quotations[0]!.speaker).toBe('Novak');
+  });
+
+  it('refreshes causal snapshots when cluster merges change the main name and preserves strict causal prefix invariance', () => {
+    const segments = [
+      'Nadia Vance arrived at the observatory. ',
+      'Miss Vance checked the lantern. Miss Vance folded the chart. Miss Vance watched the harbor. ',
+      '"The fog is thick," said Miss Vance. ',
+      'Nadia smiled at the pilot. Nadia locked the gate. ',
+      '"The harbor is clear," said Miss Vance. ',
+      'Novak checked the barometer. Novak adjusted the lens. Novak read the dial. ',
+      'Mr. Novak inspected the compass. ',
+      '"Hold the helm," said Novak. ',
+      'Julian Novak lit the lamp. Julian Novak raised the flag. ',
+      '"Full speed ahead," said Novak.',
+    ];
+    const fullText = segments.join('');
+    const fullAnalysis = analyzeStory({ text: fullText });
+
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixAnalysis = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixAnalysis.quotations.length; i += 1) {
+        expect(fullAnalysis.quotations[i]).toEqual(prefixAnalysis.quotations[i]);
+      }
+    }
+
+    expect(fullAnalysis.quotations.map((q) => q.speaker)).toEqual([
+      'Miss Vance',
+      'Nadia Vance',
+      'Novak',
+      'Julian Novak',
+    ]);
+  });
+
+  it('refreshes merge snapshots without leaking future merges into earlier quotes', () => {
+    const filler = 'Waves rolled gently against the stone breakwater under a pale moon. '.repeat(20);
+    const segments = [
+      'Mr. Laurent inspected the lighthouse. Mr. Laurent wound the clock. ',
+      '"Check the beacon," said Mr. Laurent. ',
+      filler,
+      'Henri Laurent arrived at the dock. Henri Laurent signed the ledger. Henri Laurent checked the manifest. ',
+      '"We depart at dawn," said Mr. Laurent.',
+    ];
+    const fullText = segments.join('');
+    const fullAnalysis = analyzeStory({ text: fullText });
+
+    // Prefix before Henri Laurent appears must match the first quote in full analysis
+    const prefixBeforeDrop = segments.slice(0, 2).join('');
+    const prefixAnalysis = analyzeStory({ text: prefixBeforeDrop });
+    expect(prefixAnalysis.quotations).toHaveLength(1);
+    expect(prefixAnalysis.quotations[0]!.speaker).toBe('Mr. Laurent');
+    expect(fullAnalysis.quotations[0]).toEqual(prefixAnalysis.quotations[0]);
+
+    // After both clusters merge, the character record retains the full name and final quote is attributed cleanly
+    const laurent = fullAnalysis.characters.find((c) => allNamesOf(c).has('henri laurent'));
+    expect(laurent).toBeDefined();
+    expect(allNamesOf(laurent!).has('mr. laurent')).toBe(true);
+    expect(fullAnalysis.quotations[1]!.speaker).toBe('Henri Laurent');
+  });
 });
