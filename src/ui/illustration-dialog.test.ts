@@ -32,7 +32,9 @@ interface StubElement {
   append(...nodes: Array<StubElement | StubTextNode>): void;
   replaceChildren(...nodes: Array<StubElement | StubTextNode>): void;
   addEventListener(type: string, listener: (event?: unknown) => void): void;
+  dispatch(type: string, event?: Record<string, unknown>): void;
   contains(node: unknown): boolean;
+  querySelectorAll(): StubElement[];
   focus(): void;
 }
 
@@ -89,9 +91,30 @@ function installStubDom(): {
         list.push(listener);
         el.listeners.set(type, list);
       },
+      dispatch(type: string, event: Record<string, unknown> = {}) {
+        const list = el.listeners.get(type) ?? [];
+        for (const listener of list) {
+          listener(event);
+        }
+      },
       contains(node: unknown): boolean {
         if (node === el) return true;
         return el.children.some((child) => child.nodeType === 1 && child.contains(node));
+      },
+      querySelectorAll(): StubElement[] {
+        const results: StubElement[] = [];
+        const walk = (node: StubElement) => {
+          for (const child of node.children) {
+            if (child.nodeType === 1) {
+              if (child.tagName === 'BUTTON' || child.tagName === 'TEXTAREA' || child.tabIndex >= 0) {
+                results.push(child);
+              }
+              walk(child);
+            }
+          }
+        };
+        walk(el);
+        return results;
       },
       focus() {
         activeElement = el;
@@ -112,6 +135,9 @@ function installStubDom(): {
     createElement: createStubElement,
     createTextNode(text: string): StubTextNode {
       return { nodeType: 3, textContent: text };
+    },
+    get activeElement() {
+      return activeElement;
     },
   });
 
@@ -156,15 +182,15 @@ describe('createIllustrationDialog', () => {
     const deleteBtn = dialog.deleteButton as unknown as StubElement;
 
     expect(root.attributes['role']).toBe('dialog');
-    expect(root.attributes['aria-modal']).toBe('false');
+    expect(root.attributes['aria-modal']).toBe('true');
     expect(root.attributes['aria-labelledby']).toBe('illustration-dialog-heading');
     const body = root.children.find(
       (child): child is StubElement => child.nodeType === 1 && child.id === 'illustration-dialog-body',
     );
     expect(body).toBeDefined();
     expect(body?.tabIndex).toBe(0);
-    expect(body?.attributes['role']).toBe('region');
-    expect(body?.attributes['aria-labelledby']).toBe('illustration-dialog-heading');
+    expect(body?.attributes['role']).toBeUndefined();
+    expect(body?.attributes['aria-labelledby']).toBeUndefined();
     expect(badge.textContent).toBe('AI-made');
     expect(dialog.isHidden()).toBe(true);
 
@@ -288,5 +314,64 @@ describe('createIllustrationDialog', () => {
     });
     expect(dom.createdUrls).toEqual(['blob:test-1']);
     expect(image.src).toBe('blob:test-1');
+  });
+
+  it('traps Tab and Shift+Tab inside the open dialog for both unsaved and saved modes', () => {
+    const dom = installStubDom();
+    const dialog = createIllustrationDialog({ onSave: vi.fn(), onDiscard: vi.fn(), onDelete: vi.fn() });
+    const root = dialog.root as unknown as StubElement;
+    const body = root.children.find(
+      (child): child is StubElement => child.nodeType === 1 && child.id === 'illustration-dialog-body',
+    )!;
+    const discardBtn = dialog.discardButton as unknown as StubElement;
+    const deleteBtn = dialog.deleteButton as unknown as StubElement;
+
+    // Unsaved illustration: deleteButton is hidden -> last focusable is discardButton
+    dialog.show({
+      sectionTitle: 'Chapter 1',
+      provider: 'openai',
+      model: 'gpt-image-1',
+      mimeType: 'image/png',
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      altText: 'Lantern light at the harbor.',
+      passage: 'Captain Rowan stood at the pier.',
+    });
+    dialog.focus();
+    expect(dom.getActiveElement()).toBe(root);
+
+    // Shift+Tab from root wraps to discardBtn (skipping hidden deleteBtn)
+    const prevent1 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault: prevent1 });
+    expect(prevent1).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(discardBtn);
+
+    // Tab from discardBtn wraps to body
+    const prevent2 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: prevent2 });
+    expect(prevent2).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(body);
+
+    // Saved illustration: deleteButton is visible -> last focusable is deleteButton
+    dialog.show({
+      savedId: 'ill-42',
+      sectionTitle: 'Chapter 1',
+      provider: 'google',
+      model: 'imagen-3.0-generate-002',
+      mimeType: 'image/png',
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      altText: 'Saved harbor view.',
+      passage: 'A quiet pier at dusk.',
+    });
+    body.focus();
+
+    const prevent3 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault: prevent3 });
+    expect(prevent3).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(deleteBtn);
+
+    const prevent4 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: prevent4 });
+    expect(prevent4).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(body);
   });
 });

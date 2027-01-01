@@ -19,12 +19,14 @@ interface StubElement {
   scrollTop: number;
   readonly attributes: Record<string, string>;
   readonly children: Array<StubElement | StubTextNode>;
-  readonly listeners: Map<string, Array<() => void>>;
+  readonly listeners: Map<string, Array<(event?: unknown) => void>>;
   setAttribute(name: string, value: string): void;
   append(...nodes: Array<StubElement | StubTextNode>): void;
   replaceChildren(...nodes: Array<StubElement | StubTextNode>): void;
-  addEventListener(type: string, listener: () => void): void;
+  addEventListener(type: string, listener: (event?: unknown) => void): void;
+  dispatch(type: string, event?: Record<string, unknown>): void;
   contains(node: unknown): boolean;
+  querySelectorAll(): StubElement[];
   focus(): void;
 }
 
@@ -59,14 +61,35 @@ function installStubDom(): {
         el.children.length = 0;
         el.children.push(...nodes);
       },
-      addEventListener(type: string, listener: () => void) {
+      addEventListener(type: string, listener: (event?: unknown) => void) {
         const list = el.listeners.get(type) ?? [];
         list.push(listener);
         el.listeners.set(type, list);
       },
+      dispatch(type: string, event: Record<string, unknown> = {}) {
+        const list = el.listeners.get(type) ?? [];
+        for (const listener of list) {
+          listener(event);
+        }
+      },
       contains(node: unknown): boolean {
         if (node === el) return true;
         return el.children.some((child) => child.nodeType === 1 && child.contains(node));
+      },
+      querySelectorAll(): StubElement[] {
+        const results: StubElement[] = [];
+        const walk = (node: StubElement) => {
+          for (const child of node.children) {
+            if (child.nodeType === 1) {
+              if (child.tagName === 'BUTTON' || child.tabIndex >= 0) {
+                results.push(child);
+              }
+              walk(child);
+            }
+          }
+        };
+        walk(el);
+        return results;
       },
       focus() {
         activeElement = el;
@@ -88,6 +111,9 @@ function installStubDom(): {
     createTextNode(text: string): StubTextNode {
       return { nodeType: 3, textContent: text };
     },
+    get activeElement() {
+      return activeElement;
+    },
   });
 
   return {
@@ -101,7 +127,7 @@ describe('createFootnoteDialog', () => {
     vi.unstubAllGlobals();
   });
 
-  it('renders a non-modal dialog with safe DOM nodes and never writes innerHTML', () => {
+  it('renders a modal dialog with safe DOM nodes and never writes innerHTML', () => {
     const dom = installStubDom();
     const onClose = vi.fn();
     const onGoToNote = vi.fn();
@@ -109,7 +135,7 @@ describe('createFootnoteDialog', () => {
 
     const root = dialog.root as unknown as StubElement;
     expect(root.attributes['role']).toBe('dialog');
-    expect(root.attributes['aria-modal']).toBe('false');
+    expect(root.attributes['aria-modal']).toBe('true');
     expect(root.attributes['aria-labelledby']).toBe('footnote-dialog-heading');
     expect(root.tabIndex).toBe(-1);
     expect(dialog.isHidden()).toBe(true);
@@ -175,14 +201,14 @@ describe('createFootnoteDialog', () => {
     expect((dialog.body as unknown as StubElement).children).toHaveLength(0);
   });
 
-  it('exposes #footnote-dialog-body as a focusable named region and resets scrollTop on show() and hide()', () => {
+  it('keeps #footnote-dialog-body keyboard-focusable without duplicate region landmark and resets scrollTop on show() and hide()', () => {
     installStubDom();
     const dialog = createFootnoteDialog({ onClose: vi.fn(), onGoToNote: vi.fn() });
     const body = dialog.body as unknown as StubElement;
 
     expect(body.tabIndex).toBe(0);
-    expect(body.attributes['role']).toBe('region');
-    expect(body.attributes['aria-labelledby']).toBe('footnote-dialog-heading');
+    expect(body.attributes['role']).toBeUndefined();
+    expect(body.attributes['aria-labelledby']).toBeUndefined();
 
     dialog.show({
       label: 'Footnote 1',
@@ -203,5 +229,61 @@ describe('createFootnoteDialog', () => {
     body.scrollTop = 95;
     dialog.hide();
     expect(body.scrollTop).toBe(0);
+  });
+
+  it('traps Tab and Shift+Tab inside the open dialog while skipping hidden Go to note button', () => {
+    const dom = installStubDom();
+    const dialog = createFootnoteDialog({ onClose: vi.fn(), onGoToNote: vi.fn() });
+    const root = dialog.root as unknown as StubElement;
+    const goToBtn = dialog.goToButton as unknown as StubElement;
+    const closeBtn = dialog.closeButton as unknown as StubElement;
+    const body = dialog.body as unknown as StubElement;
+
+    // Same-chapter footnote: #footnote-go-to-button is hidden, focusables are [closeBtn, body]
+    dialog.show({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'Same-chapter note.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    dialog.focus();
+    expect(dom.getActiveElement()).toBe(root);
+
+    // Shift+Tab from root wraps to body
+    const prevent1 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault: prevent1 });
+    expect(prevent1).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(body);
+
+    // Tab from body wraps to closeBtn (skipping hidden goToBtn)
+    const prevent2 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: prevent2 });
+    expect(prevent2).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(closeBtn);
+
+    // Shift+Tab from closeBtn wraps to body
+    const prevent3 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault: prevent3 });
+    expect(prevent3).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(body);
+
+    // Cross-chapter footnote: #footnote-go-to-button is visible, focusables are [goToBtn, closeBtn, body]
+    dialog.show({
+      label: 'Footnote 2',
+      paragraphs: [[{ type: 'text', text: 'Cross-chapter note.' }]],
+      isCrossChapter: true,
+      targetHref: 'endnotes.xhtml#en2',
+      restoreFocus: () => true,
+    });
+    body.focus();
+    const prevent4 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: prevent4 });
+    expect(prevent4).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(goToBtn);
+
+    const prevent5 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault: prevent5 });
+    expect(prevent5).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(body);
   });
 });
