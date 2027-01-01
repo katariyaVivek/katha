@@ -2281,5 +2281,88 @@ describe('ReaderView.handleContentKeydown', () => {
       expect(el.getAttribute('aria-live')).toBe('polite');
     }
   });
+
+  it('hides #reader-chrome-toggle while any modal dialog is open in paginated mode and restores it on close', () => {
+    const dom = installStubDom({ width: 1280, height: 720 });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.showSession(session);
+    const chromeToggle = dom.elementsById.get('reader-chrome-toggle')!;
+    expect(chromeToggle.hidden).toBe(false);
+
+    // 1. Footnote dialog hides #reader-chrome-toggle and restores it on close
+    readerView.showFootnote({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'A note about the harbor.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    expect(chromeToggle.hidden).toBe(true);
+    readerView.closeFootnote({ restoreFocus: true });
+    expect(chromeToggle.hidden).toBe(false);
+
+    // 2. External link dialog hides #reader-chrome-toggle and restores it on close
+    readerView.showExternalLink({
+      url: 'https://example.com/harbor',
+      kind: 'web',
+      restoreFocus: () => true,
+    });
+    expect(chromeToggle.hidden).toBe(true);
+    readerView.closeExternalLink({ restoreFocus: true });
+    expect(chromeToggle.hidden).toBe(false);
+
+    // 3. Illustration dialog hides #reader-chrome-toggle and restores it on close
+    readerView.showIllustration?.({
+      sectionTitle: 'Chapter 1',
+      altText: 'Harbor bells at dusk',
+      passage: 'The harbor bells rang softly.',
+      provider: 'fixture',
+      model: 'fixture-v1',
+      mimeType: 'image/png',
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    });
+    expect(chromeToggle.hidden).toBe(true);
+    readerView.closeIllustration?.({ restoreFocus: false });
+    expect(chromeToggle.hidden).toBe(false);
+
+    // 4. Switching directly from one modal dialog to another keeps #reader-chrome-toggle hidden until closed
+    readerView.showFootnote({
+      label: 'Footnote 2',
+      paragraphs: [[{ type: 'text', text: 'Second note.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    expect(chromeToggle.hidden).toBe(true);
+    readerView.showExternalLink({
+      url: 'https://example.com/harbor-2',
+      kind: 'web',
+      restoreFocus: () => true,
+    });
+    expect(chromeToggle.hidden).toBe(true);
+    readerView.closeExternalLink({ restoreFocus: false });
+    expect(chromeToggle.hidden).toBe(false);
+
+    // 5. When chrome was explicitly hidden ("Show controls"), opening a dialog hides the toggle and closing restores it
+    chromeToggle.listeners.click?.[0]?.({});
+    expect(chromeToggle.hidden).toBe(false);
+    expect(chromeToggle.textContent).toBe('Show controls');
+    readerView.showFootnote({
+      label: 'Footnote 3',
+      paragraphs: [[{ type: 'text', text: 'Third note.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    expect(chromeToggle.hidden).toBe(true);
+    readerView.closeFootnote({ restoreFocus: false });
+    expect(chromeToggle.hidden).toBe(false);
+    expect(chromeToggle.textContent).toBe('Show controls');
+  });
 });
 
