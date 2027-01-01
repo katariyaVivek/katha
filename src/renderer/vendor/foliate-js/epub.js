@@ -1226,6 +1226,12 @@ class Resources {
                 return item
             })
         this.manifestById = new Map(this.manifest.map(item => [item.id, item]))
+        this.manifestByHref = new Map()
+        for (const item of this.manifest) {
+            if (!this.manifestByHref.has(item.href)) {
+                this.manifestByHref.set(item.href, item)
+            }
+        }
         this.spine = $$itemref
             .map(getAttributes('idref', 'id', 'linear', 'properties'))
             .map(item => (item.properties = item.properties?.split(/\s/), item))
@@ -1259,7 +1265,7 @@ class Resources {
         return this.manifestById.get(id)
     }
     getItemByHref(href) {
-        return this.manifest.find(item => item.href === href)
+        return this.manifestByHref.get(href)
     }
     getItemByProperty(prop) {
         return this.manifest.find(item => item.properties?.includes(prop))
@@ -1390,7 +1396,9 @@ export class Loader {
     async loadHref(href, base, parents = []) {
         if (isExternal(href)) return href
         const path = resolveURL(href, base)
-        const item = this.manifest.find(item => item.href === path)
+        const item = typeof this.resources?.getItemByHref === 'function'
+            ? this.resources.getItemByHref(path)
+            : this.manifest.find(item => item.href === path)
         if (!item) return href
         return this.loadItem(item, parents.concat(base))
     }
