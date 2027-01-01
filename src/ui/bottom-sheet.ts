@@ -199,6 +199,26 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
     return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(isVisibleFocusable);
   };
 
+  const DOCUMENT_POSITION_FOLLOWING = 4;
+
+  const isBeforeInDom = (node: Element, reference: HTMLElement): boolean => {
+    if (typeof node.compareDocumentPosition === 'function') {
+      return (node.compareDocumentPosition(reference) & DOCUMENT_POSITION_FOLLOWING) !== 0;
+    }
+    return !(typeof content.contains === 'function' && content.contains(node as Node));
+  };
+
+  const isAfterInDom = (node: Element, reference: HTMLElement): boolean => {
+    if (typeof reference.compareDocumentPosition === 'function') {
+      return (reference.compareDocumentPosition(node) & DOCUMENT_POSITION_FOLLOWING) !== 0;
+    }
+    return (
+      typeof content.contains === 'function' &&
+      content.contains(node as Node) &&
+      !content.contains(reference as Node)
+    );
+  };
+
   root.addEventListener('keydown', (event) => {
     if (!openState || event.key !== 'Tab') {
       return;
@@ -212,13 +232,26 @@ export function createBottomSheet(options: BottomSheetOptions): BottomSheet {
     const first = focusables[0]!;
     const last = focusables[focusables.length - 1]!;
     const active = typeof document !== 'undefined' ? document.activeElement : null;
+    const activeInsideRoot = Boolean(
+      active && (active === root || (typeof root.contains === 'function' && root.contains(active as Node))),
+    );
+    const activeIsFocusable = Boolean(active && focusables.includes(active as HTMLElement));
 
     if (event.shiftKey) {
-      if (active === first || active === root || !focusables.includes(active as HTMLElement)) {
+      if (
+        active === first ||
+        active === root ||
+        !activeInsideRoot ||
+        (!activeIsFocusable && active !== null && isBeforeInDom(active, first))
+      ) {
         event.preventDefault();
         last.focus();
       }
-    } else if (active === last) {
+    } else if (
+      active === last ||
+      !activeInsideRoot ||
+      (!activeIsFocusable && active !== null && active !== root && isAfterInDom(active, last))
+    ) {
       event.preventDefault();
       first.focus();
     }

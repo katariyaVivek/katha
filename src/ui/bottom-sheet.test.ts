@@ -322,6 +322,131 @@ describe('createBottomSheet', () => {
     expect(getActiveElement()).toBe(sheet.expandButton);
   });
 
+  it('preserves DOM order on Shift+Tab from a focused tabindex=-1 heading inside the panel', () => {
+    const { createStubElement, getActiveElement } = installStubDom();
+    const panelEl = createStubElement('aside');
+    const heading = createStubElement('h2');
+    heading.tabIndex = -1;
+    const innerBtn = createStubElement('button');
+    panelEl.append(heading, innerBtn);
+
+    const sheet = createBottomSheet({
+      getBackgroundElements: () => [],
+      onRequestClose: () => undefined,
+    });
+
+    sheet.open(panelEl as unknown as HTMLElement, "Who's who", () => undefined);
+    heading.focus();
+    expect(getActiveElement()).toBe(heading);
+
+    // Shift+Tab from heading inside panelEl lets browser move naturally to #bottom-sheet-close
+    const preventDefaultShiftTab = vi.fn();
+    (sheet.root as unknown as StubElement).dispatch('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      preventDefault: preventDefaultShiftTab,
+    });
+    expect(preventDefaultShiftTab).not.toHaveBeenCalled();
+    expect(getActiveElement()).toBe(heading);
+
+    // Forward Tab from heading inside non-empty panelEl lets browser move naturally to innerBtn
+    const preventDefaultTab = vi.fn();
+    (sheet.root as unknown as StubElement).dispatch('keydown', {
+      key: 'Tab',
+      shiftKey: false,
+      preventDefault: preventDefaultTab,
+    });
+    expect(preventDefaultTab).not.toHaveBeenCalled();
+    expect(getActiveElement()).toBe(heading);
+  });
+
+  it('wraps Shift+Tab to last control when focus is on root or outside root, and wraps forward Tab from outside root', () => {
+    const { createStubElement, getActiveElement } = installStubDom();
+    const outsideBtn = createStubElement('button');
+    const panelEl = createStubElement('aside');
+    const innerBtn = createStubElement('button');
+    panelEl.append(innerBtn);
+
+    const sheet = createBottomSheet({
+      getBackgroundElements: () => [],
+      onRequestClose: () => undefined,
+    });
+
+    sheet.open(panelEl as unknown as HTMLElement, "Who's who", () => undefined);
+
+    // Shift+Tab from root wraps to last control
+    sheet.root.focus();
+    expect(getActiveElement()).toBe(sheet.root);
+    const preventDefaultFromRoot = vi.fn();
+    (sheet.root as unknown as StubElement).dispatch('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      preventDefault: preventDefaultFromRoot,
+    });
+    expect(preventDefaultFromRoot).toHaveBeenCalledTimes(1);
+    expect(getActiveElement()).toBe(innerBtn);
+
+    // Shift+Tab from outside root wraps to last control
+    outsideBtn.focus();
+    expect(getActiveElement()).toBe(outsideBtn);
+    const preventDefaultOutsideShift = vi.fn();
+    (sheet.root as unknown as StubElement).dispatch('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      preventDefault: preventDefaultOutsideShift,
+    });
+    expect(preventDefaultOutsideShift).toHaveBeenCalledTimes(1);
+    expect(getActiveElement()).toBe(innerBtn);
+
+    // Forward Tab from outside root wraps to first control (#bottom-sheet-expand)
+    outsideBtn.focus();
+    const preventDefaultOutsideTab = vi.fn();
+    (sheet.root as unknown as StubElement).dispatch('keydown', {
+      key: 'Tab',
+      shiftKey: false,
+      preventDefault: preventDefaultOutsideTab,
+    });
+    expect(preventDefaultOutsideTab).toHaveBeenCalledTimes(1);
+    expect(getActiveElement()).toBe(sheet.expandButton);
+  });
+
+  it('wraps forward Tab from a focused heading in an empty panel to #bottom-sheet-expand', () => {
+    const { createStubElement, getActiveElement } = installStubDom();
+    const panelEl = createStubElement('aside');
+    const heading = createStubElement('h2');
+    heading.tabIndex = -1;
+    panelEl.append(heading);
+
+    const sheet = createBottomSheet({
+      getBackgroundElements: () => [],
+      onRequestClose: () => undefined,
+    });
+
+    sheet.open(panelEl as unknown as HTMLElement, 'Notes', () => undefined);
+    heading.focus();
+    expect(getActiveElement()).toBe(heading);
+
+    // Shift+Tab from heading in empty panel lets browser move naturally to #bottom-sheet-close
+    const preventDefaultShiftTab = vi.fn();
+    (sheet.root as unknown as StubElement).dispatch('keydown', {
+      key: 'Tab',
+      shiftKey: true,
+      preventDefault: preventDefaultShiftTab,
+    });
+    expect(preventDefaultShiftTab).not.toHaveBeenCalled();
+    expect(getActiveElement()).toBe(heading);
+
+    // Forward Tab from heading in empty panel wraps to #bottom-sheet-expand
+    const preventDefaultTab = vi.fn();
+    (sheet.root as unknown as StubElement).dispatch('keydown', {
+      key: 'Tab',
+      shiftKey: false,
+      preventDefault: preventDefaultTab,
+    });
+    expect(preventDefaultTab).toHaveBeenCalledTimes(1);
+    expect(getActiveElement()).toBe(sheet.expandButton);
+  });
+
   it('includes visible text at the start of #bottom-sheet-expand aria-label in collapsed and expanded states across toggles and reopens', () => {
     const { createStubElement } = installStubDom();
     const panelEl = createStubElement('aside');
