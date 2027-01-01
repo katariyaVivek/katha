@@ -275,6 +275,49 @@ describe('TypographyPanel fixed-layout disabled hint', () => {
     expect(resetButton.getAttribute('aria-describedby')).toBeNull();
     expect(resetButton.getAttribute('title')).toBeNull();
   });
+
+  it('wraps #typography-keep-justified inside a full-row label with a span label text', () => {
+    const dom = installStubDocument();
+    const panel = createPanel();
+
+    const findElement = (
+      root: StubElement,
+      predicate: (el: StubElement) => boolean,
+    ): StubElement | null => {
+      if (predicate(root)) return root;
+      for (const child of root.children) {
+        const match = findElement(child, predicate);
+        if (match) return match;
+      }
+      return null;
+    };
+
+    const displayPanel = dom.elementsById.get('settings-tabpanel-display')!;
+    const checkbox = dom.elementsById.get('typography-keep-justified')!;
+    expect(checkbox).toBeDefined();
+    expect(checkbox.tagName).toBe('INPUT');
+    expect(checkbox.type).toBe('checkbox');
+    expect(checkbox.className).toBe('typography-checkbox');
+
+    const wrappingLabel = findElement(
+      displayPanel,
+      (el) => el.tagName === 'LABEL' && el.children.includes(checkbox),
+    );
+    expect(wrappingLabel).not.toBeNull();
+    expect(wrappingLabel!.htmlFor).toBe('typography-keep-justified');
+    expect(wrappingLabel!.className).toBe('typography-field typography-checkbox-field');
+
+    const labelText = wrappingLabel!.children.find((child) => child !== checkbox);
+    expect(labelText).toBeDefined();
+    expect(labelText!.tagName).toBe('SPAN');
+    expect(labelText!.className).toBe('typography-checkbox-label');
+    expect(labelText!.textContent).toBe('Keep justified text on small screens');
+
+    panel.setTypographyDisabled(true);
+    expect(checkbox.disabled).toBe(true);
+    expect(checkbox.getAttribute('aria-describedby')).toBe('typography-disabled-hint');
+    expect(checkbox.getAttribute('title')).toBe(EXPECTED_HINT_TEXT);
+  });
 });
 
 describe('TypographyPanel Settings › AI section', () => {
