@@ -81,6 +81,56 @@ function createLongMobileReadingEpub(): Buffer {
   ]);
 }
 
+function createFixedLayoutMobileEpub(): Buffer {
+  const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+  const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:55112233-4455-4666-8777-aabbccddeeff</dc:identifier>
+    <dc:title>Atlas of Lanterns</dc:title>
+    <dc:creator>Mira Solis</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+    <meta property="rendition:layout">pre-paginated</meta>
+    <meta property="rendition:orientation">portrait</meta>
+  </metadata>
+  <manifest>
+    <item id="p1" href="page1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="p2" href="page2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="p1"/>
+    <itemref idref="p2"/>
+  </spine>
+</package>`;
+
+  const makePage = (num: number, text: string) => `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head>
+    <title>Plate ${num}</title>
+    <meta name="viewport" content="width=600, height=800"/>
+  </head>
+  <body>
+    <h1>Plate ${num}</h1>
+    <p>${text}</p>
+  </body>
+</html>`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page1.xhtml', data: makePage(1, 'First fixed-layout plate.'), method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/page2.xhtml', data: makePage(2, 'Second fixed-layout plate.'), method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 async function waitForChapterFrame(page: Page, expectedText: string): Promise<Frame> {
   let matched: Frame | null = null;
   await expect
@@ -787,4 +837,134 @@ test.describe('Mobile floating bottom bar and auto-hiding chrome', () => {
       expect(activeAfterShiftTab.inFloatingBar).toBe(false);
     });
   }
+
+  for (const vp of [
+    { name: '360x640 phone', width: 360, height: 640 },
+    { name: '320x640 narrow phone', width: 320, height: 640 },
+  ]) {
+    test(`keeps all #reader-floating-bar buttons within viewport at 200% text resize (32px root) on ${vp.name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await openMobileBook(page);
+
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '32px';
+      });
+
+      const metrics = await page.evaluate(() => {
+        const bar = document.getElementById('reader-floating-bar')!;
+        const footer = document.querySelector<HTMLElement>('.reader-footer')!;
+        const barRect = bar.getBoundingClientRect();
+        const barButtons = Array.from(bar.querySelectorAll<HTMLButtonElement>('button'))
+          .filter((b) => !b.hidden && !b.closest('[hidden]') && getComputedStyle(b).display !== 'none')
+          .map((b) => {
+            const r = b.getBoundingClientRect();
+            return {
+              id: b.id,
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+              width: r.width,
+              height: r.height,
+            };
+          });
+        const footerButtons = Array.from(footer.querySelectorAll<HTMLButtonElement>('button'))
+          .filter((b) => !b.hidden && !b.closest('[hidden]') && getComputedStyle(b).display !== 'none')
+          .map((b) => {
+            const r = b.getBoundingClientRect();
+            return {
+              id: b.id,
+              left: r.left,
+              right: r.right,
+              top: r.top,
+              bottom: r.bottom,
+            };
+          });
+        return {
+          innerWidth: window.innerWidth,
+          innerHeight: window.innerHeight,
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+          barLeft: barRect.left,
+          barRight: barRect.right,
+          barTop: barRect.top,
+          barBottom: barRect.bottom,
+          barButtons,
+          footerButtons,
+        };
+      });
+
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
+      expect(metrics.barLeft).toBeGreaterThanOrEqual(0);
+      expect(metrics.barRight).toBeLessThanOrEqual(metrics.innerWidth);
+      expect(metrics.barBottom).toBeLessThanOrEqual(metrics.innerHeight);
+      expect(metrics.barButtons.length).toBeGreaterThanOrEqual(5);
+      for (const btn of metrics.barButtons) {
+        expect(btn.left, `${btn.id} left >= 0`).toBeGreaterThanOrEqual(0);
+        expect(btn.right, `${btn.id} right <= ${metrics.innerWidth}`).toBeLessThanOrEqual(metrics.innerWidth);
+        expect(btn.width, `${btn.id} width >= 44`).toBeGreaterThanOrEqual(44);
+        expect(btn.height, `${btn.id} height >= 44`).toBeGreaterThanOrEqual(44);
+      }
+      for (const fbtn of metrics.footerButtons) {
+        expect(fbtn.left, `footer ${fbtn.id} left >= 0`).toBeGreaterThanOrEqual(0);
+        expect(fbtn.right, `footer ${fbtn.id} right <= ${metrics.innerWidth}`).toBeLessThanOrEqual(metrics.innerWidth);
+        expect(fbtn.bottom, `footer ${fbtn.id} clears floating bar`).toBeLessThanOrEqual(metrics.barTop + 1);
+      }
+    });
+  }
+
+  test('wraps fixed-layout .reader-footer controls without clipping at 360x480 short viewport', async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 480 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'atlas-short.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFixedLayoutMobileEpub(),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+    await waitForChapterFrame(page, 'First fixed-layout plate.');
+    await expect(page.locator('#fxl-zoom-group')).toBeVisible();
+    await expect(page.locator('#reader-floating-bar')).toBeVisible();
+
+    const metrics = await page.evaluate(() => {
+      const footer = document.querySelector<HTMLElement>('.reader-footer')!;
+      const bar = document.getElementById('reader-floating-bar')!;
+      const barRect = bar.getBoundingClientRect();
+      const footerButtons = Array.from(footer.querySelectorAll<HTMLButtonElement>('button'))
+        .filter((b) => !b.hidden && !b.closest('[hidden]') && getComputedStyle(b).display !== 'none')
+        .map((b) => {
+          const r = b.getBoundingClientRect();
+          return {
+            id: b.id,
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+            width: r.width,
+            height: r.height,
+          };
+        });
+      return {
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        scrollWidth: document.documentElement.scrollWidth,
+        clientWidth: document.documentElement.clientWidth,
+        barTop: barRect.top,
+        barBottom: barRect.bottom,
+        footerButtons,
+      };
+    });
+
+    expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
+    expect(metrics.barBottom).toBeLessThanOrEqual(metrics.innerHeight);
+    expect(metrics.footerButtons.length).toBeGreaterThanOrEqual(6);
+    for (const btn of metrics.footerButtons) {
+      expect(btn.left, `${btn.id} left >= 0`).toBeGreaterThanOrEqual(0);
+      expect(btn.right, `${btn.id} right <= ${metrics.innerWidth}`).toBeLessThanOrEqual(metrics.innerWidth);
+      expect(btn.height, `${btn.id} height >= 44`).toBeGreaterThanOrEqual(44);
+      expect(btn.bottom, `${btn.id} clears floating bar`).toBeLessThanOrEqual(metrics.barTop + 1);
+    }
+  });
 });

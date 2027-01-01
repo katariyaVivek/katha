@@ -4688,14 +4688,15 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     transform: translateX(-50%);
     z-index: 30;
     display: inline-flex;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: center;
-    gap: var(--space-1);
+    gap: min(var(--space-1), 4px);
+    width: max-content;
     max-width: calc(
       100vw - 1rem - var(--reader-safe-area-left) - var(--reader-safe-area-right)
     );
-    padding: var(--space-1) var(--space-2);
+    padding: min(var(--space-1), 4px) min(var(--space-2), 8px);
     color: var(--fg);
     background: var(--floating-bar-bg, var(--surface));
     border: 1px solid var(--floating-bar-border, var(--border));
@@ -4719,10 +4720,15 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 
   .reader-floating-bar .reader-toolbar-button {
     flex: 0 0 auto;
-    min-width: var(--target-min);
-    min-height: var(--target-min);
-    padding: var(--space-2);
+    min-width: min(var(--target-min), 44px);
+    min-height: min(var(--target-min), 44px);
+    padding: min(var(--space-2), 8px);
     border-radius: var(--radius-pill);
+  }
+
+  .reader-floating-bar .toolbar-icon {
+    width: min(var(--icon-size), 28px);
+    height: min(var(--icon-size), 28px);
   }
 
   .reader-floating-bar .reader-more-menu {
@@ -4924,7 +4930,16 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
 
   .reader-nav-group {
+    flex-wrap: wrap;
     gap: var(--space-1);
+  }
+
+  .reader-nav-group .section-indicator {
+    flex: 1 1 2rem;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: center;
   }
 
   .reader-zoom-group {
@@ -5309,7 +5324,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
 
   .reader-footer {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 0 var(--space-1);
     margin-top: 0;
     padding-top: 0;
@@ -5341,10 +5356,12 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
 
   .reader-zoom-group {
-    flex: 0 0 auto;
-    flex-wrap: nowrap;
-    justify-content: flex-end;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 0;
+    max-width: 100%;
+    min-width: 0;
   }
 
   .reader-zoom-button {
