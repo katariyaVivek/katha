@@ -119,6 +119,8 @@ interface ExplicitTagMatch {
 const WORD_CHAR_RE = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/;
 const SCENE_BREAK_RE =
   /(?:^|\n)[ \t]*(?:CHAPTER|BOOK|PART|SECTION|ACT|SCENE)\b|(?:^|\n)[ \t]*(?:\*\s*\*\s*\*|-\s*-\s*-|_\s*_\s*_)|\n[ \t]*\n[ \t]*\n/;
+const SCENE_BREAK_GLOBAL_RE =
+  /(?:^|\n)[ \t]*(?:CHAPTER|BOOK|PART|SECTION|ACT|SCENE)\b|(?:^|\n)[ \t]*(?:\*\s*\*\s*\*|-\s*-\s*-|_\s*_\s*_)|\n[ \t]*\n[ \t]*\n/g;
 const SECOND_PERSON_RE =
   /\b(?:you|your|yours|yourself|yourselves|you['\u2019](?:re|ve|ll|d)|ye|thou|thee|thy|thine)\b/i;
 const NARRATOR_SENTINEL = -1;
@@ -237,6 +239,82 @@ function getCausalClusterState(
     gender: snap.gender,
     isDemographicRole: snap.isDemographicRole,
   };
+}
+
+/**
+ * Returns the end offset of the last explicit scene/chapter break within `[rangeStart, rangeEnd]`,
+ * or `rangeStart` when none occurs. Strictly causal because it inspects only text up to `rangeEnd`.
+ */
+function findLastSceneBreakEnd(text: string, rangeStart: number, rangeEnd: number): number {
+  if (rangeEnd <= rangeStart) return rangeStart;
+  const slice = text.slice(rangeStart, rangeEnd);
+  SCENE_BREAK_GLOBAL_RE.lastIndex = 0;
+  let lastEnd = 0;
+  let match: RegExpExecArray | null = SCENE_BREAK_GLOBAL_RE.exec(slice);
+  while (match !== null) {
+    lastEnd = match.index + match[0].length;
+    if (match[0].length === 0) {
+      SCENE_BREAK_GLOBAL_RE.lastIndex += 1;
+    }
+    match = SCENE_BREAK_GLOBAL_RE.exec(slice);
+  }
+  return rangeStart + lastEnd;
+}
+
+/**
+ * Returns the unique causally promoted non-quoted character cluster mentioned in `[rangeStart, rangeEnd)`
+ * excluding `excludeSet`, or `null` if zero or multiple distinct eligible characters appear.
+ */
+function findUniqueInterveningMention(
+  mentions: readonly CharacterMentionRecord[],
+  clusters: readonly ClusterCausalInfo[],
+  rangeStart: number,
+  rangeEnd: number,
+  excludeSet: ReadonlySet<number>,
+  windowEnd: number,
+): number | null {
+  if (rangeEnd <= rangeStart) return null;
+  let uniqueCandidate: number | null = null;
+  let k = lowerBoundMentions(mentions, rangeStart);
+  while (k < mentions.length) {
+    const m = mentions[k]!;
+    if (m.start >= rangeEnd) break;
+    k += 1;
+    if (m.insideQuotes || m.end > rangeEnd || excludeSet.has(m.clusterIndex)) continue;
+    if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) === null) continue;
+    if (uniqueCandidate === null) {
+      uniqueCandidate = m.clusterIndex;
+    } else if (uniqueCandidate !== m.clusterIndex) {
+      return null;
+    }
+  }
+  return uniqueCandidate;
+}
+
+/**
+ * Returns the most recent causally promoted non-quoted character cluster mentioned in `[rangeStart, rangeEnd)`
+ * excluding `excludeSet`, or `null` when none exists.
+ */
+function findMostRecentNarrativeMention(
+  mentions: readonly CharacterMentionRecord[],
+  clusters: readonly ClusterCausalInfo[],
+  rangeStart: number,
+  rangeEnd: number,
+  excludeSet: ReadonlySet<number>,
+  windowEnd: number,
+): number | null {
+  if (rangeEnd <= rangeStart) return null;
+  let mostRecent: number | null = null;
+  let k = lowerBoundMentions(mentions, rangeStart);
+  while (k < mentions.length) {
+    const m = mentions[k]!;
+    if (m.start >= rangeEnd) break;
+    k += 1;
+    if (m.insideQuotes || m.end > rangeEnd || excludeSet.has(m.clusterIndex)) continue;
+    if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) === null) continue;
+    mostRecent = m.clusterIndex;
+  }
+  return mostRecent;
 }
 
 /**
@@ -2043,7 +2121,10 @@ export function attributeQuotationsWithPairs(
   let conversationId = 0;
   let conversationTurnIndex = 0;
   let lastSpeaker: number | null = null;
+  let lastNonFallbackSpeaker: number | null = null;
   let lastSpeakerWasBootstrap = false;
+  let lastSpeakerWasRecoveredFallback = false;
+  let lastSpeakerWasNarrativeGuess = false;
   let lastAddressee: number | null = null;
   let lastAddresseeIsDirectExplicit = false;
   let lastAddresseeVotedForNarrator = false;
@@ -2056,6 +2137,7 @@ export function attributeQuotationsWithPairs(
   let lastQuoteEnd = 0;
   let lastAttributionEnd = 0;
   let lastParagraphIdx = -1;
+  let consecutiveNullTurns = 0;
   const recentTurnSpeakers: number[] = [];
   const sceneParticipants = new Map<number, number>();
   const activeSpeakersAndAddressees = new Set<number>();
@@ -2218,6 +2300,9 @@ export function attributeQuotationsWithPairs(
     if (lastSpeaker === NARRATOR_SENTINEL) {
       lastSpeaker = narratorCluster;
     }
+    if (lastNonFallbackSpeaker === NARRATOR_SENTINEL) {
+      lastNonFallbackSpeaker = narratorCluster;
+    }
     if (lastAddressee === NARRATOR_SENTINEL) {
       lastAddressee = narratorCluster;
     }
@@ -2268,7 +2353,10 @@ export function attributeQuotationsWithPairs(
       conversationId += 1;
       conversationTurnIndex = 0;
       lastSpeaker = null;
+      lastNonFallbackSpeaker = null;
       lastSpeakerWasBootstrap = false;
+      lastSpeakerWasRecoveredFallback = false;
+      lastSpeakerWasNarrativeGuess = false;
       lastAddressee = null;
       lastAddresseeIsDirectExplicit = false;
       lastAddresseeVotedForNarrator = false;
@@ -2277,10 +2365,13 @@ export function attributeQuotationsWithPairs(
       activePair = null;
       activePairIsBootstrap = false;
       activeDialoguePair = null;
+      consecutiveNullTurns = 0;
       recentTurnSpeakers.length = 0;
       sceneParticipants.clear();
-      // Seed scene participants from immediate pre-quote narrative context (up to 600 chars before quote)
-      sceneMentionCursor = lowerBoundMentions(mentions, Math.max(0, firstStart - 600));
+      // Seed scene participants from immediate pre-quote narrative context (up to 600 chars before quote),
+      // stopping at any explicit chapter/scene break marker within that window.
+      const sceneSeedStart = findLastSceneBreakEnd(text, Math.max(0, firstStart - 600), firstStart);
+      sceneMentionCursor = lowerBoundMentions(mentions, sceneSeedStart);
     }
     if (coSpeakSceneBreak) {
       recentSceneSpeakers.length = 0;
@@ -2361,6 +2452,8 @@ export function attributeQuotationsWithPairs(
     let preBeatPronoun: 'he' | 'she' | 'i' | null = null;
     let isFirstPersonTurn = false;
     let attributedBySceneBootstrap = false;
+    let isRecoveredFallback = false;
+    let isNarrativeGuess = false;
     let isReplyTag = false;
     let postItemsCache: ClauseItem[] | null = null;
     let preItemsCache: ClauseItem[] | null = null;
@@ -2643,7 +2736,7 @@ export function attributeQuotationsWithPairs(
           minPrevQuoteBoundary,
           sameParagraphAsPrev,
           closeToPrev,
-          lastSpeaker,
+          lastSpeakerWasNarrativeGuess ? lastNonFallbackSpeaker : lastSpeaker,
           lastAddressee,
           activePair,
           excludedForPronoun,
@@ -2861,48 +2954,119 @@ export function attributeQuotationsWithPairs(
     ) {
       const recentDistinctSpeakers = new Set<number>(recentTurnSpeakers);
       const isMultiPartyWindow = recentDistinctSpeakers.size >= 3;
+      const interveningRangeStart = Math.max(lastQuoteEnd, lastAttributionEnd);
 
-      if (sameParagraphAsPrev && lastSpeaker !== null && !vocativeSet.has(lastSpeaker)) {
-        // Same paragraph continuation: retain last speaker unless another promoted character
-        // or a conflicting pronoun speaker cue appeared in the intervening narrative text.
-        let interveningOther = false;
-        const mStart = lowerBoundMentions(mentions, lastQuoteEnd);
-        for (let k = mStart; k < mentions.length; k += 1) {
-          const m = mentions[k]!;
-          if (m.start >= firstStart) break;
-          if (!m.insideQuotes && m.clusterIndex !== lastSpeaker) {
-            if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) !== null) {
-              interveningOther = true;
-              break;
-            }
-          }
-        }
-        if (!interveningOther && preBeatPronoun !== null && preEnd - preStart <= 80) {
-          const preSlice = text.slice(preStart, preEnd);
-          const isNarrativeAuxClause = /\b(?:was|were|had|would|could|should)\b/i.test(preSlice);
-          if (!isNarrativeAuxClause) {
-            const lastGender =
-              lastSpeaker === NARRATOR_SENTINEL
-                ? 'unknown'
-                : getCausalClusterState(clusters, lastSpeaker, windowEnd)?.gender ?? 'unknown';
-            const currentNarrator = getFirstPersonNarrator(windowEnd);
-            if (
-              (preBeatPronoun === 'i' &&
-                lastSpeaker !== NARRATOR_SENTINEL &&
-                lastSpeaker !== currentNarrator) ||
-              (preBeatPronoun === 'he' && lastGender === 'female') ||
-              (preBeatPronoun === 'she' && lastGender === 'male')
+      if (sameParagraphAsPrev && lastSpeaker !== null) {
+        if (vocativeSet.has(lastSpeaker)) {
+          // Vocative addresses lastSpeaker in the same paragraph: fall back to non-bootstrap activePair partner if valid.
+          if (activePair !== null && !activePairIsBootstrap && firstStart - lastQuoteEnd <= 80) {
+            const other: number | null =
+              activePair[0] === lastSpeaker
+                ? activePair[1]
+                : activePair[1] === lastSpeaker
+                  ? activePair[0]
+                  : null;
+            if (other === NARRATOR_SENTINEL) {
+              isFirstPersonTurn = true;
+            } else if (
+              other !== null &&
+              !vocativeSet.has(other) &&
+              getCausalClusterState(clusters, other, windowEnd) !== null
             ) {
-              interveningOther = true;
+              attributedCluster = other;
+              attributionConfidence = 'low';
+              isRecoveredFallback = true;
             }
           }
-        }
-        if (!interveningOther) {
-          if (lastSpeaker === NARRATOR_SENTINEL) {
-            isFirstPersonTurn = true;
-          } else {
-            attributedCluster = lastSpeaker;
+        } else {
+          // Same paragraph continuation: retain last speaker unless another promoted character
+          // or a conflicting pronoun speaker cue appeared in the intervening narrative text.
+          let interveningOther = false;
+          let latestInterveningCandidate: number | null = null;
+          const mStart = lowerBoundMentions(mentions, lastQuoteEnd);
+          for (let k = mStart; k < mentions.length; k += 1) {
+            const m = mentions[k]!;
+            if (m.start >= firstStart) break;
+            if (!m.insideQuotes && m.clusterIndex !== lastSpeaker) {
+              if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) !== null) {
+                interveningOther = true;
+                if (!vocativeSet.has(m.clusterIndex)) {
+                  latestInterveningCandidate = m.clusterIndex;
+                }
+              }
+            }
+          }
+          let blockedByPreBeatPronoun = false;
+          if (!interveningOther && preBeatPronoun !== null && preEnd - preStart <= 80) {
+            const preSlice = text.slice(preStart, preEnd);
+            const isNarrativeAuxClause = /\b(?:was|were|had|would|could|should)\b/i.test(preSlice);
+            if (!isNarrativeAuxClause) {
+              const lastGender =
+                lastSpeaker === NARRATOR_SENTINEL
+                  ? 'unknown'
+                  : getCausalClusterState(clusters, lastSpeaker, windowEnd)?.gender ?? 'unknown';
+              const currentNarrator = getFirstPersonNarrator(windowEnd);
+              if (
+                (preBeatPronoun === 'i' &&
+                  lastSpeaker !== NARRATOR_SENTINEL &&
+                  lastSpeaker !== currentNarrator) ||
+                (preBeatPronoun === 'he' && lastGender === 'female') ||
+                (preBeatPronoun === 'she' && lastGender === 'male')
+              ) {
+                interveningOther = true;
+                blockedByPreBeatPronoun = true;
+              }
+            }
+          }
+          if (!interveningOther) {
+            if (lastSpeaker === NARRATOR_SENTINEL) {
+              isFirstPersonTurn = true;
+            } else {
+              attributedCluster = lastSpeaker;
+              attributionConfidence = 'low';
+            }
+          } else if (blockedByPreBeatPronoun && preBeatPronoun !== null) {
+            if (preBeatPronoun === 'i') {
+              isFirstPersonTurn = true;
+              isRecoveredFallback = true;
+              scanQuotedSelfIntros(spans);
+              const narrator = getFirstPersonNarrator(windowEnd);
+              if (narrator !== null) {
+                promoteNarratorSentinel(narrator);
+                attributedCluster = narrator;
+                attributionConfidence = 'low';
+              }
+            } else {
+              const excludedForBeat = new Set<number>(vocativeSet);
+              if (lastSpeaker !== NARRATOR_SENTINEL) {
+                excludedForBeat.add(lastSpeaker);
+              }
+              const resolvedBeat = resolveThirdPersonPronoun(
+                text,
+                preBeatPronoun,
+                firstStart,
+                minPrevQuoteBoundary,
+                sameParagraphAsPrev,
+                closeToPrev,
+                lastSpeaker,
+                lastAddressee,
+                activePair,
+                excludedForBeat,
+                mentions,
+                clusters,
+                windowEnd,
+                { lastAddresseeIsDirectExplicit },
+              );
+              if (resolvedBeat !== null) {
+                attributedCluster = resolvedBeat;
+                attributionConfidence = 'low';
+                isRecoveredFallback = true;
+              }
+            }
+          } else if (latestInterveningCandidate !== null) {
+            attributedCluster = latestInterveningCandidate;
             attributionConfidence = 'low';
+            isRecoveredFallback = true;
           }
         }
       } else if (!sameParagraphAsPrev && closeToPrev) {
@@ -2944,7 +3108,7 @@ export function attributeQuotationsWithPairs(
         // when no matching-gender named speaker exists in the causal scene window.
         tryResolveDemographicTag();
 
-        // 6b. Active two-person exchange alternation (including alternation with narrator sentinel)
+        // 6b. Active two-person exchange alternation (including bounded null-turn parity recovery)
         if (attributedCluster === null && !isFirstPersonTurn && activePair !== null && lastSpeaker !== null) {
           const other: number | null =
             activePair[0] === lastSpeaker
@@ -2952,49 +3116,235 @@ export function attributeQuotationsWithPairs(
               : activePair[1] === lastSpeaker
                 ? activePair[0]
                 : null;
-          if (other === NARRATOR_SENTINEL) {
-            isFirstPersonTurn = true;
-          } else if (
-            other !== null &&
-            !vocativeSet.has(other) &&
-            getCausalClusterState(clusters, other, windowEnd) !== null
-          ) {
-            attributedCluster = other;
-            attributionConfidence = 'low';
+          if (consecutiveNullTurns === 0 || consecutiveNullTurns === 2) {
+            if (other === NARRATOR_SENTINEL) {
+              isFirstPersonTurn = true;
+            } else if (
+              other !== null &&
+              !vocativeSet.has(other) &&
+              getCausalClusterState(clusters, other, windowEnd) !== null
+            ) {
+              attributedCluster = other;
+              attributionConfidence = 'low';
+            }
+          } else if (consecutiveNullTurns === 1) {
+            if (lastSpeaker === NARRATOR_SENTINEL) {
+              isFirstPersonTurn = true;
+            } else if (
+              !vocativeSet.has(lastSpeaker) &&
+              getCausalClusterState(clusters, lastSpeaker, windowEnd) !== null
+            ) {
+              attributedCluster = lastSpeaker;
+              attributionConfidence = 'low';
+            } else if (
+              vocativeSet.has(lastSpeaker) &&
+              other !== null &&
+              (other === NARRATOR_SENTINEL ||
+                (!vocativeSet.has(other) &&
+                  getCausalClusterState(clusters, other, windowEnd) !== null))
+            ) {
+              if (other === NARRATOR_SENTINEL) {
+                isFirstPersonTurn = true;
+              } else {
+                attributedCluster = other;
+                attributionConfidence = 'low';
+              }
+            }
+          } else {
+            // consecutiveNullTurns > 2: stop parity guessing; only recover from a unique causal narrative mention
+            const uniqueIntervening = findUniqueInterveningMention(
+              mentions,
+              clusters,
+              interveningRangeStart,
+              firstStart,
+              vocativeSet,
+              windowEnd,
+            );
+            if (uniqueIntervening !== null) {
+              attributedCluster = uniqueIntervening;
+              attributionConfidence = 'low';
+              isRecoveredFallback = true;
+            }
           }
         }
-        // 6c. Bootstrap two-person exchange from a unique other character present in the immediate scene
+        // 6b-fallback. When suppressMultiPartyPair cleared activePair, try causal fallback via
+        // activeDialoguePair or a unique intervening narrative mention before giving up.
+        else if (
+          attributedCluster === null &&
+          !isFirstPersonTurn &&
+          suppressMultiPartyPair &&
+          lastSpeaker !== null
+        ) {
+          if (consecutiveNullTurns <= 2 && activeDialoguePair !== null && !conflictingAddressee) {
+            const dialogueOther: number | null =
+              activeDialoguePair[0] === lastSpeaker
+                ? activeDialoguePair[1]
+                : activeDialoguePair[1] === lastSpeaker
+                  ? activeDialoguePair[0]
+                  : null;
+            const candidate: number | null = consecutiveNullTurns === 1 ? lastSpeaker : dialogueOther;
+            if (candidate === NARRATOR_SENTINEL) {
+              isFirstPersonTurn = true;
+            } else if (
+              candidate !== null &&
+              !vocativeSet.has(candidate) &&
+              getCausalClusterState(clusters, candidate, windowEnd) !== null
+            ) {
+              attributedCluster = candidate;
+              attributionConfidence = 'low';
+              isRecoveredFallback = true;
+            }
+          }
+          if (attributedCluster === null && !isFirstPersonTurn) {
+            const excludeIntervening = new Set<number>(vocativeSet);
+            if (lastSpeaker !== NARRATOR_SENTINEL) {
+              excludeIntervening.add(lastSpeaker);
+            }
+            const uniqueIntervening = findUniqueInterveningMention(
+              mentions,
+              clusters,
+              interveningRangeStart,
+              firstStart,
+              excludeIntervening,
+              windowEnd,
+            );
+            if (uniqueIntervening !== null) {
+              attributedCluster = uniqueIntervening;
+              attributionConfidence = 'low';
+              isRecoveredFallback = true;
+            }
+          }
+        }
+        // 6c. Bootstrap two-person exchange from immediate narrative mentions
         else if (
           attributedCluster === null &&
           !isFirstPersonTurn &&
           !suppressMultiPartyPair &&
+          !explicitPronounIsDemographic &&
           lastSpeaker !== null &&
           lastSpeaker !== NARRATOR_SENTINEL
         ) {
-          for (const windowSize of [250, 500]) {
-            const recentOthers = new Set<number>();
-            const lookbackStart = Math.max(0, firstStart - windowSize);
-            let k = lowerBoundMentions(mentions, lookbackStart);
-            while (k < mentions.length) {
-              const m = mentions[k]!;
-              if (m.start >= firstStart) break;
-              k += 1;
-              if (m.insideQuotes || m.clusterIndex === lastSpeaker) continue;
-              if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) !== null) {
-                recentOthers.add(m.clusterIndex);
+          const excludeIntervening = new Set<number>(vocativeSet);
+          excludeIntervening.add(lastSpeaker);
+          const uniqueIntervening = findUniqueInterveningMention(
+            mentions,
+            clusters,
+            interveningRangeStart,
+            firstStart,
+            excludeIntervening,
+            windowEnd,
+          );
+          if (uniqueIntervening !== null) {
+            attributedCluster = uniqueIntervening;
+            attributionConfidence = 'low';
+            attributedBySceneBootstrap = true;
+            isRecoveredFallback = true;
+          } else if (consecutiveNullTurns <= 2 && !isMultiPartyWindow) {
+            for (const windowSize of [250, 500]) {
+              const recentOthers = new Set<number>();
+              let mostRecentEligible: number | null = null;
+              const rawLookbackStart = Math.max(0, firstStart - windowSize);
+              const lookbackStart = findLastSceneBreakEnd(text, rawLookbackStart, firstStart);
+              let k = lowerBoundMentions(mentions, lookbackStart);
+              while (k < mentions.length) {
+                const m = mentions[k]!;
+                if (m.start >= firstStart) break;
+                k += 1;
+                if (m.insideQuotes || m.clusterIndex === lastSpeaker) continue;
+                if (getCausalClusterState(clusters, m.clusterIndex, windowEnd) !== null) {
+                  recentOthers.add(m.clusterIndex);
+                  if (!vocativeSet.has(m.clusterIndex)) {
+                    mostRecentEligible = m.clusterIndex;
+                  }
+                }
+              }
+              if (recentOthers.size === 1) {
+                const [soleOther] = recentOthers;
+                if (soleOther !== undefined && !vocativeSet.has(soleOther)) {
+                  attributedCluster = soleOther;
+                  attributionConfidence = 'low';
+                  attributedBySceneBootstrap = true;
+                }
+                break;
+              }
+              if (recentOthers.size > 1) {
+                if (mostRecentEligible !== null) {
+                  attributedCluster = mostRecentEligible;
+                  attributionConfidence = 'low';
+                  attributedBySceneBootstrap = true;
+                  isRecoveredFallback = true;
+                }
+                break;
               }
             }
-            if (recentOthers.size === 1) {
-              const [soleOther] = recentOthers;
-              if (soleOther !== undefined && !vocativeSet.has(soleOther)) {
-                attributedCluster = soleOther;
-                attributionConfidence = 'low';
-                attributedBySceneBootstrap = true;
-              }
-              break;
-            }
-            if (recentOthers.size > 1) {
-              break;
+          }
+        }
+      } else if (!sceneBreak && !sameParagraphAsPrev && !closeToPrev) {
+        // 6e. Mid-scene continuation across 451..1200 char narrative beat or >2 paragraphs
+        if (
+          lastAddressee !== null &&
+          lastAddressee !== lastSpeaker &&
+          !vocativeSet.has(lastAddressee) &&
+          (lastAddressee === NARRATOR_SENTINEL ||
+            getCausalClusterState(clusters, lastAddressee, windowEnd) !== null)
+        ) {
+          if (lastAddressee === NARRATOR_SENTINEL) {
+            isFirstPersonTurn = true;
+          } else {
+            attributedCluster = lastAddressee;
+            attributionConfidence = 'low';
+          }
+        }
+
+        tryResolveDemographicTag();
+
+        if (attributedCluster === null && !isFirstPersonTurn && explicitPronoun === null) {
+          const uniqueMidScene = findUniqueInterveningMention(
+            mentions,
+            clusters,
+            interveningRangeStart,
+            firstStart,
+            vocativeSet,
+            windowEnd,
+          );
+          const recentNarrative =
+            uniqueMidScene ??
+            findMostRecentNarrativeMention(
+              mentions,
+              clusters,
+              Math.max(interveningRangeStart, firstStart - 300),
+              firstStart,
+              vocativeSet,
+              windowEnd,
+            );
+          if (recentNarrative !== null) {
+            attributedCluster = recentNarrative;
+            attributionConfidence = 'low';
+            isRecoveredFallback = true;
+            isNarrativeGuess = true;
+          } else if (
+            activePair !== null &&
+            !activePairIsBootstrap &&
+            lastSpeaker !== null &&
+            gapSincePrev <= 900 &&
+            consecutiveNullTurns === 0
+          ) {
+            const other: number | null =
+              activePair[0] === lastSpeaker
+                ? activePair[1]
+                : activePair[1] === lastSpeaker
+                  ? activePair[0]
+                  : null;
+            if (other === NARRATOR_SENTINEL) {
+              isFirstPersonTurn = true;
+            } else if (
+              other !== null &&
+              !vocativeSet.has(other) &&
+              getCausalClusterState(clusters, other, windowEnd) !== null
+            ) {
+              attributedCluster = other;
+              attributionConfidence = 'low';
+              isRecoveredFallback = true;
             }
           }
         }
@@ -3003,6 +3353,42 @@ export function attributeQuotationsWithPairs(
 
     // 6d (non-adjacent / scene-opening). Gendered demographic dialogue tag when not in a close turn exchange.
     tryResolveDemographicTag();
+
+    // 6f. Causal scene-opening fallback from pre-quote sceneParticipants (600-char window, 300-char priority)
+    if (
+      sceneBreak &&
+      attributedCluster === null &&
+      !isFirstPersonTurn &&
+      explicitPronoun === null &&
+      !explicitBlockedDemographic &&
+      sceneParticipants.size > 0
+    ) {
+      let bestNearCluster: number | null = null;
+      let bestNearOffset = -1;
+      let bestFarCluster: number | null = null;
+      let bestFarOffset = -1;
+      for (const [cIdx, mentionEnd] of sceneParticipants) {
+        if (vocativeSet.has(cIdx)) continue;
+        if (getCausalClusterState(clusters, cIdx, windowEnd) === null) continue;
+        if (firstStart - mentionEnd <= 300) {
+          if (mentionEnd > bestNearOffset) {
+            bestNearOffset = mentionEnd;
+            bestNearCluster = cIdx;
+          }
+        } else if (mentionEnd > bestFarOffset) {
+          bestFarOffset = mentionEnd;
+          bestFarCluster = cIdx;
+        }
+      }
+      const chosenSceneOpener = bestNearCluster ?? bestFarCluster;
+      if (chosenSceneOpener !== null) {
+        attributedCluster = chosenSceneOpener;
+        attributionConfidence = 'low';
+        attributedBySceneBootstrap = true;
+        isRecoveredFallback = true;
+        isNarrativeGuess = true;
+      }
+    }
 
     // Resolve final causal character state
     const resolvedState: CausalCharacterState | null =
@@ -3174,19 +3560,28 @@ export function attributeQuotationsWithPairs(
       // Multi-turn exchange & scene carry when no explicit addressee or vocative was found
       let speculativeAddressee = false;
       if (turnAddressees.size === 0 && !sceneBreak) {
+        const prevSpeakerForAddressee: number | null = lastSpeakerWasRecoveredFallback
+          ? lastNonFallbackSpeaker
+          : lastSpeaker;
         if (
-          lastSpeaker !== null &&
-          lastSpeaker !== resolvedState.clusterIndex &&
+          prevSpeakerForAddressee !== null &&
+          prevSpeakerForAddressee !== resolvedState.clusterIndex &&
           (isReplyTag ||
             closeToPrev ||
             (activePair !== null &&
               (activePair[0] === resolvedState.clusterIndex ||
                 activePair[1] === resolvedState.clusterIndex))) &&
-          getCausalClusterState(clusters, lastSpeaker, windowEnd) !== null
+          getCausalClusterState(clusters, prevSpeakerForAddressee, windowEnd) !== null
         ) {
-          turnAddressees.add(lastSpeaker);
+          turnAddressees.add(prevSpeakerForAddressee);
           addresseeConfidence = isReplyTag ? 'medium' : 'low';
-          if (attributedBySceneBootstrap || lastSpeakerWasBootstrap) {
+          if (
+            attributedBySceneBootstrap ||
+            lastSpeakerWasBootstrap ||
+            isRecoveredFallback ||
+            (lastSpeakerWasRecoveredFallback && attributionConfidence === 'low') ||
+            consecutiveNullTurns > 0
+          ) {
             speculativeAddressee = true;
           }
         } else if (
@@ -3326,14 +3721,18 @@ export function attributeQuotationsWithPairs(
                 : speculativeAddressee
                   ? 'speculative'
                   : 'turn';
-          dialoguePairs.push({
-            speakerClusterIndex: resolvedState.clusterIndex,
-            addresseeClusterIndex,
-            evidenceOffset,
-            ...(isDirectExplicit ? { isDirectExplicit: true } : {}),
-            source: pairSource,
-            ...(isVerifiedExplicitSpeaker ? { speakerVerified: true } : {}),
-          });
+          if (!isRecoveredFallback && !(consecutiveNullTurns > 0 && pairSource === 'speculative')) {
+            dialoguePairs.push({
+              speakerClusterIndex: resolvedState.clusterIndex,
+              addresseeClusterIndex,
+              evidenceOffset,
+              ...(isDirectExplicit ? { isDirectExplicit: true } : {}),
+              source: pairSource,
+              ...(isVerifiedExplicitSpeaker && !(pairSource === 'speculative' && lastSpeakerWasRecoveredFallback)
+                ? { speakerVerified: true }
+                : {}),
+            });
+          }
         }
         sceneParticipants.set(addresseeClusterIndex, windowEnd);
         if (addresseeConfidence === 'high' || addresseeConfidence === 'medium') {
@@ -3485,7 +3884,9 @@ export function attributeQuotationsWithPairs(
       }
 
       sceneParticipants.set(resolvedState.clusterIndex, windowEnd);
-      activeSpeakersAndAddressees.add(resolvedState.clusterIndex);
+      if (!isRecoveredFallback) {
+        activeSpeakersAndAddressees.add(resolvedState.clusterIndex);
+      }
 
       const firstAddresseeCluster = turnAddressees.values().next().value;
       resolvedTurnPrimaryAddressee =
@@ -3540,23 +3941,31 @@ export function attributeQuotationsWithPairs(
       }
 
       // Update addressee-tracking activeDialoguePair (explicit addressee takes precedence)
-      if (explicitTarget !== null && explicitTarget !== resolvedState.clusterIndex) {
-        activeDialoguePair = [resolvedState.clusterIndex, explicitTarget];
-      } else if (
-        lastSpeaker !== null &&
-        lastSpeaker !== NARRATOR_SENTINEL &&
-        lastSpeaker !== resolvedState.clusterIndex &&
-        !sceneBreak
-      ) {
-        activeDialoguePair = [lastSpeaker, resolvedState.clusterIndex];
-      } else if (
-        resolvedTurnPrimaryAddressee !== null &&
-        resolvedTurnPrimaryAddressee !== resolvedState.clusterIndex
-      ) {
-        activeDialoguePair = [resolvedState.clusterIndex, resolvedTurnPrimaryAddressee];
+      if (!isRecoveredFallback) {
+        if (explicitTarget !== null && explicitTarget !== resolvedState.clusterIndex) {
+          activeDialoguePair = [resolvedState.clusterIndex, explicitTarget];
+        } else if (
+          lastSpeaker !== null &&
+          lastSpeaker !== NARRATOR_SENTINEL &&
+          lastSpeaker !== resolvedState.clusterIndex &&
+          !sceneBreak
+        ) {
+          activeDialoguePair = [lastSpeaker, resolvedState.clusterIndex];
+        } else if (
+          resolvedTurnPrimaryAddressee !== null &&
+          resolvedTurnPrimaryAddressee !== resolvedState.clusterIndex
+        ) {
+          activeDialoguePair = [resolvedState.clusterIndex, resolvedTurnPrimaryAddressee];
+        }
       }
       lastSpeaker = resolvedState.clusterIndex;
+      if (!isRecoveredFallback) {
+        lastNonFallbackSpeaker = resolvedState.clusterIndex;
+      }
       lastSpeakerWasBootstrap = attributedBySceneBootstrap;
+      lastSpeakerWasRecoveredFallback = isRecoveredFallback;
+      lastSpeakerWasNarrativeGuess = isNarrativeGuess;
+      consecutiveNullTurns = 0;
     } else {
       results[origIdx] = {
         quoteId: q.id,
@@ -3582,7 +3991,15 @@ export function attributeQuotationsWithPairs(
           activePairIsBootstrap = false;
         }
         lastSpeaker = NARRATOR_SENTINEL;
+        if (!isRecoveredFallback) {
+          lastNonFallbackSpeaker = NARRATOR_SENTINEL;
+        }
         lastSpeakerWasBootstrap = false;
+        lastSpeakerWasRecoveredFallback = isRecoveredFallback;
+        lastSpeakerWasNarrativeGuess = false;
+        consecutiveNullTurns = 0;
+      } else if (!sceneBreak) {
+        consecutiveNullTurns += 1;
       }
     }
 
