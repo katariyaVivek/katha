@@ -629,7 +629,7 @@ const COMMON_GIVEN_NAMES = new Set([
   'trish', 'belinda', 'bella', 'belle', 'bertha', 'bess', 'bessie', 'beth', 'betsy', 'betty',
   'blanche', 'bonnie', 'brenda', 'bridget', 'biddy', 'bridie', 'camilla', 'camille', 'caroline',
   'carol', 'carrie', 'caddy', 'lina', 'catherine', 'katherine', 'katharine', 'kate', 'katie',
-  'kathy', 'kitty', 'cathy', 'cat', 'kay', 'cecilia', 'cecelia', 'cissy', 'celia', 'charlotte',
+  'kathy', 'kitty', 'cathy', 'cat', 'kay', 'cecilia', 'cecelia', 'cissy', 'sissy', 'celia', 'charlotte',
   'lottie', 'lotta', 'chloe', 'christina', 'christine', 'chrissie', 'tina', 'clara', 'claire',
   'clare', 'clarissa', 'claudia', 'constance', 'connie', 'cora', 'cordelia', 'cornelia', 'cynthia',
   'daisy', 'daphne', 'deborah', 'deb', 'debbie', 'delia', 'diana', 'diane', 'dinah', 'dolores',

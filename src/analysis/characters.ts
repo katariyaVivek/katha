@@ -1233,7 +1233,7 @@ function isClusterCompatibleWithMention(
   ) {
     const hasStrictGuardedTitle =
       mention.title === null &&
-      ((cluster.titles.has('mrs') && (cluster.promoted || isSameScenePair)) ||
+      (cluster.titles.has('mrs') ||
         (cluster.promoted &&
           isKnownGivenWord(mention.given) &&
           Array.from(cluster.titles).some(
@@ -3168,6 +3168,24 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       // Keep promoted Mrs. <HusbandGiven> <Surname> separate from bare Mrs. <Surname> during streaming.
       const mentionHasHusbandGiven = mention.husbandGiven !== null;
       const isMissSurnameMention = mention.given === null && mention.title === 'miss';
+      const isMrSurnameMention = mention.given === null && mention.title === 'mr';
+      const hasOtherPromotedUnmarriedFemaleSameSurname = (c: CharacterCluster): boolean =>
+        clusters.some(
+          (other) =>
+            other !== c &&
+            other.promoted &&
+            other.titleGroup !== 'female-married' &&
+            getEffectiveClusterGender(other) === 'female' &&
+            (other.surnames.has(word) || other.singleWords.has(word)),
+        );
+      const hasOtherPromotedMaleSameSurname = (c: CharacterCluster): boolean =>
+        clusters.some(
+          (other) =>
+            other !== c &&
+            other.promoted &&
+            getEffectiveClusterGender(other) === 'male' &&
+            (other.surnames.has(word) || other.singleWords.has(word)),
+        );
       const surnameMatches = clusters.filter(
         (c) =>
           isClusterCompatibleWithMention(c, mention) &&
@@ -3180,7 +3198,16 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             isMissSurnameMention &&
             c.promoted &&
             c.givens.size > 0 &&
-            hasMissGivenNameSurface(c)
+            (hasMissGivenNameSurface(c) ||
+              (wasIntroducedByBareSingleWord(c) && hasOtherPromotedUnmarriedFemaleSameSurname(c)))
+          ) &&
+          !(
+            isMrSurnameMention &&
+            c.promoted &&
+            c.titles.size === 0 &&
+            !c.singleWords.has(word) &&
+            wasIntroducedByBareSingleWord(c) &&
+            hasOtherPromotedMaleSameSurname(c)
           ) &&
           (c.surnames.has(word) || (c.singleWords.has(word) && c.givens.size === 0 && c.titles.size > 0)),
       );
