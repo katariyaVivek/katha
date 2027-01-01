@@ -1265,3 +1265,173 @@ describe('EPUB Loader.replaceCSS linear scanning and single-pass replaceSeries',
     book.destroy();
   });
 });
+
+describe('EPUB manifest href Map indexing (Resources.getItemByHref and Loader.loadHref)', () => {
+  it('preserves first-match semantics for duplicate manifest href entries and handles unresolved hrefs', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:href-index-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:href-dup-1</dc:identifier>
+    <dc:title>Duplicate Href Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="dup-first" href="images/dup.png" media-type="image/png"/>
+    <item id="dup-second" href="images/dup.png" media-type="image/jpeg"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml':
+          '<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="images/dup.png"/><img src="images/missing.png"/></body></html>',
+        'OEBPS/images/dup.png': pngBytes,
+      }),
+    ).init();
+
+    const resources = (
+      book as unknown as {
+        resources: {
+          manifest: Array<{ id: string; href: string; mediaType: string }>;
+          getItemByHref: (href: string) => { id: string; href: string; mediaType: string } | undefined;
+        };
+      }
+    ).resources;
+
+    // Duplicate href resolves to the first item in document order
+    const firstMatch = resources.getItemByHref('OEBPS/images/dup.png');
+    expect(firstMatch?.id).toBe('dup-first');
+    expect(firstMatch?.mediaType).toBe('image/png');
+    expect(resources.getItemByHref('OEBPS/images/missing.png')).toBeUndefined();
+
+    // Chapter loading uses indexed lookup without scanning manifest.find, even for unresolved hrefs
+    const findSpy = vi.spyOn(resources.manifest, 'find');
+    await book.sections[0]!.load();
+    expect(findSpy).not.toHaveBeenCalled();
+
+    // First blob is dup.png using the first manifest item's mediaType (image/png)
+    expect(createdBlobs).toHaveLength(2);
+    expect(createdBlobs[0]!.blob.type).toBe('image/png');
+    const chapterText = await createdBlobs[1]!.blob.text();
+    expect(chapterText).toContain('src="blob:href-index-0"');
+    expect(chapterText).toContain('src="images/missing.png"');
+
+    book.destroy();
+  });
+
+  it('falls back to manifest.find in Loader.loadHref when stub resources lacks getItemByHref', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:stub-loader-0');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const epubModule = (await import('./vendor/foliate-js/epub.js')) as unknown as {
+      Loader: new (opts: {
+        loadText: (name: string) => Promise<string | null>;
+        loadBlob: (name: string) => Promise<Blob | null>;
+        resources: {
+          manifest: Array<{ id: string; href: string; mediaType: string }>;
+          resolveFallback: <T>(item: T) => T;
+        };
+      }) => {
+        loadHref: (href: string, base: string) => Promise<string | null>;
+      };
+    };
+
+    const loader = new epubModule.Loader({
+      loadText: async () => null,
+      loadBlob: async () => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }),
+      resources: {
+        manifest: [{ id: 'img-1', href: 'OEBPS/images/pic.png', mediaType: 'image/png' }],
+        resolveFallback: (item) => item,
+      },
+    });
+
+    expect(await loader.loadHref('images/pic.png', 'OEBPS/ch1.xhtml')).toBe('blob:stub-loader-0');
+    expect(await loader.loadHref('images/missing.png', 'OEBPS/ch1.xhtml')).toBe('images/missing.png');
+  });
+
+  it('loads chapters with thousands of manifest items and relative references in linear time', async () => {
+    stubXmlGlobals();
+
+    let blobCounter = 0;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:perf-asset-${blobCounter++}`);
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const manifestCount = 3_000;
+    const refCount = 3_000;
+    const manifestItems: string[] = [];
+    for (let i = 0; i < manifestCount; i++) {
+      manifestItems.push(`<item id="a${i}" href="assets/item-${i}.png" media-type="image/png"/>`);
+    }
+
+    const lastIndex = manifestCount - 1;
+    const imgTags: string[] = [];
+    for (let i = 0; i < refCount; i++) {
+      const target = i % 10 === 0 ? `assets/missing-${i}.png` : `assets/item-${lastIndex - (i % 8)}.png`;
+      imgTags.push(`<img src="${target}"/>`);
+    }
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:href-perf-1</dc:identifier>
+    <dc:title>Large Manifest Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    ${manifestItems.join('\n    ')}
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const files: Record<string, string | Uint8Array> = {
+      'META-INF/container.xml': CONTAINER_XML,
+      'OEBPS/content.opf': opf,
+      'OEBPS/ch1.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><body>${imgTags.join('')}</body></html>`,
+    };
+    const tinyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    for (let i = 0; i < 8; i++) {
+      files[`OEBPS/assets/item-${lastIndex - i}.png`] = tinyPng;
+    }
+
+    const book = await new EPUB(createMemoryEpubLoader(files)).init();
+    const resources = (
+      book as unknown as {
+        resources: {
+          manifest: Array<{ id: string; href: string }>;
+          getItemByHref: (href: string) => { id: string; href: string } | undefined;
+        };
+      }
+    ).resources;
+
+    const findSpy = vi.spyOn(resources.manifest, 'find');
+    const start = performance.now();
+    const sectionUrl = await book.sections[0]!.load();
+    const elapsedMs = performance.now() - start;
+
+    expect(sectionUrl).toMatch(/^blob:perf-asset-\d+$/);
+    expect(findSpy).not.toHaveBeenCalled();
+    expect(elapsedMs).toBeLessThan(500);
+    // Only the 8 distinct resolved assets plus the chapter itself create blobs
+    expect(blobCounter).toBe(9);
+
+    book.destroy();
+  });
+});

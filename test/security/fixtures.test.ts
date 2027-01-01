@@ -23,6 +23,7 @@ import {
   createIframeSrcdocEpub,
   createInlineScriptEpub,
   createJavascriptLinkEpub,
+  createLargeManifestHrefLookupEpub,
   createLocalHeaderMismatchEpub,
   createMalformedOpfPrefixEpub,
   createNestedOpfManifestEpub,
@@ -299,6 +300,16 @@ describe('offline adversarial EPUB fixture generator', () => {
     const nestedManifestOpf = readEntryText(nestedManifestEpub, 'OEBPS/content.opf');
     expect(nestedManifestOpf).toContain('<manifest>'.repeat(200));
     expect(nestedManifestOpf).toContain('<x/>'.repeat(100));
+
+    const largeManifestEpub = createLargeManifestHrefLookupEpub();
+    expect(validateZipArchive(largeManifestEpub).ok).toBe(true);
+    expect(largeManifestEpub.equals(createLargeManifestHrefLookupEpub())).toBe(true);
+    const largeManifestOpf = readEntryText(largeManifestEpub, 'OEBPS/content.opf');
+    expect(largeManifestOpf).toContain('id="a0" href="assets/item-0.png"');
+    expect(largeManifestOpf).toContain('id="a3999" href="assets/item-3999.png"');
+    const largeManifestChapter = readEntryText(largeManifestEpub, 'OEBPS/chapter1.xhtml');
+    expect(largeManifestChapter).toContain('src="assets/item-3999.png"');
+    expect(largeManifestChapter).toContain('src="assets/missing-0.png"');
 
     const svgDataUriRedosEpub = createSvgDataUriRedosEpub();
     expect(validateZipArchive(svgDataUriRedosEpub).ok).toBe(true);

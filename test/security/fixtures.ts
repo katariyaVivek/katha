@@ -2508,6 +2508,63 @@ export function createNestedOpfManifestEpub(nestingDepth = 200, dummyElements = 
 }
 
 /**
+ * SEC-03 fixture: structurally valid EPUB staying within ARCHIVE_LIMITS.maxManifestItems
+ * with thousands of OPF manifest items and thousands of relative chapter references to
+ * exercise O(1) href indexing instead of O(M * R) linear manifest scans.
+ */
+export function createLargeManifestHrefLookupEpub(
+  manifestItemCount = 4_000,
+  referenceCount = 4_000,
+): Buffer {
+  const extraCount = Math.max(1, Math.min(manifestItemCount, ARCHIVE_LIMITS.maxManifestItems - 2));
+  const manifestLines: string[] = [];
+  for (let i = 0; i < extraCount; i++) {
+    manifestLines.push(`<item id="a${i}" href="assets/item-${i}.png" media-type="image/png"/>`);
+  }
+
+  const lastIndex = extraCount - 1;
+  const imgRefs: string[] = [];
+  for (let i = 0; i < referenceCount; i++) {
+    const target = i % 10 === 0 ? `assets/missing-${i}.png` : `assets/item-${lastIndex - (i % Math.min(extraCount, 16))}.png`;
+    imgRefs.push(`<img src="${target}" alt=""/>`);
+  }
+
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Large Manifest Href Lookup Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    ${manifestLines.join('\n    ')}
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+
+  const chapter = wrapChapterXhtml(
+    '',
+    `<h1>Chapter 1</h1><p>Large manifest href lookup fixture.</p><div>${imgRefs.join('')}</div>`,
+  );
+
+  const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+    { name: `OEBPS/assets/item-${lastIndex}.png`, data: tinyPng, method: ZIP_METHOD_STORE },
+  ]);
+}
+
+/**
  * SEC-03 fixture: structurally valid minimal EPUB whose chapter contains `<img src>`
  * attributes with comma-less `data:image/svg+xml` payloads repeating semicolons and
  * semicolon-space pairs targeting exponential backtracking in `SVG_DATA_URI_REGEX`.
@@ -3085,6 +3142,13 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Deeply nested OPF <manifest> wrappers around dummy elements targeting O(M * K) DOM traversal blowup',
     expectArchiveValid: true,
     build: () => createNestedOpfManifestEpub(),
+  },
+  {
+    id: 'large-manifest-href-lookup',
+    invariantId: 'SEC-03',
+    threatCategory: 'Large OPF manifest with thousands of relative chapter references targeting O(M * R) linear href lookup scans',
+    expectArchiveValid: true,
+    build: () => createLargeManifestHrefLookupEpub(),
   },
   {
     id: 'svg-data-uri-redos',
