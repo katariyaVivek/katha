@@ -10,6 +10,7 @@ import {
   canonicalizeTitle,
   FEMALE_GIVEN_NAMES,
   FUNCTION_STOPWORDS,
+  GENERIC_DEMOGRAPHIC_NOUNS,
   GENERIC_ROLE_NOUNS,
   getDiminutiveEquivalents,
   GIVEN_NAME_COMPATIBLE_TITLES,
@@ -34,12 +35,14 @@ export interface ClusterSnapshot {
   readonly offset: number;
   readonly speakerName: string;
   readonly gender: InferredGender;
+  readonly isDemographicRole: boolean;
 }
 
 export interface ClusterCausalInfo {
   readonly id: string | null;
   readonly promotedAtOffset: number;
   readonly snapshots: readonly ClusterSnapshot[];
+  readonly isDemographicRole: boolean;
 }
 
 export interface CharacterMentionRecord {
@@ -1629,14 +1632,45 @@ function getEffectiveClusterGender(cluster: CharacterCluster): InferredGender {
   return 'unknown';
 }
 
+function isLowercaseDemographicRoleCluster(cluster: CharacterCluster): boolean {
+  if (
+    cluster.rolePhrases.size === 0 ||
+    cluster.givens.size > 0 ||
+    cluster.surnames.size > 0 ||
+    cluster.singleWords.size > 0
+  ) {
+    return false;
+  }
+  const hasCapitalizedRole = Array.from(cluster.surfaceCounts.values()).some(
+    (entry) => entry.isRolePhrase && entry.display.length > 4 && UPPER_START_RE.test(entry.display.slice(4)),
+  );
+  if (hasCapitalizedRole) {
+    return false;
+  }
+  for (const phrase of cluster.rolePhrases) {
+    const words = phrase.trim().toLowerCase().split(/\s+/);
+    const head = words[words.length - 1] ?? '';
+    if (!GENERIC_DEMOGRAPHIC_NOUNS.has(head)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 function recordClusterSnapshot(cluster: CharacterCluster, offset: number): void {
   const speakerName = chooseClusterMainName(cluster);
   const gender = getEffectiveClusterGender(cluster);
+  const isDemographicRole = isLowercaseDemographicRoleCluster(cluster);
   const last = cluster.snapshots[cluster.snapshots.length - 1];
-  if (last && last.speakerName === speakerName && last.gender === gender) {
+  if (
+    last &&
+    last.speakerName === speakerName &&
+    last.gender === gender &&
+    last.isDemographicRole === isDemographicRole
+  ) {
     return;
   }
-  cluster.snapshots.push({ offset, speakerName, gender });
+  cluster.snapshots.push({ offset, speakerName, gender, isDemographicRole });
 }
 
 function isKnownGivenWord(word: string | null): boolean {
@@ -2985,18 +3019,21 @@ function reconcileSplitClusters(
         const nameAfter = chooseClusterMainName(keep);
         if (nameAfter !== nameBefore) {
           const newGender = getEffectiveClusterGender(keep);
+          const newIsDemographicRole = isLowercaseDemographicRoleCluster(keep);
           const cutoffIdx = keep.snapshots.findIndex((s) => s.offset >= snapOffset);
           if (cutoffIdx >= 0) {
             keep.snapshots.splice(cutoffIdx, keep.snapshots.length - cutoffIdx, {
               offset: snapOffset,
               speakerName: nameAfter,
               gender: newGender,
+              isDemographicRole: newIsDemographicRole,
             });
           } else {
             keep.snapshots.push({
               offset: snapOffset,
               speakerName: nameAfter,
               gender: newGender,
+              isDemographicRole: newIsDemographicRole,
             });
           }
         }
@@ -4222,6 +4259,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       id: c.promoted ? c.id : null,
       promotedAtOffset: c.promoted ? c.promotedAtOffset : Number.POSITIVE_INFINITY,
       snapshots: c.snapshots,
+      isDemographicRole: isLowercaseDemographicRoleCluster(c),
     };
   });
 

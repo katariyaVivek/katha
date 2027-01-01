@@ -727,4 +727,86 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('prefers matching-gender named scene speakers over promoted lowercase demographic clusters with strict prefix invariance', () => {
+    const segments = [
+      'Miss Clara Vance and Mr. Julian Novak stood beside the harbor lantern. Miss Clara Vance adjusted her coat while Mr. Julian Novak checked the timetable.\n\n',
+      '"The ferry is late," said the old gentleman.\n\n',
+      '"We can wait under the awning," replied the girl.\n\n',
+      '"The wind is rising," said the old gentleman.\n\n',
+      '"Then bring the lamp closer," the girl murmured.\n\n',
+      '"I have the matches here," answered the old gentleman.\n\n',
+      '"Good, light it quickly," said the girl.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    // Confirm both lowercase demographic phrases were actually promoted as clusters
+    expect(fullResult.characters.some((c) => c.mainName.toLowerCase() === 'the old gentleman')).toBe(true);
+    expect(fullResult.characters.some((c) => c.mainName.toLowerCase() === 'the girl')).toBe(true);
+
+    expect(fullResult.quotations).toHaveLength(6);
+    // All male demographic tags resolve to Mr. Julian Novak instead of "the old gentleman"
+    expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[4]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    // All female demographic tags resolve to Miss Clara Vance instead of "the girl"
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[5]!.characterId!)!).has('miss clara vance')).toBe(true);
+
+    // Strict no-spoiler prefix invariance across every segment boundary
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
+
+  it('falls back to promoted lowercase demographic clusters when no matching-gender named speaker is in the scene, with strict prefix invariance', () => {
+    const segments = [
+      'Miss Clara Vance entered the quiet library and Miss Clara Vance set down her ledger.\n\n',
+      '"Mind the damp flagstones," said the old man.\n\n',
+      '"I will be careful," replied Miss Clara Vance.\n\n',
+      '"The shutters are bolted for the night," said the old man.\n\n',
+      'CHAPTER II\n\n',
+      'Mr. Julian Novak knocked at the door and Mr. Julian Novak waited on the step. "Is Miss Clara Vance at home?" asked Mr. Julian Novak.\n\n',
+      '"No, sir, she left an hour ago," replied the girl.\n\n',
+      '"Tell her I called," said Mr. Julian Novak.\n\n',
+      '"I certainly will," answered the girl.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(7);
+    // Scene 1: no named male character exists; once promoted (2nd mention), "the old man" receives the quote
+    expect(fullResult.quotations[0]!.characterId).toBeNull();
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('miss clara vance')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[2]!.characterId!)!).has('the old man')).toBe(true);
+    // Scene 2 (after CHAPTER II): Miss Clara Vance is only mentioned inside quotes, not present in the scene;
+    // once promoted (2nd mention), "the girl" receives the quote instead of Miss Clara Vance
+    expect(allNamesOf(fullById.get(fullResult.quotations[3]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    expect(fullResult.quotations[4]!.characterId).toBeNull();
+    expect(allNamesOf(fullById.get(fullResult.quotations[5]!.characterId!)!).has('mr. julian novak')).toBe(true);
+    expect(allNamesOf(fullById.get(fullResult.quotations[6]!.characterId!)!).has('the girl')).toBe(true);
+
+    // Strict no-spoiler prefix invariance across every segment boundary
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
 });

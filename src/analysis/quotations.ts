@@ -35,6 +35,7 @@ interface CausalCharacterState {
   readonly id: string;
   readonly speakerName: string;
   readonly gender: InferredGender;
+  readonly isDemographicRole: boolean;
 }
 
 type AddresseePronoun = 'him' | 'her' | 'me';
@@ -104,6 +105,9 @@ interface ExplicitTagMatch {
   readonly speakerClusterIndex: number | null;
   readonly speakerPronoun: 'he' | 'she' | 'i' | null;
   readonly speakerIsDemographic?: boolean;
+  readonly speakerIsBlockedDemographic?: boolean;
+  readonly demographicClusterIndex?: number;
+  readonly demographicHeadNoun?: string;
   readonly speakerEvidenceEnd?: number;
   readonly addresseeClusterIndex: number | null;
   readonly addresseePronoun: AddresseePronoun | null;
@@ -231,6 +235,7 @@ function getCausalClusterState(
     id: cluster.id,
     speakerName: snap.speakerName,
     gender: snap.gender,
+    isDemographicRole: snap.isDemographicRole,
   };
 }
 
@@ -926,6 +931,30 @@ function hasDemographicPostModifier(items: readonly ClauseItem[], nounIdx: numbe
   );
 }
 
+function isBlockedDemographicForward(items: readonly ClauseItem[], startIdx: number): boolean {
+  const first = items[startIdx];
+  if (!first || first.kind !== 'word' || first.lower !== 'the') return false;
+  let cursor = startIdx + 1;
+  let adjCount = 0;
+  let hasContrastive = false;
+  while (cursor < items.length && adjCount < 2) {
+    const candidate = items[cursor]!;
+    if (candidate.kind === 'word' && (ROLE_ADJECTIVES.has(candidate.lower) || CONTRASTIVE_DEMOGRAPHIC_ADJECTIVES.has(candidate.lower))) {
+      if (CONTRASTIVE_DEMOGRAPHIC_ADJECTIVES.has(candidate.lower)) {
+        hasContrastive = true;
+      }
+      cursor += 1;
+      adjCount += 1;
+    } else {
+      break;
+    }
+  }
+  const nounItem = items[cursor];
+  if (!nounItem || nounItem.kind !== 'word') return false;
+  if (!GENERIC_DEMOGRAPHIC_NOUNS.has(nounItem.lower)) return false;
+  return hasContrastive || hasDemographicPostModifier(items, cursor);
+}
+
 function matchDemographicForward(
   items: readonly ClauseItem[],
   startIdx: number,
@@ -1001,6 +1030,42 @@ function matchDemographicText(raw: string): 'he' | 'she' | null {
   return gender === 'male' ? 'he' : 'she';
 }
 
+function extractDemographicHeadNoun(raw: string): string | null {
+  const words = raw.trim().toLowerCase().split(/\s+/);
+  if (words.length < 2 || words.length > 4 || words[0] !== 'the') return null;
+  const head = words[words.length - 1]!;
+  return GENERIC_DEMOGRAPHIC_NOUNS.has(head) ? head : null;
+}
+
+function hasRecentIndefiniteDemographicIntro(
+  text: string,
+  headNoun: string,
+  quoteStart: number,
+  maxLookback = 1200,
+): boolean {
+  const lookbackStart = Math.max(0, quoteStart - maxLookback);
+  let slice = text.slice(lookbackStart, quoteStart);
+  const sceneBreakMatch = SCENE_BREAK_RE.exec(slice);
+  if (sceneBreakMatch) {
+    let lastBreakEnd = sceneBreakMatch.index + sceneBreakMatch[0].length;
+    const globalRe = new RegExp(SCENE_BREAK_RE.source, 'g');
+    let m: RegExpExecArray | null = globalRe.exec(slice);
+    while (m !== null) {
+      lastBreakEnd = m.index + m[0].length;
+      m = globalRe.exec(slice);
+    }
+    slice = slice.slice(lastBreakEnd);
+  }
+  // Strip quoted spans so predicate nominals inside dialogue ("He is a good man") do not count as introductions
+  slice = slice.replace(/["\u201C][^"\u201D]*["\u201D]/g, ' ');
+  // Exclude copular predicate nominals describing an already-known person ("she was a girl", "like a man")
+  const introRe = new RegExp(
+    `(?<!\\b(?:he|she|it|who|as|like)\\s+(?:(?:is|was|were|be|been|being|became|become|seemed)\\s+)?)\\b(?:a|an)\\s+(?:[a-z]+\\s+){0,2}${headNoun}\\b`,
+    'i',
+  );
+  return introRe.test(slice);
+}
+
 /**
  * Parses an explicit speech-verb tag from a tokenized clause.
  * Handles both normal (`SUBJECT VERB`) and inverted (`VERB SUBJECT`) orders,
@@ -1033,7 +1098,7 @@ function parseExplicitTagFromItems(
     // Pass 1: Non-inverted SUBJECT ... VERB (search backward from vIdx within the same clause)
     let subjMention: number | null = null;
     let subjPronoun: 'he' | 'she' | 'i' | null = null;
-    let demoSubj: { readonly pronoun: 'he' | 'she'; readonly end: number } | null = null;
+    let demoSubj: { readonly pronoun: 'he' | 'she'; readonly end: number; readonly clusterIndex?: number; readonly headNoun?: string } | null = null;
     let commaDepth = 0;
 
     for (let j = vIdx - 1; j >= 0; j -= 1) {
@@ -1052,7 +1117,25 @@ function parseExplicitTagFromItems(
         break;
       }
       if (isSubjectEligibleMention(cur, j, items, clusters, windowEnd)) {
-        subjMention = (cur as Extract<ClauseItem, { kind: 'mention' }>).clusterIndex;
+        const mentionItem = cur as Extract<ClauseItem, { kind: 'mention' }>;
+        const causalState = getCausalClusterState(clusters, mentionItem.clusterIndex, windowEnd);
+        if (causalState !== null && causalState.isDemographicRole && !hasDemographicPostModifier(items, j)) {
+          const rawDemo = text.slice(mentionItem.start, mentionItem.end);
+          const demoPronoun = matchDemographicText(rawDemo);
+          if (demoPronoun !== null) {
+            if (demoSubj === null) {
+              const headNoun = extractDemographicHeadNoun(rawDemo);
+              demoSubj = {
+                pronoun: demoPronoun,
+                end: mentionItem.end,
+                clusterIndex: mentionItem.clusterIndex,
+                ...(headNoun !== null ? { headNoun } : {}),
+              };
+            }
+            continue;
+          }
+        }
+        subjMention = mentionItem.clusterIndex;
         break;
       }
       if (
@@ -1096,11 +1179,19 @@ function parseExplicitTagFromItems(
     }
 
     if (demoSubj !== null && demographicFallback === null) {
-      const addressee = extractAddresseeFromClause(items, vIdx, null, clusters, windowEnd);
+      const addressee = extractAddresseeFromClause(
+        items,
+        vIdx,
+        demoSubj.clusterIndex ?? null,
+        clusters,
+        windowEnd,
+      );
       demographicFallback = {
         speakerClusterIndex: null,
         speakerPronoun: demoSubj.pronoun,
         speakerIsDemographic: true,
+        ...(demoSubj.clusterIndex !== undefined ? { demographicClusterIndex: demoSubj.clusterIndex } : {}),
+        ...(demoSubj.headNoun !== undefined ? { demographicHeadNoun: demoSubj.headNoun } : {}),
         speakerEvidenceEnd: demoSubj.end,
         addresseeClusterIndex: addressee.clusterIndex,
         addresseePronoun: addressee.pronoun,
@@ -1125,7 +1216,8 @@ function parseExplicitTagFromItems(
         break;
       }
       if (cur.kind === 'mention' && !cur.isPossessive) {
-        if (getCausalClusterState(clusters, cur.clusterIndex, windowEnd) !== null) {
+        const causalState = getCausalClusterState(clusters, cur.clusterIndex, windowEnd);
+        if (causalState !== null && !causalState.isDemographicRole) {
           const addressee = extractAddresseeFromClause(items, vIdx, cur.clusterIndex, clusters, windowEnd);
           return {
             speakerClusterIndex: cur.clusterIndex,
@@ -1138,13 +1230,23 @@ function parseExplicitTagFromItems(
           };
         }
         if (demographicFallback === null && !hasDemographicPostModifier(items, j)) {
-          const demoPronoun = matchDemographicText(text.slice(cur.start, cur.end));
+          const rawDemo = text.slice(cur.start, cur.end);
+          const demoPronoun = matchDemographicText(rawDemo);
           if (demoPronoun !== null) {
-            const addressee = extractAddresseeFromClause(items, vIdx, null, clusters, windowEnd);
+            const headNoun = extractDemographicHeadNoun(rawDemo);
+            const addressee = extractAddresseeFromClause(
+              items,
+              vIdx,
+              causalState !== null ? cur.clusterIndex : null,
+              clusters,
+              windowEnd,
+            );
             demographicFallback = {
               speakerClusterIndex: null,
               speakerPronoun: demoPronoun,
               speakerIsDemographic: true,
+              ...(causalState !== null ? { demographicClusterIndex: cur.clusterIndex } : {}),
+              ...(headNoun !== null ? { demographicHeadNoun: headNoun } : {}),
               speakerEvidenceEnd: cur.end,
               addresseeClusterIndex: addressee.clusterIndex,
               addresseePronoun: addressee.pronoun,
@@ -1152,7 +1254,51 @@ function parseExplicitTagFromItems(
               ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
               isReplyVerb: verbItem.isReplyVerb,
             };
+            break;
           }
+        }
+        if (causalState !== null) {
+          const addressee = extractAddresseeFromClause(items, vIdx, cur.clusterIndex, clusters, windowEnd);
+          return {
+            speakerClusterIndex: cur.clusterIndex,
+            speakerPronoun: null,
+            addresseeClusterIndex: addressee.clusterIndex,
+            addresseePronoun: addressee.pronoun,
+            ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
+            ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
+            isReplyVerb: verbItem.isReplyVerb,
+          };
+        }
+        if (
+          demographicFallback === null &&
+          (() => {
+            const words = text.slice(cur.start, cur.end).trim().toLowerCase().split(/\s+/);
+            if (words.length < 2 || words.length > 4 || words[0] !== 'the') return false;
+            const head = words[words.length - 1]!;
+            if (!GENERIC_DEMOGRAPHIC_NOUNS.has(head)) return false;
+            let hasContrastive = false;
+            for (let wi = 1; wi < words.length - 1; wi += 1) {
+              const w = words[wi]!;
+              if (CONTRASTIVE_DEMOGRAPHIC_ADJECTIVES.has(w)) {
+                hasContrastive = true;
+              } else if (!ROLE_ADJECTIVES.has(w)) {
+                return false;
+              }
+            }
+            return hasContrastive || hasDemographicPostModifier(items, j);
+          })()
+        ) {
+          const addressee = extractAddresseeFromClause(items, vIdx, null, clusters, windowEnd);
+          demographicFallback = {
+            speakerClusterIndex: null,
+            speakerPronoun: null,
+            speakerIsBlockedDemographic: true,
+            addresseeClusterIndex: addressee.clusterIndex,
+            addresseePronoun: addressee.pronoun,
+            ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
+            ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
+            isReplyVerb: verbItem.isReplyVerb,
+          };
         }
         break;
       }
@@ -1177,6 +1323,18 @@ function parseExplicitTagFromItems(
             speakerPronoun: demo.pronoun,
             speakerIsDemographic: true,
             speakerEvidenceEnd: demo.end,
+            addresseeClusterIndex: addressee.clusterIndex,
+            addresseePronoun: addressee.pronoun,
+            ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
+            ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
+            isReplyVerb: verbItem.isReplyVerb,
+          };
+        } else if (demo === null && demographicFallback === null && isBlockedDemographicForward(items, j)) {
+          const addressee = extractAddresseeFromClause(items, vIdx, null, clusters, windowEnd);
+          demographicFallback = {
+            speakerClusterIndex: null,
+            speakerPronoun: null,
+            speakerIsBlockedDemographic: true,
             addresseeClusterIndex: addressee.clusterIndex,
             addresseePronoun: addressee.pronoun,
             ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
@@ -1433,14 +1591,17 @@ function resolveThirdPersonPronoun(
   mentions: readonly CharacterMentionRecord[],
   clusters: readonly ClusterCausalInfo[],
   windowEnd: number,
+  options?: { readonly excludeDemographicRoles?: boolean },
 ): number | null {
   const desiredGender: InferredGender = pronoun === 'he' ? 'male' : 'female';
+  const excludeDemographicRoles = options?.excludeDemographicRoles === true;
 
   function fitsGender(cIdx: number): 'exact' | 'unknown' | 'mismatch' {
     const state = getCausalClusterState(clusters, cIdx, windowEnd);
     if (!state) return 'mismatch';
+    if (excludeDemographicRoles && state.isDemographicRole) return 'mismatch';
     if (state.gender === desiredGender) return 'exact';
-    if (state.gender === 'unknown') return 'unknown';
+    if (state.gender === 'unknown' && !excludeDemographicRoles) return 'unknown';
     return 'mismatch';
   }
 
@@ -1629,13 +1790,24 @@ function resolveThirdPersonPronoun(
   // 4. General recency search backward from quoteStart:
   //    strictly prefer narrative mentions (!insideQuotes) with exact gender match over dialogue-internal mentions
   const searchEndIdx = lowerBoundMentions(mentions, quoteStart);
-  const maxExactWindow = 2500;
+  const maxExactWindow = excludeDemographicRoles ? 800 : 2500;
   const maxUnknownWindow = 600;
+  let sceneFloor = Math.max(0, quoteStart - maxExactWindow);
+  if (excludeDemographicRoles) {
+    const windowSlice = text.slice(sceneFloor, quoteStart);
+    const globalBreakRe = new RegExp(SCENE_BREAK_RE.source, 'g');
+    let bm: RegExpExecArray | null = globalBreakRe.exec(windowSlice);
+    while (bm !== null) {
+      sceneFloor = Math.max(sceneFloor, Math.max(0, quoteStart - maxExactWindow) + bm.index + bm[0].length);
+      bm = globalBreakRe.exec(windowSlice);
+    }
+  }
   let fallbackQuoteExact: number | null = null;
   let fallbackUnknown: number | null = null;
 
   for (let i = searchEndIdx - 1; i >= 0; i -= 1) {
     const m = mentions[i]!;
+    if (m.end < sceneFloor) break;
     const dist = quoteStart - m.end;
     if (dist > maxExactWindow) break;
     if (vocativeSet.has(m.clusterIndex)) continue;
@@ -1643,7 +1815,7 @@ function resolveThirdPersonPronoun(
     const fit = fitsGender(m.clusterIndex);
     if (fit === 'exact') {
       if (m.insideQuotes) {
-        if (fallbackQuoteExact === null && dist <= 800) {
+        if (!excludeDemographicRoles && fallbackQuoteExact === null && dist <= 800) {
           fallbackQuoteExact = m.clusterIndex;
         }
         continue;
@@ -2168,11 +2340,14 @@ export function attributeQuotationsWithPairs(
     let votedAddresseeForNarrator = false;
     let explicitPronoun: 'he' | 'she' | 'i' | null = null;
     let explicitPronounIsDemographic = false;
+    let explicitBlockedDemographic = false;
+    let demographicFallbackCluster: number | null = null;
+    let demographicFallbackHeadNoun: string | null = null;
+    let demographicFallbackEvidenceOffset: number | null = null;
     let demographicIsReplyTag = false;
     let preBeatPronoun: 'he' | 'she' | 'i' | null = null;
     let isFirstPersonTurn = false;
     let attributedBySceneBootstrap = false;
-    let attributedByDemographic = false;
     let isReplyTag = false;
     let postItemsCache: ClauseItem[] | null = null;
     let preItemsCache: ClauseItem[] | null = null;
@@ -2201,17 +2376,25 @@ export function attributeQuotationsWithPairs(
               attributionConfidence = 'high';
               explicitPronoun = null;
               explicitPronounIsDemographic = false;
+              demographicFallbackCluster = null;
             } else if (tag.speakerPronoun !== null) {
               if (tag.speakerIsDemographic) {
                 if (explicitPronoun === null) {
                   explicitPronoun = tag.speakerPronoun;
                   explicitPronounIsDemographic = true;
                   demographicIsReplyTag = tag.isReplyVerb;
+                  demographicFallbackCluster = tag.demographicClusterIndex ?? null;
+                  demographicFallbackHeadNoun = tag.demographicHeadNoun ?? null;
                 }
                 continue;
               }
               explicitPronoun = tag.speakerPronoun;
               explicitPronounIsDemographic = false;
+              demographicFallbackCluster = null;
+              demographicFallbackHeadNoun = null;
+            } else if (tag.speakerIsBlockedDemographic) {
+              explicitBlockedDemographic = true;
+              continue;
             }
             if (tag.addresseePronoun === 'me') {
               addressedToMe = true;
@@ -2249,6 +2432,7 @@ export function attributeQuotationsWithPairs(
           attributionConfidence = 'high';
           explicitPronoun = null;
           explicitPronounIsDemographic = false;
+          demographicFallbackCluster = null;
           const spItem = postItemsCache.find(
             (it) => it.kind === 'mention' && it.clusterIndex === tag.speakerClusterIndex,
           );
@@ -2259,15 +2443,27 @@ export function attributeQuotationsWithPairs(
               explicitPronoun = tag.speakerPronoun;
               explicitPronounIsDemographic = true;
               demographicIsReplyTag = tag.isReplyVerb;
+              demographicFallbackCluster = tag.demographicClusterIndex ?? null;
+              demographicFallbackHeadNoun = tag.demographicHeadNoun ?? null;
+              if (tag.demographicClusterIndex !== undefined) {
+                const spItem = postItemsCache.find(
+                  (it) => it.kind === 'mention' && it.clusterIndex === tag.demographicClusterIndex,
+                );
+                demographicFallbackEvidenceOffset = spItem?.start ?? postStart;
+              }
             }
           } else {
             explicitPronoun = tag.speakerPronoun;
             explicitPronounIsDemographic = false;
+            demographicFallbackCluster = null;
+            demographicFallbackHeadNoun = null;
             const prItem = postItemsCache.find(
               (it) => it.kind === 'pronoun' && it.pronoun === tag.speakerPronoun,
             );
             speakerEvidenceOffset = Math.max(speakerEvidenceOffset, prItem?.start ?? postStart);
           }
+        } else if (tag.speakerIsBlockedDemographic) {
+          explicitBlockedDemographic = true;
         }
         if (!explicitPronounIsDemographic) {
           if (tag.addresseePronoun === 'me') {
@@ -2327,12 +2523,20 @@ export function attributeQuotationsWithPairs(
           attributionConfidence = 'high';
           explicitPronoun = null;
           explicitPronounIsDemographic = false;
+          demographicFallbackCluster = null;
         } else if (tag.speakerPronoun !== null) {
           explicitPronoun = tag.speakerPronoun;
           explicitPronounIsDemographic = tag.speakerIsDemographic === true;
           if (explicitPronounIsDemographic) {
             demographicIsReplyTag = tag.isReplyVerb;
+            demographicFallbackCluster = tag.demographicClusterIndex ?? null;
+            demographicFallbackHeadNoun = tag.demographicHeadNoun ?? null;
+          } else {
+            demographicFallbackCluster = null;
+            demographicFallbackHeadNoun = null;
           }
+        } else if (tag.speakerIsBlockedDemographic) {
+          explicitBlockedDemographic = true;
         }
         if (!explicitPronounIsDemographic) {
           if (tag.addresseePronoun === 'me') {
@@ -2441,13 +2645,16 @@ export function attributeQuotationsWithPairs(
     }
 
     // 5. Same-paragraph action beat (before or after quote) when no explicit speech verb was found
-    if (attributedCluster === null && (explicitPronoun === null || explicitPronounIsDemographic)) {
+    if (attributedCluster === null && !explicitBlockedDemographic && (explicitPronoun === null || explicitPronounIsDemographic)) {
       let beatPronoun: 'he' | 'she' | 'i' | null = null;
       if (preEnd > preStart) {
         preItemsCache ??= tokenizeClause(text, preStart, preEnd, mentions);
         const beat = parseActionBeat(preItemsCache, true, vocativeSet, clusters, windowEnd);
         if (beat) {
-          if (beat.speakerClusterIndex !== null) {
+          if (
+            beat.speakerClusterIndex !== null &&
+            !(explicitPronounIsDemographic && getCausalClusterState(clusters, beat.speakerClusterIndex, windowEnd)?.isDemographicRole)
+          ) {
             attributedCluster = beat.speakerClusterIndex;
             attributionConfidence = 'medium';
           } else if (beat.speakerPronoun !== null) {
@@ -2468,7 +2675,7 @@ export function attributeQuotationsWithPairs(
           }
         }
       }
-      if (attributedCluster === null && beatPronoun === null && windowEnd > postStart) {
+      if (attributedCluster === null && beatPronoun === null && !explicitPronounIsDemographic && windowEnd > postStart) {
         postItemsCache ??= tokenizeClause(text, postStart, windowEnd, mentions);
         const beat = parseActionBeat(postItemsCache, false, vocativeSet, clusters, windowEnd);
         if (beat) {
@@ -2557,9 +2764,83 @@ export function attributeQuotationsWithPairs(
       }
     }
 
+    const tryResolveDemographicTag = (): void => {
+      if (
+        attributedCluster !== null ||
+        isFirstPersonTurn ||
+        !explicitPronounIsDemographic ||
+        (explicitPronoun !== 'he' && explicitPronoun !== 'she')
+      ) {
+        return;
+      }
+      const preferPromotedDemographic =
+        demographicFallbackCluster !== null &&
+        !vocativeSet.has(demographicFallbackCluster) &&
+        getCausalClusterState(clusters, demographicFallbackCluster, windowEnd) !== null &&
+        (lastSpeaker === demographicFallbackCluster ||
+          (activePair !== null &&
+            (activePair[0] === demographicFallbackCluster || activePair[1] === demographicFallbackCluster)) ||
+          (demographicFallbackHeadNoun !== null &&
+            hasRecentIndefiniteDemographicIntro(text, demographicFallbackHeadNoun, firstStart)));
+
+      if (preferPromotedDemographic) {
+        attributedCluster = demographicFallbackCluster;
+        attributionConfidence = 'high';
+        if (demographicFallbackEvidenceOffset !== null) {
+          speakerEvidenceOffset = Math.max(speakerEvidenceOffset, demographicFallbackEvidenceOffset);
+        }
+        return;
+      }
+
+      const excludedForDemographic = new Set<number>(vocativeSet);
+      if (detectedAddressee !== null && detectedAddresseeIsDirectExplicit) {
+        excludedForDemographic.add(detectedAddressee);
+      }
+      if (
+        !sameParagraphAsPrev &&
+        closeToPrev &&
+        demographicIsReplyTag &&
+        lastSpeaker !== null &&
+        lastSpeaker !== NARRATOR_SENTINEL
+      ) {
+        excludedForDemographic.add(lastSpeaker);
+      }
+      const resolvedDemographic = resolveThirdPersonPronoun(
+        text,
+        explicitPronoun,
+        firstStart,
+        minPrevQuoteBoundary,
+        sameParagraphAsPrev,
+        closeToPrev,
+        lastSpeaker,
+        lastAddressee,
+        activePair,
+        excludedForDemographic,
+        mentions,
+        clusters,
+        windowEnd,
+        { excludeDemographicRoles: true },
+      );
+      if (resolvedDemographic !== null) {
+        attributedCluster = resolvedDemographic;
+        attributionConfidence = 'low';
+      } else if (
+        demographicFallbackCluster !== null &&
+        !vocativeSet.has(demographicFallbackCluster) &&
+        getCausalClusterState(clusters, demographicFallbackCluster, windowEnd) !== null
+      ) {
+        attributedCluster = demographicFallbackCluster;
+        attributionConfidence = 'high';
+        if (demographicFallbackEvidenceOffset !== null) {
+          speakerEvidenceOffset = Math.max(speakerEvidenceOffset, demographicFallbackEvidenceOffset);
+        }
+      }
+    };
+
     // 6. Turn-taking in two-person exchanges and same-paragraph continuation
     if (
       attributedCluster === null &&
+      !explicitBlockedDemographic &&
       (explicitPronoun === null || explicitPronounIsDemographic) &&
       !isFirstPersonTurn
     ) {
@@ -2641,8 +2922,15 @@ export function attributeQuotationsWithPairs(
             attributionConfidence = 'low';
           }
         }
+
+        // 6d. Gendered demographic dialogue tag ("said the old man", "replied the girl")
+        // runs before 6b turn-active-pair and 6c turn-scene-bootstrap, restricting antecedents
+        // to non-demographic clusters and falling back to the promoted demographic cluster only
+        // when no matching-gender named speaker exists in the causal scene window.
+        tryResolveDemographicTag();
+
         // 6b. Active two-person exchange alternation (including alternation with narrator sentinel)
-        else if (activePair !== null && lastSpeaker !== null) {
+        if (attributedCluster === null && !isFirstPersonTurn && activePair !== null && lastSpeaker !== null) {
           const other: number | null =
             activePair[0] === lastSpeaker
               ? activePair[1]
@@ -2662,6 +2950,8 @@ export function attributeQuotationsWithPairs(
         }
         // 6c. Bootstrap two-person exchange from a unique other character present in the immediate scene
         else if (
+          attributedCluster === null &&
+          !isFirstPersonTurn &&
           !suppressMultiPartyPair &&
           lastSpeaker !== null &&
           lastSpeaker !== NARRATOR_SENTINEL
@@ -2696,47 +2986,8 @@ export function attributeQuotationsWithPairs(
       }
     }
 
-    // 6d. Unpromoted gendered demographic dialogue tag ("said the old man", "replied the girl")
-    // resolved via strictly causal gendered anaphora when no named tag, beat, or turn-taking matched.
-    if (
-      attributedCluster === null &&
-      !isFirstPersonTurn &&
-      explicitPronounIsDemographic &&
-      (explicitPronoun === 'he' || explicitPronoun === 'she')
-    ) {
-      const excludedForDemographic = new Set<number>(vocativeSet);
-      if (detectedAddressee !== null && detectedAddresseeIsDirectExplicit) {
-        excludedForDemographic.add(detectedAddressee);
-      }
-      if (
-        !sameParagraphAsPrev &&
-        closeToPrev &&
-        demographicIsReplyTag &&
-        lastSpeaker !== null &&
-        lastSpeaker !== NARRATOR_SENTINEL
-      ) {
-        excludedForDemographic.add(lastSpeaker);
-      }
-      attributedCluster = resolveThirdPersonPronoun(
-        text,
-        explicitPronoun,
-        firstStart,
-        minPrevQuoteBoundary,
-        sameParagraphAsPrev,
-        closeToPrev,
-        lastSpeaker,
-        lastAddressee,
-        activePair,
-        excludedForDemographic,
-        mentions,
-        clusters,
-        windowEnd,
-      );
-      if (attributedCluster !== null) {
-        attributionConfidence = 'low';
-        attributedByDemographic = true;
-      }
-    }
+    // 6d (non-adjacent / scene-opening). Gendered demographic dialogue tag when not in a close turn exchange.
+    tryResolveDemographicTag();
 
     // Resolve final causal character state
     const resolvedState: CausalCharacterState | null =
@@ -2747,7 +2998,7 @@ export function attributeQuotationsWithPairs(
     let resolvedTurnPrimaryAddressee: number | null = null;
     let effectiveLastAddressee: number | null = detectedAddressee;
 
-    if (resolvedState !== null && !attributedByDemographic) {
+    if (resolvedState !== null) {
       // Supplement addressee detection from surrounding post/pre-quote clauses even when
       // speaker attribution succeeded in an earlier step (e.g. `Clara turned to Julian. "Wait," she said.`).
       let extraAddressee: number | null = detectedAddressee;
@@ -3291,13 +3542,6 @@ export function attributeQuotationsWithPairs(
       }
       lastSpeaker = resolvedState.clusterIndex;
       lastSpeakerWasBootstrap = attributedBySceneBootstrap;
-    } else if (resolvedState !== null && attributedByDemographic) {
-      results[origIdx] = {
-        quoteId: q.id,
-        speaker: resolvedState.speakerName,
-        characterId: resolvedState.id,
-        confidence: 'low',
-      };
     } else {
       results[origIdx] = {
         quoteId: q.id,
