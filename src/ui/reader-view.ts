@@ -933,7 +933,8 @@ export function createReaderView(
     if (wasMainChromeHidden && !chromeHidden) {
       suppressRelocateAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     }
-    chromeToggleButton.hidden = root.hidden || (!chromeHidden && !isPaginated);
+    const hasOpenModalDialog = footnoteOpen || externalLinkOpen || illustrationOpen;
+    chromeToggleButton.hidden = root.hidden || hasOpenModalDialog || (!chromeHidden && !isPaginated);
     chromeToggleButton.setAttribute('aria-pressed', String(effectiveHidden));
     chromeToggleButton.textContent = effectiveHidden ? 'Show controls' : 'Hide controls';
   };
@@ -1629,6 +1630,7 @@ export function createReaderView(
     externalLinkOpen = false;
     externalLinkDialog.hide();
     root.classList.remove('has-external-link-open');
+    syncChromeVisibility();
     if (options?.restoreFocus) {
       const restored = previous?.restoreFocus() ?? false;
       if (!restored) {
@@ -1651,6 +1653,7 @@ export function createReaderView(
     externalLinkDialog.show(link);
     root.classList.add('has-external-link-open');
     mobileChrome.showChrome();
+    syncChromeVisibility();
     externalLinkDialog.focus();
   };
 
@@ -1676,6 +1679,7 @@ export function createReaderView(
     footnoteOpen = false;
     footnoteDialog.hide();
     root.classList.remove('has-footnote-open');
+    syncChromeVisibility();
     if (options?.restoreFocus) {
       const restored = previous?.restoreFocus() ?? false;
       if (!restored) {
@@ -1698,6 +1702,7 @@ export function createReaderView(
     footnoteDialog.show(footnote);
     root.classList.add('has-footnote-open');
     mobileChrome.showChrome();
+    syncChromeVisibility();
     footnoteDialog.focus();
   };
 
@@ -1723,6 +1728,7 @@ export function createReaderView(
     illustrationOpen = false;
     illustrationDialog.hide();
     root.classList.remove('has-illustration-open');
+    syncChromeVisibility();
     if (options?.restoreFocus) {
       const canFocusPrevious =
         previousFocus &&
@@ -1758,6 +1764,7 @@ export function createReaderView(
     illustrationDialog.show(payload);
     root.classList.add('has-illustration-open');
     mobileChrome.showChrome();
+    syncChromeVisibility();
     illustrationDialog.focus();
   };
 

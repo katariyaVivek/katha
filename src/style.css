@@ -3669,6 +3669,8 @@ foliate-fxl.katha-foliate-view {
 }
 
 .footnote-dialog {
+  position: relative;
+  z-index: 35;
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
@@ -3750,6 +3752,8 @@ foliate-fxl.katha-foliate-view {
 }
 
 .external-link-dialog {
+  position: relative;
+  z-index: 35;
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
@@ -3767,7 +3771,7 @@ foliate-fxl.katha-foliate-view {
 
 .illustration-dialog {
   position: relative;
-  z-index: 2;
+  z-index: 35;
   display: flex;
   flex-direction: column;
   flex: 0 1 auto;
