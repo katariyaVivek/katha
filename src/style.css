@@ -3298,10 +3298,9 @@ main#app:focus-visible {
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .whos-who-map-node {
@@ -3324,10 +3323,19 @@ main#app:focus-visible {
   border-radius: var(--radius-pill);
   font-size: var(--text-xs);
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.whos-who-map-edge-label-pill > span,
+.whos-who-map-node-pill > span,
+.whos-who-family-svg-heading > span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .whos-who-map-node.is-active .whos-who-map-node-pill {
@@ -3533,10 +3541,9 @@ main#app:focus-visible {
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .whos-who-family-edge-line {
@@ -4957,21 +4964,21 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 
   .read-aloud-bar {
     flex: 0 0 auto;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     max-width: 100%;
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scroll-padding-inline: 0.5rem;
+    overflow-x: visible;
     gap: var(--space-1) var(--space-2);
-    margin-bottom: var(--space-1);
+    margin-bottom: 0;
     padding: var(--space-1) var(--space-2);
   }
 
   .read-aloud-bar-group,
   .read-aloud-bar-field {
-    flex: 0 0 auto;
-    flex-wrap: nowrap;
-    white-space: nowrap;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
     gap: var(--space-1);
   }
 
@@ -4984,10 +4991,16 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 
   .read-aloud-bar-checkbox {
     min-height: 2.25rem;
+    font-size: var(--text-sm);
   }
 
   .read-aloud-bar-select {
     max-width: min(14rem, 100%);
+    min-width: 0;
+  }
+
+  #read-aloud-voice {
+    width: 8rem;
   }
 
   .read-aloud-bar-label {
@@ -5275,6 +5288,21 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .reader-toolbar {
     margin-bottom: 0;
     padding: 0 0 0;
+  }
+
+  .read-aloud-bar {
+    gap: 0.125rem var(--space-2);
+    padding: 0.125rem var(--space-2);
+  }
+
+  .read-aloud-bar .button,
+  .read-aloud-bar .select-control {
+    min-height: 1.75rem;
+    padding: 0.125rem var(--space-2);
+  }
+
+  .read-aloud-bar-checkbox {
+    min-height: 1.75rem;
   }
 
   .reader-footer {
