@@ -2712,11 +2712,10 @@ describe("Who's who panel", () => {
     expect(collectText(aiEdges[0]!)).toContain('(AI)');
 
     const famBadges = findElementsByTag(famList, 'SPAN').filter((s) => s.className === 'ai-badge');
-    // 2 AI members (AI character + AI merge) + 1 AI family link
+    // 2 AI members (non-link, with sr-only) + 1 AI family link (decorative)
     expect(famBadges).toHaveLength(3);
     expect(famBadges.some((b) => collectText(b).includes('AI-generated character'))).toBe(true);
     expect(famBadges.some((b) => collectText(b).includes('AI-generated character merge'))).toBe(true);
-    expect(famBadges.some((b) => collectText(b).includes('AI-generated family link'))).toBe(true);
 
     const famLinkAnchor = findElementsByTag(famList, 'A')[0]!;
     expect(famLinkAnchor.attributes['aria-label']).toContain('(AI-generated)');
@@ -2724,6 +2723,11 @@ describe("Who's who panel", () => {
       (li) => li.className === 'whos-who-relation-item',
     )!;
     expect(famLinkItem.dataset.aiSource).toBe('ai');
+    const famLinkBadge = findElementsByTag(famLinkItem, 'SPAN').find((s) => s.className === 'ai-badge')!;
+    expect(famLinkBadge.attributes['aria-hidden']).toBe('true');
+    expect(famLinkBadge.dataset.aiOrigin).toBe('true');
+    expect(collectText(famLinkBadge)).toBe('AI');
+    expect(findElementsByTag(famLinkBadge, 'SPAN').filter((s) => s.className === 'sr-only')).toHaveLength(0);
 
     // 3. Timeline view: start with rule-only timeline, then update with AI provenance -> timelineSig must re-render
     panel.setActiveTab('timeline');
@@ -2785,9 +2789,12 @@ describe("Who's who panel", () => {
       (s) => s.className === 'ai-badge',
     );
     expect(timelineBadges).toHaveLength(3);
-    expect(timelineBadges.some((b) => collectText(b).includes('AI-generated character'))).toBe(true);
-    expect(timelineBadges.some((b) => collectText(b).includes('AI-generated character merge'))).toBe(true);
-    expect(timelineBadges.some((b) => collectText(b).includes('AI-generated speaker attribution'))).toBe(true);
+    for (const badge of timelineBadges) {
+      expect(badge.attributes['aria-hidden']).toBe('true');
+      expect(badge.dataset.aiOrigin).toBe('true');
+      expect(collectText(badge)).toBe('AI');
+      expect(findElementsByTag(badge, 'SPAN').filter((s) => s.className === 'sr-only')).toHaveLength(0);
+    }
 
     const timelineLinks = findElementsByTag(timelineListEl, 'A');
     const c1FirstLink = timelineLinks.find(
@@ -2818,6 +2825,182 @@ describe("Who's who panel", () => {
     const eventLi = timelineItems[5]!;
     expect(eventLi.dataset.aiSource).toBeUndefined();
     expect(findElementsByTag(eventLi, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
+  });
+
+  it('marks link-adjacent AI badges as decorative across List, Map, Family, and Timeline while keeping sr-only text on non-link badges', () => {
+    const dom = installStubDom();
+    const panel = createWhosWhoPanel({
+      onSelectAppearance: vi.fn(),
+      onSelectRelation: vi.fn(),
+      onSelectPassage: vi.fn(),
+    });
+    panel.setHidden(false);
+
+    const passage = { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1: Harbor' };
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'c1',
+        mainName: 'Mr. Henry Vance',
+        aliases: [],
+        firstAppearanceOffset: 0,
+        lastAppearanceOffset: 40,
+        mentionCount: 3,
+        source: 'ai',
+        descriptionSoFar: 'Stands watch beside the harbor lantern.',
+        descriptionSource: 'ai',
+        firstAppearance: passage,
+        lastAppearance: passage,
+        relations: [
+          {
+            targetCharacterId: 'c2',
+            targetName: 'Clara Vance',
+            kind: 'explicit',
+            label: 'father of',
+            count: 1,
+            evidenceOffset: 30,
+            source: 'ai',
+            passage,
+          },
+          {
+            targetCharacterId: 'c3',
+            targetName: 'Owen Vance',
+            kind: 'explicit',
+            label: 'travels with',
+            count: 2,
+            evidenceOffset: 35,
+            source: 'rules',
+            passage,
+          },
+        ],
+      },
+      {
+        id: 'c2',
+        mainName: 'Clara Vance',
+        aliases: ['Miss Vance'],
+        firstAppearanceOffset: 20,
+        lastAppearanceOffset: 60,
+        mentionCount: 4,
+        aiMergedFrom: ['Miss Vance'],
+        firstAppearance: passage,
+        lastAppearance: passage,
+      },
+      {
+        id: 'c3',
+        mainName: 'Owen Vance',
+        aliases: [],
+        firstAppearanceOffset: 25,
+        lastAppearanceOffset: 65,
+        mentionCount: 2,
+        firstAppearance: passage,
+        lastAppearance: passage,
+      },
+    ];
+
+    panel.setCharacters(characters);
+    panel.setTimeline?.({
+      chapters: [
+        {
+          sectionIndex: 0,
+          sectionTitle: 'Chapter 1: Harbor',
+          firstAppearances: [
+            { characterId: 'c1', name: 'Mr. Henry Vance', passage, source: 'ai' },
+            { characterId: 'c3', name: 'Owen Vance', passage, source: 'rules' },
+          ],
+          mainSpeakers: [
+            { characterId: 'c1', name: 'Mr. Henry Vance', quoteCount: 2, passage, hasAiAttribution: true },
+            { characterId: 'c3', name: 'Owen Vance', quoteCount: 1, passage, source: 'rules' },
+          ],
+          events: [
+            { text: 'Clara Vance arrived at the harbor gate.', passage },
+          ],
+        },
+      ],
+    });
+
+    const assertDecorativeLinkItem = (li: StubElement) => {
+      const anchor = findElementsByTag(li, 'A')[0]!;
+      expect(anchor.attributes['aria-label']).toContain('(AI-generated)');
+      const badges = findElementsByTag(li, 'SPAN').filter((s) => s.className === 'ai-badge');
+      expect(badges).toHaveLength(1);
+      const badge = badges[0]!;
+      expect(badge.attributes['aria-hidden']).toBe('true');
+      expect(badge.dataset.aiOrigin).toBe('true');
+      expect(collectText(badge)).toBe('AI');
+      expect(findElementsByTag(badge, 'SPAN').filter((s) => s.className === 'sr-only')).toHaveLength(0);
+    };
+
+    const assertSrOnlyBadge = (badge: StubElement, expectedSrText: string) => {
+      expect(badge.attributes['aria-hidden']).toBeUndefined();
+      expect(badge.dataset.aiOrigin).toBe('true');
+      const srSpans = findElementsByTag(badge, 'SPAN').filter((s) => s.className === 'sr-only');
+      expect(srSpans).toHaveLength(1);
+      expect(collectText(srSpans[0]!)).toBe(expectedSrText);
+    };
+
+    // 1. List view: relation link badge is decorative; name-row & description badges keep sr-only
+    panel.setActiveTab('list');
+    const listEl = panel.list as unknown as StubElement;
+    const listRelItems = findElementsByTag(listEl, 'LI').filter((li) => li.className === 'whos-who-relation-item');
+    expect(listRelItems).toHaveLength(2);
+    assertDecorativeLinkItem(listRelItems[0]!);
+    expect(findElementsByTag(listRelItems[1]!, 'A')[0]!.attributes['aria-label']).not.toContain('(AI-generated)');
+    expect(findElementsByTag(listRelItems[1]!, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+
+    const listNameRow = findElementsByTag(listEl, 'DIV').find((d) => d.className === 'whos-who-name-row')!;
+    const listNameBadge = findElementsByTag(listNameRow, 'SPAN').find((s) => s.className === 'ai-badge')!;
+    assertSrOnlyBadge(listNameBadge, 'AI-generated character');
+
+    const listDesc = findElementsByTag(listEl, 'P').find((p) => p.className === 'whos-who-description')!;
+    const listDescBadge = findElementsByTag(listDesc, 'SPAN').find((s) => s.className === 'ai-badge')!;
+    assertSrOnlyBadge(listDescBadge, 'AI-generated description');
+
+    // 2. Map view: relation link badge is decorative; character name-row badge keeps sr-only
+    panel.setActiveTab('map');
+    const mapListEl = panel.mapList as unknown as StubElement;
+    const mapRelItems = findElementsByTag(mapListEl, 'LI').filter((li) => li.className === 'whos-who-relation-item');
+    expect(mapRelItems).toHaveLength(2);
+    assertDecorativeLinkItem(mapRelItems[0]!);
+    expect(findElementsByTag(mapRelItems[1]!, 'A')[0]!.attributes['aria-label']).not.toContain('(AI-generated)');
+    expect(findElementsByTag(mapRelItems[1]!, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+
+    const mapNameRow = findElementsByTag(mapListEl, 'DIV').find((d) => d.className === 'whos-who-name-row')!;
+    const mapNameBadge = findElementsByTag(mapNameRow, 'SPAN').find((s) => s.className === 'ai-badge')!;
+    assertSrOnlyBadge(mapNameBadge, 'AI-generated character');
+
+    // 3. Family view: family link badge is decorative; non-AI family link has no badge; member name badges keep sr-only
+    panel.setActiveTab('family');
+    const famListEl = panel.familyList as unknown as StubElement;
+    const famRelItems = findElementsByTag(famListEl, 'LI').filter((li) => li.className === 'whos-who-relation-item');
+    const aiFamRelItems = famRelItems.filter((li) => li.dataset.aiSource === 'ai');
+    const nonAiFamRelItems = famRelItems.filter((li) => li.dataset.aiSource !== 'ai');
+    expect(aiFamRelItems).toHaveLength(1);
+    expect(nonAiFamRelItems.length).toBeGreaterThanOrEqual(1);
+    assertDecorativeLinkItem(aiFamRelItems[0]!);
+    for (const nonAiLi of nonAiFamRelItems) {
+      expect(findElementsByTag(nonAiLi, 'A')[0]!.attributes['aria-label']).not.toContain('(AI-generated)');
+      expect(findElementsByTag(nonAiLi, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+    }
+
+    const famMembersP = findElementsByTag(famListEl, 'P').find((p) => p.className === 'whos-who-family-members')!;
+    const famMemberBadges = findElementsByTag(famMembersP, 'SPAN').filter((s) => s.className === 'ai-badge');
+    expect(famMemberBadges).toHaveLength(2);
+    assertSrOnlyBadge(famMemberBadges[0]!, 'AI-generated character');
+    assertSrOnlyBadge(famMemberBadges[1]!, 'AI-generated character merge');
+
+    // 4 & 5. Timeline view: first-appearance and main-speaker link badges are decorative
+    panel.setActiveTab('timeline');
+    const timelineListEl = panel.timelineList as unknown as StubElement;
+    const timelineItems = findElementsByTag(timelineListEl, 'LI').filter(
+      (li) => li.className === 'whos-who-relation-item',
+    );
+    expect(timelineItems).toHaveLength(5);
+    assertDecorativeLinkItem(timelineItems[0]!); // AI first appearance
+    expect(findElementsByTag(timelineItems[1]!, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+    assertDecorativeLinkItem(timelineItems[2]!); // AI main speaker
+    expect(findElementsByTag(timelineItems[3]!, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
+    expect(findElementsByTag(timelineItems[4]!, 'SPAN').filter((s) => s.className === 'ai-badge')).toHaveLength(0);
 
     expect(dom.wasInnerHtmlAssigned()).toBe(false);
   });
