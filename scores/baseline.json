@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.665105,
+    "value": 0.665643,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.659133,
+    "value": 0.659721,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -48,11 +48,11 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.380626,
+    "value": 0.380929,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.365203,
+    "value": 0.365556,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
@@ -60,11 +60,11 @@
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.490959,
+    "value": 0.491211,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.479707,
+    "value": 0.480011,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
@@ -72,11 +72,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.496844,
+    "value": 0.49855,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.506657,
+    "value": 0.508532,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -112,7 +112,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
-    "value": 0.767946,
+    "value": 0.780322,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
