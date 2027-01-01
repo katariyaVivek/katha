@@ -3298,10 +3298,9 @@ main#app:focus-visible {
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .whos-who-map-node {
@@ -3324,10 +3323,19 @@ main#app:focus-visible {
   border-radius: var(--radius-pill);
   font-size: var(--text-xs);
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
+}
+
+.whos-who-map-edge-label-pill > span,
+.whos-who-map-node-pill > span,
+.whos-who-family-svg-heading > span {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .whos-who-map-node.is-active .whos-who-map-node-pill {
@@ -3533,10 +3541,9 @@ main#app:focus-visible {
   border-radius: var(--radius-sm);
   font-size: var(--text-xs);
   font-weight: 600;
-  line-height: 1;
+  line-height: 1.2;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .whos-who-family-edge-line {
