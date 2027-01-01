@@ -829,7 +829,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           const thumb = document.createElement('img');
           thumb.className = 'whos-who-illustrations-thumb';
           thumb.src = url;
-          thumb.alt = ill.altText;
+          thumb.alt = '';
           itemLi.append(thumb);
         }
 

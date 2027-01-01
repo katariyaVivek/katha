@@ -1828,7 +1828,103 @@ describe("Who's who panel", () => {
     expect(imgs).toHaveLength(1);
     const imgEl = imgs[0] as unknown as { src?: string; alt?: string };
     expect(imgEl.src).toBe('blob:gallery-1');
-    expect(imgEl.alt).toBe('Valid PNG harbor pier.');
+    expect(imgEl.alt).toBe('');
+  });
+
+  it('uses decorative empty alt text on saved illustration thumbnails while keeping the visible caption', () => {
+    installStubDom();
+    class StubBlob {
+      readonly parts: unknown[];
+      readonly type: string;
+      constructor(parts: unknown[], options?: { type?: string }) {
+        this.parts = parts;
+        this.type = options?.type ?? '';
+      }
+    }
+    vi.stubGlobal('Blob', StubBlob);
+    const createObjectUrlMock = vi.fn(() => 'blob:decorative-thumb-1');
+    const revokeObjectUrlMock = vi.fn();
+    vi.stubGlobal('URL', {
+      createObjectURL: createObjectUrlMock,
+      revokeObjectURL: revokeObjectUrlMock,
+    });
+
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const description =
+      'Lantern light over the foggy stone pier with Captain Rowan and Clara Vance watching the moored skiff.';
+
+    panel.setIllustrations?.([
+      {
+        id: 'ill-decorative-1',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1: Fog at the Pier',
+        altText: description,
+        passage: 'Captain Rowan stood at the weathered stone pier.',
+        promptUsed: 'Book illustration: Harbor pier',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: pngBytes.slice().buffer,
+        characterOffset: 10,
+        source: 'ai',
+        createdAt: 1000,
+      },
+      {
+        id: 'ill-empty-alt',
+        bookId: 'book-1',
+        sectionIndex: 0,
+        sectionTitle: 'Chapter 1: Fog at the Pier',
+        altText: '',
+        passage: 'A brass lantern glowed above the moored skiff.',
+        promptUsed: 'Book illustration: Lantern',
+        provider: 'openai',
+        model: 'gpt-image-1',
+        mimeType: 'image/png',
+        imageData: pngBytes.slice().buffer,
+        characterOffset: 20,
+        source: 'ai',
+        createdAt: 2000,
+      },
+    ]);
+
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
+    const illustrationsList = panel.illustrationsList as unknown as StubElement;
+    const thumbs = findElementsByTag(illustrationsList, 'IMG').filter((img) =>
+      img.className.includes('whos-who-illustrations-thumb'),
+    );
+    expect(thumbs).toHaveLength(2);
+    for (const thumb of thumbs) {
+      expect((thumb as unknown as { alt?: string }).alt).toBe('');
+    }
+
+    const captions = findElementsByTag(illustrationsList, 'P').filter((p) =>
+      p.className.includes('whos-who-illustrations-caption'),
+    );
+    expect(captions).toHaveLength(2);
+    expect(collectText(captions[0]!)).toBe(description);
+    expect(collectText(captions[1]!)).toBe('');
+
+    const badges = findElementsByTag(illustrationsList, 'SPAN').filter((span) =>
+      span.className.includes('whos-who-illustrations-badge'),
+    );
+    expect(badges).toHaveLength(2);
+    expect(badges[0]!.textContent).toBe('AI-made');
+
+    const buttons = findElementsByTag(illustrationsList, 'BUTTON');
+    const fallbackViewBtn = buttons.find(
+      (b) =>
+        b.className.includes('whos-who-illustrations-view-button') &&
+        b.attributes['aria-label'] === 'View scene illustration 2 from Chapter 1: Fog at the Pier',
+    );
+    const fallbackRemoveBtn = buttons.find(
+      (b) =>
+        b.className.includes('whos-who-illustrations-remove-button') &&
+        b.attributes['aria-label'] === 'Remove scene illustration 2 from Chapter 1: Fog at the Pier',
+    );
+    expect(fallbackViewBtn).toBeDefined();
+    expect(fallbackRemoveBtn).toBeDefined();
   });
 
   it('announces AI offline and error fallback states via polite live region on #whos-who-ai-status without innerHTML', () => {
