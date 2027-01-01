@@ -1827,4 +1827,51 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
 
     offlineGuard.assertNoBlockedRequests();
   });
+
+  test('saved illustration thumbnail uses decorative empty alt text so caption is announced once without axe violations', async ({
+    page,
+    offlineGuard,
+  }, testInfo) => {
+    await routeOpenAiSuccess(page);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openSampleBook(page);
+    await enableIllustrationsInSettings(page);
+
+    const dialog = page.locator('#illustration-dialog');
+    await clickIllustrateScene(page);
+    await expect(dialog).toBeVisible();
+
+    const editedAlt =
+      'Lantern light over the foggy stone pier with Captain Rowan and Clara Vance watching the quiet harbor skiff.';
+    await page.locator('#illustration-alt-input').fill(editedAlt);
+    await dialog.getByRole('button', { name: 'Save' }).click();
+    await expect(dialog).toBeHidden();
+
+    await page.getByRole('button', { name: "Who's who" }).click();
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await page.getByRole('tab', { name: 'Map' }).click();
+    await expect(page.locator('#whos-who-illustrations-list')).toBeVisible();
+
+    const thumb = page.locator('#whos-who-illustrations-list .whos-who-illustrations-thumb');
+    await expect(thumb).toHaveCount(1);
+    await expect(thumb).toHaveAttribute('alt', '');
+
+    const item = page.locator('#whos-who-illustrations-list .whos-who-illustrations-item').first();
+    await expect(item.locator('.whos-who-illustrations-caption')).toHaveText(editedAlt);
+
+    const itemSnapshot = await item.ariaSnapshot();
+    const captionOccurrences = itemSnapshot.split(editedAlt).length - 1;
+    expect(captionOccurrences).toBe(1);
+    expect(itemSnapshot).not.toContain(`img "${editedAlt}"`);
+
+    await checkAccessibility(page, testInfo, {
+      name: 'Saved illustration thumbnail decorative alt (Who\'s who Map tab)',
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+
+    offlineGuard.assertNoBlockedRequests();
+  });
 });
