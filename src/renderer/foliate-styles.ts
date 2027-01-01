@@ -14,6 +14,7 @@ interface ReaderThemePalette {
   readonly colorScheme: 'light' | 'dark';
   readonly background: string;
   readonly color: string;
+  readonly scrollbarThumb: string;
   readonly link: string;
   readonly visited: string;
   readonly highlightBg: string;
@@ -122,6 +123,7 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     colorScheme: 'light',
     background: '#f9f6f0',
     color: '#2c2824',
+    scrollbarThumb: '#857c72',
     link: '#0b4f8c',
     visited: '#5b2c6f',
     highlightBg: '#fef08a',
@@ -139,6 +141,7 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     colorScheme: 'light',
     background: '#f4ecd8',
     color: '#2c2115',
+    scrollbarThumb: '#7e6b52',
     link: '#0b4f8c',
     visited: '#5b2c6f',
     highlightBg: '#fde68a',
@@ -156,6 +159,7 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     colorScheme: 'dark',
     background: '#1b1917',
     color: '#e6e0d6',
+    scrollbarThumb: '#7f786e',
     link: '#9cc2ff',
     visited: '#d0b3ff',
     highlightBg: '#4a3700',
@@ -173,6 +177,7 @@ const READER_THEME_PALETTES: Readonly<Record<ReadingTheme, ReaderThemePalette>> 
     colorScheme: 'dark',
     background: '#000000',
     color: '#ffffff',
+    scrollbarThumb: '#ffffff',
     link: '#9cc2ff',
     visited: '#d0b3ff',
     highlightBg: '#ffea00',
@@ -609,6 +614,9 @@ export function buildReaderContentStyles(
 
   const palette = normalizedTheme ? READER_THEME_PALETTES[normalizedTheme] : null;
   const colorSchemeValue = palette ? palette.colorScheme : 'light dark';
+  const scrollbarColorValue = palette
+    ? `${palette.scrollbarThumb} ${palette.background}`
+    : '#857c72 #f9f6f0';
 
   const resolveHighlightRules = (
     isDark: boolean,
@@ -744,6 +752,10 @@ ${resolveHighlightRules(palette.colorScheme === 'dark', palette, true)}`
     : `${buildCharacterNameButtonThemeRules('rgba(140, 75, 0, 0.65)', '#8c4b00', '#8c4b00', false)}
 ${resolveHighlightRules(false, defaultLightHighlight, false)}
 @media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    scrollbar-color: #7f786e #1b1917;
+  }
   body {
     color: #e6e0d6;
   }
@@ -757,6 +769,10 @@ ${indentCssBlock(buildCharacterNameButtonThemeRules('rgba(251, 191, 36, 0.72)', 
   ${resolveHighlightRules(true, defaultDarkHighlight, true)}
 }
 @media (prefers-contrast: more) {
+  :root {
+    color-scheme: light;
+    scrollbar-color: #000000 #ffffff;
+  }
   html, body {
     color: #000000 !important;
     background-color: #ffffff !important;
@@ -778,6 +794,10 @@ ${indentCssBlock(buildCharacterNameButtonThemeRules('#000000', '#0000ee', '#0000
 ${prefersContrastLightHighlightRules}
 }
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    scrollbar-color: #ffffff #000000;
+  }
   html, body {
     color: #ffffff !important;
     background-color: #000000 !important;
@@ -801,6 +821,10 @@ ${prefersContrastDarkHighlightRules}
 
   const forcedColorsRules = palette
     ? `@media (forced-colors: active) {
+  :root {
+    color-scheme: light dark;
+    scrollbar-color: auto;
+  }
   html, body {
     color-scheme: light dark;
     color: CanvasText !important;
@@ -827,6 +851,10 @@ ${FORCED_COLORS_CHARACTER_NAME_RULE}
 ${forcedColorsHighlightRules}
 }`
     : `@media (forced-colors: active) {
+  :root {
+    color-scheme: light dark;
+    scrollbar-color: auto;
+  }
   body {
     color: CanvasText;
     background: Canvas;
@@ -850,6 +878,7 @@ ${forcedColorsHighlightRules}
   return `
 :root {
   color-scheme: ${colorSchemeValue};
+  scrollbar-color: ${scrollbarColorValue};
 }
 html, body {
   margin: 0;

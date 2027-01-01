@@ -126,6 +126,8 @@
   --reader-keyboard-inset: 0px;
   --hairline: color-mix(in srgb, var(--border) 28%, transparent);
 
+  color-scheme: light;
+  scrollbar-color: var(--border) var(--bg);
   font-family: var(--font-sans);
   font-size: var(--text-md);
   line-height: var(--leading-normal);
@@ -135,6 +137,7 @@
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
+    color-scheme: dark;
     --bg: #1b1917;
     --surface: #23201d;
     --surface-strong: #2d2925;
@@ -5701,6 +5704,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   :root:not([data-theme]),
   :root[data-theme='light'],
   :root[data-theme='sepia'] {
+    color-scheme: light;
     --border-width: 1.5px;
     --bg: #ffffff;
     --surface: #ffffff;
@@ -5742,6 +5746,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
 
   :root[data-theme='dark'] {
+    color-scheme: dark;
     --border-width: 1.5px;
     --bg: #000000;
     --surface: #000000;
@@ -5803,6 +5808,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 
 @media (prefers-contrast: more) and (prefers-color-scheme: dark) {
   :root:not([data-theme]) {
+    color-scheme: dark;
     --border-width: 1.5px;
     --bg: #000000;
     --surface: #000000;
@@ -5845,6 +5851,11 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 }
 
 @media (forced-colors: active) {
+  :root,
+  :root[data-theme] {
+    color-scheme: light dark;
+    scrollbar-color: auto;
+  }
   :focus-visible {
     outline: 2px solid Highlight;
     outline-offset: 3px;

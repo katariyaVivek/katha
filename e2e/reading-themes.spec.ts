@@ -1643,4 +1643,232 @@ p { color: #666666; }`;
       }
     }
   });
+
+  test('applies theme-matched scrollbar-color and color-scheme to reader scroll containers and panels, respecting prefers-contrast and forced-colors', async ({
+    browser,
+    page,
+    offlineGuard,
+  }) => {
+    const createScrollableEpub = (continuous = false): Buffer => {
+      const paragraphs = Array.from(
+        { length: 30 },
+        (_, i) =>
+          `<p>Paragraph ${i + 1}: Warm lantern light spilled across the cobblestones as the tide turned along the quay.</p>`,
+      ).join('\n');
+      const flowMeta = continuous ? '<meta property="rendition:flow">scrolled-continuous</meta>' : '';
+      return buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        {
+          name: 'META-INF/container.xml',
+          data: `<?xml version="1.0" encoding="UTF-8"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`,
+          method: ZIP_METHOD_DEFLATE,
+        },
+        {
+          name: 'OEBPS/content.opf',
+          data: `<?xml version="1.0" encoding="UTF-8"?><package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:identifier id="bookid">urn:uuid:77777777-1111-4222-8333-${continuous ? 'dddddddddddd' : 'eeeeeeeeeeee'}</dc:identifier><dc:title>Scrollbar Tide</dc:title><dc:creator>Clara North</dc:creator><dc:language>en</dc:language><meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>${flowMeta}</metadata><manifest><item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/><item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/><item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="ch1"/><itemref idref="ch2"/></spine></package>`,
+          method: ZIP_METHOD_DEFLATE,
+        },
+        {
+          name: 'OEBPS/nav.xhtml',
+          data: `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/ops" lang="en"><head><title>Nav</title></head><body><nav epub:type="toc"><h1>Contents</h1><ol><li><a href="chapter1.xhtml">Chapter 1</a></li><li><a href="chapter2.xhtml">Chapter 2</a></li></ol></nav></body></html>`,
+          method: ZIP_METHOD_DEFLATE,
+        },
+        {
+          name: 'OEBPS/chapter1.xhtml',
+          data: `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>Chapter 1</title></head><body><h1>Chapter 1: Tide</h1>${paragraphs}</body></html>`,
+          method: ZIP_METHOD_DEFLATE,
+        },
+        {
+          name: 'OEBPS/chapter2.xhtml',
+          data: `<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml" lang="en"><head><title>Chapter 2</title></head><body><h1>Chapter 2: Harbor</h1>${paragraphs}</body></html>`,
+          method: ZIP_METHOD_DEFLATE,
+        },
+      ]);
+    };
+
+    const readContainerScrollbar = async (frame: Frame) =>
+      frame.evaluate(() => {
+        const container = window.frameElement?.closest('#container');
+        const containerStyle = container ? getComputedStyle(container) : null;
+        const iframeStyle = getComputedStyle(document.documentElement);
+        return {
+          hasContainer: container !== null,
+          hostTag: (container?.getRootNode() as ShadowRoot | undefined)?.host?.tagName ?? '',
+          scrollable: container ? container.scrollHeight > container.clientHeight : false,
+          containerScrollbarColor: containerStyle?.scrollbarColor ?? '',
+          containerScrollbarWidth: containerStyle?.scrollbarWidth ?? '',
+          containerColorScheme: containerStyle?.colorScheme ?? '',
+          iframeScrollbarColor: iframeStyle.scrollbarColor,
+          iframeScrollbarWidth: iframeStyle.scrollbarWidth,
+          iframeColorScheme: iframeStyle.colorScheme,
+        };
+      });
+
+    const expectedByTheme = [
+      {
+        theme: 'light' as const,
+        colorScheme: 'light',
+        scrollbarColor: 'rgb(133, 124, 114) rgb(249, 246, 240)',
+      },
+      {
+        theme: 'sepia' as const,
+        colorScheme: 'light',
+        scrollbarColor: 'rgb(126, 107, 82) rgb(244, 236, 216)',
+      },
+      {
+        theme: 'dark' as const,
+        colorScheme: 'dark',
+        scrollbarColor: 'rgb(127, 120, 110) rgb(27, 25, 23)',
+      },
+      {
+        theme: 'high-contrast' as const,
+        colorScheme: 'dark',
+        scrollbarColor: 'rgb(255, 255, 255) rgb(0, 0, 0)',
+      },
+    ];
+
+    // 1. Scrolled mode (foliate-paginator) across all themes + scrollable settings panel
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'scrollbar-tide.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createScrollableEpub(false),
+    });
+    await expect(page.getByRole('heading', { level: 1, name: 'Scrollbar Tide' })).toBeVisible();
+    const scrolledFrame = await waitForChapterFrameWithText(page, 'Paragraph 1: Warm lantern light');
+
+    await openReadingSettings(page);
+    const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+    const themeSelect = settingsPanel.getByLabel('Theme', { exact: true });
+
+    for (const expected of expectedByTheme) {
+      await themeSelect.selectOption(expected.theme);
+      await expect(page.locator('html')).toHaveAttribute('data-theme', expected.theme);
+
+      await expect
+        .poll(() => readContainerScrollbar(scrolledFrame), {
+          message: `Expected ${expected.theme} scrollbar styles on foliate-paginator #container and iframe`,
+        })
+        .toEqual({
+          hasContainer: true,
+          hostTag: 'FOLIATE-PAGINATOR',
+          scrollable: true,
+          containerScrollbarColor: expected.scrollbarColor,
+          containerScrollbarWidth: 'auto',
+          containerColorScheme: expected.colorScheme,
+          iframeScrollbarColor: expected.scrollbarColor,
+          iframeScrollbarWidth: 'auto',
+          iframeColorScheme: expected.colorScheme,
+        });
+
+      const panelStyles = await settingsPanel.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          scrollbarColor: cs.scrollbarColor,
+          scrollbarWidth: cs.scrollbarWidth,
+          colorScheme: cs.colorScheme,
+        };
+      });
+      expect(panelStyles.scrollbarColor).toBe(expected.scrollbarColor);
+      expect(panelStyles.scrollbarColor).not.toBe('auto');
+      expect(panelStyles.scrollbarWidth).toBe('auto');
+      expect(panelStyles.colorScheme).toBe(expected.colorScheme);
+    }
+
+    offlineGuard.assertNoBlockedRequests();
+
+    // 2. Continuous mode (foliate-roll) inherits active theme scrollbar styles
+    {
+      const rollContext = await browser.newContext();
+      const rollGuard = await installOfflineGuard(rollContext);
+      const rollPage = await rollContext.newPage();
+      try {
+        await rollPage.goto('/');
+        await rollPage.locator('#epub-file-input').setInputFiles({
+          name: 'scrollbar-tide-continuous.epub',
+          mimeType: 'application/epub+zip',
+          buffer: createScrollableEpub(true),
+        });
+        await expect(rollPage.getByRole('heading', { level: 1, name: 'Scrollbar Tide' })).toBeVisible();
+        const rollFrame = await waitForChapterFrameWithText(rollPage, 'Paragraph 1: Warm lantern light');
+
+        await openReadingSettings(rollPage);
+        await rollPage.getByLabel('Theme', { exact: true }).selectOption('sepia');
+        await expect(rollPage.locator('html')).toHaveAttribute('data-theme', 'sepia');
+        await expect
+          .poll(() => readContainerScrollbar(rollFrame), {
+            message: 'Expected sepia scrollbar styles on foliate-roll #container',
+          })
+          .toEqual({
+            hasContainer: true,
+            hostTag: 'FOLIATE-ROLL',
+            scrollable: true,
+            containerScrollbarColor: 'rgb(126, 107, 82) rgb(244, 236, 216)',
+            containerScrollbarWidth: 'auto',
+            containerColorScheme: 'light',
+            iframeScrollbarColor: 'rgb(126, 107, 82) rgb(244, 236, 216)',
+            iframeScrollbarWidth: 'auto',
+            iframeColorScheme: 'light',
+          });
+
+        rollGuard.assertNoBlockedRequests();
+      } finally {
+        await rollContext.close();
+      }
+    }
+
+    // 3. prefers-contrast: more (light & dark) and forced-colors: active
+    for (const scenario of [
+      {
+        label: 'prefers-contrast: more (light)',
+        media: { colorScheme: 'light' as const, contrast: 'more' as const, forcedColors: 'none' as const },
+        expectedColor: 'rgb(0, 0, 0) rgb(255, 255, 255)',
+        expectedScheme: 'light',
+      },
+      {
+        label: 'prefers-contrast: more (dark)',
+        media: { colorScheme: 'dark' as const, contrast: 'more' as const, forcedColors: 'none' as const },
+        expectedColor: 'rgb(255, 255, 255) rgb(0, 0, 0)',
+        expectedScheme: 'dark',
+      },
+      {
+        label: 'forced-colors: active',
+        media: { colorScheme: 'light' as const, contrast: 'no-preference' as const, forcedColors: 'active' as const },
+        expectedColor: 'auto',
+        expectedScheme: 'light dark',
+      },
+    ]) {
+      const context = await browser.newContext();
+      const guard = await installOfflineGuard(context);
+      const mediaPage = await context.newPage();
+      try {
+        await mediaPage.emulateMedia(scenario.media);
+        await mediaPage.goto('/');
+        await mediaPage.locator('#epub-file-input').setInputFiles({
+          name: 'scrollbar-media.epub',
+          mimeType: 'application/epub+zip',
+          buffer: createScrollableEpub(false),
+        });
+        await expect(mediaPage.getByRole('heading', { level: 1, name: 'Scrollbar Tide' })).toBeVisible();
+        const mediaFrame = await waitForChapterFrameWithText(mediaPage, 'Paragraph 1: Warm lantern light');
+
+        await expect
+          .poll(() => readContainerScrollbar(mediaFrame), {
+            message: `Expected ${scenario.label} scrollbar styles`,
+          })
+          .toMatchObject({
+            hasContainer: true,
+            containerScrollbarColor: scenario.expectedColor,
+            containerScrollbarWidth: 'auto',
+            containerColorScheme: scenario.expectedScheme,
+            iframeScrollbarColor: scenario.expectedColor,
+            iframeColorScheme: scenario.expectedScheme,
+          });
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
 });
