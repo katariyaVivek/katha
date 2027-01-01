@@ -24,6 +24,7 @@ import {
   createInlineScriptEpub,
   createJavascriptLinkEpub,
   createLargeManifestHrefLookupEpub,
+  createLoaderSrcsetXmlPiRedosEpub,
   createLocalHeaderMismatchEpub,
   createMalformedOpfPrefixEpub,
   createNestedOpfManifestEpub,
@@ -317,6 +318,14 @@ describe('offline adversarial EPUB fixture generator', () => {
     const svgRedosChapter = readEntryText(svgDataUriRedosEpub, 'OEBPS/chapter1.xhtml');
     expect(svgRedosChapter).toContain(`data:image/svg+xml${';'.repeat(100)}`);
     expect(svgRedosChapter).toContain(`data:image/svg+xml${'; '.repeat(100)}`);
+
+    const loaderRedosEpub = createLoaderSrcsetXmlPiRedosEpub();
+    expect(validateZipArchive(loaderRedosEpub).ok).toBe(true);
+    expect(loaderRedosEpub.equals(createLoaderSrcsetXmlPiRedosEpub())).toBe(true);
+    const loaderRedosChapter = readEntryText(loaderRedosEpub, 'OEBPS/chapter1.xhtml');
+    expect(loaderRedosChapter).toContain(`<?xml-stylesheet ${' '.repeat(100)}`);
+    expect(loaderRedosChapter).toContain('data-href="styles.css"?>');
+    expect(loaderRedosChapter).toContain(`srcset="${'a  '.repeat(10)}`);
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {

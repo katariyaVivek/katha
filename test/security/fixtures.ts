@@ -2400,6 +2400,53 @@ export function createCssUrlRedosEpub(spaceCount = 1_200, repeatCount = 1_000): 
 }
 
 /**
+ * SEC-03 fixture: structurally valid EPUB containing a 30 KB space-padded XML processing
+ * instruction and a 30 KB `srcset` attribute with repeated descriptor-less tokens targeting
+ * backtracking regexes in `Loader.loadReplaced`.
+ */
+export function createLoaderSrcsetXmlPiRedosEpub(spaceCount = 30_000, tokenCount = 10_000): Buffer {
+  const paddedPiData = `${' '.repeat(spaceCount)}data-href="styles.css"`;
+  const srcsetTokens = 'a  '.repeat(tokenCount).trimEnd();
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Loader srcset and XML PI ReDoS Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet ${paddedPiData}?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
+  <head>
+    <title>Chapter 1</title>
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <img src="a" srcset="${srcsetTokens}" alt="Loader srcset ReDoS fixture" />
+  </body>
+</html>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+  ]);
+}
+
+/**
  * SEC-02 fixture: structurally valid EPUB attempting to smuggle remote HTTPS URLs and
  * unsanitized `data:image/svg+xml` URIs through CSS `var()`, `env()`, and `attr()` dynamic
  * value substitution inside `image-set()`, `-webkit-image-set()`, `src()`, and `image()`
@@ -3156,5 +3203,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Comma-less data:image/svg+xml <img src> attributes with repeated semicolons and semicolon-space pairs targeting SVG_DATA_URI_REGEX backtracking',
     expectArchiveValid: true,
     build: () => createSvgDataUriRedosEpub(),
+  },
+  {
+    id: 'loader-srcset-xml-pi-redos',
+    invariantId: 'SEC-03',
+    threatCategory: '30 KB space-padded XML processing instruction and repeated-token srcset attribute targeting Loader.loadReplaced regex backtracking',
+    expectArchiveValid: true,
+    build: () => createLoaderSrcsetXmlPiRedosEpub(),
   },
 ];

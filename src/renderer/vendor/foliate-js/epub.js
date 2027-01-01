@@ -437,6 +437,166 @@ const scanCssUrls = str => {
     return matches
 }
 
+// Strict O(N) XML processing instruction pseudo-attribute scanner for standalone `href`
+const scanXmlPiHrefs = str => {
+    const matches = []
+    const len = str.length
+    let i = 0
+    while (i < len) {
+        while (i < len && isAsciiWhitespace(str.charCodeAt(i))) i++
+        if (i >= len) break
+
+        const nameStart = i
+        const atBoundary = nameStart === 0 || isAsciiWhitespace(str.charCodeAt(nameStart - 1))
+        while (i < len) {
+            const c = str.charCodeAt(i)
+            if (isAsciiWhitespace(c) || c === 0x3d || c === 0x22 || c === 0x27) break
+            i++
+        }
+        const nameEnd = i
+
+        if (nameEnd === nameStart) {
+            const c = str.charCodeAt(i)
+            if (c === 0x22 || c === 0x27) {
+                const close = str.indexOf(c === 0x22 ? '"' : "'", i + 1)
+                if (close === -1) break
+                i = close + 1
+            } else {
+                i++
+            }
+            continue
+        }
+
+        while (i < len && isAsciiWhitespace(str.charCodeAt(i))) i++
+        if (i >= len) break
+
+        if (str.charCodeAt(i) !== 0x3d) continue
+        i++ // consume '='
+
+        while (i < len && isAsciiWhitespace(str.charCodeAt(i))) i++
+        if (i >= len) break
+
+        const quoteCode = str.charCodeAt(i)
+        if (quoteCode !== 0x22 && quoteCode !== 0x27) {
+            while (i < len && !isAsciiWhitespace(str.charCodeAt(i))) i++
+            continue
+        }
+
+        const quoteChar = quoteCode === 0x22 ? '"' : "'"
+        const valueStart = i + 1
+        const valueEnd = str.indexOf(quoteChar, valueStart)
+        if (valueEnd === -1) break
+
+        if (atBoundary && nameEnd - nameStart === 4 && str.slice(nameStart, nameEnd) === 'href') {
+            matches.push({
+                start: valueStart,
+                end: valueEnd,
+                url: str.slice(valueStart, valueEnd),
+            })
+        }
+
+        i = valueEnd + 1
+    }
+    return matches
+}
+
+const replaceXmlPiHrefs = async (str, resolveHref) => {
+    if (!str) return str
+    const matches = scanXmlPiHrefs(str)
+    if (!matches.length) return str
+    let out = ''
+    let lastIndex = 0
+    for (const { start, end, url } of matches) {
+        const resolved = await resolveHref(url)
+        out += str.slice(lastIndex, start) + String(resolved)
+        lastIndex = end
+    }
+    return out + str.slice(lastIndex)
+}
+
+// Strict O(N) WHATWG HTML 4.8.4.2.1 srcset candidate URL scanner
+const scanSrcsetUrls = str => {
+    const matches = []
+    const len = str.length
+    let pos = 0
+
+    while (pos < len) {
+        // Splitting loop: skip leading ASCII whitespace and commas
+        while (pos < len && (str.charCodeAt(pos) === 0x2c || isAsciiWhitespace(str.charCodeAt(pos)))) {
+            pos++
+        }
+        if (pos >= len) break
+
+        // Collect URL as a sequence of non-ASCII-whitespace code points
+        const urlStart = pos
+        while (pos < len && !isAsciiWhitespace(str.charCodeAt(pos))) {
+            pos++
+        }
+        let urlEnd = pos
+
+        // If URL ends with U+002C COMMA, strip all trailing commas and end candidate with no descriptors
+        if (urlEnd > urlStart && str.charCodeAt(urlEnd - 1) === 0x2c) {
+            while (urlEnd > urlStart && str.charCodeAt(urlEnd - 1) === 0x2c) {
+                urlEnd--
+            }
+        } else {
+            // Descriptor tokenizer (WHATWG HTML 4.8.4.2.1):
+            // 0 = in-descriptor, 1 = in-parens, 2 = after-descriptor
+            while (pos < len && isAsciiWhitespace(str.charCodeAt(pos))) {
+                pos++
+            }
+            let state = 0
+            while (pos < len) {
+                const code = str.charCodeAt(pos)
+                if (state === 0) {
+                    if (isAsciiWhitespace(code)) {
+                        state = 2
+                    } else if (code === 0x2c) {
+                        pos++
+                        break
+                    } else if (code === 0x28) {
+                        state = 1
+                    }
+                } else if (state === 1) {
+                    if (code === 0x29) {
+                        state = 0
+                    }
+                } else {
+                    if (!isAsciiWhitespace(code)) {
+                        state = 0
+                        continue
+                    }
+                }
+                pos++
+            }
+        }
+
+        if (urlEnd > urlStart) {
+            matches.push({
+                start: urlStart,
+                end: urlEnd,
+                url: str.slice(urlStart, urlEnd),
+            })
+        }
+    }
+
+    return matches
+}
+
+const replaceSrcsetUrls = async (str, resolveHref) => {
+    if (!str) return str ?? ''
+    const matches = scanSrcsetUrls(str)
+    if (!matches.length) return str
+    let out = ''
+    let lastIndex = 0
+    for (const { start, end, url } of matches) {
+        const resolved = await resolveHref(url)
+        out += str.slice(lastIndex, start) + String(resolved)
+        lastIndex = end
+    }
+    return out + str.slice(lastIndex)
+}
+
 const regexEscape = str => str.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
 
 const tidy = obj => {
@@ -1447,15 +1607,17 @@ export class Loader {
             if ([MIME.XHTML, MIME.SVG].includes(parsedMediaType)) {
                 let child = doc.firstChild
                 while (child instanceof ProcessingInstruction) {
+                    const next = child.nextSibling
                     if (child.data) {
-                        const replacedData = await replaceSeries(child.data,
-                            /(?:^|\s*)(href\s*=\s*['"])([^'"]*)(['"])/i,
-                            (_, p1, p2, p3) => this.loadHref(p2, href, parents)
-                                .then(p2 => `${p1}${p2}${p3}`))
-                        child.replaceWith(doc.createProcessingInstruction(
-                            child.target, replacedData))
+                        const replacedData = await replaceXmlPiHrefs(
+                            child.data,
+                            url => this.loadHref(url, href, parents))
+                        if (replacedData !== child.data) {
+                            child.replaceWith(doc.createProcessingInstruction(
+                                child.target, replacedData))
+                        }
                     }
-                    child = child.nextSibling
+                    child = next
                 }
             }
             // replace hrefs (excluding anchors)
@@ -1469,10 +1631,9 @@ export class Loader {
                 el.setAttributeNS(NS.XLINK, 'href', await this.loadHref(
                     el.getAttributeNS(NS.XLINK, 'href'), href, parents))
             for (const el of doc.querySelectorAll('[srcset]'))
-                el.setAttribute('srcset', await replaceSeries(el.getAttribute('srcset'),
-                    /(\s*)(.+?)\s*((?:\s[\d.]+[wx])+\s*(?:,|$)|,\s+|$)/g,
-                    (_, p1, p2, p3) => this.loadHref(p2, href, parents)
-                        .then(p2 => `${p1}${p2}${p3}`)))
+                el.setAttribute('srcset', await replaceSrcsetUrls(
+                    el.getAttribute('srcset'),
+                    url => this.loadHref(url, href, parents)))
             // replace inline styles
             for (const el of doc.querySelectorAll('style'))
                 if (el.textContent) el.textContent =
