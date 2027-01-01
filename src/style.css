@@ -4392,7 +4392,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     max-height: calc(100dvh - 11.5rem);
   }
 }
-@media (max-width: 48rem) {
+@media (max-width: 699.98px) {
   .reader-body.is-toc-open {
     display: flex;
     flex-direction: column;
