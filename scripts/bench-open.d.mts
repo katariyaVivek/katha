@@ -2,6 +2,8 @@ export const DEFAULT_RUNS: number;
 export const DEFAULT_MAX_MS: number;
 export const DEFAULT_SCORE_FILE: string;
 export const HOST_RESOLVER_RULES_ARG: string;
+export const BENCH_BOOK_TITLE: string;
+export const BENCH_FIRST_PAGE_SNIPPET: string;
 
 export interface PlaywrightRouteLike {
   request(): { url(): string };
@@ -91,6 +93,7 @@ export type ScoreEntry = {
 
 export type BenchOpenScoreMap = Record<'benchOpen.underOneSecond', ScoreEntry>;
 
+export function createOneMegabyteEpub(): Buffer;
 export function isAllowedRequestUrl(rawUrl: string, allowedOrigin: string): boolean;
 export function isAllowedWebSocketUrl(rawUrl: string, allowedOrigin: string): boolean;
 export function installPlaywrightOfflineGuard(

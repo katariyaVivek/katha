@@ -8,12 +8,12 @@ import {
   HOST_RESOLVER_RULES_ARG,
   aggregateRunSummaries,
   assertLoopbackUrl,
-  bestScore,
   buildLighthouseScoreMap,
   evaluateThresholds,
   installPuppeteerOfflineGuard,
   isAllowedRequestUrl,
   isAllowedWebSocketUrl,
+  medianScore,
   parseArgs,
   removeStaleScoreFile,
   runLighthouse,
@@ -102,38 +102,67 @@ describe('scripts/lighthouse-run.mjs', () => {
       expect(parseArgs([])).toEqual({
         skipBuild: false,
         assertMin: null,
+        assertCategories: null,
         runs: 1,
       });
     });
 
-    it('parses --skip-build, --assert-min (with and without value), and --runs', () => {
+    it('parses --skip-build, --assert-min (with and without value), --assert-categories, and --runs', () => {
       expect(parseArgs(['--skip-build'])).toEqual({
         skipBuild: true,
         assertMin: null,
+        assertCategories: null,
         runs: 1,
       });
 
       expect(parseArgs(['--assert-min'])).toEqual({
         skipBuild: false,
         assertMin: DEFAULT_MIN_SCORE,
+        assertCategories: null,
         runs: 1,
       });
 
       expect(parseArgs(['--assert-min', '--skip-build'])).toEqual({
         skipBuild: true,
         assertMin: DEFAULT_MIN_SCORE,
+        assertCategories: null,
         runs: 1,
       });
 
       expect(parseArgs(['--skip-build', '--assert-min=95', '--runs=3'])).toEqual({
         skipBuild: true,
         assertMin: 95,
+        assertCategories: null,
         runs: 3,
       });
 
-      expect(parseArgs(['--assert-min', '90', '--runs', '5'])).toEqual({
+      expect(
+        parseArgs([
+          '--skip-build',
+          '--assert-min=95',
+          '--assert-categories=libraryPerformance,accessibility,bestPractices,pwa',
+          '--runs=3',
+        ]),
+      ).toEqual({
+        skipBuild: true,
+        assertMin: 95,
+        assertCategories: ['libraryPerformance', 'accessibility', 'bestPractices', 'pwa'],
+        runs: 3,
+      });
+
+      expect(
+        parseArgs([
+          '--assert-min',
+          '90',
+          '--assert-categories',
+          'accessibility, pwa, accessibility',
+          '--runs',
+          '5',
+        ]),
+      ).toEqual({
         skipBuild: false,
         assertMin: 90,
+        assertCategories: ['accessibility', 'pwa'],
         runs: 5,
       });
     });
@@ -144,6 +173,10 @@ describe('scripts/lighthouse-run.mjs', () => {
       expect(() => parseArgs(['--assert-min=abc'])).toThrow(/--assert-min/);
       expect(() => parseArgs(['--assert-min=-1'])).toThrow(/between 0 and 100/);
       expect(() => parseArgs(['--assert-min=101'])).toThrow(/between 0 and 100/);
+      expect(() => parseArgs(['--assert-categories'])).toThrow(/--assert-categories/);
+      expect(() => parseArgs(['--assert-categories='])).toThrow(/--assert-categories/);
+      expect(() => parseArgs(['--assert-categories=accessibility,'])).toThrow(/empty entry/);
+      expect(() => parseArgs(['--assert-categories=unknownCat'])).toThrow(/Unknown --assert-categories/);
       expect(() => parseArgs(['--runs'])).toThrow(/--runs/);
       expect(() => parseArgs(['--runs=0'])).toThrow(/positive integer/);
       expect(() => parseArgs(['--runs=2.5'])).toThrow(/positive integer/);
@@ -152,7 +185,7 @@ describe('scripts/lighthouse-run.mjs', () => {
   });
 
   describe('evaluateThresholds and buildLighthouseScoreMap', () => {
-    it('passes and emits 1 for all four metrics when all required scores are >= 95', () => {
+    it('passes and emits 1 for all five metrics when all required scores are >= 95', () => {
       const summary = makeSummary({
         libraryPerf: 95,
         openBookPerf: 95,
@@ -170,17 +203,29 @@ describe('scripts/lighthouse-run.mjs', () => {
 
       expect(buildLighthouseScoreMap(summary, 95)).toEqual({
         'lighthouse.performance.min95': { value: 1, better: 'higher' },
+        'lighthouse.libraryPerformance.min95': { value: 1, better: 'higher' },
         'lighthouse.accessibility.min95': { value: 1, better: 'higher' },
         'lighthouse.bestPractices.min95': { value: 1, better: 'higher' },
         'lighthouse.pwa.min95': { value: 1, better: 'higher' },
       });
     });
 
-    it('fails at 94 on any required step and emits 0 for that category only', () => {
-      const perfFail = makeSummary({ openBookPerf: 94 });
-      expect(evaluateThresholds(perfFail, 95).passed).toBe(false);
-      expect(buildLighthouseScoreMap(perfFail, 95)).toEqual({
+    it('fails at 94 on any required step and emits 0 for affected categories only', () => {
+      const openBookPerfFail = makeSummary({ openBookPerf: 94 });
+      expect(evaluateThresholds(openBookPerfFail, 95).passed).toBe(false);
+      expect(buildLighthouseScoreMap(openBookPerfFail, 95)).toEqual({
         'lighthouse.performance.min95': { value: 0, better: 'higher' },
+        'lighthouse.libraryPerformance.min95': { value: 1, better: 'higher' },
+        'lighthouse.accessibility.min95': { value: 1, better: 'higher' },
+        'lighthouse.bestPractices.min95': { value: 1, better: 'higher' },
+        'lighthouse.pwa.min95': { value: 1, better: 'higher' },
+      });
+
+      const libraryPerfFail = makeSummary({ libraryPerf: 94 });
+      expect(evaluateThresholds(libraryPerfFail, 95).passed).toBe(false);
+      expect(buildLighthouseScoreMap(libraryPerfFail, 95)).toEqual({
+        'lighthouse.performance.min95': { value: 0, better: 'higher' },
+        'lighthouse.libraryPerformance.min95': { value: 0, better: 'higher' },
         'lighthouse.accessibility.min95': { value: 1, better: 'higher' },
         'lighthouse.bestPractices.min95': { value: 1, better: 'higher' },
         'lighthouse.pwa.min95': { value: 1, better: 'higher' },
@@ -199,6 +244,49 @@ describe('scripts/lighthouse-run.mjs', () => {
       expect(buildLighthouseScoreMap(pwaFail, 95)['lighthouse.pwa.min95'].value).toBe(0);
     });
 
+    it('supports asserting a subset of categories while still reporting all category statuses', () => {
+      const openBookPerfFail = makeSummary({ libraryPerf: 100, openBookPerf: 81 });
+      const selective = evaluateThresholds(openBookPerfFail, 95, [
+        'libraryPerformance',
+        'accessibility',
+        'bestPractices',
+        'pwa',
+      ]);
+      expect(selective.passed).toBe(true);
+      expect(selective.failures).toEqual([]);
+      expect(selective.categories.performance.passed).toBe(false);
+      expect(selective.categories.libraryPerformance.passed).toBe(true);
+
+      const libraryPerfFail = makeSummary({ libraryPerf: 94, openBookPerf: 81 });
+      const selectiveFail = evaluateThresholds(libraryPerfFail, 95, [
+        'libraryPerformance',
+        'accessibility',
+        'bestPractices',
+        'pwa',
+      ]);
+      expect(selectiveFail.passed).toBe(false);
+      expect(selectiveFail.failures).toEqual(['Library screen performance: 94 < 95']);
+
+      // Even on a lucky run where open-book Performance >= 95, omitting 'performance' from
+      // assertCategories keeps lighthouse.performance.min95 deterministically at 0 so
+      // scores:check cannot flake with "1 improved over baseline 0".
+      const luckyOpenBookPerf = makeSummary({ libraryPerf: 100, openBookPerf: 98 });
+      expect(
+        buildLighthouseScoreMap(luckyOpenBookPerf, 95, [
+          'libraryPerformance',
+          'accessibility',
+          'bestPractices',
+          'pwa',
+        ]),
+      ).toEqual({
+        'lighthouse.performance.min95': { value: 0, better: 'higher' },
+        'lighthouse.libraryPerformance.min95': { value: 1, better: 'higher' },
+        'lighthouse.accessibility.min95': { value: 1, better: 'higher' },
+        'lighthouse.bestPractices.min95': { value: 1, better: 'higher' },
+        'lighthouse.pwa.min95': { value: 1, better: 'higher' },
+      });
+    });
+
     it('treats missing, null, or NaN category scores as threshold failures (0)', () => {
       const missingSummary = makeSummary({
         libraryPerf: null,
@@ -212,6 +300,7 @@ describe('scripts/lighthouse-run.mjs', () => {
       expect(evaluation.failures.length).toBe(4);
       expect(buildLighthouseScoreMap(missingSummary, 95)).toEqual({
         'lighthouse.performance.min95': { value: 0, better: 'higher' },
+        'lighthouse.libraryPerformance.min95': { value: 0, better: 'higher' },
         'lighthouse.accessibility.min95': { value: 0, better: 'higher' },
         'lighthouse.bestPractices.min95': { value: 0, better: 'higher' },
         'lighthouse.pwa.min95': { value: 0, better: 'higher' },
@@ -220,31 +309,59 @@ describe('scripts/lighthouse-run.mjs', () => {
   });
 
   describe('multi-run aggregation', () => {
-    it('computes bestScore and worstScore and returns null on missing/null entries', () => {
-      expect(bestScore([91, 96, 94])).toBe(96);
-      expect(bestScore([91, null, 98])).toBeNull();
-      expect(bestScore([])).toBeNull();
+    it('computes medianScore for odd/even counts and returns null on missing/null/NaN entries', () => {
+      expect(medianScore([96])).toBe(96);
+      expect(medianScore([91, 97, 93])).toBe(93);
+      expect(medianScore([99, 80, 95, 85, 90])).toBe(90);
+      expect(medianScore([90, 96])).toBe(93);
+      expect(medianScore([94, 95])).toBe(94.5);
+      expect(medianScore([100, 82, 86, 94])).toBe(90);
+      expect(medianScore([91, null, 98])).toBeNull();
+      expect(medianScore([91, undefined, 98])).toBeNull();
+      expect(medianScore([91, Number.NaN, 98])).toBeNull();
+      expect(medianScore([])).toBeNull();
 
       expect(worstScore([100, 94, 100])).toBe(94);
       expect(worstScore([100, null, 100])).toBeNull();
       expect(worstScore([])).toBeNull();
     });
 
-    it('aggregates multiple runs using best Performance and minimum deterministic scores', () => {
+    it('aggregates multiple runs using median Performance and minimum deterministic scores', () => {
       const run1 = makeSummary({ openBookPerf: 91, readingA11y: 100, pwa: 100 });
+      run1.timestamp = '2026-01-01T00:00:01.000Z';
       const run2 = makeSummary({ openBookPerf: 97, readingA11y: 100, pwa: 100 });
+      run2.timestamp = '2026-01-01T00:00:02.000Z';
       const run3 = makeSummary({ openBookPerf: 93, readingA11y: 94, pwa: 100 });
+      run3.timestamp = '2026-01-01T00:00:03.000Z';
 
       const aggregated = aggregateRunSummaries([run1, run2, run3]);
       expect(aggregated.runs).toBe(3);
-      expect(aggregated.openBook.scores.performance).toBe(97);
+      expect(aggregated.openBook.scores.performance).toBe(93);
       expect(aggregated.reading.scores.accessibility).toBe(94);
       expect(aggregated.pwa.score).toBe(100);
+      expect(aggregated.timestamp).toBe('2026-01-01T00:00:03.000Z');
       expect(aggregated.runScores).toHaveLength(3);
 
       const evaluation = evaluateThresholds(aggregated, 95);
-      expect(evaluation.categories.performance.passed).toBe(true);
+      expect(evaluation.categories.performance.passed).toBe(false);
+      expect(evaluation.categories.libraryPerformance.passed).toBe(true);
       expect(evaluation.categories.accessibility.passed).toBe(false);
+    });
+
+    it('selects the representative run closest to the median open-book Performance for even run counts', () => {
+      const run1 = makeSummary({ openBookPerf: 70 });
+      run1.timestamp = '2026-01-01T00:00:01.000Z';
+      const run2 = makeSummary({ openBookPerf: 96 });
+      run2.timestamp = '2026-01-01T00:00:02.000Z';
+      const run3 = makeSummary({ openBookPerf: 84 });
+      run3.timestamp = '2026-01-01T00:00:03.000Z';
+      const run4 = makeSummary({ openBookPerf: 88 });
+      run4.timestamp = '2026-01-01T00:00:04.000Z';
+
+      // Sorted: [70, 84, 88, 96] -> median 86; run3 (84) and run4 (88) tie at distance 2, first closest wins.
+      const aggregated = aggregateRunSummaries([run1, run2, run3, run4]);
+      expect(aggregated.openBook.scores.performance).toBe(86);
+      expect(aggregated.timestamp).toBe('2026-01-01T00:00:03.000Z');
     });
   });
 
@@ -326,6 +443,42 @@ describe('scripts/lighthouse-run.mjs', () => {
       >;
       expect(written['lighthouse.performance.min95']?.value).toBe(0);
 
+      // Selective category assertions pass when unasserted performance is below 95,
+      // and keep unasserted lighthouse.performance.min95 deterministically at 0 even
+      // on a lucky >= 95 run while still reporting the true median in the Markdown report.
+      const selective = await runLighthouse({
+        assertMin: 95,
+        assertCategories: ['libraryPerformance', 'accessibility', 'bestPractices', 'pwa'],
+        scoreFile,
+        jsonReportPath,
+        mdReportPath,
+        auditRunner: async () => ({ summary: makeSummary({ libraryPerf: 100, openBookPerf: 81 }) }),
+      });
+      expect(selective.evaluation?.passed).toBe(true);
+      expect(selective.scoreMap['lighthouse.performance.min95'].value).toBe(0);
+      expect(selective.scoreMap['lighthouse.libraryPerformance.min95'].value).toBe(1);
+
+      const selectiveLucky = await runLighthouse({
+        assertMin: 95,
+        assertCategories: ['libraryPerformance', 'accessibility', 'bestPractices', 'pwa'],
+        scoreFile,
+        jsonReportPath,
+        mdReportPath,
+        auditRunner: async () => ({ summary: makeSummary({ libraryPerf: 100, openBookPerf: 97 }) }),
+      });
+      expect(selectiveLucky.evaluation?.passed).toBe(true);
+      expect(selectiveLucky.scoreMap['lighthouse.performance.min95'].value).toBe(0);
+      expect(selectiveLucky.scoreMap['lighthouse.libraryPerformance.min95'].value).toBe(1);
+      expect(selectiveLucky.summary.openBook.scores.performance).toBe(97);
+      const writtenLucky = JSON.parse(readFileSync(scoreFile, 'utf8')) as Record<
+        string,
+        { value: number; better: string }
+      >;
+      expect(writtenLucky['lighthouse.performance.min95']?.value).toBe(0);
+      expect(readFileSync(mdReportPath, 'utf8')).toContain(
+        '| Open book to reading screen (timespan) | 97 |',
+      );
+
       // Diagnostic mode (assertMin: null) succeeds even when a score is below 95
       const diagnostic = await runLighthouse({
         assertMin: null,
@@ -336,6 +489,7 @@ describe('scripts/lighthouse-run.mjs', () => {
       });
       expect(diagnostic.evaluation).toBeNull();
       expect(diagnostic.scoreMap['lighthouse.performance.min95'].value).toBe(0);
+      expect(diagnostic.scoreMap['lighthouse.libraryPerformance.min95'].value).toBe(1);
 
       removeStaleScoreFile(scoreFile);
       expect(existsSync(scoreFile)).toBe(false);
