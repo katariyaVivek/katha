@@ -912,10 +912,12 @@ test.describe('Keyboard and accessibility tree coverage', () => {
 
     const footnoteDialog = page.getByRole('dialog');
     await expect(footnoteDialog).toBeVisible();
+    await expect(footnoteDialog).toHaveAttribute('aria-modal', 'true');
     const fnSnapshot = await footnoteDialog.ariaSnapshot();
     expect(fnSnapshot).toContain('button "Close"');
-    expect(fnSnapshot).toContain('region');
+    expect(fnSnapshot).not.toContain('region');
     expect(fnSnapshot).toContain('1882');
+    await expect(footnoteDialog.getByRole('region')).toHaveCount(0);
 
     const fnCloseBtn = footnoteDialog.getByRole('button', { name: 'Close' });
     await expect(fnCloseBtn).toBeVisible();
@@ -947,14 +949,16 @@ test.describe('Keyboard and accessibility tree coverage', () => {
 
     const externalDialog = page.getByRole('dialog', { name: 'Open external link?' });
     await expect(externalDialog).toBeVisible();
+    await expect(externalDialog).toHaveAttribute('aria-modal', 'true');
     const extSnapshot = await externalDialog.ariaSnapshot();
     expect(extSnapshot).toContain('heading "Open external link?"');
-    expect(extSnapshot).toContain('region "Open external link?"');
+    expect(extSnapshot).not.toContain('region');
     expect(extSnapshot).toContain('button "Open link"');
     expect(extSnapshot).toContain('button "Cancel"');
     expect(extSnapshot).toContain('https://example.org/harbor-guide');
+    await expect(externalDialog.getByRole('region')).toHaveCount(0);
 
-    const externalDialogBody = externalDialog.getByRole('region', { name: 'Open external link?' });
+    const externalDialogBody = externalDialog.locator('#external-link-dialog-body');
     const openLinkBtn = externalDialog.getByRole('button', { name: 'Open link' });
     const cancelLinkBtn = externalDialog.getByRole('button', { name: 'Cancel' });
 
