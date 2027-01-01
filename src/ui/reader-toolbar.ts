@@ -95,6 +95,7 @@ function createIconLabelButton(options: {
   readonly id: string;
   readonly icon: ToolbarIconName;
   readonly label: string;
+  readonly title?: string;
   readonly className?: string;
   readonly iconAfter?: boolean;
 }): { readonly button: HTMLButtonElement; readonly labelEl: HTMLSpanElement } {
@@ -102,6 +103,7 @@ function createIconLabelButton(options: {
   button.id = options.id;
   button.type = 'button';
   button.className = options.className ?? 'button reader-toolbar-button';
+  button.setAttribute('title', options.title ?? options.label);
 
   const iconEl = createToolbarIcon(options.icon);
   const labelEl = document.createElement('span');
@@ -192,6 +194,7 @@ export function createReaderToolbar(
     id: 'history-back',
     icon: 'history-back',
     label: 'Go back',
+    title: 'Go back to previous reading location',
     className: 'button reader-toolbar-button reader-history-back-button',
   });
   historyBackButton.setAttribute('aria-label', 'Go back to previous reading location');
@@ -232,6 +235,7 @@ export function createReaderToolbar(
     id: 'read-aloud-settings-toggle',
     icon: 'audio-controls',
     label: 'Audio',
+    title: 'Audio controls',
   });
   readAloudControlsToggle.setAttribute('aria-expanded', 'false');
   readAloudControlsToggle.setAttribute('aria-controls', 'read-aloud-controls');
@@ -1247,12 +1251,14 @@ export function createReaderToolbar(
         readAloudButton.setAttribute('aria-pressed', state === 'playing' ? 'true' : 'mixed');
         const nextText = state === 'playing' ? 'Pause read aloud' : 'Resume read aloud';
         readAloudLabel.textContent = nextText;
+        readAloudButton.setAttribute('title', nextText);
         menuReadAloudLabel.textContent = nextText;
         syncNarrowCollapse();
       } else {
         readAloudActive = false;
         readAloudButton.setAttribute('aria-pressed', 'false');
         readAloudLabel.textContent = 'Read aloud';
+        readAloudButton.setAttribute('title', 'Read aloud');
         menuReadAloudLabel.textContent = 'Read aloud';
         if (typeof document !== 'undefined' && document.activeElement === readAloudControlsToggle) {
           focusOrMore(readAloudButton);
@@ -1301,10 +1307,14 @@ export function createReaderToolbar(
 
       if (state.paginated) {
         prevSectionLabel.textContent = 'Previous page';
+        prevSectionButton.setAttribute('title', 'Previous page');
         nextSectionLabel.textContent = 'Next page';
+        nextSectionButton.setAttribute('title', 'Next page');
       } else {
         prevSectionLabel.textContent = 'Previous section';
+        prevSectionButton.setAttribute('title', 'Previous section');
         nextSectionLabel.textContent = 'Next section';
+        nextSectionButton.setAttribute('title', 'Next section');
       }
 
       const activeElement = typeof document !== 'undefined' ? document.activeElement : null;
