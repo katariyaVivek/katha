@@ -532,4 +532,56 @@ test.describe('Compact reader toolbar, More menu, Notes panel, and narrow layout
     await expect(illustrateButton).toHaveAccessibleDescription(hintText);
     await expect(page.locator('#illustrate-scene-disabled-hint')).toBeVisible();
   });
+
+  for (const viewport of [
+    { name: '850x720 narrow desktop', width: 850, height: 720 },
+    { name: '640x360 200% zoom', width: 640, height: 360 },
+  ]) {
+    test(`exposes synchronized title tooltips on visible icon-only buttons at ${viewport.name}`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width: viewport.width, height: viewport.height });
+      await openLanternHarbor(page);
+
+      const visibleButtons = await page.evaluate(() => {
+        const selectors =
+          '.reader-toolbar button, .reader-floating-bar > button, .reader-floating-bar #more-menu-button, .reader-footer button';
+        return Array.from(document.querySelectorAll<HTMLButtonElement>(selectors))
+          .filter((btn) => {
+            if (btn.hidden || btn.closest('[hidden]')) return false;
+            const rect = btn.getBoundingClientRect();
+            return rect.width > 0 && rect.height > 0 && btn.querySelector('.toolbar-label') !== null;
+          })
+          .map((btn) => {
+            const labelEl = btn.querySelector('.toolbar-label');
+            const labelRect = labelEl?.getBoundingClientRect();
+            return {
+              id: btn.id,
+              title: btn.getAttribute('title'),
+              ariaLabel: btn.getAttribute('aria-label'),
+              labelText: labelEl?.textContent?.trim() ?? '',
+              labelHiddenSrOnly: Boolean(labelRect && labelRect.width <= 1 && labelRect.height <= 1),
+            };
+          });
+      });
+
+      expect(visibleButtons.length).toBeGreaterThan(0);
+      for (const btn of visibleButtons) {
+        const expected = btn.ariaLabel ?? btn.labelText;
+        expect(btn.title, `Button #${btn.id} should have a non-empty title`).toBeTruthy();
+        expect(btn.title, `Button #${btn.id} title should match accessible label`).toBe(expected);
+      }
+
+      // Switching to paginated mode updates #prev-section and #next-section tooltips
+      await openMoreMenu(page);
+      await page.locator('#layout-paginated').click();
+      await expect(page.locator('#prev-section')).toHaveAttribute('title', 'Previous page');
+      await expect(page.locator('#next-section')).toHaveAttribute('title', 'Next page');
+
+      await openMoreMenu(page);
+      await page.locator('#layout-scrolled').click();
+      await expect(page.locator('#prev-section')).toHaveAttribute('title', 'Previous section');
+      await expect(page.locator('#next-section')).toHaveAttribute('title', 'Next section');
+    });
+  }
 });

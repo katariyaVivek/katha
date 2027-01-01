@@ -1010,5 +1010,98 @@ describe('ReaderToolbar More menu panel toggle focus restoration', () => {
   });
 });
 
+describe('ReaderToolbar icon-label button tooltips', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('sets initial title attributes on all toolbar and footer icon-label buttons matching their accessible labels', () => {
+    const dom = installStubDocument();
+    createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const expectedTitles: ReadonlyArray<readonly [string, string]> = [
+      ['back-to-library', 'Back to library'],
+      ['history-back', 'Go back to previous reading location'],
+      ['toc-toggle', 'Table of contents'],
+      ['search-toggle', 'Search'],
+      ['read-aloud-toggle', 'Read aloud'],
+      ['read-aloud-settings-toggle', 'Audio controls'],
+      ['whos-who-toggle', "Who's who"],
+      ['bookmark-toggle', 'Bookmark'],
+      ['notes-toggle', 'Notes'],
+      ['more-menu-button', 'More'],
+      ['prev-section', 'Previous section'],
+      ['next-section', 'Next section'],
+    ];
+
+    for (const [id, expectedTitle] of expectedTitles) {
+      const button = dom.elementsById.get(id);
+      expect(button, `Expected button #${id} to exist`).toBeDefined();
+      expect(button?.getAttribute('title')).toBe(expectedTitle);
+    }
+
+    expect(dom.elementsById.get('history-back')?.getAttribute('aria-label')).toBe(
+      'Go back to previous reading location',
+    );
+    expect(dom.elementsById.get('read-aloud-settings-toggle')?.getAttribute('aria-label')).toBe(
+      'Audio controls',
+    );
+  });
+
+  it('keeps #read-aloud-toggle, #prev-section, and #next-section title tooltips synchronized across state transitions', () => {
+    const dom = installStubDocument();
+    const toolbar = createReaderToolbar('scrolled', {
+      onBackToLibrary: vi.fn(),
+      onToggleToc: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+    });
+
+    const readAloudButton = dom.elementsById.get('read-aloud-toggle')!;
+    const prevButton = dom.elementsById.get('prev-section')!;
+    const nextButton = dom.elementsById.get('next-section')!;
+
+    expect(readAloudButton.getAttribute('title')).toBe('Read aloud');
+
+    toolbar.setReadAloudState('playing');
+    expect(readAloudButton.getAttribute('title')).toBe('Pause read aloud');
+
+    toolbar.setReadAloudState('paused');
+    expect(readAloudButton.getAttribute('title')).toBe('Resume read aloud');
+
+    toolbar.setReadAloudState('idle');
+    expect(readAloudButton.getAttribute('title')).toBe('Read aloud');
+
+    toolbar.updateNavigationState({
+      currentSection: 1,
+      totalSections: 2,
+      paginated: true,
+      atFirstSection: true,
+      atLastSection: false,
+      atStart: true,
+      atEnd: false,
+    });
+    expect(prevButton.getAttribute('title')).toBe('Previous page');
+    expect(nextButton.getAttribute('title')).toBe('Next page');
+
+    toolbar.updateNavigationState({
+      currentSection: 1,
+      totalSections: 2,
+      paginated: false,
+      atFirstSection: true,
+      atLastSection: false,
+    });
+    expect(prevButton.getAttribute('title')).toBe('Previous section');
+    expect(nextButton.getAttribute('title')).toBe('Next section');
+  });
+});
+
 
 
