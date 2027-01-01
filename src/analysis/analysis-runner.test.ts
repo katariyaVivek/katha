@@ -6,7 +6,7 @@ import {
 } from './analysis-runner';
 import type { AnalysisWorkerRequest, AnalysisWorkerResponse } from './analysis-worker';
 import type { StoryTimeline } from './timeline';
-import type { StoryAnalysisResult } from './types';
+import type { AnalysisQuotationInput, StoryAnalysisResult } from './types';
 import type { WhosWhoCharacter, WhosWhoFamilyTree } from './whos-who';
 
 class MockWorker {
@@ -243,5 +243,95 @@ describe('createStoryAnalysisRunner', () => {
     await expect(p1).rejects.toThrow(/destroyed/i);
     await expect(p2).rejects.toThrow(/destroyed/i);
     await expect(runner.analyze('After destroy')).rejects.toThrow(/destroyed/i);
+  });
+
+  it('forwards extractedQuotations from worker responses', async () => {
+    globalThis.Worker = MockWorker as unknown as typeof Worker;
+
+    const extractedQuotations: readonly AnalysisQuotationInput[] = [
+      {
+        id: 'quote-1',
+        text: 'Set the lantern on the rail.',
+        spans: [{ start: 120, end: 150 }],
+      },
+    ];
+
+    const runner = createStoryAnalysisRunner();
+    const pending = runner.analyze('Masked front matter\n"Set the lantern on the rail."');
+    const worker = MockWorker.instances[0]!;
+    worker.emitMessage({
+      requestId: worker.postedMessages[0]!.requestId,
+      result: SAMPLE_RESULT,
+      extractedQuotations,
+    });
+
+    const res = await pending;
+    expect(res.extractedQuotations).toEqual(extractedQuotations);
+    runner.destroy();
+  });
+
+  it('returns masked extractedQuotations in idle artifact mode when front matter contains quotes', async () => {
+    globalThis.Worker = undefined as unknown as typeof Worker;
+
+    const frontMatter = [
+      'The Project Gutenberg eBook of Harbor Watch',
+      'Title: Harbor Watch',
+      'Author: Mira Solis',
+      '*** START OF THE PROJECT GUTENBERG EBOOK HARBOR WATCH ***',
+      '',
+      "Transcriber's Note:",
+      'Minor "printer" corrections and "archaic" spellings were retained.',
+    ].join('\n');
+    const ch1 = [
+      'Chapter 1',
+      'Clara Vance watched Captain Hale at the pier.',
+      '"Set the lantern on the rail," said Clara Vance.',
+      '"The fog is lifting," replied Captain Hale.',
+    ].join('\n');
+    const fullText = `${frontMatter}\n${ch1}`;
+
+    const runner = createStoryAnalysisRunner();
+    const res = await runner.analyze(fullText, {
+      authors: ['Mira Solis'],
+      bookTitle: 'Harbor Watch',
+      prefixSections: [frontMatter, ch1],
+      sectionInfos: [
+        { index: 0, title: 'Front Matter' },
+        { index: 1, title: 'Chapter 1' },
+      ],
+    });
+
+    expect(res.extractedQuotations).toBeDefined();
+    expect(res.extractedQuotations?.map((q) => q.id)).toEqual(['quote-1', 'quote-2']);
+    expect(res.extractedQuotations?.[0]?.text).toContain('Set the lantern on the rail');
+    expect(res.quotations.map((q) => q.quoteId)).toEqual(['quote-1', 'quote-2']);
+
+    runner.destroy();
+  });
+
+  it('returns masked extractedQuotations in idle non-artifact mode with front matter and excludedRanges', async () => {
+    globalThis.Worker = undefined as unknown as typeof Worker;
+
+    const excludedPrefix = 'Editorial note citing "first edition" and "revised text" before the story.';
+    const storyText = [
+      'Chapter 1',
+      'Nadia Chen spoke to Tomas Reyes on the platform.',
+      '"The night train is arriving," said Nadia Chen.',
+    ].join('\n');
+    const fullText = `${excludedPrefix}\n${storyText}`;
+
+    const runner = createStoryAnalysisRunner();
+    const res = await runner.analyze(fullText, {
+      authors: ['Sora Lin'],
+      bookTitle: 'Night Platform',
+      excludedRanges: [{ start: 0, end: excludedPrefix.length }],
+    });
+
+    expect(res.extractedQuotations).toBeDefined();
+    expect(res.extractedQuotations?.map((q) => q.id)).toEqual(['quote-1']);
+    expect(res.extractedQuotations?.[0]?.text).toContain('The night train is arriving');
+    expect(res.quotations.map((q) => q.quoteId)).toEqual(['quote-1']);
+
+    runner.destroy();
   });
 });

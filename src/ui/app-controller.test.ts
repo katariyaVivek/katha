@@ -7704,4 +7704,423 @@ describe('initKathaApp search coordination', () => {
       }),
     );
   });
+
+  it('aligns AI chapter quotation IDs and merged speaker attributions when Project Gutenberg headers and transcriber notes contain quotes', async () => {
+    setupControllerDom();
+    whosWhoOpenState = true;
+    whosWhoPanelMock.setCharacters.mockClear();
+
+    const frontMatter = [
+      'The Project Gutenberg eBook of Harbor Watch',
+      'Title: Harbor Watch',
+      'Author: Mira Solis',
+      'Release date: January 1, 2025',
+      '*** START OF THE PROJECT GUTENBERG EBOOK HARBOR WATCH ***',
+      '',
+      "Transcriber's Note:",
+      'Obvious "printer" errors and "archaic" spellings have been retained.',
+    ].join('\n');
+    const ch1Text = [
+      'Chapter 1',
+      'Clara Vance stood by the lantern pier while Captain Hale inspected the ropes.',
+      'Captain Hale checked the compass and scanned the misty bay.',
+      '"Keep the signal lamp lit until dawn."',
+      '"We will watch the channel," said Clara Vance.',
+    ].join('\n');
+
+    const fullPrefix = `${frontMatter}\n${ch1Text}`;
+    const position: BookPosition = {
+      sectionIndex: 1,
+      characterOffset: ch1Text.length,
+    };
+
+    const session = {
+      metadata: {
+        title: 'Harbor Watch',
+        authors: ['Mira Solis'],
+      },
+      sections: [
+        { index: 0, title: 'Front Matter', href: 'front.xhtml' },
+        { index: 1, title: 'Chapter 1', href: 'ch1.xhtml' },
+      ],
+      toc: [],
+      sectionCount: 2,
+      supportsLayoutSwitching: true,
+      currentLayout: () => 'paginated' as const,
+      typography: DEFAULT_READING_TYPOGRAPHY,
+      currentPosition: () => position,
+      goToSection: vi.fn(async () => position),
+      goToHref: vi.fn(async () => null),
+      nextSection: vi.fn(async () => null),
+      prevSection: vi.fn(async () => null),
+      nextPage: vi.fn(async () => null),
+      prevPage: vi.fn(async () => null),
+      setLayout: vi.fn(async () => {}),
+      setTypography: vi.fn(),
+      clearSearchHighlights: vi.fn(),
+      setCharacterNames: vi.fn(),
+      onPositionChange: vi.fn(() => () => {}),
+      onContentKeydown: vi.fn(() => () => {}),
+      readPrefixText: vi.fn(async () => ({
+        text: fullPrefix,
+        sections: [frontMatter, ch1Text],
+      })),
+      close: vi.fn(async () => {}),
+    } as unknown as BookSession;
+
+    createBookRendererMock.mockImplementation((opts) => {
+      capturedRendererOptions = opts;
+      return {
+        engineName: 'mock',
+        open: vi.fn(async () => session),
+      } as BookRenderer;
+    });
+
+    const store = {
+      listBooks: vi.fn(async () => [
+        {
+          id: 'book-pg-quotes',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor-pg.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+      ]),
+      getBook: vi.fn(async () => ({
+        metadata: {
+          id: 'book-pg-quotes',
+          title: 'Harbor Watch',
+          authors: ['Mira Solis'],
+          fileName: 'harbor-pg.epub',
+          byteSize: 1024,
+          addedAt: 1,
+          lastOpenedAt: 1,
+        },
+        data: new ArrayBuffer(16),
+      })),
+      touchBook: vi.fn(async () => {}),
+      listBookmarks: vi.fn(async () => []),
+      listHighlights: vi.fn(async () => []),
+      listIllustrations: vi.fn(async () => []),
+      getAiSettings: vi.fn(async () => ({
+        key: 'ai' as const,
+        enabled: true,
+        provider: 'anthropic' as const,
+        apiKey: 'test-key-pg',
+        model: 'claude-3-5-haiku-latest',
+        updatedAt: 1,
+      })),
+      getAiChapterCache: vi.fn(async () => null),
+      saveAiChapterCache: vi.fn(async (input) => ({
+        key: `ai-chapter:${input.bookId}:${input.sectionIndex}:${input.configTag ?? ''}`,
+        recordKind: 'ai-chapter' as const,
+        ...input,
+        updatedAt: 1,
+      })),
+      getAiCorrections: vi.fn(async () => null),
+      saveAiCorrections: vi.fn(async (input) => ({
+        key: `ai-corrections:${input.bookId}`,
+        recordKind: 'ai-corrections' as const,
+        ...input,
+        updatedAt: 2,
+      })),
+    } as unknown as LibraryStore;
+
+    const positionStore = {
+      reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+      getPosition: vi.fn(async () => null),
+      savePosition: vi.fn(async () => {}),
+      setActiveBook: vi.fn(async () => {}),
+      removeBookPosition: vi.fn(async () => {}),
+    } as unknown as ReadingPositionStore;
+
+    const capturedRequests: AiStoryAnalysisRequest[] = [];
+    const suggestStoryAnalysis = vi.fn(async (request: AiStoryAnalysisRequest) => {
+      capturedRequests.push(request);
+      const hale = request.ruleBasedCharacters.find((c) => c.mainName.includes('Hale'));
+      const firstQuote = request.quotations?.[0];
+      return {
+        provider: 'anthropic' as const,
+        model: 'claude-3-5-haiku-latest',
+        source: 'ai' as const,
+        speakerSuggestions:
+          hale && firstQuote
+            ? [
+                {
+                  quoteId: firstQuote.id,
+                  characterId: hale.id,
+                  speaker: hale.mainName,
+                  confidence: 'high' as const,
+                },
+              ]
+            : [],
+        characterSuggestions: [],
+      };
+    });
+
+    initKathaApp({
+      store,
+      positionStore,
+      aiProviderFactory: () => ({
+        id: 'anthropic',
+        displayName: 'Mock Anthropic',
+        suggestStoryAnalysis,
+      }),
+    });
+    await vi.waitFor(() => {
+      expect(capturedLibraryHandlers).toBeDefined();
+    });
+
+    capturedLibraryHandlers!.onReadBook('book-pg-quotes');
+    await vi.waitFor(() => {
+      expect(shownSessions.length).toBeGreaterThan(0);
+    });
+    capturedReaderHandlers!.onWhosWhoOpen?.();
+
+    await vi.waitFor(() => {
+      expect(suggestStoryAnalysis).toHaveBeenCalledTimes(1);
+    });
+
+    const req = capturedRequests[0]!;
+    expect(req.quotations?.map((q) => q.id)).toEqual(['quote-1', 'quote-2']);
+    expect(req.quotations?.[0]?.text).toContain('Keep the signal lamp lit until dawn.');
+    expect(req.ruleBasedAttributions.map((a) => a.quoteId)).toEqual(['quote-1', 'quote-2']);
+
+    await vi.waitFor(() => {
+      const lastChars = whosWhoPanelMock.setCharacters.mock.calls.at(-1)?.[0] as
+        | Array<{ mainName: string; speakingLineCount: number }>
+        | undefined;
+      const haleChar = lastChars?.find((c) => c.mainName.includes('Hale'));
+      expect(haleChar?.speakingLineCount).toBe(1);
+    });
+  });
+
+  it('aligns AI quotation IDs with excludedRanges even when the analysis runner omits extractedQuotations', async () => {
+    setupControllerDom();
+    whosWhoOpenState = true;
+    whosWhoPanelMock.setCharacters.mockClear();
+
+    const originalWorker = globalThis.Worker;
+    const { analyzeStory } = await import('../analysis/index');
+
+    class WorkerWithoutExtractedQuotations {
+      private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
+
+      addEventListener(type: string, listener: (event: unknown) => void): void {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(listener);
+      }
+
+      postMessage(payload: {
+        requestId: number;
+        text: string;
+        authors?: readonly string[];
+        bookTitle?: string;
+        excludedRanges?: readonly { start: number; end: number }[];
+      }): void {
+        const result = analyzeStory({
+          text: payload.text,
+          ...(payload.authors !== undefined ? { authors: payload.authors } : {}),
+          ...(payload.bookTitle !== undefined ? { bookTitle: payload.bookTitle } : {}),
+          ...(payload.excludedRanges !== undefined ? { excludedRanges: payload.excludedRanges } : {}),
+        });
+        queueMicrotask(() => {
+          for (const listener of this.listeners.get('message') ?? []) {
+            listener({ data: { requestId: payload.requestId, result } });
+          }
+        });
+      }
+
+      terminate(): void {}
+    }
+
+    globalThis.Worker = WorkerWithoutExtractedQuotations as unknown as typeof Worker;
+    try {
+      const epubMarkedFront =
+        'Editorial preface mentioning "first edition" and "second printing" before the tale.';
+      const ch1Text = [
+        'Chapter 1',
+        'Nadia Chen greeted Tomas Reyes on the station platform.',
+        'Tomas Reyes checked his pocket watch beneath the iron canopy.',
+        '"The night train leaves in five minutes."',
+        '"I have the tickets," said Nadia Chen.',
+      ].join('\n');
+      const fullPrefix = `${epubMarkedFront}\n${ch1Text}`;
+      const position: BookPosition = {
+        sectionIndex: 1,
+        characterOffset: ch1Text.length,
+      };
+
+      const session = {
+        metadata: {
+          title: 'Night Platform',
+          authors: ['Sora Lin'],
+        },
+        sections: [
+          { index: 0, title: 'Preface', href: 'preface.xhtml' },
+          { index: 1, title: 'Chapter 1', href: 'ch1.xhtml' },
+        ],
+        toc: [],
+        sectionCount: 2,
+        supportsLayoutSwitching: true,
+        currentLayout: () => 'paginated' as const,
+        typography: DEFAULT_READING_TYPOGRAPHY,
+        currentPosition: () => position,
+        goToSection: vi.fn(async () => position),
+        goToHref: vi.fn(async () => null),
+        nextSection: vi.fn(async () => null),
+        prevSection: vi.fn(async () => null),
+        nextPage: vi.fn(async () => null),
+        prevPage: vi.fn(async () => null),
+        setLayout: vi.fn(async () => {}),
+        setTypography: vi.fn(),
+        clearSearchHighlights: vi.fn(),
+        setCharacterNames: vi.fn(),
+        onPositionChange: vi.fn(() => () => {}),
+        onContentKeydown: vi.fn(() => () => {}),
+        readPrefixText: vi.fn(async () => ({
+          text: fullPrefix,
+          sections: [epubMarkedFront, ch1Text],
+          excludedRanges: [{ start: 0, end: epubMarkedFront.length }],
+        })),
+        close: vi.fn(async () => {}),
+      } as unknown as BookSession;
+
+      createBookRendererMock.mockImplementation((opts) => {
+        capturedRendererOptions = opts;
+        return {
+          engineName: 'mock',
+          open: vi.fn(async () => session),
+        } as BookRenderer;
+      });
+
+      const store = {
+        listBooks: vi.fn(async () => [
+          {
+            id: 'book-excluded-ranges',
+            title: 'Night Platform',
+            authors: ['Sora Lin'],
+            fileName: 'night-platform.epub',
+            byteSize: 1024,
+            addedAt: 1,
+            lastOpenedAt: 1,
+          },
+        ]),
+        getBook: vi.fn(async () => ({
+          metadata: {
+            id: 'book-excluded-ranges',
+            title: 'Night Platform',
+            authors: ['Sora Lin'],
+            fileName: 'night-platform.epub',
+            byteSize: 1024,
+            addedAt: 1,
+            lastOpenedAt: 1,
+          },
+          data: new ArrayBuffer(16),
+        })),
+        touchBook: vi.fn(async () => {}),
+        listBookmarks: vi.fn(async () => []),
+        listHighlights: vi.fn(async () => []),
+        listIllustrations: vi.fn(async () => []),
+        getAiSettings: vi.fn(async () => ({
+          key: 'ai' as const,
+          enabled: true,
+          provider: 'anthropic' as const,
+          apiKey: 'test-key-excluded',
+          model: 'claude-3-5-haiku-latest',
+          updatedAt: 1,
+        })),
+        getAiChapterCache: vi.fn(async () => null),
+        saveAiChapterCache: vi.fn(async (input) => ({
+          key: `ai-chapter:${input.bookId}:${input.sectionIndex}:${input.configTag ?? ''}`,
+          recordKind: 'ai-chapter' as const,
+          ...input,
+          updatedAt: 1,
+        })),
+        getAiCorrections: vi.fn(async () => null),
+        saveAiCorrections: vi.fn(async (input) => ({
+          key: `ai-corrections:${input.bookId}`,
+          recordKind: 'ai-corrections' as const,
+          ...input,
+          updatedAt: 2,
+        })),
+      } as unknown as LibraryStore;
+
+      const positionStore = {
+        reconcileOnStartup: vi.fn(async () => ({ activeBookId: null, positions: new Map() })),
+        getPosition: vi.fn(async () => null),
+        savePosition: vi.fn(async () => {}),
+        setActiveBook: vi.fn(async () => {}),
+        removeBookPosition: vi.fn(async () => {}),
+      } as unknown as ReadingPositionStore;
+
+      const capturedRequests: AiStoryAnalysisRequest[] = [];
+      const suggestStoryAnalysis = vi.fn(async (request: AiStoryAnalysisRequest) => {
+        capturedRequests.push(request);
+        const tomas = request.ruleBasedCharacters.find((c) => c.mainName.includes('Tomas'));
+        const firstQuote = request.quotations?.[0];
+        return {
+          provider: 'anthropic' as const,
+          model: 'claude-3-5-haiku-latest',
+          source: 'ai' as const,
+          speakerSuggestions:
+            tomas && firstQuote
+              ? [
+                  {
+                    quoteId: firstQuote.id,
+                    characterId: tomas.id,
+                    speaker: tomas.mainName,
+                    confidence: 'high' as const,
+                  },
+                ]
+              : [],
+          characterSuggestions: [],
+        };
+      });
+
+      initKathaApp({
+        store,
+        positionStore,
+        aiProviderFactory: () => ({
+          id: 'anthropic',
+          displayName: 'Mock Anthropic',
+          suggestStoryAnalysis,
+        }),
+      });
+      await vi.waitFor(() => {
+        expect(capturedLibraryHandlers).toBeDefined();
+      });
+
+      capturedLibraryHandlers!.onReadBook('book-excluded-ranges');
+      await vi.waitFor(() => {
+        expect(shownSessions.length).toBeGreaterThan(0);
+      });
+      capturedReaderHandlers!.onWhosWhoOpen?.();
+
+      await vi.waitFor(() => {
+        expect(suggestStoryAnalysis).toHaveBeenCalledTimes(1);
+      });
+
+      const req = capturedRequests[0]!;
+      expect(req.quotations?.map((q) => q.id)).toEqual(['quote-1', 'quote-2']);
+      expect(req.quotations?.[0]?.text).toContain('The night train leaves in five minutes.');
+      expect(req.ruleBasedAttributions.map((a) => a.quoteId)).toEqual(['quote-1', 'quote-2']);
+
+      await vi.waitFor(() => {
+        const lastChars = whosWhoPanelMock.setCharacters.mock.calls.at(-1)?.[0] as
+          | Array<{ mainName: string; speakingLineCount: number }>
+          | undefined;
+        const tomasChar = lastChars?.find((c) => c.mainName.includes('Tomas'));
+        expect(tomasChar?.speakingLineCount).toBe(1);
+      });
+    } finally {
+      globalThis.Worker = originalWorker;
+    }
+  });
 });

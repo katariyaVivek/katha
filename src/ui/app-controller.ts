@@ -1577,6 +1577,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
           typeof import('../ai/fixture-provider'),
           typeof import('../ai/story-refinement'),
           typeof import('../analysis/quotations'),
+          typeof import('../analysis/matter'),
         ]
       >
     | null = null;
@@ -1587,6 +1588,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         lazyImport(() => import('../ai/fixture-provider')),
         lazyImport(() => import('../ai/story-refinement')),
         lazyImport(() => import('../analysis/quotations')),
+        lazyImport(() => import('../analysis/matter')),
       ]).catch((err) => {
         aiStoryModulesPromise = null;
         throw err;
@@ -1870,12 +1872,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
             const lastSectionIndex = Math.min(position.sectionIndex, prefix.sections.length - 1);
             if (lastSectionIndex >= 0) {
-              const [textProvidersMod, fixtureMod, refinementMod, quotationsMod] = await loadAiStoryModules();
+              const [textProvidersMod, fixtureMod, refinementMod, quotationsMod, matterMod] =
+                await loadAiStoryModules();
               if (activeSession !== session || token !== whosWhoRequestToken) {
                 return currentWhosWhoCharacters;
               }
 
-              allPrefixQuotations = quotationsMod.extractQuotations(prefix.text);
+              allPrefixQuotations =
+                ruleResult.extractedQuotations ??
+                quotationsMod.extractQuotations(
+                  matterMod.maskNonStoryMatter(prefix.text, matterOptions).maskedText,
+                );
               const activeConfigTag = getActiveAiPositionTag();
               const activeProvider = normalizeTextAiProvider(currentAiSettings?.provider);
               const activeModel = getStoredAiModelForProvider(currentAiSettings, activeProvider);
