@@ -587,7 +587,7 @@ bundle (`vite build --mode pages`, served locally under `/katha/`), auditing the
 (`The Saltwater Almanac`, shared with `scripts/bench-open.mjs`: 40 chapters, 12 PNG plates, 2 CSS stylesheets):
 
 - **CI execution order**: runs `npm run build:pages` and
-  `npm run lighthouse -- --skip-build --assert-min=95 --assert-categories=libraryPerformance,accessibility,bestPractices,pwa --runs=3`
+  `npm run lighthouse -- --skip-build --assert-min=95 --runs=3`
   after `npm run scores:w3c -- --skip-build`, `npm run scores:daisy -- --skip-build`, and `npm run scores:pdnc` (so
   those suites share the default `./` `dist/` build) and before `npm run scores`.
 - **CLI flags** (`scripts/lighthouse-run.mjs`):
@@ -596,17 +596,15 @@ bundle (`vite build --mode pages`, served locally under `/katha/`), auditing the
     `95` when omitted). Local `npm run lighthouse` without `--assert-min` keeps diagnostic exit-0 behavior while still
     writing `reports/lighthouse-report.{json,md}` and `.scores/lighthouse.json`.
   - `--assert-categories=<list>`: optional comma-separated subset of categories (`performance`, `libraryPerformance`,
-    `accessibility`, `bestPractices`, `pwa`) to enforce with `--assert-min`. Omitting this flag asserts all categories.
-    CI currently enforces `libraryPerformance,accessibility,bestPractices,pwa` at 95+ while honestly tracking
-    `lighthouse.performance.min95` as `0` in `scores/baseline.json` until 1 MB EPUB open-book Total Blocking Time is
-    reduced to reach 95+ Performance.
+    `accessibility`, `bestPractices`, `pwa`) to enforce with `--assert-min`. Omitting this flag asserts all categories
+    (including both `performance` and `libraryPerformance`), which is what CI runs.
   - `--runs=<N>`: repeat the 3-step flow + live-Chromium PWA audit `N` times (default `1`), taking the **median**
     Performance score across runs (selecting the representative run closest to the median open-book Performance score
     for detail sections) while taking the minimum (`worstScore`) for deterministic categories (Accessibility, Best
     Practices, PWA).
 - **Deterministic baseline metrics** (`.scores/lighthouse.json` → `scores/latest.json`, checked against
   `scores/baseline.json`):
-  - `lighthouse.performance.min95` (`1` when both Library navigation and 1 MB EPUB Open-book timespan median Performance are `>= 95`, else `0`; currently `0` in `scores/baseline.json`)
+  - `lighthouse.performance.min95` (`1` when both Library navigation and 1 MB EPUB Open-book timespan median Performance are `>= 95`, else `0`)
   - `lighthouse.libraryPerformance.min95` (`1` when Library navigation median Performance is `>= 95`, else `0`)
   - `lighthouse.accessibility.min95` (`1` when both Library navigation and Reading screen snapshot Accessibility are `>= 95`, else `0`)
   - `lighthouse.bestPractices.min95` (`1` when Library, Open-book, and Reading screen Best Practices are all `>= 95`, else `0`)

@@ -196,7 +196,7 @@
     "better": "higher"
   },
   "lighthouse.performance.min95": {
-    "value": 0,
+    "value": 1,
     "better": "higher"
   },
   "lighthouse.libraryPerformance.min95": {
