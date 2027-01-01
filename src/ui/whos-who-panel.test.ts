@@ -2821,4 +2821,117 @@ describe("Who's who panel", () => {
 
     expect(dom.wasInnerHtmlAssigned()).toBe(false);
   });
+
+  it('wraps SVG pill text in an inner span and scales foreignObject dimensions with root font size', () => {
+    const dom = installStubDom();
+    let rootFontSize = '16px';
+    const stubDoc = (globalThis as unknown as { document: Record<string, unknown> }).document;
+    stubDoc.documentElement = {};
+    vi.stubGlobal('getComputedStyle', () => ({ fontSize: rootFontSize }));
+
+    const characters: WhosWhoCharacter[] = [
+      {
+        id: 'clara',
+        mainName: 'Clara Vance',
+        aliases: [],
+        mentionCount: 4,
+        firstAppearanceOffset: 10,
+        lastAppearanceOffset: 120,
+        firstAppearance: { sectionIndex: 0, characterOffset: 10, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 120, sectionTitle: 'Chapter 1' },
+        relations: [
+          {
+            kind: 'explicit',
+            label: 'mother of',
+            targetCharacterId: 'julian',
+            targetName: 'Julian Vance',
+            count: 2,
+            evidenceOffset: 40,
+            passage: { sectionIndex: 0, characterOffset: 40, sectionTitle: 'Chapter 1' },
+          },
+          {
+            kind: 'appears-with',
+            label: 'appears with',
+            targetCharacterId: 'thomas',
+            targetName: 'Thomas Reed',
+            count: 2,
+            evidenceOffset: 80,
+            passage: { sectionIndex: 0, characterOffset: 80, sectionTitle: 'Chapter 1' },
+          },
+        ],
+      },
+      {
+        id: 'julian',
+        mainName: 'Julian Vance',
+        aliases: [],
+        mentionCount: 3,
+        firstAppearanceOffset: 30,
+        lastAppearanceOffset: 140,
+        firstAppearance: { sectionIndex: 0, characterOffset: 30, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 140, sectionTitle: 'Chapter 1' },
+        relations: [],
+      },
+      {
+        id: 'thomas',
+        mainName: 'Thomas Reed',
+        aliases: [],
+        mentionCount: 2,
+        firstAppearanceOffset: 70,
+        lastAppearanceOffset: 150,
+        firstAppearance: { sectionIndex: 0, characterOffset: 70, sectionTitle: 'Chapter 1' },
+        lastAppearance: { sectionIndex: 0, characterOffset: 150, sectionTitle: 'Chapter 1' },
+        relations: [],
+      },
+    ];
+
+    const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
+    panel.setHidden(false);
+    panel.setCharacters(characters);
+
+    const mapSvgEl = panel.mapSvg as unknown as StubElement;
+    const familySvgEl = panel.familySvg as unknown as StubElement;
+
+    const mapViewBox1x = mapSvgEl.attributes.viewBox!.split(' ').map(Number);
+    const familyViewBox1x = familySvgEl.attributes.viewBox!.split(' ').map(Number);
+    const mapFos1x = findElementsByTag(mapSvgEl, 'foreignObject');
+    const familyFos1x = findElementsByTag(familySvgEl, 'foreignObject');
+    expect(mapFos1x.length).toBeGreaterThan(0);
+    expect(familyFos1x.length).toBeGreaterThan(0);
+
+    // Every pill div must wrap its label text inside an inner <span> for block ellipsis truncation
+    for (const fo of [...mapFos1x, ...familyFos1x]) {
+      const div = fo.children[0] as StubElement;
+      expect(div.tagName).toBe('DIV');
+      expect(div.children).toHaveLength(1);
+      const span = div.children[0] as StubElement;
+      expect(span.tagName).toBe('SPAN');
+      expect(span.textContent.length).toBeGreaterThan(0);
+    }
+
+    const firstMapFoW1x = Number(mapFos1x[0]!.attributes.width);
+    const firstMapFoH1x = Number(mapFos1x[0]!.attributes.height);
+    const firstFamilyFoW1x = Number(familyFos1x[0]!.attributes.width);
+    const firstFamilyFoH1x = Number(familyFos1x[0]!.attributes.height);
+
+    // Switch root font size to 200% (32px) and activate map and family tabs
+    rootFontSize = '32px';
+    panel.setActiveTab('map');
+    panel.setActiveTab('family');
+
+    const mapViewBox2x = mapSvgEl.attributes.viewBox!.split(' ').map(Number);
+    const familyViewBox2x = familySvgEl.attributes.viewBox!.split(' ').map(Number);
+    expect(mapViewBox2x[2]).toBeCloseTo(mapViewBox1x[2]! * 2, 1);
+    expect(mapViewBox2x[3]).toBeCloseTo(mapViewBox1x[3]! * 2, 1);
+    expect(familyViewBox2x[2]).toBeCloseTo(familyViewBox1x[2]! * 2, 1);
+    expect(familyViewBox2x[3]).toBeCloseTo(familyViewBox1x[3]! * 2, 1);
+
+    const mapFos2x = findElementsByTag(mapSvgEl, 'foreignObject');
+    const familyFos2x = findElementsByTag(familySvgEl, 'foreignObject');
+    expect(Number(mapFos2x[0]!.attributes.width)).toBe(firstMapFoW1x * 2);
+    expect(Number(mapFos2x[0]!.attributes.height)).toBe(firstMapFoH1x * 2);
+    expect(Number(familyFos2x[0]!.attributes.width)).toBe(firstFamilyFoW1x * 2);
+    expect(Number(familyFos2x[0]!.attributes.height)).toBe(firstFamilyFoH1x * 2);
+
+    expect(dom.wasInnerHtmlAssigned()).toBe(false);
+  });
 });
