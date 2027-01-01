@@ -180,6 +180,21 @@ function createSvgElement<K extends keyof SVGElementTagNameMap>(tag: K): SVGElem
   return document.createElement(tag) as unknown as SVGElementTagNameMap[K];
 }
 
+function getRootFontScale(): number {
+  if (
+    typeof document === 'undefined' ||
+    !document.documentElement ||
+    typeof getComputedStyle !== 'function'
+  ) {
+    return 1;
+  }
+  const rootFontPx = Number.parseFloat(getComputedStyle(document.documentElement).fontSize);
+  if (!Number.isFinite(rootFontPx) || rootFontPx <= 0) {
+    return 1;
+  }
+  return Math.max(1, rootFontPx / 16);
+}
+
 function createXhtmlDiv(className: string, text: string): HTMLDivElement {
   const div = (
     typeof document.createElementNS === 'function'
@@ -187,7 +202,13 @@ function createXhtmlDiv(className: string, text: string): HTMLDivElement {
       : document.createElement('div')
   ) as HTMLDivElement;
   div.setAttribute('class', className);
-  div.textContent = text;
+  const label = (
+    typeof document.createElementNS === 'function'
+      ? document.createElementNS(XHTML_NS, 'span')
+      : document.createElement('span')
+  ) as HTMLSpanElement;
+  label.textContent = text;
+  div.append(label);
   return div;
 }
 
@@ -297,6 +318,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   let showAllMapNodes = false;
   let activeCharacterId: string | null = null;
   let renderedSignature: string | null = null;
+  let renderedMapFontScale = 1;
   let renderedFamilySignature: string | null = null;
   let renderedTimelineSignature: string | null = null;
   let currentCharacters: readonly WhosWhoCharacter[] = [];
@@ -1011,6 +1033,9 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     if (changed) {
       closeOpenEditForms();
     }
+    if (activeTab === 'map' || activeTab === 'family') {
+      syncSvgFontScale();
+    }
     syncPanelVisibility();
     if (options?.focusTab) {
       getTabButton(activeTab).focus();
@@ -1078,8 +1103,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       }
     }
 
+    const fontScale = getRootFontScale();
+    renderedMapFontScale = fontScale;
     const map = buildMapFromWhosWhoCharacters(visibleCharacters);
-    mapSvg.setAttribute('viewBox', `0 0 ${map.width} ${map.height}`);
+    const mapWidth = Math.round(map.width * fontScale * 100) / 100;
+    const mapHeight = Math.round(map.height * fontScale * 100) / 100;
+    mapSvg.setAttribute('viewBox', `0 0 ${mapWidth} ${mapHeight}`);
 
     const titleEl = createSvgElement('title');
     titleEl.id = 'whos-who-map-title';
@@ -1100,27 +1129,30 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       readonly w: number;
       readonly h: number;
     }
+    const pillH = Math.round(32 * fontScale);
     const placedBoxes: SvgRectBox[] = map.nodes.map((node) => {
       const isAiNode = node.source === 'ai';
       const displayName = isAiNode
         ? `${truncateSvgLabel(node.name, 14)} · AI`
         : truncateSvgLabel(node.name, 18);
-      const pillW = estimateTextWidth(displayName, 7.4, 24, 72);
-      const pillH = 30;
+      const pillW = Math.round(estimateTextWidth(displayName, 8.2, 24, 72) * fontScale);
+      const nodeX = node.x * fontScale;
+      const nodeY = node.y * fontScale;
       return {
-        x: node.x - pillW / 2,
-        y: node.y - pillH / 2,
+        x: nodeX - pillW / 2,
+        y: nodeY - pillH / 2,
         w: pillW,
         h: pillH,
       };
     });
 
+    const edgeMargin = 4 * fontScale;
     const intersectsAnyBox = (candidate: SvgRectBox, pad: number): boolean => {
       if (
-        candidate.x < 4 ||
-        candidate.y < 4 ||
-        candidate.x + candidate.w > map.width - 4 ||
-        candidate.y + candidate.h > map.height - 4
+        candidate.x < edgeMargin ||
+        candidate.y < edgeMargin ||
+        candidate.x + candidate.w > mapWidth - edgeMargin ||
+        candidate.y + candidate.h > mapHeight - edgeMargin
       ) {
         return true;
       }
@@ -1143,6 +1175,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       (a, b) => edgeKindPriority(a.kind) - edgeKindPriority(b.kind),
     );
 
+    const labelH = Math.round(24 * fontScale);
+    const boxPad = 3 * fontScale;
     renderedSvgEdges = [];
     for (const edge of prioritizedEdges) {
       const isAiEdge = edge.source === 'ai';
@@ -1159,29 +1193,47 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         edgeGroup.setAttribute('data-ai-source', 'ai');
       }
 
+      const sourceX = Math.round(edge.sourceX * fontScale * 100) / 100;
+      const sourceY = Math.round(edge.sourceY * fontScale * 100) / 100;
+      const targetX = Math.round(edge.targetX * fontScale * 100) / 100;
+      const targetY = Math.round(edge.targetY * fontScale * 100) / 100;
+      const labelX = edge.labelX * fontScale;
+      const labelY = edge.labelY * fontScale;
+
       const line = createSvgElement('line');
       line.setAttribute('class', 'whos-who-map-edge-line');
-      line.setAttribute('x1', String(edge.sourceX));
-      line.setAttribute('y1', String(edge.sourceY));
-      line.setAttribute('x2', String(edge.targetX));
-      line.setAttribute('y2', String(edge.targetY));
+      line.setAttribute('x1', String(sourceX));
+      line.setAttribute('y1', String(sourceY));
+      line.setAttribute('x2', String(targetX));
+      line.setAttribute('y2', String(targetY));
       edgeGroup.append(line);
 
       const rawLabel = isAiEdge ? `${truncateSvgLabel(edge.label, 16)} (AI)` : truncateSvgLabel(edge.label, 20);
-      const labelW = estimateTextWidth(rawLabel, 6.4, 16, 52);
-      const labelH = 20;
+      const labelW = Math.round(estimateTextWidth(rawLabel, 7.6, 16, 52) * fontScale);
 
-      // Try midpoint first, then offset positions along the edge to avoid overlapping nodes or other pills
+      // Try midpoint first, then offset positions along the edge, then perpendicular to midpoint
+      const dx = targetX - sourceX;
+      const dy = targetY - sourceY;
+      const edgeLen = Math.hypot(dx, dy);
+      const perpOffset = (pillH + labelH) / 2 + boxPad + 1;
+      const perpCandidates: ReadonlyArray<{ readonly cx: number; readonly cy: number }> =
+        edgeLen > 0
+          ? [
+              { cx: labelX + (-dy / edgeLen) * perpOffset, cy: labelY + (dx / edgeLen) * perpOffset },
+              { cx: labelX - (-dy / edgeLen) * perpOffset, cy: labelY - (dx / edgeLen) * perpOffset },
+            ]
+          : [];
       const candidatePoints: ReadonlyArray<{ readonly cx: number; readonly cy: number }> = [
-        { cx: edge.labelX, cy: edge.labelY },
+        { cx: labelX, cy: labelY },
         {
-          cx: edge.sourceX + (edge.targetX - edge.sourceX) * 0.35,
-          cy: edge.sourceY + (edge.targetY - edge.sourceY) * 0.35,
+          cx: sourceX + dx * 0.35,
+          cy: sourceY + dy * 0.35,
         },
         {
-          cx: edge.sourceX + (edge.targetX - edge.sourceX) * 0.65,
-          cy: edge.sourceY + (edge.targetY - edge.sourceY) * 0.65,
+          cx: sourceX + dx * 0.65,
+          cy: sourceY + dy * 0.65,
         },
+        ...perpCandidates,
       ];
 
       let placedLabelBox: SvgRectBox | null = null;
@@ -1192,7 +1244,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           w: labelW,
           h: labelH,
         };
-        if (!intersectsAnyBox(box, 3)) {
+        if (!intersectsAnyBox(box, boxPad)) {
           placedLabelBox = box;
           break;
         }
@@ -1239,12 +1291,13 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       const displayName = isAiNode
         ? `${truncateSvgLabel(node.name, 14)} · AI`
         : truncateSvgLabel(node.name, 18);
-      const pillW = estimateTextWidth(displayName, 7.4, 24, 72);
-      const pillH = 30;
+      const pillW = Math.round(estimateTextWidth(displayName, 8.2, 24, 72) * fontScale);
+      const nodeX = node.x * fontScale;
+      const nodeY = node.y * fontScale;
 
       const nodeFo = createSvgElement('foreignObject');
-      nodeFo.setAttribute('x', String(Math.round((node.x - pillW / 2) * 100) / 100));
-      nodeFo.setAttribute('y', String(Math.round((node.y - pillH / 2) * 100) / 100));
+      nodeFo.setAttribute('x', String(Math.round((nodeX - pillW / 2) * 100) / 100));
+      nodeFo.setAttribute('y', String(Math.round((nodeY - pillH / 2) * 100) / 100));
       nodeFo.setAttribute('width', String(pillW));
       nodeFo.setAttribute('height', String(pillH));
       nodeFo.append(
@@ -1429,7 +1482,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   };
 
   const renderFamilyView = (tree: WhosWhoFamilyTree): void => {
-    const familySig = tree.families
+    const fontScale = getRootFontScale();
+    const familySig = `${fontScale}\n${tree.families
       .map(
         (fam) =>
           `${fam.id}|${fam.name}|${fam.members
@@ -1441,7 +1495,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             )
             .join(';')}`,
       )
-      .join('\n');
+      .join('\n')}`;
 
     currentFamilyTree = tree;
     if (renderedFamilySignature === familySig) {
@@ -1466,16 +1520,16 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     }
 
     // Stack family groups vertically in a single accessible SVG canvas
-    const groupGap = 36;
-    const headerHeight = 24;
-    let totalWidth = 360;
+    const groupGap = Math.round(36 * fontScale);
+    const headerHeight = Math.round(28 * fontScale);
+    let totalWidth = Math.round(360 * fontScale);
     let totalHeight = 0;
     for (let i = 0; i < tree.families.length; i += 1) {
       const fam = tree.families[i]!;
-      totalWidth = Math.max(totalWidth, fam.width);
-      totalHeight += headerHeight + fam.height + (i > 0 ? groupGap : 0);
+      totalWidth = Math.max(totalWidth, Math.round(fam.width * fontScale * 100) / 100);
+      totalHeight += headerHeight + Math.round(fam.height * fontScale * 100) / 100 + (i > 0 ? groupGap : 0);
     }
-    totalHeight = Math.max(140, totalHeight + 12);
+    totalHeight = Math.max(Math.round(140 * fontScale), Math.round((totalHeight + 12 * fontScale) * 100) / 100);
 
     familySvg.setAttribute('viewBox', `0 0 ${totalWidth} ${totalHeight}`);
 
@@ -1491,19 +1545,23 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     groupsLayer.setAttribute('class', 'whos-who-family-groups');
     groupsLayer.setAttribute('aria-hidden', 'true');
 
-    let yCursor = 8;
+    const headerH = Math.round(26 * fontScale);
+    const labelH = Math.round(24 * fontScale);
+    const pillH = Math.round(32 * fontScale);
+    let yCursor = Math.round(8 * fontScale);
     for (const fam of tree.families) {
-      const xOffset = Math.round(((totalWidth - fam.width) / 2) * 100) / 100;
+      const famWidth = fam.width * fontScale;
+      const famHeight = fam.height * fontScale;
+      const xOffset = Math.round(((totalWidth - famWidth) / 2) * 100) / 100;
       const famGroup = createSvgElement('g');
       famGroup.setAttribute('class', 'whos-who-family-group');
       famGroup.setAttribute('data-family-id', fam.id);
 
       const displayFamilyName = truncateSvgLabel(fam.name, 28);
       const headerW = Math.min(
-        totalWidth - 16,
-        estimateTextWidth(displayFamilyName, 7.6, 20, 96),
+        Math.round((totalWidth - 16 * fontScale) * 100) / 100,
+        Math.round(estimateTextWidth(displayFamilyName, 8.4, 20, 96) * fontScale),
       );
-      const headerH = 22;
       const headerFo = createSvgElement('foreignObject');
       headerFo.setAttribute(
         'x',
@@ -1532,26 +1590,25 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
 
         const line = createSvgElement('line');
         line.setAttribute('class', 'whos-who-family-edge-line');
-        line.setAttribute('x1', String(Math.round((xOffset + link.sourceX) * 100) / 100));
-        line.setAttribute('y1', String(Math.round((treeYOffset + link.sourceY) * 100) / 100));
-        line.setAttribute('x2', String(Math.round((xOffset + link.targetX) * 100) / 100));
-        line.setAttribute('y2', String(Math.round((treeYOffset + link.targetY) * 100) / 100));
+        line.setAttribute('x1', String(Math.round((xOffset + link.sourceX * fontScale) * 100) / 100));
+        line.setAttribute('y1', String(Math.round((treeYOffset + link.sourceY * fontScale) * 100) / 100));
+        line.setAttribute('x2', String(Math.round((xOffset + link.targetX * fontScale) * 100) / 100));
+        line.setAttribute('y2', String(Math.round((treeYOffset + link.targetY * fontScale) * 100) / 100));
         edgeGroup.append(line);
 
         const displayLabel = isAiLink
           ? `${truncateSvgLabel(link.label, 18)} (AI)`
           : truncateSvgLabel(link.label, 22);
-        const labelW = estimateTextWidth(displayLabel, 6.2, 16, 56);
-        const labelH = 20;
+        const labelW = Math.round(estimateTextWidth(displayLabel, 7.6, 16, 56) * fontScale);
 
         const labelFo = createSvgElement('foreignObject');
         labelFo.setAttribute(
           'x',
-          String(Math.round((xOffset + link.labelX - labelW / 2) * 100) / 100),
+          String(Math.round((xOffset + link.labelX * fontScale - labelW / 2) * 100) / 100),
         );
         labelFo.setAttribute(
           'y',
-          String(Math.round((treeYOffset + link.labelY - labelH / 2) * 100) / 100),
+          String(Math.round((treeYOffset + link.labelY * fontScale - labelH / 2) * 100) / 100),
         );
         labelFo.setAttribute('width', String(labelW));
         labelFo.setAttribute('height', String(labelH));
@@ -1581,17 +1638,16 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         const displayName = isAiMember
           ? `${truncateSvgLabel(member.name, 14)} · AI`
           : truncateSvgLabel(member.name, 18);
-        const pillW = estimateTextWidth(displayName, 7.4, 24, 72);
-        const pillH = 30;
+        const pillW = Math.round(estimateTextWidth(displayName, 8.2, 24, 72) * fontScale);
 
         const nodeFo = createSvgElement('foreignObject');
         nodeFo.setAttribute(
           'x',
-          String(Math.round((xOffset + member.x - pillW / 2) * 100) / 100),
+          String(Math.round((xOffset + member.x * fontScale - pillW / 2) * 100) / 100),
         );
         nodeFo.setAttribute(
           'y',
-          String(Math.round((treeYOffset + member.y - pillH / 2) * 100) / 100),
+          String(Math.round((treeYOffset + member.y * fontScale - pillH / 2) * 100) / 100),
         );
         nodeFo.setAttribute('width', String(pillW));
         nodeFo.setAttribute('height', String(pillH));
@@ -1607,7 +1663,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       }
 
       groupsLayer.append(famGroup);
-      yCursor += headerHeight + fam.height + groupGap;
+      yCursor += headerHeight + Math.round(famHeight * 100) / 100 + groupGap;
     }
 
     familySvg.replaceChildren(titleEl, descEl, groupsLayer);
@@ -2489,6 +2545,27 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     setSortOrder(val);
   });
 
+  const syncSvgFontScale = (): void => {
+    const fontScale = getRootFontScale();
+    if (currentCharacters.length > 0 && renderedMapFontScale !== fontScale) {
+      renderMapView(currentCharacters);
+      syncActiveRows();
+    }
+    if (currentFamilyTree.families.length > 0) {
+      renderFamilyView(currentFamilyTree);
+    }
+  };
+
+  if (typeof ResizeObserver === 'function') {
+    const fontScaleObserver = new ResizeObserver(() => {
+      if (!root.hidden) {
+        syncSvgFontScale();
+      }
+    });
+    fontScaleObserver.observe(root);
+    fontScaleObserver.observe(header);
+  }
+
   return {
     root,
     heading,
@@ -2516,6 +2593,8 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       root.hidden = hidden;
       if (hidden) {
         closeOpenEditForms();
+      } else {
+        syncSvgFontScale();
       }
     },
     setLoading(loading: boolean): void {
@@ -2596,6 +2675,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         if (characters.length === 0 && currentTimeline.chapters.length > 0) {
           renderTimelineView({ chapters: [] });
         }
+        syncSvgFontScale();
         syncActiveRows();
         return;
       }
@@ -2956,6 +3036,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       sortSelect.value = 'importance';
       showAllMapNodes = false;
       renderedSignature = null;
+      renderedMapFontScale = 1;
       renderedFamilySignature = null;
       renderedTimelineSignature = null;
       currentCharacters = [];
