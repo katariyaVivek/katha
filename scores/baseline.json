@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.665643,
+    "value": 0.674315,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.659721,
+    "value": 0.669184,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -88,7 +88,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
-    "value": 0.467734,
+    "value": 0.535092,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
@@ -148,7 +148,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
-    "value": 0.531945,
+    "value": 0.534099,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAwakening": {
@@ -168,7 +168,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheMysteriousAffairAtStyles": {
-    "value": 0.49597,
+    "value": 0.590005,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ThePictureOfDorianGray": {
@@ -180,7 +180,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSportOfTheGods": {
-    "value": 0.54375,
+    "value": 0.545313,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSunAlsoRises": {

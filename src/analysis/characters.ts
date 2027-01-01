@@ -1516,7 +1516,16 @@ function chooseClusterMainName(cluster: CharacterCluster): string {
   let corroboratedBest: SurfaceEntry | null = null;
   let corroboratedTier = 0;
   for (const entry of cluster.surfaceCounts.values()) {
-    if (entry.count < CORROBORATED_SURFACE_MIN_COUNT) continue;
+    const isCorroboratedByStandaloneGiven =
+      isTitledSurname &&
+      entry.hasFullName &&
+      !entry.hasTitle &&
+      entry.wordCount >= 2 &&
+      entry.wordCount <= 3 &&
+      entry.firstOrder < freqBest.firstOrder &&
+      cluster.givens.size <= 1 &&
+      (cluster.surfaceCounts.get(entry.display.toLowerCase().split(' ')[0] ?? '')?.count ?? 0) >= 2;
+    if (entry.count < CORROBORATED_SURFACE_MIN_COUNT && !isCorroboratedByStandaloneGiven) continue;
     let tier = 0;
     if (entry.hasFullName && !entry.hasTitle && entry.wordCount >= 2 && entry.wordCount <= 3) {
       const entryWords = entry.display.toLowerCase().split(' ');
@@ -1556,7 +1565,15 @@ function chooseClusterMainName(cluster: CharacterCluster): string {
         if (lastWord !== freqLower) continue;
         if (cluster.givens.size > 1) continue;
         const standaloneGivenCount = cluster.surfaceCounts.get(firstWord)?.count ?? 0;
-        if (entry.count < 4 && entry.firstOrder >= freqBest.firstOrder && standaloneGivenCount < 2) continue;
+        const hasTitleCorroboration = cluster.givens.size === 1 && cluster.titles.size > 0;
+        if (
+          !hasTitleCorroboration &&
+          entry.count < 4 &&
+          entry.firstOrder >= freqBest.firstOrder &&
+          standaloneGivenCount < 2
+        ) {
+          continue;
+        }
       } else if (isTitledSurname) {
         if (lastWord !== freqLastWord) continue;
         if (cluster.givens.size > 1) continue;
@@ -2341,12 +2358,17 @@ function mergePromotedOrLinkedClusters(
   const keepHadSurname = keep.surnames.size > 0;
   const dropHadSurname = drop.surnames.size > 0;
   const dropSnapshots = drop.snapshots.slice();
+  const nameBefore = chooseClusterMainName(keep);
   const genderBefore = getEffectiveClusterGender(keep);
+  const dropPromotedAt = Number.isFinite(drop.promotedAtOffset)
+    ? drop.promotedAtOffset
+    : drop.firstAppearanceOffset;
   absorbUnpromotedCluster(keep, drop);
   if (drop.promoted && drop.promotedAtOffset < keep.promotedAtOffset) {
     keep.promotedAtOffset = drop.promotedAtOffset;
   }
   const genderAfter = getEffectiveClusterGender(keep);
+  const nameAfter = chooseClusterMainName(keep);
   if (!keepHadSurname && dropHadSurname && dropSnapshots.length > 0) {
     // When a bare-first-name cluster absorbs a full-name cluster, transition snapshots
     // to the full-name cluster's snapshots once the full-name cluster is established.
@@ -2357,10 +2379,16 @@ function mergePromotedOrLinkedClusters(
     } else {
       keep.snapshots.push(...dropSnapshots);
     }
-  } else if (genderBefore === 'unknown' && genderAfter !== 'unknown') {
+  } else if (
+    nameAfter !== nameBefore ||
+    (genderBefore === 'unknown' && genderAfter !== 'unknown')
+  ) {
+    const lastSnapOffset =
+      keep.snapshots.length > 0 ? keep.snapshots[keep.snapshots.length - 1]!.offset : 0;
     const snapOffset = Math.max(
       keep.lastAppearanceOffset,
-      Number.isFinite(drop.promotedAtOffset) ? drop.promotedAtOffset : drop.firstAppearanceOffset,
+      dropPromotedAt,
+      lastSnapOffset,
     );
     recordClusterSnapshot(keep, snapOffset);
   }
