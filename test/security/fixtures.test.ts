@@ -34,6 +34,7 @@ import {
   createRemoteResourceEpub,
   createRemoteSrcsetEpub,
   createSpoofedDataKathaAttrsEpub,
+  createSvgDataUriRedosEpub,
   createUnquotedAttributeThreatEpub,
   createValidEpub,
   createZipBombEpub,
@@ -309,6 +310,13 @@ describe('offline adversarial EPUB fixture generator', () => {
     const largeManifestChapter = readEntryText(largeManifestEpub, 'OEBPS/chapter1.xhtml');
     expect(largeManifestChapter).toContain('src="assets/item-3999.png"');
     expect(largeManifestChapter).toContain('src="assets/missing-0.png"');
+
+    const svgDataUriRedosEpub = createSvgDataUriRedosEpub();
+    expect(validateZipArchive(svgDataUriRedosEpub).ok).toBe(true);
+    expect(svgDataUriRedosEpub.equals(createSvgDataUriRedosEpub())).toBe(true);
+    const svgRedosChapter = readEntryText(svgDataUriRedosEpub, 'OEBPS/chapter1.xhtml');
+    expect(svgRedosChapter).toContain(`data:image/svg+xml${';'.repeat(100)}`);
+    expect(svgRedosChapter).toContain(`data:image/svg+xml${'; '.repeat(100)}`);
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {

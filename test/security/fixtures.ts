@@ -2564,6 +2564,48 @@ export function createLargeManifestHrefLookupEpub(
   ]);
 }
 
+/**
+ * SEC-03 fixture: structurally valid minimal EPUB whose chapter contains `<img src>`
+ * attributes with comma-less `data:image/svg+xml` payloads repeating semicolons and
+ * semicolon-space pairs targeting exponential backtracking in `SVG_DATA_URI_REGEX`.
+ */
+export function createSvgDataUriRedosEpub(repeatCount = 4_000): Buffer {
+  const repeatedSemicolons = `data:image/svg+xml${';'.repeat(repeatCount)}`;
+  const repeatedSemicolonSpaces = `data:image/svg+xml${'; '.repeat(repeatCount)}`;
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha SVG Data URI ReDoS Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapter = wrapChapterXhtml(
+    '',
+    `<h1>Chapter 1</h1>
+    <p>SVG data URI ReDoS fixture.</p>
+    <img src="${repeatedSemicolons}" alt="semicolon-redos" />
+    <img src="${repeatedSemicolonSpaces}" alt="semicolon-space-redos" />`,
+  );
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -3107,5 +3149,12 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Large OPF manifest with thousands of relative chapter references targeting O(M * R) linear href lookup scans',
     expectArchiveValid: true,
     build: () => createLargeManifestHrefLookupEpub(),
+  },
+  {
+    id: 'svg-data-uri-redos',
+    invariantId: 'SEC-03',
+    threatCategory: 'Comma-less data:image/svg+xml <img src> attributes with repeated semicolons and semicolon-space pairs targeting SVG_DATA_URI_REGEX backtracking',
+    expectArchiveValid: true,
+    build: () => createSvgDataUriRedosEpub(),
   },
 ];

@@ -2555,6 +2555,102 @@ describe('EPUB sanitizer, per-document CSP, and adapter isolation', () => {
     expect(anchorSvg.getAttribute('href')).toBeNull();
   });
 
+  it('rejects comma-less SVG data URI ReDoS payloads in linear time while preserving valid parameterized SVG data URIs', () => {
+    const validSvg = '<svg xmlns="http://www.w3.org/2000/svg"><rect width="12" height="12"/></svg>';
+    const validBase64 = Buffer.from(validSvg, 'utf8').toString('base64');
+
+    const imgSemicolons = new FakeElement('img', {
+      src: `data:image/svg+xml${';'.repeat(10_000)}`,
+      alt: 'redos-semicolons',
+    });
+    const imgSemicolonSpaces = new FakeElement('img', {
+      src: `data:image/svg+xml${'; '.repeat(10_000)}`,
+      alt: 'redos-semicolon-spaces',
+    });
+    const imgSpaceSemicolons = new FakeElement('img', {
+      src: `data:image/svg+xml${' ;'.repeat(10_000)}`,
+      alt: 'redos-space-semicolons',
+    });
+    const imgNonSvgSuffix = new FakeElement('img', {
+      src: `data:image/svg+xml2,${encodeURIComponent(validSvg)}`,
+      alt: 'non-svg-suffix',
+    });
+    const imgMissingSemicolonParam = new FakeElement('img', {
+      src: `data:image/svg+xml base64,${validBase64}`,
+      alt: 'missing-semicolon-param',
+    });
+    const imgValidSpacedParams = new FakeElement('img', {
+      src: `data: image/svg+xml ; charset=utf-8 ; base64 , ${validBase64}`,
+      alt: 'valid-spaced-params',
+    });
+    const imgValidSpacedNoParams = new FakeElement('img', {
+      src: `data:image/svg+xml   ,${encodeURIComponent(validSvg)}`,
+      alt: 'valid-spaced-no-params',
+    });
+
+    const head = new FakeElement('head');
+    const body = new FakeElement('body');
+    body.appendChild(imgSemicolons);
+    body.appendChild(imgSemicolonSpaces);
+    body.appendChild(imgSpaceSemicolons);
+    body.appendChild(imgNonSvgSuffix);
+    body.appendChild(imgMissingSemicolonParam);
+    body.appendChild(imgValidSpacedParams);
+    body.appendChild(imgValidSpacedNoParams);
+    const root = new FakeElement('html');
+    root.appendChild(head);
+    root.appendChild(body);
+    const mainDoc = new FakeDocument(root, head);
+
+    vi.stubGlobal(
+      'DOMParser',
+      class {
+        parseFromString(_markup: string, type: string): FakeDocument {
+          if (type === 'application/xhtml+xml') {
+            return mainDoc;
+          }
+          if (type === 'image/svg+xml') {
+            const svg = new FakeElement('svg', {}, { namespaceURI: 'http://www.w3.org/2000/svg' });
+            svg.appendChild(new FakeElement('rect', { width: '12', height: '12' }, { namespaceURI: 'http://www.w3.org/2000/svg' }));
+            return new FakeDocument(svg, null);
+          }
+          throw new Error(`Unexpected parseFromString type: ${type}`);
+        }
+      },
+    );
+    vi.stubGlobal(
+      'XMLSerializer',
+      class {
+        serializeToString(doc: FakeDocument): string {
+          return doc.serialize();
+        }
+      },
+    );
+
+    const startMs = performance.now();
+    const result = sanitizeMarkupDocument('<html/>', 'application/xhtml+xml');
+    const elapsedMs = performance.now() - startMs;
+
+    expect(result.mediaType).toBe('application/xhtml+xml');
+    expect(elapsedMs).toBeLessThan(250);
+
+    // Comma-less ReDoS payloads and malformed SVG data URIs fall through to isUnsafeUri and are stripped
+    expect(imgSemicolons.getAttribute('src')).toBeNull();
+    expect(imgSemicolonSpaces.getAttribute('src')).toBeNull();
+    expect(imgSpaceSemicolons.getAttribute('src')).toBeNull();
+    expect(imgNonSvgSuffix.getAttribute('src')).toBeNull();
+    expect(imgMissingSemicolonParam.getAttribute('src')).toBeNull();
+
+    // Valid SVG data URIs with optional whitespace and parameters are sanitized and preserved
+    const spacedParamsSrc = imgValidSpacedParams.getAttribute('src');
+    expect(spacedParamsSrc).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
+    expect(decodeURIComponent(spacedParamsSrc!.split(',')[1]!)).toContain('<rect width="12" height="12"></rect>');
+
+    const spacedNoParamsSrc = imgValidSpacedNoParams.getAttribute('src');
+    expect(spacedNoParamsSrc).toMatch(/^data:image\/svg\+xml;charset=utf-8,/);
+    expect(decodeURIComponent(spacedNoParamsSrc!.split(',')[1]!)).toContain('<rect width="12" height="12"></rect>');
+  });
+
   it('strips noscript, noembed, noframes, xmp, and plaintext in text/html and downgraded namespace-less application/xhtml+xml chapters', () => {
     const buildHostileHtmlDoc = (rootNamespaceURI: string | null): FakeDocument => {
       const head = new FakeElement('head', {}, { namespaceURI: rootNamespaceURI });
