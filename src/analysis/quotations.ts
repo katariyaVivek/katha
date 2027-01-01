@@ -11,7 +11,6 @@ import {
   ADDRESSEE_ACTION_VERBS,
   ADDRESSEE_PREPOSITIONS,
   ADDRESSEE_SPEECH_VERBS,
-  CONTINUATION_SPEECH_VERBS,
   GENERIC_DEMOGRAPHIC_NOUNS,
   MOTION_SPATIAL_WORDS,
   NON_TERMINAL_ABBREVIATIONS,
@@ -66,7 +65,6 @@ type ClauseItem =
       readonly verb: string;
       readonly isAddresseeVerb: boolean;
       readonly isReplyVerb: boolean;
-      readonly isContinuationVerb: boolean;
       readonly start: number;
       readonly end: number;
     }
@@ -116,7 +114,6 @@ interface ExplicitTagMatch {
   readonly addresseeIsDirectExplicit?: boolean;
   readonly addresseeIsDirectObject?: boolean;
   readonly isReplyVerb: boolean;
-  readonly isContinuationVerb: boolean;
 }
 
 const WORD_CHAR_RE = /[A-Za-z\u00C0-\u00D6\u00D8-\u00F6\u00F8-\u00FF]/;
@@ -615,7 +612,6 @@ function tokenizeClause(
           verb: lower,
           isAddresseeVerb: ADDRESSEE_SPEECH_VERBS.has(lower),
           isReplyVerb: REPLY_SPEECH_VERBS.has(lower),
-          isContinuationVerb: CONTINUATION_SPEECH_VERBS.has(lower),
           start,
           end: i,
         });
@@ -653,13 +649,11 @@ function tokenizeClause(
       const particleWord = next.kind === 'word' ? next.lower : next.prep;
       const allowedParticles = PHRASAL_SPEECH_VERBS.get(verbWord);
       if (allowedParticles && allowedParticles.has(particleWord)) {
-        const phrasalVerb = `${verbWord} ${particleWord}`;
         upgraded.push({
           kind: 'speechVerb',
-          verb: phrasalVerb,
+          verb: `${verbWord} ${particleWord}`,
           isAddresseeVerb: false,
           isReplyVerb: false,
-          isContinuationVerb: CONTINUATION_SPEECH_VERBS.has(phrasalVerb),
           start: item.start,
           end: next.end,
         });
@@ -1181,7 +1175,6 @@ function parseExplicitTagFromItems(
         ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
         ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
         isReplyVerb: verbItem.isReplyVerb,
-        isContinuationVerb: verbItem.isContinuationVerb,
       };
     }
 
@@ -1205,7 +1198,6 @@ function parseExplicitTagFromItems(
         ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
         ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
         isReplyVerb: verbItem.isReplyVerb,
-        isContinuationVerb: verbItem.isContinuationVerb,
       };
     }
 
@@ -1235,7 +1227,6 @@ function parseExplicitTagFromItems(
             ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
             ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
             isReplyVerb: verbItem.isReplyVerb,
-            isContinuationVerb: verbItem.isContinuationVerb,
           };
         }
         if (demographicFallback === null && !hasDemographicPostModifier(items, j)) {
@@ -1262,7 +1253,6 @@ function parseExplicitTagFromItems(
               ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
               ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
               isReplyVerb: verbItem.isReplyVerb,
-              isContinuationVerb: verbItem.isContinuationVerb,
             };
             break;
           }
@@ -1277,7 +1267,6 @@ function parseExplicitTagFromItems(
             ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
             ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
             isReplyVerb: verbItem.isReplyVerb,
-            isContinuationVerb: verbItem.isContinuationVerb,
           };
         }
         if (
@@ -1309,7 +1298,6 @@ function parseExplicitTagFromItems(
             ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
             ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
             isReplyVerb: verbItem.isReplyVerb,
-            isContinuationVerb: verbItem.isContinuationVerb,
           };
         }
         break;
@@ -1324,7 +1312,6 @@ function parseExplicitTagFromItems(
           ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
           ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
           isReplyVerb: verbItem.isReplyVerb,
-          isContinuationVerb: verbItem.isContinuationVerb,
         };
       }
       if (cur.kind === 'word' && cur.lower === 'the') {
@@ -1341,7 +1328,6 @@ function parseExplicitTagFromItems(
             ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
             ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
             isReplyVerb: verbItem.isReplyVerb,
-            isContinuationVerb: verbItem.isContinuationVerb,
           };
         } else if (demo === null && demographicFallback === null && isBlockedDemographicForward(items, j)) {
           const addressee = extractAddresseeFromClause(items, vIdx, null, clusters, windowEnd);
@@ -1354,7 +1340,6 @@ function parseExplicitTagFromItems(
             ...(addressee.isDirectExplicit ? { addresseeIsDirectExplicit: true } : {}),
             ...(addressee.isDirectObject ? { addresseeIsDirectObject: true } : {}),
             isReplyVerb: verbItem.isReplyVerb,
-            isContinuationVerb: verbItem.isContinuationVerb,
           };
         }
         break;
@@ -1608,13 +1593,12 @@ function resolveThirdPersonPronoun(
   windowEnd: number,
   options?: {
     readonly excludeDemographicRoles?: boolean;
-    readonly isContinuationTag?: boolean;
-    readonly isReplyTag?: boolean;
+    readonly lastAddresseeIsDirectExplicit?: boolean;
   },
 ): number | null {
   const desiredGender: InferredGender = pronoun === 'he' ? 'male' : 'female';
   const excludeDemographicRoles = options?.excludeDemographicRoles === true;
-  const isContinuationTag = options?.isContinuationTag === true;
+  const lastAddresseeIsDirectExplicit = options?.lastAddresseeIsDirectExplicit === true;
 
   function fitsGender(cIdx: number): 'exact' | 'unknown' | 'mismatch' {
     const state = getCausalClusterState(clusters, cIdx, windowEnd);
@@ -1769,20 +1753,13 @@ function resolveThirdPersonPronoun(
     }
 
     if (subjectExact !== null) return subjectExact;
+    if (preAnyExact !== null) return preAnyExact;
+    if (preSubjectUnknown !== null && sameParagraphAsPrev) return preSubjectUnknown;
   }
 
-  // 2. If starting a new paragraph closely after previous quote:
-  //    - Continuation verbs ("he added", "she went on") keep lastSpeaker when gender matches.
-  //    - Otherwise prefer the turn-taking partner (lastAddressee, then activePair) when gender matches.
+  // 2. If starting a new paragraph closely after previous quote, prefer the turn-taking partner
+  //    when their gender matches the pronoun
   if (!sameParagraphAsPrev && closeToPrev) {
-    if (
-      isContinuationTag &&
-      lastSpeaker !== null &&
-      !vocativeSet.has(lastSpeaker) &&
-      fitsGender(lastSpeaker) === 'exact'
-    ) {
-      return lastSpeaker;
-    }
     if (
       lastAddressee !== null &&
       lastAddressee !== lastSpeaker &&
@@ -1813,10 +1790,6 @@ function resolveThirdPersonPronoun(
   ) {
     return lastSpeaker;
   }
-
-  // 3b. Non-subject pre-quote exact mention (or same-paragraph unknown subject) fallback before general recency
-  if (preAnyExact !== null) return preAnyExact;
-  if (preSubjectUnknown !== null && sameParagraphAsPrev) return preSubjectUnknown;
 
   // 4. General recency search backward from quoteStart:
   //    strictly prefer narrative mentions (!insideQuotes) with exact gender match over dialogue-internal mentions
@@ -1850,6 +1823,30 @@ function resolveThirdPersonPronoun(
           fallbackQuoteExact = m.clusterIndex;
         }
         continue;
+      }
+      // When the previous turn addressed a listener via a vocative/turn-addressee that did not
+      // match this pronoun's gender (checked in step 2), keep lastSpeaker instead of jumping back
+      // up to 800 chars to an unrelated same-gender character outside the exchange.
+      const hasNonDirectAddressee = lastAddressee !== null && !lastAddresseeIsDirectExplicit;
+      if (
+        !sameParagraphAsPrev &&
+        closeToPrev &&
+        !hasNonDirectAddressee &&
+        m.clusterIndex === lastSpeaker
+      ) {
+        let alternateExact: number | null = null;
+        for (let k = i - 1; k >= 0; k -= 1) {
+          const prevM = mentions[k]!;
+          if (quoteStart - prevM.end > 800) break;
+          if (prevM.insideQuotes || prevM.clusterIndex === lastSpeaker || vocativeSet.has(prevM.clusterIndex)) {
+            continue;
+          }
+          if (fitsGender(prevM.clusterIndex) === 'exact') {
+            alternateExact = prevM.clusterIndex;
+            break;
+          }
+        }
+        return alternateExact ?? m.clusterIndex;
       }
       return m.clusterIndex;
     }
@@ -2365,7 +2362,6 @@ export function attributeQuotationsWithPairs(
     let isFirstPersonTurn = false;
     let attributedBySceneBootstrap = false;
     let isReplyTag = false;
-    let isContinuationTag = false;
     let postItemsCache: ClauseItem[] | null = null;
     let preItemsCache: ClauseItem[] | null = null;
     let speakerEvidenceOffset = Math.min(text.length - 1, lastEnd);
@@ -2427,9 +2423,6 @@ export function attributeQuotationsWithPairs(
             }
             if (tag.isReplyVerb) {
               isReplyTag = true;
-            }
-            if (tag.isContinuationVerb) {
-              isContinuationTag = true;
             }
             break;
           }
@@ -2513,9 +2506,6 @@ export function attributeQuotationsWithPairs(
           if (tag.isReplyVerb) {
             isReplyTag = true;
           }
-          if (tag.isContinuationVerb) {
-            isContinuationTag = true;
-          }
         }
       }
     }
@@ -2580,9 +2570,6 @@ export function attributeQuotationsWithPairs(
           }
           if (tag.isReplyVerb) {
             isReplyTag = true;
-          }
-          if (tag.isContinuationVerb) {
-            isContinuationTag = true;
           }
         }
       }
@@ -2663,7 +2650,7 @@ export function attributeQuotationsWithPairs(
           mentions,
           clusters,
           windowEnd,
-          { isContinuationTag, isReplyTag },
+          { lastAddresseeIsDirectExplicit },
         );
       }
       if (attributedCluster !== null) {
@@ -2783,6 +2770,7 @@ export function attributeQuotationsWithPairs(
             mentions,
             clusters,
             windowEnd,
+            { lastAddresseeIsDirectExplicit },
           );
         }
         if (attributedCluster !== null) {

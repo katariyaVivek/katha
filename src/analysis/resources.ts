@@ -1121,22 +1121,6 @@ export const REPLY_SPEECH_VERBS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Speech verbs (single-word and phrasal) that explicitly mark continuation by the previous speaker
- * (e.g. `"And another thing," he added`, `"Well," she went on`).
- */
-export const CONTINUATION_SPEECH_VERBS: ReadonlySet<string> = new Set([
-  'added', 'adds', 'adding',
-  'continued', 'continues', 'continuing',
-  'resumed', 'resumes', 'resuming',
-  'pursued', 'pursues', 'pursuing',
-  'persisted', 'persists', 'persisting',
-  'repeated', 'repeats', 'repeating',
-  'concluded', 'concludes', 'concluding',
-  'finished', 'finishes', 'finishing',
-  'went on', 'goes on',
-]);
-
-/**
  * Generic lead-in words that commonly precede a vocative inside a quotation
  * (e.g. "Oh, Clara,", "My dear Julian,", "Well, Miss Vance,").
  */
