@@ -4965,6 +4965,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 
   .read-aloud-bar-checkbox {
     min-height: 2.25rem;
+    font-size: var(--text-sm);
   }
 
   .read-aloud-bar-select {
@@ -4973,7 +4974,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
 
   #read-aloud-voice {
-    width: 9.5rem;
+    width: 8rem;
   }
 
   .read-aloud-bar-label {
