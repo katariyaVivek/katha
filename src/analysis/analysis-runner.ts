@@ -5,7 +5,7 @@ import type {
   AnalysisWorkerSectionInfo,
 } from './analysis-worker';
 import type { StoryTimeline } from './timeline';
-import type { StoryAnalysisResult, TextSpan } from './types';
+import type { AnalysisQuotationInput, StoryAnalysisResult, TextSpan } from './types';
 import type { WhosWhoCharacter, WhosWhoFamilyTree } from './whos-who';
 
 export interface StoryAnalysisOptions {
@@ -17,6 +17,7 @@ export interface StoryAnalysisOptions {
 }
 
 export interface StoryAnalysisRunResult extends StoryAnalysisResult {
+  readonly extractedQuotations?: readonly AnalysisQuotationInput[];
   readonly whosWhoCharacters?: readonly WhosWhoCharacter[];
   readonly familyTree?: WhosWhoFamilyTree;
   readonly timeline?: StoryTimeline;
@@ -150,7 +151,7 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
 
         if (!shouldAssembleArtifacts) {
           void lazyImport(() => import('./index')).then(
-            ({ analyzeStory }) => {
+            ({ analyzeStoryWithQuotations }) => {
               if (destroyed) {
                 reject(new Error('StoryAnalysisRunner has been destroyed.'));
                 return;
@@ -160,16 +161,18 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
                 return;
               }
               try {
-                resolve(
-                  analyzeStory({
-                    text,
-                    ...(options?.authors !== undefined ? { authors: options.authors } : {}),
-                    ...(options?.bookTitle !== undefined ? { bookTitle: options.bookTitle } : {}),
-                    ...(options?.excludedRanges !== undefined
-                      ? { excludedRanges: options.excludedRanges }
-                      : {}),
-                  }),
-                );
+                const { result, extractedQuotations } = analyzeStoryWithQuotations({
+                  text,
+                  ...(options?.authors !== undefined ? { authors: options.authors } : {}),
+                  ...(options?.bookTitle !== undefined ? { bookTitle: options.bookTitle } : {}),
+                  ...(options?.excludedRanges !== undefined
+                    ? { excludedRanges: options.excludedRanges }
+                    : {}),
+                });
+                resolve({
+                  ...result,
+                  extractedQuotations,
+                });
               } catch (err) {
                 reject(err);
               }
@@ -245,6 +248,7 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
               });
               resolve({
                 ...result,
+                extractedQuotations,
                 whosWhoCharacters,
                 familyTree,
                 timeline,
@@ -339,6 +343,9 @@ export function createStoryAnalysisRunner(): StoryAnalysisRunner {
         if (data.result) {
           pending.resolve({
             ...data.result,
+            ...(data.extractedQuotations !== undefined
+              ? { extractedQuotations: data.extractedQuotations }
+              : {}),
             ...(data.characters !== undefined ? { whosWhoCharacters: data.characters } : {}),
             ...(data.familyTree !== undefined ? { familyTree: data.familyTree } : {}),
             ...(data.timeline !== undefined ? { timeline: data.timeline } : {}),
