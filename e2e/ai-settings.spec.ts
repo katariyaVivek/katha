@@ -615,8 +615,19 @@ test.describe('Settings › AI (BYO Anthropic key, offline & browser-only)', () 
     });
 
     // Also verify at 200% zoom (640x360) with axe scan and keyboard traversal
+    await page.emulateMedia({
+      colorScheme: 'light',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
     await page.setViewportSize({ width: 640, height: 360 });
-    await page.mouse.click(0, 0);
+    const settingsDialog = page.getByRole('dialog', { name: 'Reading settings' });
+    await expect(settingsDialog).toBeVisible();
+    await expect(page.locator('#ai-test-error')).toBeVisible();
+    await settingsDialog.evaluate(async (el) => {
+      await Promise.all(el.getAnimations().map((animation) => animation.finished.catch(() => undefined)));
+      await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    });
     await checkAccessibility(page, testInfo, {
       name: '200% zoom (Settings › AI error state)',
       viewport: { width: 640, height: 360 },
