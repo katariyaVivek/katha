@@ -4022,12 +4022,31 @@ foliate-fxl.katha-foliate-view {
   cursor: pointer;
 }
 
+.typography-field.typography-checkbox-field:has(.typography-checkbox:disabled) {
+  cursor: not-allowed;
+}
+
 .typography-checkbox {
-  width: 1.25rem;
-  height: 1.25rem;
+  width: 1.5rem;
+  height: 1.5rem;
   flex: 0 0 auto;
   margin: 0;
   accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.typography-checkbox:disabled {
+  cursor: not-allowed;
+}
+
+.typography-checkbox-label {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.typography-checkbox:disabled + .typography-checkbox-label {
+  color: var(--muted);
+  cursor: not-allowed;
 }
 
 .bottom-sheet-backdrop {

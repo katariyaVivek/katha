@@ -366,7 +366,7 @@ export function createTypographyPanel(
     },
   );
 
-  const keepJustifiedField = document.createElement('div');
+  const keepJustifiedField = document.createElement('label');
   keepJustifiedField.className = 'typography-field typography-checkbox-field';
 
   const keepJustifiedCheckbox = document.createElement('input');
@@ -374,9 +374,9 @@ export function createTypographyPanel(
   keepJustifiedCheckbox.type = 'checkbox';
   keepJustifiedCheckbox.className = 'typography-checkbox';
   keepJustifiedCheckbox.checked = Boolean(current.keepJustified);
+  keepJustifiedField.htmlFor = keepJustifiedCheckbox.id;
 
-  const keepJustifiedLabel = document.createElement('label');
-  keepJustifiedLabel.htmlFor = keepJustifiedCheckbox.id;
+  const keepJustifiedLabel = document.createElement('span');
   keepJustifiedLabel.className = 'typography-checkbox-label';
   keepJustifiedLabel.textContent = 'Keep justified text on small screens';
 
