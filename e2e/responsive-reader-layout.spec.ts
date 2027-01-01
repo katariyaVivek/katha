@@ -590,13 +590,14 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
     }
   });
 
-  test('compact viewports (640x360 and 360x640) keep read-aloud controls to one scrollable row and preserve reading height', async ({
+  test('compact viewports (320x568, 360x640, and 640x360) wrap read-aloud controls without horizontal overflow and preserve reading height', async ({
     browser,
   }, testInfo) => {
     const baseURL = testInfo.project.use.baseURL;
     const cases = [
+      { width: 320, height: 568, minViewportHeight: 100, label: '320x568' },
+      { width: 360, height: 640, minViewportHeight: 240, label: '360x640' },
       { width: 640, height: 360, minViewportHeight: 130, label: '640x360' },
-      { width: 360, height: 640, minViewportHeight: 360, label: '360x640' },
     ] as const;
 
     for (const tc of cases) {
@@ -689,27 +690,55 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
           }
           const barStyle = getComputedStyle(bar);
           const barRect = bar.getBoundingClientRect();
-          const controls = Array.from(bar.querySelectorAll<HTMLElement>('button, select, input'));
-          const tops = controls.map((el) => el.getBoundingClientRect().top);
+          const controls = Array.from(bar.querySelectorAll<HTMLElement>('button, select, input, label'));
+          const clippedControls = controls
+            .filter((el) => {
+              const rect = el.getBoundingClientRect();
+              return (
+                rect.left < barRect.left - 1 ||
+                rect.right > barRect.right + 1 ||
+                rect.top < barRect.top - 1 ||
+                rect.bottom > barRect.bottom + 1
+              );
+            })
+            .map((el) => el.id || el.getAttribute('for') || el.tagName);
           return {
             height: barRect.height,
             scrollWidth: bar.scrollWidth,
             clientWidth: bar.clientWidth,
             flexWrap: barStyle.flexWrap,
             overflowX: barStyle.overflowX,
-            rowSpread: Math.max(...tops) - Math.min(...tops),
+            controlCount: controls.length,
+            clippedControls,
           };
         });
 
-        expect(barGeometry.flexWrap, `${tc.label} bar flexWrap`).toBe('nowrap');
-        expect(barGeometry.overflowX, `${tc.label} bar overflowX`).toBe('auto');
-        expect(barGeometry.height, `${tc.label} bar height`).toBeLessThan(68);
-        expect(barGeometry.rowSpread, `${tc.label} single-row alignment`).toBeLessThan(16);
-        expect(barGeometry.scrollWidth, `${tc.label} bar horizontally scrollable`).toBeGreaterThan(
+        expect(barGeometry.flexWrap, `${tc.label} bar flexWrap`).toBe('wrap');
+        expect(barGeometry.overflowX, `${tc.label} bar overflowX`).toBe('visible');
+        expect(barGeometry.scrollWidth, `${tc.label} bar has no horizontal overflow`).toBeLessThanOrEqual(
           barGeometry.clientWidth,
         );
+        expect(barGeometry.controlCount, `${tc.label} all 11 read-aloud controls present`).toBe(11);
+        expect(barGeometry.clippedControls, `${tc.label} no controls clipped outside bar bounds`).toEqual([]);
 
-        // Focusing the last control scrolls it into view inside the horizontal bar
+        // Selecting the long synthetic voice name keeps the bar bounded without horizontal overflow
+        await page.locator('#read-aloud-voice').selectOption('voice-long');
+        const longVoiceOverflow = await page.evaluate(() => {
+          const bar = document.getElementById('read-aloud-controls');
+          return {
+            docScrollWidth: document.documentElement.scrollWidth,
+            barScrollWidth: bar ? bar.scrollWidth : 0,
+            barClientWidth: bar ? bar.clientWidth : 0,
+          };
+        });
+        expect(longVoiceOverflow.docScrollWidth, `${tc.label} long voice doc scrollWidth`).toBeLessThanOrEqual(
+          tc.width,
+        );
+        expect(longVoiceOverflow.barScrollWidth, `${tc.label} long voice bar scrollWidth`).toBeLessThanOrEqual(
+          longVoiceOverflow.barClientWidth,
+        );
+
+        // Focusing the last control keeps it visible within the wrapped bar
         await page.locator('#read-aloud-announce-images').focus();
         const focusedBounds = await page.evaluate(() => {
           const bar = document.getElementById('read-aloud-controls');
@@ -1134,9 +1163,16 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
         await toggleReadAloud(page);
         await expect(page.locator('#read-aloud-controls')).toBeVisible();
 
-        const barBox = await page.locator('.read-aloud-bar').boundingBox();
-        expect(barBox, `${vp.label} .read-aloud-bar boundingBox`).not.toBeNull();
-        expect(barBox!.height, `${vp.label} .read-aloud-bar height < 68px`).toBeLessThan(68);
+        const barMetrics = await page.locator('.read-aloud-bar').evaluate((el) => ({
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          width: el.getBoundingClientRect().width,
+        }));
+        expect(
+          barMetrics.scrollWidth,
+          `${vp.label} .read-aloud-bar scrollWidth <= clientWidth`,
+        ).toBeLessThanOrEqual(barMetrics.clientWidth);
+        expect(barMetrics.width, `${vp.label} .read-aloud-bar fits viewport`).toBeLessThanOrEqual(vp.width);
 
         await assertMinimumTargetSize('label.read-aloud-bar-checkbox');
         await assertMinimumTargetSize('input#read-aloud-announce-images');
