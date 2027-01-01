@@ -157,6 +157,14 @@ test.describe('External link confirmation dialog', () => {
     // 1. Clicking https:// link opens dialog showing exact URL without calling window.open yet
     await chapterFrame.locator('#web-link').click();
     await expect(dialog).toBeVisible();
+    await expect(dialog).toHaveAttribute('role', 'dialog');
+    await expect(dialog).toHaveAttribute('aria-modal', 'true');
+    await expect(dialog).toBeFocused();
+    await expect(dialog.getByRole('region')).toHaveCount(0);
+    const dialogBody = page.locator('#external-link-dialog-body');
+    await expect(dialogBody).toHaveAttribute('tabindex', '0');
+    await expect(dialogBody).not.toHaveAttribute('role');
+    await expect(dialogBody).not.toHaveAttribute('aria-labelledby');
     await expect(dialog).toHaveAttribute(
       'aria-describedby',
       'external-link-dialog-description external-link-dialog-url',
@@ -171,6 +179,20 @@ test.describe('External link confirmation dialog', () => {
     await expect(page.locator('#external-link-dialog-heading')).toHaveText('Open external link?');
     await expect(urlText).toHaveText('https://www.w3.org/TR/epub-rs-33/#sec-epub-rs-external-links');
     expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).__kathaOpenedUrls)).toEqual([]);
+
+    // Repeated Tab and Shift+Tab stay trapped inside #external-link-dialog
+    await page.keyboard.press('Shift+Tab');
+    await expect(cancelButton).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dialogBody).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(confirmButton).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(cancelButton).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(dialogBody).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(cancelButton).toBeFocused();
 
     // 2. Pressing Escape closes dialog and restores focus to originating link
     await page.keyboard.press('Escape');

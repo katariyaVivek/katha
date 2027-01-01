@@ -411,7 +411,7 @@ export async function assertKeyboardTabTraversal(
   modeName: string,
   options: { readonly allowZeroTabbable?: boolean } = {},
 ): Promise<void> {
-  const expectedTopLevelIndices = await page.evaluate(() => {
+  const { expectedTopLevelIndices, hasVisibleModalDialog } = await page.evaluate(() => {
     const selector = [
       'a[href]',
       'button:not([disabled])',
@@ -421,10 +421,7 @@ export async function assertKeyboardTabTraversal(
       '[tabindex]:not([tabindex="-1"])',
     ].join(', ');
     const allElements = Array.from(document.querySelectorAll('*'));
-    const isElementVisible = (el: HTMLElement): boolean => {
-      if (el.tabIndex < 0) {
-        return false;
-      }
+    const isNodeVisible = (el: HTMLElement): boolean => {
       if (el.hidden || el.closest('[hidden], [aria-hidden="true"], [inert]')) {
         return false;
       }
@@ -436,9 +433,17 @@ export async function assertKeyboardTabTraversal(
       }
       return true;
     };
-    return Array.from(document.querySelectorAll<HTMLElement>(selector))
-      .filter(isElementVisible)
-      .map((el) => allElements.indexOf(el));
+    const isElementVisible = (el: HTMLElement): boolean => el.tabIndex >= 0 && isNodeVisible(el);
+    const openModalDialog =
+      Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')).find(isNodeVisible) ??
+      null;
+    const scopeRoot: ParentNode = openModalDialog ?? document;
+    return {
+      hasVisibleModalDialog: openModalDialog !== null,
+      expectedTopLevelIndices: Array.from(scopeRoot.querySelectorAll<HTMLElement>(selector))
+        .filter(isElementVisible)
+        .map((el) => allElements.indexOf(el)),
+    };
   });
 
   const tabbableCount = expectedTopLevelIndices.length;
@@ -449,14 +454,35 @@ export async function assertKeyboardTabTraversal(
 
   expect(tabbableCount, `expected at least one visible tabbable control in ${modeName}`).toBeGreaterThan(0);
 
-  // Reset sequential focus navigation to the start of the document so Tab traverses from the first control.
-  await page.evaluate(() => {
+  // Reset sequential focus navigation to the start of the active modal dialog (if open) or the document.
+  await page.evaluate((useModal) => {
+    if (useModal) {
+      const isNodeVisible = (el: HTMLElement): boolean => {
+        if (el.hidden || el.closest('[hidden], [aria-hidden="true"], [inert]')) {
+          return false;
+        }
+        for (let node: Element | null = el; node && node !== document.documentElement; node = node.parentElement) {
+          const style = getComputedStyle(node);
+          if (style.display === 'none' || style.visibility === 'hidden') {
+            return false;
+          }
+        }
+        return true;
+      };
+      const openModalDialog = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
+      ).find(isNodeVisible);
+      if (openModalDialog) {
+        openModalDialog.focus({ preventScroll: true });
+        return;
+      }
+    }
     const sentinel = document.createElement('span');
     sentinel.tabIndex = -1;
     document.body.prepend(sentinel);
     sentinel.focus({ preventScroll: true });
     sentinel.remove();
-  });
+  }, hasVisibleModalDialog);
 
   const expectedSet = new Set<number>(expectedTopLevelIndices);
   const visitedExpected = new Set<number>();

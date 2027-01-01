@@ -1,4 +1,5 @@
 import type { ExternalLinkActivation } from '../renderer';
+import { attachDialogFocusTrap } from './dialog-focus-trap';
 
 export interface ExternalLinkDialogCallbacks {
   readonly onConfirm: () => void;
@@ -20,16 +21,16 @@ export interface ExternalLinkDialog {
 }
 
 /**
- * Renders a non-modal docked external link confirmation dialog (`role="dialog"`, `aria-modal="false"`)
- * inside `#reader-view`. All content is constructed strictly via `document.createElement` and
- * `textContent` — never `innerHTML`.
+ * Renders a docked modal external link confirmation dialog (`role="dialog"`, `aria-modal="true"`)
+ * inside `#reader-view` with Tab focus containment. All content is constructed strictly via
+ * `document.createElement` and `textContent` — never `innerHTML`.
  */
 export function createExternalLinkDialog(callbacks: ExternalLinkDialogCallbacks): ExternalLinkDialog {
   const root = document.createElement('div');
   root.id = 'external-link-dialog';
   root.className = 'external-link-dialog';
   root.setAttribute('role', 'dialog');
-  root.setAttribute('aria-modal', 'false');
+  root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-labelledby', 'external-link-dialog-heading');
   root.setAttribute('aria-describedby', 'external-link-dialog-description external-link-dialog-url');
   root.tabIndex = -1;
@@ -69,8 +70,6 @@ export function createExternalLinkDialog(callbacks: ExternalLinkDialogCallbacks)
   const body = document.createElement('div');
   body.id = 'external-link-dialog-body';
   body.className = 'external-link-dialog-body';
-  body.setAttribute('role', 'region');
-  body.setAttribute('aria-labelledby', 'external-link-dialog-heading');
   body.tabIndex = 0;
 
   const description = document.createElement('p');
@@ -85,6 +84,7 @@ export function createExternalLinkDialog(callbacks: ExternalLinkDialogCallbacks)
   body.append(description, destination);
   actions.append(confirmButton, cancelButton);
   root.append(header, body, actions);
+  attachDialogFocusTrap(root);
 
   return {
     root,

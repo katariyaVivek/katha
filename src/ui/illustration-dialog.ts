@@ -5,6 +5,7 @@ import {
   type ImageProviderId,
   type SceneIllustrationMimeType,
 } from '../ai/image-types';
+import { attachDialogFocusTrap } from './dialog-focus-trap';
 
 export interface SceneIllustrationDialogPayload {
   /** Present when viewing/editing an already-saved illustration from the timeline. */
@@ -61,8 +62,8 @@ function revokeBlobUrl(url: string | null): void {
 }
 
 /**
- * Renders the accessible Scene Illustration dialog (`role="dialog"`, `aria-modal="false"`)
- * inside `#reader-view`.
+ * Renders the accessible Scene Illustration modal dialog (`role="dialog"`, `aria-modal="true"`)
+ * inside `#reader-view` with Tab focus containment.
  *
  * Shows:
  * - A visible "AI-made" badge
@@ -79,7 +80,7 @@ export function createIllustrationDialog(callbacks: IllustrationDialogCallbacks)
   root.id = 'illustration-dialog';
   root.className = 'illustration-dialog';
   root.setAttribute('role', 'dialog');
-  root.setAttribute('aria-modal', 'false');
+  root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-labelledby', 'illustration-dialog-heading');
   root.tabIndex = -1;
   root.hidden = true;
@@ -111,8 +112,6 @@ export function createIllustrationDialog(callbacks: IllustrationDialogCallbacks)
   const body = document.createElement('div');
   body.id = 'illustration-dialog-body';
   body.className = 'illustration-dialog-body';
-  body.setAttribute('role', 'region');
-  body.setAttribute('aria-labelledby', 'illustration-dialog-heading');
   body.tabIndex = 0;
 
   const figure = document.createElement('figure');
@@ -225,6 +224,7 @@ export function createIllustrationDialog(callbacks: IllustrationDialogCallbacks)
 
   actions.append(saveButton, discardButton, deleteButton);
   root.append(header, body, actions);
+  attachDialogFocusTrap(root);
 
   return {
     root,
