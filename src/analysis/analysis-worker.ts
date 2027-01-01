@@ -2,7 +2,7 @@ import { splitPrefixIntoChapters } from './chapters';
 import { analyzeStoryWithQuotations } from './index';
 import type { DetectMatterOptions } from './matter';
 import { buildStoryTimeline, type StoryTimeline } from './timeline';
-import type { StoryAnalysisResult, TextSpan } from './types';
+import type { AnalysisQuotationInput, StoryAnalysisResult, TextSpan } from './types';
 import {
   buildWhosWhoCharacters,
   buildWhosWhoFamilyTree,
@@ -29,6 +29,7 @@ export interface AnalysisWorkerRequest {
 export interface AnalysisWorkerResponse {
   readonly requestId: number;
   readonly result?: StoryAnalysisResult;
+  readonly extractedQuotations?: readonly AnalysisQuotationInput[];
   readonly characters?: readonly WhosWhoCharacter[];
   readonly familyTree?: WhosWhoFamilyTree;
   readonly timeline?: StoryTimeline;
@@ -95,6 +96,7 @@ workerScope.addEventListener('message', (event) => {
       workerScope.postMessage({
         requestId: payload.requestId,
         result,
+        extractedQuotations,
         characters,
         familyTree,
         timeline,
@@ -102,7 +104,7 @@ workerScope.addEventListener('message', (event) => {
       return;
     }
 
-    workerScope.postMessage({ requestId: payload.requestId, result });
+    workerScope.postMessage({ requestId: payload.requestId, result, extractedQuotations });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Story analysis failed.';
     workerScope.postMessage({ requestId: payload.requestId, error: message });
