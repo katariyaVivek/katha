@@ -5882,11 +5882,14 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     background: ButtonFace;
     border: 2px solid ButtonText;
   }
-  .whos-who-map-show-all-btn[aria-pressed='true'] {
+  .whos-who-map-show-all-btn[aria-pressed='true'],
+  .whos-who-map-show-all-btn[aria-pressed='true']:hover {
     forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;
+    background: rgb(from Highlight r g b / 1);
     border: 2px solid Highlight;
+    opacity: 1;
   }
   .button:disabled,
   .button[aria-disabled='true'],
@@ -6013,13 +6016,18 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   }
   .button[aria-expanded='true'],
   .button[aria-pressed='true'],
+  .reader-toolbar .button[aria-expanded='true'],
+  .reader-toolbar .button[aria-pressed='true'],
   .button[aria-expanded='true']:hover:not(:disabled),
-  .button[aria-pressed='true']:hover:not(:disabled) {
+  .button[aria-pressed='true']:hover:not(:disabled),
+  .reader-toolbar .button[aria-expanded='true']:hover:not(:disabled),
+  .reader-toolbar .button[aria-pressed='true']:hover:not(:disabled) {
     forced-color-adjust: none;
     color: HighlightText;
     background: Highlight;
     background: rgb(from Highlight r g b / 1);
     border-color: Highlight;
+    opacity: 1;
   }
   .button[aria-expanded='true']:focus-visible,
   .button[aria-pressed='true']:focus-visible {
@@ -6201,7 +6209,9 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     border: 1.5px solid ButtonText;
   }
   .toc-button[aria-current='location'],
+  .toc-button[aria-current='location']:hover,
   .toc-button[aria-current='page'],
+  .toc-button[aria-current='page']:hover,
   .toc-tab[aria-selected='true'],
   .notes-tab[aria-selected='true'],
   .settings-tab[aria-selected='true'] {
@@ -6210,5 +6220,6 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     background: Highlight;
     background: rgb(from Highlight r g b / 1);
     border: 2px solid Highlight;
+    opacity: 1;
   }
 }
