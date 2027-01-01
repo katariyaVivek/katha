@@ -24,15 +24,15 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.681156,
+    "value": 0.681506,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.67665,
+    "value": 0.676914,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
-    "value": 0.730522,
+    "value": 0.731809,
     "better": "higher"
   },
   "pdnc.characterRecall": {
@@ -72,11 +72,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.499318,
+    "value": 0.499403,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.50937,
+    "value": 0.509466,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -140,19 +140,19 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.PrideAndPrejudice": {
-    "value": 0.659843,
+    "value": 0.662992,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.SenseAndSensibility": {
-    "value": 0.662673,
+    "value": 0.663594,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
-    "value": 0.534817,
+    "value": 0.539842,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAwakening": {
-    "value": 0.761986,
+    "value": 0.763699,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheGambler": {

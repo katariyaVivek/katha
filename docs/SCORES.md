@@ -82,9 +82,9 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 68.1% (`0.681156`) | 69.1% (`0.691368`) | 38.1% (`0.381302`) | 49.2% (`0.491521`) | 49.9% (`0.499318`) |
-| Dev | 25 | 67.7% (`0.67665`) | 69.9% (`0.698807`) | 36.6% (`0.365759`) | 48.0% (`0.480186`) | 50.9% (`0.50937`) |
-| Held-out | 3 | 73.1% (`0.730522`) | 65.8% (`0.657658`) | 49.6% (`0.495902`) | 56.5% (`0.565439`) | 39.8% (`0.397727`) |
+| **Overall** | 28 | 68.2% (`0.681506`) | 69.1% (`0.691368`) | 38.1% (`0.381302`) | 49.2% (`0.491521`) | 49.9% (`0.499403`) |
+| Dev | 25 | 67.7% (`0.676914`) | 69.9% (`0.698807`) | 36.6% (`0.365759`) | 48.0% (`0.480186`) | 50.9% (`0.509466`) |
+| Held-out | 3 | 73.2% (`0.731809`) | 65.8% (`0.657658`) | 49.6% (`0.495902`) | 56.5% (`0.565439`) | 39.8% (`0.397727`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
@@ -104,10 +104,10 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | Northanger Abbey (`NorthangerAbbey`) | dev | 65.3% | `0.653207` |
 | Oliver Twist (`OliverTwist`) | dev | 75.9% | `0.759045` |
 | `Persuasion` | dev | 62.9% | `0.629098` |
-| Pride And Prejudice (`PrideAndPrejudice`) | held-out | 66.0% | `0.659843` |
-| Sense And Sensibility (`SenseAndSensibility`) | dev | 66.3% | `0.662673` |
-| The Age Of Innocence (`TheAgeOfInnocence`) | dev | 53.5% | `0.534817` |
-| The Awakening (`TheAwakening`) | dev | 76.2% | `0.761986` |
+| Pride And Prejudice (`PrideAndPrejudice`) | held-out | 66.3% | `0.662992` |
+| Sense And Sensibility (`SenseAndSensibility`) | dev | 66.4% | `0.663594` |
+| The Age Of Innocence (`TheAgeOfInnocence`) | dev | 54.0% | `0.539842` |
+| The Awakening (`TheAwakening`) | dev | 76.4% | `0.763699` |
 | The Gambler (`TheGambler`) | dev | 56.2% | `0.56193` |
 | The Invisible Man (`TheInvisibleMan`) | dev | 64.4% | `0.643805` |
 | The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 78.3% | `0.783479` |

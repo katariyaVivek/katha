@@ -809,4 +809,33 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('keeps lastSpeaker in recency fallback after a vocative to a different-gender listener with strict prefix invariance', () => {
+    const segments = [
+      'Miss Elena Reyes waited near the garden gate. Miss Clara Vance and Mr. Victor Hale entered the conservatory. Miss Clara Vance set down the lantern while Mr. Victor Hale closed the glass door.\n\n',
+      '"Victor, do not touch that ledger yet," Miss Clara Vance said.\n\n',
+      '"We must check the seal before anyone arrives," she said.\n',
+    ];
+
+    const fullStory = segments.join('');
+    const fullResult = analyzeStory({ text: fullStory });
+    const fullById = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(2);
+    // 1. Miss Clara Vance addresses Mr. Victor Hale by vocative
+    expect(allNamesOf(fullById.get(fullResult.quotations[0]!.characterId!)!).has('miss clara vance')).toBe(true);
+    // 2. Close new paragraph with "she said" keeps Miss Clara Vance instead of jumping back to Miss Elena Reyes
+    expect(allNamesOf(fullById.get(fullResult.quotations[1]!.characterId!)!).has('miss clara vance')).toBe(true);
+
+    // Strict no-spoiler prefix invariance across every segment boundary
+    let prefixLen = 0;
+    for (let segIdx = 0; segIdx < segments.length; segIdx += 1) {
+      prefixLen += segments[segIdx]!.length;
+      const prefix = fullStory.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
 });

@@ -1591,10 +1591,14 @@ function resolveThirdPersonPronoun(
   mentions: readonly CharacterMentionRecord[],
   clusters: readonly ClusterCausalInfo[],
   windowEnd: number,
-  options?: { readonly excludeDemographicRoles?: boolean },
+  options?: {
+    readonly excludeDemographicRoles?: boolean;
+    readonly lastAddresseeIsDirectExplicit?: boolean;
+  },
 ): number | null {
   const desiredGender: InferredGender = pronoun === 'he' ? 'male' : 'female';
   const excludeDemographicRoles = options?.excludeDemographicRoles === true;
+  const lastAddresseeIsDirectExplicit = options?.lastAddresseeIsDirectExplicit === true;
 
   function fitsGender(cIdx: number): 'exact' | 'unknown' | 'mismatch' {
     const state = getCausalClusterState(clusters, cIdx, windowEnd);
@@ -1820,7 +1824,16 @@ function resolveThirdPersonPronoun(
         }
         continue;
       }
-      if (!sameParagraphAsPrev && closeToPrev && m.clusterIndex === lastSpeaker) {
+      // When the previous turn addressed a listener via a vocative/turn-addressee that did not
+      // match this pronoun's gender (checked in step 2), keep lastSpeaker instead of jumping back
+      // up to 800 chars to an unrelated same-gender character outside the exchange.
+      const hasNonDirectAddressee = lastAddressee !== null && !lastAddresseeIsDirectExplicit;
+      if (
+        !sameParagraphAsPrev &&
+        closeToPrev &&
+        !hasNonDirectAddressee &&
+        m.clusterIndex === lastSpeaker
+      ) {
         let alternateExact: number | null = null;
         for (let k = i - 1; k >= 0; k -= 1) {
           const prevM = mentions[k]!;
@@ -2637,6 +2650,7 @@ export function attributeQuotationsWithPairs(
           mentions,
           clusters,
           windowEnd,
+          { lastAddresseeIsDirectExplicit },
         );
       }
       if (attributedCluster !== null) {
@@ -2756,6 +2770,7 @@ export function attributeQuotationsWithPairs(
             mentions,
             clusters,
             windowEnd,
+            { lastAddresseeIsDirectExplicit },
           );
         }
         if (attributedCluster !== null) {
