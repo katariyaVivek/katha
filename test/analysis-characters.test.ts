@@ -2190,4 +2190,117 @@ describe('no-spoiler property for character discovery', () => {
     expect(allNamesOf(fullHarlan!).has('the warden')).toBe(true);
     expect(discoverCharacters(prefix)).toEqual(prefixBefore);
   });
+
+  it('requires confirmed matching gender before merging foreign gendered honorifics into untitled or neutral-titled given-name clusters', () => {
+    const text = [
+      // Unconfirmed-gender given name must not absorb Madame / Monsieur / Signora / Frau
+      '"We are early," said Talin Valois at the quay before dusk.',
+      'Talin Valois checked the ledger carefully.',
+      '"Good evening," said Madame Valois.',
+      'Madame Valois stepped into the carriage.',
+      '',
+      'Dr. Sorin Moreau reviewed the chart.',
+      '"Check the compass," said Dr. Sorin Moreau.',
+      '"We depart at dawn," replied Monsieur Moreau.',
+      'Monsieur Moreau folded the letter.',
+      '',
+      '"Look at the clock," said Kiran Bellini beside the fountain.',
+      'Kiran Bellini glanced at the gate.',
+      '"Come inside," called Signora Bellini.',
+      'Signora Bellini opened the shutters.',
+      '',
+      // Confirmed matching gender still merges cleanly
+      'Julian Mercer walked through the archway.',
+      'Julian Mercer greeted the clerk.',
+      '"Everything is ready," said Monsieur Mercer.',
+      '',
+      // Explicit shared given name still merges even with an unconfirmed-gender given name
+      '"Sign here," said Orin Richter on the bridge.',
+      'Herr Orin Richter signed the permit.',
+    ].join('\n');
+
+    const chars = discoverCharacters(text);
+
+    const talin = chars.find((c) => allNamesOf(c).has('talin valois'));
+    const madameValois = chars.find((c) => allNamesOf(c).has('madame valois'));
+    expect(talin).toBeDefined();
+    expect(madameValois).toBeDefined();
+    expect(talin!.id).not.toBe(madameValois!.id);
+
+    const sorin = chars.find((c) => allNamesOf(c).has('dr. sorin moreau'));
+    const monsieurMoreau = chars.find((c) => allNamesOf(c).has('monsieur moreau'));
+    expect(sorin).toBeDefined();
+    expect(monsieurMoreau).toBeDefined();
+    expect(sorin!.id).not.toBe(monsieurMoreau!.id);
+
+    const kiran = chars.find((c) => allNamesOf(c).has('kiran bellini'));
+    const signoraBellini = chars.find((c) => allNamesOf(c).has('signora bellini'));
+    expect(kiran).toBeDefined();
+    expect(signoraBellini).toBeDefined();
+    expect(kiran!.id).not.toBe(signoraBellini!.id);
+
+    const julian = chars.find((c) => allNamesOf(c).has('julian mercer'));
+    expect(julian).toBeDefined();
+    expect(allNamesOf(julian!).has('monsieur mercer')).toBe(true);
+
+    const orin = chars.find((c) => allNamesOf(c).has('orin richter'));
+    expect(orin).toBeDefined();
+    expect(allNamesOf(orin!).has('herr orin richter')).toBe(true);
+  });
+
+  it('keeps bare Miss <Surname> separate from a promoted Miss <FirstName> cluster even before another same-surname relative appears', () => {
+    const text = [
+      'Clara Halstead adjusted her shawl in the conservatory.',
+      '"Look at the rain," said Miss Clara.',
+      'Clara Halstead smiled at the window.',
+      '"We should wait," replied Miss Halstead.',
+      'Miss Halstead poured the tea while Miss Clara watched.',
+    ].join('\n');
+
+    const chars = discoverCharacters(text);
+
+    const clara = chars.find((c) => allNamesOf(c).has('clara halstead'));
+    const missHalstead = chars.find((c) => allNamesOf(c).has('miss halstead'));
+    expect(clara).toBeDefined();
+    expect(missHalstead).toBeDefined();
+    expect(clara!.id).not.toBe(missHalstead!.id);
+    expect(allNamesOf(clara!).has('miss clara')).toBe(true);
+    expect(allNamesOf(clara!).has('miss halstead')).toBe(false);
+  });
+
+  it('preserves strict no-spoiler prefix invariance for foreign honorific and Miss <Surname> guards', () => {
+    const prefix = [
+      '"We are early," said Talin Valois at the quay.',
+      'Talin Valois checked the ledger.',
+      '"Good evening," said Madame Valois.',
+      'Madame Valois stepped inside.',
+      'Clara Halstead adjusted her shawl.',
+      '"Look outside," said Miss Clara.',
+      '"Wait here," replied Miss Halstead.',
+      'Miss Halstead closed the door.',
+    ].join('\n');
+    const later = [
+      '',
+      'Later, Mr. Halstead greeted Madame Valois and Talin Valois.',
+      'Miss Halstead spoke with Clara Halstead.',
+    ].join('\n');
+
+    const before = discoverCharacters(prefix);
+    const full = discoverCharacters(prefix + later);
+    const after = discoverCharacters(prefix);
+
+    expect(after).toEqual(before);
+
+    const talinBefore = before.find((c) => allNamesOf(c).has('talin valois'));
+    const madameBefore = before.find((c) => allNamesOf(c).has('madame valois'));
+    expect(talinBefore).toBeDefined();
+    expect(madameBefore).toBeDefined();
+    expect(talinBefore!.id).not.toBe(madameBefore!.id);
+
+    const claraFull = full.find((c) => allNamesOf(c).has('clara halstead'));
+    const missHalsteadFull = full.find((c) => allNamesOf(c).has('miss halstead'));
+    expect(claraFull).toBeDefined();
+    expect(missHalsteadFull).toBeDefined();
+    expect(claraFull!.id).not.toBe(missHalsteadFull!.id);
+  });
 });

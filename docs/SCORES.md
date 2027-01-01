@@ -82,8 +82,8 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 66.5% (`0.665105`) | 69.1% (`0.691368`) | 38.1% (`0.380626`) | 49.1% (`0.490959`) | 49.7% (`0.496844`) |
-| Dev | 25 | 65.9% (`0.659133`) | 69.9% (`0.698807`) | 36.5% (`0.365203`) | 48.0% (`0.479707`) | 50.7% (`0.506657`) |
+| **Overall** | 28 | 66.6% (`0.665643`) | 69.1% (`0.691368`) | 38.1% (`0.380929`) | 49.1% (`0.491211`) | 49.9% (`0.49855`) |
+| Dev | 25 | 66.0% (`0.659721`) | 69.9% (`0.698807`) | 36.6% (`0.365556`) | 48.0% (`0.480011`) | 50.9% (`0.508532`) |
 | Held-out | 3 | 73.1% (`0.730522`) | 65.8% (`0.657658`) | 49.4% (`0.493878`) | 56.4% (`0.564121`) | 39.8% (`0.397727`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
@@ -97,7 +97,7 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 85.0% | `0.850334` |
 | Daisy Miller (`DaisyMiller`) | dev | 80.2% | `0.801818` |
 | `Emma` | dev | 63.9% | `0.639046` |
-| Hard Times (`HardTimes`) | dev | 76.8% | `0.767946` |
+| Hard Times (`HardTimes`) | dev | 78.0% | `0.780322` |
 | Howards End (`HowardsEnd`) | dev | 63.4% | `0.634305` |
 | Mansfield Park (`MansfieldPark`) | dev | 63.1% | `0.630942` |
 | Night And Day (`NightAndDay`) | dev | 82.7% | `0.826877` |

@@ -1072,6 +1072,12 @@ const MARRIED_FEMALE_TITLES: ReadonlySet<string> = new Set([
   'mrs', 'madam', 'madame', 'signora', 'frau', 'dona', 'mistress', 'lady', 'widow',
 ]);
 
+const FOREIGN_GENDERED_COURTESY_TITLES: ReadonlySet<string> = new Set([
+  'monsieur', 'signor', 'herr', 'don',
+  'madame', 'signora', 'frau', 'dona',
+  'mademoiselle', 'signorina', 'fraulein',
+]);
+
 const PROFESSIONAL_NEUTRAL_TITLES: ReadonlySet<string> = new Set([
   'doctor', 'professor', 'reverend', 'judge', 'magistrate',
   'bishop', 'archbishop', 'archdeacon', 'deacon', 'canon', 'dean', 'vicar', 'parson',
@@ -1277,6 +1283,20 @@ function isClusterCompatibleWithMention(
       clusterGender !== 'unknown' &&
       mentionGender !== 'unknown' &&
       clusterGender !== mentionGender
+    ) {
+      return false;
+    }
+    // Foreign gendered courtesy honorifics ("Monsieur", "Madame", "Mademoiselle",
+    // "Signor", "Signora", "Signorina", "Herr", "Frau", "Fraulein", "Don", "Dona")
+    // require confirmed matching gender when paired with an untitled/neutral-titled
+    // given-name cluster without a shared given name.
+    if (
+      !sharedGiven &&
+      !hasGenderedTitle(cluster.titleGroup) &&
+      cluster.givens.size > 0 &&
+      mention.title !== null &&
+      FOREIGN_GENDERED_COURTESY_TITLES.has(mention.title) &&
+      (clusterGender === 'unknown' || clusterGender !== mentionGender)
     ) {
       return false;
     }
@@ -3160,13 +3180,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             isMissSurnameMention &&
             c.promoted &&
             c.givens.size > 0 &&
-            hasMissGivenNameSurface(c) &&
-            clusters.some(
-              (other) =>
-                other !== c &&
-                other.promoted &&
-                (other.surnames.has(word) || other.singleWords.has(word)),
-            )
+            hasMissGivenNameSurface(c)
           ) &&
           (c.surnames.has(word) || (c.singleWords.has(word) && c.givens.size === 0 && c.titles.size > 0)),
       );
