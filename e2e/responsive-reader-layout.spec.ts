@@ -1209,4 +1209,90 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       }
     }
   });
+
+  test('720x600 keeps docked panels in side-by-side grid without vertical or horizontal overflow', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 720, height: 600 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'lantern-harbor.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableWithExternalLinkEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+      await waitForChapterFrameWithText(
+        page,
+        'The harbor bells rang softly across the water at dusk.',
+      );
+
+      const bottomSheet = page.locator('#reader-bottom-sheet');
+      const cramped26dvhCap = 600 * 0.26;
+
+      const measureDockedPanel = async (panelId: string) =>
+        page.evaluate((id) => {
+          const panel = document.getElementById(id);
+          const body = document.querySelector<HTMLElement>('.reader-body');
+          if (!panel || !body) {
+            throw new Error(`Expected #${id} and .reader-body to be present`);
+          }
+          const panelRect = panel.getBoundingClientRect();
+          const bodyStyle = getComputedStyle(body);
+          return {
+            bodyDisplay: bodyStyle.display,
+            height: panelRect.height,
+            clientHeight: panel.clientHeight,
+            scrollHeight: panel.scrollHeight,
+            docScrollWidth: document.documentElement.scrollWidth,
+          };
+        }, panelId);
+
+      // 1. Notes panel
+      await toggleNotesPanel(page);
+      await expect(page.locator('#notes-panel')).toBeVisible();
+      await expect(bottomSheet).toBeHidden();
+
+      const notesMetrics = await measureDockedPanel('notes-panel');
+      expect(notesMetrics.bodyDisplay).toBe('grid');
+      expect(notesMetrics.scrollHeight).toBeLessThanOrEqual(notesMetrics.clientHeight + 1);
+      expect(notesMetrics.height).toBeGreaterThan(cramped26dvhCap);
+      expect(notesMetrics.docScrollWidth).toBeLessThanOrEqual(720);
+      await runAxeScan(page, testInfo, '720x600 docked notes panel');
+
+      // 2. Reading settings (typography) panel
+      await openReadingSettings(page);
+      await expect(page.locator('#typography-panel')).toBeVisible();
+      await expect(bottomSheet).toBeHidden();
+
+      const typographyMetrics = await measureDockedPanel('typography-panel');
+      expect(typographyMetrics.bodyDisplay).toBe('grid');
+      expect(typographyMetrics.height).toBeGreaterThan(cramped26dvhCap);
+      expect(typographyMetrics.docScrollWidth).toBeLessThanOrEqual(720);
+      await runAxeScan(page, testInfo, '720x600 docked typography panel');
+
+      // 3. Who's who panel
+      await toggleWhosWho(page);
+      await expect(page.locator('#whos-who-panel')).toBeVisible();
+      await expect(bottomSheet).toBeHidden();
+
+      const whosWhoMetrics = await measureDockedPanel('whos-who-panel');
+      expect(whosWhoMetrics.bodyDisplay).toBe('grid');
+      expect(whosWhoMetrics.height).toBeGreaterThan(cramped26dvhCap);
+      expect(whosWhoMetrics.docScrollWidth).toBeLessThanOrEqual(720);
+      await runAxeScan(page, testInfo, "720x600 docked who's who panel");
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });
