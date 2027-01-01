@@ -604,18 +604,49 @@ export function mergeAiAnalysisWithRules(
     return curr;
   };
 
+  for (const ch of ruleResult.characters) {
+    if (!ch.aiMergedFrom || ch.aiMergedFrom.length === 0 || undoneMergeSet.has(ch.id)) {
+      continue;
+    }
+    for (const mergedId of ch.aiMergedFrom) {
+      if (
+        typeof mergedId !== 'string' ||
+        mergedId.length === 0 ||
+        mergedId === ch.id ||
+        ruleCharIds.has(mergedId) ||
+        undoneMergeSet.has(mergedId)
+      ) {
+        continue;
+      }
+      const srcRoot = findRoot(mergedId);
+      const tgtRoot = findRoot(ch.id);
+      if (
+        srcRoot !== tgtRoot &&
+        !ruleCharIds.has(srcRoot) &&
+        !undoneMergeSet.has(srcRoot) &&
+        !undoneMergeSet.has(tgtRoot)
+      ) {
+        parent.set(srcRoot, tgtRoot);
+      }
+    }
+  }
+
   for (const sug of validatedResponse.characterSuggestions) {
     if (
       typeof sug.mergeWithCharacterId === 'string' &&
       sug.mergeWithCharacterId.length > 0 &&
-      ruleCharIds.has(sug.characterId) &&
-      ruleCharIds.has(sug.mergeWithCharacterId) &&
       !undoneMergeSet.has(sug.characterId) &&
       !undoneMergeSet.has(sug.mergeWithCharacterId)
     ) {
       const srcRoot = findRoot(sug.characterId);
       const tgtRoot = findRoot(sug.mergeWithCharacterId);
-      if (srcRoot !== tgtRoot) {
+      if (
+        srcRoot !== tgtRoot &&
+        ruleCharIds.has(srcRoot) &&
+        ruleCharIds.has(tgtRoot) &&
+        !undoneMergeSet.has(srcRoot) &&
+        !undoneMergeSet.has(tgtRoot)
+      ) {
         parent.set(srcRoot, tgtRoot);
       }
     }
@@ -653,7 +684,13 @@ export function mergeAiAnalysisWithRules(
         ...(base.descriptionSoFar !== undefined ? { descriptionSoFar: base.descriptionSoFar } : {}),
         ...(base.descriptionSource !== undefined ? { descriptionSource: base.descriptionSource } : {}),
         ...(base.source !== undefined ? { source: base.source } : {}),
-        aiMergedFrom: [...(base.aiMergedFrom ?? [])],
+        aiMergedFrom: [
+          ...new Set(
+            (base.aiMergedFrom ?? []).filter(
+              (priorId) => typeof priorId === 'string' && priorId.length > 0 && priorId !== canonicalId,
+            ),
+          ),
+        ],
       });
       mergedOrder.push(canonicalId);
     }
@@ -674,6 +711,16 @@ export function mergeAiAnalysisWithRules(
       target.mentionCount += ch.mentionCount;
       if (!target.aiMergedFrom.includes(ch.id)) {
         target.aiMergedFrom.push(ch.id);
+      }
+      for (const priorMergedId of ch.aiMergedFrom ?? []) {
+        if (
+          typeof priorMergedId === 'string' &&
+          priorMergedId.length > 0 &&
+          priorMergedId !== canonicalId &&
+          !target.aiMergedFrom.includes(priorMergedId)
+        ) {
+          target.aiMergedFrom.push(priorMergedId);
+        }
       }
     }
   }
