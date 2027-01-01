@@ -75,7 +75,13 @@ class MiniElement {
   querySelectorAll(selector: string): MiniElement[] {
     const found: MiniElement[] = [];
     const visit = (el: MiniElement): void => {
-      if (selector === '[src]' && el.getAttribute('src') !== null) {
+      if (
+        (selector === '[src]' && el.getAttribute('src') !== null) ||
+        (selector === '[srcset]' && el.getAttribute('srcset') !== null) ||
+        (selector === 'link[href]' && el.localName === 'link' && el.getAttribute('href') !== null) ||
+        (selector === 'style' && el.localName === 'style') ||
+        (selector === '[style]' && el.getAttribute('style') !== null)
+      ) {
         found.push(el);
       }
       for (const child of el.children) visit(child);
@@ -91,13 +97,44 @@ class MiniElement {
   }
 }
 
+class MiniProcessingInstruction {
+  readonly nodeType = 7;
+  readonly target: string;
+  readonly data: string;
+  ownerDocument: MiniDocument | null = null;
+  nextSibling: MiniProcessingInstruction | MiniElement | null = null;
+
+  constructor(target: string, data: string) {
+    this.target = target;
+    this.data = data;
+  }
+
+  replaceWith(replacement: MiniProcessingInstruction): void {
+    const doc = this.ownerDocument;
+    if (!doc) return;
+    doc.replacePrologNode(this, replacement);
+    this.ownerDocument = null;
+    this.nextSibling = null;
+  }
+
+  serialize(): string {
+    return this.data.length > 0 ? `<?${this.target} ${this.data}?>` : `<?${this.target}?>`;
+  }
+}
+
 class MiniDocument {
   readonly documentElement: MiniElement;
-  readonly firstChild: MiniElement;
+  firstChild: MiniProcessingInstruction | MiniElement;
+  private readonly prologNodes: MiniProcessingInstruction[];
   private readonly parserErrorText: string | null;
 
-  constructor(root: MiniElement, parserErrorText: string | null = null) {
+  constructor(
+    root: MiniElement,
+    parserErrorText: string | null = null,
+    prologNodes: MiniProcessingInstruction[] = [],
+  ) {
     this.documentElement = root;
+    this.prologNodes = [...prologNodes];
     this.firstChild = root;
     this.parserErrorText = parserErrorText;
     root.parentNode = this;
@@ -109,6 +146,34 @@ class MiniDocument {
       }
     };
     setDoc(root);
+    this.relinkProlog();
+  }
+
+  private relinkProlog(): void {
+    for (let i = 0; i < this.prologNodes.length; i++) {
+      const node = this.prologNodes[i]!;
+      node.ownerDocument = this;
+      node.nextSibling = i + 1 < this.prologNodes.length ? this.prologNodes[i + 1]! : this.documentElement;
+    }
+    this.firstChild = this.prologNodes[0] ?? this.documentElement;
+  }
+
+  createProcessingInstruction(target: string, data: string): MiniProcessingInstruction {
+    const node = new MiniProcessingInstruction(target, data);
+    node.ownerDocument = this;
+    return node;
+  }
+
+  replacePrologNode(oldNode: MiniProcessingInstruction, newNode: MiniProcessingInstruction): void {
+    const idx = this.prologNodes.indexOf(oldNode);
+    if (idx === -1) return;
+    this.prologNodes[idx] = newNode;
+    this.relinkProlog();
+  }
+
+  serialize(): string {
+    const prolog = this.prologNodes.map((n) => n.serialize()).join('');
+    return `${prolog}${this.documentElement.serialize()}`;
   }
 
   lookupNamespaceURI(prefix: string | null): string | null {
@@ -157,7 +222,17 @@ class MiniDocument {
  * Minimal XML parser sufficient for container.xml, content.opf, and test XHTML documents in Node.
  */
 function parseMiniXml(xml: string): MiniDocument {
-  const cleaned = xml.replace(/<\?[\s\S]*?\?>/g, '').trim();
+  const prologNodes: MiniProcessingInstruction[] = [];
+  const cleaned = xml
+    .replace(/<\?([a-zA-Z0-9_:-]+)([\s\S]*?)\?>/g, (_match, target: string, rawData: string) => {
+      if (target.toLowerCase() !== 'xml') {
+        // XML PIs trim a single leading separator whitespace after the target name in DOM
+        const data = rawData.replace(/^[ \t\r\n]/, '');
+        prologNodes.push(new MiniProcessingInstruction(target, data));
+      }
+      return '';
+    })
+    .trim();
   if (cleaned.includes('<!--MALFORMED-->')) {
     return new MiniDocument(new MiniElement('parsererror', {}, null), 'Opening and ending tag mismatch');
   }
@@ -221,7 +296,7 @@ function parseMiniXml(xml: string): MiniDocument {
   if (!root) {
     return new MiniDocument(new MiniElement('parsererror', {}, null), 'Empty document');
   }
-  return new MiniDocument(root);
+  return new MiniDocument(root, null, prologNodes);
 }
 
 function stubXmlGlobals(): void {
@@ -237,11 +312,11 @@ function stubXmlGlobals(): void {
     'XMLSerializer',
     class {
       serializeToString(doc: MiniDocument): string {
-        return doc.documentElement.serialize();
+        return doc.serialize();
       }
     },
   );
-  vi.stubGlobal('ProcessingInstruction', class {});
+  vi.stubGlobal('ProcessingInstruction', MiniProcessingInstruction);
 }
 
 function createMemoryEpubLoader(files: Record<string, string | Uint8Array>) {
@@ -1084,6 +1159,559 @@ describe('EPUB duplicate spine CFI resolution', () => {
     expect(book.resolveCFI?.('epubcfi(/6/6!/4/2)')?.index).toBe(2);
     expect(book.resolveCFI?.('epubcfi(/6/8!/4/2)')?.index).toBe(3);
     expect(book.resolveCFI?.('epubcfi(/6/4[ns-dup-3]!/4/2)')?.index).toBe(3);
+    book.destroy();
+  });
+});
+
+describe('EPUB Loader.replaceCSS linear scanning and single-pass replaceSeries', () => {
+  it('completes in under 50 ms on large unclosed space-padded url( payloads, repeated url( tokens, and unclosed comments', async () => {
+    stubXmlGlobals();
+
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:css-redos-test');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const paddedUnclosed = `url(${' '.repeat(2_000)}`;
+    const repeatedUnclosed = ' url(  '.repeat(2_000);
+    const unclosedComment = `/* ${'url( '.repeat(500)}`;
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:css-url-redos-1</dc:identifier>
+    <dc:title>CSS URL ReDoS Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css1" href="hostile.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const hostileCss = [
+      `.a { background: ${paddedUnclosed} }`,
+      `.b { background: ${repeatedUnclosed} }`,
+      `.c { background: ${paddedUnclosed}`,
+      unclosedComment,
+    ].join('\n');
+
+    const chapterXhtml = `<html xmlns="http://www.w3.org/1999/xhtml">
+  <head>
+    <link rel="stylesheet" href="hostile.css"/>
+    <style>.s1 { background: ${paddedUnclosed} } .s2 { background: ${repeatedUnclosed} }</style>
+  </head>
+  <body>
+    <p style="background: ${paddedUnclosed}">Hostile CSS</p>
+  </body>
+</html>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/hostile.css': hostileCss,
+        'OEBPS/ch1.xhtml': chapterXhtml,
+      }),
+    ).init();
+
+    const start = performance.now();
+    const sectionUrl = await book.sections[0]!.load();
+    const elapsedMs = performance.now() - start;
+
+    expect(sectionUrl).toBe('blob:css-redos-test');
+    expect(elapsedMs).toBeLessThan(50);
+    book.destroy();
+  });
+
+  it('rewrites quoted, unquoted, case-insensitive, and escaped local url() assets and @import rules while ignoring comments, strings, and prefixed identifiers', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:css-asset-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:css-url-rewrite-1</dc:identifier>
+    <dc:title>CSS URL Rewrite Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css-main" href="styles/main.css" media-type="text/css"/>
+    <item id="css-sub" href="styles/sub.css" media-type="text/css"/>
+    <item id="css-sub2" href="styles/sub2.css" media-type="text/css"/>
+    <item id="img-sq" href="images/single.png" media-type="image/png"/>
+    <item id="img-dq" href="images/double.png" media-type="image/png"/>
+    <item id="img-uq" href="images/unquoted.png" media-type="image/png"/>
+    <item id="img-uc" href="images/upper.png" media-type="image/png"/>
+    <item id="img-esc-dq" href="images/it's %22pic%22.png" media-type="image/png"/>
+    <item id="img-esc-sq" href="images/it's.png" media-type="image/png"/>
+    <item id="img-esc-sp" href="images/my pic.png" media-type="image/png"/>
+    <item id="img-after-bad" href="images/after-bad.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const mainCss = [
+      `@import "sub.css";`,
+      `@import url("sub2.css");`,
+      `/* comment should stay untouched: url("../images/single.png") */`,
+      `.str1::before { content: "url(../images/double.png)"; }`,
+      `.str2::before { content: 'url("../images/unquoted.png")'; }`,
+      `.prefixed { background: my-url("../images/single.png"); }`,
+      `.sq { background: url('../images/single.png'); }`,
+      `.dq { background: url("../images/double.png"); }`,
+      `.uq { background: url(  ../images/unquoted.png  ); }`,
+      `.uc { background: URL("../images/upper.png"); }`,
+      `.esc-dq { background: url("../images/it's \\"pic\\".png"); }`,
+      `.esc-sq { background: url('../images/it\\'s.png'); }`,
+      `.esc-sp { background: url(../images/my\\ pic.png); }`,
+      `.bad-then-good { background: url(a'); background-image: url(../images/after-bad.png); }`,
+    ].join('\n');
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml':
+          '<html xmlns="http://www.w3.org/1999/xhtml"><head><link rel="stylesheet" href="styles/main.css"/></head><body><p>Styled</p></body></html>',
+        'OEBPS/styles/main.css': mainCss,
+        'OEBPS/styles/sub.css': '.sub { color: black; }',
+        'OEBPS/styles/sub2.css': '.sub2 { color: gray; }',
+        'OEBPS/images/single.png': pngBytes,
+        'OEBPS/images/double.png': pngBytes,
+        'OEBPS/images/unquoted.png': pngBytes,
+        'OEBPS/images/upper.png': pngBytes,
+        'OEBPS/images/it\'s "pic".png': pngBytes,
+        "OEBPS/images/it's.png": pngBytes,
+        'OEBPS/images/my pic.png': pngBytes,
+        'OEBPS/images/after-bad.png': pngBytes,
+      }),
+    ).init();
+
+    await book.sections[0]!.load();
+
+    // Find the rewritten main.css blob (the text/css blob containing .sq)
+    let rewrittenMainCss = '';
+    for (const entry of createdBlobs) {
+      if (entry.blob.type === 'text/css') {
+        const text = await entry.blob.text();
+        if (text.includes('.sq')) {
+          rewrittenMainCss = text;
+          break;
+        }
+      }
+    }
+
+    expect(rewrittenMainCss).not.toBe('');
+
+    // Comments, string literals, and identifier-prefixed functions stay untouched
+    expect(rewrittenMainCss).toContain('/* comment should stay untouched: url("../images/single.png") */');
+    expect(rewrittenMainCss).toContain('content: "url(../images/double.png)";');
+    expect(rewrittenMainCss).toContain('content: \'url("../images/unquoted.png")\';');
+    expect(rewrittenMainCss).toContain('background: my-url("../images/single.png");');
+
+    // Valid local url() and @import assets rewrite to blob: URLs
+    expect(rewrittenMainCss).toMatch(/@import "blob:css-asset-\d+";/);
+    expect(rewrittenMainCss).toMatch(/@import url\("blob:css-asset-\d+"\);/);
+    expect(rewrittenMainCss).toMatch(/\.sq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.dq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.uq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.uc \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.esc-dq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.esc-sq \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.esc-sp \{ background: url\("blob:css-asset-\d+"\); \}/);
+    expect(rewrittenMainCss).toMatch(/\.bad-then-good \{ background: url\(a'\); background-image: url\("blob:css-asset-\d+"\); \}/);
+
+    book.destroy();
+  });
+});
+
+describe('EPUB Loader.loadReplaced linear XML PI and srcset scanning', () => {
+  it('completes in under 50 ms on 30 KB space-padded XML PI and 30 KB srcset token payloads', async () => {
+    stubXmlGlobals();
+
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:loader-redos-test');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const paddedPiData = `${' '.repeat(30_000)}data-href="styles/main.css"`;
+    const srcsetPayload = 'a  '.repeat(10_000).trimEnd();
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:loader-redos-1</dc:identifier>
+    <dc:title>Loader ReDoS Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css1" href="styles/main.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const chapterXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet ${paddedPiData}?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+  <body>
+    <img srcset="${srcsetPayload}"/>
+  </body>
+</html>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/styles/main.css': 'body { color: black; }',
+        'OEBPS/ch1.xhtml': chapterXhtml,
+      }),
+    ).init();
+
+    const start = performance.now();
+    const sectionUrl = await book.sections[0]!.load();
+    const elapsedMs = performance.now() - start;
+
+    expect(sectionUrl).toBe('blob:loader-redos-test');
+    expect(elapsedMs).toBeLessThan(50);
+    book.destroy();
+  });
+
+  it('rewrites only standalone lowercase XML PI href attributes while leaving data-href, uppercase HREF, nested/unclosed/mismatched quotes, and quoted pseudo-attributes untouched', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:pi-asset-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:loader-pi-edge-1</dc:identifier>
+    <dc:title>Loader XML PI Edge Cases</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css-main" href="styles/main.css" media-type="text/css"/>
+    <item id="css-sq" href="styles/single.css" media-type="text/css"/>
+    <item id="css-nested" href="styles/it's.css" media-type="text/css"/>
+    <item id="css-decoy" href="styles/decoy.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const chapterXhtml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<?xml-stylesheet type="text/css" href="styles/main.css"?>',
+      "<?xml-stylesheet type='text/css' href = 'styles/single.css'?>",
+      '<?xml-stylesheet type="text/css" href="styles/it\'s.css"?>',
+      '<?xml-stylesheet type="text/css" data-href="styles/decoy.css"?>',
+      '<?xml-stylesheet type="text/css" HREF="styles/decoy.css"?>',
+      '<?xml-stylesheet type="text/css" title="href=\'styles/decoy.css\'" href="styles/main.css"?>',
+      '<?xml-stylesheet type="text/css" href="styles/decoy.css?>',
+      '<?xml-stylesheet type="text/css" href="styles/decoy.css\'?>',
+      '<html xmlns="http://www.w3.org/1999/xhtml"><body><p>XML PI test</p></body></html>',
+    ].join('\n');
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': chapterXhtml,
+        'OEBPS/styles/main.css': '.main { color: black; }',
+        'OEBPS/styles/single.css': '.sq { color: gray; }',
+        "OEBPS/styles/it's.css": '.nested { color: navy; }',
+        'OEBPS/styles/decoy.css': '.decoy { color: red; }',
+      }),
+    ).init();
+
+    await book.sections[0]!.load();
+
+    const chapterBlob = createdBlobs.find((entry) => entry.blob.type === 'application/xhtml+xml');
+    expect(chapterBlob).toBeDefined();
+    const rewrittenChapter = await chapterBlob!.blob.text();
+
+    // Valid standalone lowercase hrefs resolve to blob: URLs
+    expect(rewrittenChapter).toMatch(/<\?xml-stylesheet type="text\/css" href="blob:pi-asset-\d+"\?>/);
+    expect(rewrittenChapter).toMatch(/<\?xml-stylesheet type='text\/css' href = 'blob:pi-asset-\d+'\?>/);
+    expect(rewrittenChapter).toMatch(
+      /<\?xml-stylesheet type="text\/css" title="href='styles\/decoy\.css'" href="blob:pi-asset-\d+"\?>/,
+    );
+
+    // data-href, uppercase HREF, unclosed quotes, and mismatched quotes stay untouched
+    expect(rewrittenChapter).toContain('<?xml-stylesheet type="text/css" data-href="styles/decoy.css"?>');
+    expect(rewrittenChapter).toContain('<?xml-stylesheet type="text/css" HREF="styles/decoy.css"?>');
+    expect(rewrittenChapter).toContain('<?xml-stylesheet type="text/css" href="styles/decoy.css?>');
+    expect(rewrittenChapter).toContain('<?xml-stylesheet type="text/css" href="styles/decoy.css\'?>');
+
+    // Decoy stylesheet was never loaded into a blob; nested-quote stylesheet was loaded
+    const cssBlobs = await Promise.all(
+      createdBlobs.filter((e) => e.blob.type === 'text/css').map((e) => e.blob.text()),
+    );
+    expect(cssBlobs.some((css) => css.includes('.decoy'))).toBe(false);
+    expect(cssBlobs.some((css) => css.includes('.nested'))).toBe(true);
+
+    book.destroy();
+  });
+
+  it('rewrites srcset candidate URLs in one pass while handling data: URIs with commas, trailing commas, and parenthesized descriptors', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:srcset-asset-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:loader-srcset-edge-1</dc:identifier>
+    <dc:title>Loader Srcset Edge Cases</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="img-1x" href="images/small.png" media-type="image/png"/>
+    <item id="img-2x" href="images/large.png" media-type="image/png"/>
+    <item id="img-w" href="images/wide.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const chapterXhtml = `<html xmlns="http://www.w3.org/1999/xhtml">
+  <body>
+    <img id="std" srcset="  images/small.png 1x, images/large.png 2x, images/wide.png 640w "/>
+    <img id="data" srcset="data:image/png;base64,iVBORw0KGgo= 1x, images/large.png 2x"/>
+    <img id="trailing" srcset="images/small.png,,, images/large.png,"/>
+    <img id="parens" srcset="images/small.png (foo, bar) 2x, images/wide.png 1x"/>
+  </body>
+</html>`;
+
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml': chapterXhtml,
+        'OEBPS/images/small.png': pngBytes,
+        'OEBPS/images/large.png': pngBytes,
+        'OEBPS/images/wide.png': pngBytes,
+      }),
+    ).init();
+
+    await book.sections[0]!.load();
+
+    const chapterBlob = createdBlobs.find((entry) => entry.blob.type === 'application/xhtml+xml');
+    expect(chapterBlob).toBeDefined();
+    const rewrittenChapter = await chapterBlob!.blob.text();
+
+    // Standard responsive candidates keep surrounding whitespace, commas, and descriptors
+    expect(rewrittenChapter).toMatch(
+      /id="std" srcset="  blob:srcset-asset-\d+ 1x, blob:srcset-asset-\d+ 2x, blob:srcset-asset-\d+ 640w "/,
+    );
+    // data: URI with embedded comma stays intact while local sibling candidate resolves
+    expect(rewrittenChapter).toMatch(
+      /id="data" srcset="data:image\/png;base64,iVBORw0KGgo= 1x, blob:srcset-asset-\d+ 2x"/,
+    );
+    // Trailing commas without descriptors stay intact
+    expect(rewrittenChapter).toMatch(
+      /id="trailing" srcset="blob:srcset-asset-\d+,,, blob:srcset-asset-\d+,"/,
+    );
+    // Parenthesized descriptor containing a comma does not split the candidate
+    expect(rewrittenChapter).toMatch(
+      /id="parens" srcset="blob:srcset-asset-\d+ \(foo, bar\) 2x, blob:srcset-asset-\d+ 1x"/,
+    );
+
+    book.destroy();
+  });
+});
+
+describe('EPUB manifest href Map indexing (Resources.getItemByHref and Loader.loadHref)', () => {
+  it('preserves first-match semantics for duplicate manifest href entries and handles unresolved hrefs', async () => {
+    stubXmlGlobals();
+
+    const createdBlobs: Array<{ url: string; blob: Blob }> = [];
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+      const url = `blob:href-index-${createdBlobs.length}`;
+      createdBlobs.push({ url, blob: obj as Blob });
+      return url;
+    });
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:href-dup-1</dc:identifier>
+    <dc:title>Duplicate Href Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="dup-first" href="images/dup.png" media-type="image/png"/>
+    <item id="dup-second" href="images/dup.png" media-type="image/jpeg"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const book = await new EPUB(
+      createMemoryEpubLoader({
+        'META-INF/container.xml': CONTAINER_XML,
+        'OEBPS/content.opf': opf,
+        'OEBPS/ch1.xhtml':
+          '<html xmlns="http://www.w3.org/1999/xhtml"><body><img src="images/dup.png"/><img src="images/missing.png"/></body></html>',
+        'OEBPS/images/dup.png': pngBytes,
+      }),
+    ).init();
+
+    const resources = (
+      book as unknown as {
+        resources: {
+          manifest: Array<{ id: string; href: string; mediaType: string }>;
+          getItemByHref: (href: string) => { id: string; href: string; mediaType: string } | undefined;
+        };
+      }
+    ).resources;
+
+    // Duplicate href resolves to the first item in document order
+    const firstMatch = resources.getItemByHref('OEBPS/images/dup.png');
+    expect(firstMatch?.id).toBe('dup-first');
+    expect(firstMatch?.mediaType).toBe('image/png');
+    expect(resources.getItemByHref('OEBPS/images/missing.png')).toBeUndefined();
+
+    // Chapter loading uses indexed lookup without scanning manifest.find, even for unresolved hrefs
+    const findSpy = vi.spyOn(resources.manifest, 'find');
+    await book.sections[0]!.load();
+    expect(findSpy).not.toHaveBeenCalled();
+
+    // First blob is dup.png using the first manifest item's mediaType (image/png)
+    expect(createdBlobs).toHaveLength(2);
+    expect(createdBlobs[0]!.blob.type).toBe('image/png');
+    const chapterText = await createdBlobs[1]!.blob.text();
+    expect(chapterText).toContain('src="blob:href-index-0"');
+    expect(chapterText).toContain('src="images/missing.png"');
+
+    book.destroy();
+  });
+
+  it('falls back to manifest.find in Loader.loadHref when stub resources lacks getItemByHref', async () => {
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => 'blob:stub-loader-0');
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const epubModule = (await import('./vendor/foliate-js/epub.js')) as unknown as {
+      Loader: new (opts: {
+        loadText: (name: string) => Promise<string | null>;
+        loadBlob: (name: string) => Promise<Blob | null>;
+        resources: {
+          manifest: Array<{ id: string; href: string; mediaType: string }>;
+          resolveFallback: <T>(item: T) => T;
+        };
+      }) => {
+        loadHref: (href: string, base: string) => Promise<string | null>;
+      };
+    };
+
+    const loader = new epubModule.Loader({
+      loadText: async () => null,
+      loadBlob: async () => new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }),
+      resources: {
+        manifest: [{ id: 'img-1', href: 'OEBPS/images/pic.png', mediaType: 'image/png' }],
+        resolveFallback: (item) => item,
+      },
+    });
+
+    expect(await loader.loadHref('images/pic.png', 'OEBPS/ch1.xhtml')).toBe('blob:stub-loader-0');
+    expect(await loader.loadHref('images/missing.png', 'OEBPS/ch1.xhtml')).toBe('images/missing.png');
+  });
+
+  it('loads chapters with thousands of manifest items and relative references in linear time', async () => {
+    stubXmlGlobals();
+
+    let blobCounter = 0;
+    vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:perf-asset-${blobCounter++}`);
+    vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+
+    const manifestCount = 3_000;
+    const refCount = 3_000;
+    const manifestItems: string[] = [];
+    for (let i = 0; i < manifestCount; i++) {
+      manifestItems.push(`<item id="a${i}" href="assets/item-${i}.png" media-type="image/png"/>`);
+    }
+
+    const lastIndex = manifestCount - 1;
+    const imgTags: string[] = [];
+    for (let i = 0; i < refCount; i++) {
+      const target = i % 10 === 0 ? `assets/missing-${i}.png` : `assets/item-${lastIndex - (i % 8)}.png`;
+      imgTags.push(`<img src="${target}"/>`);
+    }
+
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:href-perf-1</dc:identifier>
+    <dc:title>Large Manifest Book</dc:title>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
+    ${manifestItems.join('\n    ')}
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+
+    const files: Record<string, string | Uint8Array> = {
+      'META-INF/container.xml': CONTAINER_XML,
+      'OEBPS/content.opf': opf,
+      'OEBPS/ch1.xhtml': `<html xmlns="http://www.w3.org/1999/xhtml"><body>${imgTags.join('')}</body></html>`,
+    };
+    const tinyPng = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    for (let i = 0; i < 8; i++) {
+      files[`OEBPS/assets/item-${lastIndex - i}.png`] = tinyPng;
+    }
+
+    const book = await new EPUB(createMemoryEpubLoader(files)).init();
+    const resources = (
+      book as unknown as {
+        resources: {
+          manifest: Array<{ id: string; href: string }>;
+          getItemByHref: (href: string) => { id: string; href: string } | undefined;
+        };
+      }
+    ).resources;
+
+    const findSpy = vi.spyOn(resources.manifest, 'find');
+    const start = performance.now();
+    const sectionUrl = await book.sections[0]!.load();
+    const elapsedMs = performance.now() - start;
+
+    expect(sectionUrl).toMatch(/^blob:perf-asset-\d+$/);
+    expect(findSpy).not.toHaveBeenCalled();
+    expect(elapsedMs).toBeLessThan(500);
+    // Only the 8 distinct resolved assets plus the chapter itself create blobs
+    expect(blobCounter).toBe(9);
+
     book.destroy();
   });
 });

@@ -3465,4 +3465,120 @@ describe('IndexedDB library storage', () => {
       code: 'QUOTA_EXCEEDED',
     });
   });
+
+  it('round-trips timeline AI provenance fields and safely ignores invalid values in cached entries', async () => {
+    const idbFactory = createMockIdbFactory();
+    const store = createIndexedDbLibraryStore('katha-timeline-provenance', idbFactory);
+    const book = await store.saveBook({
+      title: 'Harbor Chronicle',
+      authors: ['A. Writer'],
+      fileName: 'harbor.epub',
+      data: new Uint8Array([10, 20, 30]),
+    });
+
+    const passage = { sectionIndex: 0, characterOffset: 12, sectionTitle: 'Chapter 1' };
+    const saved = await store.saveStoryAnalysis({
+      bookId: book.id,
+      sectionIndex: 0,
+      characterOffset: 200,
+      textLength: 200,
+      characters: [],
+      timeline: {
+        chapters: [
+          {
+            sectionIndex: 0,
+            sectionTitle: 'Chapter 1',
+            firstAppearances: [
+              { characterId: 'c1', name: 'Clara Vance', passage, source: 'ai' },
+              { characterId: 'c2', name: 'Julian Novak', passage, aiMerged: true },
+              // Legacy/invalid provenance values must be sanitized cleanly
+              {
+                characterId: 'c3',
+                name: 'Elena Reyes',
+                passage,
+                source: 'unknown' as unknown as 'ai',
+                aiMerged: 'yes' as unknown as boolean,
+              },
+            ],
+            mainSpeakers: [
+              {
+                characterId: 'c1',
+                name: 'Clara Vance',
+                quoteCount: 2,
+                passage,
+                source: 'ai',
+                hasAiAttribution: true,
+              },
+              {
+                characterId: 'c2',
+                name: 'Julian Novak',
+                quoteCount: 1,
+                passage,
+                aiMerged: true,
+              },
+              {
+                characterId: 'c3',
+                name: 'Elena Reyes',
+                quoteCount: 1,
+                passage,
+                source: 'invalid' as unknown as 'rules',
+                hasAiAttribution: false,
+              },
+            ],
+            events: [
+              {
+                text: 'Clara Vance arrived at the harbor gate before dawn.',
+                passage,
+              },
+            ],
+          },
+        ],
+      },
+      updatedAt: 900,
+    });
+
+    const loaded = await store.getStoryAnalysis(book.id, 0, 200);
+    expect(loaded).toEqual(saved);
+
+    const ch = loaded!.timeline!.chapters[0]!;
+    expect(ch.firstAppearances[0]).toEqual({
+      characterId: 'c1',
+      name: 'Clara Vance',
+      passage,
+      source: 'ai',
+    });
+    expect(ch.firstAppearances[1]).toEqual({
+      characterId: 'c2',
+      name: 'Julian Novak',
+      passage,
+      aiMerged: true,
+    });
+    expect(ch.firstAppearances[2]).toEqual({
+      characterId: 'c3',
+      name: 'Elena Reyes',
+      passage,
+    });
+
+    expect(ch.mainSpeakers[0]).toEqual({
+      characterId: 'c1',
+      name: 'Clara Vance',
+      quoteCount: 2,
+      passage,
+      source: 'ai',
+      hasAiAttribution: true,
+    });
+    expect(ch.mainSpeakers[1]).toEqual({
+      characterId: 'c2',
+      name: 'Julian Novak',
+      quoteCount: 1,
+      passage,
+      aiMerged: true,
+    });
+    expect(ch.mainSpeakers[2]).toEqual({
+      characterId: 'c3',
+      name: 'Elena Reyes',
+      quoteCount: 1,
+      passage,
+    });
+  });
 });

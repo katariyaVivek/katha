@@ -2,7 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { checkAccessibility, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
-import { openNotesTab, toggleNotesPanel, toggleReadAloud, toggleWhosWho } from './toolbar-helpers';
+import { openNotesTab, openReadingSettings, toggleNotesPanel, toggleReadAloud, toggleWhosWho } from './toolbar-helpers';
 
 function createReflowableWithExternalLinkEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -340,6 +340,91 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
     }
   });
 
+  test('320x568 fixed-layout portrait wraps zoom group cleanly within 320px with >= 44px touch targets', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 320, height: 568 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'atlas-landscape.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createFixedLayoutEpub('landscape'),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'Atlas of Lanterns' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'First fixed-layout plate.');
+      await expect(page.locator('#orientation-hint-banner')).toBeVisible();
+      await expect(page.locator('#fxl-zoom-group')).toBeVisible();
+      await expect(page.locator('#fxl-zoom-value')).toBeVisible();
+
+      const measureZoomGroup = async () =>
+        page.evaluate(() => {
+          const group = document.getElementById('fxl-zoom-group');
+          const value = document.getElementById('fxl-zoom-value');
+          if (!group || !value) {
+            throw new Error('Expected #fxl-zoom-group and #fxl-zoom-value to be present');
+          }
+          const groupRect = group.getBoundingClientRect();
+          const valueRect = value.getBoundingClientRect();
+          const buttons = Array.from(group.querySelectorAll<HTMLElement>('.reader-zoom-button')).map((btn) => {
+            const rect = btn.getBoundingClientRect();
+            return {
+              id: btn.id,
+              left: rect.left,
+              right: rect.right,
+              height: rect.height,
+            };
+          });
+          return {
+            groupTop: groupRect.top,
+            groupLeft: groupRect.left,
+            groupRight: groupRect.right,
+            valueLeft: valueRect.left,
+            valueRight: valueRect.right,
+            buttons,
+          };
+        });
+
+      const metrics = await measureReaderLayout(page);
+      const defaultZoom = await measureZoomGroup();
+      expect(metrics.scrollWidth).toBeLessThanOrEqual(320);
+      expect(defaultZoom.groupLeft).toBeGreaterThanOrEqual(0);
+      expect(defaultZoom.groupRight).toBeLessThanOrEqual(320);
+      expect(defaultZoom.valueLeft).toBeGreaterThanOrEqual(0);
+      expect(defaultZoom.valueRight).toBeLessThanOrEqual(320);
+      expect(defaultZoom.buttons.length).toBe(4);
+      for (const btn of defaultZoom.buttons) {
+        expect(btn.left, `${btn.id} left edge`).toBeGreaterThanOrEqual(0);
+        expect(btn.right, `${btn.id} right edge`).toBeLessThanOrEqual(320);
+        expect(btn.height, `${btn.id} touch target height`).toBeGreaterThanOrEqual(44);
+      }
+      expect(metrics.viewportBottom).toBeLessThanOrEqual(defaultZoom.groupTop);
+      expect(metrics.viewportBottom).toBeLessThanOrEqual(568);
+      expect(metrics.viewportHeight).toBeGreaterThanOrEqual(80);
+
+      // Verify longer zoom status label ("Fit width") also stays within 320px
+      await page.locator('#fxl-zoom-fit-width').click();
+      await expect(page.locator('#fxl-zoom-value')).toHaveText('Fit width');
+      const fitWidthZoom = await measureZoomGroup();
+      expect(fitWidthZoom.groupRight).toBeLessThanOrEqual(320);
+      expect(fitWidthZoom.valueRight).toBeLessThanOrEqual(320);
+
+      await runAxeScan(page, testInfo, '320x568 fixed-layout zoom group wrapping');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('640x360 (200% zoom) keeps single-row toolbar and >= 130px reading height across default, highlights, orientation-banner, and external-link states', async ({
     browser,
   }, testInfo) => {
@@ -505,13 +590,14 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
     }
   });
 
-  test('compact viewports (640x360 and 360x640) keep read-aloud controls to one scrollable row and preserve reading height', async ({
+  test('compact viewports (320x568, 360x640, and 640x360) wrap read-aloud controls without horizontal overflow and preserve reading height', async ({
     browser,
   }, testInfo) => {
     const baseURL = testInfo.project.use.baseURL;
     const cases = [
+      { width: 320, height: 568, minViewportHeight: 100, label: '320x568' },
+      { width: 360, height: 640, minViewportHeight: 240, label: '360x640' },
       { width: 640, height: 360, minViewportHeight: 130, label: '640x360' },
-      { width: 360, height: 640, minViewportHeight: 360, label: '360x640' },
     ] as const;
 
     for (const tc of cases) {
@@ -604,27 +690,55 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
           }
           const barStyle = getComputedStyle(bar);
           const barRect = bar.getBoundingClientRect();
-          const controls = Array.from(bar.querySelectorAll<HTMLElement>('button, select, input'));
-          const tops = controls.map((el) => el.getBoundingClientRect().top);
+          const controls = Array.from(bar.querySelectorAll<HTMLElement>('button, select, input, label'));
+          const clippedControls = controls
+            .filter((el) => {
+              const rect = el.getBoundingClientRect();
+              return (
+                rect.left < barRect.left - 1 ||
+                rect.right > barRect.right + 1 ||
+                rect.top < barRect.top - 1 ||
+                rect.bottom > barRect.bottom + 1
+              );
+            })
+            .map((el) => el.id || el.getAttribute('for') || el.tagName);
           return {
             height: barRect.height,
             scrollWidth: bar.scrollWidth,
             clientWidth: bar.clientWidth,
             flexWrap: barStyle.flexWrap,
             overflowX: barStyle.overflowX,
-            rowSpread: Math.max(...tops) - Math.min(...tops),
+            controlCount: controls.length,
+            clippedControls,
           };
         });
 
-        expect(barGeometry.flexWrap, `${tc.label} bar flexWrap`).toBe('nowrap');
-        expect(barGeometry.overflowX, `${tc.label} bar overflowX`).toBe('auto');
-        expect(barGeometry.height, `${tc.label} bar height`).toBeLessThan(68);
-        expect(barGeometry.rowSpread, `${tc.label} single-row alignment`).toBeLessThan(16);
-        expect(barGeometry.scrollWidth, `${tc.label} bar horizontally scrollable`).toBeGreaterThan(
+        expect(barGeometry.flexWrap, `${tc.label} bar flexWrap`).toBe('wrap');
+        expect(barGeometry.overflowX, `${tc.label} bar overflowX`).toBe('visible');
+        expect(barGeometry.scrollWidth, `${tc.label} bar has no horizontal overflow`).toBeLessThanOrEqual(
           barGeometry.clientWidth,
         );
+        expect(barGeometry.controlCount, `${tc.label} all 11 read-aloud controls present`).toBe(11);
+        expect(barGeometry.clippedControls, `${tc.label} no controls clipped outside bar bounds`).toEqual([]);
 
-        // Focusing the last control scrolls it into view inside the horizontal bar
+        // Selecting the long synthetic voice name keeps the bar bounded without horizontal overflow
+        await page.locator('#read-aloud-voice').selectOption('voice-long');
+        const longVoiceOverflow = await page.evaluate(() => {
+          const bar = document.getElementById('read-aloud-controls');
+          return {
+            docScrollWidth: document.documentElement.scrollWidth,
+            barScrollWidth: bar ? bar.scrollWidth : 0,
+            barClientWidth: bar ? bar.clientWidth : 0,
+          };
+        });
+        expect(longVoiceOverflow.docScrollWidth, `${tc.label} long voice doc scrollWidth`).toBeLessThanOrEqual(
+          tc.width,
+        );
+        expect(longVoiceOverflow.barScrollWidth, `${tc.label} long voice bar scrollWidth`).toBeLessThanOrEqual(
+          longVoiceOverflow.barClientWidth,
+        );
+
+        // Focusing the last control keeps it visible within the wrapped bar
         await page.locator('#read-aloud-announce-images').focus();
         const focusedBounds = await page.evaluate(() => {
           const bar = document.getElementById('read-aloud-controls');
@@ -948,6 +1062,237 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       } finally {
         await context.close();
       }
+    }
+  });
+
+  test('reader checkboxes meet 24px minimum target size without overflow across desktop and compact viewports', async ({
+    browser,
+  }, testInfo) => {
+    const viewports = [
+      { width: 1280, height: 720, label: '1280x720' },
+      { width: 360, height: 640, label: '360x640' },
+      { width: 360, height: 800, label: '360x800' },
+      { width: 640, height: 360, label: '640x360' },
+      { width: 320, height: 568, label: '320x568' },
+    ] as const;
+
+    const baseURL = testInfo.project.use.baseURL;
+
+    for (const vp of viewports) {
+      const context = await browser.newContext({
+        ...(baseURL ? { baseURL } : {}),
+        viewport: { width: vp.width, height: vp.height },
+      });
+      const guard = await installOfflineGuard(context);
+
+      try {
+        const page = await context.newPage();
+        await page.addInitScript(() => {
+          const voices = [
+            {
+              voiceURI: 'voice-en-us',
+              name: 'English US',
+              lang: 'en-US',
+              localService: true,
+              default: true,
+            },
+          ];
+          class StubSpeechSynthesisUtterance {
+            text: string;
+            lang = '';
+            rate = 1;
+            voice: (typeof voices)[number] | null = null;
+            onend: ((ev: Event) => void) | null = null;
+            onerror: ((ev: Event) => void) | null = null;
+            onboundary: ((ev: Event) => void) | null = null;
+            constructor(text = '') {
+              this.text = text;
+            }
+          }
+          const stubSynthesis = {
+            speak() {},
+            pause() {},
+            resume() {},
+            cancel() {},
+            getVoices() {
+              return [...voices];
+            },
+            addEventListener() {},
+            removeEventListener() {},
+          };
+          Object.defineProperty(window, 'SpeechSynthesisUtterance', {
+            configurable: true,
+            writable: true,
+            value: StubSpeechSynthesisUtterance,
+          });
+          Object.defineProperty(window, 'speechSynthesis', {
+            configurable: true,
+            writable: true,
+            value: stubSynthesis,
+          });
+        });
+
+        await page.goto('/');
+
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'lantern-harbor.epub',
+          mimeType: 'application/epub+zip',
+          buffer: createReflowableWithExternalLinkEpub(),
+        });
+        await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+        await waitForChapterFrameWithText(
+          page,
+          'The harbor bells rang softly across the water at dusk.',
+        );
+
+        const assertMinimumTargetSize = async (selector: string): Promise<void> => {
+          const locator = page.locator(selector);
+          await locator.scrollIntoViewIfNeeded();
+          await expect(locator, `${vp.label} ${selector} visible`).toBeVisible();
+          const box = await locator.boundingBox();
+          expect(box, `${vp.label} ${selector} boundingBox`).not.toBeNull();
+          expect(box!.width, `${vp.label} ${selector} width >= 24px`).toBeGreaterThanOrEqual(24);
+          expect(box!.height, `${vp.label} ${selector} height >= 24px`).toBeGreaterThanOrEqual(24);
+        };
+
+        const assertNoHorizontalOverflow = async (phase: string): Promise<void> => {
+          const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+          expect(scrollWidth, `${vp.label} (${phase}) page scrollWidth`).toBeLessThanOrEqual(vp.width);
+        };
+
+        // 1. Read-aloud controls bar checkbox and label
+        await toggleReadAloud(page);
+        await expect(page.locator('#read-aloud-controls')).toBeVisible();
+
+        const barMetrics = await page.locator('.read-aloud-bar').evaluate((el) => ({
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          width: el.getBoundingClientRect().width,
+        }));
+        expect(
+          barMetrics.scrollWidth,
+          `${vp.label} .read-aloud-bar scrollWidth <= clientWidth`,
+        ).toBeLessThanOrEqual(barMetrics.clientWidth);
+        expect(barMetrics.width, `${vp.label} .read-aloud-bar fits viewport`).toBeLessThanOrEqual(vp.width);
+
+        await assertMinimumTargetSize('label.read-aloud-bar-checkbox');
+        await assertMinimumTargetSize('input#read-aloud-announce-images');
+        await assertNoHorizontalOverflow('read-aloud bar');
+
+        // 2. Settings -> Display tab checkbox and wrapping label
+        await openReadingSettings(page);
+        await expect(page.locator('#typography-panel')).toBeVisible();
+
+        await assertMinimumTargetSize('label[for="typography-keep-justified"]');
+        await assertMinimumTargetSize('input#typography-keep-justified');
+        await assertNoHorizontalOverflow('Display settings tab');
+
+        // 3. Settings -> AI tab checkboxes and labels
+        await page.locator('#settings-tab-ai').click();
+        await expect(page.locator('#settings-tabpanel-ai')).toBeVisible();
+
+        await assertMinimumTargetSize('label[for="ai-enabled-toggle"]');
+        await assertMinimumTargetSize('input#ai-enabled-toggle');
+        await assertNoHorizontalOverflow('AI settings tab');
+
+        await page.locator('#ai-illustrations-heading').scrollIntoViewIfNeeded();
+        await page.locator('#ai-illustrations-heading').click();
+        await expect(page.locator('#ai-illustrations-content')).toBeVisible();
+
+        await assertMinimumTargetSize('label[for="ai-illustrations-enabled-toggle"]');
+        await assertMinimumTargetSize('input#ai-illustrations-enabled-toggle');
+        await assertNoHorizontalOverflow('AI illustrations subsection');
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
+    }
+  });
+
+  test('720x600 keeps docked panels in side-by-side grid without vertical or horizontal overflow', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 720, height: 600 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'lantern-harbor.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableWithExternalLinkEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+      await waitForChapterFrameWithText(
+        page,
+        'The harbor bells rang softly across the water at dusk.',
+      );
+
+      const bottomSheet = page.locator('#reader-bottom-sheet');
+      const cramped26dvhCap = 600 * 0.26;
+
+      const measureDockedPanel = async (panelId: string) =>
+        page.evaluate((id) => {
+          const panel = document.getElementById(id);
+          const body = document.querySelector<HTMLElement>('.reader-body');
+          if (!panel || !body) {
+            throw new Error(`Expected #${id} and .reader-body to be present`);
+          }
+          const panelRect = panel.getBoundingClientRect();
+          const bodyStyle = getComputedStyle(body);
+          return {
+            bodyDisplay: bodyStyle.display,
+            height: panelRect.height,
+            clientHeight: panel.clientHeight,
+            scrollHeight: panel.scrollHeight,
+            docScrollWidth: document.documentElement.scrollWidth,
+          };
+        }, panelId);
+
+      // 1. Notes panel
+      await toggleNotesPanel(page);
+      await expect(page.locator('#notes-panel')).toBeVisible();
+      await expect(bottomSheet).toBeHidden();
+
+      const notesMetrics = await measureDockedPanel('notes-panel');
+      expect(notesMetrics.bodyDisplay).toBe('grid');
+      expect(notesMetrics.scrollHeight).toBeLessThanOrEqual(notesMetrics.clientHeight + 1);
+      expect(notesMetrics.height).toBeGreaterThan(cramped26dvhCap);
+      expect(notesMetrics.docScrollWidth).toBeLessThanOrEqual(720);
+      await runAxeScan(page, testInfo, '720x600 docked notes panel');
+
+      // 2. Reading settings (typography) panel
+      await openReadingSettings(page);
+      await expect(page.locator('#typography-panel')).toBeVisible();
+      await expect(bottomSheet).toBeHidden();
+
+      const typographyMetrics = await measureDockedPanel('typography-panel');
+      expect(typographyMetrics.bodyDisplay).toBe('grid');
+      expect(typographyMetrics.height).toBeGreaterThan(cramped26dvhCap);
+      expect(typographyMetrics.docScrollWidth).toBeLessThanOrEqual(720);
+      await runAxeScan(page, testInfo, '720x600 docked typography panel');
+
+      // 3. Who's who panel
+      await toggleWhosWho(page);
+      await expect(page.locator('#whos-who-panel')).toBeVisible();
+      await expect(bottomSheet).toBeHidden();
+
+      const whosWhoMetrics = await measureDockedPanel('whos-who-panel');
+      expect(whosWhoMetrics.bodyDisplay).toBe('grid');
+      expect(whosWhoMetrics.height).toBeGreaterThan(cramped26dvhCap);
+      expect(whosWhoMetrics.docScrollWidth).toBeLessThanOrEqual(720);
+      await runAxeScan(page, testInfo, "720x600 docked who's who panel");
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
     }
   });
 });

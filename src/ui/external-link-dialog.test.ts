@@ -14,11 +14,13 @@ interface StubElement {
   scrollTop: number;
   readonly attributes: Record<string, string>;
   readonly children: StubElement[];
-  readonly listeners: Map<string, Array<() => void>>;
+  readonly listeners: Map<string, Array<(event?: unknown) => void>>;
   setAttribute(name: string, value: string): void;
   append(...nodes: StubElement[]): void;
-  addEventListener(type: string, listener: () => void): void;
+  addEventListener(type: string, listener: (event?: unknown) => void): void;
+  dispatch(type: string, event?: Record<string, unknown>): void;
   contains(node: unknown): boolean;
+  querySelectorAll(): StubElement[];
   focus(): void;
 }
 
@@ -49,14 +51,33 @@ function installStubDom(): {
       append(...nodes: StubElement[]) {
         el.children.push(...nodes);
       },
-      addEventListener(type: string, listener: () => void) {
+      addEventListener(type: string, listener: (event?: unknown) => void) {
         const list = el.listeners.get(type) ?? [];
         list.push(listener);
         el.listeners.set(type, list);
       },
+      dispatch(type: string, event: Record<string, unknown> = {}) {
+        const list = el.listeners.get(type) ?? [];
+        for (const listener of list) {
+          listener(event);
+        }
+      },
       contains(node: unknown): boolean {
         if (node === el) return true;
         return el.children.some((child) => child.contains(node));
+      },
+      querySelectorAll(): StubElement[] {
+        const results: StubElement[] = [];
+        const walk = (node: StubElement) => {
+          for (const child of node.children) {
+            if (child.tagName === 'BUTTON' || child.tabIndex >= 0) {
+              results.push(child);
+            }
+            walk(child);
+          }
+        };
+        walk(el);
+        return results;
       },
       focus() {
         activeElement = el;
@@ -75,6 +96,9 @@ function installStubDom(): {
 
   vi.stubGlobal('document', {
     createElement: createStubElement,
+    get activeElement() {
+      return activeElement;
+    },
   });
 
   return {
@@ -96,7 +120,7 @@ describe('createExternalLinkDialog', () => {
 
     const root = dialog.root as unknown as StubElement;
     expect(root.attributes['role']).toBe('dialog');
-    expect(root.attributes['aria-modal']).toBe('false');
+    expect(root.attributes['aria-modal']).toBe('true');
     expect(root.attributes['aria-labelledby']).toBe('external-link-dialog-heading');
     expect(root.attributes['aria-describedby']).toBe('external-link-dialog-description external-link-dialog-url');
     expect(root.tabIndex).toBe(-1);
@@ -108,8 +132,8 @@ describe('createExternalLinkDialog', () => {
     ]);
     expect(root.children[0]?.children).toEqual([dialog.heading as unknown as StubElement]);
     expect(root.children[1]?.id).toBe('external-link-dialog-body');
-    expect(root.children[1]?.attributes['role']).toBe('region');
-    expect(root.children[1]?.attributes['aria-labelledby']).toBe('external-link-dialog-heading');
+    expect(root.children[1]?.attributes['role']).toBeUndefined();
+    expect(root.children[1]?.attributes['aria-labelledby']).toBeUndefined();
     expect(root.children[1]?.tabIndex).toBe(0);
     expect(root.children[2]?.children).toEqual([
       dialog.confirmButton as unknown as StubElement,
@@ -161,5 +185,39 @@ describe('createExternalLinkDialog', () => {
     dialog.hide();
     expect(dialog.isHidden()).toBe(true);
     expect(dialog.destination.textContent).toBe('');
+  });
+
+  it('traps Tab and Shift+Tab inside the open external link dialog', () => {
+    const dom = installStubDom();
+    const dialog = createExternalLinkDialog({ onConfirm: vi.fn(), onCancel: vi.fn() });
+    const root = dialog.root as unknown as StubElement;
+    const body = root.children[1]!;
+    const cancelBtn = dialog.cancelButton as unknown as StubElement;
+
+    dialog.show({
+      url: 'https://example.org/docs',
+      kind: 'web',
+      restoreFocus: () => true,
+    });
+    dialog.focus();
+    expect(dom.getActiveElement()).toBe(root);
+
+    // Shift+Tab from root wraps to cancelButton
+    const prevent1 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault: prevent1 });
+    expect(prevent1).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(cancelBtn);
+
+    // Tab from cancelButton wraps to body (first focusable descendant)
+    const prevent2 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: false, preventDefault: prevent2 });
+    expect(prevent2).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(body);
+
+    // Shift+Tab from body wraps to cancelButton
+    const prevent3 = vi.fn();
+    root.dispatch('keydown', { key: 'Tab', shiftKey: true, preventDefault: prevent3 });
+    expect(prevent3).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(cancelBtn);
   });
 });

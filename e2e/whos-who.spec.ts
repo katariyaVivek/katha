@@ -1,6 +1,6 @@
 import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
-import { A11Y_MODES, checkAccessibility, runThemeMatrixAxeSweep } from './a11y';
+import { A11Y_MODES, checkAccessibility, runAxeScan, runThemeMatrixAxeSweep } from './a11y';
 import { expect, test } from './fixtures';
 import { closeReadingSettings, openReadingSettings, selectReadingLayout, toggleWhosWho } from './toolbar-helpers';
 
@@ -2478,5 +2478,199 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     );
     expect(capturedCount).toBe(2);
     expect(offlineGuard.blockedUrls).toEqual([]);
+  });
+
+  test("Who's who map and family SVG pills scale with root font size without clipping at 100% and 200% text size", async ({
+    page,
+  }, testInfo) => {
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+
+    const contentOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-8888-4999-8aaa-cccccccccccc</dc:identifier>
+    <dc:title>The Vance Chronicle</dc:title>
+    <dc:creator>Test Author</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="chapter2.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+  </spine>
+</package>`;
+
+    const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">Chapter 1: The Vance Estate</a></li>
+        <li><a href="chapter2.xhtml">Chapter 2: The Next Morning</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>`;
+
+    const ch1 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1: The Vance Estate</title></head>
+  <body>
+    <h1>Chapter 1: The Vance Estate</h1>
+    <p>Clara Vance, Julian Vance, and Arthur Vance gathered in the library beside Thomas Reed and Helena Brooks.</p>
+    <p>Julian Vance helped his mother, Clara Vance, arrange the correspondence on the table.</p>
+    <p>Clara Vance greeted her husband, Arthur Vance, near the tall windows overlooking the garden.</p>
+    <p>Thomas Reed stood beside Clara Vance and Helena Brooks while Julian Vance opened the ledger.</p>
+    <p>Helena Brooks walked with Arthur Vance and Thomas Reed through the long hallway.</p>
+    <p>"Read the second letter, Julian Vance," said Clara Vance.</p>
+    <p>"At once, Clara Vance," replied Julian Vance.</p>
+  </body>
+</html>`;
+
+    const ch2 = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 2: The Next Morning</title></head>
+  <body>
+    <h1>Chapter 2: The Next Morning</h1>
+    <p>Sunlight spilled across the terrace as Clara Vance reviewed the ledger.</p>
+  </body>
+</html>`;
+
+    const epubBuffer = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: contentOpf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.xhtml', data: ch1, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter2.xhtml', data: ch2, method: ZIP_METHOD_DEFLATE },
+    ]);
+
+    const measurePillClipping = async (svgSelector: string) =>
+      page.evaluate((selector) => {
+        const svg = document.querySelector<SVGSVGElement>(selector);
+        const viewBox = svg?.getAttribute('viewBox') ?? '';
+        const pills = Array.from(
+          document.querySelectorAll<HTMLElement>(
+            `${selector} .whos-who-map-edge-label-pill, ${selector} .whos-who-map-node-pill, ${selector} .whos-who-family-svg-heading`,
+          ),
+        );
+        const items = pills.map((pill) => {
+          const span = pill.querySelector<HTMLElement>('span');
+          return {
+            className: pill.className,
+            text: pill.textContent?.trim() ?? '',
+            pillScrollWidth: pill.scrollWidth,
+            pillClientWidth: pill.clientWidth,
+            pillScrollHeight: pill.scrollHeight,
+            pillClientHeight: pill.clientHeight,
+            hasSpan: span !== null,
+            spanScrollWidth: span ? span.scrollWidth : 0,
+            spanClientWidth: span ? span.clientWidth : 0,
+            spanScrollHeight: span ? span.scrollHeight : 0,
+            spanClientHeight: span ? span.clientHeight : 0,
+          };
+        });
+        return { viewBox, items };
+      }, svgSelector);
+
+    const assertNoPillClipping = (
+      result: Awaited<ReturnType<typeof measurePillClipping>>,
+      contextLabel: string,
+    ) => {
+      expect(result.items.length, `expected rendered SVG pills in ${contextLabel}`).toBeGreaterThan(0);
+      for (const item of result.items) {
+        expect(item.hasSpan, `expected inner span for "${item.text}" in ${contextLabel}`).toBe(true);
+        expect(
+          item.pillScrollWidth,
+          `expected no horizontal pill overflow for "${item.text}" (${item.className}) in ${contextLabel}`,
+        ).toBeLessThanOrEqual(item.pillClientWidth);
+        expect(
+          item.pillScrollHeight,
+          `expected no vertical pill overflow for "${item.text}" (${item.className}) in ${contextLabel}`,
+        ).toBeLessThanOrEqual(item.pillClientHeight);
+        expect(
+          item.spanScrollWidth,
+          `expected no horizontal text clipping for "${item.text}" (${item.className}) in ${contextLabel}`,
+        ).toBeLessThanOrEqual(item.spanClientWidth);
+        expect(
+          item.spanScrollHeight,
+          `expected no vertical text clipping for "${item.text}" (${item.className}) in ${contextLabel}`,
+        ).toBeLessThanOrEqual(item.spanClientHeight);
+      }
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, epubBuffer, 'vance-chronicle-svg-scale.epub');
+    await page.locator('#next-section').click();
+    await expect(page.locator('#section-indicator')).toHaveText('Section 2 of 2');
+    await toggleWhosWho(page);
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+
+    // 100% text size: Map tab
+    await page.locator('#whos-who-tab-map').click();
+    await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+    const map100 = await measurePillClipping('#whos-who-map-svg');
+    expect(map100.items.some((item) => item.className.includes('whos-who-map-edge-label-pill'))).toBe(true);
+    expect(map100.items.some((item) => item.className.includes('whos-who-map-node-pill'))).toBe(true);
+    assertNoPillClipping(map100, 'map at 100% text size');
+    await runAxeScan(page, testInfo, "whos-who map SVG pills at 100% text size");
+
+    // 100% text size: Family tab
+    await page.locator('#whos-who-tab-family').click();
+    await expect(page.locator('#whos-who-family-svg')).toBeVisible();
+    const family100 = await measurePillClipping('#whos-who-family-svg');
+    expect(family100.items.some((item) => item.className.includes('whos-who-family-svg-heading'))).toBe(true);
+    expect(family100.items.some((item) => item.className.includes('whos-who-map-node-pill'))).toBe(true);
+    assertNoPillClipping(family100, 'family at 100% text size');
+    await runAxeScan(page, testInfo, "whos-who family SVG pills at 100% text size");
+
+    const mapWidth100 = Number(map100.viewBox.split(' ')[2]);
+    const familyWidth100 = Number(family100.viewBox.split(' ')[2]);
+
+    // Dynamically apply html { font-size: 200% } while the panel is already open on the Family tab
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+
+    // Family SVG must re-render automatically without reopening the panel
+    await expect
+      .poll(async () => {
+        const vb = await page.locator('#whos-who-family-svg').getAttribute('viewBox');
+        return Number((vb ?? '').split(' ')[2]);
+      })
+      .toBeGreaterThan(familyWidth100 * 1.8);
+
+    const family200 = await measurePillClipping('#whos-who-family-svg');
+    assertNoPillClipping(family200, 'family at 200% text size');
+
+    // Expand viewport height so the 200%-scaled docked panel clears the bottom nav bar for axe contrast checks
+    await page.setViewportSize({ width: 1280, height: 1200 });
+    await runAxeScan(page, testInfo, "whos-who family SVG pills at 200% text size");
+
+    // Switch to Map tab at 200% text size and verify scaled viewBox and zero clipping
+    await page.locator('#whos-who-tab-map').click();
+    await expect(page.locator('#whos-who-map-svg')).toBeVisible();
+    await expect
+      .poll(async () => {
+        const vb = await page.locator('#whos-who-map-svg').getAttribute('viewBox');
+        return Number((vb ?? '').split(' ')[2]);
+      })
+      .toBeGreaterThan(mapWidth100 * 1.8);
+
+    const map200 = await measurePillClipping('#whos-who-map-svg');
+    assertNoPillClipping(map200, 'map at 200% text size');
+    await runAxeScan(page, testInfo, "whos-who map SVG pills at 200% text size");
   });
 });

@@ -69,7 +69,7 @@ const SVG_URL_PRESENTATION_ATTRIBUTES: ReadonlySet<string> = new Set([
 ]);
 
 const SAFE_RASTER_DATA_URI_REGEX = /^data:\s*image\/(?:png|jpeg|gif|webp)\s*[;,]/i;
-const SVG_DATA_URI_REGEX = /^data:\s*image\/svg\+xml((?:\s*;[^,]*)*)\s*,([\s\S]*)$/i;
+const SVG_DATA_URI_REGEX = /^data:\s*image\/svg\+xml\s*(;[^,]*)?,([\s\S]*)$/i;
 const URI_SCHEME_REGEX = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const PROTOCOL_RELATIVE_URI_REGEX = /^[\\/]{2}/;
 const JS_MIME_REGEX = /\/(?:x-)?(?:javascript|ecmascript)/i;
@@ -926,6 +926,20 @@ function readCssString(css: string, start: number): { content: string; end: numb
   return { content: css.slice(start + 1, contentEnd), end };
 }
 
+const CSS_DYNAMIC_VALUE_FUNCTION_NAMES = ['var', 'env', 'attr'] as const;
+
+function isDynamicCssValueFunctionAt(css: string, idx: number): boolean {
+  if (idx < 0) return false;
+  if (idx > 0 && isCssIdentChar(css[idx - 1]!)) return false;
+  for (const name of CSS_DYNAMIC_VALUE_FUNCTION_NAMES) {
+    const endIdx = idx + name.length;
+    if (endIdx < css.length && css[endIdx] === '(' && css.slice(idx, endIdx).toLowerCase() === name) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasUnsafeCssStringOrUrl(fragment: string): boolean {
   let i = 0;
   const len = fragment.length;
@@ -957,6 +971,9 @@ function hasUnsafeCssStringOrUrl(fragment: string): boolean {
       }
       i = closeParenIdx < len ? closeParenIdx + 1 : len;
       continue;
+    }
+    if (isDynamicCssValueFunctionAt(fragment, i)) {
+      return true;
     }
     i++;
   }
@@ -1092,7 +1109,7 @@ function sanitizeCssImports(cssText: string): string {
   return out;
 }
 
-const CSS_URL_FUNCTION_NAMES = ['-webkit-image-set', 'image-set', 'src'] as const;
+const CSS_URL_FUNCTION_NAMES = ['-webkit-image-set', 'image-set', 'image', 'src'] as const;
 
 function matchCssUrlFunctionAt(css: string, idx: number): string | null {
   if (idx > 0 && isCssIdentChar(css[idx - 1]!)) return null;
@@ -1570,7 +1587,7 @@ export function sanitizeCss(cssText: string): string {
   // 3. Replace unsafe/remote @import rules with /* stripped */ so deletion never merges tokens
   sanitized = sanitizeCssImports(sanitized);
 
-  // 4. Neutralize unsafe bare quoted strings and URLs inside image-set(), -webkit-image-set(), and src()
+  // 4. Neutralize unsafe bare quoted strings, URLs, and dynamic value functions inside image-set(), -webkit-image-set(), image(), and src()
   sanitized = sanitizeCssUrlFunctions(sanitized);
 
   // 5. Strip unsafe/remote url(...) references

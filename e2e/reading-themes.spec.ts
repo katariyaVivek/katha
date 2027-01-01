@@ -2,7 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { checkAccessibility, runAxeScan } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
-import { openMoreMenu, openReadingSettings } from './toolbar-helpers';
+import { openMoreMenu, openReadingSettings, selectReadingLayout } from './toolbar-helpers';
 
 function createReflowableThemeEpub(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -844,6 +844,188 @@ test.describe('reading themes', () => {
     }
   });
 
+  test('applies prefers-contrast: more tokens and borders to explicit light, sepia, dark, and high-contrast themes and restores standard colors under no-preference', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      contrast: 'more',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'amber-compass-explicit-prefers-contrast.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableThemeEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'Warm lantern light spilled across the cobblestones');
+
+      await openReadingSettings(page);
+      const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+      await expect(settingsPanel).toBeVisible();
+      const themeSelect = settingsPanel.locator('#typography-theme');
+
+      const readRootTokens = async () =>
+        page.evaluate(() => {
+          const resolveToken = (token: string): string => {
+            const probe = document.createElement('span');
+            probe.style.color = `var(${token})`;
+            document.body.appendChild(probe);
+            const resolved = getComputedStyle(probe).color;
+            probe.remove();
+            return resolved;
+          };
+          const rootStyle = getComputedStyle(document.documentElement);
+          const toolbarButtonStyle = getComputedStyle(document.getElementById('back-to-library')!);
+          const selectedTabStyle = getComputedStyle(document.getElementById('settings-tab-display')!);
+          return {
+            bgToken: resolveToken('--bg'),
+            fgToken: resolveToken('--fg'),
+            borderToken: resolveToken('--border'),
+            accentToken: resolveToken('--accent'),
+            rootBg: rootStyle.backgroundColor,
+            rootFg: rootStyle.color,
+            toolbarBorderColor: toolbarButtonStyle.borderTopColor,
+            selectedTabBg: selectedTabStyle.backgroundColor,
+            selectedTabFg: selectedTabStyle.color,
+          };
+        });
+
+      // Select sepia before light so switching to light fires change and sets data-theme="light"
+      const highContrastExpectations = [
+        {
+          theme: 'sepia',
+          bgToken: 'rgb(255, 255, 255)',
+          fgToken: 'rgb(0, 0, 0)',
+          borderToken: 'rgb(0, 0, 0)',
+          accentToken: 'rgb(0, 68, 204)',
+          rootBg: 'rgb(255, 255, 255)',
+          rootFg: 'rgb(0, 0, 0)',
+          toolbarBorderColor: 'rgb(0, 0, 0)',
+          selectedTabBg: 'rgb(0, 68, 204)',
+          selectedTabFg: 'rgb(255, 255, 255)',
+        },
+        {
+          theme: 'light',
+          bgToken: 'rgb(255, 255, 255)',
+          fgToken: 'rgb(0, 0, 0)',
+          borderToken: 'rgb(0, 0, 0)',
+          accentToken: 'rgb(0, 68, 204)',
+          rootBg: 'rgb(255, 255, 255)',
+          rootFg: 'rgb(0, 0, 0)',
+          toolbarBorderColor: 'rgb(0, 0, 0)',
+          selectedTabBg: 'rgb(0, 68, 204)',
+          selectedTabFg: 'rgb(255, 255, 255)',
+        },
+        {
+          theme: 'dark',
+          bgToken: 'rgb(0, 0, 0)',
+          fgToken: 'rgb(255, 255, 255)',
+          borderToken: 'rgb(255, 255, 255)',
+          accentToken: 'rgb(255, 255, 0)',
+          rootBg: 'rgb(0, 0, 0)',
+          rootFg: 'rgb(255, 255, 255)',
+          toolbarBorderColor: 'rgb(255, 255, 255)',
+          selectedTabBg: 'rgb(255, 255, 0)',
+          selectedTabFg: 'rgb(0, 0, 0)',
+        },
+        {
+          theme: 'high-contrast',
+          bgToken: 'rgb(0, 0, 0)',
+          fgToken: 'rgb(255, 255, 255)',
+          borderToken: 'rgb(255, 255, 255)',
+          accentToken: 'rgb(255, 255, 0)',
+          rootBg: 'rgb(0, 0, 0)',
+          rootFg: 'rgb(255, 255, 255)',
+          toolbarBorderColor: 'rgb(255, 255, 255)',
+          selectedTabBg: 'rgb(255, 255, 0)',
+          selectedTabFg: 'rgb(0, 0, 0)',
+        },
+      ] as const;
+
+      for (const expected of highContrastExpectations) {
+        await themeSelect.selectOption(expected.theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', expected.theme);
+
+        const actual = await readRootTokens();
+        expect(actual, `prefers-contrast: more tokens for explicit theme=${expected.theme}`).toEqual({
+          bgToken: expected.bgToken,
+          fgToken: expected.fgToken,
+          borderToken: expected.borderToken,
+          accentToken: expected.accentToken,
+          rootBg: expected.rootBg,
+          rootFg: expected.rootFg,
+          toolbarBorderColor: expected.toolbarBorderColor,
+          selectedTabBg: expected.selectedTabBg,
+          selectedTabFg: expected.selectedTabFg,
+        });
+
+        await runAxeScan(page, testInfo, `prefers-contrast: more explicit theme=${expected.theme}`);
+      }
+
+      // Under dark OS color scheme + prefers-contrast: more, explicit light and sepia remain light high-contrast
+      await page.emulateMedia({
+        colorScheme: 'dark',
+        contrast: 'more',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      await themeSelect.selectOption('light');
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      expect((await readRootTokens()).bgToken).toBe('rgb(255, 255, 255)');
+      expect((await readRootTokens()).fgToken).toBe('rgb(0, 0, 0)');
+
+      await themeSelect.selectOption('dark');
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      expect((await readRootTokens()).bgToken).toBe('rgb(0, 0, 0)');
+      expect((await readRootTokens()).fgToken).toBe('rgb(255, 255, 255)');
+
+      // Restoring prefers-contrast: no-preference restores standard theme tokens
+      await page.emulateMedia({
+        colorScheme: 'light',
+        contrast: 'no-preference',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      const standardExpectations = [
+        { theme: 'light', bgToken: 'rgb(249, 246, 240)', fgToken: 'rgb(44, 40, 36)' },
+        { theme: 'sepia', bgToken: 'rgb(244, 236, 216)', fgToken: 'rgb(44, 33, 21)' },
+        { theme: 'dark', bgToken: 'rgb(27, 25, 23)', fgToken: 'rgb(230, 224, 214)' },
+        { theme: 'high-contrast', bgToken: 'rgb(0, 0, 0)', fgToken: 'rgb(255, 255, 255)' },
+      ] as const;
+
+      for (const expected of standardExpectations) {
+        await themeSelect.selectOption(expected.theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', expected.theme);
+
+        const actual = await readRootTokens();
+        expect(
+          { bgToken: actual.bgToken, fgToken: actual.fgToken },
+          `prefers-contrast: no-preference tokens for explicit theme=${expected.theme}`,
+        ).toEqual({
+          bgToken: expected.bgToken,
+          fgToken: expected.fgToken,
+        });
+      }
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('enforces default prefers-contrast: more over author stylesheet colors in light and dark schemes', async ({
     browser,
   }, testInfo) => {
@@ -1101,6 +1283,364 @@ p { color: #666666; }`;
       guard.assertNoBlockedRequests();
     } finally {
       await context.close();
+    }
+  });
+
+  test('renders >= 3:1 track contrast and >= 4.5:1 text contrast on selected segmented tabs across all visual modes', async ({
+    browser,
+  }, testInfo) => {
+    const parseRgb = (rgb: string): [number, number, number] => {
+      const match = rgb.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/i);
+      if (!match) {
+        throw new Error(`Expected rgb() color, got: ${rgb}`);
+      }
+      return [Number(match[1]), Number(match[2]), Number(match[3])];
+    };
+    const luminance = ([r, g, b]: [number, number, number]): number => {
+      const linearize = (channel: number): number => {
+        const s = channel / 255;
+        return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+    };
+    const contrastRatio = (c1: [number, number, number], c2: [number, number, number]): number => {
+      const l1 = luminance(c1);
+      const l2 = luminance(c2);
+      const lighter = Math.max(l1, l2);
+      const darker = Math.min(l1, l2);
+      return (lighter + 0.05) / (darker + 0.05);
+    };
+
+    const assertSelectedTabContrast = async (
+      page: Page,
+      trackSelector: string,
+      selectedSelector: string,
+      modeLabel: string,
+    ) => {
+      const selectedTab = page.locator(selectedSelector);
+      await expect(selectedTab).toHaveAttribute('aria-selected', 'true');
+
+      const styles = await page.evaluate(
+        ({ trackSel, tabSel }) => {
+          const track = document.querySelector(trackSel)!;
+          const tab = document.querySelector(tabSel)!;
+          const trackCs = getComputedStyle(track);
+          const tabCs = getComputedStyle(tab);
+          return {
+            trackBg: trackCs.backgroundColor,
+            tabBg: tabCs.backgroundColor,
+            tabFg: tabCs.color,
+            boxShadow: tabCs.boxShadow,
+          };
+        },
+        { trackSel: trackSelector, tabSel: selectedSelector },
+      );
+
+      expect(styles.boxShadow, `${modeLabel}: selected tab should not rely on box-shadow`).toBe('none');
+      expect(
+        contrastRatio(parseRgb(styles.tabBg), parseRgb(styles.trackBg)),
+        `${modeLabel}: selected tab vs track contrast`,
+      ).toBeGreaterThanOrEqual(3);
+      expect(
+        contrastRatio(parseRgb(styles.tabFg), parseRgb(styles.tabBg)),
+        `${modeLabel}: selected tab text vs background contrast`,
+      ).toBeGreaterThanOrEqual(4.5);
+
+      // Hovering a selected tab must preserve its selected contrast tokens
+      await selectedTab.hover();
+      const hovered = await selectedTab.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, fg: cs.color };
+      });
+      expect(hovered.bg, `${modeLabel}: hovered selected tab bg`).toBe(styles.tabBg);
+      expect(hovered.fg, `${modeLabel}: hovered selected tab fg`).toBe(styles.tabFg);
+      await page.mouse.move(0, 0);
+
+      // Keyboard focus on a selected tab must separate the focus ring with outline-offset
+      await selectedTab.focus();
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowLeft');
+      await expect(selectedTab).toBeFocused();
+      await expect(selectedTab).toHaveAttribute('aria-selected', 'true');
+      const focusStyle = await selectedTab.evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return {
+          matchesFocusVisible: el.matches(':focus-visible'),
+          outlineOffset: cs.outlineOffset,
+        };
+      });
+      expect(focusStyle.matchesFocusVisible, `${modeLabel}: :focus-visible active`).toBe(true);
+      expect(focusStyle.outlineOffset, `${modeLabel}: focus-visible outline-offset`).toBe('2px');
+    };
+
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'dark',
+      contrast: 'no-preference',
+      forcedColors: 'none',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'amber-compass-segmented-tabs.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableThemeEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'Warm lantern light spilled across the cobblestones');
+
+      await page.locator('#toc-toggle').click();
+      await expect(page.locator('#toc-tab-contents')).toBeVisible();
+      await expect(page.locator('html')).not.toHaveAttribute('data-theme');
+
+      // 1. System Dark (prefers-color-scheme: dark, no data-theme)
+      await assertSelectedTabContrast(page, '.toc-tabs', '#toc-tab-contents', 'system dark');
+
+      // 2. Light prefers-contrast: more
+      await page.emulateMedia({ colorScheme: 'light', contrast: 'more', forcedColors: 'none' });
+      await assertSelectedTabContrast(page, '.toc-tabs', '#toc-tab-contents', 'prefers-contrast: more (light)');
+
+      // 3. Dark prefers-contrast: more
+      await page.emulateMedia({ colorScheme: 'dark', contrast: 'more', forcedColors: 'none' });
+      await assertSelectedTabContrast(page, '.toc-tabs', '#toc-tab-contents', 'prefers-contrast: more (dark)');
+
+      // 4-7. Explicit themes: Light, Sepia, Dark, High-Contrast
+      await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference', forcedColors: 'none' });
+      for (const theme of ['light', 'sepia', 'dark', 'high-contrast'] as const) {
+        await openReadingSettings(page);
+        await page.locator('#typography-theme').selectOption(theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await assertSelectedTabContrast(page, '.settings-tabs', '#settings-tab-display', `theme=${theme}`);
+      }
+
+      // 8. Forced-colors mode preserves Highlight/HighlightText on selected tabs (idle and hovered)
+      await page.locator('#toc-toggle').click();
+      await expect(page.locator('#toc-tab-contents')).toBeVisible();
+      await page.emulateMedia({ colorScheme: 'dark', contrast: 'no-preference', forcedColors: 'active' });
+      const forcedStyles = await page.evaluate(() => {
+        const probe = document.createElement('div');
+        probe.style.forcedColorAdjust = 'none';
+        probe.style.backgroundColor = 'Highlight';
+        probe.style.backgroundColor = 'rgb(from Highlight r g b / 1)';
+        probe.style.color = 'HighlightText';
+        document.body.appendChild(probe);
+        const probeCs = getComputedStyle(probe);
+        const highlightBg = probeCs.backgroundColor;
+        const highlightFg = probeCs.color;
+        probe.remove();
+
+        const read = (selector: string) => {
+          const el = document.querySelector(selector)!;
+          const cs = getComputedStyle(el);
+          return { bg: cs.backgroundColor, fg: cs.color };
+        };
+        return {
+          highlightBg,
+          highlightFg,
+          selected: read('#toc-tab-contents'),
+          unselected: read('#toc-tab-headings'),
+        };
+      });
+
+      expect(forcedStyles.selected.bg).toBe(forcedStyles.highlightBg);
+      expect(forcedStyles.selected.fg).toBe(forcedStyles.highlightFg);
+      expect(forcedStyles.selected.bg).not.toBe(forcedStyles.unselected.bg);
+
+      await page.locator('#toc-tab-contents').hover();
+      const forcedHovered = await page.locator('#toc-tab-contents').evaluate((el) => {
+        const cs = getComputedStyle(el);
+        return { bg: cs.backgroundColor, fg: cs.color };
+      });
+      expect(forcedHovered.bg).toBe(forcedStyles.highlightBg);
+      expect(forcedHovered.fg).toBe(forcedStyles.highlightFg);
+      await page.mouse.move(0, 0);
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
+  test('hides quiet status banner border in forced-colors mode without layout shift or losing live-region text', async ({
+    browser,
+  }) => {
+    const paragraphs = Array.from(
+      { length: 40 },
+      (_, idx) =>
+        `<p>Paragraph ${idx + 1}: Warm lantern light spilled across the cobblestones as the tide began to turn along the harbor wall.</p>`,
+    ).join('\n    ');
+    const multiPageEpub = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      {
+        name: 'META-INF/container.xml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`,
+        method: ZIP_METHOD_DEFLATE,
+      },
+      {
+        name: 'OEBPS/content.opf',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:77777777-1111-4222-8333-dddddddddddd</dc:identifier>
+    <dc:title>Harbor Tide</dc:title>
+    <dc:creator>Clara North</dc:creator>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`,
+        method: ZIP_METHOD_DEFLATE,
+      },
+      {
+        name: 'OEBPS/nav.xhtml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol><li><a href="chapter1.xhtml">Chapter 1: The Harbor</a></li></ol>
+    </nav>
+  </body>
+</html>`,
+        method: ZIP_METHOD_DEFLATE,
+      },
+      {
+        name: 'OEBPS/chapter1.xhtml',
+        data: `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="en">
+  <head><title>Chapter 1</title></head>
+  <body>
+    <h1>Chapter 1: The Harbor</h1>
+    ${paragraphs}
+  </body>
+</html>`,
+        method: ZIP_METHOD_DEFLATE,
+      },
+    ]);
+
+    for (const colorScheme of ['dark', 'light'] as const) {
+      const context = await browser.newContext({
+        viewport: { width: 1280, height: 800 },
+        forcedColors: 'active',
+        colorScheme,
+      });
+      const guard = await installOfflineGuard(context);
+      const page = await context.newPage();
+
+      try {
+        await page.goto('/');
+        await page.locator('#epub-file-input').setInputFiles({
+          name: 'harbor-tide.epub',
+          mimeType: 'application/epub+zip',
+          buffer: multiPageEpub,
+        });
+
+        await expect(page.getByRole('heading', { level: 1, name: 'Harbor Tide' })).toBeVisible();
+        await waitForChapterFrameWithText(page, 'Paragraph 1: Warm lantern light');
+        await expect(page.locator('#status-region')).toContainText(
+          'Opened "Harbor Tide" and saved to your library.',
+        );
+
+        await selectReadingLayout(page, 'paginated');
+        await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+        await expect(page.locator('#next-section')).toBeEnabled();
+
+        // Trigger a visible status banner via Bookmark toggle
+        await page.locator('#bookmark-toggle').click();
+        const statusBar = page.locator('#status-bar');
+        const statusRegion = page.locator('#status-region');
+        await expect(statusBar).toBeVisible();
+        await expect(statusBar).not.toHaveClass(/\bis-quiet\b/);
+        await expect(statusRegion).toContainText(/bookmark/i);
+
+        const visibleMetrics = await page.evaluate(() => {
+          const probe = document.createElement('div');
+          probe.style.backgroundColor = 'Canvas';
+          probe.style.color = 'CanvasText';
+          document.body.appendChild(probe);
+          const probeCs = getComputedStyle(probe);
+          const canvas = probeCs.backgroundColor;
+          const canvasText = probeCs.color;
+          probe.remove();
+
+          const bar = document.getElementById('status-bar')!;
+          const cs = getComputedStyle(bar);
+          const rect = bar.getBoundingClientRect();
+          return {
+            canvas,
+            canvasText,
+            height: rect.height,
+            borderTopColor: cs.borderTopColor,
+            borderTopWidth: cs.borderTopWidth,
+          };
+        });
+
+        expect(visibleMetrics.canvas).not.toBe(visibleMetrics.canvasText);
+        expect(visibleMetrics.borderTopWidth).toBe('2px');
+        expect(visibleMetrics.borderTopColor).toBe(visibleMetrics.canvasText);
+        expect(visibleMetrics.height).toBeGreaterThan(0);
+
+        // Turn the page so the status banner transitions to .is-quiet
+        await page.locator('#next-section').click();
+        await expect(statusBar).toHaveClass(/\bis-quiet\b/);
+        await expect(statusRegion).not.toHaveText('');
+
+        const quietMetrics = await page.evaluate(() => {
+          const bar = document.getElementById('status-bar')!;
+          const region = document.getElementById('status-region')!;
+          const cs = getComputedStyle(bar);
+          const regionCs = getComputedStyle(region);
+          const rect = bar.getBoundingClientRect();
+          return {
+            hidden: bar.hidden,
+            display: cs.display,
+            visibility: cs.visibility,
+            height: rect.height,
+            backgroundColor: cs.backgroundColor,
+            borderTopColor: cs.borderTopColor,
+            borderRightColor: cs.borderRightColor,
+            borderBottomColor: cs.borderBottomColor,
+            borderLeftColor: cs.borderLeftColor,
+            borderTopWidth: cs.borderTopWidth,
+            regionOpacity: regionCs.opacity,
+            regionText: region.textContent?.trim() ?? '',
+          };
+        });
+
+        expect(quietMetrics.hidden).toBe(false);
+        expect(quietMetrics.display).not.toBe('none');
+        expect(quietMetrics.visibility).not.toBe('hidden');
+        expect(Math.abs(quietMetrics.height - visibleMetrics.height)).toBeLessThanOrEqual(0.5);
+        expect(quietMetrics.borderTopWidth).toBe('2px');
+        expect(quietMetrics.backgroundColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.borderTopColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.borderRightColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.borderBottomColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.borderLeftColor).toBe(visibleMetrics.canvas);
+        expect(quietMetrics.regionOpacity).toBe('0');
+        expect(quietMetrics.regionText.length).toBeGreaterThan(0);
+
+        guard.assertNoBlockedRequests();
+      } finally {
+        await context.close();
+      }
     }
   });
 });

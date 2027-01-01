@@ -62,6 +62,7 @@ import {
   UnsafeEpubArchiveError,
   type BookHeading,
   type BookPosition,
+  type BookSentence,
   type BookSession,
   type CharacterNameActivation,
   type ExternalLinkActivation,
@@ -1211,6 +1212,20 @@ export function initKathaApp(options?: AppControllerOptions): void {
     announceStatus(`Read aloud highlight set to ${label}.`);
   };
 
+  const resolveReadAloudStartIndex = (
+    sentences: readonly BookSentence[],
+    fromOffset: number,
+  ): number => {
+    if (sentences.length === 0) {
+      return 0;
+    }
+    const from = Number.isFinite(fromOffset) ? Math.max(0, fromOffset) : 0;
+    const matched = sentences.findIndex((sentence) =>
+      sentence.kind === 'image' ? sentence.startOffset >= from : sentence.endOffset > from,
+    );
+    return matched === -1 ? sentences.length - 1 : matched;
+  };
+
   const handleToggleReadAloud = async (): Promise<void> => {
     if (!activeSession) {
       return;
@@ -1260,13 +1275,26 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const session = activeSession;
     const token = ++readAloudRequestToken;
     try {
-      const sentences = await session.readSectionSentences(undefined, {
-        announceImages: preferredReadAloudAnnounceImages,
-      });
+      const startPosition = session.currentPosition();
+      const sentences = await session.readSectionSentences(
+        {
+          sectionIndex: startPosition.sectionIndex,
+          characterOffset: 0,
+        },
+        {
+          announceImages: preferredReadAloudAnnounceImages,
+        },
+      );
       if (activeSession !== session || token !== readAloudRequestToken) {
         return;
       }
-      readAloud.play(sentences);
+      const speakable = sentences.filter((sentence) => sentence.text.trim().length > 0);
+      if (speakable.length === 0) {
+        readAloud.play(speakable);
+        return;
+      }
+      const startIndex = resolveReadAloudStartIndex(speakable, startPosition.characterOffset);
+      readAloud.play(speakable, { startIndex });
     } catch {
       if (activeSession === session && token === readAloudRequestToken) {
         announceError('Could not start read aloud for this section.');
@@ -1549,6 +1577,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
           typeof import('../ai/fixture-provider'),
           typeof import('../ai/story-refinement'),
           typeof import('../analysis/quotations'),
+          typeof import('../analysis/matter'),
         ]
       >
     | null = null;
@@ -1559,6 +1588,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         lazyImport(() => import('../ai/fixture-provider')),
         lazyImport(() => import('../ai/story-refinement')),
         lazyImport(() => import('../analysis/quotations')),
+        lazyImport(() => import('../analysis/matter')),
       ]).catch((err) => {
         aiStoryModulesPromise = null;
         throw err;
@@ -1738,10 +1768,12 @@ export function initKathaApp(options?: AppControllerOptions): void {
           if (
             cached &&
             cached.analysisVersion === ANALYSIS_CACHE_VERSION &&
-            cached.textLength === prefix.text.length
+            cached.textLength === prefix.text.length &&
+            cached.timeline !== undefined &&
+            Array.isArray(cached.timeline.chapters)
           ) {
             characters = cached.characters;
-            prebuiltTimeline = cached.timeline ?? null;
+            prebuiltTimeline = cached.timeline;
           }
         }
 
@@ -1840,12 +1872,17 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
             const lastSectionIndex = Math.min(position.sectionIndex, prefix.sections.length - 1);
             if (lastSectionIndex >= 0) {
-              const [textProvidersMod, fixtureMod, refinementMod, quotationsMod] = await loadAiStoryModules();
+              const [textProvidersMod, fixtureMod, refinementMod, quotationsMod, matterMod] =
+                await loadAiStoryModules();
               if (activeSession !== session || token !== whosWhoRequestToken) {
                 return currentWhosWhoCharacters;
               }
 
-              allPrefixQuotations = quotationsMod.extractQuotations(prefix.text);
+              allPrefixQuotations =
+                ruleResult.extractedQuotations ??
+                quotationsMod.extractQuotations(
+                  matterMod.maskNonStoryMatter(prefix.text, matterOptions).maskedText,
+                );
               const activeConfigTag = getActiveAiPositionTag();
               const activeProvider = normalizeTextAiProvider(currentAiSettings?.provider);
               const activeModel = getStoredAiModelForProvider(currentAiSettings, activeProvider);
@@ -2112,9 +2149,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
           prebuiltFamilyTree ??
           whosWhoMod.buildWhosWhoFamilyTreeFromCharacters(currentWhosWhoCharacters);
         readerView.whosWhoPanel?.setFamilyTree?.(familyTree);
-        if (prebuiltTimeline) {
-          readerView.whosWhoPanel?.setTimeline?.(prebuiltTimeline);
-        }
+        readerView.whosWhoPanel?.setTimeline?.(prebuiltTimeline ?? { chapters: [] });
         return currentWhosWhoCharacters;
       } catch (err) {
         if (isStoryAnalysisCancelledError(err)) {
@@ -5007,6 +5042,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
 
   const handleRemoveAiKey = async (): Promise<void> => {
     const targetProvider = selectedAiProvider;
+    const targetCustomBaseUrl = selectedCustomAiBaseUrl;
     const providerLabel = getTextAiProviderDisplayName(targetProvider);
     cancelInFlightAiTest();
     cancelInFlightAiModelFetch();
@@ -5021,7 +5057,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       const activeCustomOrigin =
         targetProvider === 'custom'
           ? (() => {
-              const v = validateAndNormalizeCustomBaseUrl(selectedCustomAiBaseUrl);
+              const v = validateAndNormalizeCustomBaseUrl(targetCustomBaseUrl);
               return v.ok ? v.origin : '';
             })()
           : '';
@@ -5057,6 +5093,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
             model: selectedAiModel,
             localHost: selectedLocalAiHost,
             localPort: selectedLocalAiPort,
+            ...(targetCustomBaseUrl ? { customBaseUrl: targetCustomBaseUrl } : {}),
           });
         } else {
           await store.clearAiSettings!();
@@ -5167,6 +5204,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
         syncIllustrationSettingsView();
         return;
       }
+      imageModelsCache.delete(provider);
       if (selectedImageProvider !== provider) {
         return;
       }
@@ -5297,6 +5335,9 @@ export function initKathaApp(options?: AppControllerOptions): void {
     const targetProvider = selectedImageProvider;
     const targetModel = selectedImageModel;
     cancelInFlightIllustrationTest();
+    cancelInFlightIllustrationModelFetch();
+    illustrationRequestToken += 1;
+    cancelInFlightIllustrationGeneration();
     illustrationTestState = { status: 'idle', message: '' };
     await runSerializedIllustrationSettingsWrite(async () => {
       try {
@@ -5312,11 +5353,18 @@ export function initKathaApp(options?: AppControllerOptions): void {
           apiKey: trimmed,
           apiKeys: nextApiKeys,
         });
+        illustrationRequestToken += 1;
+        cancelInFlightIllustrationGeneration();
+        cancelInFlightIllustrationModelFetch();
+        imageModelsCache.delete(targetProvider);
+        syncIllustrationModelListStateFromCache();
         syncIllustrationSettingsView();
         const providerName = getImageProviderDisplayName(targetProvider);
         announceStatus(`Saved ${providerName} illustration key in this browser.`);
         void refreshIllustrationModelList({ force: true });
       } catch {
+        syncIllustrationModelListStateFromCache();
+        syncIllustrationSettingsView();
         announceError('Could not save illustration API key to browser storage.');
       }
     });

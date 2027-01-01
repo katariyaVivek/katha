@@ -195,14 +195,406 @@ const pathRelative = (from, to) => {
 
 const pathDirname = str => str.slice(0, str.lastIndexOf('/') + 1)
 
-// replace asynchronously and sequentially
-// same technique as https://stackoverflow.com/a/48032528
+// replace asynchronously and sequentially in a single regex pass
 const replaceSeries = async (str, regex, f) => {
     const matches = []
-    str.replace(regex, (...args) => (matches.push(args), null))
-    const results = []
-    for (const args of matches) results.push(await f(...args))
-    return str.replace(regex, () => results.shift())
+    str.replace(regex, (...args) => {
+        const last = args[args.length - 1]
+        const offset = typeof last === 'object' && last !== null
+            ? args[args.length - 3]
+            : args[args.length - 2]
+        matches.push({ args, start: offset, end: offset + args[0].length })
+        return ''
+    })
+    if (!matches.length) return str
+    let out = ''
+    let lastIndex = 0
+    for (const { args, start, end } of matches) {
+        out += str.slice(lastIndex, start) + String(await f(...args))
+        lastIndex = end
+    }
+    return out + str.slice(lastIndex)
+}
+
+const isCssIdentChar = code =>
+    (code >= 0x61 && code <= 0x7a)
+    || (code >= 0x41 && code <= 0x5a)
+    || (code >= 0x30 && code <= 0x39)
+    || code === 0x5f
+    || code === 0x2d
+    || code === 0x5c
+    || code >= 0x80
+
+const isHexDigit = code =>
+    (code >= 0x30 && code <= 0x39)
+    || (code >= 0x41 && code <= 0x46)
+    || (code >= 0x61 && code <= 0x66)
+
+const consumeCssEscape = (str, j, len) => {
+    const start = j + 1
+    if (start >= len) return ['\uFFFD', len]
+    if (isHexDigit(str.charCodeAt(start))) {
+        let end = start + 1
+        const maxEnd = Math.min(len, start + 6)
+        while (end < maxEnd && isHexDigit(str.charCodeAt(end))) end++
+        const codePoint = parseInt(str.slice(start, end), 16)
+        if (end < len && isAsciiWhitespace(str.charCodeAt(end))) {
+            if (str.charCodeAt(end) === 0x0d && end + 1 < len && str.charCodeAt(end + 1) === 0x0a)
+                end += 2
+            else end += 1
+        }
+        const ch = (codePoint === 0 || codePoint > 0x10ffff
+            || (codePoint >= 0xd800 && codePoint <= 0xdfff))
+            ? '\uFFFD'
+            : String.fromCodePoint(codePoint)
+        return [ch, end]
+    }
+    return [str[start], start + 1]
+}
+
+const formatCssUrl = url => {
+    const escaped = String(url).replace(/["\\\n\r\f]/g, ch => {
+        if (ch === '\n') return '\\a '
+        if (ch === '\r') return '\\d '
+        if (ch === '\f') return '\\c '
+        return `\\${ch}`
+    })
+    return `url("${escaped}")`
+}
+
+// Strict O(N) CSS url() scanner that skips comments and quoted strings outside url()
+const scanCssUrls = str => {
+    const matches = []
+    const len = str.length
+    let i = 0
+    while (i < len) {
+        const code = str.charCodeAt(i)
+        // Skip CSS comments: /* ... */
+        if (code === 0x2f && i + 1 < len && str.charCodeAt(i + 1) === 0x2a) {
+            const end = str.indexOf('*/', i + 2)
+            i = end === -1 ? len : end + 2
+            continue
+        }
+        // Skip backslash-escaped char outside strings so \" cannot open a fake string
+        if (code === 0x5c) {
+            if (i + 1 < len && str.charCodeAt(i + 1) === 0x0d
+                && i + 2 < len && str.charCodeAt(i + 2) === 0x0a) i += 3
+            else i = Math.min(len, i + 2)
+            continue
+        }
+        // Skip quoted strings outside url()
+        if (code === 0x22 || code === 0x27) {
+            const quote = code
+            i++
+            while (i < len) {
+                const c = str.charCodeAt(i)
+                if (c === 0x5c) {
+                    if (i + 1 < len && str.charCodeAt(i + 1) === 0x0d
+                        && i + 2 < len && str.charCodeAt(i + 2) === 0x0a) i += 3
+                    else i = Math.min(len, i + 2)
+                    continue
+                }
+                if (c === quote) {
+                    i++
+                    break
+                }
+                if (c === 0x0a || c === 0x0d || c === 0x0c) break
+                i++
+            }
+            continue
+        }
+        // Match case-insensitive `url(` at an identifier boundary
+        if ((code === 0x75 || code === 0x55)
+            && i + 3 < len
+            && (str.charCodeAt(i + 1) === 0x72 || str.charCodeAt(i + 1) === 0x52)
+            && (str.charCodeAt(i + 2) === 0x6c || str.charCodeAt(i + 2) === 0x4c)
+            && str.charCodeAt(i + 3) === 0x28
+            && (i === 0 || !isCssIdentChar(str.charCodeAt(i - 1)))) {
+            const tokenStart = i
+            let j = i + 4
+            while (j < len && isAsciiWhitespace(str.charCodeAt(j))) j++
+            if (j >= len) {
+                i = len
+                break
+            }
+            const first = str.charCodeAt(j)
+            if (first === 0x22 || first === 0x27) {
+                const quote = first
+                j++
+                let url = ''
+                let closed = false
+                while (j < len) {
+                    const c = str.charCodeAt(j)
+                    if (c === 0x5c) {
+                        if (j + 1 >= len) {
+                            j = len
+                            break
+                        }
+                        const next = str.charCodeAt(j + 1)
+                        if (next === 0x0d && j + 2 < len && str.charCodeAt(j + 2) === 0x0a) {
+                            j += 3
+                            continue
+                        }
+                        if (next === 0x0a || next === 0x0d || next === 0x0c) {
+                            j += 2
+                            continue
+                        }
+                        const [decoded, nextIdx] = consumeCssEscape(str, j, len)
+                        url += decoded
+                        j = nextIdx
+                        continue
+                    }
+                    if (c === quote) {
+                        j++
+                        closed = true
+                        break
+                    }
+                    if (c === 0x0a || c === 0x0d || c === 0x0c) break
+                    url += str[j]
+                    j++
+                }
+                if (closed) {
+                    while (j < len && isAsciiWhitespace(str.charCodeAt(j))) j++
+                    if (j < len && str.charCodeAt(j) === 0x29) {
+                        matches.push({ start: tokenStart, end: j + 1, url })
+                        i = j + 1
+                        continue
+                    }
+                }
+                i = j
+                continue
+            }
+            // Unquoted url(...)
+            let url = ''
+            let matched = false
+            let invalid = false
+            while (j < len) {
+                const c = str.charCodeAt(j)
+                if (c === 0x29) {
+                    matches.push({ start: tokenStart, end: j + 1, url })
+                    i = j + 1
+                    matched = true
+                    break
+                }
+                if (isAsciiWhitespace(c)) {
+                    while (j < len && isAsciiWhitespace(str.charCodeAt(j))) j++
+                    if (j < len && str.charCodeAt(j) === 0x29) {
+                        matches.push({ start: tokenStart, end: j + 1, url })
+                        i = j + 1
+                        matched = true
+                        break
+                    }
+                    invalid = true
+                    break
+                }
+                if (c === 0x22 || c === 0x27 || c === 0x28 || c <= 0x1f || c === 0x7f) {
+                    invalid = true
+                    break
+                }
+                if (c === 0x5c) {
+                    if (j + 1 >= len) {
+                        j = len
+                        invalid = true
+                        break
+                    }
+                    const next = str.charCodeAt(j + 1)
+                    if (next === 0x0a || next === 0x0d || next === 0x0c) {
+                        invalid = true
+                        break
+                    }
+                    const [decoded, nextIdx] = consumeCssEscape(str, j, len)
+                    url += decoded
+                    j = nextIdx
+                    continue
+                }
+                url += str[j]
+                j++
+            }
+            if (!matched) {
+                if (invalid) {
+                    // Consume bad-url remnants up to ')' or a block/statement boundary in O(N)
+                    while (j < len) {
+                        const c = str.charCodeAt(j)
+                        if (c === 0x5c) {
+                            j = Math.min(len, j + 2)
+                            continue
+                        }
+                        if (c === 0x29) {
+                            j++
+                            break
+                        }
+                        if (c === 0x3b || c === 0x7b || c === 0x7d
+                            || c === 0x0a || c === 0x0d || c === 0x0c) break
+                        j++
+                    }
+                }
+                i = j
+            }
+            continue
+        }
+        i++
+    }
+    return matches
+}
+
+// Strict O(N) XML processing instruction pseudo-attribute scanner for standalone `href`
+const scanXmlPiHrefs = str => {
+    const matches = []
+    const len = str.length
+    let i = 0
+    while (i < len) {
+        while (i < len && isAsciiWhitespace(str.charCodeAt(i))) i++
+        if (i >= len) break
+
+        const nameStart = i
+        const atBoundary = nameStart === 0 || isAsciiWhitespace(str.charCodeAt(nameStart - 1))
+        while (i < len) {
+            const c = str.charCodeAt(i)
+            if (isAsciiWhitespace(c) || c === 0x3d || c === 0x22 || c === 0x27) break
+            i++
+        }
+        const nameEnd = i
+
+        if (nameEnd === nameStart) {
+            const c = str.charCodeAt(i)
+            if (c === 0x22 || c === 0x27) {
+                const close = str.indexOf(c === 0x22 ? '"' : "'", i + 1)
+                if (close === -1) break
+                i = close + 1
+            } else {
+                i++
+            }
+            continue
+        }
+
+        while (i < len && isAsciiWhitespace(str.charCodeAt(i))) i++
+        if (i >= len) break
+
+        if (str.charCodeAt(i) !== 0x3d) continue
+        i++ // consume '='
+
+        while (i < len && isAsciiWhitespace(str.charCodeAt(i))) i++
+        if (i >= len) break
+
+        const quoteCode = str.charCodeAt(i)
+        if (quoteCode !== 0x22 && quoteCode !== 0x27) {
+            while (i < len && !isAsciiWhitespace(str.charCodeAt(i))) i++
+            continue
+        }
+
+        const quoteChar = quoteCode === 0x22 ? '"' : "'"
+        const valueStart = i + 1
+        const valueEnd = str.indexOf(quoteChar, valueStart)
+        if (valueEnd === -1) break
+
+        if (atBoundary && nameEnd - nameStart === 4 && str.slice(nameStart, nameEnd) === 'href') {
+            matches.push({
+                start: valueStart,
+                end: valueEnd,
+                url: str.slice(valueStart, valueEnd),
+            })
+        }
+
+        i = valueEnd + 1
+    }
+    return matches
+}
+
+const replaceXmlPiHrefs = async (str, resolveHref) => {
+    if (!str) return str
+    const matches = scanXmlPiHrefs(str)
+    if (!matches.length) return str
+    let out = ''
+    let lastIndex = 0
+    for (const { start, end, url } of matches) {
+        const resolved = await resolveHref(url)
+        out += str.slice(lastIndex, start) + String(resolved)
+        lastIndex = end
+    }
+    return out + str.slice(lastIndex)
+}
+
+// Strict O(N) WHATWG HTML 4.8.4.2.1 srcset candidate URL scanner
+const scanSrcsetUrls = str => {
+    const matches = []
+    const len = str.length
+    let pos = 0
+
+    while (pos < len) {
+        // Splitting loop: skip leading ASCII whitespace and commas
+        while (pos < len && (str.charCodeAt(pos) === 0x2c || isAsciiWhitespace(str.charCodeAt(pos)))) {
+            pos++
+        }
+        if (pos >= len) break
+
+        // Collect URL as a sequence of non-ASCII-whitespace code points
+        const urlStart = pos
+        while (pos < len && !isAsciiWhitespace(str.charCodeAt(pos))) {
+            pos++
+        }
+        let urlEnd = pos
+
+        // If URL ends with U+002C COMMA, strip all trailing commas and end candidate with no descriptors
+        if (urlEnd > urlStart && str.charCodeAt(urlEnd - 1) === 0x2c) {
+            while (urlEnd > urlStart && str.charCodeAt(urlEnd - 1) === 0x2c) {
+                urlEnd--
+            }
+        } else {
+            // Descriptor tokenizer (WHATWG HTML 4.8.4.2.1):
+            // 0 = in-descriptor, 1 = in-parens, 2 = after-descriptor
+            while (pos < len && isAsciiWhitespace(str.charCodeAt(pos))) {
+                pos++
+            }
+            let state = 0
+            while (pos < len) {
+                const code = str.charCodeAt(pos)
+                if (state === 0) {
+                    if (isAsciiWhitespace(code)) {
+                        state = 2
+                    } else if (code === 0x2c) {
+                        pos++
+                        break
+                    } else if (code === 0x28) {
+                        state = 1
+                    }
+                } else if (state === 1) {
+                    if (code === 0x29) {
+                        state = 0
+                    }
+                } else {
+                    if (!isAsciiWhitespace(code)) {
+                        state = 0
+                        continue
+                    }
+                }
+                pos++
+            }
+        }
+
+        if (urlEnd > urlStart) {
+            matches.push({
+                start: urlStart,
+                end: urlEnd,
+                url: str.slice(urlStart, urlEnd),
+            })
+        }
+    }
+
+    return matches
+}
+
+const replaceSrcsetUrls = async (str, resolveHref) => {
+    if (!str) return str ?? ''
+    const matches = scanSrcsetUrls(str)
+    if (!matches.length) return str
+    let out = ''
+    let lastIndex = 0
+    for (const { start, end, url } of matches) {
+        const resolved = await resolveHref(url)
+        out += str.slice(lastIndex, start) + String(resolved)
+        lastIndex = end
+    }
+    return out + str.slice(lastIndex)
 }
 
 const regexEscape = str => str.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&')
@@ -994,6 +1386,12 @@ class Resources {
                 return item
             })
         this.manifestById = new Map(this.manifest.map(item => [item.id, item]))
+        this.manifestByHref = new Map()
+        for (const item of this.manifest) {
+            if (!this.manifestByHref.has(item.href)) {
+                this.manifestByHref.set(item.href, item)
+            }
+        }
         this.spine = $$itemref
             .map(getAttributes('idref', 'id', 'linear', 'properties'))
             .map(item => (item.properties = item.properties?.split(/\s/), item))
@@ -1027,7 +1425,7 @@ class Resources {
         return this.manifestById.get(id)
     }
     getItemByHref(href) {
-        return this.manifest.find(item => item.href === href)
+        return this.manifestByHref.get(href)
     }
     getItemByProperty(prop) {
         return this.manifest.find(item => item.properties?.includes(prop))
@@ -1158,7 +1556,9 @@ export class Loader {
     async loadHref(href, base, parents = []) {
         if (isExternal(href)) return href
         const path = resolveURL(href, base)
-        const item = this.manifest.find(item => item.href === path)
+        const item = typeof this.resources?.getItemByHref === 'function'
+            ? this.resources.getItemByHref(path)
+            : this.manifest.find(item => item.href === path)
         if (!item) return href
         return this.loadItem(item, parents.concat(base))
     }
@@ -1207,15 +1607,17 @@ export class Loader {
             if ([MIME.XHTML, MIME.SVG].includes(parsedMediaType)) {
                 let child = doc.firstChild
                 while (child instanceof ProcessingInstruction) {
+                    const next = child.nextSibling
                     if (child.data) {
-                        const replacedData = await replaceSeries(child.data,
-                            /(?:^|\s*)(href\s*=\s*['"])([^'"]*)(['"])/i,
-                            (_, p1, p2, p3) => this.loadHref(p2, href, parents)
-                                .then(p2 => `${p1}${p2}${p3}`))
-                        child.replaceWith(doc.createProcessingInstruction(
-                            child.target, replacedData))
+                        const replacedData = await replaceXmlPiHrefs(
+                            child.data,
+                            url => this.loadHref(url, href, parents))
+                        if (replacedData !== child.data) {
+                            child.replaceWith(doc.createProcessingInstruction(
+                                child.target, replacedData))
+                        }
                     }
-                    child = child.nextSibling
+                    child = next
                 }
             }
             // replace hrefs (excluding anchors)
@@ -1229,10 +1631,9 @@ export class Loader {
                 el.setAttributeNS(NS.XLINK, 'href', await this.loadHref(
                     el.getAttributeNS(NS.XLINK, 'href'), href, parents))
             for (const el of doc.querySelectorAll('[srcset]'))
-                el.setAttribute('srcset', await replaceSeries(el.getAttribute('srcset'),
-                    /(\s*)(.+?)\s*((?:\s[\d.]+[wx])+\s*(?:,|$)|,\s+|$)/g,
-                    (_, p1, p2, p3) => this.loadHref(p2, href, parents)
-                        .then(p2 => `${p1}${p2}${p3}`)))
+                el.setAttribute('srcset', await replaceSrcsetUrls(
+                    el.getAttribute('srcset'),
+                    url => this.loadHref(url, href, parents)))
             // replace inline styles
             for (const el of doc.querySelectorAll('style'))
                 if (el.textContent) el.textContent =
@@ -1251,10 +1652,18 @@ export class Loader {
         return this.createURL(href, result, effectiveMediaType, parent)
     }
     async replaceCSS(str, href, parents = []) {
-        const replacedUrls = await replaceSeries(str,
-            /url\(\s*["']?([^'"\n]*?)\s*["']?\s*\)/gi,
-            (_, url) => this.loadHref(url, href, parents)
-                .then(url => `url("${url}")`))
+        const urlMatches = scanCssUrls(str)
+        let replacedUrls = str
+        if (urlMatches.length) {
+            let out = ''
+            let lastIndex = 0
+            for (const { start, end, url } of urlMatches) {
+                const resolved = await this.loadHref(url, href, parents)
+                out += str.slice(lastIndex, start) + formatCssUrl(resolved)
+                lastIndex = end
+            }
+            replacedUrls = out + str.slice(lastIndex)
+        }
         // apart from `url()`, strings can be used for `@import` (but why?!)
         return replaceSeries(replacedUrls,
             /@import\s*["']([^"'\n]*?)["']/gi,

@@ -2353,6 +2353,306 @@ export function createForeignContentCommentMxssEpub(): Buffer {
   ]);
 }
 
+/**
+ * SEC-03 fixture: structurally valid EPUB containing unclosed space-padded `url(` payloads
+ * and repeated ` url(  ` tokens in chapter `<style>`, inline `style`, and a linked stylesheet
+ * targeting O(N^4) regex backtracking in `Loader.replaceCSS`.
+ */
+export function createCssUrlRedosEpub(spaceCount = 1_200, repeatCount = 1_000): Buffer {
+  const paddedUnclosed = `url(${' '.repeat(spaceCount)}`;
+  const repeatedUnclosed = ' url(  '.repeat(repeatCount);
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha CSS url() ReDoS Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css1" href="styles.css" media-type="text/css"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const linkedCss = `.a { background-image: ${paddedUnclosed} }\n.b { background-image: ${repeatedUnclosed} }\n`;
+  const chapter = wrapChapterXhtml(
+    `<link rel="stylesheet" href="styles.css" />
+    <style>
+      .inline-pad { background: ${paddedUnclosed} }
+      .inline-rep { background: ${repeatedUnclosed} }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p style="background: ${paddedUnclosed}">CSS url() ReDoS fixture.</p>`,
+  );
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/styles.css', data: linkedCss, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: structurally valid EPUB containing a 30 KB space-padded XML processing
+ * instruction and a 30 KB `srcset` attribute with repeated descriptor-less tokens targeting
+ * backtracking regexes in `Loader.loadReplaced`.
+ */
+export function createLoaderSrcsetXmlPiRedosEpub(spaceCount = 30_000, tokenCount = 10_000): Buffer {
+  const paddedPiData = `${' '.repeat(spaceCount)}data-href="styles.css"`;
+  const srcsetTokens = 'a  '.repeat(tokenCount).trimEnd();
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Loader srcset and XML PI ReDoS Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapter = `<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet ${paddedPiData}?>
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="en">
+  <head>
+    <title>Chapter 1</title>
+  </head>
+  <body>
+    <h1>Chapter 1</h1>
+    <img src="a" srcset="${srcsetTokens}" alt="Loader srcset ReDoS fixture" />
+  </body>
+</html>
+`;
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+  ]);
+}
+
+/**
+ * SEC-02 fixture: structurally valid EPUB attempting to smuggle remote HTTPS URLs and
+ * unsanitized `data:image/svg+xml` URIs through CSS `var()`, `env()`, and `attr()` dynamic
+ * value substitution inside `image-set()`, `-webkit-image-set()`, `src()`, and `image()`
+ * (including mixed-case and hex-escaped spellings), alongside a safe local PNG fallback and
+ * benign non-URL `var()` usage.
+ */
+export function createCssDynamicUrlFunctionsEpub(): Buffer {
+  const safePngBytes = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+    'base64',
+  );
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Security Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="safe-img" href="images/safe.png" media-type="image/png"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapter = wrapChapterXhtml(
+    `<style>
+      :root {
+        --u-remote: "https://evil.example/var-tracker.png";
+        --u-svg: "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjxzY3JpcHQ+d2luZG93Ll9fa2F0aGFQd25lZD10cnVlPC9zY3JpcHQ+PC9zdmc+";
+        --safe-color: rgb(17, 34, 51);
+      }
+      #v-imgset-remote { background-image: image-set(var(--u-remote) 1x); }
+      #v-imgset-svg { background-image: image-set(var(--u-svg) 1x); }
+      #v-webkit-svg { background-image: -webkit-image-set(VAR(--u-svg) 1x); }
+      #v-src-remote { background-image: src(var(--u-remote)); }
+      #v-image-svg { background-image: image(var(--u-svg)); }
+      #v-env-imgset { background-image: image-set(env(safe-area-inset-top, "https://evil.example/env.png") 1x); }
+      #v-attr-src { background-image: src(attr(data-bg url)); }
+      #v-escaped-var { background-image: image-set(\\76\\61\\72(--u-remote) 1x); }
+      #v-mixed-fallback { background-image: image-set(var(--u-remote) 1x, url("images/safe.png") 2x); }
+      #v-safe-var-color { color: var(--safe-color); }
+    </style>`,
+    `<h1>Chapter 1</h1>
+    <p id="v-imgset-remote">var() remote inside image-set().</p>
+    <p id="v-imgset-svg">var() SVG data URI inside image-set().</p>
+    <p id="v-webkit-svg">VAR() SVG data URI inside -webkit-image-set().</p>
+    <p id="v-src-remote">var() remote inside src().</p>
+    <p id="v-image-svg">var() SVG data URI inside image().</p>
+    <p id="v-env-imgset">env() inside image-set().</p>
+    <p id="v-attr-src" data-bg="https://evil.example/attr.png">attr() inside src().</p>
+    <p id="v-escaped-var">Hex-escaped var() inside image-set().</p>
+    <p id="v-inline-var" style="background-image: image-set(var(--u-svg) 1x)">Inline style var() inside image-set().</p>
+    <p id="v-mixed-fallback">Mixed image-set() with safe local fallback.</p>
+    <p id="v-safe-var-color">Benign non-URL var() color property.</p>`,
+  );
+  return buildZipBuffer(
+    buildMinimalEpubEntries(chapter, {
+      contentOpf: opf,
+      extraEntries: [{ name: 'OEBPS/images/safe.png', data: safePngBytes, method: ZIP_METHOD_STORE }],
+    }),
+  );
+}
+
+/**
+ * SEC-03 fixture: structurally valid minimal EPUB whose `OEBPS/content.opf` wraps dummy
+ * `<x/>` elements inside deeply nested `<manifest>` wrappers to trigger O(M * K) quadratic
+ * traversal in naive `getElementsByTagName('*')` OPF scanners while staying well under the
+ * 2 MiB control XML byte cap and manifest item count limit.
+ */
+export function createNestedOpfManifestEpub(nestingDepth = 200, dummyElements = 4_000): Buffer {
+  const chapter = wrapChapterXhtml('', '<h1>Chapter 1</h1><p>Nested OPF manifest fixture.</p>');
+  const openManifests = '<manifest>'.repeat(nestingDepth);
+  const closeManifests = '</manifest>'.repeat(nestingDepth);
+  const dummies = '<x/>'.repeat(dummyElements);
+  const nestedOpf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Nested OPF Manifest Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  ${openManifests}
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    ${dummies}
+  ${closeManifests}
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: nestedOpf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: structurally valid EPUB staying within ARCHIVE_LIMITS.maxManifestItems
+ * with thousands of OPF manifest items and thousands of relative chapter references to
+ * exercise O(1) href indexing instead of O(M * R) linear manifest scans.
+ */
+export function createLargeManifestHrefLookupEpub(
+  manifestItemCount = 4_000,
+  referenceCount = 4_000,
+): Buffer {
+  const extraCount = Math.max(1, Math.min(manifestItemCount, ARCHIVE_LIMITS.maxManifestItems - 2));
+  const manifestLines: string[] = [];
+  for (let i = 0; i < extraCount; i++) {
+    manifestLines.push(`<item id="a${i}" href="assets/item-${i}.png" media-type="image/png"/>`);
+  }
+
+  const lastIndex = extraCount - 1;
+  const imgRefs: string[] = [];
+  for (let i = 0; i < referenceCount; i++) {
+    const target = i % 10 === 0 ? `assets/missing-${i}.png` : `assets/item-${lastIndex - (i % Math.min(extraCount, 16))}.png`;
+    imgRefs.push(`<img src="${target}" alt=""/>`);
+  }
+
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha Large Manifest Href Lookup Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+    ${manifestLines.join('\n    ')}
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+
+  const chapter = wrapChapterXhtml(
+    '',
+    `<h1>Chapter 1</h1><p>Large manifest href lookup fixture.</p><div>${imgRefs.join('')}</div>`,
+  );
+
+  const tinyPng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+    { name: `OEBPS/assets/item-${lastIndex}.png`, data: tinyPng, method: ZIP_METHOD_STORE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: structurally valid minimal EPUB whose chapter contains `<img src>`
+ * attributes with comma-less `data:image/svg+xml` payloads repeating semicolons and
+ * semicolon-space pairs targeting exponential backtracking in `SVG_DATA_URI_REGEX`.
+ */
+export function createSvgDataUriRedosEpub(repeatCount = 4_000): Buffer {
+  const repeatedSemicolons = `data:image/svg+xml${';'.repeat(repeatCount)}`;
+  const repeatedSemicolonSpaces = `data:image/svg+xml${'; '.repeat(repeatCount)}`;
+  const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000001</dc:identifier>
+    <dc:title>Katha SVG Data URI ReDoS Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="ch1" href="chapter1.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>
+`;
+  const chapter = wrapChapterXhtml(
+    '',
+    `<h1>Chapter 1</h1>
+    <p>SVG data URI ReDoS fixture.</p>
+    <img src="${repeatedSemicolons}" alt="semicolon-redos" />
+    <img src="${repeatedSemicolonSpaces}" alt="semicolon-space-redos" />`,
+  );
+
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -2868,5 +3168,47 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Foreign-content comment mXSS in parameterized text/html; charset=utf-8 smuggling meta refresh and img onerror across HTML5 re-parsing',
     expectArchiveValid: true,
     build: createForeignContentCommentMxssEpub,
+  },
+  {
+    id: 'css-url-redos',
+    invariantId: 'SEC-03',
+    threatCategory: 'Unclosed space-padded CSS url( and repeated url( tokens triggering O(N^4) regex backtracking in Loader.replaceCSS',
+    expectArchiveValid: true,
+    build: () => createCssUrlRedosEpub(),
+  },
+  {
+    id: 'css-dynamic-url-functions',
+    invariantId: 'SEC-02',
+    threatCategory: 'CSS var(), env(), and attr() dynamic value substitution inside image-set(), -webkit-image-set(), src(), and image()',
+    expectArchiveValid: true,
+    build: createCssDynamicUrlFunctionsEpub,
+  },
+  {
+    id: 'nested-opf-manifest',
+    invariantId: 'SEC-03',
+    threatCategory: 'Deeply nested OPF <manifest> wrappers around dummy elements targeting O(M * K) DOM traversal blowup',
+    expectArchiveValid: true,
+    build: () => createNestedOpfManifestEpub(),
+  },
+  {
+    id: 'large-manifest-href-lookup',
+    invariantId: 'SEC-03',
+    threatCategory: 'Large OPF manifest with thousands of relative chapter references targeting O(M * R) linear href lookup scans',
+    expectArchiveValid: true,
+    build: () => createLargeManifestHrefLookupEpub(),
+  },
+  {
+    id: 'svg-data-uri-redos',
+    invariantId: 'SEC-03',
+    threatCategory: 'Comma-less data:image/svg+xml <img src> attributes with repeated semicolons and semicolon-space pairs targeting SVG_DATA_URI_REGEX backtracking',
+    expectArchiveValid: true,
+    build: () => createSvgDataUriRedosEpub(),
+  },
+  {
+    id: 'loader-srcset-xml-pi-redos',
+    invariantId: 'SEC-03',
+    threatCategory: '30 KB space-padded XML processing instruction and repeated-token srcset attribute targeting Loader.loadReplaced regex backtracking',
+    expectArchiveValid: true,
+    build: () => createLoaderSrcsetXmlPiRedosEpub(),
   },
 ];

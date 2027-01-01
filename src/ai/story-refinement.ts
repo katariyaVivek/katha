@@ -604,18 +604,49 @@ export function mergeAiAnalysisWithRules(
     return curr;
   };
 
+  for (const ch of ruleResult.characters) {
+    if (!ch.aiMergedFrom || ch.aiMergedFrom.length === 0 || undoneMergeSet.has(ch.id)) {
+      continue;
+    }
+    for (const mergedId of ch.aiMergedFrom) {
+      if (
+        typeof mergedId !== 'string' ||
+        mergedId.length === 0 ||
+        mergedId === ch.id ||
+        ruleCharIds.has(mergedId) ||
+        undoneMergeSet.has(mergedId)
+      ) {
+        continue;
+      }
+      const srcRoot = findRoot(mergedId);
+      const tgtRoot = findRoot(ch.id);
+      if (
+        srcRoot !== tgtRoot &&
+        !ruleCharIds.has(srcRoot) &&
+        !undoneMergeSet.has(srcRoot) &&
+        !undoneMergeSet.has(tgtRoot)
+      ) {
+        parent.set(srcRoot, tgtRoot);
+      }
+    }
+  }
+
   for (const sug of validatedResponse.characterSuggestions) {
     if (
       typeof sug.mergeWithCharacterId === 'string' &&
       sug.mergeWithCharacterId.length > 0 &&
-      ruleCharIds.has(sug.characterId) &&
-      ruleCharIds.has(sug.mergeWithCharacterId) &&
       !undoneMergeSet.has(sug.characterId) &&
       !undoneMergeSet.has(sug.mergeWithCharacterId)
     ) {
       const srcRoot = findRoot(sug.characterId);
       const tgtRoot = findRoot(sug.mergeWithCharacterId);
-      if (srcRoot !== tgtRoot) {
+      if (
+        srcRoot !== tgtRoot &&
+        ruleCharIds.has(srcRoot) &&
+        ruleCharIds.has(tgtRoot) &&
+        !undoneMergeSet.has(srcRoot) &&
+        !undoneMergeSet.has(tgtRoot)
+      ) {
         parent.set(srcRoot, tgtRoot);
       }
     }
@@ -653,7 +684,13 @@ export function mergeAiAnalysisWithRules(
         ...(base.descriptionSoFar !== undefined ? { descriptionSoFar: base.descriptionSoFar } : {}),
         ...(base.descriptionSource !== undefined ? { descriptionSource: base.descriptionSource } : {}),
         ...(base.source !== undefined ? { source: base.source } : {}),
-        aiMergedFrom: [...(base.aiMergedFrom ?? [])],
+        aiMergedFrom: [
+          ...new Set(
+            (base.aiMergedFrom ?? []).filter(
+              (priorId) => typeof priorId === 'string' && priorId.length > 0 && priorId !== canonicalId,
+            ),
+          ),
+        ],
       });
       mergedOrder.push(canonicalId);
     }
@@ -674,6 +711,16 @@ export function mergeAiAnalysisWithRules(
       target.mentionCount += ch.mentionCount;
       if (!target.aiMergedFrom.includes(ch.id)) {
         target.aiMergedFrom.push(ch.id);
+      }
+      for (const priorMergedId of ch.aiMergedFrom ?? []) {
+        if (
+          typeof priorMergedId === 'string' &&
+          priorMergedId.length > 0 &&
+          priorMergedId !== canonicalId &&
+          !target.aiMergedFrom.includes(priorMergedId)
+        ) {
+          target.aiMergedFrom.push(priorMergedId);
+        }
       }
     }
   }
@@ -1040,24 +1087,49 @@ export function mergeAiAnalysisWithRules(
     }
   }
 
-  // 7. Apply reader relation corrections (remove or edit)
-  const finalRelations: CharacterRelation[] = [];
+  // 7. Apply reader relation corrections (remove or edit) to AI-sourced relations only
+  const finalRelationMap = new Map<string, CharacterRelation>();
+  const pushFinalRelation = (rel: CharacterRelation): void => {
+    const relKey = `${rel.sourceCharacterId}|${rel.targetCharacterId}|${rel.kind}|${rel.label}`;
+    const existing = finalRelationMap.get(relKey);
+    if (!existing) {
+      finalRelationMap.set(relKey, rel);
+    } else {
+      const mergedSource: StoryItemSource | undefined =
+        existing.source === 'rules' || rel.source === 'rules'
+          ? 'rules'
+          : existing.source === 'user' || rel.source === 'user'
+            ? 'user'
+            : (existing.source ?? rel.source);
+      finalRelationMap.set(relKey, {
+        ...existing,
+        count: existing.count + rel.count,
+        evidenceOffset: Math.min(existing.evidenceOffset, rel.evidenceOffset),
+        ...(mergedSource !== undefined ? { source: mergedSource } : {}),
+      });
+    }
+  };
   for (const rel of relationMap.values()) {
+    if (rel.source !== 'ai') {
+      pushFinalRelation(rel);
+      continue;
+    }
     const pairKey = buildAiRelationCorrectionKey(rel.sourceCharacterId, rel.targetCharacterId);
     const corr = corrections.relations[pairKey];
     if (corr?.action === 'remove') {
       continue;
     }
     if (corr?.action === 'edit' && typeof corr.label === 'string' && corr.label.trim().length > 0) {
-      finalRelations.push({
+      pushFinalRelation({
         ...rel,
         label: corr.label.trim(),
         source: 'user',
       });
     } else {
-      finalRelations.push(rel);
+      pushFinalRelation(rel);
     }
   }
+  const finalRelations: CharacterRelation[] = [...finalRelationMap.values()];
 
   const finalCharacters: DiscoveredCharacter[] = mergedOrder
     .map((id) => mergedById.get(id)!)

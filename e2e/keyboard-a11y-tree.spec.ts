@@ -912,10 +912,12 @@ test.describe('Keyboard and accessibility tree coverage', () => {
 
     const footnoteDialog = page.getByRole('dialog');
     await expect(footnoteDialog).toBeVisible();
+    await expect(footnoteDialog).toHaveAttribute('aria-modal', 'true');
     const fnSnapshot = await footnoteDialog.ariaSnapshot();
     expect(fnSnapshot).toContain('button "Close"');
-    expect(fnSnapshot).toContain('region');
+    expect(fnSnapshot).not.toContain('region');
     expect(fnSnapshot).toContain('1882');
+    await expect(footnoteDialog.getByRole('region')).toHaveCount(0);
 
     const fnCloseBtn = footnoteDialog.getByRole('button', { name: 'Close' });
     await expect(fnCloseBtn).toBeVisible();
@@ -947,14 +949,16 @@ test.describe('Keyboard and accessibility tree coverage', () => {
 
     const externalDialog = page.getByRole('dialog', { name: 'Open external link?' });
     await expect(externalDialog).toBeVisible();
+    await expect(externalDialog).toHaveAttribute('aria-modal', 'true');
     const extSnapshot = await externalDialog.ariaSnapshot();
     expect(extSnapshot).toContain('heading "Open external link?"');
-    expect(extSnapshot).toContain('region "Open external link?"');
+    expect(extSnapshot).not.toContain('region');
     expect(extSnapshot).toContain('button "Open link"');
     expect(extSnapshot).toContain('button "Cancel"');
     expect(extSnapshot).toContain('https://example.org/harbor-guide');
+    await expect(externalDialog.getByRole('region')).toHaveCount(0);
 
-    const externalDialogBody = externalDialog.getByRole('region', { name: 'Open external link?' });
+    const externalDialogBody = externalDialog.locator('#external-link-dialog-body');
     const openLinkBtn = externalDialog.getByRole('button', { name: 'Open link' });
     const cancelLinkBtn = externalDialog.getByRole('button', { name: 'Cancel' });
 
@@ -1136,5 +1140,261 @@ test.describe('Keyboard and accessibility tree coverage', () => {
     await page.keyboard.press('Enter');
     await expect(orientationBanner).toBeHidden();
     await expect(page.locator('#reader-viewport')).toBeFocused();
+  });
+
+  for (const forcedColors of ['none', 'active'] as const) {
+    test(`Script-focused headings and main#app show focus-visible rings and suppress pointer outlines (forced-colors: ${forcedColors})`, async ({
+      page,
+    }) => {
+      const readFocusRing = async (selector: string) =>
+        page.locator(selector).evaluate((el) => {
+          const styles = getComputedStyle(el);
+          return {
+            matchesFocusVisible: el.matches(':focus-visible'),
+            outlineStyle: styles.outlineStyle,
+            outlineWidth: parseFloat(styles.outlineWidth) || 0,
+            outlineOffset: parseFloat(styles.outlineOffset) || 0,
+            scrollWidth: document.documentElement.scrollWidth,
+            innerWidth: window.innerWidth,
+          };
+        });
+
+      await page.emulateMedia({ forcedColors });
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.goto('/');
+
+      // 1. Activate #skip-link via keyboard and verify inset focus ring on main#app
+      await page.keyboard.press('Tab');
+      await expect(page.locator('#skip-link')).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(page.locator('main#app')).toBeFocused();
+
+      const mainRing = await readFocusRing('main#app');
+      expect(mainRing.matchesFocusVisible, `forcedColors=${forcedColors}: main#app :focus-visible`).toBe(true);
+      expect(mainRing.outlineStyle, `forcedColors=${forcedColors}: main#app outlineStyle`).not.toBe('none');
+      expect(mainRing.outlineWidth, `forcedColors=${forcedColors}: main#app outlineWidth`).toBeGreaterThan(0);
+      expect(mainRing.outlineOffset, `forcedColors=${forcedColors}: main#app inset outlineOffset`).toBeLessThan(0);
+      expect(
+        mainRing.scrollWidth,
+        `forcedColors=${forcedColors}: main#app ring must not cause horizontal overflow`,
+      ).toBeLessThanOrEqual(mainRing.innerWidth);
+
+      // 2. Open book and verify keyboard-opened panel headings show visible focus rings
+      await page.locator('#epub-file-input').setInputFiles({
+        name: `harbor-focus-ring-${forcedColors}.epub`,
+        mimeType: 'application/epub+zip',
+        buffer: createRichReflowableEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'Harbor Keyboard Almanac' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'First beacon sentence on the stone pier.');
+
+      const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
+
+      const panelChecks: readonly {
+        readonly name: string;
+        readonly headingSelector: string;
+        readonly open: () => Promise<void>;
+      }[] = [
+        {
+          name: 'TOC',
+          headingSelector: '#toc-heading',
+          open: async () => {
+            await toolbar.getByRole('button', { name: 'Table of contents' }).focus();
+            await page.keyboard.press('Enter');
+          },
+        },
+        {
+          name: 'Notes',
+          headingSelector: '#notes-heading',
+          open: async () => {
+            await toolbar.getByRole('button', { name: 'Notes', exact: true }).focus();
+            await page.keyboard.press('Enter');
+          },
+        },
+        {
+          name: "Who's who",
+          headingSelector: '#whos-who-heading',
+          open: async () => {
+            await toolbar.getByRole('button', { name: "Who's who" }).focus();
+            await page.keyboard.press('Enter');
+          },
+        },
+        {
+          name: 'Reading settings',
+          headingSelector: '#typography-heading',
+          open: async () => {
+            await toolbar.getByRole('button', { name: 'More' }).focus();
+            await page.keyboard.press('Enter');
+            await expect(page.getByRole('menuitem', { name: 'Reading settings' })).toBeFocused();
+            await page.keyboard.press('Enter');
+          },
+        },
+      ];
+
+      for (const panel of panelChecks) {
+        await panel.open();
+        await expect(page.locator(panel.headingSelector)).toBeFocused();
+        const headingRing = await readFocusRing(panel.headingSelector);
+        expect(
+          headingRing.matchesFocusVisible,
+          `forcedColors=${forcedColors}: ${panel.name} heading :focus-visible`,
+        ).toBe(true);
+        expect(
+          headingRing.outlineStyle,
+          `forcedColors=${forcedColors}: ${panel.name} heading outlineStyle`,
+        ).not.toBe('none');
+        expect(
+          headingRing.outlineWidth,
+          `forcedColors=${forcedColors}: ${panel.name} heading outlineWidth`,
+        ).toBeGreaterThan(0);
+
+        await page.keyboard.press('Escape');
+      }
+
+      // 3. Removing a bookmark via keyboard returns focus to #notes-heading with a visible ring
+      const bookmarkToggle = toolbar.getByRole('button', { name: 'Bookmark', exact: true });
+      await bookmarkToggle.focus();
+      await page.keyboard.press('Space');
+      await expect(bookmarkToggle).toHaveAttribute('aria-pressed', 'true');
+
+      const notesToggle = toolbar.getByRole('button', { name: 'Notes', exact: true });
+      await notesToggle.focus();
+      await page.keyboard.press('Enter');
+      const notesPanel = page.getByRole('complementary', { name: 'Notes' });
+      const removeBookmark = notesPanel.getByRole('button', {
+        name: /^Remove bookmark in Chapter 1: Morning Beacon: “.*”$/,
+      });
+      await removeBookmark.focus();
+      await page.keyboard.press('Space');
+      await expect(page.locator('#notes-heading')).toBeFocused();
+      const postRemoveRing = await readFocusRing('#notes-heading');
+      expect(postRemoveRing.matchesFocusVisible).toBe(true);
+      expect(postRemoveRing.outlineStyle).not.toBe('none');
+      expect(postRemoveRing.outlineWidth).toBeGreaterThan(0);
+      await page.keyboard.press('Escape');
+
+      // 4. Pointer clicks on tabindex="-1" headings and main#app must suppress stray focus outlines
+      await toolbar.getByRole('button', { name: 'Table of contents' }).click();
+      await page.locator('#toc-heading').click();
+      await expect(page.locator('#toc-heading')).toBeFocused();
+      const clickedHeadingRing = await readFocusRing('#toc-heading');
+      expect(
+        clickedHeadingRing.matchesFocusVisible,
+        `forcedColors=${forcedColors}: pointer-clicked heading should not match :focus-visible`,
+      ).toBe(false);
+      expect(
+        clickedHeadingRing.outlineStyle,
+        `forcedColors=${forcedColors}: pointer-clicked heading should suppress outline`,
+      ).toBe('none');
+      await page.keyboard.press('Escape');
+
+      await page.locator('main#app').click({ position: { x: 4, y: 4 } });
+      await expect(page.locator('main#app')).toBeFocused();
+      const clickedMainRing = await readFocusRing('main#app');
+      expect(
+        clickedMainRing.matchesFocusVisible,
+        `forcedColors=${forcedColors}: pointer-clicked main#app should not match :focus-visible`,
+      ).toBe(false);
+      expect(
+        clickedMainRing.outlineStyle,
+        `forcedColors=${forcedColors}: pointer-clicked main#app should suppress outline`,
+      ).toBe('none');
+    });
+  }
+
+  test('Paginated chrome hide keeps level-1 page heading in accessibility tree while toolbar buttons stay unfocusable', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpub(
+      page,
+      createRichReflowableEpub(),
+      'harbor-chrome-hidden.epub',
+      'Harbor Keyboard Almanac',
+      'First beacon sentence on the stone pier.',
+    );
+
+    const toolbar = page.getByRole('navigation', { name: 'Reader controls' });
+    const moreMenuButton = toolbar.getByRole('button', { name: 'More' });
+    await moreMenuButton.focus();
+    await page.keyboard.press('Enter');
+    const moreMenu = page.getByRole('menu', { name: 'More' });
+    await expect(moreMenu).toBeVisible();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('ArrowDown');
+    await expect(moreMenu.getByRole('menuitemradio', { name: 'Paginated' })).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(moreMenu).toBeHidden();
+
+    const pageHeading = page.getByRole('heading', { level: 1, name: 'Harbor Keyboard Almanac' });
+    const chromeToggle = page.locator('#reader-chrome-toggle');
+    await expect(pageHeading).toBeVisible();
+    await expect(chromeToggle).toBeVisible();
+    await expect(chromeToggle).toHaveText('Hide controls');
+
+    // Hide controls via keyboard
+    await chromeToggle.focus();
+    await page.keyboard.press('Enter');
+    await expect(chromeToggle).toHaveText('Show controls');
+    await expect(chromeToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(toolbar).toBeHidden();
+
+    // Level-1 heading remains exposed in the accessibility tree and visually hidden via sr-only clip
+    await expect(pageHeading).toHaveCount(1);
+    const mainSnapshot = await page.locator('main#app').ariaSnapshot();
+    expect(mainSnapshot).toContain('heading "Harbor Keyboard Almanac" [level=1]');
+
+    const headingState = await page.evaluate(() => {
+      const h1 = document.getElementById('page-heading');
+      const main = document.querySelector('main#app');
+      const toolbarEl = document.querySelector('.reader-toolbar');
+      if (!h1 || !main || !toolbarEl) {
+        return null;
+      }
+      const h1Style = window.getComputedStyle(h1);
+      const toolbarStyle = window.getComputedStyle(toolbarEl);
+      return {
+        isDirectChildOfMain: h1.parentElement === main,
+        h1Display: h1Style.display,
+        h1ClipPath: h1Style.clipPath,
+        toolbarDisplay: toolbarStyle.display,
+      };
+    });
+    expect(headingState).toEqual({
+      isDirectChildOfMain: true,
+      h1Display: 'block',
+      h1ClipPath: 'inset(50%)',
+      toolbarDisplay: 'none',
+    });
+
+    // Tabbing through the page must not focus any hidden .reader-toolbar buttons
+    await page.locator('main#app').focus();
+    const focusedInsideToolbar: string[] = [];
+    for (let i = 0; i < 12; i += 1) {
+      await page.keyboard.press('Tab');
+      const activeInToolbar = await page.evaluate(() => {
+        const active = document.activeElement;
+        if (!active) return null;
+        return active.closest('.reader-toolbar') ? (active.id || active.textContent?.trim() || active.tagName) : null;
+      });
+      if (activeInToolbar) {
+        focusedInsideToolbar.push(activeInToolbar);
+      }
+    }
+    expect(focusedInsideToolbar).toEqual([]);
+
+    // Restore controls via keyboard and confirm heading returns visibly inside .reader-toolbar
+    await chromeToggle.focus();
+    await page.keyboard.press('Space');
+    await expect(chromeToggle).toHaveText('Hide controls');
+    await expect(chromeToggle).toHaveAttribute('aria-pressed', 'false');
+    await expect(toolbar).toBeVisible();
+    await expect(pageHeading).toBeVisible();
+    const restoredInToolbar = await page.evaluate(() => {
+      const h1 = document.getElementById('page-heading');
+      const toolbarEl = document.querySelector('.reader-toolbar');
+      return Boolean(h1 && toolbarEl && toolbarEl.contains(h1));
+    });
+    expect(restoredInToolbar).toBe(true);
   });
 });

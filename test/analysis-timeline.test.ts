@@ -99,6 +99,69 @@ describe('src/analysis/timeline.ts', () => {
     const second = buildStoryTimeline({ prefixSections, sectionInfos, analysisResult });
     expect(second).toEqual(first);
   });
+
+  it('propagates AI provenance on first appearances and main speakers while leaving rule-only items and verbatim events unmarked', () => {
+    const prefixSections = [ch1];
+    const baseResult = analyzeStory({ text: ch1 });
+    const claraChar = baseResult.characters.find((c) => c.mainName.includes('Clara'))!;
+    const julianChar = baseResult.characters.find((c) => c.mainName.includes('Julian'))!;
+    const elenaChar = baseResult.characters.find((c) => c.mainName.includes('Elena'))!;
+
+    const aiAnalysis = {
+      ...baseResult,
+      characters: baseResult.characters.map((c) => {
+        if (c.id === claraChar.id) {
+          return { ...c, source: 'ai' as const };
+        }
+        if (c.id === julianChar.id) {
+          return { ...c, aiMergedFrom: ['J. Novak'] };
+        }
+        if (c.id === elenaChar.id) {
+          return { ...c, source: 'rules' as const };
+        }
+        return c;
+      }),
+      quotations: baseResult.quotations.map((q) => {
+        if (q.characterId === julianChar.id) {
+          return { ...q, source: 'ai' as const };
+        }
+        return q;
+      }),
+    };
+
+    const timeline = buildStoryTimeline({
+      prefixSections,
+      sectionInfos: [sectionInfos[0]!],
+      analysisResult: aiAnalysis,
+    });
+
+    const chapter = timeline.chapters[0]!;
+    const claraApp = chapter.firstAppearances.find((a) => a.characterId === claraChar.id)!;
+    const julianApp = chapter.firstAppearances.find((a) => a.characterId === julianChar.id)!;
+    const elenaApp = chapter.firstAppearances.find((a) => a.characterId === elenaChar.id)!;
+
+    expect(claraApp.source).toBe('ai');
+    expect(claraApp.aiMerged).toBeUndefined();
+    expect(julianApp.source).toBeUndefined();
+    expect(julianApp.aiMerged).toBe(true);
+    expect(elenaApp.source).toBe('rules');
+    expect(elenaApp.aiMerged).toBeUndefined();
+
+    const claraSpeaker = chapter.mainSpeakers.find((s) => s.characterId === claraChar.id)!;
+    const julianSpeaker = chapter.mainSpeakers.find((s) => s.characterId === julianChar.id)!;
+
+    expect(claraSpeaker.source).toBe('ai');
+    expect(claraSpeaker.hasAiAttribution).toBeUndefined();
+    expect(julianSpeaker.aiMerged).toBe(true);
+    expect(julianSpeaker.hasAiAttribution).toBe(true);
+
+    // Verbatim events stay untouched with no AI metadata
+    expect(chapter.events.length).toBeGreaterThan(0);
+    for (const ev of chapter.events) {
+      expect(ch1.includes(ev.text)).toBe(true);
+      expect('source' in ev).toBe(false);
+    }
+  });
 });
 
 describe('no-spoiler property for story timeline', () => {

@@ -7,6 +7,7 @@ import {
 import {
   createApplicationXmlSpineEpub,
   createBackslashUrlMarkerAttributionsrcEpub,
+  createCssDynamicUrlFunctionsEpub,
   createCssEscapedHyphenImageSetEpub,
   createCssHexEscapeCommentEpub,
   createCssQuoteDesyncBypassEpub,
@@ -1038,6 +1039,70 @@ test.describe('internal data-katha-* attribute isolation (SEC-01)', () => {
 
     // Fresh inline style marker still applies to element with style="font-weight: 700;"
     expect(inspected.charInlineStyleMarker).toMatch(/^s\d+$/);
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+});
+
+test.describe('CSS dynamic value substitution in URL functions (SEC-02)', () => {
+  test('neutralizes var(), env(), and attr() inside image-set(), -webkit-image-set(), src(), and image() with zero remote requests', async ({
+    page,
+    offlineGuard,
+  }) => {
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'css-dynamic-url-functions.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createCssDynamicUrlFunctionsEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
+    const chapterFrame = await waitForBlobChapterFrame(page, '#v-imgset-remote');
+
+    const inspected = await chapterFrame.evaluate(() => {
+      const blockedIds = [
+        'v-imgset-remote',
+        'v-imgset-svg',
+        'v-webkit-svg',
+        'v-src-remote',
+        'v-image-svg',
+        'v-env-imgset',
+        'v-attr-src',
+        'v-escaped-var',
+        'v-inline-var',
+      ];
+      const blockedBackgrounds: Record<string, string> = {};
+      for (const id of blockedIds) {
+        const el = document.getElementById(id);
+        blockedBackgrounds[id] = el ? window.getComputedStyle(el).backgroundImage : 'missing';
+      }
+      const mixedEl = document.getElementById('v-mixed-fallback');
+      const safeColorEl = document.getElementById('v-safe-var-color');
+      const cspMeta = document.querySelector('head > meta[http-equiv="Content-Security-Policy"]');
+      return {
+        pwned: (window as unknown as Record<string, unknown>).__kathaPwned,
+        blockedBackgrounds,
+        mixedBackground: mixedEl ? window.getComputedStyle(mixedEl).backgroundImage : 'missing',
+        safeColor: safeColorEl ? window.getComputedStyle(safeColorEl).color : 'missing',
+        cspContent: cspMeta?.getAttribute('content') ?? null,
+      };
+    });
+
+    expect(inspected.pwned).toBeUndefined();
+    expect(inspected.cspContent).not.toBeNull();
+    assertStrictEpubCsp(inspected.cspContent!);
+
+    for (const [id, bg] of Object.entries(inspected.blockedBackgrounds)) {
+      expect(bg, `Expected neutralized background-image for #${id}`).toBe('none');
+    }
+
+    // Mixed image-set() drops var(--u-remote) and preserves the safe local blob: PNG fallback
+    expect(inspected.mixedBackground).not.toBe('none');
+    expect(inspected.mixedBackground).toContain('blob:');
+    expect(inspected.mixedBackground).not.toMatch(/evil\.example|data:\s*image\/svg\+xml/i);
+
+    // Benign non-URL var() in color property remains functional
+    expect(inspected.safeColor).toBe('rgb(17, 34, 51)');
 
     offlineGuard.assertNoBlockedRequests();
   });

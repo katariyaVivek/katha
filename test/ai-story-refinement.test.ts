@@ -1387,4 +1387,804 @@ describe('sequential multi-chapter merge preservation', () => {
       ),
     ).toBe(false);
   });
+
+  it('resolves later-chapter speakers, addressees, descriptions, and aliases targeting an earlier-merged character ID', () => {
+    const ruleResult = {
+      characters: [
+        {
+          id: 'char-clara',
+          mainName: 'Clara Vance',
+          aliases: ['Clara'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: 200,
+          mentionCount: 5,
+        },
+        {
+          id: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 10,
+          lastAppearanceOffset: 200,
+          mentionCount: 4,
+        },
+        {
+          id: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: ['Mariner'],
+          firstAppearanceOffset: 30,
+          lastAppearanceOffset: 180,
+          mentionCount: 2,
+        },
+      ],
+      quotations: [
+        {
+          quoteId: 'ch1-q1',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'high' as const,
+        },
+        {
+          quoteId: 'ch2-q1',
+          speaker: null,
+          characterId: null,
+        },
+        {
+          quoteId: 'ch2-q2',
+          speaker: null,
+          characterId: null,
+        },
+      ],
+    };
+
+    const quotations = [
+      { id: 'ch1-q1', text: 'Check the compass.', spans: [{ start: 0, end: 18 }] },
+      { id: 'ch2-q1', text: 'Hold the helm steady.', spans: [{ start: 60, end: 81 }] },
+      { id: 'ch2-q2', text: 'I see the lighthouse ahead.', spans: [{ start: 90, end: 117 }] },
+    ];
+
+    // Chapter 1 merges char-mariner (B) into char-rowan (A)
+    const ch1Ai = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          mergeWithCharacterId: 'char-rowan',
+        },
+      ],
+    });
+
+    // Chapter 2 (built against unmerged ruleResult.characters) references char-mariner for
+    // speaker attribution, addressee, description, and aliases
+    const ch2Ai = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'ch2-q1',
+          speaker: 'The Mariner',
+          characterId: 'char-mariner',
+          confidence: 'medium',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'medium',
+        },
+        {
+          quoteId: 'ch2-q2',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'medium',
+          addressee: 'The Mariner',
+          addresseeCharacterId: 'char-mariner',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: ['Old Salt'],
+          descriptionSoFar: 'Steers the vessel safely past the reef.',
+        },
+      ],
+    });
+
+    const afterCh1 = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    const afterCh2 = mergeAiAnalysisWithRules(afterCh1, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    // Canonical character A receives the Chapter 2 description and alias originally targeting B
+    expect(afterCh2.characters.find((c) => c.id === 'char-mariner')).toBeUndefined();
+    const rowan = afterCh2.characters.find((c) => c.id === 'char-rowan')!;
+    expect(rowan.aiMergedFrom).toEqual(['char-mariner']);
+    expect(rowan.aliases).toContain('The Mariner');
+    expect(rowan.aliases).toContain('Old Salt');
+    expect(rowan.descriptionSoFar).toBe('Steers the vessel safely past the reef.');
+    expect(rowan.descriptionSource).toBe('ai');
+
+    // Chapter 2 speaker attribution targeting B resolves to canonical A
+    const ch2Q1 = afterCh2.quotations.find((q) => q.quoteId === 'ch2-q1')!;
+    expect(ch2Q1.characterId).toBe('char-rowan');
+    expect(ch2Q1.speaker).toBe('Captain Rowan');
+    expect(ch2Q1.source).toBe('ai');
+
+    // Chapter 2 addressee targeting B resolves to canonical A
+    const ch2Q2 = afterCh2.quotations.find((q) => q.quoteId === 'ch2-q2')!;
+    expect(ch2Q2.characterId).toBe('char-clara');
+    expect(ch2Q2.addresseeCharacterId).toBe('char-rowan');
+    expect(ch2Q2.addressee).toBe('Captain Rowan');
+
+    // Derived talks-to relation uses canonical char-rowan
+    const rowanToClara = (afterCh2.relations ?? []).find(
+      (r) =>
+        r.kind === 'talks-to' &&
+        r.sourceCharacterId === 'char-rowan' &&
+        r.targetCharacterId === 'char-clara',
+    );
+    expect(rowanToClara?.count).toBe(2);
+    expect(rowanToClara?.source).toBe('ai');
+  });
+
+  it('preserves transitive merges and full aiMergedFrom lineage across three chapters', () => {
+    const ruleResult = {
+      characters: [
+        {
+          id: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: 100,
+          mentionCount: 4,
+        },
+        {
+          id: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: [],
+          firstAppearanceOffset: 20,
+          lastAppearanceOffset: 120,
+          mentionCount: 2,
+        },
+        {
+          id: 'char-pilot',
+          mainName: 'Harbor Pilot',
+          aliases: ['Pilot'],
+          firstAppearanceOffset: 40,
+          lastAppearanceOffset: 160,
+          mentionCount: 3,
+        },
+      ],
+      quotations: [
+        { quoteId: 'ch3-q1', speaker: null, characterId: null },
+        { quoteId: 'ch3-q2', speaker: null, characterId: null },
+      ],
+    };
+
+    const quotations = [
+      { id: 'ch3-q1', text: 'Drop the anchor.', spans: [{ start: 10, end: 26 }] },
+      { id: 'ch3-q2', text: 'Sound the bell.', spans: [{ start: 40, end: 55 }] },
+    ];
+
+    // Chapter 1: merge char-mariner (B) into char-rowan (A)
+    const ch1Ai = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          mergeWithCharacterId: 'char-rowan',
+        },
+      ],
+    });
+
+    // Chapter 2: merge char-mariner (B, already merged into A) into char-pilot (C)
+    const ch2Ai = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          mergeWithCharacterId: 'char-pilot',
+        },
+      ],
+    });
+
+    // Chapter 3: reference both char-mariner (B) and char-rowan (A)
+    const ch3Ai = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'ch3-q1',
+          speaker: 'The Mariner',
+          characterId: 'char-mariner',
+          confidence: 'medium',
+        },
+        {
+          quoteId: 'ch3-q2',
+          speaker: 'Captain Rowan',
+          characterId: 'char-rowan',
+          confidence: 'medium',
+        },
+      ],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: ['Sea Guide'],
+          descriptionSoFar: 'Guides ships through the outer harbor channel.',
+        },
+      ],
+    });
+
+    const afterCh1 = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    const afterCh2 = mergeAiAnalysisWithRules(afterCh1, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    const afterCh3 = mergeAiAnalysisWithRules(afterCh2, ch3Ai, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+
+    // Only Harbor Pilot (C) survives, carrying both char-rowan and char-mariner in aiMergedFrom
+    expect(afterCh3.characters).toHaveLength(1);
+    const pilot = afterCh3.characters[0]!;
+    expect(pilot.id).toBe('char-pilot');
+    expect(pilot.aiMergedFrom).toEqual(expect.arrayContaining(['char-rowan', 'char-mariner']));
+    expect(pilot.aiMergedFrom).toHaveLength(2);
+    expect(pilot.aliases).toContain('Captain Rowan');
+    expect(pilot.aliases).toContain('The Mariner');
+    expect(pilot.aliases).toContain('Sea Guide');
+    expect(pilot.descriptionSoFar).toBe('Guides ships through the outer harbor channel.');
+    expect(pilot.mentionCount).toBe(9);
+
+    // Chapter 3 quotes referencing B and A both resolve to canonical C
+    const q1 = afterCh3.quotations.find((q) => q.quoteId === 'ch3-q1')!;
+    const q2 = afterCh3.quotations.find((q) => q.quoteId === 'ch3-q2')!;
+    expect(q1.characterId).toBe('char-pilot');
+    expect(q1.speaker).toBe('Harbor Pilot');
+    expect(q2.characterId).toBe('char-pilot');
+    expect(q2.speaker).toBe('Harbor Pilot');
+
+    // Also verify reverse direction: Chapter 2 merges C into B (which resolves to A)
+    const ch2ReverseAi = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-pilot',
+          mainName: 'Harbor Pilot',
+          mergeWithCharacterId: 'char-mariner',
+        },
+      ],
+    });
+    const afterCh2Reverse = mergeAiAnalysisWithRules(afterCh1, ch2ReverseAi, {
+      prefixText,
+      quotations,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    expect(afterCh2Reverse.characters).toHaveLength(1);
+    expect(afterCh2Reverse.characters[0]!.id).toBe('char-rowan');
+    expect(afterCh2Reverse.characters[0]!.aiMergedFrom).toEqual(
+      expect.arrayContaining(['char-mariner', 'char-pilot']),
+    );
+  });
+
+  it('honors undoneMergeIds across chapters and guards against corrupted aiMergedFrom links', () => {
+    const ruleResult = {
+      characters: [
+        {
+          id: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: 100,
+          mentionCount: 4,
+        },
+        {
+          id: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: [],
+          firstAppearanceOffset: 20,
+          lastAppearanceOffset: 120,
+          mentionCount: 2,
+        },
+        {
+          id: 'char-pilot',
+          mainName: 'Harbor Pilot',
+          aliases: [],
+          firstAppearanceOffset: 40,
+          lastAppearanceOffset: 140,
+          mentionCount: 3,
+        },
+      ],
+      quotations: [{ quoteId: 'q1', speaker: null, characterId: null }],
+    };
+
+    const ch1Ai = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          mergeWithCharacterId: 'char-rowan',
+        },
+      ],
+    });
+
+    const ch2Ai = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'q1',
+          speaker: 'The Mariner',
+          characterId: 'char-mariner',
+          confidence: 'medium',
+        },
+      ],
+      characterSuggestions: [
+        {
+          characterId: 'char-pilot',
+          mainName: 'Harbor Pilot',
+          mergeWithCharacterId: 'char-mariner',
+        },
+      ],
+    });
+
+    // When undoneMergeIds includes char-mariner, neither Ch1 nor Ch2 merges involving it apply
+    const undoneMariner: AiBookCorrections = {
+      ...EMPTY_AI_BOOK_CORRECTIONS,
+      undoneMergeIds: ['char-mariner'],
+    };
+    const afterCh1Undone = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      corrections: undoneMariner,
+    });
+    const afterCh2Undone = mergeAiAnalysisWithRules(afterCh1Undone, ch2Ai, {
+      prefixText,
+      corrections: undoneMariner,
+    });
+    expect(afterCh2Undone.characters.map((c) => c.id)).toEqual([
+      'char-rowan',
+      'char-mariner',
+      'char-pilot',
+    ]);
+    expect(afterCh2Undone.quotations[0]!.characterId).toBe('char-mariner');
+
+    // Even when prior aiMergedFrom is already present on char-rowan, undoneMergeIds containing
+    // either the raw merged ID or the canonical target ID blocks seeding and transitive merges
+    const afterCh1Merged = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      corrections: EMPTY_AI_BOOK_CORRECTIONS,
+    });
+    const blockedByCanonical = mergeAiAnalysisWithRules(afterCh1Merged, ch2Ai, {
+      prefixText,
+      corrections: { ...EMPTY_AI_BOOK_CORRECTIONS, undoneMergeIds: ['char-rowan'] },
+    });
+    expect(blockedByCanonical.characters.map((c) => c.id)).toEqual(['char-rowan', 'char-pilot']);
+    expect(blockedByCanonical.quotations[0]!.characterId).toBeNull();
+
+    // Corrupted aiMergedFrom (self-loop, duplicates, active character ID, overlapping merged ID)
+    // must not create cycles or merge unrelated active characters
+    const corruptedRuleResult = {
+      characters: [
+        {
+          id: 'char-rowan',
+          mainName: 'Captain Rowan',
+          aliases: ['Rowan'],
+          firstAppearanceOffset: 0,
+          lastAppearanceOffset: 100,
+          mentionCount: 4,
+          aiMergedFrom: ['char-rowan', 'char-mariner', 'char-mariner', 'char-pilot'],
+        },
+        {
+          id: 'char-pilot',
+          mainName: 'Harbor Pilot',
+          aliases: [],
+          firstAppearanceOffset: 40,
+          lastAppearanceOffset: 140,
+          mentionCount: 3,
+          aiMergedFrom: ['char-mariner', 'char-rowan'],
+        },
+      ],
+      quotations: [{ quoteId: 'q1', speaker: null, characterId: null }],
+    };
+    const corruptedRes = mergeAiAnalysisWithRules(
+      corruptedRuleResult,
+      makeAiResponse({
+        speakerSuggestions: [
+          {
+            quoteId: 'q1',
+            speaker: 'The Mariner',
+            characterId: 'char-mariner',
+            confidence: 'medium',
+          },
+        ],
+        characterSuggestions: [],
+      }),
+      { prefixText, corrections: EMPTY_AI_BOOK_CORRECTIONS },
+    );
+    expect(corruptedRes.characters.map((c) => c.id)).toEqual(['char-rowan', 'char-pilot']);
+    expect(corruptedRes.characters[0]!.aiMergedFrom).not.toContain('char-rowan');
+    expect(corruptedRes.quotations[0]!.characterId).toBe('char-rowan');
+  });
+});
+
+describe('AI-scoped relation corrections', () => {
+  const prefixText =
+    'Clara Vance and Captain Rowan stood beside the pier while Julian Novak watched the harbor.';
+
+  const makeCharacters = () => [
+    {
+      id: 'char-clara',
+      mainName: 'Clara Vance',
+      aliases: ['Clara'],
+      firstAppearanceOffset: 0,
+      lastAppearanceOffset: 100,
+      mentionCount: 4,
+    },
+    {
+      id: 'char-rowan',
+      mainName: 'Captain Rowan',
+      aliases: ['Rowan'],
+      firstAppearanceOffset: 20,
+      lastAppearanceOffset: 100,
+      mentionCount: 4,
+    },
+    {
+      id: 'char-julian',
+      mainName: 'Julian Novak',
+      aliases: ['Julian'],
+      firstAppearanceOffset: 40,
+      lastAppearanceOffset: 100,
+      mentionCount: 2,
+    },
+  ];
+
+  it('applies remove and edit corrections only to AI-sourced relations while preserving rule-based kinship relations for the same pair', () => {
+    const ruleResult = {
+      characters: makeCharacters(),
+      quotations: [
+        {
+          quoteId: 'q1',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'high' as const,
+        },
+        {
+          quoteId: 'q2',
+          speaker: null,
+          characterId: null,
+        },
+      ],
+      relations: [
+        {
+          sourceCharacterId: 'char-clara',
+          targetCharacterId: 'char-rowan',
+          kind: 'explicit' as const,
+          label: 'sister of',
+          count: 1,
+          evidenceOffset: 5,
+          source: 'rules' as const,
+        },
+        {
+          sourceCharacterId: 'char-rowan',
+          targetCharacterId: 'char-clara',
+          kind: 'explicit' as const,
+          label: 'brother of',
+          count: 1,
+          evidenceOffset: 5,
+        },
+      ],
+    };
+
+    const quotations = [
+      { id: 'q1', text: 'Check the lantern.', spans: [{ start: 10, end: 28 }] },
+      { id: 'q2', text: 'The fog is lifting.', spans: [{ start: 35, end: 54 }] },
+    ];
+
+    const aiResponse = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'q2',
+          speaker: 'Captain Rowan',
+          characterId: 'char-rowan',
+          confidence: 'medium',
+          addressee: 'Clara Vance',
+          addresseeCharacterId: 'char-clara',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [],
+    });
+
+    const pairKey = buildAiRelationCorrectionKey('char-clara', 'char-rowan');
+
+    // Remove correction drops AI talks-to links but keeps rule-based kinship links intact
+    const removed = mergeAiAnalysisWithRules(ruleResult, aiResponse, {
+      prefixText,
+      quotations,
+      corrections: {
+        ...EMPTY_AI_BOOK_CORRECTIONS,
+        relations: { [pairKey]: { action: 'remove' } },
+      },
+    });
+
+    const removedRels = removed.relations ?? [];
+    expect(removedRels.some((r) => r.kind === 'talks-to')).toBe(false);
+    expect(removedRels.some((r) => r.source === 'ai')).toBe(false);
+    expect(
+      removedRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'sister of', source: 'rules' });
+    expect(
+      removedRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-rowan' &&
+          r.targetCharacterId === 'char-clara' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'brother of', source: 'rules' });
+
+    // Edit correction rewrites only the AI talks-to links to source: 'user' and leaves rule kinship unchanged
+    const edited = mergeAiAnalysisWithRules(ruleResult, aiResponse, {
+      prefixText,
+      quotations,
+      corrections: {
+        ...EMPTY_AI_BOOK_CORRECTIONS,
+        relations: { [pairKey]: { action: 'edit', label: '  co-captains with  ' } },
+      },
+    });
+
+    const editedRels = edited.relations ?? [];
+    const editedTalks = editedRels.filter((r) => r.kind === 'talks-to');
+    expect(editedTalks).toHaveLength(2);
+    for (const rel of editedTalks) {
+      expect(rel.label).toBe('co-captains with');
+      expect(rel.source).toBe('user');
+    }
+    expect(
+      editedRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'sister of', source: 'rules' });
+    expect(
+      editedRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-rowan' &&
+          r.targetCharacterId === 'char-clara' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'brother of', source: 'rules' });
+  });
+
+  it('allows removing an AI-remapped rule relation while preserving unremapped rule relations for the same pair', () => {
+    const ruleResult = {
+      characters: [
+        ...makeCharacters(),
+        {
+          id: 'char-mariner',
+          mainName: 'The Mariner',
+          aliases: [],
+          firstAppearanceOffset: 30,
+          lastAppearanceOffset: 90,
+          mentionCount: 2,
+        },
+      ],
+      quotations: [],
+      relations: [
+        // Unremapped rule kinship relation between Clara and Rowan -> stays source: 'rules'
+        {
+          sourceCharacterId: 'char-clara',
+          targetCharacterId: 'char-rowan',
+          kind: 'explicit' as const,
+          label: 'sister of',
+          count: 1,
+          evidenceOffset: 5,
+          source: 'rules' as const,
+        },
+        // Rule relation on The Mariner that will be remapped to Captain Rowan by AI -> tagged source: 'ai'
+        {
+          sourceCharacterId: 'char-mariner',
+          targetCharacterId: 'char-clara',
+          kind: 'appears-with' as const,
+          label: 'appears with',
+          count: 1,
+          evidenceOffset: 30,
+          source: 'rules' as const,
+        },
+      ],
+    };
+
+    const aiMerge = makeAiResponse({
+      speakerSuggestions: [],
+      characterSuggestions: [
+        {
+          characterId: 'char-mariner',
+          mainName: 'The Mariner',
+          mergeWithCharacterId: 'char-rowan',
+        },
+      ],
+    });
+
+    const pairKey = buildAiRelationCorrectionKey('char-clara', 'char-rowan');
+
+    const removed = mergeAiAnalysisWithRules(ruleResult, aiMerge, {
+      prefixText,
+      quotations: [],
+      corrections: {
+        ...EMPTY_AI_BOOK_CORRECTIONS,
+        relations: { [pairKey]: { action: 'remove' } },
+      },
+    });
+
+    const rels = removed.relations ?? [];
+    // Remapped relation (tagged source: 'ai') is removed
+    expect(rels.some((r) => r.kind === 'appears-with')).toBe(false);
+    // Unremapped rule kinship relation survives
+    expect(
+      rels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'sister of', source: 'rules' });
+  });
+
+  it('preserves rule relations and deduplicates edited relations across sequential multi-chapter merges', () => {
+    const ruleResult = {
+      characters: makeCharacters(),
+      quotations: [
+        { quoteId: 'ch1-q1', speaker: null, characterId: null },
+        { quoteId: 'ch2-q1', speaker: null, characterId: null },
+      ],
+      relations: [
+        {
+          sourceCharacterId: 'char-clara',
+          targetCharacterId: 'char-rowan',
+          kind: 'explicit' as const,
+          label: 'sister of',
+          count: 1,
+          evidenceOffset: 5,
+          source: 'rules' as const,
+        },
+      ],
+    };
+
+    const quotations = [
+      { id: 'ch1-q1', text: 'Watch the harbor.', spans: [{ start: 20, end: 37 }] },
+      { id: 'ch2-q1', text: 'Set the sails.', spans: [{ start: 120, end: 134 }] },
+    ];
+
+    const ch1Ai = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'ch1-q1',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'medium',
+          addressee: 'Captain Rowan',
+          addresseeCharacterId: 'char-rowan',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [],
+    });
+
+    const ch2Ai = makeAiResponse({
+      speakerSuggestions: [
+        {
+          quoteId: 'ch2-q1',
+          speaker: 'Clara Vance',
+          characterId: 'char-clara',
+          confidence: 'medium',
+          addressee: 'Captain Rowan',
+          addresseeCharacterId: 'char-rowan',
+          addresseeConfidence: 'medium',
+        },
+      ],
+      characterSuggestions: [],
+    });
+
+    const pairKey = buildAiRelationCorrectionKey('char-clara', 'char-rowan');
+
+    // Sequential merges under 'remove': rule kinship survives both passes, AI links filtered in both
+    const removeCorrections: AiBookCorrections = {
+      ...EMPTY_AI_BOOK_CORRECTIONS,
+      relations: { [pairKey]: { action: 'remove' } },
+    };
+    const afterCh1Remove = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections: removeCorrections,
+    });
+    const afterCh2Remove = mergeAiAnalysisWithRules(afterCh1Remove, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections: removeCorrections,
+    });
+
+    expect(afterCh2Remove.relations).toEqual([
+      {
+        sourceCharacterId: 'char-clara',
+        targetCharacterId: 'char-rowan',
+        kind: 'explicit',
+        label: 'sister of',
+        count: 1,
+        evidenceOffset: 5,
+        source: 'rules',
+      },
+    ]);
+
+    // Sequential merges under 'edit': user-edited links are deduplicated with combined count and min evidenceOffset
+    const editCorrections: AiBookCorrections = {
+      ...EMPTY_AI_BOOK_CORRECTIONS,
+      relations: { [pairKey]: { action: 'edit', label: 'allies with' } },
+    };
+    const afterCh1Edit = mergeAiAnalysisWithRules(ruleResult, ch1Ai, {
+      prefixText,
+      quotations,
+      corrections: editCorrections,
+    });
+    const afterCh2Edit = mergeAiAnalysisWithRules(afterCh1Edit, ch2Ai, {
+      prefixText,
+      quotations,
+      corrections: editCorrections,
+    });
+
+    const editRels = afterCh2Edit.relations ?? [];
+    // Rule kinship relation is still untouched
+    expect(
+      editRels.find(
+        (r) =>
+          r.sourceCharacterId === 'char-clara' &&
+          r.targetCharacterId === 'char-rowan' &&
+          r.kind === 'explicit',
+      ),
+    ).toMatchObject({ label: 'sister of', source: 'rules', count: 1, evidenceOffset: 5 });
+
+    // Exactly one directed edited link per direction (no duplicates across chapters)
+    const claraToRowanEdited = editRels.filter(
+      (r) =>
+        r.sourceCharacterId === 'char-clara' &&
+        r.targetCharacterId === 'char-rowan' &&
+        r.kind === 'talks-to',
+    );
+    expect(claraToRowanEdited).toHaveLength(1);
+    expect(claraToRowanEdited[0]).toMatchObject({
+      label: 'allies with',
+      source: 'user',
+      count: 2,
+      evidenceOffset: 20,
+    });
+
+    const rowanToClaraEdited = editRels.filter(
+      (r) =>
+        r.sourceCharacterId === 'char-rowan' &&
+        r.targetCharacterId === 'char-clara' &&
+        r.kind === 'talks-to',
+    );
+    expect(rowanToClaraEdited).toHaveLength(1);
+    expect(rowanToClaraEdited[0]).toMatchObject({
+      label: 'allies with',
+      source: 'user',
+      count: 2,
+      evidenceOffset: 20,
+    });
+  });
 });

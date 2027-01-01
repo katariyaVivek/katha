@@ -8,9 +8,11 @@ import {
   createBackslashUrlMarkerAttributionsrcEpub,
   createContainerPathTraversalEpub,
   createCorruptedCrc32Epub,
+  createCssDynamicUrlFunctionsEpub,
   createCssEscapedHyphenImageSetEpub,
   createCssQuoteDesyncBypassEpub,
   createCssUnquotedUrlBadTokenBypassEpub,
+  createCssUrlRedosEpub,
   createCyclicOpfRefinesEpub,
   createDuplicateEntryEpub,
   createEncodedXmlStylesheetPiEpub,
@@ -21,8 +23,11 @@ import {
   createIframeSrcdocEpub,
   createInlineScriptEpub,
   createJavascriptLinkEpub,
+  createLargeManifestHrefLookupEpub,
+  createLoaderSrcsetXmlPiRedosEpub,
   createLocalHeaderMismatchEpub,
   createMalformedOpfPrefixEpub,
+  createNestedOpfManifestEpub,
   createOpfManifestTraversalEpub,
   createOpfRefinesDagEpub,
   createOversizedSmilFragmentEpub,
@@ -30,6 +35,7 @@ import {
   createRemoteResourceEpub,
   createRemoteSrcsetEpub,
   createSpoofedDataKathaAttrsEpub,
+  createSvgDataUriRedosEpub,
   createUnquotedAttributeThreatEpub,
   createValidEpub,
   createZipBombEpub,
@@ -190,6 +196,20 @@ describe('offline adversarial EPUB fixture generator', () => {
     expect(foreignCommentChapter).toContain('<form><math><mtext></form><form><mglyph><svg><mtext><title><!--</title>');
     expect(foreignCommentChapter).toContain('http-equiv="refresh"');
     expect(foreignCommentChapter).toContain('onerror="window.__kathaOnError = true"');
+
+    const dynamicCssUrlEpub = createCssDynamicUrlFunctionsEpub();
+    expect(validateZipArchive(dynamicCssUrlEpub).ok).toBe(true);
+    const dynamicCssChapter = readEntryText(dynamicCssUrlEpub, 'OEBPS/chapter1.xhtml');
+    expect(dynamicCssChapter).toContain('--u-remote: "https://evil.example/var-tracker.png"');
+    expect(dynamicCssChapter).toContain('--u-svg: "data:image/svg+xml;base64,');
+    expect(dynamicCssChapter).toContain('image-set(var(--u-remote) 1x)');
+    expect(dynamicCssChapter).toContain('-webkit-image-set(VAR(--u-svg) 1x)');
+    expect(dynamicCssChapter).toContain('src(var(--u-remote))');
+    expect(dynamicCssChapter).toContain('image(var(--u-svg))');
+    expect(dynamicCssChapter).toContain('env(safe-area-inset-top,');
+    expect(dynamicCssChapter).toContain('src(attr(data-bg url))');
+    expect(dynamicCssChapter).toContain('image-set(\\76\\61\\72(--u-remote) 1x)');
+    expect(dynamicCssChapter).toContain('image-set(var(--u-remote) 1x, url("images/safe.png") 2x)');
   });
 
   it('rejects path-traversal, absolute-path, backslash, and duplicate-entry archives (SEC-04)', () => {
@@ -264,6 +284,48 @@ describe('offline adversarial EPUB fixture generator', () => {
     const smilXml = readEntryText(smilFragmentEpub, 'OEBPS/chapter1.smil');
     expect(smilXml).toContain('<text src="chapter1.xhtml#frag-');
     expect(smilXml.length).toBeGreaterThan(64 * 1024);
+
+    const cssUrlRedosEpub = createCssUrlRedosEpub();
+    expect(validateZipArchive(cssUrlRedosEpub).ok).toBe(true);
+    expect(cssUrlRedosEpub.equals(createCssUrlRedosEpub())).toBe(true);
+    const cssRedosChapter = readEntryText(cssUrlRedosEpub, 'OEBPS/chapter1.xhtml');
+    const cssRedosStylesheet = readEntryText(cssUrlRedosEpub, 'OEBPS/styles.css');
+    expect(cssRedosChapter).toContain(`url(${' '.repeat(1_200)}`);
+    expect(cssRedosChapter).toContain(' url(  '.repeat(10));
+    expect(cssRedosStylesheet).toContain(`url(${' '.repeat(1_200)}`);
+    expect(cssRedosStylesheet).toContain(' url(  '.repeat(10));
+
+    const nestedManifestEpub = createNestedOpfManifestEpub();
+    expect(validateZipArchive(nestedManifestEpub).ok).toBe(true);
+    expect(nestedManifestEpub.equals(createNestedOpfManifestEpub())).toBe(true);
+    const nestedManifestOpf = readEntryText(nestedManifestEpub, 'OEBPS/content.opf');
+    expect(nestedManifestOpf).toContain('<manifest>'.repeat(200));
+    expect(nestedManifestOpf).toContain('<x/>'.repeat(100));
+
+    const largeManifestEpub = createLargeManifestHrefLookupEpub();
+    expect(validateZipArchive(largeManifestEpub).ok).toBe(true);
+    expect(largeManifestEpub.equals(createLargeManifestHrefLookupEpub())).toBe(true);
+    const largeManifestOpf = readEntryText(largeManifestEpub, 'OEBPS/content.opf');
+    expect(largeManifestOpf).toContain('id="a0" href="assets/item-0.png"');
+    expect(largeManifestOpf).toContain('id="a3999" href="assets/item-3999.png"');
+    const largeManifestChapter = readEntryText(largeManifestEpub, 'OEBPS/chapter1.xhtml');
+    expect(largeManifestChapter).toContain('src="assets/item-3999.png"');
+    expect(largeManifestChapter).toContain('src="assets/missing-0.png"');
+
+    const svgDataUriRedosEpub = createSvgDataUriRedosEpub();
+    expect(validateZipArchive(svgDataUriRedosEpub).ok).toBe(true);
+    expect(svgDataUriRedosEpub.equals(createSvgDataUriRedosEpub())).toBe(true);
+    const svgRedosChapter = readEntryText(svgDataUriRedosEpub, 'OEBPS/chapter1.xhtml');
+    expect(svgRedosChapter).toContain(`data:image/svg+xml${';'.repeat(100)}`);
+    expect(svgRedosChapter).toContain(`data:image/svg+xml${'; '.repeat(100)}`);
+
+    const loaderRedosEpub = createLoaderSrcsetXmlPiRedosEpub();
+    expect(validateZipArchive(loaderRedosEpub).ok).toBe(true);
+    expect(loaderRedosEpub.equals(createLoaderSrcsetXmlPiRedosEpub())).toBe(true);
+    const loaderRedosChapter = readEntryText(loaderRedosEpub, 'OEBPS/chapter1.xhtml');
+    expect(loaderRedosChapter).toContain(`<?xml-stylesheet ${' '.repeat(100)}`);
+    expect(loaderRedosChapter).toContain('data-href="styles.css"?>');
+    expect(loaderRedosChapter).toContain(`srcset="${'a  '.repeat(10)}`);
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {

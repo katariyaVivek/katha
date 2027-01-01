@@ -30,7 +30,9 @@ interface StubElement {
   };
   readonly dataset: Record<string, string>;
   readonly children: StubElement[];
+  readonly firstChild: StubElement | null;
   readonly firstElementChild: StubElement | null;
+  readonly nextSibling: StubElement | null;
   parentNode: StubElement | null;
   readonly attributes: Record<string, string>;
   readonly listeners: Record<string, Array<(...args: unknown[]) => void>>;
@@ -104,8 +106,16 @@ function installStubDom(viewport: { width?: number; height?: number } = {}): {
       },
       dataset: {},
       children: [],
+      get firstChild(): StubElement | null {
+        return el.children[0] ?? null;
+      },
       get firstElementChild(): StubElement | null {
         return el.children[0] ?? null;
+      },
+      get nextSibling(): StubElement | null {
+        if (!el.parentNode) return null;
+        const idx = el.parentNode.children.indexOf(el);
+        return idx >= 0 ? (el.parentNode.children[idx + 1] ?? null) : null;
       },
       parentNode: null,
       attributes: {},
@@ -222,6 +232,9 @@ function installStubDom(viewport: { width?: number; height?: number } = {}): {
   vi.stubGlobal('document', {
     get activeElement(): StubElement | null {
       return activeElement;
+    },
+    getElementById(id: string): StubElement | null {
+      return elementsById.get(id) ?? null;
     },
     createElement: createStubElement,
     createTextNode(text: string) {
@@ -1660,6 +1673,136 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(settingsToggle.getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('prioritizes focused #read-aloud-controls over open side panels on Escape while preserving modal and More menu precedence', () => {
+    const dom = installStubDom({ width: 1280, height: 800 });
+    vi.stubGlobal('Node', {
+      [Symbol.hasInstance](value: unknown): boolean {
+        return typeof value === 'object' && value !== null && 'nodeType' in value;
+      },
+    });
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const session = createFakeSession('paginated');
+    readerView.bindKeyboardShortcuts(() => session);
+    readerView.showSession(session);
+
+    const controlsBar = dom.elementsById.get('read-aloud-controls')!;
+    const settingsToggle = dom.elementsById.get('read-aloud-settings-toggle')!;
+    const prevBtn = dom.elementsById.get('read-aloud-prev')!;
+    const tocToggle = dom.elementsById.get('toc-toggle')!;
+    const notesToggle = dom.elementsById.get('notes-toggle')!;
+    const moreBtn = dom.elementsById.get('more-menu-button')!;
+    const moreMenu = dom.elementsById.get('reader-more-menu')!;
+    const footnoteDialog = dom.elementsById.get('footnote-dialog')!;
+
+    // 1. With #toc-panel and #read-aloud-controls open, Escape from inside #read-aloud-controls
+    //    collapses only #read-aloud-controls first, then a second Escape closes #toc-panel.
+    readerView.setReadAloudState('playing');
+    readerView.setTocOpen(true);
+    expect(controlsBar.hidden).toBe(false);
+    expect(readerView.isTocOpen()).toBe(true);
+
+    prevBtn.focus();
+    const escToc1 = makeKeyEvent({ key: 'Escape', target: prevBtn });
+    readerView.handleContentKeydown(escToc1.event);
+    expect(escToc1.isDefaultPrevented()).toBe(true);
+    expect(controlsBar.hidden).toBe(true);
+    expect(settingsToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(readerView.isTocOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(settingsToggle);
+
+    const escToc2 = makeKeyEvent({ key: 'Escape', target: settingsToggle });
+    readerView.handleContentKeydown(escToc2.event);
+    expect(escToc2.isDefaultPrevented()).toBe(true);
+    expect(readerView.isTocOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(tocToggle);
+
+    // 2. Same priority with #notes-panel and #settings-panel open alongside #read-aloud-controls
+    settingsToggle.listeners.click?.[0]?.({});
+    readerView.setNotesOpen(true);
+    expect(controlsBar.hidden).toBe(false);
+    expect(readerView.isNotesOpen()).toBe(true);
+
+    prevBtn.focus();
+    const escNotes1 = makeKeyEvent({ key: 'Escape', target: prevBtn });
+    readerView.handleContentKeydown(escNotes1.event);
+    expect(escNotes1.isDefaultPrevented()).toBe(true);
+    expect(controlsBar.hidden).toBe(true);
+    expect(readerView.isNotesOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(settingsToggle);
+
+    const escNotes2 = makeKeyEvent({ key: 'Escape', target: settingsToggle });
+    readerView.handleContentKeydown(escNotes2.event);
+    expect(escNotes2.isDefaultPrevented()).toBe(true);
+    expect(readerView.isNotesOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(notesToggle);
+
+    settingsToggle.listeners.click?.[0]?.({});
+    readerView.setSettingsOpen(true);
+    expect(controlsBar.hidden).toBe(false);
+    expect(readerView.isSettingsOpen()).toBe(true);
+
+    prevBtn.focus();
+    const escSettings1 = makeKeyEvent({ key: 'Escape', target: prevBtn });
+    readerView.handleContentKeydown(escSettings1.event);
+    expect(escSettings1.isDefaultPrevented()).toBe(true);
+    expect(controlsBar.hidden).toBe(true);
+    expect(readerView.isSettingsOpen()).toBe(true);
+    expect(dom.getActiveElement()).toBe(settingsToggle);
+
+    const escSettings2 = makeKeyEvent({ key: 'Escape', target: settingsToggle });
+    readerView.handleContentKeydown(escSettings2.event);
+    expect(escSettings2.isDefaultPrevented()).toBe(true);
+    expect(readerView.isSettingsOpen()).toBe(false);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+
+    // 3. Pressing Escape from outside #read-aloud-controls while both are open still closes the side panel first
+    settingsToggle.listeners.click?.[0]?.({});
+    readerView.setTocOpen(true);
+    expect(controlsBar.hidden).toBe(false);
+    expect(readerView.isTocOpen()).toBe(true);
+
+    tocToggle.focus();
+    const escOutside = makeKeyEvent({ key: 'Escape', target: tocToggle });
+    readerView.handleContentKeydown(escOutside.event);
+    expect(escOutside.isDefaultPrevented()).toBe(true);
+    expect(readerView.isTocOpen()).toBe(false);
+    expect(controlsBar.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(tocToggle);
+
+    // 4. Open More menu still takes precedence over #read-aloud-controls on Escape
+    moreBtn.listeners.click?.[0]?.({});
+    expect(moreMenu.hidden).toBe(false);
+    const escMore = makeKeyEvent({ key: 'Escape', target: prevBtn });
+    readerView.handleContentKeydown(escMore.event);
+    expect(escMore.isDefaultPrevented()).toBe(true);
+    expect(moreMenu.hidden).toBe(true);
+    expect(controlsBar.hidden).toBe(false);
+    expect(dom.getActiveElement()).toBe(moreBtn);
+
+    // 5. Open modal dialog (footnote) still takes precedence over #read-aloud-controls on Escape
+    const restoreFootnoteFocus = vi.fn(() => true);
+    readerView.showFootnote({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'Harbor note.' }]],
+      isCrossChapter: false,
+      restoreFocus: restoreFootnoteFocus,
+    });
+    expect(footnoteDialog.hidden).toBe(false);
+    const escModal = makeKeyEvent({ key: 'Escape', target: prevBtn });
+    readerView.handleContentKeydown(escModal.event);
+    expect(escModal.isDefaultPrevented()).toBe(true);
+    expect(footnoteDialog.hidden).toBe(true);
+    expect(controlsBar.hidden).toBe(false);
+    expect(restoreFootnoteFocus).toHaveBeenCalledTimes(1);
+  });
+
   it('suppresses scrolled mobile chrome auto-hide during initial session-open restore and re-baselines offset', () => {
     vi.useFakeTimers();
     try {
@@ -1900,6 +2043,69 @@ describe('ReaderView.handleContentKeydown', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('returns #page-heading to mainEl when paginated chrome hides and re-attaches it to .reader-toolbar when controls return', () => {
+    const dom = installStubDom({ width: 1280, height: 800 });
+    const pageHeading = document.createElement('h1') as unknown as StubElement;
+    pageHeading.id = 'page-heading';
+    pageHeading.textContent = 'Harbor Keyboard Almanac';
+    dom.mainEl.append(pageHeading);
+
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'paginated', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+
+    const readerViewEl = dom.elementsById.get('reader-view')!;
+    const chromeToggle = dom.elementsById.get('reader-chrome-toggle')!;
+    const toolbarEl = readerViewEl.children.find((child) => child.className.includes('reader-toolbar'))!;
+    expect(toolbarEl).toBeDefined();
+
+    let layout: ReadingLayout = 'paginated';
+    const session: BookSession = {
+      ...createFakeSession('paginated'),
+      currentLayout: () => layout,
+    };
+
+    // Opening a reading session moves #page-heading into .reader-toolbar
+    readerView.showSession(session);
+    expect(toolbarEl.contains(pageHeading)).toBe(true);
+    expect(pageHeading.parentNode).not.toBe(dom.mainEl);
+    expect(dom.mainEl.classes.has('is-chrome-hidden')).toBe(false);
+
+    // Hiding controls moves #page-heading back to mainEl as a direct child before #reader-view
+    chromeToggle.listeners.click?.[0]?.({});
+    expect(dom.mainEl.classes.has('is-chrome-hidden')).toBe(true);
+    expect(pageHeading.parentNode).toBe(dom.mainEl);
+    expect(toolbarEl.contains(pageHeading)).toBe(false);
+    expect(dom.mainEl.children[0]).toBe(pageHeading);
+
+    // Showing controls re-attaches #page-heading into .reader-toolbar
+    chromeToggle.listeners.click?.[0]?.({});
+    expect(dom.mainEl.classes.has('is-chrome-hidden')).toBe(false);
+    expect(toolbarEl.contains(pageHeading)).toBe(true);
+    expect(pageHeading.parentNode).not.toBe(dom.mainEl);
+
+    // Switching from paginated to scrolled while chrome is hidden clears chromeHidden and re-attaches #page-heading
+    chromeToggle.listeners.click?.[0]?.({});
+    expect(pageHeading.parentNode).toBe(dom.mainEl);
+    layout = 'scrolled';
+    readerView.updateSectionControls(session, {
+      sectionIndex: 0,
+      characterOffset: 0,
+      sectionFraction: 0,
+    });
+    expect(dom.mainEl.classes.has('is-chrome-hidden')).toBe(false);
+    expect(toolbarEl.contains(pageHeading)).toBe(true);
+
+    // Returning to library restores #page-heading to mainEl and does not re-attach it when clearing chromeHidden
+    readerView.resetForLibrary();
+    expect(pageHeading.parentNode).toBe(dom.mainEl);
+    expect(toolbarEl.contains(pageHeading)).toBe(false);
   });
 
   it('focuses #toc-heading when opening TOC on desktop, restores #toc-toggle on close, and keeps #page-jump-input focus for openPagesTab', () => {

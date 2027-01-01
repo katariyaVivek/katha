@@ -925,6 +925,11 @@ export function createReaderView(
       typeof mainEl.classList?.contains === 'function' && mainEl.classList.contains('is-chrome-hidden');
     root.classList.toggle('is-chrome-hidden', effectiveHidden);
     mainEl.classList.toggle('is-chrome-hidden', chromeHidden);
+    if (chromeHidden) {
+      restoreHeadingToMain();
+    } else if (currentSession !== null) {
+      attachHeadingToToolbar();
+    }
     if (wasMainChromeHidden && !chromeHidden) {
       suppressRelocateAutoHideUntil = Date.now() + POST_REVEAL_HIDE_SUPPRESSION_MS;
     }
@@ -2555,6 +2560,14 @@ export function createReaderView(
       whosWhoPanel.cancelEditing({ restoreFocus: true });
       return;
     }
+    if (!readAloudControlsBar.hidden && event.key === 'Escape' && isTargetInsideReadAloudBar(event.target)) {
+      event.preventDefault();
+      readAloudControlsDismissed = true;
+      readAloudControlsBar.hidden = true;
+      toolbar.setReadAloudControlsExpanded?.(false);
+      toolbar.focusReadAloudControlsToggle?.();
+      return;
+    }
     if (whosWhoOpen && event.key === 'Escape') {
       event.preventDefault();
       setWhosWhoOpen(false, { restoreFocus: true });
@@ -2593,14 +2606,6 @@ export function createReaderView(
       } else {
         toolbar.focusTocToggle();
       }
-      return;
-    }
-    if (!readAloudControlsBar.hidden && event.key === 'Escape' && isTargetInsideReadAloudBar(event.target)) {
-      event.preventDefault();
-      readAloudControlsDismissed = true;
-      readAloudControlsBar.hidden = true;
-      toolbar.setReadAloudControlsExpanded?.(false);
-      toolbar.focusReadAloudControlsToggle?.();
       return;
     }
     if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {

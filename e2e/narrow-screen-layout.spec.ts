@@ -1800,4 +1800,69 @@ test.describe('Narrow-screen layout, modal bottom sheets, typography, and touch 
       }
     }
   });
+
+  test("preserves DOM order on Shift+Tab from #whos-who-heading inside #reader-bottom-sheet", async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 390, height: 844 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await uploadAndOpenBook(page, buildNarrowTestEpub());
+
+      await toggleWhosWho(page);
+      const sheet = page.locator('#reader-bottom-sheet');
+      await expect(sheet).toBeVisible();
+      await expect(page.locator('#whos-who-panel')).toBeVisible();
+
+      const heading = page.locator('#whos-who-heading');
+      await expect(heading).toBeVisible();
+
+      // Confirm #whos-who-panel has tabbable controls after #whos-who-heading so #bottom-sheet-close is not the last focusable
+      const lastFocusableId = await page.evaluate(() => {
+        const sheetEl = document.getElementById('reader-bottom-sheet')!;
+        const selector = [
+          'a[href]',
+          'button:not([disabled])',
+          'input:not([disabled]):not([type="hidden"])',
+          'select:not([disabled])',
+          'textarea:not([disabled])',
+          '[tabindex]:not([tabindex="-1"])',
+        ].join(', ');
+        const visible = Array.from(sheetEl.querySelectorAll<HTMLElement>(selector)).filter(
+          (el) => !el.hidden && !el.closest('[hidden], [aria-hidden="true"], [inert]') && getComputedStyle(el).display !== 'none',
+        );
+        return visible[visible.length - 1]?.id ?? '';
+      });
+      expect(lastFocusableId).not.toBe('bottom-sheet-close');
+
+      // Focus #whos-who-heading (tabindex="-1") and press Shift+Tab -> must land on #bottom-sheet-close
+      await heading.focus();
+      await expect(heading).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      await expect(page.locator('#bottom-sheet-close')).toBeFocused();
+
+      // Another Shift+Tab moves to #bottom-sheet-expand, and one more wraps to the last focusable control in the sheet
+      await page.keyboard.press('Shift+Tab');
+      await expect(page.locator('#bottom-sheet-expand')).toBeFocused();
+      await page.keyboard.press('Shift+Tab');
+      const activeAfterWrap = await page.evaluate(() => ({
+        id: document.activeElement?.id ?? '',
+        insideWhosWho: Boolean(document.getElementById('whos-who-panel')?.contains(document.activeElement)),
+      }));
+      expect(activeAfterWrap.insideWhosWho).toBe(true);
+      expect(activeAfterWrap.id).not.toBe('bottom-sheet-expand');
+      expect(activeAfterWrap.id).not.toBe('bottom-sheet-close');
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });
