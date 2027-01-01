@@ -1262,10 +1262,14 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
         await clickIllustrateScene(page);
         const dialog = page.locator('#illustration-dialog');
         await expect(dialog).toBeVisible();
+        await expect(dialog).toHaveAttribute('role', 'dialog');
+        await expect(dialog).toHaveAttribute('aria-modal', 'true');
+        await expect(dialog).toBeFocused();
+        await expect(dialog.getByRole('region')).toHaveCount(0);
 
         const body = page.locator('#illustration-dialog-body');
-        await expect(body).toHaveAttribute('role', 'region');
-        await expect(body).toHaveAttribute('aria-labelledby', 'illustration-dialog-heading');
+        await expect(body).not.toHaveAttribute('role');
+        await expect(body).not.toHaveAttribute('aria-labelledby');
         await expect(body).toHaveJSProperty('tabIndex', 0);
 
         // Wait for image decode so layout settles at its real height
@@ -1301,6 +1305,27 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
         expect(initialGeometry.viewportBottom).toBeLessThanOrEqual(initialGeometry.dialogTop);
         expect(initialGeometry.scrollHeight).toBeGreaterThan(initialGeometry.clientHeight);
         expect(initialGeometry.scrollTop).toBe(0);
+
+        // Repeated Tab and Shift+Tab stay trapped inside #illustration-dialog (skipping hidden #illustration-delete-button)
+        await page.keyboard.press('Shift+Tab');
+        await expect(page.locator('#illustration-discard-button')).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(body).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(page.locator('#illustration-alt-input')).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(page.locator('#illustration-save-button')).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(page.locator('#illustration-discard-button')).toBeFocused();
+        await page.keyboard.press('Tab');
+        await expect(body).toBeFocused();
+        await page.keyboard.press('Shift+Tab');
+        await expect(page.locator('#illustration-discard-button')).toBeFocused();
+
+        // Reset scrollTop after Tab traversal before testing ArrowDown + PageDown keyboard scrolling
+        await body.evaluate((el) => {
+          el.scrollTop = 0;
+        });
 
         // Focus #illustration-dialog-body and scroll with keyboard (ArrowDown + PageDown) to bring #illustration-passage into view
         await body.focus();

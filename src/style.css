@@ -5698,7 +5698,9 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
 }
 
 @media (prefers-contrast: more) {
-  :root:not([data-theme]) {
+  :root:not([data-theme]),
+  :root[data-theme='light'],
+  :root[data-theme='sepia'] {
     --border-width: 1.5px;
     --bg: #ffffff;
     --surface: #ffffff;
@@ -5739,20 +5741,61 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
     background: var(--bg);
   }
 
-  :where(:root:not([data-theme])) .reader-toolbar-button,
-  :where(:root:not([data-theme])) .reader-footer-button {
+  :root[data-theme='dark'] {
+    --border-width: 1.5px;
+    --bg: #000000;
+    --surface: #000000;
+    --surface-strong: #1a1a1a;
+    --surface-elevated: #000000;
+    --fg: #ffffff;
+    --text-secondary: #ffffff;
+    --border: #ffffff;
+    --button-border: #ffffff;
+    --divider: #ffffff;
+    --muted: #ffffff;
+    --accent: #ffff00;
+    --accent-fg: #000000;
+    --accent-subtle: #1a1a1a;
+    --button-primary-bg: #ffffff;
+    --button-primary-fg: #000000;
+    --button-primary-hover-bg: #e0e0e0;
+    --button-bg: #000000;
+    --button-fg: #ffffff;
+    --button-hover-bg: #1a1a1a;
+    --input-bg: #000000;
+    --elevation-1: none;
+    --elevation-2: none;
+    --elevation-3: none;
+    --elevation-sheet: none;
+    --shadow-floating: none;
+    --badge-bg: #000000;
+    --badge-fg: #ffff00;
+    --error-bg: #000000;
+    --error-fg: #ffffff;
+    --error-border: #ffffff;
+    --search-mark-bg: #ffff00;
+    --search-mark-fg: #000000;
+    --focus-ring: #ffff00;
+    --hairline: var(--border);
+
+    color: var(--fg);
+    background: var(--bg);
+  }
+
+  .reader-toolbar-button,
+  .reader-footer-button {
     border-color: var(--border);
   }
 
-  :where(:root:not([data-theme])) .reader-floating-bar {
+  .reader-floating-bar {
     border-width: 2px;
     box-shadow: none;
   }
 
-  :where(:root:not([data-theme])) .toc-tab[aria-selected='true'],
-  :where(:root:not([data-theme])) .settings-tab[aria-selected='true'],
-  :where(:root:not([data-theme])) .notes-tab[aria-selected='true'],
-  :where(:root:not([data-theme])) .whos-who-tab[aria-selected='true'] {
+  .toc-tab[aria-selected='true'],
+  .settings-tab[aria-selected='true'],
+  .notes-tab[aria-selected='true'],
+  .whos-who-tab[aria-selected='true'] {
     color: var(--accent-fg);
     background: var(--accent);
   }

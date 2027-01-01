@@ -844,6 +844,188 @@ test.describe('reading themes', () => {
     }
   });
 
+  test('applies prefers-contrast: more tokens and borders to explicit light, sepia, dark, and high-contrast themes and restores standard colors under no-preference', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 1280, height: 720 },
+      colorScheme: 'light',
+      contrast: 'more',
+      forcedColors: 'none',
+      reducedMotion: 'no-preference',
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'amber-compass-explicit-prefers-contrast.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableThemeEpub(),
+      });
+
+      await expect(page.getByRole('heading', { level: 1, name: 'The Amber Compass' })).toBeVisible();
+      await waitForChapterFrameWithText(page, 'Warm lantern light spilled across the cobblestones');
+
+      await openReadingSettings(page);
+      const settingsPanel = page.getByRole('complementary', { name: 'Reading settings' });
+      await expect(settingsPanel).toBeVisible();
+      const themeSelect = settingsPanel.locator('#typography-theme');
+
+      const readRootTokens = async () =>
+        page.evaluate(() => {
+          const resolveToken = (token: string): string => {
+            const probe = document.createElement('span');
+            probe.style.color = `var(${token})`;
+            document.body.appendChild(probe);
+            const resolved = getComputedStyle(probe).color;
+            probe.remove();
+            return resolved;
+          };
+          const rootStyle = getComputedStyle(document.documentElement);
+          const toolbarButtonStyle = getComputedStyle(document.getElementById('back-to-library')!);
+          const selectedTabStyle = getComputedStyle(document.getElementById('settings-tab-display')!);
+          return {
+            bgToken: resolveToken('--bg'),
+            fgToken: resolveToken('--fg'),
+            borderToken: resolveToken('--border'),
+            accentToken: resolveToken('--accent'),
+            rootBg: rootStyle.backgroundColor,
+            rootFg: rootStyle.color,
+            toolbarBorderColor: toolbarButtonStyle.borderTopColor,
+            selectedTabBg: selectedTabStyle.backgroundColor,
+            selectedTabFg: selectedTabStyle.color,
+          };
+        });
+
+      // Select sepia before light so switching to light fires change and sets data-theme="light"
+      const highContrastExpectations = [
+        {
+          theme: 'sepia',
+          bgToken: 'rgb(255, 255, 255)',
+          fgToken: 'rgb(0, 0, 0)',
+          borderToken: 'rgb(0, 0, 0)',
+          accentToken: 'rgb(0, 68, 204)',
+          rootBg: 'rgb(255, 255, 255)',
+          rootFg: 'rgb(0, 0, 0)',
+          toolbarBorderColor: 'rgb(0, 0, 0)',
+          selectedTabBg: 'rgb(0, 68, 204)',
+          selectedTabFg: 'rgb(255, 255, 255)',
+        },
+        {
+          theme: 'light',
+          bgToken: 'rgb(255, 255, 255)',
+          fgToken: 'rgb(0, 0, 0)',
+          borderToken: 'rgb(0, 0, 0)',
+          accentToken: 'rgb(0, 68, 204)',
+          rootBg: 'rgb(255, 255, 255)',
+          rootFg: 'rgb(0, 0, 0)',
+          toolbarBorderColor: 'rgb(0, 0, 0)',
+          selectedTabBg: 'rgb(0, 68, 204)',
+          selectedTabFg: 'rgb(255, 255, 255)',
+        },
+        {
+          theme: 'dark',
+          bgToken: 'rgb(0, 0, 0)',
+          fgToken: 'rgb(255, 255, 255)',
+          borderToken: 'rgb(255, 255, 255)',
+          accentToken: 'rgb(255, 255, 0)',
+          rootBg: 'rgb(0, 0, 0)',
+          rootFg: 'rgb(255, 255, 255)',
+          toolbarBorderColor: 'rgb(255, 255, 255)',
+          selectedTabBg: 'rgb(255, 255, 0)',
+          selectedTabFg: 'rgb(0, 0, 0)',
+        },
+        {
+          theme: 'high-contrast',
+          bgToken: 'rgb(0, 0, 0)',
+          fgToken: 'rgb(255, 255, 255)',
+          borderToken: 'rgb(255, 255, 255)',
+          accentToken: 'rgb(255, 255, 0)',
+          rootBg: 'rgb(0, 0, 0)',
+          rootFg: 'rgb(255, 255, 255)',
+          toolbarBorderColor: 'rgb(255, 255, 255)',
+          selectedTabBg: 'rgb(255, 255, 0)',
+          selectedTabFg: 'rgb(0, 0, 0)',
+        },
+      ] as const;
+
+      for (const expected of highContrastExpectations) {
+        await themeSelect.selectOption(expected.theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', expected.theme);
+
+        const actual = await readRootTokens();
+        expect(actual, `prefers-contrast: more tokens for explicit theme=${expected.theme}`).toEqual({
+          bgToken: expected.bgToken,
+          fgToken: expected.fgToken,
+          borderToken: expected.borderToken,
+          accentToken: expected.accentToken,
+          rootBg: expected.rootBg,
+          rootFg: expected.rootFg,
+          toolbarBorderColor: expected.toolbarBorderColor,
+          selectedTabBg: expected.selectedTabBg,
+          selectedTabFg: expected.selectedTabFg,
+        });
+
+        await runAxeScan(page, testInfo, `prefers-contrast: more explicit theme=${expected.theme}`);
+      }
+
+      // Under dark OS color scheme + prefers-contrast: more, explicit light and sepia remain light high-contrast
+      await page.emulateMedia({
+        colorScheme: 'dark',
+        contrast: 'more',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      await themeSelect.selectOption('light');
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+      expect((await readRootTokens()).bgToken).toBe('rgb(255, 255, 255)');
+      expect((await readRootTokens()).fgToken).toBe('rgb(0, 0, 0)');
+
+      await themeSelect.selectOption('dark');
+      await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+      expect((await readRootTokens()).bgToken).toBe('rgb(0, 0, 0)');
+      expect((await readRootTokens()).fgToken).toBe('rgb(255, 255, 255)');
+
+      // Restoring prefers-contrast: no-preference restores standard theme tokens
+      await page.emulateMedia({
+        colorScheme: 'light',
+        contrast: 'no-preference',
+        forcedColors: 'none',
+        reducedMotion: 'no-preference',
+      });
+
+      const standardExpectations = [
+        { theme: 'light', bgToken: 'rgb(249, 246, 240)', fgToken: 'rgb(44, 40, 36)' },
+        { theme: 'sepia', bgToken: 'rgb(244, 236, 216)', fgToken: 'rgb(44, 33, 21)' },
+        { theme: 'dark', bgToken: 'rgb(27, 25, 23)', fgToken: 'rgb(230, 224, 214)' },
+        { theme: 'high-contrast', bgToken: 'rgb(0, 0, 0)', fgToken: 'rgb(255, 255, 255)' },
+      ] as const;
+
+      for (const expected of standardExpectations) {
+        await themeSelect.selectOption(expected.theme);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', expected.theme);
+
+        const actual = await readRootTokens();
+        expect(
+          { bgToken: actual.bgToken, fgToken: actual.fgToken },
+          `prefers-contrast: no-preference tokens for explicit theme=${expected.theme}`,
+        ).toEqual({
+          bgToken: expected.bgToken,
+          fgToken: expected.fgToken,
+        });
+      }
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
+
   test('enforces default prefers-contrast: more over author stylesheet colors in light and dark schemes', async ({
     browser,
   }, testInfo) => {

@@ -1,4 +1,5 @@
 import type { FootnoteContent, FootnoteInlineNode } from '../renderer';
+import { attachDialogFocusTrap } from './dialog-focus-trap';
 
 function buildInlineDomNodes(nodes: readonly FootnoteInlineNode[]): Node[] {
   const result: Node[] = [];
@@ -38,8 +39,8 @@ export interface FootnoteDialog {
 }
 
 /**
- * Renders a non-modal docked footnote dialog (`role="dialog"`, `aria-modal="false"`)
- * inside `#reader-view`. All footnote content is constructed strictly via
+ * Renders a docked modal footnote dialog (`role="dialog"`, `aria-modal="true"`)
+ * inside `#reader-view` with Tab focus containment. All footnote content is constructed strictly via
  * `document.createElement` and `document.createTextNode` / `textContent` — never `innerHTML`.
  */
 export function createFootnoteDialog(callbacks: FootnoteDialogCallbacks): FootnoteDialog {
@@ -47,7 +48,7 @@ export function createFootnoteDialog(callbacks: FootnoteDialogCallbacks): Footno
   root.id = 'footnote-dialog';
   root.className = 'footnote-dialog';
   root.setAttribute('role', 'dialog');
-  root.setAttribute('aria-modal', 'false');
+  root.setAttribute('aria-modal', 'true');
   root.setAttribute('aria-labelledby', 'footnote-dialog-heading');
   root.tabIndex = -1;
   root.hidden = true;
@@ -88,11 +89,10 @@ export function createFootnoteDialog(callbacks: FootnoteDialogCallbacks): Footno
   const body = document.createElement('div');
   body.id = 'footnote-dialog-body';
   body.className = 'footnote-dialog-body';
-  body.setAttribute('role', 'region');
-  body.setAttribute('aria-labelledby', 'footnote-dialog-heading');
   body.tabIndex = 0;
 
   root.append(header, body);
+  attachDialogFocusTrap(root);
 
   return {
     root,
