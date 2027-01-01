@@ -1036,14 +1036,15 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
     }
   });
 
-  test('reader checkboxes meet 24px minimum target size without overflow across mobile and compact viewports', async ({
+  test('reader checkboxes meet 24px minimum target size without overflow across desktop and compact viewports', async ({
     browser,
   }, testInfo) => {
     const viewports = [
-      { width: 360, height: 640, label: '360x640' },
-      { width: 360, height: 800, label: '360x800' },
-      { width: 640, height: 360, label: '640x360' },
-      { width: 320, height: 568, label: '320x568' },
+      { width: 1280, height: 720, label: '1280x720', compact: false },
+      { width: 360, height: 640, label: '360x640', compact: true },
+      { width: 360, height: 800, label: '360x800', compact: true },
+      { width: 640, height: 360, label: '640x360', compact: true },
+      { width: 320, height: 568, label: '320x568', compact: true },
     ] as const;
 
     const baseURL = testInfo.project.use.baseURL;
@@ -1134,17 +1135,25 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
         await toggleReadAloud(page);
         await expect(page.locator('#read-aloud-controls')).toBeVisible();
 
-        const barBox = await page.locator('.read-aloud-bar').boundingBox();
-        expect(barBox, `${vp.label} .read-aloud-bar boundingBox`).not.toBeNull();
-        expect(barBox!.height, `${vp.label} .read-aloud-bar height < 68px`).toBeLessThan(68);
+        if (vp.compact) {
+          const barBox = await page.locator('.read-aloud-bar').boundingBox();
+          expect(barBox, `${vp.label} .read-aloud-bar boundingBox`).not.toBeNull();
+          expect(barBox!.height, `${vp.label} .read-aloud-bar height < 68px`).toBeLessThan(68);
+        }
 
         await assertMinimumTargetSize('label.read-aloud-bar-checkbox');
         await assertMinimumTargetSize('input#read-aloud-announce-images');
         await assertNoHorizontalOverflow('read-aloud bar');
 
-        // 2. Settings -> AI tab checkboxes and labels
+        // 2. Settings -> Display tab checkbox and wrapping label
         await openReadingSettings(page);
         await expect(page.locator('#typography-panel')).toBeVisible();
+
+        await assertMinimumTargetSize('label[for="typography-keep-justified"]');
+        await assertMinimumTargetSize('input#typography-keep-justified');
+        await assertNoHorizontalOverflow('Display settings tab');
+
+        // 3. Settings -> AI tab checkboxes and labels
         await page.locator('#settings-tab-ai').click();
         await expect(page.locator('#settings-tabpanel-ai')).toBeVisible();
 
