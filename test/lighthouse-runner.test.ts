@@ -266,6 +266,25 @@ describe('scripts/lighthouse-run.mjs', () => {
       ]);
       expect(selectiveFail.passed).toBe(false);
       expect(selectiveFail.failures).toEqual(['Library screen performance: 94 < 95']);
+
+      // Even on a lucky run where open-book Performance >= 95, omitting 'performance' from
+      // assertCategories keeps lighthouse.performance.min95 deterministically at 0 so
+      // scores:check cannot flake with "1 improved over baseline 0".
+      const luckyOpenBookPerf = makeSummary({ libraryPerf: 100, openBookPerf: 98 });
+      expect(
+        buildLighthouseScoreMap(luckyOpenBookPerf, 95, [
+          'libraryPerformance',
+          'accessibility',
+          'bestPractices',
+          'pwa',
+        ]),
+      ).toEqual({
+        'lighthouse.performance.min95': { value: 0, better: 'higher' },
+        'lighthouse.libraryPerformance.min95': { value: 1, better: 'higher' },
+        'lighthouse.accessibility.min95': { value: 1, better: 'higher' },
+        'lighthouse.bestPractices.min95': { value: 1, better: 'higher' },
+        'lighthouse.pwa.min95': { value: 1, better: 'higher' },
+      });
     });
 
     it('treats missing, null, or NaN category scores as threshold failures (0)', () => {
@@ -425,7 +444,8 @@ describe('scripts/lighthouse-run.mjs', () => {
       expect(written['lighthouse.performance.min95']?.value).toBe(0);
 
       // Selective category assertions pass when unasserted performance is below 95,
-      // while still writing honest 0/1 values for all metrics.
+      // and keep unasserted lighthouse.performance.min95 deterministically at 0 even
+      // on a lucky >= 95 run while still reporting the true median in the Markdown report.
       const selective = await runLighthouse({
         assertMin: 95,
         assertCategories: ['libraryPerformance', 'accessibility', 'bestPractices', 'pwa'],
@@ -437,6 +457,27 @@ describe('scripts/lighthouse-run.mjs', () => {
       expect(selective.evaluation?.passed).toBe(true);
       expect(selective.scoreMap['lighthouse.performance.min95'].value).toBe(0);
       expect(selective.scoreMap['lighthouse.libraryPerformance.min95'].value).toBe(1);
+
+      const selectiveLucky = await runLighthouse({
+        assertMin: 95,
+        assertCategories: ['libraryPerformance', 'accessibility', 'bestPractices', 'pwa'],
+        scoreFile,
+        jsonReportPath,
+        mdReportPath,
+        auditRunner: async () => ({ summary: makeSummary({ libraryPerf: 100, openBookPerf: 97 }) }),
+      });
+      expect(selectiveLucky.evaluation?.passed).toBe(true);
+      expect(selectiveLucky.scoreMap['lighthouse.performance.min95'].value).toBe(0);
+      expect(selectiveLucky.scoreMap['lighthouse.libraryPerformance.min95'].value).toBe(1);
+      expect(selectiveLucky.summary.openBook.scores.performance).toBe(97);
+      const writtenLucky = JSON.parse(readFileSync(scoreFile, 'utf8')) as Record<
+        string,
+        { value: number; better: string }
+      >;
+      expect(writtenLucky['lighthouse.performance.min95']?.value).toBe(0);
+      expect(readFileSync(mdReportPath, 'utf8')).toContain(
+        '| Open book to reading screen (timespan) | 97 |',
+      );
 
       // Diagnostic mode (assertMin: null) succeeds even when a score is below 95
       const diagnostic = await runLighthouse({

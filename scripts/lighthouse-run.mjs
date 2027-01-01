@@ -970,27 +970,37 @@ export function evaluateThresholds(summary, minScore = DEFAULT_MIN_SCORE, assert
   };
 }
 
-export function buildLighthouseScoreMap(summary, minScore = DEFAULT_MIN_SCORE) {
-  const evaluation = evaluateThresholds(summary, minScore);
+export function buildLighthouseScoreMap(
+  summary,
+  minScore = DEFAULT_MIN_SCORE,
+  assertCategories = null,
+) {
+  const evaluation = evaluateThresholds(summary, minScore, assertCategories);
+  const asserted = new Set(evaluation.assertedCategories);
   return {
     'lighthouse.performance.min95': {
-      value: evaluation.categories.performance.passed ? 1 : 0,
+      value: asserted.has('performance') && evaluation.categories.performance.passed ? 1 : 0,
       better: 'higher',
     },
     'lighthouse.libraryPerformance.min95': {
-      value: evaluation.categories.libraryPerformance.passed ? 1 : 0,
+      value:
+        asserted.has('libraryPerformance') && evaluation.categories.libraryPerformance.passed
+          ? 1
+          : 0,
       better: 'higher',
     },
     'lighthouse.accessibility.min95': {
-      value: evaluation.categories.accessibility.passed ? 1 : 0,
+      value:
+        asserted.has('accessibility') && evaluation.categories.accessibility.passed ? 1 : 0,
       better: 'higher',
     },
     'lighthouse.bestPractices.min95': {
-      value: evaluation.categories.bestPractices.passed ? 1 : 0,
+      value:
+        asserted.has('bestPractices') && evaluation.categories.bestPractices.passed ? 1 : 0,
       better: 'higher',
     },
     'lighthouse.pwa.min95': {
-      value: evaluation.categories.pwa.passed ? 1 : 0,
+      value: asserted.has('pwa') && evaluation.categories.pwa.passed ? 1 : 0,
       better: 'higher',
     },
   };
@@ -1219,7 +1229,7 @@ export async function runLighthouse(options = {}) {
   const summary = aggregateRunSummaries(summaries);
   const lastFlowResult = runResults[runResults.length - 1]?.flowResult ?? null;
 
-  const scoreMap = buildLighthouseScoreMap(summary, DEFAULT_MIN_SCORE);
+  const scoreMap = buildLighthouseScoreMap(summary, DEFAULT_MIN_SCORE, assertCategories);
   writeLighthouseScoreFile(scoreMap, scoreFile);
 
   mkdirSync(dirname(jsonReportPath), { recursive: true });

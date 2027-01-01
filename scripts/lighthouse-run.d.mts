@@ -136,6 +136,7 @@ export function evaluateThresholds(
 export function buildLighthouseScoreMap(
   summary: LighthouseSummary,
   minScore?: number,
+  assertCategories?: LighthouseAssertCategory[] | null,
 ): LighthouseScoreMap;
 export function removeStaleScoreFile(scoreFile?: string): void;
 export function writeLighthouseScoreFile(
