@@ -146,11 +146,24 @@ test.describe('Docked non-modal footnote dialog', () => {
     await chapterFrame.locator('#ref1').click();
     await expect(dialog).toBeVisible();
     await expect(dialog).toHaveAttribute('role', 'dialog');
-    await expect(dialog).toHaveAttribute('aria-modal', 'false');
+    await expect(dialog).toHaveAttribute('aria-modal', 'true');
     await expect(dialog).toBeFocused();
+    await expect(dialog.getByRole('region')).toHaveCount(0);
     await expect(page.locator('#footnote-dialog-heading')).toHaveText('Footnote 1');
     await expect(page.locator('#footnote-go-to-button')).toBeHidden();
     await expect(page.locator('#section-indicator')).toHaveText('Section 1 of 2');
+
+    // Repeated Tab and Shift+Tab stay trapped inside #footnote-dialog (skipping hidden #footnote-go-to-button)
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#footnote-close-button')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#footnote-dialog-body')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#footnote-close-button')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('#footnote-dialog-body')).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('#footnote-close-button')).toBeFocused();
 
     // Allowlisted inline nodes rendered, back-link stripped
     const body = page.locator('#footnote-dialog-body');
@@ -216,6 +229,17 @@ test.describe('Docked non-modal footnote dialog', () => {
 
     const goToButton = page.getByRole('button', { name: 'Go to note' });
     await expect(goToButton).toBeVisible();
+
+    // Cross-chapter footnote includes #footnote-go-to-button in the trapped Tab cycle
+    await expect(dialog).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(page.locator('#footnote-dialog-body')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#footnote-go-to-button')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#footnote-close-button')).toBeFocused();
+    await page.keyboard.press('Tab');
+    await expect(page.locator('#footnote-dialog-body')).toBeFocused();
 
     // 2. Activating Go to note navigates to the endnotes section and closes the dialog
     await goToButton.click();
@@ -390,8 +414,9 @@ function createOverflowingFootnoteFixture(): Buffer {
     await expect(dialog).toBeFocused();
 
     await expect(body).toHaveAttribute('tabindex', '0');
-    await expect(body).toHaveAttribute('role', 'region');
-    await expect(body).toHaveAttribute('aria-labelledby', 'footnote-dialog-heading');
+    await expect(body).not.toHaveAttribute('role');
+    await expect(body).not.toHaveAttribute('aria-labelledby');
+    await expect(dialog.getByRole('region')).toHaveCount(0);
 
     const overflowMetrics = await body.evaluate((el) => ({
       scrollHeight: el.scrollHeight,
