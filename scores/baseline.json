@@ -48,35 +48,35 @@
     "better": "higher"
   },
   "pdnc.characterPrecision": {
-    "value": 0.380929,
+    "value": 0.381302,
     "better": "higher"
   },
   "pdnc.characterPrecision.dev": {
-    "value": 0.365556,
+    "value": 0.365759,
     "better": "higher"
   },
   "pdnc.characterPrecision.heldOut": {
-    "value": 0.493878,
+    "value": 0.495902,
     "better": "higher"
   },
   "pdnc.characterF1": {
-    "value": 0.491211,
+    "value": 0.491521,
     "better": "higher"
   },
   "pdnc.characterF1.dev": {
-    "value": 0.480011,
+    "value": 0.480186,
     "better": "higher"
   },
   "pdnc.characterF1.heldOut": {
-    "value": 0.564121,
+    "value": 0.565439,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.49855,
+    "value": 0.49872,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.508532,
+    "value": 0.508723,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {

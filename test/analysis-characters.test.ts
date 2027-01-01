@@ -2303,4 +2303,155 @@ describe('no-spoiler property for character discovery', () => {
     expect(missHalsteadFull).toBeDefined();
     expect(claraFull!.id).not.toBe(missHalsteadFull!.id);
   });
+
+  it('guards Mr. <Surname> and Miss <Surname> against merging into bare-first-name relatives when a same-gender promoted relative exists', () => {
+    const text = [
+      // Mr. guard: bare-first-name son + another promoted male relative
+      '"Wait for me," said Julian in the hallway.',
+      'Julian Mercer carried the satchel.',
+      'Julian Mercer checked the timetable.',
+      'Thomas Mercer inspected the carriage.',
+      'Thomas Mercer spoke to the driver.',
+      '"We leave at noon," said Mr. Mercer.',
+      'Mr. Mercer folded his coat.',
+      '',
+      // Positive control for Mr.: sole male with surname still merges
+      'Arthur Hale unlocked the study.',
+      'Arthur Hale read the letter.',
+      'Mrs. Hale poured tea.',
+      'Mrs. Hale set down the tray.',
+      '"That settles it," said Mr. Hale.',
+      '',
+      // Miss guard: bare-first-name daughter + another promoted unmarried female relative
+      '"Look at the garden," said Clara by the gate.',
+      'Clara Vance picked a rose.',
+      'Clara Vance walked toward the porch.',
+      'Evelyn Vance opened the ledger.',
+      'Evelyn Vance signed the receipt.',
+      '"Come inside," called Miss Vance.',
+      'Miss Vance closed the shutters.',
+      '',
+      // Positive control for Miss: sole unmarried female with surname still merges
+      'Beatrice Sterling painted the mural.',
+      'Beatrice Sterling cleaned the brush.',
+      'Mr. Sterling admired the canvas.',
+      'Mr. Sterling nodded slowly.',
+      '"It is finished," said Miss Sterling.',
+    ].join('\n');
+
+    const chars = discoverCharacters(text);
+
+    const julian = chars.find((c) => allNamesOf(c).has('julian mercer'));
+    const mrMercer = chars.find((c) => allNamesOf(c).has('mr. mercer'));
+    expect(julian).toBeDefined();
+    expect(mrMercer).toBeDefined();
+    expect(julian!.id).not.toBe(mrMercer!.id);
+
+    const arthur = chars.find((c) => allNamesOf(c).has('arthur hale'));
+    expect(arthur).toBeDefined();
+    expect(allNamesOf(arthur!).has('mr. hale')).toBe(true);
+
+    const clara = chars.find((c) => allNamesOf(c).has('clara vance'));
+    const missVance = chars.find((c) => allNamesOf(c).has('miss vance'));
+    expect(clara).toBeDefined();
+    expect(missVance).toBeDefined();
+    expect(clara!.id).not.toBe(missVance!.id);
+
+    const beatrice = chars.find((c) => allNamesOf(c).has('beatrice sterling'));
+    expect(beatrice).toBeDefined();
+    expect(allNamesOf(beatrice!).has('miss sterling')).toBe(true);
+  });
+
+  it('prevents an unpromoted Mrs. <Surname> cluster from absorbing a cross-scene untitled full name', () => {
+    const filler = 'The rain tapped steadily against the windowpanes while the clock ticked on. '.repeat(20);
+    const prefix = [
+      'Mrs. Bramwell stood near the hearth.',
+      filler,
+      'Hannah Bramwell arranged the books on the shelf.',
+      'Hannah Bramwell lit the candle.',
+    ].join('\n');
+    const prefixChars = discoverCharacters(prefix);
+    const hannahPrefix = prefixChars.find((c) => allNamesOf(c).has('hannah bramwell'));
+    expect(hannahPrefix).toBeDefined();
+    expect(allNamesOf(hannahPrefix!).has('mrs. bramwell')).toBe(false);
+
+    const fullText = [
+      prefix,
+      'Clara Bramwell opened the window.',
+      'Clara Bramwell dusted the mantle.',
+      '"Good night," said Mrs. Bramwell from the stairs.',
+      'Mrs. Bramwell closed the parlor door.',
+    ].join('\n');
+
+    const chars = discoverCharacters(fullText);
+
+    const mrsBramwell = chars.find((c) => allNamesOf(c).has('mrs. bramwell'));
+    const hannah = chars.find((c) => allNamesOf(c).has('hannah bramwell'));
+    expect(mrsBramwell).toBeDefined();
+    expect(hannah).toBeDefined();
+    expect(mrsBramwell!.id).not.toBe(hannah!.id);
+  });
+
+  it('classifies Sissy as a female diminutive of Cecilia and blocks merges with male-titled relatives', () => {
+    const text = [
+      '"Wait a moment," said Sissy Bramwell by the fence.',
+      'Sissy Bramwell held the basket.',
+      'Cecilia Bramwell smiled at the baker.',
+      '"Good morning," said Mr. Bramwell.',
+      'Mr. Bramwell tipped his hat.',
+    ].join('\n');
+
+    const chars = discoverCharacters(text);
+
+    const sissy = chars.find((c) => allNamesOf(c).has('sissy bramwell'));
+    const mrBramwell = chars.find((c) => allNamesOf(c).has('mr. bramwell'));
+    expect(sissy).toBeDefined();
+    expect(mrBramwell).toBeDefined();
+    expect(sissy!.id).not.toBe(mrBramwell!.id);
+    expect(allNamesOf(sissy!).has('cecilia bramwell')).toBe(true);
+  });
+
+  it('preserves strict no-spoiler prefix invariance for Mr., Miss, cross-scene Mrs., and Sissy guards', () => {
+    const filler = 'Leaves drifted across the stone courtyard in the autumn breeze. '.repeat(22);
+    const prefix = [
+      '"Bring the lantern," said Mrs. Bramwell.',
+      filler,
+      'Hannah Bramwell arranged the books.',
+      'Hannah Bramwell lit the candle.',
+      '"Wait," said Sissy Bramwell.',
+      'Sissy Bramwell smiled.',
+      '"Good evening," said Mr. Bramwell.',
+      'Mr. Bramwell closed the gate.',
+      '"Hold on," said Julian.',
+      'Julian Mercer walked inside.',
+      'Julian Mercer sat down.',
+      'Thomas Mercer followed.',
+      'Thomas Mercer spoke quietly.',
+      '"Not yet," said Mr. Mercer.',
+      'Mr. Mercer looked up.',
+    ].join('\n');
+    const later = [
+      '',
+      'Later, Mrs. Bramwell spoke with Hannah Bramwell and Cecilia Bramwell.',
+      'Mr. Mercer greeted Julian Mercer and Thomas Mercer.',
+    ].join('\n');
+
+    const before = discoverCharacters(prefix);
+    const full = discoverCharacters(prefix + later);
+    const after = discoverCharacters(prefix);
+
+    expect(after).toEqual(before);
+
+    const sissyFull = full.find((c) => allNamesOf(c).has('sissy bramwell'));
+    const mrBramwellFull = full.find((c) => allNamesOf(c).has('mr. bramwell'));
+    expect(sissyFull).toBeDefined();
+    expect(mrBramwellFull).toBeDefined();
+    expect(sissyFull!.id).not.toBe(mrBramwellFull!.id);
+
+    const julianFull = full.find((c) => allNamesOf(c).has('julian mercer'));
+    const mrMercerFull = full.find((c) => allNamesOf(c).has('mr. mercer'));
+    expect(julianFull).toBeDefined();
+    expect(mrMercerFull).toBeDefined();
+    expect(julianFull!.id).not.toBe(mrMercerFull!.id);
+  });
 });
