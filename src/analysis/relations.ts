@@ -972,27 +972,35 @@ export function extractCharacterRelations(
     }
 
     if (!pair.isDirectExplicit && firstSpokeOffsets !== undefined) {
-      const speakerFirstSpoke = firstSpokeOffsets.get(pair.speakerClusterIndex);
-      const addresseeFirstSpoke = firstSpokeOffsets.get(pair.addresseeClusterIndex);
-      if (speakerFirstSpoke === undefined || addresseeFirstSpoke === undefined) {
-        // Relax the high-confidence speaking gate for corroborated lexical-addressee pairs
-        // (>= 2 vocative or explicit-addressee turns) where both characters have causally
-        // spoken with non-low confidence.
-        if (
-          isLexicalAddr &&
-          lexicalAddrCount >= 2 &&
-          fallbackFirstSpokeOffsets !== undefined
-        ) {
-          const speakerNonLow = fallbackFirstSpokeOffsets.get(pair.speakerClusterIndex);
-          const addresseeNonLow = fallbackFirstSpokeOffsets.get(pair.addresseeClusterIndex);
-          if (speakerNonLow === undefined || addresseeNonLow === undefined) {
-            continue;
-          }
-          effectiveOffset = Math.max(effectiveOffset, speakerNonLow, addresseeNonLow);
-        } else {
+      // Relax the high-confidence speaking gate to `fallbackFirstSpokeOffsets` (`firstNonLowSpokeOffsets`)
+      // for corroborated lexical-addressee pairs (>= 2 vocative/explicit turns), verified-speaker
+      // explicit-addressee turns, or corroborated verified-speaker vocative pairs, while keeping
+      // co-speaking (`highCoSpeak`, `sceneCoSpeak`) and uncorroborated turns strictly gated on
+      // `firstSpokeOffsets`. Using `fallbackFirstSpokeOffsets` unconditionally when eligible ensures
+      // a future high-confidence turn cannot shift an earlier edge's `evidenceOffset` (no-spoiler
+      // prefix invariance).
+      const allowFallback =
+        fallbackFirstSpokeOffsets !== undefined &&
+        ((isLexicalAddr && lexicalAddrCount >= 2) ||
+          (pair.source === 'explicit' && pair.speakerVerified === true) ||
+          (pair.source === 'vocative' && pair.speakerVerified === true && totalCount >= 2));
+      if (allowFallback) {
+        const speakerNonLow =
+          fallbackFirstSpokeOffsets.get(pair.speakerClusterIndex) ??
+          firstSpokeOffsets.get(pair.speakerClusterIndex);
+        const addresseeNonLow =
+          fallbackFirstSpokeOffsets.get(pair.addresseeClusterIndex) ??
+          firstSpokeOffsets.get(pair.addresseeClusterIndex);
+        if (speakerNonLow === undefined || addresseeNonLow === undefined) {
           continue;
         }
+        effectiveOffset = Math.max(effectiveOffset, speakerNonLow, addresseeNonLow);
       } else {
+        const speakerFirstSpoke = firstSpokeOffsets.get(pair.speakerClusterIndex);
+        const addresseeFirstSpoke = firstSpokeOffsets.get(pair.addresseeClusterIndex);
+        if (speakerFirstSpoke === undefined || addresseeFirstSpoke === undefined) {
+          continue;
+        }
         effectiveOffset = Math.max(effectiveOffset, speakerFirstSpoke, addresseeFirstSpoke);
       }
     }

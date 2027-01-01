@@ -984,4 +984,165 @@ describe('turn-based talks-to edge builder and vocative/addressee merge', () => 
       }
     }
   });
+
+  it('recovers verified-speaker explicit and turn-corroborated vocative pairs via fallbackFirstSpokeOffsets while keeping co-speaking strictly gated on firstHighSpokeOffsets', () => {
+    const text = [
+      'Clara Vance, Julian Novak, Captain Orlov, Dr. Elena Reyes, and Inspector Hale gathered on deck.',
+      'Clara Vance unrolled the chart while Julian Novak, Captain Orlov, Dr. Elena Reyes, and Inspector Hale watched.',
+      'Clara Vance checked the compass while Julian Novak, Captain Orlov, Dr. Elena Reyes, and Inspector Hale listened.',
+    ].join('\n');
+
+    const charPass = analyzeCharactersPass(text);
+    const clara = findCharByName(charPass.characters, 'clara vance');
+    const julian = findCharByName(charPass.characters, 'julian novak');
+    const orlov = findCharByName(charPass.characters, 'captain orlov');
+    const elena = findCharByName(charPass.characters, 'dr. elena reyes');
+    const hale = findCharByName(charPass.characters, 'inspector hale');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+    expect(orlov).toBeDefined();
+    expect(elena).toBeDefined();
+    expect(hale).toBeDefined();
+
+    const claraIdx = charPass.clusters.findIndex((c) => c.id === clara!.id);
+    const julianIdx = charPass.clusters.findIndex((c) => c.id === julian!.id);
+    const orlovIdx = charPass.clusters.findIndex((c) => c.id === orlov!.id);
+    const elenaIdx = charPass.clusters.findIndex((c) => c.id === elena!.id);
+    const haleIdx = charPass.clusters.findIndex((c) => c.id === hale!.id);
+
+    // Only Clara has a high-confidence speaking offset; Julian, Orlov, and Elena only have
+    // medium-confidence speaking offsets (in fallbackFirstSpokeOffsets); Hale never spoke.
+    const firstHigh = new Map<number, number>([[claraIdx, 240]]);
+    const firstNonLow = new Map<number, number>([
+      [claraIdx, 240],
+      [julianIdx, 245],
+      [orlovIdx, 250],
+      [elenaIdx, 255],
+    ]);
+
+    const relations = extractCharacterRelations(
+      text,
+      charPass,
+      [
+        // 1. Verified-speaker explicit addressee toward medium-confidence speaker Julian -> admitted
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: julianIdx,
+          evidenceOffset: 260,
+          source: 'explicit',
+          speakerVerified: true,
+        },
+        // 2. Prior turn + verified-speaker vocative toward medium-confidence speaker Orlov -> admitted
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: orlovIdx,
+          evidenceOffset: 255,
+          source: 'turn',
+          speakerVerified: true,
+        },
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: orlovIdx,
+          evidenceOffset: 270,
+          source: 'vocative',
+          speakerVerified: true,
+        },
+        // 3. Co-speaking signals (highCoSpeak & sceneCoSpeak) toward medium-confidence speaker Elena -> strictly blocked
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: elenaIdx,
+          evidenceOffset: 265,
+          source: 'highCoSpeak',
+        },
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: elenaIdx,
+          evidenceOffset: 275,
+          source: 'sceneCoSpeak',
+        },
+        // 4. Verified-speaker explicit addressee toward non-speaker Inspector Hale -> still blocked
+        {
+          speakerClusterIndex: claraIdx,
+          addresseeClusterIndex: haleIdx,
+          evidenceOffset: 280,
+          source: 'explicit',
+          speakerVerified: true,
+        },
+      ],
+      firstHigh,
+      undefined,
+      firstNonLow,
+    );
+
+    const claraJulian = findRelation(relations, clara!.id, julian!.id, 'talks-to');
+    expect(claraJulian).toBeDefined();
+    expect(claraJulian!.evidenceOffset).toBe(260);
+
+    const claraOrlov = findRelation(relations, clara!.id, orlov!.id, 'talks-to');
+    expect(claraOrlov).toBeDefined();
+    expect(claraOrlov!.evidenceOffset).toBe(270);
+
+    expect(findRelation(relations, clara!.id, elena!.id, 'talks-to')).toBeUndefined();
+    expect(findRelation(relations, clara!.id, hale!.id, 'talks-to')).toBeUndefined();
+  });
+
+  it('preserves causal evidenceOffset when a medium-confidence addressee later gains a high-confidence speaking turn', () => {
+    const text = [
+      'Clara Vance and Julian Novak stood on the quiet pier.',
+      'Clara Vance checked the lantern while Julian Novak watched the harbor.',
+      'Clara Vance folded the chart while Julian Novak waited by the rail.',
+    ].join('\n');
+
+    const charPass = analyzeCharactersPass(text);
+    const clara = findCharByName(charPass.characters, 'clara vance');
+    const julian = findCharByName(charPass.characters, 'julian novak');
+    expect(clara).toBeDefined();
+    expect(julian).toBeDefined();
+
+    const claraIdx = charPass.clusters.findIndex((c) => c.id === clara!.id);
+    const julianIdx = charPass.clusters.findIndex((c) => c.id === julian!.id);
+
+    const pairs = [
+      {
+        speakerClusterIndex: claraIdx,
+        addresseeClusterIndex: julianIdx,
+        evidenceOffset: 160,
+        source: 'explicit' as const,
+        speakerVerified: true,
+      },
+    ];
+    const firstNonLow = new Map<number, number>([
+      [claraIdx, 140],
+      [julianIdx, 150],
+    ]);
+
+    // Prefix state: Julian has not yet spoken with high confidence
+    const prefixRelations = extractCharacterRelations(
+      text,
+      charPass,
+      pairs,
+      new Map<number, number>([[claraIdx, 140]]),
+      undefined,
+      firstNonLow,
+    );
+    // Full-text state: Julian later gains a high-confidence speaking turn at offset 180
+    const fullRelations = extractCharacterRelations(
+      text,
+      charPass,
+      pairs,
+      new Map<number, number>([
+        [claraIdx, 140],
+        [julianIdx, 180],
+      ]),
+      undefined,
+      firstNonLow,
+    );
+
+    const prefixEdge = findRelation(prefixRelations, clara!.id, julian!.id, 'talks-to');
+    const fullEdge = findRelation(fullRelations, clara!.id, julian!.id, 'talks-to');
+    expect(prefixEdge).toBeDefined();
+    expect(fullEdge).toBeDefined();
+    expect(prefixEdge!.evidenceOffset).toBe(160);
+    expect(fullEdge!.evidenceOffset).toBe(prefixEdge!.evidenceOffset);
+  });
 });
