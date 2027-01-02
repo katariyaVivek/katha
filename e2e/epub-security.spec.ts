@@ -1232,14 +1232,10 @@ test.describe('deeply nested XHTML and NAV anchor ingress resilience (SEC-03)', 
     offlineGuard.assertNoBlockedRequests();
   });
 
-  test('opens 15,000-level and 100-level nested NAV anchor EPUBs without RangeError and loads TOC cleanly', async ({
-    page,
-    offlineGuard,
-  }) => {
+  test('opens 15,000-level nested NAV anchor EPUB without RangeError', async ({ page, offlineGuard }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    // 1. 15,000-level nested NAV anchor: opens book without crashing or throwing RangeError
     await page.goto('/');
     await page.locator('#epub-file-input').setInputFiles({
       name: 'deeply-nested-nav-anchor.epub',
@@ -1248,13 +1244,22 @@ test.describe('deeply nested XHTML and NAV anchor ingress resilience (SEC-03)', 
     });
 
     await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
-    const chapterFrame1 = await waitForBlobChapterFrame(page, '#media');
-    expect(await chapterFrame1.evaluate(() => document.body.textContent ?? '')).toContain(
+    const chapterFrame = await waitForBlobChapterFrame(page, '#media');
+    expect(await chapterFrame.evaluate(() => document.body.textContent ?? '')).toContain(
       'Chapter content loaded safely.',
     );
     expect(pageErrors).toEqual([]);
+    offlineGuard.assertNoBlockedRequests();
+  });
 
-    // 2. 100-level nested NAV anchor (passes Chromium XML parser, exceeds NAV_LIMITS.maxDepth = 16):
+  test('opens 100-level nested NAV anchor EPUB without RangeError and loads TOC cleanly', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // 100-level nested NAV anchor (passes Chromium XML parser, exceeds NAV_LIMITS.maxDepth = 16):
     // parses NAV iteratively and renders both TOC labels cleanly
     await page.goto('/');
     await page.locator('#epub-file-input').setInputFiles({
@@ -1264,8 +1269,8 @@ test.describe('deeply nested XHTML and NAV anchor ingress resilience (SEC-03)', 
     });
 
     await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
-    const chapterFrame2 = await waitForBlobChapterFrame(page, '#media');
-    expect(await chapterFrame2.evaluate(() => document.body.textContent ?? '')).toContain(
+    const chapterFrame = await waitForBlobChapterFrame(page, '#media');
+    expect(await chapterFrame.evaluate(() => document.body.textContent ?? '')).toContain(
       'Chapter content loaded safely.',
     );
 
