@@ -2,6 +2,7 @@ import type { Frame, Page } from '@playwright/test';
 import { buildZipBuffer, ZIP_METHOD_DEFLATE, ZIP_METHOD_STORE } from '../test/security/zip-builder';
 import { A11Y_MODES, checkAccessibility } from './a11y';
 import { expect, installOfflineGuard, test } from './fixtures';
+import { selectReadingLayout } from './toolbar-helpers';
 
 function createFootnotesEpubFixture(): Buffer {
   const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
@@ -306,6 +307,78 @@ test.describe('Docked non-modal footnote dialog', () => {
     await page.getByRole('button', { name: 'Back to library' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Katha' })).toBeVisible();
     await expect(dialog).toBeHidden();
+  });
+
+  test('hides #reader-chrome-toggle and prevents overlap with #footnote-close-button in paginated mode at 1280x720', async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'notes-harbor-paginated.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createFootnotesEpubFixture(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Notes from the Harbor' })).toBeVisible();
+    await selectReadingLayout(page, 'paginated');
+    await expect(page.locator('foliate-paginator')).toHaveAttribute('flow', 'paginated');
+    const chapterFrame = await waitForChapterFrameWithText(page, 'The harbor bells rang softly');
+
+    const chromeToggle = page.locator('#reader-chrome-toggle');
+    const dialog = page.locator('#footnote-dialog');
+    const closeButton = page.locator('#footnote-close-button');
+
+    await expect(chromeToggle).toBeVisible();
+
+    // Open footnote dialog -> #reader-chrome-toggle must be hidden and must not overlap or intercept #footnote-close-button
+    await chapterFrame.locator('#ref1').click();
+    await expect(dialog).toBeVisible();
+    await expect(closeButton).toBeVisible();
+    await expect(chromeToggle).toBeHidden();
+
+    const overlapAndHitTest = await page.evaluate(() => {
+      const toggle = document.getElementById('reader-chrome-toggle');
+      const closeBtn = document.getElementById('footnote-close-button');
+      if (!toggle || !closeBtn) {
+        return { overlapArea: -1, hitId: null, hitInsideClose: false };
+      }
+      const tRect = toggle.getBoundingClientRect();
+      const cRect = closeBtn.getBoundingClientRect();
+      const overlapX = Math.max(0, Math.min(tRect.right, cRect.right) - Math.max(tRect.left, cRect.left));
+      const overlapY = Math.max(0, Math.min(tRect.bottom, cRect.bottom) - Math.max(tRect.top, cRect.top));
+      const centerX = cRect.left + cRect.width / 2;
+      const centerY = cRect.top + cRect.height / 2;
+      const hitEl = document.elementFromPoint(centerX, centerY);
+      return {
+        overlapArea: overlapX * overlapY,
+        hitId: hitEl?.id ?? null,
+        hitInsideClose: hitEl === closeBtn || closeBtn.contains(hitEl),
+      };
+    });
+    expect(overlapAndHitTest.overlapArea).toBe(0);
+    expect(overlapAndHitTest.hitInsideClose).toBe(true);
+
+    // Closing via Close button restores #reader-chrome-toggle visibility
+    await closeButton.click();
+    await expect(dialog).toBeHidden();
+    await expect(chromeToggle).toBeVisible();
+
+    // Re-open and close via Escape -> #reader-chrome-toggle restores cleanly
+    await chapterFrame.locator('#ref2').click();
+    await expect(dialog).toBeVisible();
+    await expect(chromeToggle).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(chromeToggle).toBeVisible();
+
+    // Re-open cross-chapter endnote and navigate via "Go to note" -> #reader-chrome-toggle restores cleanly
+    await chapterFrame.locator('#ref-en1').click();
+    await expect(dialog).toBeVisible();
+    await expect(chromeToggle).toBeHidden();
+    await page.getByRole('button', { name: 'Go to note' }).click();
+    await expect(dialog).toBeHidden();
+    await expect(chromeToggle).toBeVisible();
   });
 
 function createOverflowingFootnoteFixture(): Buffer {
