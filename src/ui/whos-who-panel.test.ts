@@ -1217,7 +1217,7 @@ describe("Who's who panel", () => {
   });
 
   it('wires unique aria-controls and synced aria-expanded on inline edit buttons and unique aria-labels on same-chapter illustrations', () => {
-    installStubDom();
+    const dom = installStubDom();
     const panel = createWhosWhoPanel({ onSelectAppearance: vi.fn() });
     panel.setHidden(false);
 
@@ -1292,11 +1292,32 @@ describe("Who's who panel", () => {
     descForm1.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
     expect(editDesc1.attributes['aria-expanded']).toBe('false');
 
-    // Open then cancelEditing resets aria-expanded
+    // Second activation collapses the open form and keeps focus on the disclosure button
     editName1.listeners.click?.[0]?.({});
-    editDesc1.listeners.click?.[0]?.({});
     expect(editName1.attributes['aria-expanded']).toBe('true');
+    expect(renameForm1.hidden).toBe(false);
+    editName1.listeners.click?.[0]?.({});
+    expect(editName1.attributes['aria-expanded']).toBe('false');
+    expect(renameForm1.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(editName1);
+
+    editDesc1.listeners.click?.[0]?.({});
     expect(editDesc1.attributes['aria-expanded']).toBe('true');
+    expect(descForm1.hidden).toBe(false);
+    editDesc1.listeners.click?.[0]?.({});
+    expect(editDesc1.attributes['aria-expanded']).toBe('false');
+    expect(descForm1.hidden).toBe(true);
+    expect(dom.getActiveElement()).toBe(editDesc1);
+
+    // Opening a sibling form closes the previously open form, and cancelEditing resets aria-expanded
+    editName1.listeners.click?.[0]?.({});
+    expect(editName1.attributes['aria-expanded']).toBe('true');
+    expect(renameForm1.hidden).toBe(false);
+    editDesc1.listeners.click?.[0]?.({});
+    expect(editName1.attributes['aria-expanded']).toBe('false');
+    expect(renameForm1.hidden).toBe(true);
+    expect(editDesc1.attributes['aria-expanded']).toBe('true');
+    expect(descForm1.hidden).toBe(false);
     expect(panel.cancelEditing({ restoreFocus: true })).toBe(true);
     expect(editName1.attributes['aria-expanded']).toBe('false');
     expect(editDesc1.attributes['aria-expanded']).toBe('false');
@@ -2588,42 +2609,56 @@ describe("Who's who panel", () => {
 
     const editNameBtn = findBtn('Edit name for Clara Vance');
     const editDescBtn = findBtn('Edit description for Clara Vance');
-    editNameBtn.listeners.click?.[0]?.({});
-    editDescBtn.listeners.click?.[0]?.({});
-
     const renameForm = findElementsByTag(listEl, 'FORM').find((f) => f.id.includes('rename-form'))!;
     const renameInput = findElementsByTag(renameForm, 'INPUT')[0]! as StubElement & { value: string };
     const renameError = findElementsByTag(renameForm, 'P').find((p) => p.attributes['role'] === 'alert')!;
     const descForm = findElementsByTag(listEl, 'FORM').find((f) => f.id.includes('desc-form'))!;
     const descInput = findElementsByTag(descForm, 'INPUT')[0]! as StubElement & { value: string };
     const descError = findElementsByTag(descForm, 'P').find((p) => p.attributes['role'] === 'alert')!;
+    const rootEl = panel.root as unknown as StubElement;
+    const mapTabBtn = findElementsByTag(rootEl, 'BUTTON').find((b) => b.id === 'whos-who-tab-map')!;
 
+    // 1. Open rename form with validation error; setActiveTab('list') keeps it open; switching to Map closes and clears it
+    editNameBtn.listeners.click?.[0]?.({});
     renameInput.value = '   ';
     renameForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
-    descInput.value = '';
-    descForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
     expect(renameInput.attributes['aria-invalid']).toBe('true');
-    expect(descInput.attributes['aria-invalid']).toBe('true');
 
     // Calling setActiveTab('list') while already on List must NOT dismiss active editors
     panel.setActiveTab('list');
     expect(renameForm.hidden).toBe(false);
-    expect(descForm.hidden).toBe(false);
     expect(panel.isEditing()).toBe(true);
 
-    // Switching to Map tab closes both forms, resets aria-expanded, clears errors, and does not move focus
-    const rootEl = panel.root as unknown as StubElement;
-    const mapTabBtn = findElementsByTag(rootEl, 'BUTTON').find((b) => b.id === 'whos-who-tab-map')!;
+    // Switching to Map tab closes the form, resets aria-expanded, clears errors, and does not move focus
     mapTabBtn.focus();
     panel.setActiveTab('map');
 
     expect(renameForm.hidden).toBe(true);
-    expect(descForm.hidden).toBe(true);
     expect(editNameBtn.attributes['aria-expanded']).toBe('false');
-    expect(editDescBtn.attributes['aria-expanded']).toBe('false');
     expect(renameError.hidden).toBe(true);
     expect(renameInput.attributes['aria-invalid']).toBeUndefined();
     expect(renameInput.attributes['aria-describedby']).toBeUndefined();
+    expect(dom.getActiveElement()).toBe(mapTabBtn);
+
+    // 2. Return to List tab, open description form with validation error, and verify switching to Map closes and clears it
+    panel.setActiveTab('list');
+    expect(panel.isEditing()).toBe(false);
+    expect(renameForm.hidden).toBe(true);
+
+    editDescBtn.listeners.click?.[0]?.({});
+    descInput.value = '';
+    descForm.listeners.submit?.[0]?.({ preventDefault: vi.fn() });
+    expect(descInput.attributes['aria-invalid']).toBe('true');
+
+    panel.setActiveTab('list');
+    expect(descForm.hidden).toBe(false);
+    expect(panel.isEditing()).toBe(true);
+
+    mapTabBtn.focus();
+    panel.setActiveTab('map');
+
+    expect(descForm.hidden).toBe(true);
+    expect(editDescBtn.attributes['aria-expanded']).toBe('false');
     expect(descError.hidden).toBe(true);
     expect(descInput.attributes['aria-invalid']).toBeUndefined();
     expect(descInput.attributes['aria-describedby']).toBeUndefined();
