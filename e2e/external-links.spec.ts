@@ -250,15 +250,23 @@ test.describe('External link confirmation dialog', () => {
     expect(await urlText.locator('img').count()).toBe(0);
     await expect(urlText).toHaveText('https://example.org/search?q=<img%20src=x%20onerror=alert(1)>');
 
-    // 8. Switching chapters automatically closes the open confirmation dialog
+    // 8. Background controls are inert while confirmation dialog is open, then work cleanly after Escape
+    await expect(page.locator('.reader-toolbar')).toHaveAttribute('inert', '');
+    await expect(page.locator('.reader-footer')).toHaveAttribute('inert', '');
+    await expect(page.locator('.reader-body')).toHaveAttribute('inert', '');
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await expect(page.locator('.reader-toolbar')).not.toHaveAttribute('inert');
     await page.locator('#next-section').click();
     await expect(dialog).toBeHidden();
 
-    // 9. Returning to library automatically closes an open confirmation dialog
+    // 9. Returning to library works cleanly after dismissing a confirmation dialog
     await page.locator('#prev-section').click();
     const ch1Again = await waitForChapterFrame(page, '#web-link');
     await ch1Again.locator('#web-link').click();
     await expect(dialog).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
     await page.locator('#back-to-library').click();
     await expect(dialog).toBeHidden();
 

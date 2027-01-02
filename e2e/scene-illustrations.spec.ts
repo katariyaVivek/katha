@@ -1665,21 +1665,25 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
       await expect(list).toContainText(ch1Alt);
       await expect(list).toContainText(ch2Alt);
 
-      // Open the Chapter 2 illustration dialog, then navigate back to Chapter 1 -> dialog closes with valid focus restoration
+      // Open the Chapter 2 illustration dialog -> background is inert; Escape closes and restores focus before navigating back
       await list
         .locator('.whos-who-illustrations-item', { hasText: ch2Alt })
         .getByRole('button', { name: 'View' })
         .click();
       await expect(dialog).toBeVisible();
+      await expect(page.locator('.reader-footer')).toHaveAttribute('inert', '');
 
-      // 3. Navigate back to Chapter 1 -> future dialog closes, Chapter 2 illustration is hidden, Chapter 1 remains visible, IndexedDB intact
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      await expect(page.locator('.reader-footer')).not.toHaveAttribute('inert');
+      const activeTagAfterClose = await page.evaluate(() => document.activeElement?.tagName ?? '');
+      expect(activeTagAfterClose).not.toBe('BODY');
+
+      // 3. Navigate back to Chapter 1 -> Chapter 2 illustration is hidden, Chapter 1 remains visible, IndexedDB intact
       await page.getByRole('button', { name: 'Previous section' }).click();
       await waitForChapterFrameWithText(page, 'Captain Rowan stood at the weathered stone pier');
 
       await expect(dialog).toBeHidden();
-      await expect(page.locator('#status-region')).toContainText(/closed scene illustration/i);
-      const activeTagAfterClose = await page.evaluate(() => document.activeElement?.tagName ?? '');
-      expect(activeTagAfterClose).not.toBe('BODY');
       await expect(list).toContainText(ch1Alt);
       await expect(list).not.toContainText(ch2Alt);
       await expect(list).not.toContainText(CHAPTER_2_SPOILER);
@@ -1809,10 +1813,20 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     await expect(illustrationDialog).toBeVisible();
     await expect(footnoteDialog).toBeHidden();
 
-    // Activate a footnote link while the illustration dialog is open
+    // Background siblings are inert while #illustration-dialog is open
+    await expect(page.locator('.reader-body')).toHaveAttribute('inert', '');
+    await expect(page.locator('.reader-toolbar')).toHaveAttribute('inert', '');
+
+    // Closing #illustration-dialog via Escape restores background interactivity and focus
+    await page.keyboard.press('Escape');
+    await expect(illustrationDialog).toBeHidden();
+    await expect(page.locator('.reader-body')).not.toHaveAttribute('inert');
+    await expect(page.locator('.reader-toolbar')).not.toHaveAttribute('inert');
+
+    // Now activating a footnote link opens #footnote-dialog cleanly
     await chapterFrame.locator('#ref1').click();
 
-    // Only the footnote dialog should be visible; the illustration dialog must close
+    // Only the footnote dialog should be visible; the illustration dialog remains hidden
     await expect(footnoteDialog).toBeVisible();
     await expect(illustrationDialog).toBeHidden();
     await expect(footnoteDialog).toBeFocused();
