@@ -342,15 +342,24 @@ test.describe('hostile EPUB defense-in-depth security (SEC-01, SEC-02, SEC-05)',
 
       // Click links and buttons inside javascript-link fixture to verify neutralized handlers
       if (fixture.clickInteractiveElements) {
+        const openModal = page.locator('[role="dialog"][aria-modal="true"]:visible');
+        const dismissOpenModal = async () => {
+          if ((await openModal.count()) > 0) {
+            await page.keyboard.press('Escape');
+            await expect(openModal).toHaveCount(0);
+          }
+        };
         const links = chapterFrame.locator('a');
         const linkCount = await links.count();
         for (let i = 0; i < linkCount; i++) {
           await links.nth(i).click();
+          await dismissOpenModal();
         }
         const buttons = chapterFrame.locator('button');
         const buttonCount = await buttons.count();
         for (let i = 0; i < buttonCount; i++) {
           await buttons.nth(i).click();
+          await dismissOpenModal();
         }
       }
 
