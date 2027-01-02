@@ -1275,6 +1275,7 @@ function parseExplicitTagFromItems(
     let subjPronoun: 'he' | 'she' | 'i' | null = null;
     let demoSubj: { readonly pronoun: 'he' | 'she'; readonly end: number; readonly clusterIndex?: number; readonly headNoun?: string } | null = null;
     let commaDepth = 0;
+    let seenRelativeWho = false;
 
     for (let j = vIdx - 1; j >= 0; j -= 1) {
       const cur = items[j]!;
@@ -1291,7 +1292,19 @@ function parseExplicitTagFromItems(
       if (cur.kind === 'speechVerb') {
         break;
       }
-      if (isSubjectEligibleMention(cur, j, items, clusters, windowEnd)) {
+      // Relative pronoun "who" takes the immediately preceding NP as its antecedent even when
+      // that NP is a prepositional object in the matrix clause ("glanced at Clara, who said,").
+      if (cur.kind === 'word' && cur.lower === 'who') {
+        seenRelativeWho = true;
+        continue;
+      }
+      if (
+        isSubjectEligibleMention(cur, j, items, clusters, windowEnd) ||
+        (seenRelativeWho &&
+          cur.kind === 'mention' &&
+          !cur.isPossessive &&
+          getCausalClusterState(clusters, cur.clusterIndex, windowEnd) !== null)
+      ) {
         const mentionItem = cur as Extract<ClauseItem, { kind: 'mention' }>;
         const causalState = getCausalClusterState(clusters, mentionItem.clusterIndex, windowEnd);
         if (causalState !== null && causalState.isDemographicRole && !hasDemographicPostModifier(items, j)) {
@@ -1319,7 +1332,7 @@ function parseExplicitTagFromItems(
         demoSubj === null &&
         getCausalClusterState(clusters, cur.clusterIndex, windowEnd) === null &&
         !hasDemographicPostModifier(items, j) &&
-        !isPrecededByBlockingPrep(items, j)
+        (seenRelativeWho || !isPrecededByBlockingPrep(items, j))
       ) {
         const demoPronoun = matchDemographicText(text.slice(cur.start, cur.end));
         if (demoPronoun !== null) {
@@ -1332,7 +1345,7 @@ function parseExplicitTagFromItems(
       }
       if (cur.kind === 'word' && demoSubj === null) {
         const demo = matchDemographicBackward(items, j);
-        if (demo !== null && !isPrecededByBlockingPrep(items, demo.startIdx)) {
+        if (demo !== null && (seenRelativeWho || !isPrecededByBlockingPrep(items, demo.startIdx))) {
           demoSubj = { pronoun: demo.pronoun, end: demo.end };
         }
       }
