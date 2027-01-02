@@ -47,12 +47,30 @@ function collapseInlineText(raw: string): string {
   return raw.replace(/\s+/g, ' ').trim();
 }
 
+function escapeMarkdownText(text: string): string {
+  return text
+    .replace(/[\\[\]!`*_~]/g, '\\$&')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
+function escapeInlineText(raw: string): string {
+  return escapeMarkdownText(collapseInlineText(raw));
+}
+
 function normalizeLineEndings(raw: string): string {
   return raw.replace(/\r\n?/g, '\n');
 }
 
+function escapeMarkdownMultiline(text: string): string {
+  return normalizeLineEndings(text)
+    .split('\n')
+    .map((line) => escapeMarkdownText(line))
+    .join('\n');
+}
+
 function formatBlockquote(text: string): string {
-  const normalized = normalizeLineEndings(text).trim();
+  const normalized = escapeMarkdownMultiline(text).trim();
   if (normalized.length === 0) {
     return '>';
   }
@@ -88,9 +106,9 @@ export function buildAnnotationsFilename(title: string): string {
  * Formats a book's bookmarks, highlights, and notes into deterministic UTF-8 Markdown.
  */
 export function formatAnnotationsMarkdown(input: ExportAnnotationsInput): string {
-  const safeTitle = collapseInlineText(input.title) || FALLBACK_BOOK_TITLE;
+  const safeTitle = escapeInlineText(input.title) || FALLBACK_BOOK_TITLE;
   const safeAuthors = (input.authors ?? [])
-    .map((author) => collapseInlineText(author))
+    .map((author) => escapeInlineText(author))
     .filter((author) => author.length > 0);
   const exportedDate = formatExportDate(input.exportedAt);
 
@@ -113,8 +131,8 @@ export function formatAnnotationsMarkdown(input: ExportAnnotationsInput): string
   if (sortedBookmarks.length > 0) {
     lines.push('', '## Bookmarks', '');
     for (const bookmark of sortedBookmarks) {
-      const sectionTitle = collapseInlineText(bookmark.sectionTitle) || FALLBACK_SECTION_TITLE;
-      const snippet = collapseInlineText(bookmark.snippet);
+      const sectionTitle = escapeInlineText(bookmark.sectionTitle) || FALLBACK_SECTION_TITLE;
+      const snippet = escapeInlineText(bookmark.snippet);
       if (snippet.length > 0) {
         lines.push(`- **${sectionTitle}** — ${snippet}`);
       } else {
@@ -126,10 +144,10 @@ export function formatAnnotationsMarkdown(input: ExportAnnotationsInput): string
   if (sortedHighlights.length > 0) {
     lines.push('', '## Highlights');
     for (const highlight of sortedHighlights) {
-      const sectionTitle = collapseInlineText(highlight.sectionTitle) || FALLBACK_SECTION_TITLE;
+      const sectionTitle = escapeInlineText(highlight.sectionTitle) || FALLBACK_SECTION_TITLE;
       lines.push('', `### ${sectionTitle}`, '', formatBlockquote(highlight.text));
 
-      const normalizedNote = normalizeLineEndings(highlight.note).trim();
+      const normalizedNote = escapeMarkdownMultiline(highlight.note).trim();
       if (normalizedNote.length > 0) {
         if (normalizedNote.includes('\n')) {
           lines.push('', '**Note:**', normalizedNote);

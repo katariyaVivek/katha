@@ -153,12 +153,65 @@ describe('annotations-export', () => {
         ],
       });
 
-      expect(md).toContain('# Collected <Essays> & "Notes" Second Line');
+      expect(md).toContain('# Collected &lt;Essays&gt; & "Notes" Second Line');
       expect(md).toContain('- **Authors:** Ada Lovelace, Charles Babbage');
       expect(md).toContain('- **Exported:** 2026-05-01');
-      expect(md).toContain('- **Part 1: <Intro> & Notes** — Contains *asterisks*, `backticks`, & <script>alert(1)</script>');
+      expect(md).toContain(
+        '- **Part 1: &lt;Intro&gt; & Notes** — Contains \\*asterisks\\*, \\`backticks\\`, & &lt;script&gt;alert(1)&lt;/script&gt;',
+      );
+      expect(md).toContain('### Part 1: &lt;Intro&gt;');
       expect(md).toContain('> First line of quote\n>\n> Second line of quote');
       expect(md).toContain('**Note:**\nLine one of note\nLine two of note\n\n- Bullet item');
+      expect(md).not.toContain('<script>');
+    });
+
+    it('escapes tracking images, malicious Markdown links, raw HTML tags, and Markdown syntax across all fields', () => {
+      const md = formatAnnotationsMarkdown({
+        title: '![track](https://evil.example/title.png) <img src="https://evil.example/t.gif" onerror="alert(1)">',
+        authors: ['[Evil Author](javascript:alert(1))', 'A_B ~C~ \\*D\\*'],
+        exportedAt: new Date('2026-06-15T00:00:00Z'),
+        bookmarks: [
+          makeBookmark({
+            sectionTitle: 'Chapter [1](https://evil.example/ch1) <https://evil.example/auto>',
+            snippet: '![pixel](https://evil.example/p.png) _italic_ ~strike~ \\`code\\`',
+          }),
+        ],
+        highlights: [
+          makeHighlight({
+            sectionTitle: 'Section <img src=x onerror=alert(1)> !important',
+            text: 'Line 1 with ![img](https://evil.example/q.png) & [link](https://evil.example)\r\n\r\nLine 2 with <img src="https://evil.example/a.png"> and \\*literal\\*',
+            note: 'Note line 1: [click](javascript:alert(1)) & <script>alert(1)</script>\r\nNote line 2: ![beacon](https://evil.example/n.png) _em_ ~del~ `code`',
+          }),
+        ],
+      });
+
+      expect(md).toContain(
+        '# \\!\\[track\\](https://evil.example/title.png) &lt;img src="https://evil.example/t.gif" onerror="alert(1)"&gt;',
+      );
+      expect(md).toContain(
+        '- **Authors:** \\[Evil Author\\](javascript:alert(1)), A\\_B \\~C\\~ \\\\\\*D\\\\\\*',
+      );
+      expect(md).toContain(
+        '- **Chapter \\[1\\](https://evil.example/ch1) &lt;https://evil.example/auto&gt;** — \\!\\[pixel\\](https://evil.example/p.png) \\_italic\\_ \\~strike\\~ \\\\\\`code\\\\\\`',
+      );
+      expect(md).toContain('### Section &lt;img src=x onerror=alert(1)&gt; \\!important');
+      expect(md).toContain(
+        [
+          '> Line 1 with \\!\\[img\\](https://evil.example/q.png) & \\[link\\](https://evil.example)',
+          '>',
+          '> Line 2 with &lt;img src="https://evil.example/a.png"&gt; and \\\\\\*literal\\\\\\*',
+        ].join('\n'),
+      );
+      expect(md).toContain(
+        [
+          '**Note:**',
+          'Note line 1: \\[click\\](javascript:alert(1)) & &lt;script&gt;alert(1)&lt;/script&gt;',
+          'Note line 2: \\!\\[beacon\\](https://evil.example/n.png) \\_em\\_ \\~del\\~ \\`code\\`',
+        ].join('\n'),
+      );
+      expect(md).not.toContain('<img');
+      expect(md).not.toContain('<script>');
+      expect(md).not.toContain('<https://');
     });
 
     it('sorts bookmarks and highlights deterministically by sectionIndex, characterOffset, createdAt, and id without mutating inputs', () => {
