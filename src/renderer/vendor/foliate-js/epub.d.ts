@@ -136,6 +136,55 @@ export function parseNCX(
   limits?: FoliateNavLimits,
 ): FoliateNcxResult;
 
+export interface FoliateManifestItem {
+  id?: string;
+  href: string;
+  mediaType: string;
+  properties?: string[];
+  fallback?: string;
+  mediaOverlay?: string;
+}
+
+export interface FoliateLoaderResources {
+  manifest: FoliateManifestItem[];
+  getItemByHref?: (href: string) => FoliateManifestItem | undefined;
+  resolveFallback?: (
+    item: FoliateManifestItem,
+    isSupported: (candidate: FoliateManifestItem) => boolean,
+  ) => FoliateManifestItem | null | undefined;
+}
+
+export interface FoliateResourceLoaderOptions {
+  loadText: (name: string) => Promise<string | null>;
+  loadBlob: (name: string, type?: string) => Promise<Blob | null>;
+  resources: FoliateLoaderResources;
+}
+
+export class Loader {
+  eventTarget: EventTarget;
+  loadText: (name: string) => Promise<string | null>;
+  loadBlob: (name: string, type?: string) => Promise<Blob | null>;
+  resources: FoliateLoaderResources;
+  manifest: FoliateManifestItem[];
+  assets: FoliateManifestItem[];
+  constructor(options: FoliateResourceLoaderOptions);
+  createURL(
+    href: string,
+    data: BlobPart | Promise<BlobPart | null> | null,
+    type: string,
+    parent?: string,
+  ): Promise<string>;
+  ref(href: string, parent?: string): string | undefined;
+  unref(href: string): void;
+  loadItem(item: FoliateManifestItem | null | undefined, parents?: string[]): Promise<string | null>;
+  loadHref(href: string, base: string, parents?: string[]): Promise<string | null>;
+  loadReplaced(item: FoliateManifestItem, parents?: string[]): Promise<string | null>;
+  replaceCSS(str: string, href: string, parents?: string[]): Promise<string>;
+  replaceString(str: string, href: string, parents?: string[]): Promise<string>;
+  unloadItem(item: FoliateManifestItem | null | undefined): void;
+  destroy(): void;
+}
+
 export class EPUB {
   constructor(loader: FoliateLoader);
   init(): Promise<EPUB>;
