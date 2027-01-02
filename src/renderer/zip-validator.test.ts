@@ -27,6 +27,7 @@ import {
   createOversizedShadowedSpineTocNcxEpub,
   createOversizedSmilMediaTypeEpub,
   createPathTraversalEpub,
+  createPathTraversalWithLargePayloadsEpub,
   createPercentEncodedOpfPathEpub,
   createQuotedGtXmlAttributeEpub,
   createSpacePaddedOpfAbsoluteHrefEpub,
@@ -368,7 +369,7 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
       {
         name: 'OEBPS/later.bin',
         data: Buffer.alloc(128 * 1024, 0x42),
-        method: ZIP_METHOD_DEFLATE,
+        method: ZIP_METHOD_STORE,
       },
     ]);
     const overDeclaredRes = await validateEpubArchive(overDeclaredZip);
@@ -1539,6 +1540,188 @@ describe('browser-side ZIP pre-validator (Layer 1: SEC-03 & SEC-04)', () => {
       expect(nullRootViolations).toEqual([]);
       expect(opfWildcardCalls).toBe(0);
       expect(opfElementVisits).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('short-circuits before inflating any entry on header violations and declared total uncompressed size overrides', async () => {
+    const OriginalDecompressionStream = globalThis.DecompressionStream;
+    let decompressionCalls = 0;
+    vi.stubGlobal(
+      'DecompressionStream',
+      class CountingDecompressionStream extends OriginalDecompressionStream {
+        constructor(format: CompressionFormat) {
+          super(format);
+          decompressionCalls += 1;
+        }
+      },
+    );
+
+    try {
+      // 1. Path traversal paired with multi-megabyte valid DEFLATE payloads must inflate 0 bytes
+      decompressionCalls = 0;
+      const traversalRes = await validateEpubArchive(createPathTraversalWithLargePayloadsEpub());
+      expect(traversalRes.ok).toBe(false);
+      expect(traversalRes.entries).toBeUndefined();
+      expect(traversalRes.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
+      expect(traversalRes.summary.uncompressedBytes).toBe(0);
+      expect(decompressionCalls).toBe(0);
+
+      // 2. Duplicate normalized entry paired with large DEFLATE payloads must inflate 0 bytes
+      const largePayload = Buffer.alloc(512 * 1024);
+      let state = 0x51a7c0de;
+      for (let i = 0; i < largePayload.length; i += 64) {
+        state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+        largePayload[i] = state & 0xff;
+        largePayload[i + 1] = (state >>> 8) & 0xff;
+        largePayload[i + 2] = (state >>> 16) & 0xff;
+        largePayload[i + 3] = (state >>> 24) & 0xff;
+      }
+      const duplicateWithLargePayload = buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'OEBPS/dup.txt', data: 'first', method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/./dup.txt', data: 'second', method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/large-0.bin', data: largePayload, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/large-1.bin', data: largePayload, method: ZIP_METHOD_DEFLATE },
+      ]);
+      decompressionCalls = 0;
+      const duplicateRes = await validateEpubArchive(duplicateWithLargePayload);
+      expect(duplicateRes.ok).toBe(false);
+      expect(duplicateRes.entries).toBeUndefined();
+      expect(duplicateRes.violations.some((v) => v.code === 'DUPLICATE_ENTRY')).toBe(true);
+      expect(duplicateRes.summary.uncompressedBytes).toBe(0);
+      expect(decompressionCalls).toBe(0);
+
+      // 3. Declared total uncompressed size exceeding maxUncompressedBytes must fail before inflation
+      const multiEntryDeclaredOverLimit = buildZipBuffer([
+        { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+        { name: 'OEBPS/chunk-0.bin', data: largePayload, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chunk-1.bin', data: largePayload, method: ZIP_METHOD_DEFLATE },
+        { name: 'OEBPS/chunk-2.bin', data: largePayload, method: ZIP_METHOD_DEFLATE },
+      ]);
+      decompressionCalls = 0;
+      const declaredTotalRes = await validateEpubArchive(multiEntryDeclaredOverLimit, {
+        maxUncompressedBytes: 1024 * 1024,
+      });
+      expect(declaredTotalRes.ok).toBe(false);
+      expect(declaredTotalRes.entries).toBeUndefined();
+      expect(declaredTotalRes.violations).toHaveLength(1);
+      expect(declaredTotalRes.violations[0]?.code).toBe('MAX_UNCOMPRESSED_BYTES_EXCEEDED');
+      expect(declaredTotalRes.summary.uncompressedBytes).toBe(0);
+      expect(decompressionCalls).toBe(0);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('aborts inflation early and skips later batches on UNSUPPORTED_COMPRESSION_METHOD, CRC32_MISMATCH, and corrupt DEFLATE MALFORMED_ARCHIVE', async () => {
+    const OriginalDecompressionStream = globalThis.DecompressionStream;
+    let decompressionCalls = 0;
+    vi.stubGlobal(
+      'DecompressionStream',
+      class CountingDecompressionStream extends OriginalDecompressionStream {
+        constructor(format: CompressionFormat) {
+          super(format);
+          decompressionCalls += 1;
+        }
+      },
+    );
+
+    const laterBatchPayload = Buffer.alloc(128 * 1024);
+    let state = 0x2468ace1;
+    for (let i = 0; i < laterBatchPayload.length; i += 64) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      laterBatchPayload[i] = state & 0xff;
+      laterBatchPayload[i + 1] = (state >>> 8) & 0xff;
+      laterBatchPayload[i + 2] = (state >>> 16) & 0xff;
+      laterBatchPayload[i + 3] = (state >>> 24) & 0xff;
+    }
+
+    // Fill the remainder of batch 1 (INFLATE_BATCH_SIZE = 8) with tiny STORE entries so
+    // the large DEFLATE entries land strictly in batch 2+.
+    const fillerBatch1Entries = Array.from({ length: 7 }, (_, i) => ({
+      name: `OEBPS/pad-${i}.txt`,
+      data: 'ok',
+      method: ZIP_METHOD_STORE as typeof ZIP_METHOD_STORE,
+    }));
+    const laterBatchEntries = Array.from({ length: 4 }, (_, i) => ({
+      name: `OEBPS/later-batch-${i}.bin`,
+      data: laterBatchPayload,
+      method: ZIP_METHOD_DEFLATE as typeof ZIP_METHOD_DEFLATE,
+    }));
+
+    try {
+      // 1. UNSUPPORTED_COMPRESSION_METHOD in batch 1 skips remaining batch entries and all later batches
+      const unsupportedMethodZip = buildZipBuffer([
+        {
+          name: 'OEBPS/bzip2.bin',
+          data: 'unsupported-payload',
+          method: 12 as unknown as typeof ZIP_METHOD_STORE,
+        },
+        ...fillerBatch1Entries,
+        ...laterBatchEntries,
+      ]);
+      decompressionCalls = 0;
+      const unsupportedRes = await validateEpubArchive(unsupportedMethodZip);
+      expect(unsupportedRes.ok).toBe(false);
+      expect(unsupportedRes.entries).toBeUndefined();
+      expect(unsupportedRes.violations).toHaveLength(1);
+      expect(unsupportedRes.violations[0]?.code).toBe('UNSUPPORTED_COMPRESSION_METHOD');
+      expect(unsupportedRes.summary.uncompressedBytes).toBe(0);
+      expect(decompressionCalls).toBe(0);
+
+      // 2. CRC32_MISMATCH in batch 1 aborts immediately and skips later batches
+      const badCrcPayload = 'corrupted-crc-entry';
+      const badCrcZip = buildZipBuffer([
+        {
+          name: 'OEBPS/bad-crc.txt',
+          data: badCrcPayload,
+          method: ZIP_METHOD_STORE,
+          crc32Override: 0xdeadbeef,
+        },
+        ...fillerBatch1Entries,
+        ...laterBatchEntries,
+      ]);
+      decompressionCalls = 0;
+      const badCrcRes = await validateEpubArchive(badCrcZip);
+      expect(badCrcRes.ok).toBe(false);
+      expect(badCrcRes.entries).toBeUndefined();
+      expect(badCrcRes.violations).toHaveLength(1);
+      expect(badCrcRes.violations[0]?.code).toBe('CRC32_MISMATCH');
+      expect(badCrcRes.summary.uncompressedBytes).toBe(badCrcPayload.length);
+      expect(decompressionCalls).toBe(0);
+
+      // 3. Corrupt DEFLATE stream (MALFORMED_ARCHIVE) in batch 1 aborts immediately and skips later batches
+      const corruptEntryName = 'OEBPS/corrupt.bin';
+      const corruptDeflateZip = Buffer.from(
+        buildZipBuffer([
+          {
+            name: corruptEntryName,
+            data: 'corrupt-deflate-stream-payload-0123456789',
+            method: ZIP_METHOD_DEFLATE,
+          },
+          ...fillerBatch1Entries,
+          ...laterBatchEntries,
+        ]),
+      );
+      // Overwrite the first entry's compressed payload right after its 30-byte local header + filename
+      // with invalid DEFLATE block header bits (0xff -> BTYPE=11 reserved/invalid).
+      const payloadOffset = 30 + Buffer.byteLength(corruptEntryName, 'utf8');
+      corruptDeflateZip[payloadOffset] = 0xff;
+      corruptDeflateZip[payloadOffset + 1] = 0xff;
+      corruptDeflateZip[payloadOffset + 2] = 0xff;
+      corruptDeflateZip[payloadOffset + 3] = 0xff;
+
+      decompressionCalls = 0;
+      const corruptRes = await validateEpubArchive(corruptDeflateZip);
+      expect(corruptRes.ok).toBe(false);
+      expect(corruptRes.entries).toBeUndefined();
+      expect(corruptRes.violations).toHaveLength(1);
+      expect(corruptRes.violations[0]?.code).toBe('MALFORMED_ARCHIVE');
+      expect(corruptRes.summary.uncompressedBytes).toBe(0);
+      // Only the single corrupt DEFLATE entry in batch 1 invokes DecompressionStream; batch 2 is skipped
+      expect(decompressionCalls).toBe(1);
     } finally {
       vi.unstubAllGlobals();
     }

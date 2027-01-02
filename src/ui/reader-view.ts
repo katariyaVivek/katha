@@ -1014,37 +1014,78 @@ export function createReaderView(
     return openKey;
   };
 
-  const bottomSheet = createBottomSheet({
-    getBackgroundElements: () => {
-      const elements: HTMLElement[] = [];
-      const collectSiblings = (container: HTMLElement | null): void => {
-        if (!container) {
-          return;
-        }
-        for (const child of Array.from(container.children ?? [])) {
-          const isElement = typeof HTMLElement === 'undefined' ? Boolean(child) : child instanceof HTMLElement;
-          const childEl = child as HTMLElement;
-          const isTopLevelLiveRegion = childEl.id === 'status-bar' || childEl.id === 'error-region';
-          const containsSheet =
-            typeof childEl.contains === 'function' && childEl.contains(bottomSheet.root);
-          if (
-            isElement &&
-            !isTopLevelLiveRegion &&
-            child !== bottomSheet.root &&
-            child !== bottomSheet.backdrop &&
-            !containsSheet
-          ) {
-            elements.push(childEl);
-          }
-        }
-      };
-      if (typeof document !== 'undefined') {
-        collectSiblings(document.body);
+  const isLiveRegionElement = (el: HTMLElement): boolean => {
+    if (typeof el.getAttribute !== 'function') {
+      return false;
+    }
+    const role = el.getAttribute('role')?.trim().toLowerCase();
+    if (role === 'status' || role === 'alert') {
+      return true;
+    }
+    const ariaLive = el.getAttribute('aria-live')?.trim().toLowerCase();
+    return ariaLive === 'polite' || ariaLive === 'assertive';
+  };
+
+  const collectModalBackgroundElements = (excludedElements: readonly HTMLElement[]): HTMLElement[] => {
+    const elements: HTMLElement[] = [];
+    const excludedSet = new Set<HTMLElement>(excludedElements);
+    const collectSiblings = (container: HTMLElement | null): void => {
+      if (!container) {
+        return;
       }
-      collectSiblings(mainEl);
-      collectSiblings(root);
-      return elements;
-    },
+      for (const child of Array.from(container.children ?? [])) {
+        const isElement = typeof HTMLElement === 'undefined' ? Boolean(child) : child instanceof HTMLElement;
+        const childEl = child as HTMLElement;
+        const isTopLevelLiveRegion = childEl.id === 'status-bar' || childEl.id === 'error-region';
+        const containsExcluded =
+          typeof childEl.contains === 'function' &&
+          excludedElements.some((excluded) => childEl.contains(excluded));
+        if (
+          isElement &&
+          !isTopLevelLiveRegion &&
+          !isLiveRegionElement(childEl) &&
+          !excludedSet.has(childEl) &&
+          !containsExcluded
+        ) {
+          elements.push(childEl);
+        }
+      }
+    };
+    if (typeof document !== 'undefined') {
+      collectSiblings(document.body);
+    }
+    collectSiblings(mainEl);
+    collectSiblings(root);
+    return elements;
+  };
+
+  const modalInertEntries: Array<{ readonly el: HTMLElement; readonly prevInert: boolean }> = [];
+
+  const restoreModalBackgroundInert = (): void => {
+    for (const entry of modalInertEntries) {
+      (entry.el as HTMLElement & { inert?: boolean }).inert = entry.prevInert;
+      if (!entry.prevInert) {
+        entry.el.removeAttribute('inert');
+      }
+    }
+    modalInertEntries.length = 0;
+  };
+
+  const applyModalBackgroundInert = (activeDialogRoot: HTMLElement): void => {
+    restoreModalBackgroundInert();
+    for (const el of collectModalBackgroundElements([activeDialogRoot])) {
+      const prevInert = Boolean(
+        (el as HTMLElement & { inert?: boolean }).inert ||
+          (typeof el.getAttribute === 'function' && el.getAttribute('inert') !== null),
+      );
+      modalInertEntries.push({ el, prevInert });
+      (el as HTMLElement & { inert?: boolean }).inert = true;
+      el.setAttribute('inert', '');
+    }
+  };
+
+  const bottomSheet = createBottomSheet({
+    getBackgroundElements: () => collectModalBackgroundElements([bottomSheet.root, bottomSheet.backdrop]),
     onRequestClose: () => {
       closeActivePanel(true);
     },
@@ -1696,6 +1737,7 @@ export function createReaderView(
     activeExternalLink = null;
     externalLinkOpen = false;
     externalLinkDialog.hide();
+    restoreModalBackgroundInert();
     root.classList.remove('has-external-link-open');
     syncChromeVisibility();
     if (options?.restoreFocus) {
@@ -1719,6 +1761,7 @@ export function createReaderView(
     activeExternalLink = link;
     externalLinkOpen = true;
     externalLinkDialog.show(link);
+    applyModalBackgroundInert(externalLinkDialog.root);
     root.classList.add('has-external-link-open');
     mobileChrome.showChrome();
     syncChromeVisibility();
@@ -1746,6 +1789,7 @@ export function createReaderView(
     activeFootnote = null;
     footnoteOpen = false;
     footnoteDialog.hide();
+    restoreModalBackgroundInert();
     root.classList.remove('has-footnote-open');
     syncChromeVisibility();
     if (options?.restoreFocus) {
@@ -1769,6 +1813,7 @@ export function createReaderView(
     activeFootnote = footnote;
     footnoteOpen = true;
     footnoteDialog.show(footnote);
+    applyModalBackgroundInert(footnoteDialog.root);
     root.classList.add('has-footnote-open');
     mobileChrome.showChrome();
     syncChromeVisibility();
@@ -1798,6 +1843,7 @@ export function createReaderView(
     illustrationClosedSheetPanel = null;
     illustrationOpen = false;
     illustrationDialog.hide();
+    restoreModalBackgroundInert();
     root.classList.remove('has-illustration-open');
     syncChromeVisibility();
     if (options?.restoreFocus) {
@@ -1836,6 +1882,7 @@ export function createReaderView(
     illustrationClosedSheetPanel = closeBottomSheetForDialog();
     illustrationOpen = true;
     illustrationDialog.show(payload);
+    applyModalBackgroundInert(illustrationDialog.root);
     root.classList.add('has-illustration-open');
     mobileChrome.showChrome();
     syncChromeVisibility();
@@ -2512,6 +2559,7 @@ export function createReaderView(
     closeExternalLink();
     closeFootnote();
     closeIllustration();
+    restoreModalBackgroundInert();
     setTocOpen(false);
     setSettingsOpen(false);
     setSearchOpen(false);
@@ -2577,6 +2625,7 @@ export function createReaderView(
     closeExternalLink();
     closeFootnote();
     closeIllustration();
+    restoreModalBackgroundInert();
     setTocOpen(false);
     setSettingsOpen(false);
     setSearchOpen(false);
@@ -2636,6 +2685,9 @@ export function createReaderView(
     if (footnoteOpen && event.key === 'Escape') {
       event.preventDefault();
       closeFootnote({ restoreFocus: true });
+      return;
+    }
+    if (footnoteOpen || externalLinkOpen || illustrationOpen) {
       return;
     }
     if (isHighlightsOpen() && highlightsPanel.isEditingNote() && event.key === 'Escape') {

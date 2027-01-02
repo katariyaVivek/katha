@@ -2553,5 +2553,169 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(desktopReaderView.isWhosWhoOpen()).toBe(true);
     expect(desktopReaderView.isIllustrationOpen?.()).toBe(true);
   });
+
+  it('marks background siblings inert for modal dialogs, preserves pre-existing inert and live regions, and restores on close and resetForLibrary', () => {
+    const dom = installStubDom({ width: 1280, height: 720 });
+    const statusBar = document.createElement('div') as unknown as StubElement;
+    statusBar.id = 'status-bar';
+    const errorRegion = document.createElement('div') as unknown as StubElement;
+    errorRegion.id = 'error-region';
+    errorRegion.setAttribute('role', 'alert');
+    const preInertSibling = document.createElement('div') as unknown as StubElement;
+    preInertSibling.id = 'pre-inert-sibling';
+    preInertSibling.setAttribute('inert', '');
+    dom.mainEl.append(statusBar, errorRegion, preInertSibling);
+
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+    readerView.showSession(createFakeSession('scrolled'));
+
+    const toolbarRoot = readerView.toolbar.root as unknown as StubElement;
+    const footnoteRoot = dom.elementsById.get('footnote-dialog')!;
+    const externalLinkRoot = dom.elementsById.get('external-link-dialog')!;
+    const orientationBanner = dom.elementsById.get('orientation-hint-banner')!;
+
+    // 1. Opening #footnote-dialog marks toolbar/siblings inert while excluding dialog and live regions
+    readerView.showFootnote({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'Note text.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    expect(toolbarRoot.getAttribute('inert')).toBe('');
+    expect(externalLinkRoot.getAttribute('inert')).toBe('');
+    expect(footnoteRoot.getAttribute('inert')).toBeNull();
+    expect(statusBar.getAttribute('inert')).toBeNull();
+    expect(errorRegion.getAttribute('inert')).toBeNull();
+    expect(orientationBanner.getAttribute('inert')).toBeNull();
+    expect(preInertSibling.getAttribute('inert')).toBe('');
+
+    // 2. Switching directly to #external-link-dialog restores and re-applies inert without corrupting prevInert
+    readerView.showExternalLink({
+      url: 'https://example.org/test',
+      kind: 'web',
+      restoreFocus: () => true,
+    });
+    expect(toolbarRoot.getAttribute('inert')).toBe('');
+    expect(footnoteRoot.getAttribute('inert')).toBe('');
+    expect(externalLinkRoot.getAttribute('inert')).toBeNull();
+
+    // 3. Closing restores non-inert siblings while preserving pre-existing inert
+    readerView.closeExternalLink({ restoreFocus: false });
+    expect(toolbarRoot.getAttribute('inert')).toBeNull();
+    expect(footnoteRoot.getAttribute('inert')).toBeNull();
+    expect(externalLinkRoot.getAttribute('inert')).toBeNull();
+    expect(preInertSibling.getAttribute('inert')).toBe('');
+
+    // 4. Opening #illustration-dialog and tearing down via resetForLibrary restores inert cleanly
+    readerView.showIllustration?.({
+      sectionTitle: 'Chapter 1',
+      altText: 'Harbor lantern',
+      passage: 'A lantern glowed.',
+      provider: 'fixture',
+      model: 'fixture-v1',
+      mimeType: 'image/png',
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    });
+    expect(toolbarRoot.getAttribute('inert')).toBe('');
+    readerView.resetForLibrary();
+    expect(toolbarRoot.getAttribute('inert')).toBeNull();
+    expect(preInertSibling.getAttribute('inert')).toBe('');
+  });
+
+  it('gates global reader shortcuts while any modal dialog is open and restores them after Escape', () => {
+    const dom = installStubDom({ width: 1280, height: 720 });
+    const onOpenPageJumpShortcut = vi.fn();
+    const onToggleBookmark = vi.fn();
+    const onQuickHighlight = vi.fn();
+    const onDiscardIllustration = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+      onOpenPageJumpShortcut,
+      onToggleBookmark,
+      onQuickHighlight,
+      onDiscardIllustration,
+    });
+    const session = createFakeSession('scrolled');
+    readerView.showSession(session);
+    readerView.bindKeyboardShortcuts(() => session);
+
+    const assertShortcutsBlocked = () => {
+      const ctrlF = makeKeyEvent({ key: 'f', ctrlKey: true });
+      readerView.handleContentKeydown(ctrlF.event);
+      expect(ctrlF.isDefaultPrevented()).toBe(false);
+      expect(readerView.isSearchOpen()).toBe(false);
+
+      const altShiftW = makeKeyEvent({ key: 'W', code: 'KeyW', altKey: true, shiftKey: true });
+      readerView.handleContentKeydown(altShiftW.event);
+      expect(altShiftW.isDefaultPrevented()).toBe(false);
+      expect(readerView.isWhosWhoOpen()).toBe(false);
+
+      const altG = makeKeyEvent({ key: 'g', code: 'KeyG', altKey: true });
+      readerView.handleContentKeydown(altG.event);
+      expect(altG.isDefaultPrevented()).toBe(false);
+      expect(onOpenPageJumpShortcut).not.toHaveBeenCalled();
+
+      const altShiftB = makeKeyEvent({ key: 'B', code: 'KeyB', altKey: true, shiftKey: true });
+      readerView.handleContentKeydown(altShiftB.event);
+      expect(altShiftB.isDefaultPrevented()).toBe(false);
+      expect(readerView.isNotesOpen()).toBe(false);
+
+      const altShiftH = makeKeyEvent({ key: 'H', code: 'KeyH', altKey: true, shiftKey: true });
+      readerView.handleContentKeydown(altShiftH.event);
+      expect(altShiftH.isDefaultPrevented()).toBe(false);
+      expect(readerView.isNotesOpen()).toBe(false);
+    };
+
+    // 1. Footnote modal open
+    readerView.showFootnote({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'Note text.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    assertShortcutsBlocked();
+    readerView.handleContentKeydown(makeKeyEvent({ key: 'Escape' }).event);
+    expect(readerView.isFootnoteOpen()).toBe(false);
+
+    // 2. External link modal open
+    readerView.showExternalLink({
+      url: 'https://example.org',
+      kind: 'web',
+      restoreFocus: () => true,
+    });
+    assertShortcutsBlocked();
+    readerView.handleContentKeydown(makeKeyEvent({ key: 'Escape' }).event);
+    expect(readerView.isExternalLinkOpen()).toBe(false);
+
+    // 3. Illustration modal open
+    readerView.showIllustration?.({
+      sectionTitle: 'Chapter 1',
+      altText: 'Harbor lantern',
+      passage: 'A lantern glowed.',
+      provider: 'fixture',
+      model: 'fixture-v1',
+      mimeType: 'image/png',
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    });
+    assertShortcutsBlocked();
+    readerView.handleContentKeydown(makeKeyEvent({ key: 'Escape' }).event);
+    expect(readerView.isIllustrationOpen?.()).toBe(false);
+
+    // 4. Shortcuts work again once no modal is open
+    const ctrlFAfter = makeKeyEvent({ key: 'f', ctrlKey: true });
+    readerView.handleContentKeydown(ctrlFAfter.event);
+    expect(ctrlFAfter.isDefaultPrevented()).toBe(true);
+    expect(readerView.isSearchOpen()).toBe(true);
+  });
 });
 
