@@ -1594,8 +1594,8 @@ test.describe('Full five-mode theme matrix WCAG 2.2 AA accessibility', () => {
         'Nathaniel Brooks',
         'Olivia Grant',
         'Patrick Rowan',
-        'Rebecca Thornton',
-        'Samuel Abbott',
+        'Rebecca Halvorsen',
+        'Samuel Okafor',
       ];
       const paragraphs = names
         .map(
