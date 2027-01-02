@@ -246,6 +246,126 @@ describe('no-spoiler chapter-by-chapter PDNC AI evaluation', () => {
     expect(seenRequestsFull[0]!.chapterTextUpToPosition).not.toContain('hidden lighthouse');
     expect(JSON.stringify(seenRequestsFull[0]!.ruleBasedCharacters)).not.toContain('Corvus');
   });
+
+  it('suppresses cross-scene adjacent-turn talks-to edges in chapter 2 while preserving same-scene edges', async () => {
+    const ch1Text =
+      'CHAPTER I\n\n' +
+      'Captain Orlov stood beside Clara Vane and Doctor Corvus on the pier. '.repeat(4) +
+      '\n"The harbor is quiet."\n\n';
+    const ch2Text =
+      'CHAPTER II\n\n' +
+      'Captain Orlov checked the compass while Clara Vane watched the channel. ' +
+      'Doctor Corvus waited near the lighthouse gate.\n' +
+      '"Check the compass before we dock."\n' +
+      '"The tide is turning fast."\n' +
+      '* * *\n' +
+      '"The beacon is dark tonight."\n';
+
+    const fullText = ch1Text + ch2Text;
+    const quoteSpecs = [
+      { id: 'Q0', text: 'The harbor is quiet.', speaker: 'Clara Vane', addressees: '[]' },
+      {
+        id: 'Q1',
+        text: 'Check the compass before we dock.',
+        speaker: 'Clara Vane',
+        addressees: "['Captain Orlov']",
+      },
+      {
+        id: 'Q2',
+        text: 'The tide is turning fast.',
+        speaker: 'Captain Orlov',
+        addressees: "['Clara Vane']",
+      },
+      { id: 'Q3', text: 'The beacon is dark tonight.', speaker: 'Doctor Corvus', addressees: '[]' },
+    ];
+
+    const { aliasToCanonicalId } = parseCharacterInfoCsv(
+      [
+        'Character ID,Main Name,Aliases,Gender,Category',
+        `0,Captain Orlov,"{'Captain Orlov', 'Orlov'}",M,major`,
+        `1,Clara Vane,"{'Clara Vane', 'Clara'}",F,major`,
+        `2,Doctor Corvus,"{'Doctor Corvus', 'Corvus'}",M,major`,
+      ].join('\n'),
+    );
+
+    const quotations = parseQuotationInfoCsv(
+      [
+        'quoteID,quoteText,subQuotationList,quoteByteSpans,speaker,addressees,quoteType,referringExpression,mentionTextsList,mentionSpansList,mentionEntitiesList',
+        ...quoteSpecs.map((spec) => {
+          const start = fullText.indexOf(spec.text);
+          const end = start + spec.text.length;
+          return `${spec.id},"${spec.text}","['${spec.text}']","[[${start}, ${end}]]",${spec.speaker},"${spec.addressees}",Implicit,nan,[[]],[[]],[[]]`;
+        }),
+      ].join('\n'),
+      aliasToCanonicalId,
+    );
+
+    const seenChapterStartOffsets: number[] = [];
+    const seenChapter2Requests: AiStoryAnalysisRequest[] = [];
+
+    const stubProvider: AiProvider = {
+      id: 'anthropic',
+      displayName: 'Multi-Chapter Scene-Break Stub',
+      async suggestStoryAnalysis(req): Promise<AiStoryAnalysisResponse> {
+        const byName = (needle: string) =>
+          req.ruleBasedCharacters.find((c) => c.mainName.includes(needle))!;
+        const speakerByQuoteId: Record<string, string> = {
+          Q0: 'Clara',
+          Q1: 'Clara',
+          Q2: 'Orlov',
+          Q3: 'Corvus',
+        };
+        const speakerSuggestions = (req.quotations ?? [])
+          .filter((q) => speakerByQuoteId[q.id] !== undefined)
+          .map((q) => {
+            const character = byName(speakerByQuoteId[q.id]!);
+            return {
+              quoteId: q.id,
+              speaker: character.mainName,
+              characterId: character.id,
+              confidence: 'high' as const,
+            };
+          });
+        return {
+          provider: 'anthropic',
+          model: 'test-model',
+          source: 'ai',
+          speakerSuggestions,
+          characterSuggestions: [],
+        };
+      },
+    };
+
+    const result = await evaluateNovelWithAi({
+      slug: 'BeaconSceneBreak',
+      novelText: fullText,
+      aliasToCanonicalId,
+      quotations,
+      provider: stubProvider,
+      onChapter: (info) => {
+        seenChapterStartOffsets.push(info.startOffset);
+        if (info.chapter === 2) {
+          seenChapter2Requests.push(info.request);
+        }
+      },
+    });
+
+    // Ensure chapter 2 actually starts at a non-zero novel offset and keeps chapter-relative request spans.
+    expect(seenChapterStartOffsets).toHaveLength(2);
+    expect(seenChapterStartOffsets[1]).toBeGreaterThan(0);
+    expect(seenChapter2Requests).toHaveLength(1);
+    const ch2ReqQuotes = seenChapter2Requests[0]!.quotations ?? [];
+    expect(ch2ReqQuotes).toHaveLength(3);
+    expect(ch2ReqQuotes[0]!.spans[0]!.start).toBeLessThan(seenChapterStartOffsets[1]!);
+
+    // Same-scene pair (Clara Vane <-> Captain Orlov) in chapter 2 must produce 1 edge,
+    // while the cross-scene pair (Captain Orlov <-> Doctor Corvus) across '* * *' must be suppressed.
+    expect(result.chaptersWithAi).toBe(2);
+    expect(result.totalGtAddresseePairs).toBe(1);
+    expect(result.agreeingMapEdges).toBe(1);
+    expect(result.totalMapEdges).toBe(1);
+    expect(result.mapEdgeAgreement).toBe(1);
+  });
 });
 
 describe('end-to-end record -> fixture file -> offline replay -> score pipeline', () => {

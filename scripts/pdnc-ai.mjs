@@ -747,9 +747,14 @@ export async function evaluateNovelWithAi({
         try {
           rawAiResponse = await provider.suggestStoryAnalysis(request);
           const validated = validateAndFilterAiResponse(request, rawAiResponse, { prefixText });
+          const absoluteChapterQuotes = chapterQuotes.map((q) => ({
+            id: q.id,
+            text: q.text,
+            spans: q.spans,
+          }));
           const merged = mergeAiAnalysisWithRules(chapterRuleResult, validated, {
             prefixText,
-            quotations: relativeChapterQuotes,
+            quotations: absoluteChapterQuotes,
           });
           finalAttributions = merged.quotations;
           lastMergedCharacters = merged.characters;
