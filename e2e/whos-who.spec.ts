@@ -2805,4 +2805,208 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     expect(pageErrors).toEqual([]);
     expect(offlineGuard.blockedUrls).toEqual([]);
   });
+
+  test('maintains >= 3:1 contrast on appearance link underlines across all themes, prefers-contrast, and forced-colors', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const parseCssColor = (cssColor: string): [number, number, number, number] => {
+      const rgbMatch = cssColor.match(
+        /rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/,
+      );
+      if (rgbMatch) {
+        return [
+          Number(rgbMatch[1]),
+          Number(rgbMatch[2]),
+          Number(rgbMatch[3]),
+          rgbMatch[4] === undefined ? 1 : Number(rgbMatch[4]),
+        ];
+      }
+      const srgbMatch = cssColor.match(
+        /color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\s*\)/,
+      );
+      if (srgbMatch) {
+        return [
+          Number(srgbMatch[1]) * 255,
+          Number(srgbMatch[2]) * 255,
+          Number(srgbMatch[3]) * 255,
+          srgbMatch[4] === undefined ? 1 : Number(srgbMatch[4]),
+        ];
+      }
+      throw new Error(`Unexpected CSS color string: ${cssColor}`);
+    };
+
+    const compositeOver = (
+      fg: [number, number, number, number],
+      bg: [number, number, number, number],
+    ): [number, number, number] => {
+      const a = fg[3];
+      return [
+        fg[0] * a + bg[0] * (1 - a),
+        fg[1] * a + bg[1] * (1 - a),
+        fg[2] * a + bg[2] * (1 - a),
+      ];
+    };
+
+    const relativeLuminance = ([r, g, b]: [number, number, number]): number => {
+      const toLinear = (c: number): number => {
+        const s = c / 255;
+        return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
+      };
+      return 0.2126 * toLinear(r) + 0.7152 * toLinear(g) + 0.0722 * toLinear(b);
+    };
+
+    const contrastRatio = (c1: [number, number, number], c2: [number, number, number]): number => {
+      const l1 = relativeLuminance(c1);
+      const l2 = relativeLuminance(c2);
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-underline-contrast.epub');
+
+    // Click an inline character name so the panel opens with both an active (--accent-subtle) card
+    // and inactive (--surface) cards containing .whos-who-appearance-link elements.
+    const frame = getContentFrame(page);
+    const jimButton = frame.locator('[data-katha-character-name="true"]', { hasText: 'Jim Hawkins' }).first();
+    await expect(jimButton).toBeVisible({ timeout: 10_000 });
+    await jimButton.click();
+
+    await expect(page.locator('#whos-who-panel')).toBeVisible();
+    await expect(page.locator('#whos-who-list li.whos-who-item.is-active .whos-who-appearance-link').first()).toBeVisible();
+    await expect(
+      page.locator('#whos-who-list li.whos-who-item:not(.is-active) .whos-who-appearance-link').first(),
+    ).toBeVisible();
+
+    const readAppearanceLinkColors = async () =>
+      page.evaluate(() => {
+        const measure = (selector: string) => {
+          const item = document.querySelector<HTMLElement>(selector);
+          const link = item?.querySelector<HTMLElement>('.whos-who-appearance-link');
+          if (!item || !link) return null;
+          const itemStyle = getComputedStyle(item);
+          const linkStyle = getComputedStyle(link);
+          return {
+            bg: itemStyle.backgroundColor,
+            color: linkStyle.color,
+            decorationColor: linkStyle.textDecorationColor,
+            decorationLine: linkStyle.textDecorationLine,
+          };
+        };
+        return {
+          defaultCard: measure('#whos-who-list li.whos-who-item:not(.is-active)'),
+          activeCard: measure('#whos-who-list li.whos-who-item.is-active'),
+        };
+      });
+
+    const modes: Array<{
+      label: string;
+      theme?: 'light' | 'sepia' | 'dark' | 'high-contrast';
+      media: Parameters<Page['emulateMedia']>[0];
+      requireOpaqueCurrentColor: boolean;
+    }> = [
+      {
+        label: 'light',
+        theme: 'light',
+        media: { colorScheme: 'light', contrast: 'no-preference', forcedColors: 'none' },
+        requireOpaqueCurrentColor: false,
+      },
+      {
+        label: 'sepia',
+        theme: 'sepia',
+        media: { colorScheme: 'light', contrast: 'no-preference', forcedColors: 'none' },
+        requireOpaqueCurrentColor: false,
+      },
+      {
+        label: 'dark',
+        theme: 'dark',
+        media: { colorScheme: 'dark', contrast: 'no-preference', forcedColors: 'none' },
+        requireOpaqueCurrentColor: false,
+      },
+      {
+        label: 'high-contrast',
+        theme: 'high-contrast',
+        media: { colorScheme: 'dark', contrast: 'no-preference', forcedColors: 'none' },
+        requireOpaqueCurrentColor: true,
+      },
+      {
+        label: 'prefers-contrast: more (light)',
+        theme: 'light',
+        media: { colorScheme: 'light', contrast: 'more', forcedColors: 'none' },
+        requireOpaqueCurrentColor: true,
+      },
+      {
+        label: 'prefers-contrast: more (dark)',
+        theme: 'dark',
+        media: { colorScheme: 'dark', contrast: 'more', forcedColors: 'none' },
+        requireOpaqueCurrentColor: true,
+      },
+    ];
+
+    for (const mode of modes) {
+      await page.emulateMedia(mode.media);
+      await page.evaluate((theme) => {
+        if (theme) {
+          document.documentElement.dataset.theme = theme;
+        } else {
+          delete document.documentElement.dataset.theme;
+        }
+      }, mode.theme);
+
+      const colors = await readAppearanceLinkColors();
+      expect(colors.defaultCard, `missing default card link in ${mode.label}`).not.toBeNull();
+      expect(colors.activeCard, `missing active card link in ${mode.label}`).not.toBeNull();
+
+      for (const [cardKind, sample] of [
+        ['defaultCard', colors.defaultCard!],
+        ['activeCard', colors.activeCard!],
+      ] as const) {
+        expect(sample.decorationLine, `${mode.label} ${cardKind} underline`).toContain('underline');
+        const bgRgba = parseCssColor(sample.bg);
+        const decoRgba = parseCssColor(sample.decorationColor);
+        const textRgba = parseCssColor(sample.color);
+
+        if (mode.requireOpaqueCurrentColor) {
+          expect(
+            decoRgba[3],
+            `${mode.label} ${cardKind} should use opaque currentColor underline (got ${sample.decorationColor})`,
+          ).toBeCloseTo(1, 3);
+          expect(sample.decorationColor, `${mode.label} ${cardKind} decorationColor should match color`).toBe(
+            sample.color,
+          );
+        }
+
+        const compositedUnderline = compositeOver(decoRgba, bgRgba);
+        const ratio = contrastRatio(compositedUnderline, [bgRgba[0], bgRgba[1], bgRgba[2]]);
+        expect(
+          ratio,
+          `${mode.label} ${cardKind} underline contrast (${sample.decorationColor} over ${sample.bg}, text ${textRgba.join(',')})`,
+        ).toBeGreaterThanOrEqual(3.0);
+      }
+    }
+
+    // Verify forced-colors: active preserves opaque LinkText / CanvasText underline matching link color
+    await page.emulateMedia({ colorScheme: 'light', contrast: 'no-preference', forcedColors: 'active' });
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = 'light';
+    });
+    const forcedColors = await readAppearanceLinkColors();
+    expect(forcedColors.defaultCard).not.toBeNull();
+    expect(forcedColors.activeCard).not.toBeNull();
+    for (const [cardKind, sample] of [
+      ['defaultCard', forcedColors.defaultCard!],
+      ['activeCard', forcedColors.activeCard!],
+    ] as const) {
+      expect(sample.decorationLine, `forced-colors ${cardKind} underline`).toContain('underline');
+      const decoRgba = parseCssColor(sample.decorationColor);
+      expect(decoRgba[3], `forced-colors ${cardKind} underline opacity`).toBeCloseTo(1, 3);
+      expect(sample.decorationColor, `forced-colors ${cardKind} underline matches LinkText/CanvasText`).toBe(
+        sample.color,
+      );
+    }
+
+    expect(pageErrors).toEqual([]);
+  });
 });

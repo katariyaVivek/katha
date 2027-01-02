@@ -238,13 +238,11 @@ test.describe('Scene illustrations foundation (offline, no-spoiler, AI-labelled)
     // Empty submit shows accessible alert linked via aria-describedby; whitespace keeps it; non-empty input clears it
     const illustrationsKeyInput = page.locator('#ai-illustrations-api-key-input');
     const illustrationsKeyError = page.locator('#ai-illustrations-key-error');
-    await expect(illustrationsKeyInput).toHaveAttribute(
-      'aria-describedby',
-      'ai-illustrations-disclosure ai-illustrations-key-error',
-    );
+    await expect(illustrationsKeyInput).toHaveAttribute('aria-describedby', 'ai-illustrations-key-error');
     await page.getByRole('button', { name: 'Save illustration key' }).click();
     await expect(illustrationsKeyError).toBeVisible();
     await expect(illustrationsKeyInput).toHaveAttribute('aria-invalid', 'true');
+    await expect(illustrationsKeyInput).toHaveAttribute('aria-errormessage', 'ai-illustrations-key-error');
 
     await illustrationsKeyInput.fill('   ');
     await expect(illustrationsKeyError).toBeVisible();
