@@ -1295,4 +1295,82 @@ test.describe('Compact scrollable reader toolbar and responsive viewport bounds'
       await context.close();
     }
   });
+
+  test('preserves or gracefully relocates keyboard focus across responsive breakpoint transitions', async ({
+    browser,
+  }, testInfo) => {
+    const baseURL = testInfo.project.use.baseURL;
+    const context = await browser.newContext({
+      ...(baseURL ? { baseURL } : {}),
+      viewport: { width: 1280, height: 720 },
+    });
+    const guard = await installOfflineGuard(context);
+
+    try {
+      const page = await context.newPage();
+      await page.goto('/');
+
+      await page.locator('#epub-file-input').setInputFiles({
+        name: 'lantern-harbor.epub',
+        mimeType: 'application/epub+zip',
+        buffer: createReflowableWithExternalLinkEpub(),
+      });
+      await expect(page.getByRole('heading', { level: 1, name: 'The Lantern Harbor' })).toBeVisible();
+      await waitForChapterFrameWithText(
+        page,
+        'The harbor bells rang softly across the water at dusk.',
+      );
+
+      // 1. 1280x720 -> 800x720 with #search-toggle focused: hidden into overflow -> focus moves to #more-menu-button
+      await page.locator('#search-toggle').focus();
+      await expect(page.locator('#search-toggle')).toBeFocused();
+      await page.setViewportSize({ width: 800, height: 720 });
+      await expect(page.locator('#search-toggle')).toBeHidden();
+      await expect(page.locator('#more-menu-button')).toBeFocused();
+
+      // 2. 1280x720 -> 390x844 with #toc-toggle focused: reparented into #reader-floating-bar -> stays focused
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await expect(page.locator('#toc-toggle')).toBeVisible();
+      await page.locator('#toc-toggle').focus();
+      await expect(page.locator('#toc-toggle')).toBeFocused();
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.locator('#reader-floating-bar')).toBeVisible();
+      await expect(page.locator('#toc-toggle')).toBeFocused();
+
+      // 3. 1280x720 -> 390x844 with #toc-panel open and #toc-tab-contents focused: reparented into bottom sheet -> stays focused
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await page.locator('#toc-toggle').click();
+      await expect(page.locator('#toc-panel')).toBeVisible();
+      await expect(page.locator('#reader-bottom-sheet')).toBeHidden();
+      await page.locator('#toc-tab-contents').focus();
+      await expect(page.locator('#toc-tab-contents')).toBeFocused();
+
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(page.locator('#reader-bottom-sheet')).toBeVisible();
+      await expect(page.locator('#toc-tab-contents')).toBeFocused();
+
+      // 4. 390x844 -> 1280x720 with #bottom-sheet-close focused: sheet closes on widen -> focus moves into docked #toc-panel (off BODY)
+      await page.locator('#bottom-sheet-close').focus();
+      await expect(page.locator('#bottom-sheet-close')).toBeFocused();
+
+      await page.setViewportSize({ width: 1280, height: 720 });
+      await expect(page.locator('#reader-bottom-sheet')).toBeHidden();
+      await expect(page.locator('#toc-panel')).toBeVisible();
+      const activeAfterWiden = await page.evaluate(() => {
+        const active = document.activeElement;
+        const tocPanel = document.getElementById('toc-panel');
+        return {
+          tagName: active?.tagName ?? null,
+          id: active?.id ?? null,
+          insideTocPanel: Boolean(active && tocPanel && tocPanel.contains(active)),
+        };
+      });
+      expect(activeAfterWiden.tagName).not.toBe('BODY');
+      expect(activeAfterWiden.insideTocPanel).toBe(true);
+
+      guard.assertNoBlockedRequests();
+    } finally {
+      await context.close();
+    }
+  });
 });
