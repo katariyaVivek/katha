@@ -8,6 +8,7 @@ import {
   type CharacterAppearanceLocation,
   type WhosWhoCharacter,
   type WhosWhoCharacterRelation,
+  type WhosWhoFamilyLink,
   type WhosWhoFamilyTree,
   type WhosWhoSortOrder,
 } from '../analysis/whos-who';
@@ -46,7 +47,14 @@ export interface WhosWhoPanelCallbacks {
   readonly onRenameAiCharacter?: (character: WhosWhoCharacter, nextName: string) => void;
   readonly onRemoveAiCharacter?: (character: WhosWhoCharacter) => void;
   readonly onUndoAiMerge?: (character: WhosWhoCharacter) => void;
+  readonly onEditAiRelation?: (
+    character: WhosWhoCharacter,
+    relation: WhosWhoCharacterRelation,
+    nextLabel: string,
+  ) => void;
   readonly onRemoveAiRelation?: (character: WhosWhoCharacter, relation: WhosWhoCharacterRelation) => void;
+  readonly onEditAiFamilyLink?: (link: WhosWhoFamilyLink, nextLabel: string) => void;
+  readonly onRemoveAiFamilyLink?: (link: WhosWhoFamilyLink) => void;
   readonly onSelectPassage?: (
     description: string,
     location: CharacterAppearanceLocation,
@@ -351,7 +359,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     readonly removeDescBtn: HTMLButtonElement | null;
     readonly descForm: HTMLFormElement | null;
     readonly clearDescError: (() => void) | null;
+    readonly editRelBtns: Array<HTMLButtonElement | null>;
     readonly removeRelBtns: Array<HTMLButtonElement | null>;
+    readonly relForms: Array<HTMLFormElement | null>;
+    readonly clearRelErrors: Array<(() => void) | null>;
   }> = [];
   let renderedMapListRows: Array<{
     readonly id: string;
@@ -361,7 +372,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     readonly relationLinks: HTMLAnchorElement[];
     readonly removeCharBtn: HTMLButtonElement | null;
     readonly undoMergeBtn: HTMLButtonElement | null;
+    readonly editRelBtns: Array<HTMLButtonElement | null>;
     readonly removeRelBtns: Array<HTMLButtonElement | null>;
+    readonly relForms: Array<HTMLFormElement | null>;
+    readonly clearRelErrors: Array<(() => void) | null>;
   }> = [];
   let renderedSvgNodes: Array<{
     readonly id: string;
@@ -379,7 +393,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
   }> = [];
   let renderedFamilyLinks: Array<{
     readonly key: string;
+    readonly pairKey: string;
     readonly anchor: HTMLAnchorElement;
+    readonly editBtn: HTMLButtonElement | null;
+    readonly removeBtn: HTMLButtonElement | null;
+    readonly editForm: HTMLFormElement | null;
+    readonly clearEditError: (() => void) | null;
   }> = [];
   let renderedTimelineLinks: Array<{
     readonly key: string;
@@ -1031,7 +1050,186 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         row.editDescBtn?.setAttribute('aria-expanded', 'false');
         row.clearDescError?.();
       }
+      for (let i = 0; i < row.relForms.length; i += 1) {
+        const relForm = row.relForms[i];
+        if (relForm) {
+          relForm.hidden = true;
+          row.editRelBtns[i]?.setAttribute('aria-expanded', 'false');
+          row.clearRelErrors[i]?.();
+        }
+      }
     }
+    for (const row of renderedMapListRows) {
+      for (let i = 0; i < row.relForms.length; i += 1) {
+        const relForm = row.relForms[i];
+        if (relForm) {
+          relForm.hidden = true;
+          row.editRelBtns[i]?.setAttribute('aria-expanded', 'false');
+          row.clearRelErrors[i]?.();
+        }
+      }
+    }
+    for (const entry of renderedFamilyLinks) {
+      if (entry.editForm) {
+        entry.editForm.hidden = true;
+        entry.editBtn?.setAttribute('aria-expanded', 'false');
+        entry.clearEditError?.();
+      }
+    }
+  };
+
+  const createRelationEditControls = (options: {
+    readonly idPrefix: string;
+    readonly initialLabel: string;
+    readonly source: 'ai' | 'user';
+    readonly badgeContext: string;
+    readonly editButtonAriaLabel: string;
+    readonly removeButtonAriaLabel: string;
+    readonly inputLabelText: string;
+    readonly container: HTMLElement;
+    readonly onSave: (nextLabel: string) => void;
+    readonly onRemove: () => void;
+  }): {
+    readonly actionsEl: HTMLDivElement;
+    readonly formEl: HTMLFormElement;
+    readonly editBtn: HTMLButtonElement;
+    readonly removeBtn: HTMLButtonElement;
+    readonly clearError: () => void;
+  } => {
+    const actionsEl = document.createElement('div');
+    actionsEl.className = 'whos-who-ai-actions';
+
+    if (options.source === 'ai') {
+      actionsEl.append(createAiBadge(options.badgeContext, { decorative: true }));
+    } else {
+      const editedBadge = document.createElement('span');
+      editedBadge.className = 'whos-who-edited-badge';
+      editedBadge.textContent = 'Edited';
+      actionsEl.append(editedBadge);
+    }
+
+    const formId = `${options.idPrefix}-form`;
+    const inputId = `${options.idPrefix}-input`;
+    const errorId = `${options.idPrefix}-error`;
+
+    const editBtn = document.createElement('button');
+    editBtn.type = 'button';
+    editBtn.className = 'whos-who-inline-btn';
+    editBtn.textContent = 'Edit';
+    editBtn.setAttribute('aria-label', options.editButtonAriaLabel);
+    editBtn.setAttribute('aria-controls', formId);
+    editBtn.setAttribute('aria-expanded', 'false');
+
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'whos-who-inline-btn';
+    removeBtn.textContent = 'Remove';
+    removeBtn.setAttribute('aria-label', options.removeButtonAriaLabel);
+    removeBtn.addEventListener('click', () => {
+      options.onRemove();
+    });
+
+    const formEl = document.createElement('form');
+    formEl.id = formId;
+    formEl.className = 'whos-who-edit-form';
+    formEl.hidden = true;
+
+    const labelEl = document.createElement('label');
+    labelEl.htmlFor = inputId;
+    labelEl.className = 'sr-only';
+    labelEl.textContent = options.inputLabelText;
+
+    const inputEl = document.createElement('input');
+    inputEl.id = inputId;
+    inputEl.type = 'text';
+    inputEl.className = 'whos-who-edit-input';
+    inputEl.value = options.initialLabel;
+
+    const errorEl = document.createElement('p');
+    errorEl.id = errorId;
+    errorEl.className = 'whos-who-edit-error';
+    errorEl.setAttribute('role', 'alert');
+    errorEl.hidden = true;
+
+    const resetValidation = (): void => {
+      errorEl.textContent = '';
+      errorEl.hidden = true;
+      inputEl.removeAttribute('aria-invalid');
+      inputEl.removeAttribute('aria-describedby');
+    };
+
+    const showValidation = (message: string): void => {
+      errorEl.textContent = message;
+      errorEl.hidden = false;
+      inputEl.setAttribute('aria-invalid', 'true');
+      inputEl.setAttribute('aria-describedby', errorId);
+    };
+
+    inputEl.addEventListener('input', () => {
+      if (inputEl.value.trim().length > 0) {
+        resetValidation();
+      }
+    });
+
+    const saveBtn = document.createElement('button');
+    saveBtn.type = 'submit';
+    saveBtn.className = 'whos-who-inline-btn whos-who-inline-btn--primary';
+    saveBtn.textContent = 'Save';
+
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'whos-who-inline-btn';
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.addEventListener('click', () => {
+      resetValidation();
+      formEl.hidden = true;
+      editBtn.setAttribute('aria-expanded', 'false');
+      editBtn.focus();
+    });
+
+    formEl.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const nextLabel = inputEl.value.trim();
+      if (nextLabel.length === 0) {
+        showValidation('Enter a relation label before saving.');
+        inputEl.focus();
+        return;
+      }
+      resetValidation();
+      options.onSave(nextLabel);
+      formEl.hidden = true;
+      editBtn.setAttribute('aria-expanded', 'false');
+      if (options.container.contains(editBtn)) {
+        editBtn.focus();
+      }
+    });
+
+    editBtn.addEventListener('click', () => {
+      if (!formEl.hidden) {
+        resetValidation();
+        formEl.hidden = true;
+        editBtn.setAttribute('aria-expanded', 'false');
+        editBtn.focus();
+        return;
+      }
+      closeOpenEditForms();
+      resetValidation();
+      inputEl.value = options.initialLabel;
+      formEl.hidden = false;
+      editBtn.setAttribute('aria-expanded', 'true');
+      inputEl.focus();
+    });
+
+    formEl.append(labelEl, inputEl, errorEl, saveBtn, cancelBtn);
+    actionsEl.append(editBtn, removeBtn);
+
+    return {
+      actionsEl,
+      formEl,
+      editBtn,
+      removeBtn,
+      clearError: resetValidation,
+    };
   };
 
   const setActiveTab = (tab: WhosWhoViewTab, options?: { readonly focusTab?: boolean }): void => {
@@ -1403,7 +1601,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       li.append(nameRow);
 
       const relationLinks: HTMLAnchorElement[] = [];
+      const editRelBtns: Array<HTMLButtonElement | null> = [];
       const removeRelBtns: Array<HTMLButtonElement | null> = [];
+      const relForms: Array<HTMLFormElement | null> = [];
+      const clearRelErrors: Array<(() => void) | null> = [];
       const relations = character.relations ?? [];
       if (relations.length > 0) {
         const relList = document.createElement('ul');
@@ -1414,10 +1615,13 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         for (let relIdx = 0; relIdx < relations.length; relIdx += 1) {
           const relation = relations[relIdx]!;
           const isAiRel = relation.source === 'ai';
+          const isUserRel = relation.source === 'user';
           const relItem = document.createElement('li');
           relItem.className = 'whos-who-relation-item';
           if (isAiRel) {
             relItem.dataset.aiSource = 'ai';
+          } else if (isUserRel) {
+            relItem.dataset.aiSource = 'user';
           }
 
           const relLink = document.createElement('a');
@@ -1444,26 +1648,43 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           });
 
           relItem.append(relLink);
+          let editRelBtn: HTMLButtonElement | null = null;
           let removeRelBtn: HTMLButtonElement | null = null;
-          if (isAiRel) {
-            relItem.append(createAiBadge('connection', { decorative: true }));
-            const removeRelButton = document.createElement('button');
-            removeRelButton.type = 'button';
-            removeRelButton.className = 'whos-who-inline-btn';
-            removeRelButton.textContent = 'Remove';
-            removeRelButton.setAttribute(
-              'aria-label',
-              `Remove AI connection ${relationText} for ${character.mainName}`,
-            );
-            removeRelButton.addEventListener('click', () => {
-              callbacks.onRemoveAiRelation?.(character, relation);
+          let relForm: HTMLFormElement | null = null;
+          let clearRelError: (() => void) | null = null;
+          if (isAiRel || isUserRel) {
+            const controls = createRelationEditControls({
+              idPrefix: `whos-who-map-rel-${encodedId}-${relIdx}`,
+              initialLabel: relation.label,
+              source: isAiRel ? 'ai' : 'user',
+              badgeContext: 'connection',
+              editButtonAriaLabel: isAiRel
+                ? `Edit AI connection ${relationText} for ${character.mainName}`
+                : `Edit connection ${relationText} for ${character.mainName}`,
+              removeButtonAriaLabel: isAiRel
+                ? `Remove AI connection ${relationText} for ${character.mainName}`
+                : `Remove connection ${relationText} for ${character.mainName}`,
+              inputLabelText: `Edit connection label for ${character.mainName} and ${relation.targetName}`,
+              container: mapList,
+              onSave: (nextLabel) => {
+                callbacks.onEditAiRelation?.(character, relation, nextLabel);
+              },
+              onRemove: () => {
+                callbacks.onRemoveAiRelation?.(character, relation);
+              },
             });
-            removeRelBtn = removeRelButton;
-            relItem.append(removeRelButton);
+            editRelBtn = controls.editBtn;
+            removeRelBtn = controls.removeBtn;
+            relForm = controls.formEl;
+            clearRelError = controls.clearError;
+            relItem.append(controls.actionsEl, controls.formEl);
           }
           relList.append(relItem);
           relationLinks.push(relLink);
+          editRelBtns.push(editRelBtn);
           removeRelBtns.push(removeRelBtn);
+          relForms.push(relForm);
+          clearRelErrors.push(clearRelError);
         }
 
         li.append(relList);
@@ -1483,7 +1704,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         relationLinks,
         removeCharBtn,
         undoMergeBtn,
+        editRelBtns,
         removeRelBtns,
+        relForms,
+        clearRelErrors,
       });
     }
 
@@ -1514,15 +1738,39 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     renderedFamilySignature = familySig;
 
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-    const focusedFamilyLink =
-      activeEl !== null ? (renderedFamilyLinks.find((entry) => entry.anchor === activeEl) ?? null) : null;
+    let focusedFamilyControl: {
+      readonly key: string;
+      readonly pairKey: string;
+      readonly index: number;
+      readonly kind: 'anchor' | 'edit' | 'remove';
+    } | null = null;
+    if (activeEl !== null) {
+      for (let i = 0; i < renderedFamilyLinks.length; i += 1) {
+        const entry = renderedFamilyLinks[i]!;
+        if (entry.anchor === activeEl) {
+          focusedFamilyControl = { key: entry.key, pairKey: entry.pairKey, index: i, kind: 'anchor' };
+          break;
+        }
+        if (
+          entry.editBtn === activeEl ||
+          (entry.editForm !== null && entry.editForm.contains(activeEl))
+        ) {
+          focusedFamilyControl = { key: entry.key, pairKey: entry.pairKey, index: i, kind: 'edit' };
+          break;
+        }
+        if (entry.removeBtn === activeEl) {
+          focusedFamilyControl = { key: entry.key, pairKey: entry.pairKey, index: i, kind: 'remove' };
+          break;
+        }
+      }
+    }
 
     if (tree.families.length === 0) {
       renderedFamilyLinks = [];
       familySvg.replaceChildren();
       familyList.replaceChildren();
       syncPanelVisibility();
-      if (focusedFamilyLink && !root.hidden) {
+      if (focusedFamilyControl && !root.hidden) {
         heading.focus();
       }
       return;
@@ -1681,7 +1929,12 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     const famItems: HTMLLIElement[] = [];
     const nextFamilyLinks: Array<{
       readonly key: string;
+      readonly pairKey: string;
       readonly anchor: HTMLAnchorElement;
+      readonly editBtn: HTMLButtonElement | null;
+      readonly removeBtn: HTMLButtonElement | null;
+      readonly editForm: HTMLFormElement | null;
+      readonly clearEditError: (() => void) | null;
     }> = [];
     for (const fam of tree.families) {
       const li = document.createElement('li');
@@ -1724,10 +1977,13 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       for (let idx = 0; idx < fam.links.length; idx += 1) {
         const link = fam.links[idx]!;
         const isAiLink = link.source === 'ai';
+        const isUserLink = link.source === 'user';
         const linkItem = document.createElement('li');
         linkItem.className = 'whos-who-relation-item';
         if (isAiLink) {
           linkItem.dataset.aiSource = 'ai';
+        } else if (isUserLink) {
+          linkItem.dataset.aiSource = 'user';
         }
 
         const anchor = document.createElement('a');
@@ -1752,15 +2008,48 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           event.preventDefault();
           callbacks.onSelectPassage?.(summaryText, link.passage, link.sourceId);
         });
-        nextFamilyLinks.push({
-          key: `${fam.id}:${link.sourceId}:${link.targetId}:${link.label}:${link.passage.sectionIndex}:${link.passage.characterOffset}`,
-          anchor,
-        });
 
         linkItem.append(anchor);
-        if (isAiLink) {
-          linkItem.append(createAiBadge('family link', { decorative: true }));
+        let editBtn: HTMLButtonElement | null = null;
+        let removeBtn: HTMLButtonElement | null = null;
+        let editForm: HTMLFormElement | null = null;
+        let clearEditError: (() => void) | null = null;
+        if (isAiLink || isUserLink) {
+          const controls = createRelationEditControls({
+            idPrefix: `whos-who-family-link-${encodedFamId}-${idx}`,
+            initialLabel: link.label,
+            source: isAiLink ? 'ai' : 'user',
+            badgeContext: 'family link',
+            editButtonAriaLabel: isAiLink
+              ? `Edit AI family link ${summaryText}`
+              : `Edit family link ${summaryText}`,
+            removeButtonAriaLabel: isAiLink
+              ? `Remove AI family link ${summaryText}`
+              : `Remove family link ${summaryText}`,
+            inputLabelText: `Edit family link label for ${link.sourceName} and ${link.targetName}`,
+            container: familyList,
+            onSave: (nextLabel) => {
+              callbacks.onEditAiFamilyLink?.(link, nextLabel);
+            },
+            onRemove: () => {
+              callbacks.onRemoveAiFamilyLink?.(link);
+            },
+          });
+          editBtn = controls.editBtn;
+          removeBtn = controls.removeBtn;
+          editForm = controls.formEl;
+          clearEditError = controls.clearError;
+          linkItem.append(controls.actionsEl, controls.formEl);
         }
+        nextFamilyLinks.push({
+          key: `${fam.id}:${link.sourceId}:${link.targetId}:${link.label}:${link.passage.sectionIndex}:${link.passage.characterOffset}`,
+          pairKey: `${fam.id}:${link.sourceId}:${link.targetId}`,
+          anchor,
+          editBtn,
+          removeBtn,
+          editForm,
+          clearEditError,
+        });
         linksList.append(linkItem);
       }
 
@@ -1772,14 +2061,26 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
     familyList.replaceChildren(...famItems);
     syncPanelVisibility();
 
-    if (focusedFamilyLink && !root.hidden && !familyPanel.hidden) {
+    if (focusedFamilyControl && !root.hidden && !familyPanel.hidden) {
       const replacement =
-        renderedFamilyLinks.find((entry) => entry.key === focusedFamilyLink.key) ??
-        renderedFamilyLinks[0];
+        renderedFamilyLinks.find((entry) => entry.key === focusedFamilyControl.key) ??
+        renderedFamilyLinks.find((entry) => entry.pairKey === focusedFamilyControl.pairKey);
       if (replacement) {
-        replacement.anchor.focus();
+        if (focusedFamilyControl.kind === 'edit') {
+          (replacement.editBtn ?? replacement.anchor).focus();
+        } else if (focusedFamilyControl.kind === 'remove') {
+          (replacement.removeBtn ?? replacement.anchor).focus();
+        } else {
+          replacement.anchor.focus();
+        }
       } else {
-        heading.focus();
+        const fallback =
+          renderedFamilyLinks[Math.min(focusedFamilyControl.index, renderedFamilyLinks.length - 1)];
+        if (fallback) {
+          fallback.anchor.focus();
+        } else {
+          heading.focus();
+        }
       }
     }
   };
@@ -2453,7 +2754,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       li.append(appearances);
 
       const relationLinks: HTMLAnchorElement[] = [];
+      const editRelBtns: Array<HTMLButtonElement | null> = [];
       const removeRelBtns: Array<HTMLButtonElement | null> = [];
+      const relForms: Array<HTMLFormElement | null> = [];
+      const clearRelErrors: Array<(() => void) | null> = [];
       const relations = character.relations ?? [];
       if (relations.length > 0) {
         const relationsSection = document.createElement('div');
@@ -2472,10 +2776,13 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         for (let relIdx = 0; relIdx < relations.length; relIdx += 1) {
           const relation = relations[relIdx]!;
           const isAiRel = relation.source === 'ai';
+          const isUserRel = relation.source === 'user';
           const relItem = document.createElement('li');
           relItem.className = 'whos-who-relation-item';
           if (isAiRel) {
             relItem.dataset.aiSource = 'ai';
+          } else if (isUserRel) {
+            relItem.dataset.aiSource = 'user';
           }
 
           const relLink = document.createElement('a');
@@ -2502,26 +2809,43 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
           });
 
           relItem.append(relLink);
+          let editRelBtn: HTMLButtonElement | null = null;
           let removeRelBtn: HTMLButtonElement | null = null;
-          if (isAiRel) {
-            relItem.append(createAiBadge('connection', { decorative: true }));
-            const removeRelButton = document.createElement('button');
-            removeRelButton.type = 'button';
-            removeRelButton.className = 'whos-who-inline-btn';
-            removeRelButton.textContent = 'Remove';
-            removeRelButton.setAttribute(
-              'aria-label',
-              `Remove AI connection ${relationText} for ${character.mainName}`,
-            );
-            removeRelButton.addEventListener('click', () => {
-              callbacks.onRemoveAiRelation?.(character, relation);
+          let relForm: HTMLFormElement | null = null;
+          let clearRelError: (() => void) | null = null;
+          if (isAiRel || isUserRel) {
+            const controls = createRelationEditControls({
+              idPrefix: `whos-who-list-rel-${encodedId}-${relIdx}`,
+              initialLabel: relation.label,
+              source: isAiRel ? 'ai' : 'user',
+              badgeContext: 'connection',
+              editButtonAriaLabel: isAiRel
+                ? `Edit AI connection ${relationText} for ${character.mainName}`
+                : `Edit connection ${relationText} for ${character.mainName}`,
+              removeButtonAriaLabel: isAiRel
+                ? `Remove AI connection ${relationText} for ${character.mainName}`
+                : `Remove connection ${relationText} for ${character.mainName}`,
+              inputLabelText: `Edit connection label for ${character.mainName} and ${relation.targetName}`,
+              container: list,
+              onSave: (nextLabel) => {
+                callbacks.onEditAiRelation?.(character, relation, nextLabel);
+              },
+              onRemove: () => {
+                callbacks.onRemoveAiRelation?.(character, relation);
+              },
             });
-            removeRelBtn = removeRelButton;
-            relItem.append(removeRelButton);
+            editRelBtn = controls.editBtn;
+            removeRelBtn = controls.removeBtn;
+            relForm = controls.formEl;
+            clearRelError = controls.clearError;
+            relItem.append(controls.actionsEl, controls.formEl);
           }
           relationsList.append(relItem);
           relationLinks.push(relLink);
+          editRelBtns.push(editRelBtn);
           removeRelBtns.push(removeRelBtn);
+          relForms.push(relForm);
+          clearRelErrors.push(clearRelError);
         }
 
         relationsSection.append(relationsHeading, relationsList);
@@ -2545,7 +2869,10 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
         removeDescBtn,
         descForm,
         clearDescError,
+        editRelBtns,
         removeRelBtns,
+        relForms,
+        clearRelErrors,
       });
     }
 
@@ -2727,7 +3054,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             readonly view: 'list';
             readonly id: string;
             readonly rowIndex: number;
-            readonly kind: 'relation' | 'remove-relation';
+            readonly kind: 'relation' | 'edit-relation' | 'remove-relation';
             readonly relationIndex: number;
           }
         | {
@@ -2740,7 +3067,7 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             readonly view: 'map';
             readonly id: string;
             readonly rowIndex: number;
-            readonly kind: 'relation' | 'remove-relation';
+            readonly kind: 'relation' | 'edit-relation' | 'remove-relation';
             readonly relationIndex: number;
           }
         | null = null;
@@ -2790,6 +3117,19 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             focusedTarget = { view: 'list', id: row.id, rowIndex, kind: 'relation', relationIndex: relIdx };
             break;
           }
+          const editRelIdx = row.editRelBtns.findIndex(
+            (btn, i) => btn === currentActiveEl || Boolean(row.relForms[i]?.contains(currentActiveEl)),
+          );
+          if (editRelIdx >= 0) {
+            focusedTarget = {
+              view: 'list',
+              id: row.id,
+              rowIndex,
+              kind: 'edit-relation',
+              relationIndex: editRelIdx,
+            };
+            break;
+          }
           const removeRelIdx = row.removeRelBtns.indexOf(currentActiveEl as HTMLButtonElement);
           if (removeRelIdx >= 0) {
             focusedTarget = {
@@ -2824,6 +3164,19 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
             const relIdx = row.relationLinks.indexOf(currentActiveEl as HTMLAnchorElement);
             if (relIdx >= 0) {
               focusedTarget = { view: 'map', id: row.id, rowIndex, kind: 'relation', relationIndex: relIdx };
+              break;
+            }
+            const editRelIdx = row.editRelBtns.findIndex(
+              (btn, i) => btn === currentActiveEl || Boolean(row.relForms[i]?.contains(currentActiveEl)),
+            );
+            if (editRelIdx >= 0) {
+              focusedTarget = {
+                view: 'map',
+                id: row.id,
+                rowIndex,
+                kind: 'edit-relation',
+                relationIndex: editRelIdx,
+              };
               break;
             }
             const removeRelIdx = row.removeRelBtns.indexOf(currentActiveEl as HTMLButtonElement);
@@ -2888,6 +3241,13 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               } else {
                 replacement.nameHeading.focus();
               }
+            } else if (focusedTarget.kind === 'edit-relation') {
+              const relEditBtn = replacement.editRelBtns[focusedTarget.relationIndex];
+              if (relEditBtn) {
+                relEditBtn.focus();
+              } else {
+                replacement.nameHeading.focus();
+              }
             } else if (focusedTarget.kind === 'remove-relation') {
               const relRemoveBtn = replacement.removeRelBtns[focusedTarget.relationIndex];
               if (relRemoveBtn) {
@@ -2923,6 +3283,13 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
               const relLink = replacement.relationLinks[focusedTarget.relationIndex];
               if (relLink) {
                 relLink.focus();
+              } else {
+                replacement.nameHeading.focus();
+              }
+            } else if (focusedTarget.kind === 'edit-relation') {
+              const relEditBtn = replacement.editRelBtns[focusedTarget.relationIndex];
+              if (relEditBtn) {
+                relEditBtn.focus();
               } else {
                 replacement.nameHeading.focus();
               }
@@ -2963,51 +3330,81 @@ export function createWhosWhoPanel(callbacks: WhosWhoPanelCallbacks): WhosWhoPan
       syncPanelVisibility();
     },
     isEditing(): boolean {
-      if (root.hidden || activeTab !== 'list') {
+      if (root.hidden) {
         return false;
       }
-      return renderedRows.some(
-        (row) =>
-          (row.renameForm !== null && !row.renameForm.hidden) ||
-          (row.descForm !== null && !row.descForm.hidden),
-      );
+      if (activeTab === 'list') {
+        return renderedRows.some(
+          (row) =>
+            (row.renameForm !== null && !row.renameForm.hidden) ||
+            (row.descForm !== null && !row.descForm.hidden) ||
+            row.relForms.some((form) => form !== null && !form.hidden),
+        );
+      }
+      if (activeTab === 'map') {
+        return renderedMapListRows.some((row) =>
+          row.relForms.some((form) => form !== null && !form.hidden),
+        );
+      }
+      if (activeTab === 'family') {
+        return renderedFamilyLinks.some((entry) => entry.editForm !== null && !entry.editForm.hidden);
+      }
+      return false;
     },
     cancelEditing(options?: { readonly restoreFocus?: boolean }): boolean {
       const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
       let cancelled = false;
-      let focusedTrigger: HTMLButtonElement | null = null;
-      let fallbackTrigger: HTMLButtonElement | null = null;
-      for (const row of renderedRows) {
-        if (row.renameForm !== null && !row.renameForm.hidden) {
-          if (!focusedTrigger && activeEl && row.renameForm.contains(activeEl)) {
-            focusedTrigger = row.editNameBtn;
-          }
-          if (!fallbackTrigger) {
-            fallbackTrigger = row.editNameBtn;
-          }
-          row.renameForm.hidden = true;
-          row.editNameBtn?.setAttribute('aria-expanded', 'false');
-          row.clearRenameError?.();
-          cancelled = true;
+      const cancelState: {
+        focusedTrigger: { readonly btn: HTMLButtonElement; readonly tab: WhosWhoViewTab } | null;
+        fallbackTrigger: { readonly btn: HTMLButtonElement; readonly tab: WhosWhoViewTab } | null;
+      } = {
+        focusedTrigger: null,
+        fallbackTrigger: null,
+      };
+
+      const cancelForm = (
+        form: HTMLFormElement | null | undefined,
+        trigger: HTMLButtonElement | null | undefined,
+        clearError: (() => void) | null | undefined,
+        tab: WhosWhoViewTab,
+      ): void => {
+        if (!form || form.hidden) {
+          return;
         }
-        if (row.descForm !== null && !row.descForm.hidden) {
-          if (!focusedTrigger && activeEl && row.descForm.contains(activeEl)) {
-            focusedTrigger = row.editDescBtn;
-          }
-          if (!fallbackTrigger) {
-            fallbackTrigger = row.editDescBtn;
-          }
-          row.descForm.hidden = true;
-          row.editDescBtn?.setAttribute('aria-expanded', 'false');
-          row.clearDescError?.();
-          cancelled = true;
+        if (!cancelState.focusedTrigger && trigger && activeEl && form.contains(activeEl)) {
+          cancelState.focusedTrigger = { btn: trigger, tab };
+        }
+        if (!cancelState.fallbackTrigger && trigger) {
+          cancelState.fallbackTrigger = { btn: trigger, tab };
+        }
+        form.hidden = true;
+        trigger?.setAttribute('aria-expanded', 'false');
+        clearError?.();
+        cancelled = true;
+      };
+
+      for (const row of renderedRows) {
+        cancelForm(row.renameForm, row.editNameBtn, row.clearRenameError, 'list');
+        cancelForm(row.descForm, row.editDescBtn, row.clearDescError, 'list');
+        for (let i = 0; i < row.relForms.length; i += 1) {
+          cancelForm(row.relForms[i], row.editRelBtns[i], row.clearRelErrors[i], 'list');
         }
       }
+      for (const row of renderedMapListRows) {
+        for (let i = 0; i < row.relForms.length; i += 1) {
+          cancelForm(row.relForms[i], row.editRelBtns[i], row.clearRelErrors[i], 'map');
+        }
+      }
+      for (const entry of renderedFamilyLinks) {
+        cancelForm(entry.editForm, entry.editBtn, entry.clearEditError, 'family');
+      }
+
       if (!cancelled) {
         return false;
       }
-      if (options?.restoreFocus && !root.hidden && activeTab === 'list') {
-        (focusedTrigger ?? fallbackTrigger)?.focus();
+      const target = cancelState.focusedTrigger ?? cancelState.fallbackTrigger;
+      if (options?.restoreFocus && !root.hidden && target && activeTab === target.tab) {
+        target.btn.focus();
       }
       return true;
     },

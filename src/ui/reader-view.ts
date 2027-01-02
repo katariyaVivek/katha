@@ -26,6 +26,7 @@ import type {
   CharacterAppearanceLocation,
   WhosWhoCharacter,
   WhosWhoCharacterRelation,
+  WhosWhoFamilyLink,
 } from '../analysis/whos-who';
 import type { ReadAloudState, ReadAloudVoiceOption } from '../speech/read-aloud';
 import {
@@ -554,7 +555,14 @@ export interface ReaderViewCallbacks {
   readonly onRenameAiCharacter?: (character: WhosWhoCharacter, nextName: string) => void;
   readonly onRemoveAiCharacter?: (character: WhosWhoCharacter) => void;
   readonly onUndoAiMerge?: (character: WhosWhoCharacter) => void;
+  readonly onEditAiRelation?: (
+    character: WhosWhoCharacter,
+    relation: WhosWhoCharacterRelation,
+    nextLabel: string,
+  ) => void;
   readonly onRemoveAiRelation?: (character: WhosWhoCharacter, relation: WhosWhoCharacterRelation) => void;
+  readonly onEditAiFamilyLink?: (link: WhosWhoFamilyLink, nextLabel: string) => void;
+  readonly onRemoveAiFamilyLink?: (link: WhosWhoFamilyLink) => void;
   readonly onSelectWhosWhoPassage?: (
     description: string,
     location: CharacterAppearanceLocation,
@@ -875,8 +883,17 @@ export function createReaderView(
       onUndoAiMerge: (character) => {
         callbacks.onUndoAiMerge?.(character);
       },
+      onEditAiRelation: (character, relation, nextLabel) => {
+        callbacks.onEditAiRelation?.(character, relation, nextLabel);
+      },
       onRemoveAiRelation: (character, relation) => {
         callbacks.onRemoveAiRelation?.(character, relation);
+      },
+      onEditAiFamilyLink: (link, nextLabel) => {
+        callbacks.onEditAiFamilyLink?.(link, nextLabel);
+      },
+      onRemoveAiFamilyLink: (link) => {
+        callbacks.onRemoveAiFamilyLink?.(link);
       },
       onSelectPassage: (description, location, characterId) => {
         callbacks.onSelectWhosWhoPassage?.(description, location, characterId);
