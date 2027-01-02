@@ -2633,6 +2633,9 @@ ${parXml}
     // Assertive error regions remain assertive while speaking
     await expect(page.locator('#error-region')).toHaveAttribute('role', 'alert');
     await expect(page.locator('#error-region')).toHaveAttribute('aria-live', 'assertive');
+    await expect(page.locator('#search-error')).toHaveAttribute('role', 'alert');
+    await expect(page.locator('#ai-model-list-error')).toHaveAttribute('role', 'alert');
+    await expect(page.locator('#ai-illustrations-model-list-error')).toHaveAttribute('role', 'alert');
     await expect(page.locator('#ai-test-error')).toHaveAttribute('role', 'alert');
     await expect(page.locator('#ai-illustrations-test-error')).toHaveAttribute('role', 'alert');
 
@@ -2650,6 +2653,131 @@ ${parXml}
     await page.locator('#read-aloud-stop').click();
     await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'false');
     await expectAllPoliteLive('polite');
+  });
+
+  test('delivers search and AI model-list errors via unsuppressed role="alert" regions during read-aloud and clears them on recovery', async ({
+    page,
+  }, testInfo) => {
+    await installDeterministicSpeechStub(page);
+
+    let failOpenAiModels = true;
+    await page.route('https://api.openai.com/v1/models', async (route) => {
+      if (failOpenAiModels) {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: { message: 'Upstream model list failure' } }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [
+            { id: 'gpt-4.1-mini' },
+            { id: 'gpt-image-1' },
+          ],
+        }),
+      });
+    });
+
+    await openReadAloudBook(page);
+
+    const readAloudBtn = page.locator('#read-aloud-toggle');
+    await readAloudBtn.click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#search-status')).toHaveAttribute('aria-live', 'off');
+    await expect(page.locator('#ai-model-list-status')).toHaveAttribute('aria-live', 'off');
+    await expect(page.locator('#ai-illustrations-model-list-status')).toHaveAttribute('aria-live', 'off');
+
+    // 1. Trigger a search error while Read Aloud is actively playing
+    await page.evaluate(() => {
+      const orig = Document.prototype.createTreeWalker;
+      (window as unknown as Record<string, unknown>).__origCreateTreeWalker = orig;
+      (window as unknown as Record<string, unknown>).__failSearchTreeWalker = true;
+      Document.prototype.createTreeWalker = function (this: Document, ...args: Parameters<Document['createTreeWalker']>) {
+        if ((window as unknown as Record<string, unknown>).__failSearchTreeWalker) {
+          throw new Error('Search index unavailable');
+        }
+        return orig.apply(this, args);
+      };
+    });
+
+    await page.locator('#search-toggle').click();
+    await page.locator('#search-input').fill('harbor');
+    await page.locator('#search-form button[type="submit"]').click();
+
+    const searchError = page.locator('#search-panel [role="alert"]');
+    await expect(searchError).toBeVisible();
+    await expect(searchError).toHaveId('search-error');
+    await expect(searchError).toContainText('Could not open this book');
+    expect(await searchError.getAttribute('aria-live')).not.toBe('off');
+    await expect(page.locator('#search-status')).toHaveAttribute('aria-live', 'off');
+
+    // Restore createTreeWalker before running axe-core and subsequent recovery search
+    await page.evaluate(() => {
+      (window as unknown as Record<string, unknown>).__failSearchTreeWalker = false;
+      const orig = (window as unknown as Record<string, unknown>).__origCreateTreeWalker as
+        | Document['createTreeWalker']
+        | undefined;
+      if (orig) {
+        Document.prototype.createTreeWalker = orig;
+      }
+    });
+
+    await runAxeScan(page, testInfo, 'read-aloud search error alert');
+
+    // Subsequent successful search clears the alert region
+    await page.locator('#search-form button[type="submit"]').click();
+    await expect(searchError).toBeHidden();
+    await expect(searchError).toHaveText('');
+    await expect(page.locator('#search-status')).toHaveText('1 result for "harbor"');
+    await expect(page.locator('#search-status')).toHaveAttribute('aria-live', 'off');
+
+    // Close search panel and open Reading Settings > AI tab while Read Aloud is still playing
+    await page.locator('#search-toggle').click();
+    await openReadingSettings(page);
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await expect(readAloudBtn).toHaveAttribute('aria-pressed', 'true');
+
+    // 2. Trigger a text AI model-list fetch error while Read Aloud is playing
+    await page.locator('#ai-provider-select').selectOption('openai');
+    await page.locator('#ai-api-key-input').fill(['test', 'key', 'ra-text', '1111'].join('-'));
+    await page.getByRole('button', { name: 'Save key' }).click();
+
+    const aiModelListError = page.locator('#ai-model-list-error');
+    await expect(aiModelListError).toBeVisible();
+    await expect(aiModelListError).toHaveAttribute('role', 'alert');
+    expect(await aiModelListError.getAttribute('aria-live')).not.toBe('off');
+    await expect(aiModelListError).toContainText("Couldn't load the model list from OpenAI");
+    await expect(page.locator('#ai-model-list-status')).toHaveAttribute('aria-live', 'off');
+
+    // 3. Trigger an illustration AI model-list fetch error while Read Aloud is playing
+    await page.locator('#ai-illustrations-heading').click();
+    await page.locator('#ai-illustrations-api-key-input').fill(['test', 'key', 'ra-img', '2222'].join('-'));
+    await page.locator('#ai-illustrations-key-form button[type="submit"]').click();
+
+    const illustrationsModelListError = page.locator('#ai-illustrations-model-list-error');
+    await expect(illustrationsModelListError).toBeVisible();
+    await expect(illustrationsModelListError).toHaveAttribute('role', 'alert');
+    expect(await illustrationsModelListError.getAttribute('aria-live')).not.toBe('off');
+    await expect(illustrationsModelListError).toContainText("Couldn't load the model list from OpenAI");
+    await expect(page.locator('#ai-illustrations-model-list-status')).toHaveAttribute('aria-live', 'off');
+
+    await runAxeScan(page, testInfo, 'read-aloud AI model-list error alerts');
+
+    // Subsequent successful model-list fetches clear both alert regions
+    failOpenAiModels = false;
+    await page.locator('#ai-api-key-input').fill(['test', 'key', 'ra-text', '3333'].join('-'));
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await expect(aiModelListError).toBeHidden();
+    await expect(aiModelListError).toHaveText('');
+
+    await page.locator('#ai-illustrations-api-key-input').fill(['test', 'key', 'ra-img', '4444'].join('-'));
+    await page.locator('#ai-illustrations-key-form button[type="submit"]').click();
+    await expect(illustrationsModelListError).toBeHidden();
+    await expect(illustrationsModelListError).toHaveText('');
   });
 
   test('steps back within the active chapter via Previous sentence and Media Session previoustrack when read-aloud starts mid-chapter', async ({
