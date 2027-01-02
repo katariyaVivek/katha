@@ -24,15 +24,15 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.694002,
+    "value": 0.693464,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.689111,
+    "value": 0.68867,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
-    "value": 0.747585,
+    "value": 0.745976,
     "better": "higher"
   },
   "pdnc.characterRecall": {
@@ -72,63 +72,63 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.501103,
+    "value": 0.500765,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.511463,
+    "value": 0.510924,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
-    "value": 0.395437,
+    "value": 0.397727,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
-    "value": 0.56012,
+    "value": 0.563543,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
-    "value": 0.553462,
+    "value": 0.555817,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
-    "value": 0.643819,
+    "value": 0.640759,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AlicesAdventuresInWonderland": {
-    "value": 0.863702,
+    "value": 0.860832,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AnneOfGreenGables": {
-    "value": 0.867057,
+    "value": 0.866221,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.DaisyMiller": {
-    "value": 0.843636,
+    "value": 0.847273,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Emma": {
-    "value": 0.6742,
+    "value": 0.675455,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
-    "value": 0.801361,
+    "value": 0.797649,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
-    "value": 0.63891,
+    "value": 0.638526,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.MansfieldPark": {
-    "value": 0.647364,
+    "value": 0.6465,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NightAndDay": {
-    "value": 0.840746,
+    "value": 0.840268,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NorthangerAbbey": {
-    "value": 0.687648,
+    "value": 0.685273,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.OliverTwist": {
@@ -136,11 +136,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Persuasion": {
-    "value": 0.694672,
+    "value": 0.688525,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.PrideAndPrejudice": {
-    "value": 0.683465,
+    "value": 0.680315,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.SenseAndSensibility": {
@@ -148,7 +148,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
-    "value": 0.576454,
+    "value": 0.575018,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAwakening": {
@@ -156,11 +156,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheGambler": {
-    "value": 0.555411,
+    "value": 0.563233,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheInvisibleMan": {
-    "value": 0.651549,
+    "value": 0.64823,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheManWhoWasThursday": {
@@ -168,11 +168,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheMysteriousAffairAtStyles": {
-    "value": 0.607738,
+    "value": 0.6072,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ThePictureOfDorianGray": {
-    "value": 0.805295,
+    "value": 0.804441,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSignOfTheFour": {
@@ -180,7 +180,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSportOfTheGods": {
-    "value": 0.571875,
+    "value": 0.573438,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSunAlsoRises": {
@@ -188,11 +188,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WhereAngelsFearToTread": {
-    "value": 0.742,
+    "value": 0.737,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WinnieThePooh": {
-    "value": 0.731513,
+    "value": 0.724687,
     "better": "higher"
   },
   "lighthouse.performance.min95": {

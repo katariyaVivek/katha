@@ -1115,13 +1115,14 @@ describe('no-spoiler property for speaker attribution', () => {
       '"Hold the helm." Clara Vance said; Julian Novak answered, "Steady as she goes."\n\n',
       '"Wait," Clara Vance smiled and said.\n\n',
       'Julian Novak asked about the map. "Here," Clara Vance replied.\n\n',
-      'Julian Novak asked about the map. Turning to the desk, "Here," Clara Vance replied.\n',
+      'Julian Novak asked about the map. Turning to the desk, "Here," Clara Vance replied.\n\n',
+      'When Julian Novak asked about the tide, "We sail at dawn," Clara Vance replied.\n',
     ].join('');
 
     const fullResult = analyzeStory({ text: story });
     const byId = new Map(fullResult.characters.map((c) => [c.id, c]));
 
-    expect(fullResult.quotations).toHaveLength(9);
+    expect(fullResult.quotations).toHaveLength(10);
 
     // Q0: introductory pre-quote tag + coordinated post-quote clause (", and Julian Novak asked...") -> Clara Vance (high)
     expect(allNamesOf(byId.get(fullResult.quotations[0]!.characterId!)!).has('clara vance')).toBe(true);
@@ -1154,6 +1155,10 @@ describe('no-spoiler property for speaker attribution', () => {
     // Q8: earlier sentence with speech verb + comma-ended participial phrase does not override post-quote tag
     expect(allNamesOf(byId.get(fullResult.quotations[8]!.characterId!)!).has('clara vance')).toBe(true);
     expect(fullResult.quotations[8]!.confidence).toBe('high');
+
+    // Q9: subordinate pre-quote clause ("When Julian Novak asked...") does not override post-quote tag
+    expect(allNamesOf(byId.get(fullResult.quotations[9]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[9]!.confidence).toBe('high');
 
     // Explicit quotation spans test (e.g., adjacent question/comma quotes separated by `;` or pre-tag)
     const explicitStory = [
