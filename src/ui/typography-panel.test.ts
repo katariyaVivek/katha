@@ -864,11 +864,17 @@ describe('TypographyPanel Settings › AI section', () => {
     const illustrationsKeyForm = dom.elementsById.get('ai-illustrations-key-form')!;
     const illustrationsKeyError = dom.elementsById.get('ai-illustrations-key-error')!;
 
-    // Both inputs include their error alert IDs in aria-describedby alongside disclosure IDs
-    expect(aiKeyInput.getAttribute('aria-describedby')).toBe('ai-disclosure-summary ai-key-error');
-    expect(illustrationsKeyInput.getAttribute('aria-describedby')).toBe(
-      'ai-illustrations-disclosure ai-illustrations-key-error',
-    );
+    const aiEnableToggle = dom.elementsById.get('ai-enabled-toggle')!;
+    const illustrationsEnableToggle = dom.elementsById.get('ai-illustrations-enabled-toggle')!;
+    const localPortInput = dom.elementsById.get('ai-local-port')!;
+    const providerSelect = dom.elementsById.get('ai-provider-select')!;
+
+    // Disclosure summaries stay on the toggles; key inputs link directly to their error alerts without repeating disclosures
+    expect(aiEnableToggle.getAttribute('aria-describedby')).toBe('ai-disclosure-summary');
+    expect(illustrationsEnableToggle.getAttribute('aria-describedby')).toBe('ai-illustrations-disclosure');
+    expect(aiKeyInput.getAttribute('aria-describedby')).toBe('ai-key-error');
+    expect(illustrationsKeyInput.getAttribute('aria-describedby')).toBe('ai-illustrations-key-error');
+    expect(localPortInput.getAttribute('aria-describedby')).toBe('ai-local-port-error ai-local-help');
 
     // #ai-illustrations-heading button is wrapped in an <h3 class="ai-subsection-title"> inside #ai-illustrations-section
     const headingWrapper = illustrationsSection.children[0];
@@ -877,24 +883,43 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(headingWrapper?.children).toContain(illustrationsHeading);
     expect(illustrationsHeading.tagName).toBe('BUTTON');
 
-    // Anthropic key: empty submit sets error; whitespace-only input keeps it; non-empty input clears it
+    // Anthropic key: empty submit sets error with "an Anthropic", aria-invalid + aria-errormessage; whitespace keeps it; non-empty clears it
     panel.setActiveTab('ai');
     aiKeyInput.value = '';
     aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
     expect(aiKeyError.hidden).toBe(false);
-    expect(aiKeyError.textContent).not.toBe('');
+    expect(aiKeyError.textContent).toBe('Enter an Anthropic API key before saving.');
     expect(aiKeyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(aiKeyInput.getAttribute('aria-errormessage')).toBe('ai-key-error');
+
+    // OpenAI uses "an"; Google Gemini uses "a"
+    providerSelect.value = 'openai';
+    providerSelect.dispatch('change');
+    aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(aiKeyError.textContent).toBe('Enter an OpenAI API key before saving.');
+
+    providerSelect.value = 'google';
+    providerSelect.dispatch('change');
+    aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(aiKeyError.textContent).toBe('Enter a Google Gemini API key before saving.');
+
+    providerSelect.value = 'anthropic';
+    providerSelect.dispatch('change');
+    aiKeyForm.dispatch('submit', { preventDefault: vi.fn() });
+    expect(aiKeyError.textContent).toBe('Enter an Anthropic API key before saving.');
 
     aiKeyInput.value = '   ';
     aiKeyInput.dispatch('input');
     expect(aiKeyError.hidden).toBe(false);
     expect(aiKeyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(aiKeyInput.getAttribute('aria-errormessage')).toBe('ai-key-error');
 
     aiKeyInput.value = 'example-typed-key';
     aiKeyInput.dispatch('input');
     expect(aiKeyError.hidden).toBe(true);
     expect(aiKeyError.textContent).toBe('');
     expect(aiKeyInput.getAttribute('aria-invalid')).toBeNull();
+    expect(aiKeyInput.getAttribute('aria-errormessage')).toBeNull();
 
     // Illustrations key: empty submit sets error; whitespace-only input keeps it; non-empty input clears it
     illustrationsKeyInput.value = '';
@@ -902,17 +927,20 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(illustrationsKeyError.hidden).toBe(false);
     expect(illustrationsKeyError.textContent).not.toBe('');
     expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(illustrationsKeyInput.getAttribute('aria-errormessage')).toBe('ai-illustrations-key-error');
 
     illustrationsKeyInput.value = '   ';
     illustrationsKeyInput.dispatch('input');
     expect(illustrationsKeyError.hidden).toBe(false);
     expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBe('true');
+    expect(illustrationsKeyInput.getAttribute('aria-errormessage')).toBe('ai-illustrations-key-error');
 
     illustrationsKeyInput.value = 'example-image-key';
     illustrationsKeyInput.dispatch('input');
     expect(illustrationsKeyError.hidden).toBe(true);
     expect(illustrationsKeyError.textContent).toBe('');
     expect(illustrationsKeyInput.getAttribute('aria-invalid')).toBeNull();
+    expect(illustrationsKeyInput.getAttribute('aria-errormessage')).toBeNull();
 
     // Switching back to Display tab clears stale visible error alerts and aria-invalid
     aiKeyInput.value = '';
