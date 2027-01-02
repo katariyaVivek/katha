@@ -82,8 +82,8 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 70.5% (`0.70464`) | 69.5% (`0.69544`) | 40.0% (`0.400303`) | 50.8% (`0.508124`) | 52.5% (`0.525126`) |
-| Dev | 25 | 70.0% (`0.700338`) | 70.2% (`0.701789`) | 38.4% (`0.383515`) | 49.6% (`0.495984`) | 53.4% (`0.534148`) |
+| **Overall** | 28 | 70.6% (`0.705718`) | 69.9% (`0.698697`) | 40.1% (`0.401309`) | 51.0% (`0.509803`) | 52.6% (`0.526104`) |
+| Dev | 25 | 70.2% (`0.701514`) | 70.6% (`0.705765`) | 38.5% (`0.384703`) | 49.8% (`0.49797`) | 53.5% (`0.535175`) |
 | Held-out | 3 | 75.2% (`0.751771`) | 66.7% (`0.666667`) | 52.6% (`0.525641`) | 58.8% (`0.587814`) | 43.3% (`0.432638`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
@@ -102,20 +102,20 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 | Mansfield Park (`MansfieldPark`) | dev | 66.9% | `0.668971` |
 | Night And Day (`NightAndDay`) | dev | 84.8% | `0.848398` |
 | Northanger Abbey (`NorthangerAbbey`) | dev | 70.0% | `0.699525` |
-| Oliver Twist (`OliverTwist`) | dev | 76.8% | `0.767513` |
+| Oliver Twist (`OliverTwist`) | dev | 77.0% | `0.769823` |
 | `Persuasion` | dev | 70.9% | `0.709016` |
 | Pride And Prejudice (`PrideAndPrejudice`) | held-out | 69.1% | `0.690551` |
 | Sense And Sensibility (`SenseAndSensibility`) | dev | 69.0% | `0.690323` |
 | The Age Of Innocence (`TheAgeOfInnocence`) | dev | 57.8% | `0.577889` |
 | The Awakening (`TheAwakening`) | dev | 77.6% | `0.775685` |
-| The Gambler (`TheGambler`) | dev | 57.5% | `0.574967` |
-| The Invisible Man (`TheInvisibleMan`) | dev | 65.2% | `0.651549` |
+| The Gambler (`TheGambler`) | dev | 57.8% | `0.577575` |
+| The Invisible Man (`TheInvisibleMan`) | dev | 68.4% | `0.683628` |
 | The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 79.5% | `0.794743` |
 | The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 61.2% | `0.612037` |
 | The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 80.9% | `0.808711` |
 | The Sign Of The Four (`TheSignOfTheFour`) | held-out | 65.5% | `0.654688` |
 | The Sport Of The Gods (`TheSportOfTheGods`) | dev | 58.1% | `0.58125` |
-| The Sun Also Rises (`TheSunAlsoRises`) | dev | 75.2% | `0.751724` |
+| The Sun Also Rises (`TheSunAlsoRises`) | dev | 75.3% | `0.752874` |
 | Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 74.0% | `0.74` |
 | Winnie The Pooh (`WinnieThePooh`) | dev | 72.5% | `0.724687` |
 
