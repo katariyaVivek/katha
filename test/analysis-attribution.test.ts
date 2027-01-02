@@ -1218,4 +1218,55 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('resolves relative-pronoun "who" antecedents across matrix prepositions without breaking non-relative prepositional guards', () => {
+    const paragraphs = [
+      'Arthur Calder and Julian Novak stood near the harbor wall. Arthur Calder checked his watch while Julian Novak studied the chart. Clara Vance joined them by the lantern. Clara Vance adjusted her coat.\n\n',
+      // 1. "at <Name>, who said," — antecedent after "at" must beat matrix pronoun "he"
+      'Arthur Calder hesitated on the steps; he looked guiltily at Julian Novak, who said, "We should cast off before dusk."\n\n',
+      // 2. "with <Name>, who replied," — antecedent after "with" must beat matrix pronoun "he"
+      'He found himself standing by the rail with Clara Vance, who replied, "The tide is already turning."\n\n',
+      // 3. "by <Name>, who said with a faint smile," — passive agent after "by"
+      'The silence was broken by Julian Novak, who said with a faint smile, "Then we have no time to lose."\n\n',
+      // 4. Negative control: without "who", prepositional object ("at Clara Vance") must NOT steal subject from Arthur Calder
+      'Arthur Calder glanced at Clara Vance and said, "Bring the compass."\n',
+    ];
+    const fullText = paragraphs.join('');
+    const fullResult = analyzeStory({ text: fullText });
+    const byId = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(4);
+    expect(allNamesOf(byId.get(fullResult.quotations[0]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(fullResult.quotations[0]!.confidence).toBe('high');
+
+    expect(allNamesOf(byId.get(fullResult.quotations[1]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[1]!.confidence).toBe('high');
+
+    expect(allNamesOf(byId.get(fullResult.quotations[2]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(fullResult.quotations[2]!.confidence).toBe('high');
+
+    expect(allNamesOf(byId.get(fullResult.quotations[3]!.characterId!)!).has('arthur calder')).toBe(true);
+    expect(fullResult.quotations[3]!.confidence).toBe('high');
+
+    // Consecutive resolved turns connect Julian Novak and Clara Vance on the talks-to map
+    const julian = fullResult.characters.find((c) => allNamesOf(c).has('julian novak'))!;
+    const clara = fullResult.characters.find((c) => allNamesOf(c).has('clara vance'))!;
+    const hasTalksTo = (fullResult.relations ?? []).some(
+      (r) =>
+        r.kind === 'talks-to' &&
+        ((r.sourceCharacterId === julian.id && r.targetCharacterId === clara.id) ||
+          (r.sourceCharacterId === clara.id && r.targetCharacterId === julian.id)),
+    );
+    expect(hasTalksTo).toBe(true);
+
+    // Strict causal prefix invariance across paragraph boundaries
+    let prefixLen = 0;
+    for (const para of paragraphs) {
+      prefixLen += para.length;
+      const prefixResult = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixResult.quotations.length; i += 1) {
+        expect(fullResult.quotations[i]).toEqual(prefixResult.quotations[i]);
+      }
+    }
+  });
 });

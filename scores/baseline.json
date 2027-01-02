@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.705718,
+    "value": 0.706014,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.701514,
+    "value": 0.701837,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -72,11 +72,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.526104,
+    "value": 0.526192,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.535175,
+    "value": 0.535274,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -84,7 +84,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AHandfulOfDust": {
-    "value": 0.564399,
+    "value": 0.566538,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
@@ -112,11 +112,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
-    "value": 0.800743,
+    "value": 0.801361,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
-    "value": 0.710668,
+    "value": 0.711051,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.MansfieldPark": {
@@ -128,7 +128,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NorthangerAbbey": {
-    "value": 0.699525,
+    "value": 0.700713,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.OliverTwist": {
@@ -144,7 +144,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.SenseAndSensibility": {
-    "value": 0.690323,
+    "value": 0.693088,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
