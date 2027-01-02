@@ -664,23 +664,41 @@ export interface DocumentSentenceRange {
   readonly total: number;
 }
 
+interface TextNodeCursor {
+  index: number;
+  flatOffset: number;
+}
+
 function mapFlatOffsetToTextNode(
   nodes: readonly Text[],
   flatOffset: number,
   isEnd: boolean,
+  cursor?: TextNodeCursor,
 ): { readonly node: Text; readonly offset: number } | null {
   if (nodes.length === 0) {
     return null;
   }
-  let remaining = Math.max(0, flatOffset);
-  for (let i = 0; i < nodes.length; i += 1) {
+  const target = Math.max(0, flatOffset);
+  let i = 0;
+  let currentFlatOffset = 0;
+  if (cursor && cursor.index >= 0 && cursor.index < nodes.length && cursor.flatOffset <= target) {
+    i = cursor.index;
+    currentFlatOffset = cursor.flatOffset;
+  }
+
+  for (; i < nodes.length; i += 1) {
     const node = nodes[i]!;
     const len = (node.nodeValue ?? '').length;
+    const remaining = target - currentFlatOffset;
     const within = isEnd ? remaining <= len : remaining < len;
     if (within || i === nodes.length - 1) {
+      if (cursor) {
+        cursor.index = i;
+        cursor.flatOffset = currentFlatOffset;
+      }
       return { node, offset: Math.min(remaining, len) };
     }
-    remaining -= len;
+    currentFlatOffset += len;
   }
   return null;
 }
@@ -703,6 +721,41 @@ export function collectDocumentSentenceRanges(
   if (allTextNodes.length === 0) {
     return [];
   }
+
+  // Single O(N) pass: record each text node's raw start offset and compute
+  // leading/trailing trim bounds without allocating a full-chapter rawText string.
+  const nodeStartOffsets = new Map<Text, number>();
+  let rawLength = 0;
+  let firstNonWsOffset = -1;
+  let lastNonWsEndOffset = 0;
+
+  for (const textNode of allTextNodes) {
+    if (!nodeStartOffsets.has(textNode)) {
+      nodeStartOffsets.set(textNode, rawLength);
+    }
+    const value = textNode.nodeValue ?? '';
+    const len = value.length;
+    if (len > 0) {
+      if (firstNonWsOffset === -1) {
+        const trimmedStartLen = value.trimStart().length;
+        if (trimmedStartLen > 0) {
+          firstNonWsOffset = rawLength + (len - trimmedStartLen);
+        }
+      }
+      const trimmedEndLen = value.trimEnd().length;
+      if (trimmedEndLen > 0) {
+        lastNonWsEndOffset = rawLength + trimmedEndLen;
+      }
+      rawLength += len;
+    }
+  }
+
+  if (firstNonWsOffset === -1) {
+    return [];
+  }
+
+  const leadingTrim = firstNonWsOffset;
+  const trimmedLength = Math.max(0, lastNonWsEndOffset - leadingTrim);
 
   const blockGroups: Text[][] = [];
   let currentBlock: Node | null = null;
@@ -740,9 +793,10 @@ export function collectDocumentSentenceRanges(
     }
 
     const spans = segmentTextIntoSentences(blockText, language);
+    const cursor: TextNodeCursor = { index: 0, flatOffset: 0 };
     for (const span of spans) {
-      const startPos = mapFlatOffsetToTextNode(group, span.startOffset, false);
-      const endPos = mapFlatOffsetToTextNode(group, span.endOffset, true);
+      const startPos = mapFlatOffsetToTextNode(group, span.startOffset, false, cursor);
+      const endPos = mapFlatOffsetToTextNode(group, span.endOffset, true, cursor);
       if (!startPos || !endPos) {
         continue;
       }
@@ -753,7 +807,15 @@ export function collectDocumentSentenceRanges(
       if (normalizedText.length === 0) {
         continue;
       }
-      const characterOffset = computeSectionCharacterOffset(doc, startPos.node, startPos.offset);
+      const nodeRawStart = nodeStartOffsets.get(startPos.node) ?? 0;
+      const clampedNodeOffset = Math.max(
+        0,
+        Math.min(startPos.offset, (startPos.node.nodeValue ?? '').length),
+      );
+      const characterOffset = Math.max(
+        0,
+        Math.min(nodeRawStart + clampedNodeOffset - leadingTrim, trimmedLength),
+      );
       rawEntries.push({
         range,
         text: normalizedText,

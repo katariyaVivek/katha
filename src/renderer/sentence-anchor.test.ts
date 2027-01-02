@@ -3,6 +3,7 @@ import { MAX_CFI_LENGTH } from '../storage/library-db';
 import { extractPrefixText } from './contract';
 import {
   buildSentencePosition,
+  collectDocumentSentenceRanges,
   computeSectionCharacterOffset,
   extractSectionSentences,
   findSentenceStartOffset,
@@ -431,5 +432,184 @@ describe('sentence-anchor', () => {
     expect(nonEmptyMathRange?.startOffset).toBe(0);
     expect(nonEmptyMathRange?.endContainer).toBe(mathY);
     expect(nonEmptyMathRange?.endOffset).toBe(1);
+  });
+
+  it('collectDocumentSentenceRanges matches computeSectionCharacterOffset across multi-block chapters, inline elements, leading whitespace, and non-content elements', () => {
+    const doc = createFakeDom((el, text) =>
+      el('body', [
+        text('\n   \t  '),
+        text(''),
+        el('style', [text('.hidden { display: none; }')]),
+        el('script', [text('window.__ignored = 1;')]),
+        el('template', [el('p', [text('Template text should be ignored.')])]),
+        el('noscript', [text('Noscript fallback text.')]),
+        el('iframe', [text('Iframe fallback text.')]),
+        el('h1', [text('  Chapter One  ')]),
+        text('\n  '),
+        el('p', [
+          text(''),
+          text('First sentence. '),
+          el('em', [text('Second')]),
+          text(''),
+          text(' sentence '),
+          el('strong', [text('continues')]),
+          text(' here! '),
+          el('span', [text('Third sentence?')]),
+        ]),
+        el('object', [text('Object fallback text.')]),
+        el('blockquote', [
+          el('p', [text('Quoted line one. '), text('Quoted line two.')]),
+        ]),
+        text('   \n  '),
+      ]),
+    );
+
+    const sentences = collectDocumentSentenceRanges(doc as unknown as Document, 'en');
+    expect(sentences.map((s) => s.text)).toEqual([
+      'Chapter One',
+      'First sentence.',
+      'Second sentence continues here!',
+      'Third sentence?',
+      'Quoted line one.',
+      'Quoted line two.',
+    ]);
+
+    for (let i = 0; i < sentences.length; i += 1) {
+      const sentence = sentences[i]!;
+      expect(sentence.index).toBe(i);
+      expect(sentence.total).toBe(sentences.length);
+      const expectedOffset = computeSectionCharacterOffset(
+        doc as unknown as Document,
+        sentence.range.startContainer,
+        sentence.range.startOffset,
+      );
+      expect(sentence.characterOffset).toBe(expectedOffset);
+    }
+  });
+
+  it('returns an empty array for whitespace-only and empty chapters without underflowing offsets', () => {
+    const whitespaceDoc = createFakeDom((el, text) =>
+      el('body', [
+        text('   \n\t  '),
+        el('style', [text('body { margin: 0; }')]),
+        el('p', [text('   '), el('span', [text('\n\t')]), text('')]),
+        el('script', [text('console.log("ignored");')]),
+        text('  '),
+      ]),
+    );
+    expect(collectDocumentSentenceRanges(whitespaceDoc as unknown as Document, 'en')).toEqual([]);
+
+    const emptyDoc = createFakeDom((el) => el('body', [el('p', [])]));
+    expect(collectDocumentSentenceRanges(emptyDoc as unknown as Document, 'en')).toEqual([]);
+  });
+
+  it('maps adjacent sentences across exact text-node boundaries and empty inline nodes using the monotonic cursor', () => {
+    let firstNode!: FakeNode;
+    let secondNode!: FakeNode;
+    let thirdNode!: FakeNode;
+    const doc = createFakeDom((el, text) =>
+      el('body', [
+        el('p', [
+          (firstNode = text('Alpha one.')),
+          text(''),
+          el('span', [(secondNode = text(' Beta two!'))]),
+          text(''),
+          (thirdNode = text(' Gamma three?')),
+        ]),
+      ]),
+    );
+
+    const sentences = collectDocumentSentenceRanges(doc as unknown as Document, 'en');
+    expect(sentences.map((s) => s.text)).toEqual(['Alpha one.', 'Beta two!', 'Gamma three?']);
+    expect(sentences[0]?.range.startContainer).toBe(firstNode);
+    expect(sentences[0]?.range.startOffset).toBe(0);
+    expect(sentences[0]?.range.endContainer).toBe(firstNode);
+    expect(sentences[0]?.range.endOffset).toBe('Alpha one.'.length);
+    expect(sentences[1]?.range.startContainer).toBe(secondNode);
+    expect(sentences[1]?.range.startOffset).toBe(1);
+    expect(sentences[2]?.range.startContainer).toBe(thirdNode);
+    expect(sentences[2]?.range.startOffset).toBe(1);
+
+    for (const sentence of sentences) {
+      expect(sentence.characterOffset).toBe(
+        computeSectionCharacterOffset(
+          doc as unknown as Document,
+          sentence.range.startContainer,
+          sentence.range.startOffset,
+        ),
+      );
+    }
+  });
+
+  it('collects thousands of sentences across many blocks and inline nodes in linear time with exact offsets', () => {
+    const blockCount = 600;
+    const sentencesPerBlock = 4; // 2,400 sentences across <p> blocks
+    const inlineSentenceCount = 1_200; // + 1,200 sentences in one block with 2,400+ inline text nodes
+
+    const expectedOffsets: number[] = [];
+    const doc = createFakeDom((el, text) => {
+      const children: FakeNode[] = [text('   \n')];
+      let trimmedCursor = 0;
+
+      for (let b = 0; b < blockCount; b += 1) {
+        const pChildren: FakeNode[] = [];
+        for (let s = 0; s < sentencesPerBlock; s += 1) {
+          const piece = `Block ${b} line ${s}.`;
+          if (s > 0) {
+            pChildren.push(text(' '));
+            trimmedCursor += 1;
+          }
+          expectedOffsets.push(trimmedCursor);
+          pChildren.push(el('span', [text(piece)]));
+          trimmedCursor += piece.length;
+        }
+        children.push(el('p', pChildren));
+        children.push(text('\n'));
+        trimmedCursor += 1;
+      }
+
+      // Single large block with many inline text nodes and empty text nodes
+      const inlineNodes: FakeNode[] = [];
+      for (let i = 0; i < inlineSentenceCount; i += 1) {
+        const piece = `Inline ${i}.`;
+        if (i > 0) {
+          inlineNodes.push(text(' '));
+          inlineNodes.push(text(''));
+          trimmedCursor += 1;
+        }
+        expectedOffsets.push(trimmedCursor);
+        inlineNodes.push(el('em', [text(piece)]));
+        trimmedCursor += piece.length;
+      }
+      children.push(el('p', inlineNodes));
+      children.push(text('   \n'));
+
+      return el('body', children);
+    });
+
+    const startMs = performance.now();
+    const sentences = collectDocumentSentenceRanges(doc as unknown as Document, 'en');
+    const elapsedMs = performance.now() - startMs;
+
+    expect(sentences).toHaveLength(blockCount * sentencesPerBlock + inlineSentenceCount);
+    expect(elapsedMs).toBeLessThan(2000);
+
+    for (let i = 0; i < sentences.length; i += 1) {
+      expect(sentences[i]!.characterOffset).toBe(expectedOffsets[i]);
+      expect(sentences[i]!.index).toBe(i);
+      expect(sentences[i]!.total).toBe(sentences.length);
+    }
+
+    // Spot-check parity against computeSectionCharacterOffset at start, middle, and end
+    for (const idx of [0, Math.floor(sentences.length / 2), sentences.length - 1]) {
+      const s = sentences[idx]!;
+      expect(s.characterOffset).toBe(
+        computeSectionCharacterOffset(
+          doc as unknown as Document,
+          s.range.startContainer,
+          s.range.startOffset,
+        ),
+      );
+    }
   });
 });
