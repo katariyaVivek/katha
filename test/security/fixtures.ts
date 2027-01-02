@@ -2686,6 +2686,66 @@ export function createPathTraversalWithLargePayloadsEpub(
   return buildZipBuffer(buildMinimalEpubEntries(chapter, extraEntries));
 }
 
+/**
+ * SEC-03 fixture: hostile EPUB whose chapter XHTML contains deeply nested `<div>` elements
+ * (default 15,000 levels) targeting unbounded recursion (`RangeError: Maximum call stack size exceeded`)
+ * in `sanitizeDomTree` and downstream DOM walkers, paired with an inline script / event-handler
+ * payload embedded past the depth cap. Stored uncompressed to keep ZIP compression ratio at 1:1.
+ */
+export function createDeeplyNestedChapterXhtmlEpub(depth = 15_000): Buffer {
+  const openDivs = '<div>'.repeat(depth);
+  const closeDivs = '</div>'.repeat(depth);
+  const chapter = wrapChapterXhtml(
+    '',
+    `<h1>Deeply Nested Chapter Fixture</h1>
+    <p id="shallow-readable">Readable opening paragraph before deep nesting.</p>
+    ${openDivs}<p onclick="window.__kathaPwned = true">Deep leaf text</p><script>window.__kathaPwned = true;</script>${closeDivs}`,
+  );
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: CONTENT_OPF, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: NAV_XHTML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_STORE },
+  ]);
+}
+
+/**
+ * SEC-03 fixture: hostile EPUB whose NAV document contains a depth-1 `<a>` anchor with deeply
+ * nested `<span>` descendants (default 15,000 levels) targeting unbounded recursion in
+ * `hasNavMediaDescendant` and `collectNavNodeText` while bypassing list-level `NAV_LIMITS`.
+ * Stored uncompressed to keep ZIP compression ratio at 1:1.
+ */
+export function createDeeplyNestedNavAnchorEpub(depth = 15_000): Buffer {
+  const openSpans = '<span>'.repeat(depth);
+  const closeSpans = '</span>'.repeat(depth);
+  const navXhtml = `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en">
+  <head><title>Navigation</title></head>
+  <body>
+    <nav epub:type="toc">
+      <h1>Contents</h1>
+      <ol>
+        <li><a href="chapter1.xhtml">${openSpans}Deep Text Anchor${closeSpans}</a></li>
+        <li><a href="chapter1.xhtml#media"><img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" alt="Media Prefix"/>${openSpans}Deep Media Sibling${closeSpans}</a></li>
+      </ol>
+    </nav>
+  </body>
+</html>
+`;
+  const chapter = wrapChapterXhtml(
+    '',
+    '<h1>Deeply Nested NAV Anchor Fixture</h1><p id="media">Chapter content loaded safely.</p>',
+  );
+  return buildZipBuffer([
+    { name: 'mimetype', data: EPUB_MIMETYPE, method: ZIP_METHOD_STORE },
+    { name: 'META-INF/container.xml', data: CONTAINER_XML, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/content.opf', data: CONTENT_OPF, method: ZIP_METHOD_DEFLATE },
+    { name: 'OEBPS/nav.xhtml', data: navXhtml, method: ZIP_METHOD_STORE },
+    { name: 'OEBPS/chapter1.xhtml', data: chapter, method: ZIP_METHOD_DEFLATE },
+  ]);
+}
+
 export interface AdversarialFixtureDescriptor {
   id: string;
   invariantId: 'SEC-01' | 'SEC-02' | 'SEC-03' | 'SEC-04';
@@ -3250,5 +3310,19 @@ export const ADVERSARIAL_FIXTURES: readonly AdversarialFixtureDescriptor[] = [
     threatCategory: 'Parent directory (../evil.txt) traversal paired with multi-megabyte valid DEFLATE payloads targeting wasted pre-rejection inflation',
     expectArchiveValid: false,
     build: () => createPathTraversalWithLargePayloadsEpub(),
+  },
+  {
+    id: 'deeply-nested-chapter-xhtml',
+    invariantId: 'SEC-03',
+    threatCategory: '15,000-level nested <div> elements in chapter XHTML targeting RangeError stack overflow in sanitizeDomTree',
+    expectArchiveValid: true,
+    build: () => createDeeplyNestedChapterXhtmlEpub(),
+  },
+  {
+    id: 'deeply-nested-nav-anchor',
+    invariantId: 'SEC-03',
+    threatCategory: '15,000-level nested <span> descendants inside depth-1 NAV <a> anchors targeting RangeError stack overflow in hasNavMediaDescendant and collectNavNodeText',
+    expectArchiveValid: true,
+    build: () => createDeeplyNestedNavAnchorEpub(),
   },
 ];

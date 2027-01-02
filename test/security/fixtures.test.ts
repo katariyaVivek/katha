@@ -14,6 +14,8 @@ import {
   createCssUnquotedUrlBadTokenBypassEpub,
   createCssUrlRedosEpub,
   createCyclicOpfRefinesEpub,
+  createDeeplyNestedChapterXhtmlEpub,
+  createDeeplyNestedNavAnchorEpub,
   createDuplicateEntryEpub,
   createEncodedXmlStylesheetPiEpub,
   createExcessiveEntriesEpub,
@@ -333,6 +335,21 @@ describe('offline adversarial EPUB fixture generator', () => {
     const traversalLargeResult = validateZipArchive(traversalLargeEpub);
     expect(traversalLargeResult.ok).toBe(false);
     expect(traversalLargeResult.violations.some((v) => v.code === 'PATH_TRAVERSAL')).toBe(true);
+
+    const deepChapterEpub = createDeeplyNestedChapterXhtmlEpub();
+    expect(validateZipArchive(deepChapterEpub).ok).toBe(true);
+    expect(deepChapterEpub.equals(createDeeplyNestedChapterXhtmlEpub())).toBe(true);
+    const deepChapterXhtml = readEntryText(deepChapterEpub, 'OEBPS/chapter1.xhtml');
+    expect(deepChapterXhtml).toContain('<div>'.repeat(1_000));
+    expect(deepChapterXhtml).toContain('Deep leaf text');
+
+    const deepNavEpub = createDeeplyNestedNavAnchorEpub();
+    expect(validateZipArchive(deepNavEpub).ok).toBe(true);
+    expect(deepNavEpub.equals(createDeeplyNestedNavAnchorEpub())).toBe(true);
+    const deepNavXhtml = readEntryText(deepNavEpub, 'OEBPS/nav.xhtml');
+    expect(deepNavXhtml).toContain('<span>'.repeat(1_000));
+    expect(deepNavXhtml).toContain('Deep Text Anchor');
+    expect(deepNavXhtml).toContain('Media Prefix');
   });
 
   it('matches catalog expectations for every adversarial fixture', () => {
