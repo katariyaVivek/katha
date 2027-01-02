@@ -2795,4 +2795,96 @@ describe('no-spoiler property for character discovery', () => {
       }
     }
   });
+
+  it('keeps Miss <Surname> separate from an existing bare-surname cluster while still merging Miss <GivenName>', () => {
+    const segments = [
+      'A stranger spoke of Bramwell in the inn, and Bramwell arrived at dawn. ',
+      'Miss Bramwell greeted the guests and Miss Bramwell arranged the flowers. ',
+      'Julian Bramwell entered the parlor and Julian Bramwell greeted the host. ',
+      '"The carriage is ready," cried Bramwell. ',
+      '"Wait a moment," replied Miss Bramwell. ',
+      // Positive control 1: known female given name + Miss <Given> still merge
+      'Clara waited by the window and Miss Clara waved. ',
+      // Positive control 2: uncommon single-word name with confirmed female pronoun + Miss <Name> still merge
+      'Zora smiled and she lifted her lantern. Zora nodded and she opened the gate. Miss Zora welcomed them inside and Miss Zora offered tea.',
+    ];
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+
+    const missBramwell = fullResult.characters.find((c) => allNamesOf(c).has('miss bramwell'));
+    const julianBramwell = fullResult.characters.find((c) => allNamesOf(c).has('julian bramwell'));
+    expect(missBramwell).toBeDefined();
+    expect(julianBramwell).toBeDefined();
+    expect(missBramwell!.id).not.toBe(julianBramwell!.id);
+    expect(allNamesOf(missBramwell!).has('bramwell')).toBe(false);
+    expect(allNamesOf(julianBramwell!).has('bramwell')).toBe(true);
+    expect(fullResult.quotations.map((q) => q.speaker)).toEqual([
+      'Bramwell',
+      'Miss Bramwell',
+    ]);
+
+    const clara = fullResult.characters.find((c) => allNamesOf(c).has('miss clara'));
+    expect(clara).toBeDefined();
+    expect(allNamesOf(clara!).has('clara')).toBe(true);
+
+    const zora = fullResult.characters.find((c) => allNamesOf(c).has('miss zora'));
+    expect(zora).toBeDefined();
+    expect(allNamesOf(zora!).has('zora')).toBe(true);
+
+    // Strict causal prefix invariance
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixResult = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixResult.quotations.length; i += 1) {
+        expect(fullResult.quotations[i]).toEqual(prefixResult.quotations[i]);
+      }
+    }
+  });
+
+  it('keeps an incoming bare surname separate from female-titled clusters in a multi-member family while preserving sole-holder fallback', () => {
+    const segments = [
+      'Mrs. Halstead sat by the hearth and Mrs. Halstead poured the tea. ',
+      'Miss Halstead stood near the window and Miss Halstead read the letter aloud. ',
+      '"Bring the coats," called Halstead from the hall, and Halstead hurried upstairs. ',
+      '"Right away," answered Mrs. Halstead. ',
+      // Positive control: sole female surname-holder (housekeeper) still absorbs bare surname
+      'In the kitchen, Mrs. Lindholm stirred the kettle and Mrs. Lindholm hummed. ',
+      'Lindholm set the tray upon the table.',
+    ];
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+
+    const mrsHalstead = fullResult.characters.find((c) => allNamesOf(c).has('mrs. halstead'));
+    const missHalstead = fullResult.characters.find((c) => allNamesOf(c).has('miss halstead'));
+    const halstead = fullResult.characters.find(
+      (c) =>
+        allNamesOf(c).has('halstead') &&
+        !allNamesOf(c).has('mrs. halstead') &&
+        !allNamesOf(c).has('miss halstead'),
+    );
+    expect(mrsHalstead).toBeDefined();
+    expect(missHalstead).toBeDefined();
+    expect(halstead).toBeDefined();
+    expect(allNamesOf(mrsHalstead!).has('halstead')).toBe(false);
+    expect(allNamesOf(missHalstead!).has('halstead')).toBe(false);
+    expect(fullResult.quotations.map((q) => q.speaker)).toEqual([
+      'Halstead',
+      'Mrs. Halstead',
+    ]);
+
+    const mrsLindholm = fullResult.characters.find((c) => allNamesOf(c).has('mrs. lindholm'));
+    expect(mrsLindholm).toBeDefined();
+    expect(allNamesOf(mrsLindholm!).has('lindholm')).toBe(true);
+
+    // Strict causal prefix invariance
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixResult = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixResult.quotations.length; i += 1) {
+        expect(fullResult.quotations[i]).toEqual(prefixResult.quotations[i]);
+      }
+    }
+  });
 });
