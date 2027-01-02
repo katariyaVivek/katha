@@ -8203,6 +8203,14 @@ describe('initKathaApp search coordination', () => {
 
       deferredOpen.resolve(createFakeSession('Harbor Light'));
       await vi.waitFor(() => {
+        const openingCall = statusOptionCalls.find((c) =>
+          c.message.includes('Opened "Harbor Light" — saving to your library.'),
+        );
+        expect(openingCall).toBeDefined();
+        expect(openingCall?.options).toBeUndefined();
+      });
+
+      await vi.waitFor(() => {
         expect(workerConstructed).toHaveBeenCalledTimes(1);
       });
 
@@ -8211,7 +8219,7 @@ describe('initKathaApp search coordination', () => {
           c.message.includes('Opened "Harbor Light" and saved to your library.'),
         );
         expect(savedCall).toBeDefined();
-        expect(savedCall?.options).toEqual({ visual: false });
+        expect(savedCall?.options).toBeUndefined();
       });
     } finally {
       globalThis.Worker = originalWorker;

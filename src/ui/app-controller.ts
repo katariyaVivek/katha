@@ -4132,6 +4132,7 @@ export function initKathaApp(options?: AppControllerOptions): void {
       currentHighlights = [];
       currentIllustrations = [];
       showReaderView(session);
+      announceStatus(`Opened "${session.metadata.title}" — saving to your library.${layoutNote}${mediaOverlayNote}`);
       markFirstPageRendered(requestToken);
       scheduleAnalysisWarmup(requestToken);
       renderBookmarksList(session.currentPosition());
@@ -4193,7 +4194,6 @@ export function initKathaApp(options?: AppControllerOptions): void {
         } else {
           announceStatus(
             `Opened "${session.metadata.title}" and saved to your library.${layoutNote}${mediaOverlayNote}`,
-            { visual: false },
           );
         }
       })();
