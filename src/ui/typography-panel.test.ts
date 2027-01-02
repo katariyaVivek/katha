@@ -1240,12 +1240,15 @@ describe('TypographyPanel Settings › AI section', () => {
     const modelCustomField = dom.elementsById.get('ai-model-custom-field')!;
     const modelInput = dom.elementsById.get('ai-model-input')!;
     const modelListStatus = dom.elementsById.get('ai-model-list-status')!;
+    const modelListError = dom.elementsById.get('ai-model-list-error')!;
 
     expect(modelSelect.tagName).toBe('SELECT');
     expect(modelCustomField.hidden).toBe(true);
     expect(modelListStatus.hidden).toBe(true);
     expect(modelListStatus.getAttribute('role')).toBe('status');
     expect(modelListStatus.getAttribute('aria-live')).toBe('polite');
+    expect(modelListError.hidden).toBe(true);
+    expect(modelListError.getAttribute('role')).toBe('alert');
 
     // Loading state announces politely
     panel.setAiSettings({
@@ -1301,7 +1304,7 @@ describe('TypographyPanel Settings › AI section', () => {
     modelInput.dispatch('change');
     expect(onSelectAiModel).toHaveBeenCalledWith('gpt-5-preview');
 
-    // Error state keeps built-in catalog defaults and announces fallback politely
+    // Error state keeps built-in catalog defaults and announces via role="alert"
     panel.setAiSettings({
       provider: 'openai',
       enabled: false,
@@ -1313,11 +1316,29 @@ describe('TypographyPanel Settings › AI section', () => {
         message: "Couldn't load the model list from OpenAI; showing Katha's defaults.",
       },
     });
-    expect(modelListStatus.hidden).toBe(false);
-    expect(modelListStatus.textContent).toBe(
+    expect(modelListStatus.hidden).toBe(true);
+    expect(modelListStatus.textContent).toBe('');
+    expect(modelListError.hidden).toBe(false);
+    expect(modelListError.getAttribute('role')).toBe('alert');
+    expect(modelListError.textContent).toBe(
       "Couldn't load the model list from OpenAI; showing Katha's defaults.",
     );
     expect(modelSelect.children.some((opt) => opt.value === 'gpt-4.1-mini')).toBe(true);
+
+    // Subsequent loaded state clears stale alert error
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: false,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: {
+        status: 'loaded',
+        models: [{ id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' }],
+      },
+    });
+    expect(modelListError.hidden).toBe(true);
+    expect(modelListError.textContent).toBe('');
   });
 
   it('supports fetched models and Other model ID input for OpenAI/Google illustrations while keeping Stability static', () => {
@@ -1708,8 +1729,10 @@ describe('TypographyPanel Settings › AI section', () => {
     });
 
     const aiModelListStatus = dom.elementsById.get('ai-model-list-status')!;
+    const aiModelListError = dom.elementsById.get('ai-model-list-error')!;
     const aiTestStatus = dom.elementsById.get('ai-test-status')!;
     const illustrationsModelListStatus = dom.elementsById.get('ai-illustrations-model-list-status')!;
+    const illustrationsModelListError = dom.elementsById.get('ai-illustrations-model-list-error')!;
     const illustrationsTestStatus = dom.elementsById.get('ai-illustrations-test-status')!;
     const aiTestError = dom.elementsById.get('ai-test-error')!;
     const illustrationsTestError = dom.elementsById.get('ai-illustrations-test-error')!;
@@ -1759,9 +1782,63 @@ describe('TypographyPanel Settings › AI section', () => {
     expect(illustrationsTestStatus.textContent).toBe('Connected to OpenAI images.');
     expect(illustrationsTestStatus.getAttribute('aria-live')).toBe('off');
 
-    // Assertive error regions remain role="alert"
-    expect(aiTestError.getAttribute('role')).toBe('alert');
-    expect(illustrationsTestError.getAttribute('role')).toBe('alert');
+    // Assertive error regions remain role="alert" and unsuppressed
+    for (const el of [aiTestError, illustrationsTestError, aiModelListError, illustrationsModelListError]) {
+      expect(el.getAttribute('role')).toBe('alert');
+      expect(el.getAttribute('aria-live')).not.toBe('off');
+    }
+
+    // Model-list errors while suppressed write to unsuppressed alert regions and hide muted status regions
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: { status: 'error' },
+    });
+    expect(aiModelListStatus.hidden).toBe(true);
+    expect(aiModelListError.hidden).toBe(false);
+    expect(aiModelListError.textContent).toContain("Couldn't load the model list from OpenAI");
+    expect(aiModelListError.getAttribute('role')).toBe('alert');
+    expect(aiModelListError.getAttribute('aria-live')).not.toBe('off');
+
+    panel.setIllustrationSettings?.({
+      provider: 'openai',
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••5678',
+      model: 'gpt-image-1',
+      modelListState: { status: 'error' },
+    });
+    expect(illustrationsModelListStatus.hidden).toBe(true);
+    expect(illustrationsModelListError.hidden).toBe(false);
+    expect(illustrationsModelListError.textContent).toContain("Couldn't load the model list from OpenAI");
+    expect(illustrationsModelListError.getAttribute('role')).toBe('alert');
+    expect(illustrationsModelListError.getAttribute('aria-live')).not.toBe('off');
+
+    // Subsequent loaded state clears both model-list alerts
+    panel.setAiSettings({
+      provider: 'openai',
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••1234',
+      model: 'gpt-4.1-mini',
+      modelListState: { status: 'loaded', models: [{ id: 'gpt-4.1-mini', label: 'gpt-4.1-mini' }] },
+    });
+    expect(aiModelListError.hidden).toBe(true);
+    expect(aiModelListError.textContent).toBe('');
+
+    panel.setIllustrationSettings?.({
+      provider: 'openai',
+      enabled: true,
+      hasKey: true,
+      maskedKey: '••••••••5678',
+      model: 'gpt-image-1',
+      modelListState: { status: 'loaded', models: [{ id: 'gpt-image-1', label: 'gpt-image-1' }] },
+    });
+    expect(illustrationsModelListError.hidden).toBe(true);
+    expect(illustrationsModelListError.textContent).toBe('');
 
     // Restoring suppression returns all four regions to aria-live="polite"
     panel.setPoliteAnnouncementsSuppressed?.(false);

@@ -807,6 +807,13 @@ export function createTypographyPanel(
   aiModelListStatus.setAttribute('aria-atomic', 'true');
   aiModelListStatus.hidden = true;
 
+  const aiModelListError = document.createElement('p');
+  aiModelListError.id = 'ai-model-list-error';
+  aiModelListError.className = 'ai-key-error ai-model-error';
+  aiModelListError.setAttribute('role', 'alert');
+  aiModelListError.setAttribute('aria-atomic', 'true');
+  aiModelListError.hidden = true;
+
   const aiModelCustomField = document.createElement('div');
   aiModelCustomField.id = 'ai-model-custom-field';
   aiModelCustomField.className = 'ai-model-custom-field';
@@ -891,15 +898,21 @@ export function createTypographyPanel(
     if (modelListState.status === 'loading') {
       aiModelListStatus.textContent = modelListState.message || 'Loading models...';
       aiModelListStatus.hidden = false;
+      aiModelListError.textContent = '';
+      aiModelListError.hidden = true;
     } else if (modelListState.status === 'error') {
       const providerName = getTextAiProviderDisplayName(provider);
-      aiModelListStatus.textContent =
+      aiModelListStatus.textContent = '';
+      aiModelListStatus.hidden = true;
+      aiModelListError.textContent =
         modelListState.message ||
         `Couldn't load the model list from ${providerName}; showing Katha's defaults.`;
-      aiModelListStatus.hidden = false;
+      aiModelListError.hidden = false;
     } else {
       aiModelListStatus.textContent = '';
       aiModelListStatus.hidden = true;
+      aiModelListError.textContent = '';
+      aiModelListError.hidden = true;
     }
   };
 
@@ -968,7 +981,7 @@ export function createTypographyPanel(
   });
 
   aiModelCustomField.append(aiModelCustomLabel, aiModelInput, aiModelDatalist);
-  aiModelGroup.append(aiModelLabel, aiModelSelect, aiModelCustomField, aiModelListStatus);
+  aiModelGroup.append(aiModelLabel, aiModelSelect, aiModelCustomField, aiModelListStatus, aiModelListError);
 
   const aiSavedKeyBox = document.createElement('div');
   aiSavedKeyBox.id = 'ai-saved-key-box';
@@ -1207,6 +1220,13 @@ export function createTypographyPanel(
   illustrationsModelListStatus.setAttribute('aria-atomic', 'true');
   illustrationsModelListStatus.hidden = true;
 
+  const illustrationsModelListError = document.createElement('p');
+  illustrationsModelListError.id = 'ai-illustrations-model-list-error';
+  illustrationsModelListError.className = 'ai-key-error ai-model-error';
+  illustrationsModelListError.setAttribute('role', 'alert');
+  illustrationsModelListError.setAttribute('aria-atomic', 'true');
+  illustrationsModelListError.hidden = true;
+
   const illustrationsModelCustomField = document.createElement('div');
   illustrationsModelCustomField.id = 'ai-illustrations-model-custom-field';
   illustrationsModelCustomField.className = 'ai-model-custom-field';
@@ -1286,18 +1306,26 @@ export function createTypographyPanel(
     if (!supportsDynamicList) {
       illustrationsModelListStatus.textContent = '';
       illustrationsModelListStatus.hidden = true;
+      illustrationsModelListError.textContent = '';
+      illustrationsModelListError.hidden = true;
     } else if (modelListState.status === 'loading') {
       illustrationsModelListStatus.textContent = modelListState.message || 'Loading models...';
       illustrationsModelListStatus.hidden = false;
+      illustrationsModelListError.textContent = '';
+      illustrationsModelListError.hidden = true;
     } else if (modelListState.status === 'error') {
       const providerName = getImageProviderDisplayName(provider);
-      illustrationsModelListStatus.textContent =
+      illustrationsModelListStatus.textContent = '';
+      illustrationsModelListStatus.hidden = true;
+      illustrationsModelListError.textContent =
         modelListState.message ||
         `Couldn't load the model list from ${providerName}; showing Katha's defaults.`;
-      illustrationsModelListStatus.hidden = false;
+      illustrationsModelListError.hidden = false;
     } else {
       illustrationsModelListStatus.textContent = '';
       illustrationsModelListStatus.hidden = true;
+      illustrationsModelListError.textContent = '';
+      illustrationsModelListError.hidden = true;
     }
   };
 
@@ -1406,7 +1434,11 @@ export function createTypographyPanel(
     }
   });
 
-  illustrationModelField.group.append(illustrationsModelCustomField, illustrationsModelListStatus);
+  illustrationModelField.group.append(
+    illustrationsModelCustomField,
+    illustrationsModelListStatus,
+    illustrationsModelListError,
+  );
 
   const illustrationsSavedKeyBox = document.createElement('div');
   illustrationsSavedKeyBox.id = 'ai-illustrations-saved-key-box';

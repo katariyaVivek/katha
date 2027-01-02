@@ -1685,6 +1685,11 @@ main#app:focus-visible {
   display: none;
 }
 
+.ai-model-error {
+  margin-top: var(--space-1);
+  overflow-wrap: anywhere;
+}
+
 .ai-key-form {
   display: flex;
   flex-direction: column;
@@ -2081,6 +2086,24 @@ main#app:focus-visible {
   font-size: var(--text-sm);
   line-height: var(--leading-snug);
   color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.search-status[hidden],
+.search-error[hidden] {
+  display: none;
+}
+
+.search-error {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: var(--space-2);
+  font-size: var(--text-sm);
+  line-height: var(--leading-snug);
+  color: var(--error-fg);
+  background: var(--error-bg);
+  border: var(--border-width) solid var(--error-border);
+  border-radius: var(--radius-md);
   overflow-wrap: anywhere;
 }
 
@@ -6183,6 +6206,7 @@ main.is-reading.is-chrome-hidden .reader-chrome-toggle {
   .ai-disclosure,
   .ai-saved-key-box,
   .ai-key-error,
+  .search-error,
   .whos-who-edit-error {
     background: Canvas;
     color: CanvasText;
