@@ -75,6 +75,7 @@ interface Token {
   readonly sentenceStart: boolean;
   readonly insideQuotes: boolean;
   readonly newlineBreakBefore: boolean;
+  readonly paragraphBreakBefore: boolean;
 }
 
 interface ParsedMention {
@@ -314,6 +315,7 @@ function tokenize(text: string): Token[] {
         sentenceStart: false,
         insideQuotes,
         newlineBreakBefore: newlineCountSinceLastToken > 0,
+        paragraphBreakBefore: newlineCountSinceLastToken >= 2,
       });
       newlineCountSinceLastToken = 0;
       i += 1;
@@ -384,6 +386,7 @@ function tokenize(text: string): Token[] {
         sentenceStart,
         insideQuotes,
         newlineBreakBefore: newlineCountSinceLastToken > 0,
+        paragraphBreakBefore: newlineCountSinceLastToken >= 2,
       });
 
       sentenceStart = false;
@@ -409,6 +412,7 @@ function tokenize(text: string): Token[] {
       sentenceStart: false,
       insideQuotes,
       newlineBreakBefore: newlineCountSinceLastToken > 0,
+      paragraphBreakBefore: newlineCountSinceLastToken >= 2,
     });
 
     if (ch === '.' || ch === '!' || ch === '?') {
@@ -440,14 +444,14 @@ function countFollowingNameParticles(tokens: readonly Token[], startIdx: number)
   let count = 0;
   while (count < 2 && startIdx + count < tokens.length) {
     const tok = tokens[startIdx + count]!;
-    if (!tok.isWord || tok.newlineBreakBefore || tok.isCapitalized || !NAME_PARTICLES.has(tok.lower)) {
+    if (!tok.isWord || tok.paragraphBreakBefore || tok.isCapitalized || !NAME_PARTICLES.has(tok.lower)) {
       break;
     }
     count += 1;
   }
   if (count === 0) return 0;
   const after = tokens[startIdx + count];
-  if (after && !after.newlineBreakBefore && isValidNameToken(after)) {
+  if (after && !after.paragraphBreakBefore && isValidNameToken(after)) {
     return count;
   }
   return 0;
@@ -459,11 +463,11 @@ function isCompoundSaintSurnamePrefix(tokens: readonly Token[], idx: number): bo
   if (!cur || !next) return false;
   return (
     cur.isWord &&
-    !cur.newlineBreakBefore &&
+    !cur.paragraphBreakBefore &&
     cur.isCapitalized &&
     cur.lower === 'st' &&
     next.isWord &&
-    !next.newlineBreakBefore &&
+    !next.paragraphBreakBefore &&
     isValidNameToken(next) &&
     !FUNCTION_STOPWORDS.has(next.lower) &&
     !HONORIFIC_GROUPS.has(next.lower)
@@ -808,7 +812,7 @@ function hasCausalAmbiguousGivenContext(
     const next = tokens[index + 1]!;
     if (
       next.isWord &&
-      !next.newlineBreakBefore &&
+      !next.paragraphBreakBefore &&
       isValidNameToken(next) &&
       !STOPWORDS.has(next.lower) &&
       !FUNCTION_STOPWORDS.has(next.lower) &&
@@ -2145,13 +2149,13 @@ function matchExplicitAliasAfterMention(
   // Handle "the <Capitalized Alias>" (e.g. "known as the Fox")
   if (startTok.lower === 'the' && idx + 1 < tokens.length) {
     const next = tokens[idx + 1]!;
-    if (next.isWord && !next.newlineBreakBefore && isValidNameToken(next) && !STOPWORDS.has(next.lower)) {
+    if (next.isWord && !next.paragraphBreakBefore && isValidNameToken(next) && !STOPWORDS.has(next.lower)) {
       displayParts.push(startTok.base);
       idx += 1;
       isRolePhrase = true;
       while (idx < tokens.length && displayParts.length < 4) {
         const cur = tokens[idx]!;
-        if (cur.isWord && !cur.newlineBreakBefore && isValidNameToken(cur) && !FUNCTION_STOPWORDS.has(cur.lower)) {
+        if (cur.isWord && !cur.paragraphBreakBefore && isValidNameToken(cur) && !FUNCTION_STOPWORDS.has(cur.lower)) {
           displayParts.push(cur.base);
           idx += 1;
           if (cur.isPossessive) break;
@@ -2181,7 +2185,7 @@ function matchExplicitAliasAfterMention(
 
     while (idx < tokens.length && nameWords.length < 3) {
       const cur = tokens[idx]!;
-      if (!cur.isWord || cur.newlineBreakBefore) break;
+      if (!cur.isWord || cur.paragraphBreakBefore) break;
       const particleCount = countFollowingNameParticles(tokens, idx);
       if (particleCount > 0) {
         for (let p = 0; p < particleCount; p += 1) {
@@ -3341,19 +3345,18 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
 
       // 4c. Match untitled single-word surname cluster (e.g. "Novak" seen before "Mr. Novak").
       // Never let a female title ("Mrs. Vance", "Miss Vance", "Madame Vance") absorb an
-      // already-promoted bare-surname cluster (which represents a male relative or family).
+      // untitled bare-surname cluster (which represents a male relative or family surname).
       const isFemaleTitle =
         mention.titleGroup === 'female-married' ||
         mention.titleGroup === 'female-unmarried' ||
         mention.titleGroup === 'female-any';
-      if (matched === null && surnameMatches.length === 0) {
+      if (matched === null && surnameMatches.length === 0 && !isFemaleTitle) {
         const untitledMatches = clusters.filter(
           (c) =>
             isClusterCompatibleWithMention(c, mention) &&
             c.singleWords.has(word) &&
             c.givens.size === 0 &&
-            c.titles.size === 0 &&
-            !(isFemaleTitle && c.promoted),
+            c.titles.size === 0,
         );
         matched = pickBestCluster(untitledMatches);
       }
@@ -3585,7 +3588,10 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       // Pattern 2b: lowercase "the" + capitalized role/title OR lowercase role adjacent to speech verb
       if (tok.lower === 'the' && i + 1 < tokens.length) {
         const next = tokens[i + 1]!;
-        if (next.isWord && !next.newlineBreakBefore) {
+        const allowSingleNewlineRole =
+          !next.paragraphBreakBefore &&
+          (HONORIFIC_GROUPS.has(next.lower) || isKnownRoleNoun(next.lower));
+        if (next.isWord && (!next.newlineBreakBefore || allowSingleNewlineRole)) {
           // "the Captain", "the Duchess", "the General", "the Night Watchman"
           const nextIsHonorificRole =
             HONORIFIC_GROUPS.has(next.lower) && GENERIC_ROLE_NOUNS.has(next.lower);
@@ -3597,11 +3603,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               PEERAGE_OF_TITLES.has(next.lower) &&
               endIdx + 1 < tokens.length &&
               tokens[endIdx]!.isWord &&
-              !tokens[endIdx]!.newlineBreakBefore &&
+              !tokens[endIdx]!.paragraphBreakBefore &&
               tokens[endIdx]!.lower === 'of' &&
               !tokens[endIdx]!.isCapitalized &&
               isValidNameToken(tokens[endIdx + 1]!) &&
-              !tokens[endIdx + 1]!.newlineBreakBefore &&
+              !tokens[endIdx + 1]!.paragraphBreakBefore &&
               !NON_PERSON_SUFFIXES.has(tokens[endIdx + 1]!.lower)
             ) {
               roleWords.push(tokens[endIdx]!.base, tokens[endIdx + 1]!.base);
@@ -3612,7 +3618,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
               const cur = tokens[endIdx]!;
               if (
                 cur.isWord &&
-                !cur.newlineBreakBefore &&
+                !cur.paragraphBreakBefore &&
                 isValidNameToken(cur) &&
                 (!STOPWORDS.has(cur.lower) ||
                   GENERIC_ROLE_NOUNS.has(cur.lower) ||
@@ -3682,7 +3688,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           if (!next.isCapitalized && !next.isAllCaps) {
             const followedByProperName =
               i + 2 < tokens.length &&
-              !tokens[i + 2]!.newlineBreakBefore &&
+              !tokens[i + 2]!.paragraphBreakBefore &&
               isValidNameToken(tokens[i + 2]!) &&
               !STOPWORDS.has(tokens[i + 2]!.lower) &&
               !NON_PERSON_SUFFIXES.has(tokens[i + 2]!.lower);
@@ -3773,7 +3779,10 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
     // Pattern 2a: sentence-start "The <Role>" or "The <adj> <role>" when followed by a person signal verb
     if (tok.lower === 'the' && tok.isCapitalized && i + 1 < tokens.length) {
       const next = tokens[i + 1]!;
-      if (next.isWord && !next.newlineBreakBefore) {
+      const allowSingleNewlineRole =
+        !next.paragraphBreakBefore &&
+        (HONORIFIC_GROUPS.has(next.lower) || isKnownRoleNoun(next.lower));
+      if (next.isWord && (!next.newlineBreakBefore || allowSingleNewlineRole)) {
         const nextIsHonorificRole =
           HONORIFIC_GROUPS.has(next.lower) && GENERIC_ROLE_NOUNS.has(next.lower);
         if (isValidNameToken(next) && (nextIsHonorificRole || !STOPWORDS.has(next.lower))) {
@@ -3784,11 +3793,11 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             PEERAGE_OF_TITLES.has(next.lower) &&
             endIdx + 1 < tokens.length &&
             tokens[endIdx]!.isWord &&
-            !tokens[endIdx]!.newlineBreakBefore &&
+            !tokens[endIdx]!.paragraphBreakBefore &&
             tokens[endIdx]!.lower === 'of' &&
             !tokens[endIdx]!.isCapitalized &&
             isValidNameToken(tokens[endIdx + 1]!) &&
-            !tokens[endIdx + 1]!.newlineBreakBefore &&
+            !tokens[endIdx + 1]!.paragraphBreakBefore &&
             !NON_PERSON_SUFFIXES.has(tokens[endIdx + 1]!.lower)
           ) {
             roleWords.push(tokens[endIdx]!.base, tokens[endIdx + 1]!.base);
@@ -3799,7 +3808,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             const cur = tokens[endIdx]!;
             if (
               cur.isWord &&
-              !cur.newlineBreakBefore &&
+              !cur.paragraphBreakBefore &&
               isValidNameToken(cur) &&
               (!STOPWORDS.has(cur.lower) ||
                 GENERIC_ROLE_NOUNS.has(cur.lower) ||
@@ -3946,7 +3955,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
       // Consume up to 3 name words (allowing particles like "de", "la", "van der", "St.", "of" for peerage titles, and middle initials like "J.")
       while (endIdx < tokens.length && nameWords.length < 3) {
         const cur = tokens[endIdx]!;
-        if (!cur.isWord || cur.newlineBreakBefore) break;
+        if (!cur.isWord || cur.paragraphBreakBefore) break;
 
         if (
           nameWords.length === 0 &&
@@ -3955,7 +3964,7 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           !cur.isCapitalized &&
           endIdx + 1 < tokens.length &&
           isValidNameToken(tokens[endIdx + 1]!) &&
-          !tokens[endIdx + 1]!.newlineBreakBefore
+          !tokens[endIdx + 1]!.paragraphBreakBefore
         ) {
           displayParts.push(cur.base);
           endIdx += 1;

@@ -2669,4 +2669,87 @@ describe('no-spoiler property for character discovery', () => {
       }
     }
   });
+
+  it('joins honorific titles across a single intra-paragraph newline while keeping paragraph breaks as hard stops', () => {
+    const joinedText = [
+      'Mr. Mercer greeted the visitors in the hall and Mr. Mercer opened the ledger.',
+      'Beside the hearth, Mrs.\nMercer poured the tea and Mrs.\nMercer smiled warmly.',
+      'Mr. Halstead checked the timetable and Mr. Halstead adjusted his spectacles while Miss\nHalstead folded her shawl and Miss\nHalstead spoke softly.',
+      'Henry Vance walked through the garden and Henry Vance inspected the latch while Lady\nVance waited by the gate and Lady\nVance nodded calmly.',
+      'Across the square, Dr.\nNovak inspected the chart and Dr.\nNovak signed the receipt.',
+      'Near the pier, Sir\nHarlan greeted Madame\nValois while Sir\nHarlan and Madame\nValois boarded the ferry.',
+      '"We depart at dawn," said the\nCaptain, and the\nCaptain raised the lantern.',
+    ].join('\n\n');
+
+    const joinedChars = discoverCharacters(joinedText);
+
+    const mrMercer = joinedChars.find((c) => allNamesOf(c).has('mr. mercer'));
+    const mrsMercer = joinedChars.find((c) => allNamesOf(c).has('mrs. mercer'));
+    expect(mrMercer).toBeDefined();
+    expect(mrsMercer).toBeDefined();
+    expect(mrsMercer!.id).not.toBe(mrMercer!.id);
+    expect(allNamesOf(mrsMercer!).has('mercer')).toBe(false);
+
+    const mrHalstead = joinedChars.find((c) => allNamesOf(c).has('mr. halstead'));
+    const missHalstead = joinedChars.find((c) => allNamesOf(c).has('miss halstead'));
+    expect(mrHalstead).toBeDefined();
+    expect(missHalstead).toBeDefined();
+    expect(missHalstead!.id).not.toBe(mrHalstead!.id);
+
+    const henryVance = joinedChars.find((c) => allNamesOf(c).has('henry vance'));
+    const ladyVance = joinedChars.find((c) => allNamesOf(c).has('lady vance'));
+    expect(henryVance).toBeDefined();
+    expect(ladyVance).toBeDefined();
+    expect(ladyVance!.id).not.toBe(henryVance!.id);
+
+    expect(joinedChars.some((c) => allNamesOf(c).has('dr. novak'))).toBe(true);
+    expect(joinedChars.some((c) => allNamesOf(c).has('sir harlan'))).toBe(true);
+    expect(joinedChars.some((c) => allNamesOf(c).has('madame valois'))).toBe(true);
+    expect(joinedChars.some((c) => allNamesOf(c).has('the captain'))).toBe(true);
+
+    // Real paragraph breaks (\n\n, \r\n\r\n, or blank line with spaces) must NOT join title + name
+    const paragraphBreakText = [
+      'The letter was addressed to Mrs.\n\nMercer waited outside the station.',
+      'Another note mentioned Mrs.\r\n\r\nMercer opened the gate.',
+      'A third card read Mrs.\n   \nMercer checked his watch.',
+    ].join('\n\n');
+    const breakChars = discoverCharacters(paragraphBreakText);
+    const breakNames = new Set(breakChars.flatMap((c) => Array.from(allNamesOf(c))));
+    expect(breakNames.has('mrs. mercer')).toBe(false);
+    expect(breakNames.has('mercer')).toBe(true);
+  });
+
+  it('prevents female titles from absorbing an earlier unpromoted bare surname before a male relative appears', () => {
+    const segments = [
+      'The stranger gave her family name as Bramwell in the register. ',
+      'Mrs. Bramwell welcomed the guests and Mrs. Bramwell poured the tea. ',
+      'Julian Bramwell arrived at the inn, Julian Bramwell greeted his friend, and Julian Bramwell checked the horses. ',
+      '"We leave at once," said Bramwell. ',
+      '"Take the high road," replied Bramwell.',
+    ];
+    const fullText = segments.join('');
+    const fullResult = analyzeStory({ text: fullText });
+
+    const mrsBramwell = fullResult.characters.find((c) => allNamesOf(c).has('mrs. bramwell'));
+    const julianBramwell = fullResult.characters.find((c) => allNamesOf(c).has('julian bramwell'));
+    expect(mrsBramwell).toBeDefined();
+    expect(julianBramwell).toBeDefined();
+    expect(mrsBramwell!.id).not.toBe(julianBramwell!.id);
+    expect(allNamesOf(mrsBramwell!).has('bramwell')).toBe(false);
+    expect(allNamesOf(julianBramwell!).has('bramwell')).toBe(true);
+    expect(fullResult.quotations.map((q) => q.speaker)).toEqual([
+      'Julian Bramwell',
+      'Julian Bramwell',
+    ]);
+
+    // Strict causal prefix invariance
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefixResult = analyzeStory({ text: fullText.slice(0, prefixLen) });
+      for (let i = 0; i < prefixResult.quotations.length; i += 1) {
+        expect(fullResult.quotations[i]).toEqual(prefixResult.quotations[i]);
+      }
+    }
+  });
 });
