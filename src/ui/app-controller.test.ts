@@ -8,6 +8,7 @@ import {
 import { MalformedXhtmlError } from '../renderer/sanitizer';
 import { UnsafeEpubArchiveError, type ZipViolationCode } from '../renderer/zip-validator';
 import type { AiProviderRequestOptions, AiStoryAnalysisRequest, AiStoryAnalysisResponse } from '../ai/types';
+import { buildAiRelationCorrectionKey } from '../ai/corrections-types';
 import { TextAiProviderError } from '../ai/story-prompt';
 import {
   AI_CORRECTIONS_LIMITS,
@@ -101,6 +102,10 @@ let capturedReaderHandlers:
       onWhosWhoOpen?: () => void;
       onCorrectAiDescription?: (character: unknown, description: string) => void;
       onRenameAiCharacter?: (character: unknown, newName: string) => void;
+      onEditAiRelation?: (character: unknown, relation: unknown, nextLabel: string) => void;
+      onRemoveAiRelation?: (character: unknown, relation: unknown) => void;
+      onEditAiFamilyLink?: (link: unknown, nextLabel: string) => void;
+      onRemoveAiFamilyLink?: (link: unknown) => void;
       onSaveAiKey?: (apiKey: string) => Promise<void> | void;
       onTestAiKey?: () => Promise<void> | void;
       onToggleAiEnabled?: (enabled: boolean) => Promise<void> | void;
@@ -3225,6 +3230,7 @@ describe('initKathaApp search coordination', () => {
     const savedCorrectionPayloads: Array<{
       descriptions: Record<string, { action: string; text?: string }>;
       renamedCharacters: Record<string, string>;
+      relations: Record<string, { action: string; label?: string }>;
     }> = [];
     let rejectNextCorrectionSave = false;
 
@@ -3282,6 +3288,7 @@ describe('initKathaApp search coordination', () => {
         savedCorrectionPayloads.push({
           descriptions: { ...input.descriptions },
           renamedCharacters: { ...input.renamedCharacters },
+          relations: { ...input.relations },
         });
         return {
           key: `ai-corrections:${input.bookId}`,
@@ -3384,6 +3391,67 @@ describe('initKathaApp search coordination', () => {
       text: 'Lantern keeper.',
     });
     expect(savedCorrectionPayloads[1]!.renamedCharacters).toEqual({});
+
+    // Relation and family link edit/remove handlers clamp labels and persist under buildAiRelationCorrectionKey
+    const relation = {
+      targetCharacterId: 'char-tomas',
+      targetName: 'Tomas',
+      kind: 'explicit',
+      label: 'sister of',
+      source: 'ai',
+      count: 1,
+      evidenceOffset: 5,
+      passage: { sectionIndex: 0, characterOffset: 5, sectionTitle: 'Chapter 1' },
+    };
+    const pairKey = buildAiRelationCorrectionKey('char-nadia', 'char-tomas');
+    const longRelLabel = 'x'.repeat(AI_CORRECTIONS_LIMITS.maxRelationLabelLength + 25);
+
+    // Empty/whitespace relation edit is ignored
+    capturedReaderHandlers!.onEditAiRelation?.(targetCharacter, relation, '   ');
+    capturedReaderHandlers!.onEditAiRelation?.(targetCharacter, relation, longRelLabel);
+    await vi.waitFor(() => {
+      expect(savedCorrectionPayloads.length).toBe(3);
+    });
+    expect(savedCorrectionPayloads[2]!.relations[pairKey]).toEqual({
+      action: 'edit',
+      label: 'x'.repeat(AI_CORRECTIONS_LIMITS.maxRelationLabelLength),
+    });
+
+    const familyLink = {
+      id: 'fam-link-1',
+      sourceId: 'char-tomas',
+      targetId: 'char-nadia',
+      sourceName: 'Tomas',
+      targetName: 'Nadia Kestrel',
+      label: 'brother of',
+      strength: 'strong',
+      source: 'ai',
+      evidenceOffset: 5,
+      sourceX: 0,
+      sourceY: 0,
+      targetX: 10,
+      targetY: 10,
+      labelX: 5,
+      labelY: 5,
+      passage: { sectionIndex: 0, characterOffset: 5, sectionTitle: 'Chapter 1' },
+    };
+    const longFamilyLabel = 'f'.repeat(AI_CORRECTIONS_LIMITS.maxRelationLabelLength + 15);
+    capturedReaderHandlers!.onEditAiFamilyLink?.(familyLink, longFamilyLabel);
+    await vi.waitFor(() => {
+      expect(savedCorrectionPayloads.length).toBe(4);
+    });
+    expect(savedCorrectionPayloads[3]!.relations[pairKey]).toEqual({
+      action: 'edit',
+      label: 'f'.repeat(AI_CORRECTIONS_LIMITS.maxRelationLabelLength),
+    });
+
+    capturedReaderHandlers!.onRemoveAiFamilyLink?.(familyLink);
+    await vi.waitFor(() => {
+      expect(savedCorrectionPayloads.length).toBe(5);
+    });
+    expect(savedCorrectionPayloads[4]!.relations[pairKey]).toEqual({
+      action: 'remove',
+    });
   });
 
   it('sets busy state, announces generation start, guards duplicate clicks, and clears busy on error or cancellation', async () => {
