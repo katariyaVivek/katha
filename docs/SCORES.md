@@ -82,41 +82,41 @@ AI evaluation status: **unrecorded** — no complete recorded AI fixtures are pr
 
 | Split | Novels | Speaker Accuracy | Character Recall | Character Precision | Character F1 | Map Edge Agreement |
 |---|---:|---:|---:|---:|---:|---:|
-| **Overall** | 28 | 69.3% (`0.692683`) | 69.1% (`0.691368`) | 39.3% (`0.393037`) | 50.1% (`0.501166`) | 50.1% (`0.500681`) |
-| Dev | 25 | 68.8% (`0.687818`) | 69.9% (`0.698807`) | 37.7% (`0.377294`) | 49.0% (`0.49002`) | 51.1% (`0.510845`) |
-| Held-out | 3 | 74.6% (`0.745976`) | 65.8% (`0.657658`) | 50.8% (`0.508403`) | 57.3% (`0.573478`) | 39.8% (`0.397727`) |
+| **Overall** | 28 | 69.4% (`0.694002`) | 69.1% (`0.691368`) | 39.3% (`0.393037`) | 50.1% (`0.501166`) | 50.1% (`0.501103`) |
+| Dev | 25 | 68.9% (`0.689111`) | 69.9% (`0.698807`) | 37.7% (`0.377294`) | 49.0% (`0.49002`) | 51.1% (`0.511463`) |
+| Held-out | 3 | 74.8% (`0.747585`) | 65.8% (`0.657658`) | 50.8% (`0.508403`) | 57.3% (`0.573478`) | 39.5% (`0.395437`) |
 
 ### Per-Novel Speaker Accuracy (28 Novels)
 
 | Novel | Split | Speaker Accuracy | Score |
 |---|---|---:|---:|
-| A Handful Of Dust (`AHandfulOfDust`) | dev | 56.4% | `0.563543` |
-| A Passage To India (`APassageToIndia`) | dev | 55.4% | `0.553933` |
-| A Room With A View (`ARoomWithAView`) | dev | 64.0% | `0.640147` |
-| Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 86.1% | `0.860832` |
-| Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 86.6% | `0.866221` |
-| Daisy Miller (`DaisyMiller`) | dev | 84.7% | `0.847273` |
-| `Emma` | dev | 67.5% | `0.675455` |
-| Hard Times (`HardTimes`) | dev | 79.6% | `0.796411` |
-| Howards End (`HowardsEnd`) | dev | 63.8% | `0.637759` |
-| Mansfield Park (`MansfieldPark`) | dev | 64.5% | `0.644771` |
-| Night And Day (`NightAndDay`) | dev | 84.0% | `0.83979` |
-| Northanger Abbey (`NorthangerAbbey`) | dev | 68.3% | `0.682898` |
+| A Handful Of Dust (`AHandfulOfDust`) | dev | 56.0% | `0.56012` |
+| A Passage To India (`APassageToIndia`) | dev | 55.3% | `0.553462` |
+| A Room With A View (`ARoomWithAView`) | dev | 64.4% | `0.643819` |
+| Alices Adventures In Wonderland (`AlicesAdventuresInWonderland`) | dev | 86.4% | `0.863702` |
+| Anne Of Green Gables (`AnneOfGreenGables`) | held-out | 86.7% | `0.867057` |
+| Daisy Miller (`DaisyMiller`) | dev | 84.4% | `0.843636` |
+| `Emma` | dev | 67.4% | `0.6742` |
+| Hard Times (`HardTimes`) | dev | 80.1% | `0.801361` |
+| Howards End (`HowardsEnd`) | dev | 63.9% | `0.63891` |
+| Mansfield Park (`MansfieldPark`) | dev | 64.7% | `0.647364` |
+| Night And Day (`NightAndDay`) | dev | 84.1% | `0.840746` |
+| Northanger Abbey (`NorthangerAbbey`) | dev | 68.8% | `0.687648` |
 | Oliver Twist (`OliverTwist`) | dev | 76.4% | `0.763664` |
-| `Persuasion` | dev | 68.6% | `0.686475` |
-| Pride And Prejudice (`PrideAndPrejudice`) | held-out | 68.0% | `0.680315` |
-| Sense And Sensibility (`SenseAndSensibility`) | dev | 67.5% | `0.674654` |
-| The Age Of Innocence (`TheAgeOfInnocence`) | dev | 57.1% | `0.571429` |
+| `Persuasion` | dev | 69.5% | `0.694672` |
+| Pride And Prejudice (`PrideAndPrejudice`) | held-out | 68.3% | `0.683465` |
+| Sense And Sensibility (`SenseAndSensibility`) | dev | 67.6% | `0.676498` |
+| The Age Of Innocence (`TheAgeOfInnocence`) | dev | 57.6% | `0.576454` |
 | The Awakening (`TheAwakening`) | dev | 77.6% | `0.775685` |
-| The Gambler (`TheGambler`) | dev | 56.3% | `0.563233` |
-| The Invisible Man (`TheInvisibleMan`) | dev | 64.8% | `0.64823` |
+| The Gambler (`TheGambler`) | dev | 55.5% | `0.555411` |
+| The Invisible Man (`TheInvisibleMan`) | dev | 65.2% | `0.651549` |
 | The Man Who Was Thursday (`TheManWhoWasThursday`) | dev | 78.8% | `0.788486` |
-| The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 60.7% | `0.6072` |
-| The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 80.4% | `0.804441` |
+| The Mysterious Affair At Styles (`TheMysteriousAffairAtStyles`) | dev | 60.8% | `0.607738` |
+| The Picture Of Dorian Gray (`ThePictureOfDorianGray`) | dev | 80.5% | `0.805295` |
 | The Sign Of The Four (`TheSignOfTheFour`) | held-out | 65.2% | `0.651563` |
 | The Sport Of The Gods (`TheSportOfTheGods`) | dev | 57.2% | `0.571875` |
 | The Sun Also Rises (`TheSunAlsoRises`) | dev | 74.4% | `0.744061` |
-| Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 73.7% | `0.737` |
-| Winnie The Pooh (`WinnieThePooh`) | dev | 71.8% | `0.717861` |
+| Where Angels Fear To Tread (`WhereAngelsFearToTread`) | dev | 74.2% | `0.742` |
+| Winnie The Pooh (`WinnieThePooh`) | dev | 73.2% | `0.731513` |
 
 <!-- pdnc-scores:end -->

@@ -523,14 +523,144 @@ export function extractQuotations(text: string): AnalysisQuotationInput[] {
 }
 
 /**
+ * Finds the start offset of the final clause in `[sliceStart, sliceEnd)` after any
+ * real sentence terminator (`.`, `!`, `?` ignoring abbreviations/initials) or `;`.
+ */
+function findFinalClauseStart(
+  text: string,
+  sliceStart: number,
+  sliceEnd: number,
+): number {
+  let clauseStart = sliceStart;
+  let wordStart = -1;
+
+  for (let i = sliceStart; i < sliceEnd; i += 1) {
+    const ch = text[i]!;
+    if (isWordChar(ch)) {
+      if (wordStart < 0) wordStart = i;
+      continue;
+    }
+
+    if (ch === ';') {
+      clauseStart = i + 1;
+      wordStart = -1;
+      continue;
+    }
+
+    if (ch === '.' || ch === '!' || ch === '?') {
+      if (ch === '.' && wordStart >= 0) {
+        const prevWord = text.slice(wordStart, i).toLowerCase();
+        if (
+          NON_TERMINAL_ABBREVIATIONS.has(prevWord) ||
+          (i - wordStart === 1 && /^[A-Z]$/.test(text[wordStart]!))
+        ) {
+          wordStart = -1;
+          continue;
+        }
+      }
+      clauseStart = i + 1;
+      wordStart = -1;
+      continue;
+    }
+
+    wordStart = -1;
+  }
+
+  return clauseStart;
+}
+
+const POST_QUOTE_CLAUSE_BREAK_CONJUNCTIONS: ReadonlySet<string> = new Set([
+  'and',
+  'but',
+  'while',
+  'then',
+  'so',
+  'yet',
+  'or',
+]);
+
+/**
+ * Finds the end of the immediate post-quote tag clause within `[afterQuoteOffset, sentenceWindowEnd)`,
+ * stopping at semicolons and at leading or comma-preceded coordinating/subordinating conjunctions
+ * (`and`, `but`, `while`, `then`, `so`, `yet`, `or`) while preserving compound predicates without a comma.
+ */
+function findPostQuoteTagEnd(
+  text: string,
+  afterQuoteOffset: number,
+  sentenceWindowEnd: number,
+): number {
+  let i = afterQuoteOffset;
+  while (i < sentenceWindowEnd && (text[i] === '"' || text[i] === '\u201D' || text[i] === ' ' || text[i] === '\t')) {
+    i += 1;
+  }
+
+  let wordStart = -1;
+  let hasSeenWord = false;
+  let lastCommaOffset = -1;
+
+  while (i < sentenceWindowEnd) {
+    const ch = text[i]!;
+    if (isWordChar(ch)) {
+      if (wordStart < 0) wordStart = i;
+      i += 1;
+      continue;
+    }
+
+    if (wordStart >= 0) {
+      const prevWord = text.slice(wordStart, i).toLowerCase();
+      if (POST_QUOTE_CLAUSE_BREAK_CONJUNCTIONS.has(prevWord)) {
+        if (!hasSeenWord) {
+          return wordStart;
+        }
+        if (lastCommaOffset >= 0) {
+          return lastCommaOffset + 1;
+        }
+      }
+      hasSeenWord = true;
+      lastCommaOffset = -1;
+    }
+
+    if (ch === ';') {
+      return i + 1;
+    }
+
+    if (ch === ',') {
+      lastCommaOffset = i;
+    } else if (ch !== ' ' && ch !== '\t' && ch !== '\n' && ch !== '\r') {
+      lastCommaOffset = -1;
+    }
+
+    wordStart = -1;
+    i += 1;
+  }
+
+  if (wordStart >= 0) {
+    const prevWord = text.slice(wordStart, sentenceWindowEnd).toLowerCase();
+    if (POST_QUOTE_CLAUSE_BREAK_CONJUNCTIONS.has(prevWord)) {
+      if (!hasSeenWord) {
+        return wordStart;
+      }
+      if (lastCommaOffset >= 0) {
+        return lastCommaOffset + 1;
+      }
+    }
+  }
+
+  return sentenceWindowEnd;
+}
+
+/**
  * Finds the end of the sentence/clause immediately following a quotation's closing mark,
- * bounded by the next quotation's start and the end of the current paragraph.
+ * bounded by the next quotation's start, the end of the current paragraph, and same-paragraph
+ * clauses ending with `,` or `:` that introduce the next quotation.
  * Strictly causal: never crosses into subsequent sentences or paragraphs.
  */
 function findPostQuoteWindowEnd(
   text: string,
   afterQuoteOffset: number,
   maxOffset: number,
+  sameParagraphNextQuoteStart: number | null = null,
+  prevQuoteEndedMidSentence = false,
 ): number {
   const limit = Math.min(text.length, maxOffset, afterQuoteOffset + 220);
   let i = afterQuoteOffset;
@@ -539,8 +669,12 @@ function findPostQuoteWindowEnd(
   while (i < limit && (text[i] === '"' || text[i] === '\u201D' || text[i] === ' ' || text[i] === '\t')) {
     i += 1;
   }
+  const contentStart = i;
+  const startsWithCapital = contentStart < limit && /^[A-Z]/.test(text[contentStart]!);
+  const canBeNextQuotePreTag = !prevQuoteEndedMidSentence && startsWithCapital;
 
   let wordStart = -1;
+  let lastSemicolonOffset = -1;
   while (i < limit) {
     const ch = text[i]!;
     if (ch === '\n' || ch === '\r') {
@@ -561,11 +695,25 @@ function findPostQuoteWindowEnd(
     }
 
     if (ch === '"' || ch === '\u201C') {
+      if (canBeNextQuotePreTag) {
+        const clauseStart = lastSemicolonOffset >= 0 ? lastSemicolonOffset + 1 : contentStart;
+        const beforeQuoteTrim = text.slice(clauseStart, i).trimEnd();
+        if (beforeQuoteTrim.endsWith(',') || beforeQuoteTrim.endsWith(':')) {
+          return clauseStart;
+        }
+      }
       return i;
     }
 
     if (isWordChar(ch)) {
       if (wordStart < 0) wordStart = i;
+      i += 1;
+      continue;
+    }
+
+    if (ch === ';') {
+      lastSemicolonOffset = i;
+      wordStart = -1;
       i += 1;
       continue;
     }
@@ -584,6 +732,14 @@ function findPostQuoteWindowEnd(
 
     wordStart = -1;
     i += 1;
+  }
+
+  if (canBeNextQuotePreTag && sameParagraphNextQuoteStart !== null && limit === sameParagraphNextQuoteStart) {
+    const clauseStart = lastSemicolonOffset >= 0 ? lastSemicolonOffset + 1 : contentStart;
+    const beforeQuoteTrim = text.slice(clauseStart, limit).trimEnd();
+    if (beforeQuoteTrim.endsWith(',') || beforeQuoteTrim.endsWith(':')) {
+      return clauseStart;
+    }
   }
 
   return limit;
@@ -2340,7 +2496,16 @@ export function attributeQuotationsWithPairs(
     const endParaEnd = getParagraphEnd(text, paragraphStarts, endParaIdx);
     const nextQuoteStart = idx + 1 < indexed.length ? indexed[idx + 1]!.firstStart : text.length;
     const postMaxOffset = Math.min(endParaEnd, nextQuoteStart);
-    const windowEnd = findPostQuoteWindowEnd(text, lastEnd, postMaxOffset);
+    const quoteTail = text.slice(Math.max(firstStart, lastEnd - 4), lastEnd).trimEnd();
+    const prevQuoteEndedMidSentence =
+      quoteTail.endsWith(',') || quoteTail.endsWith('--') || quoteTail.endsWith('\u2014');
+    const windowEnd = findPostQuoteWindowEnd(
+      text,
+      lastEnd,
+      postMaxOffset,
+      nextQuoteStart < endParaEnd ? nextQuoteStart : null,
+      prevQuoteEndedMidSentence,
+    );
 
     // Check for scene/chapter break since the previous quotation
     const gapSincePrev = idx > 0 ? firstStart - lastQuoteEnd : Number.POSITIVE_INFINITY;
@@ -2526,15 +2691,80 @@ export function attributeQuotationsWithPairs(
       }
     }
 
-    // 2. Immediate post-quote explicit speech-verb tag
-    const postStart = postScanStart;
+    // Compute pre-quote window bounds (same paragraph, or previous paragraph ending in `:` / `,`)
+    const paraStart = paragraphStarts[startParaIdx] ?? 0;
+    const minPrevQuoteBoundary = idx > 0 ? Math.max(trimClosingQuoteMark(text, lastQuoteEnd, firstStart), lastAttributionEnd) : 0;
+    let preStart = Math.max(paraStart, minPrevQuoteBoundary, firstStart - 240);
+    const preEnd = trimOpeningQuoteMark(text, firstStart, Math.max(minPrevQuoteBoundary, firstStart - 240));
+    if (preEnd <= paraStart && startParaIdx > 0) {
+      const prevParaStart = paragraphStarts[startParaIdx - 1] ?? 0;
+      const beforeQuoteTrim = text.slice(Math.max(prevParaStart, minPrevQuoteBoundary), preEnd).trimEnd();
+      if (beforeQuoteTrim.endsWith(':') || beforeQuoteTrim.endsWith(',')) {
+        preStart = Math.max(prevParaStart, minPrevQuoteBoundary, preEnd - 180);
+      }
+    }
+
+    // 1b. Explicit named introductory pre-quote tag ending with `,` or `:`.
+    //     Checked before Step 2 (post-quote) and restricted to the final clause after any
+    //     sentence terminator so earlier narration sentences do not override valid post-quote tags.
     if (
       attributedCluster === null &&
       (explicitPronoun === null || explicitPronounIsDemographic) &&
-      windowEnd > postStart
+      preEnd > preStart
     ) {
-      postItemsCache = tokenizeClause(text, postStart, windowEnd, mentions);
-      const tag = parseExplicitTagFromItems(text, postItemsCache, false, clusters, windowEnd);
+      const preTrimmed = text.slice(preStart, preEnd).trimEnd();
+      if (preTrimmed.endsWith(',') || preTrimmed.endsWith(':')) {
+        const introClauseStart = findFinalClauseStart(text, preStart, preEnd);
+        if (preEnd > introClauseStart) {
+          const introItems = tokenizeClause(text, introClauseStart, preEnd, mentions);
+          const introTag = parseExplicitTagFromItems(text, introItems, true, clusters, windowEnd);
+          if (
+            introTag &&
+            introTag.speakerClusterIndex !== null &&
+            !getCausalClusterState(clusters, introTag.speakerClusterIndex, windowEnd)?.isDemographicRole
+          ) {
+            attributedCluster = introTag.speakerClusterIndex;
+            attributionConfidence = 'high';
+            explicitPronoun = null;
+            explicitPronounIsDemographic = false;
+            demographicFallbackCluster = null;
+            if (introTag.addresseePronoun === 'me') {
+              addressedToMe = true;
+            }
+            if (introTag.addresseeClusterIndex !== null && detectedAddressee === null) {
+              detectedAddressee = introTag.addresseeClusterIndex;
+              detectedAddresseeIsDirectExplicit = introTag.addresseeIsDirectExplicit === true;
+              detectedAddresseeIsDirectObject = introTag.addresseeIsDirectObject === true;
+            } else if (
+              introTag.addresseePronoun !== null &&
+              detectedAddressee === null &&
+              detectedAddresseePronoun === null
+            ) {
+              detectedAddresseePronoun = introTag.addresseePronoun;
+              detectedAddresseeIsDirectExplicit = introTag.addresseeIsDirectExplicit === true;
+              detectedAddresseeIsDirectObject = introTag.addresseeIsDirectObject === true;
+            }
+            if (introTag.isReplyVerb) {
+              isReplyTag = true;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Immediate post-quote explicit speech-verb tag (bounded to first clause)
+    const postStart = postScanStart;
+    const postTagEnd = findPostQuoteTagEnd(text, lastEnd, windowEnd);
+    if (
+      attributedCluster === null &&
+      (explicitPronoun === null || explicitPronounIsDemographic) &&
+      postTagEnd > postStart
+    ) {
+      const postTagItems = tokenizeClause(text, postStart, postTagEnd, mentions);
+      if (postTagEnd === windowEnd) {
+        postItemsCache = postTagItems;
+      }
+      const tag = parseExplicitTagFromItems(text, postTagItems, false, clusters, windowEnd);
       if (tag) {
         if (tag.speakerClusterIndex !== null) {
           attributedCluster = tag.speakerClusterIndex;
@@ -2545,7 +2775,7 @@ export function attributeQuotationsWithPairs(
           explicitPronoun = null;
           explicitPronounIsDemographic = false;
           demographicFallbackCluster = null;
-          const spItem = postItemsCache.find(
+          const spItem = postTagItems.find(
             (it) => it.kind === 'mention' && it.clusterIndex === tag.speakerClusterIndex,
           );
           speakerEvidenceOffset = Math.max(speakerEvidenceOffset, spItem?.start ?? postStart);
@@ -2558,7 +2788,7 @@ export function attributeQuotationsWithPairs(
               demographicFallbackCluster = tag.demographicClusterIndex ?? null;
               demographicFallbackHeadNoun = tag.demographicHeadNoun ?? null;
               if (tag.demographicClusterIndex !== undefined) {
-                const spItem = postItemsCache.find(
+                const spItem = postTagItems.find(
                   (it) => it.kind === 'mention' && it.clusterIndex === tag.demographicClusterIndex,
                 );
                 demographicFallbackEvidenceOffset = spItem?.start ?? postStart;
@@ -2569,7 +2799,7 @@ export function attributeQuotationsWithPairs(
             explicitPronounIsDemographic = false;
             demographicFallbackCluster = null;
             demographicFallbackHeadNoun = null;
-            const prItem = postItemsCache.find(
+            const prItem = postTagItems.find(
               (it) => it.kind === 'pronoun' && it.pronoun === tag.speakerPronoun,
             );
             speakerEvidenceOffset = Math.max(speakerEvidenceOffset, prItem?.start ?? postStart);
@@ -2585,7 +2815,7 @@ export function attributeQuotationsWithPairs(
             detectedAddressee = tag.addresseeClusterIndex;
             detectedAddresseeIsDirectExplicit = tag.addresseeIsDirectExplicit === true;
             detectedAddresseeIsDirectObject = tag.addresseeIsDirectObject === true;
-            const adItem = postItemsCache.find(
+            const adItem = postTagItems.find(
               (it) => it.kind === 'mention' && it.clusterIndex === tag.addresseeClusterIndex,
             );
             addresseeEvidenceOffset = Math.max(addresseeEvidenceOffset, adItem?.start ?? postStart);
@@ -2597,7 +2827,7 @@ export function attributeQuotationsWithPairs(
             detectedAddresseePronoun = tag.addresseePronoun;
             detectedAddresseeIsDirectExplicit = tag.addresseeIsDirectExplicit === true;
             detectedAddresseeIsDirectObject = tag.addresseeIsDirectObject === true;
-            const adPrItem = postItemsCache.find(
+            const adPrItem = postTagItems.find(
               (it) => it.kind === 'objPronoun' && it.pronoun === tag.addresseePronoun,
             );
             addresseeEvidenceOffset = Math.max(addresseeEvidenceOffset, adPrItem?.start ?? postStart);
@@ -2610,18 +2840,6 @@ export function attributeQuotationsWithPairs(
     }
 
     // 3. Immediate pre-quote explicit speech-verb tag (same paragraph, or previous paragraph ending in `:` / `,`)
-    const paraStart = paragraphStarts[startParaIdx] ?? 0;
-    const minPrevQuoteBoundary = idx > 0 ? Math.max(trimClosingQuoteMark(text, lastQuoteEnd, firstStart), lastAttributionEnd) : 0;
-    let preStart = Math.max(paraStart, minPrevQuoteBoundary, firstStart - 240);
-    const preEnd = trimOpeningQuoteMark(text, firstStart, Math.max(minPrevQuoteBoundary, firstStart - 240));
-    if (preEnd <= paraStart && startParaIdx > 0) {
-      const prevParaStart = paragraphStarts[startParaIdx - 1] ?? 0;
-      const beforeQuoteTrim = text.slice(Math.max(prevParaStart, minPrevQuoteBoundary), preEnd).trimEnd();
-      if (beforeQuoteTrim.endsWith(':') || beforeQuoteTrim.endsWith(',')) {
-        preStart = Math.max(prevParaStart, minPrevQuoteBoundary, preEnd - 180);
-      }
-    }
-
     if (
       attributedCluster === null &&
       (explicitPronoun === null || explicitPronounIsDemographic) &&
@@ -4019,7 +4237,7 @@ export function attributeQuotationsWithPairs(
     lastQuoteVocative = vocatives[0] ?? null;
     lastTurnAddressee = resolvedTurnPrimaryAddressee ?? effectiveLastAddressee;
     lastQuoteEnd = lastEnd;
-    lastAttributionEnd = windowEnd;
+    lastAttributionEnd = postTagEnd;
     lastParagraphIdx = endParaIdx;
   }
 
