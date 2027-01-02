@@ -1,4 +1,5 @@
 import type { Frame, Page } from '@playwright/test';
+import { MAX_SANITIZE_DOM_DEPTH } from '../src/renderer/sanitizer';
 import {
   assertKeyNotLeaked,
   assertSafeIframeSandbox,
@@ -12,6 +13,8 @@ import {
   createCssHexEscapeCommentEpub,
   createCssQuoteDesyncBypassEpub,
   createCssUnquotedUrlBadTokenBypassEpub,
+  createDeeplyNestedChapterXhtmlEpub,
+  createDeeplyNestedNavAnchorEpub,
   createEncodedXmlStylesheetPiEpub,
   createEncryptedEntryEpub,
   createEocdCountMismatchEpub,
@@ -1116,6 +1119,168 @@ test.describe('CSS dynamic value substitution in URL functions (SEC-02)', () => 
     // Benign non-URL var() in color property remains functional
     expect(inspected.safeColor).toBe('rgb(17, 34, 51)');
 
+    offlineGuard.assertNoBlockedRequests();
+  });
+});
+
+test.describe('deeply nested XHTML and NAV anchor ingress resilience (SEC-03)', () => {
+  test('handles 15,000-level nested chapter XHTML without RangeError or uncaught page errors', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'deeply-nested-chapter-xhtml.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createDeeplyNestedChapterXhtmlEpub(),
+    });
+
+    // Chromium's XML parser enforces its own ~256 nesting limit and surfaces a parsererror,
+    // which Katha reports cleanly in #error-region without crashing or throwing RangeError.
+    await expect(page.locator('#error-region')).toContainText(/malformed XHTML/i, { timeout: 10_000 });
+    expect(pageErrors).toEqual([]);
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('opens 15,000-level nested text/html chapter without RangeError, caps DOM depth to MAX_SANITIZE_DOM_DEPTH, and strips deep scripts', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const openDivs = '<div>'.repeat(15_000);
+    const closeDivs = '</div>'.repeat(15_000);
+    const htmlChapter = `<!doctype html>
+<html lang="en">
+  <head><title>Deep HTML Chapter</title></head>
+  <body>
+    <h1>Deep HTML Chapter Fixture</h1>
+    <p id="shallow-readable">Readable opening paragraph before deep nesting.</p>
+    ${openDivs}<p onclick="window.__kathaPwned = true">Deep leaf text</p><script>window.__kathaPwned = true;</script>${closeDivs}
+  </body>
+</html>`;
+    const opf = `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="bookid">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="bookid">urn:uuid:00000000-0000-4000-8000-000000000099</dc:identifier>
+    <dc:title>Deep HTML Fixture</dc:title>
+    <dc:language>en</dc:language>
+    <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta>
+  </metadata>
+  <manifest>
+    <item id="ch1" href="chapter1.html" media-type="text/html"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+  </spine>
+</package>`;
+    const containerXml = `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles>
+    <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+  </rootfiles>
+</container>`;
+    const deepHtmlEpub = buildZipBuffer([
+      { name: 'mimetype', data: 'application/epub+zip', method: ZIP_METHOD_STORE },
+      { name: 'META-INF/container.xml', data: containerXml, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/content.opf', data: opf, method: ZIP_METHOD_DEFLATE },
+      { name: 'OEBPS/chapter1.html', data: htmlChapter, method: ZIP_METHOD_STORE },
+    ]);
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'deeply-nested-chapter-html.epub',
+      mimeType: 'application/epub+zip',
+      buffer: deepHtmlEpub,
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Deep HTML Fixture' })).toBeVisible();
+    const chapterFrame = await waitForBlobChapterFrame(page, '#shallow-readable');
+
+    const inspected = await chapterFrame.evaluate(() => {
+      const cspMeta = document.querySelector('head > meta[http-equiv="Content-Security-Policy"]');
+      let maxDepth = 0;
+      const stack: Array<{ el: Element; depth: number }> = [{ el: document.documentElement, depth: 1 }];
+      while (stack.length > 0) {
+        const { el, depth } = stack.pop()!;
+        if (depth > maxDepth) maxDepth = depth;
+        for (let i = el.children.length - 1; i >= 0; i--) {
+          stack.push({ el: el.children[i]!, depth: depth + 1 });
+        }
+      }
+      return {
+        pwned: (window as unknown as Record<string, unknown>).__kathaPwned,
+        shallowText: document.getElementById('shallow-readable')?.textContent ?? null,
+        scriptCount: document.querySelectorAll('script').length,
+        cspContent: cspMeta?.getAttribute('content') ?? null,
+        maxDepth,
+      };
+    });
+
+    expect(pageErrors).toEqual([]);
+    expect(inspected.pwned).toBeUndefined();
+    expect(inspected.shallowText).toContain('Readable opening paragraph');
+    expect(inspected.scriptCount).toBe(0);
+    expect(inspected.cspContent).not.toBeNull();
+    assertStrictEpubCsp(inspected.cspContent!);
+    expect(inspected.maxDepth).toBeLessThanOrEqual(MAX_SANITIZE_DOM_DEPTH);
+
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('opens 15,000-level nested NAV anchor EPUB without RangeError', async ({ page, offlineGuard }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'deeply-nested-nav-anchor.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createDeeplyNestedNavAnchorEpub(),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
+    const chapterFrame = await waitForBlobChapterFrame(page, '#media');
+    expect(await chapterFrame.evaluate(() => document.body.textContent ?? '')).toContain(
+      'Chapter content loaded safely.',
+    );
+    expect(pageErrors).toEqual([]);
+    offlineGuard.assertNoBlockedRequests();
+  });
+
+  test('opens 100-level nested NAV anchor EPUB without RangeError and loads TOC cleanly', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // 100-level nested NAV anchor (passes Chromium XML parser, exceeds NAV_LIMITS.maxDepth = 16):
+    // parses NAV iteratively and renders both TOC labels cleanly
+    await page.goto('/');
+    await page.locator('#epub-file-input').setInputFiles({
+      name: 'deeply-nested-nav-anchor-100.epub',
+      mimeType: 'application/epub+zip',
+      buffer: createDeeplyNestedNavAnchorEpub(100),
+    });
+
+    await expect(page.getByRole('heading', { level: 1, name: 'Katha Security Fixture' })).toBeVisible();
+    const chapterFrame = await waitForBlobChapterFrame(page, '#media');
+    expect(await chapterFrame.evaluate(() => document.body.textContent ?? '')).toContain(
+      'Chapter content loaded safely.',
+    );
+
+    await page.locator('#toc-toggle').click();
+    const tocPanel = page.locator('#toc-panel');
+    await expect(tocPanel).toBeVisible();
+    await expect(tocPanel).toContainText('Deep Text Anchor');
+    await expect(tocPanel).toContainText('Media Prefix');
+
+    expect(pageErrors).toEqual([]);
     offlineGuard.assertNoBlockedRequests();
   });
 });
