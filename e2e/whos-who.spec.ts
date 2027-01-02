@@ -2674,6 +2674,138 @@ test.describe("Docked Who's who panel (no-spoiler, offline, accessible)", () => 
     await runAxeScan(page, testInfo, "whos-who map SVG pills at 200% text size");
   });
 
+  test('toggles inline edit disclosure forms closed on second activation and keeps only one edit form open at a time', async ({
+    page,
+    offlineGuard,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.route('https://api.anthropic.com/v1/models', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          data: [{ id: 'claude-sonnet-5-6', display_name: 'Claude Sonnet 5.6' }],
+        }),
+      });
+    });
+
+    await page.addInitScript(() => {
+      (window as unknown as Record<string, unknown>).__KATHA_AI_TEST_FIXTURES__ = (
+        request: {
+          ruleBasedCharacters: Array<{ id: string; mainName: string }>;
+        },
+        requestKey: string,
+      ) => {
+        const bones = request.ruleBasedCharacters.find((c) => c.mainName.includes('Bones'));
+        const characterSuggestions = bones
+          ? [
+              {
+                characterId: bones.id,
+                mainName: bones.mainName,
+                descriptionSoFar: 'Arrived at the Benbow Inn with a heavy sea-chest.',
+              },
+              {
+                characterId: 'ai-captain-bones',
+                mainName: 'Captain Bones',
+                splitFromCharacterId: bones.id,
+                descriptionSoFar: 'Paces the parlor floor singing sea shanties.',
+              },
+            ]
+          : [];
+        return [
+          {
+            id: 'treasure-island-edit-toggle-fixture',
+            requestKey,
+            response: {
+              provider: 'fixture',
+              model: 'fixture-v1',
+              source: 'ai',
+              speakerSuggestions: [],
+              characterSuggestions,
+            },
+          },
+        ];
+      };
+    });
+
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await openEpubBuffer(page, createTreasureIslandEpub(), 'treasure-island-edit-toggle.epub');
+
+    // Enable AI with offline recorded fixture so Captain Bones has both Edit name and Edit description buttons
+    await openReadingSettings(page);
+    await page.getByRole('tab', { name: 'AI' }).click();
+    await page.locator('#ai-api-key-input').fill('example-key-fixture-offline-1234');
+    await page.getByRole('button', { name: 'Save key' }).click();
+    await page.locator('#ai-enabled-toggle').check();
+    await expect(page.locator('#ai-enabled-toggle')).toBeChecked();
+    await closeReadingSettings(page);
+
+    await toggleWhosWho(page);
+    const whosWhoList = page.locator('#whos-who-list');
+    await expect(whosWhoList).toBeVisible();
+
+    const editNameBtn = page.getByRole('button', { name: 'Edit name for Captain Bones' });
+    const editDescBtn = page.getByRole('button', { name: 'Edit description for Captain Bones' });
+    await expect(editNameBtn).toBeVisible();
+    await expect(editDescBtn).toBeVisible();
+
+    const renameFormId = await editNameBtn.getAttribute('aria-controls');
+    const descFormId = await editDescBtn.getAttribute('aria-controls');
+    expect(renameFormId).toBeTruthy();
+    expect(descFormId).toBeTruthy();
+    const renameForm = page.locator(`[id="${renameFormId!}"]`);
+    const descForm = page.locator(`[id="${descFormId!}"]`);
+
+    await expect(editNameBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(renameForm).toBeHidden();
+
+    // 1. Activate Edit name -> opens form; trigger validation error, then activate Edit name again -> collapses & clears error
+    await editNameBtn.click();
+    await expect(editNameBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(renameForm).toBeVisible();
+
+    const renameInput = page.getByRole('textbox', { name: 'Correct name for Captain Bones' });
+    await expect(renameInput).toBeFocused();
+    await renameInput.fill('   ');
+    await renameForm.getByRole('button', { name: 'Save' }).click();
+    const renameError = renameForm.locator('.whos-who-edit-error');
+    await expect(renameError).toBeVisible();
+
+    await editNameBtn.click();
+    await expect(editNameBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(renameForm).toBeHidden();
+    await expect(renameError).toBeHidden();
+    await expect(renameError).toHaveText('');
+    await expect(renameForm.locator('input.whos-who-edit-input')).not.toHaveAttribute('aria-invalid', 'true');
+    await expect(editNameBtn).toBeFocused();
+
+    // 2. Open Edit name then Edit description -> closes rename form so only one Save and one Cancel button are visible
+    await editNameBtn.click();
+    await expect(editNameBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(renameForm).toBeVisible();
+
+    await editDescBtn.click();
+    await expect(editDescBtn).toHaveAttribute('aria-expanded', 'true');
+    await expect(descForm).toBeVisible();
+    await expect(editNameBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(renameForm).toBeHidden();
+    await expect(whosWhoList.getByRole('button', { name: 'Save' })).toHaveCount(1);
+    await expect(whosWhoList.getByRole('button', { name: 'Cancel' })).toHaveCount(1);
+
+    // 3. Activate Edit description again -> collapses form and keeps focus on Edit description button
+    await editDescBtn.click();
+    await expect(editDescBtn).toHaveAttribute('aria-expanded', 'false');
+    await expect(descForm).toBeHidden();
+    await expect(editDescBtn).toBeFocused();
+    await expect(whosWhoList.getByRole('button', { name: 'Save' })).toHaveCount(0);
+    await expect(whosWhoList.getByRole('button', { name: 'Cancel' })).toHaveCount(0);
+
+    expect(pageErrors).toEqual([]);
+    expect(offlineGuard.blockedUrls).toEqual([]);
+  });
+
   test('maintains >= 3:1 contrast on appearance link underlines across all themes, prefers-contrast, and forced-colors', async ({
     page,
   }) => {

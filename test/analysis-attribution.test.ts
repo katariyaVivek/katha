@@ -1104,4 +1104,118 @@ describe('no-spoiler property for speaker attribution', () => {
       }
     }
   });
+
+  it('bounds post-quote windows at semicolons, coordinated clauses, and next-quote pre-tags while prioritizing introductory pre-quote tags', () => {
+    const story = [
+      'Clara Vance and Julian Novak examined the brass compass in the study.\n',
+      'Clara Vance adjusted the lens while Julian Novak unrolled the harbor chart.\n\n',
+      'Clara Vance said, "I have found the north channel," and Julian Novak asked her to mark the reef.\n\n',
+      'Clara Vance said, "We are ready to depart." Julian Novak replied, "Almost ready."\n\n',
+      'Clara Vance declared: "The tide turns at dawn." Julian Novak asked if the lantern had oil.\n\n',
+      '"Hold the helm." Clara Vance said; Julian Novak answered, "Steady as she goes."\n\n',
+      '"Wait," Clara Vance smiled and said.\n\n',
+      'Julian Novak asked about the map. "Here," Clara Vance replied.\n\n',
+      'Julian Novak asked about the map. Turning to the desk, "Here," Clara Vance replied.\n\n',
+      'When Julian Novak asked about the tide, "We sail at dawn," Clara Vance replied.\n',
+    ].join('');
+
+    const fullResult = analyzeStory({ text: story });
+    const byId = new Map(fullResult.characters.map((c) => [c.id, c]));
+
+    expect(fullResult.quotations).toHaveLength(10);
+
+    // Q0: introductory pre-quote tag + coordinated post-quote clause (", and Julian Novak asked...") -> Clara Vance (high)
+    expect(allNamesOf(byId.get(fullResult.quotations[0]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[0]!.confidence).toBe('high');
+
+    // Q1 & Q2: adjacent same-paragraph quotes where Q2 has its own introductory pre-quote tag
+    expect(allNamesOf(byId.get(fullResult.quotations[1]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[1]!.confidence).toBe('high');
+    expect(allNamesOf(byId.get(fullResult.quotations[2]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(fullResult.quotations[2]!.confidence).toBe('high');
+
+    // Q3: introductory colon pre-quote tag followed by narration sentence with another character's speech verb
+    expect(allNamesOf(byId.get(fullResult.quotations[3]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[3]!.confidence).toBe('high');
+
+    // Q4 & Q5: semicolon separates post-quote tag of Q4 from introductory pre-quote tag of Q5
+    expect(allNamesOf(byId.get(fullResult.quotations[4]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[4]!.confidence).toBe('high');
+    expect(allNamesOf(byId.get(fullResult.quotations[5]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(fullResult.quotations[5]!.confidence).toBe('high');
+
+    // Q6: compound predicate without a comma ("Clara Vance smiled and said.") stays in post-quote window
+    expect(allNamesOf(byId.get(fullResult.quotations[6]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[6]!.confidence).toBe('high');
+
+    // Q7: completed prior sentence does not override legitimate post-quote tag
+    expect(allNamesOf(byId.get(fullResult.quotations[7]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[7]!.confidence).toBe('high');
+
+    // Q8: earlier sentence with speech verb + comma-ended participial phrase does not override post-quote tag
+    expect(allNamesOf(byId.get(fullResult.quotations[8]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[8]!.confidence).toBe('high');
+
+    // Q9: subordinate pre-quote clause ("When Julian Novak asked...") does not override post-quote tag
+    expect(allNamesOf(byId.get(fullResult.quotations[9]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(fullResult.quotations[9]!.confidence).toBe('high');
+
+    // Explicit quotation spans test (e.g., adjacent question/comma quotes separated by `;` or pre-tag)
+    const explicitStory = [
+      'Clara Vance and Julian Novak stood on the pier. Clara Vance held the rope while Julian Novak watched the boat.\n\n',
+      'Clara Vance asked, "Are we ready?" Julian Novak replied, "Almost ready."\n\n',
+      '"Hold the line," Clara Vance said; Julian Novak answered, "Got it."\n',
+    ].join('');
+    const q1Text = 'Are we ready?';
+    const q2Text = 'Almost ready.';
+    const q3Text = 'Hold the line,';
+    const q4Text = 'Got it.';
+    const explicitQuotes = [q1Text, q2Text, q3Text, q4Text].map((qt, idx) => {
+      const start = explicitStory.indexOf(qt);
+      return { id: `eq-${idx + 1}`, text: qt, spans: [{ start, end: start + qt.length }] };
+    });
+    const explicitResult = analyzeStory({ text: explicitStory, quotations: explicitQuotes });
+    const expById = new Map(explicitResult.characters.map((c) => [c.id, c]));
+    expect(allNamesOf(expById.get(explicitResult.quotations[0]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(explicitResult.quotations[0]!.confidence).toBe('high');
+    expect(allNamesOf(expById.get(explicitResult.quotations[1]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(explicitResult.quotations[1]!.confidence).toBe('high');
+    expect(allNamesOf(expById.get(explicitResult.quotations[2]!.characterId!)!).has('clara vance')).toBe(true);
+    expect(explicitResult.quotations[2]!.confidence).toBe('high');
+    expect(allNamesOf(expById.get(explicitResult.quotations[3]!.characterId!)!).has('julian novak')).toBe(true);
+    expect(explicitResult.quotations[3]!.confidence).toBe('high');
+
+    // Character-by-character causal no-spoiler check across every completed paragraph
+    const fullQuotes = extractQuotations(story);
+    const paraEnds: number[] = [];
+    const paraBreakRe = /\r?\n[ \t]*\r?\n+/g;
+    let match: RegExpExecArray | null = paraBreakRe.exec(story);
+    while (match !== null) {
+      paraEnds.push(match.index + match[0].length);
+      match = paraBreakRe.exec(story);
+    }
+    paraEnds.push(story.length);
+
+    const enclosingParaEnd = (offset: number): number => {
+      for (const end of paraEnds) {
+        if (offset < end) return end;
+      }
+      return story.length;
+    };
+
+    for (let cut = 1; cut <= story.length; cut += 1) {
+      const prefix = story.slice(0, cut);
+      const prefixQuotes = extractQuotations(prefix);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (let qIdx = 0; qIdx < prefixQuotes.length; qIdx += 1) {
+        const lastEnd = prefixQuotes[qIdx]!.spans[prefixQuotes[qIdx]!.spans.length - 1]!.end;
+        if (enclosingParaEnd(lastEnd) <= cut) {
+          expect(fullQuotes[qIdx], `quote span mutated at cutoff ${cut}`).toEqual(prefixQuotes[qIdx]);
+          expect(fullResult.quotations[qIdx], `quote attribution mutated at cutoff ${cut}`).toEqual(
+            prefixResult.quotations[qIdx],
+          );
+        }
+      }
+    }
+  });
 });

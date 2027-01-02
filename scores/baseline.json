@@ -24,11 +24,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy": {
-    "value": 0.692683,
+    "value": 0.693464,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.dev": {
-    "value": 0.687818,
+    "value": 0.68867,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.heldOut": {
@@ -72,11 +72,11 @@
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement": {
-    "value": 0.500681,
+    "value": 0.500765,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.dev": {
-    "value": 0.510845,
+    "value": 0.510924,
     "better": "higher"
   },
   "pdnc.mapEdgeAgreement.heldOut": {
@@ -88,11 +88,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.APassageToIndia": {
-    "value": 0.553933,
+    "value": 0.555817,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.ARoomWithAView": {
-    "value": 0.640147,
+    "value": 0.640759,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.AlicesAdventuresInWonderland": {
@@ -112,23 +112,23 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HardTimes": {
-    "value": 0.796411,
+    "value": 0.797649,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.HowardsEnd": {
-    "value": 0.637759,
+    "value": 0.638526,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.MansfieldPark": {
-    "value": 0.644771,
+    "value": 0.6465,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NightAndDay": {
-    "value": 0.83979,
+    "value": 0.840268,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.NorthangerAbbey": {
-    "value": 0.682898,
+    "value": 0.685273,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.OliverTwist": {
@@ -136,7 +136,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.Persuasion": {
-    "value": 0.686475,
+    "value": 0.688525,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.PrideAndPrejudice": {
@@ -144,11 +144,11 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.SenseAndSensibility": {
-    "value": 0.674654,
+    "value": 0.676498,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAgeOfInnocence": {
-    "value": 0.571429,
+    "value": 0.575018,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheAwakening": {
@@ -180,7 +180,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSportOfTheGods": {
-    "value": 0.571875,
+    "value": 0.573438,
     "better": "higher"
   },
   "pdnc.speakerAccuracy.TheSunAlsoRises": {
@@ -192,7 +192,7 @@
     "better": "higher"
   },
   "pdnc.speakerAccuracy.WinnieThePooh": {
-    "value": 0.717861,
+    "value": 0.724687,
     "better": "higher"
   },
   "lighthouse.performance.min95": {
