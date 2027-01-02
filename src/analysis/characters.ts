@@ -1719,16 +1719,19 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
 
   // Named clusters with an honorific title or a known given name:
   // - Speaking characters promote immediately at MIN_MENTIONS_FOR_PROMOTION.
-  // - Non-speaking clusters must pass spatialRatioOk (not only for "saint").
+  // - Non-speaking clusters must pass spatialRatioOk, and bare known-given or place-prone
+  //   title clusters with spatial-preposition evidence require person corroboration.
   if ((cluster.titles.size > 0 && !isPureRoleCluster) || cluster.hasKnownGivenName) {
     if (cluster.speechVerbCount >= 1) {
       return true;
     }
+    const isPlaceProneTitled =
+      cluster.titles.size > 0 && Array.from(cluster.titles).every((t) => PLACE_PRONE_TITLES.has(t));
+    const isBareKnownGiven = cluster.titles.size === 0 && !cluster.hasFullName;
     if (
-      cluster.titles.size === 1 &&
-      cluster.titles.has('saint') &&
+      (isPlaceProneTitled || isBareKnownGiven) &&
       cluster.spatialPrepCount > 0 &&
-      cluster.personSignalVerbCount === 0
+      !hasPersonCorroboration
     ) {
       return false;
     }
@@ -1737,11 +1740,25 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
 
   // Pure role-phrase clusters ("the doctor", "the old man") require dialogue, human-action, or
   // gendered-pronoun corroboration rather than promoting from copular/auxiliary verbs alone.
+  // Unmodified lowercase demographic nouns ("the man", "the girl", "the gentleman", "the lady",
+  // "the stranger") require dialogue evidence (speech verb or vocative) so non-speaking generic
+  // references do not pollute Who's Who.
   // Capitalized role titles ("the Colonel", "the Duchess") with repeated strictly non-spatial
   // mentions or a person-signal verb are also treated as named role characters.
   if (isPureRoleCluster) {
     if (cluster.speechVerbCount >= 1) {
       return true;
+    }
+    if (cluster.vocativeCount >= 1 && spatialRatioOk) {
+      return true;
+    }
+    if (isLowercaseDemographicRoleCluster(cluster)) {
+      const isBareDemographicNoun = Array.from(cluster.rolePhrases).every(
+        (phrase) => phrase.trim().split(/\s+/).length <= 2,
+      );
+      if (isBareDemographicNoun) {
+        return false;
+      }
     }
     const hasCapitalizedRole = Array.from(cluster.surfaceCounts.values()).some(
       (entry) => entry.isRolePhrase && entry.display.length > 4 && UPPER_START_RE.test(entry.display.slice(4)),
@@ -1760,7 +1777,7 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
 
   // Untitled multi-word clusters without a known given name and bare unknown single-word clusters
   // require causal speech, person-signal verb, valid vocative, or gendered pronoun corroboration
-  // (with a passing spatial ratio), or strong strictly non-spatial repetition.
+  // (with a passing strict spatial ratio), or strong strictly non-spatial repetition.
   if (cluster.speechVerbCount >= 1) {
     return true;
   }
@@ -1768,7 +1785,14 @@ function shouldPromoteCluster(cluster: CharacterCluster): boolean {
     cluster.spatialPrepCount === 0
       ? true
       : cluster.spatialPrepCount * 4 < cluster.nonSpatialCount;
-  if (hasPersonCorroboration && strictSpatialOk) {
+  if (cluster.vocativeCount >= 1 && strictSpatialOk) {
+    return true;
+  }
+  if (
+    (cluster.personSignalVerbCount >= 1 ||
+      (hasGenderedPronoun && (cluster.hasFullName || cluster.mentionCount >= 3))) &&
+    strictSpatialOk
+  ) {
     return true;
   }
   if (cluster.hasFullName && cluster.nonSpatialCount >= 3 && cluster.spatialPrepCount === 0) {
@@ -3611,15 +3635,27 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
             const normKey = normalizeSurfaceKey(surface);
             const alreadyKnown = clusters.some((c) => c.normalizedKeys.has(normKey));
 
+            const lastTok = tokens[endIdx - 1]!;
+            const isPluralFamilyRole =
+              !hasPeerageOf &&
+              !isKnownRole &&
+              isPluralizedFamilySurname(
+                tokens,
+                i + 1,
+                lastLower,
+                lastTok.isPossessive,
+                knownTitledOrSurnameWords,
+              );
+
             if (
               !NON_PERSON_SUFFIXES.has(lastLower) &&
               !COLLECTIVE_GROUP_NOUNS.has(lastLower) &&
+              !isPluralFamilyRole &&
               (isKnownRole || hasRoleVerb || alreadyKnown)
             ) {
               const canonTitle =
                 !hasPeerageOf && HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
               const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
-              const lastTok = tokens[endIdx - 1]!;
               registerMention(
                 buildParsedMention(
                   surface,
@@ -3784,15 +3820,27 @@ export function analyzeCharactersPass(text: string): CharacterAnalysisPass {
           const normKey = normalizeSurfaceKey(surface);
           const alreadyKnown = clusters.some((c) => c.normalizedKeys.has(normKey));
 
+          const lastTok = tokens[endIdx - 1]!;
+          const isPluralFamilyRole =
+            !hasPeerageOf &&
+            !isKnownRole &&
+            isPluralizedFamilySurname(
+              tokens,
+              i + 1,
+              lastLower,
+              lastTok.isPossessive,
+              knownTitledOrSurnameWords,
+            );
+
           if (
             !NON_PERSON_SUFFIXES.has(lastLower) &&
             !COLLECTIVE_GROUP_NOUNS.has(lastLower) &&
+            !isPluralFamilyRole &&
             (alreadyKnown || (isKnownRole && hasRoleVerb))
           ) {
             const canonTitle =
               !hasPeerageOf && HONORIFIC_GROUPS.has(lastLower) ? canonicalizeTitle(lastLower) : null;
             const titleGroup = canonTitle !== null ? getTitleGroup(canonTitle) : null;
-            const lastTok = tokens[endIdx - 1]!;
             registerMention(
               buildParsedMention(
                 surface,

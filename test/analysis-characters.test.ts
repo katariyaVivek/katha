@@ -2585,4 +2585,88 @@ describe('no-spoiler property for character discovery', () => {
     expect(allNamesOf(laurent!).has('mr. laurent')).toBe(true);
     expect(fullAnalysis.quotations[1]!.speaker).toBe('Henri Laurent');
   });
+
+  it('excludes plural family names and pluralized Miss phrases in Pattern 2b while preserving singular -ss titles', () => {
+    const text = [
+      'Mr. Mercer greeted the guests while Mrs. Mercer poured tea.',
+      'Earlier, the Mercers arrived by coach, and the Mercers walked into the hall.',
+      'The Mercers waited near the hearth while the Kendalls smiled and the Kendalls departed.',
+      'Beside the window stood the Miss Aldridges, and the Miss Aldridges nodded politely.',
+      'Meanwhile, the Duchess entered the gallery and the Duchess greeted the Countess.',
+      'The Countess bowed to the Princess while the Baroness spoke with the Mistress.',
+      'Later, the Princess nodded, the Baroness smiled, and the Mistress replied calmly.',
+    ].join(' ');
+
+    const chars = discoverCharacters(text);
+    const names = new Set(chars.flatMap((c) => Array.from(allNamesOf(c))));
+
+    expect(names.has('the mercers')).toBe(false);
+    expect(names.has('the kendalls')).toBe(false);
+    expect(names.has('the miss aldridges')).toBe(false);
+
+    expect(names.has('the duchess')).toBe(true);
+    expect(names.has('the countess')).toBe(true);
+    expect(names.has('the princess')).toBe(true);
+    expect(names.has('the baroness')).toBe(true);
+    expect(names.has('the mistress')).toBe(true);
+  });
+
+  it('gates non-dialogue bare nouns, untitled multi-word places, spatial known-given names, and bare demographic roles causally', () => {
+    const segments = [
+      // Non-dialogue spatial bare known-given name ("Florence") and place-prone title ("King Halstead")
+      'They stayed in Florence for a week, and Florence remained quiet in winter. ',
+      'The coach halted at King Halstead, and King Halstead remained quiet above the valley. ',
+      // Non-dialogue untitled multi-word place ("Maple Grove") and 2-mention pronoun-only bare noun ("Ashford")
+      'Everyone admired Maple Grove, and Maple Grove bordered the orchard. ',
+      'Ashford had his portrait on the wall, and his coat hung in Ashford. ',
+      // Non-speaking bare lowercase demographic roles ("the girl", "the gentleman")
+      'The girl walked along the pier and the girl paused by the lantern. ',
+      'The gentleman stood near the railing and the gentleman turned toward the sea. ',
+      // Speaking 1-mention occupational role ("the coachman") and speaking demographic role ("the girl")
+      '"The horses are ready," said the coachman. ',
+      '"Wait for the tide," replied the girl. ',
+      '"The fog is lifting," added the girl.',
+    ];
+
+    const fullText = segments.join('');
+    const beforeSpeech = segments.slice(0, 6).join('');
+    const beforeNames = new Set(
+      discoverCharacters(beforeSpeech).flatMap((c) => Array.from(allNamesOf(c))),
+    );
+
+    expect(beforeNames.has('florence')).toBe(false);
+    expect(beforeNames.has('king halstead')).toBe(false);
+    expect(beforeNames.has('maple grove')).toBe(false);
+    expect(beforeNames.has('ashford')).toBe(false);
+    expect(beforeNames.has('the girl')).toBe(false);
+    expect(beforeNames.has('the gentleman')).toBe(false);
+
+    const fullResult = analyzeStory({ text: fullText });
+    const fullNames = new Set(
+      fullResult.characters.flatMap((c) => Array.from(allNamesOf(c))),
+    );
+    expect(fullNames.has('the coachman')).toBe(true);
+    expect(fullNames.has('the girl')).toBe(true);
+    expect(fullNames.has('the gentleman')).toBe(false);
+    expect(fullNames.has('florence')).toBe(false);
+    expect(fullNames.has('maple grove')).toBe(false);
+    expect(fullNames.has('ashford')).toBe(false);
+
+    // Strict causal no-spoiler prefix invariance
+    let prefixLen = 0;
+    for (const seg of segments) {
+      prefixLen += seg.length;
+      const prefix = fullText.slice(0, prefixLen);
+      const prefixResult = analyzeStory({ text: prefix });
+      for (const prefixChar of prefixResult.characters) {
+        const fullChar = fullResult.characters.find((c) => c.id === prefixChar.id);
+        expect(fullChar).toBeDefined();
+        expect(fullChar!.firstAppearanceOffset).toBe(prefixChar.firstAppearanceOffset);
+        expect(fullChar!.mentionCount).toBeGreaterThanOrEqual(prefixChar.mentionCount);
+      }
+      for (let qIdx = 0; qIdx < prefixResult.quotations.length; qIdx += 1) {
+        expect(fullResult.quotations[qIdx]).toEqual(prefixResult.quotations[qIdx]);
+      }
+    }
+  });
 });

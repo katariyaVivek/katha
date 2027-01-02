@@ -2364,5 +2364,132 @@ describe('ReaderView.handleContentKeydown', () => {
     expect(chromeToggle.hidden).toBe(false);
     expect(chromeToggle.textContent).toBe('Show controls');
   });
+
+  it('closes the mobile bottom sheet before opening #illustration-dialog and restores focus to #whos-who-toggle on Escape', async () => {
+    const dom = installStubDom({ width: 390, height: 844 });
+    const onDiscardIllustration = vi.fn();
+    const readerView = createReaderView(dom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+      onDiscardIllustration,
+    });
+
+    const session = createFakeSession('scrolled');
+    readerView.showSession(session);
+    readerView.bindKeyboardShortcuts(() => session);
+
+    const bottomSheetRoot = dom.elementsById.get('reader-bottom-sheet')!;
+    const placeholderDialog = dom.elementsById.get('illustration-dialog')!;
+    const whosWhoToggle = dom.elementsById.get('whos-who-toggle')!;
+
+    readerView.setWhosWhoOpen(true);
+    expect(readerView.isWhosWhoOpen()).toBe(true);
+    expect(bottomSheetRoot.hidden).toBe(false);
+    expect(placeholderDialog.getAttribute('inert')).toBe('');
+
+    readerView.showIllustration?.({
+      savedId: 'saved-1',
+      sectionTitle: 'Chapter 1',
+      altText: 'Harbor lantern at dusk',
+      passage: 'A brass lantern glowed above the skiff.',
+      provider: 'fixture',
+      model: 'fixture-v1',
+      mimeType: 'image/png',
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    });
+
+    expect(bottomSheetRoot.hidden).toBe(true);
+    expect(readerView.isWhosWhoOpen()).toBe(false);
+    expect(readerView.isIllustrationOpen?.()).toBe(true);
+    expect(placeholderDialog.getAttribute('inert')).toBeNull();
+
+    await vi.waitFor(() => {
+      const dialogEl = dom.elementsById.get('illustration-dialog')!;
+      expect(dialogEl.hidden).toBe(false);
+      expect(dialogEl.getAttribute('inert')).toBeNull();
+      expect(dom.getActiveElement()).toBe(dialogEl);
+    });
+
+    const escapeEvent = makeKeyEvent({ key: 'Escape' });
+    readerView.handleContentKeydown(escapeEvent.event);
+    expect(escapeEvent.isDefaultPrevented()).toBe(true);
+    expect(readerView.isIllustrationOpen?.()).toBe(false);
+    expect(onDiscardIllustration).toHaveBeenCalledTimes(1);
+    expect(dom.getActiveElement()).toBe(whosWhoToggle);
+  });
+
+  it('closes the mobile bottom sheet before opening #footnote-dialog or #external-link-dialog and leaves docked Who\'s who open on desktop', () => {
+    const mobileDom = installStubDom({ width: 390, height: 844 });
+    const mobileReaderView = createReaderView(mobileDom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+    mobileReaderView.showSession(createFakeSession('scrolled'));
+
+    const mobileSheet = mobileDom.elementsById.get('reader-bottom-sheet')!;
+    const footnoteDialog = mobileDom.elementsById.get('footnote-dialog')!;
+    const externalLinkDialog = mobileDom.elementsById.get('external-link-dialog')!;
+
+    mobileReaderView.setWhosWhoOpen(true);
+    expect(mobileSheet.hidden).toBe(false);
+    expect(footnoteDialog.getAttribute('inert')).toBe('');
+
+    mobileReaderView.showFootnote({
+      label: 'Footnote 1',
+      paragraphs: [[{ type: 'text', text: 'Harbor note.' }]],
+      isCrossChapter: false,
+      restoreFocus: () => true,
+    });
+    expect(mobileSheet.hidden).toBe(true);
+    expect(footnoteDialog.getAttribute('inert')).toBeNull();
+    expect(mobileDom.getActiveElement()).toBe(footnoteDialog);
+    mobileReaderView.closeFootnote({ restoreFocus: false });
+
+    mobileReaderView.setWhosWhoOpen(true);
+    expect(mobileSheet.hidden).toBe(false);
+    expect(externalLinkDialog.getAttribute('inert')).toBe('');
+
+    mobileReaderView.showExternalLink({
+      url: 'https://example.org/harbor',
+      kind: 'web',
+      restoreFocus: () => true,
+    });
+    expect(mobileSheet.hidden).toBe(true);
+    expect(externalLinkDialog.getAttribute('inert')).toBeNull();
+    expect(mobileDom.getActiveElement()).toBe(externalLinkDialog);
+    mobileReaderView.closeExternalLink({ restoreFocus: false });
+
+    // Desktop: Who's who is docked (not in bottom sheet), so opening an illustration keeps it open
+    const desktopDom = installStubDom({ width: 1280, height: 720 });
+    const desktopReaderView = createReaderView(desktopDom.mainEl as unknown as HTMLElement, 'scrolled', {
+      onBackToLibrary: vi.fn(),
+      onLayoutChange: vi.fn(),
+      onNavigatePrevious: vi.fn(),
+      onNavigateNext: vi.fn(),
+      onSelectTocItem: vi.fn(),
+    });
+    desktopReaderView.showSession(createFakeSession('scrolled'));
+    desktopReaderView.setWhosWhoOpen(true);
+    expect(desktopReaderView.isWhosWhoOpen()).toBe(true);
+
+    desktopReaderView.showIllustration?.({
+      savedId: 'saved-2',
+      sectionTitle: 'Chapter 1',
+      altText: 'Harbor pier',
+      passage: 'Evening fog rolled over the harbor.',
+      provider: 'fixture',
+      model: 'fixture-v1',
+      mimeType: 'image/png',
+      imageBytes: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+    });
+    expect(desktopReaderView.isWhosWhoOpen()).toBe(true);
+    expect(desktopReaderView.isIllustrationOpen?.()).toBe(true);
+  });
 });
 
